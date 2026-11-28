@@ -6,7 +6,7 @@ The benchmark core (`internal/usecase/benchcore`, #1640) scores any engine that 
 
 | Document | Schema | Who writes it |
 | --- | --- | --- |
-| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; `docs/benchmarks/closure-manifest-v1.json` |
+| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; current revision `docs/benchmarks/closure-manifest-v2.json`, earlier ones kept unchanged |
 | Truth set | `synapse-benchmark-truth-v1` | the oracle owner; subjects with digests, labels, provenance, alternate identities |
 | Observation | `synapse-benchmark-observation-v1` | an adapter, per engine and subject; no label, count or verdict field |
 | Run-start receipt | `synapse-benchmark-run-start-receipt-v1` | the runner, before scoring |
@@ -49,14 +49,21 @@ Validity is about the measurement: a scorecard is valid when every control suite
 
 ## Control suites
 
-Two suites validate the scorer itself (#1640 work package D). Both run over `internal/usecase/benchcore/controls/known-outcome-v1.json`, whose expected cells were written from the scoring rules above:
+Three suites validate the scorer itself (#1640 work package D). All run over `internal/usecase/benchcore/controls/known-outcome-v1.json`, whose expected cells were written from the scoring rules above:
 
 - `benchcore-known-outcome`: 15 cases. Correct, missing-positive, noisy (closed and open world), unsupported, failed, abstained, incomplete, truncated, alias, case-sensitive value and out-of-scope kind reproduce their expected cells; a non-canonical identity key, a duplicate subject and an unknown state are refused.
 - `benchcore-identity-invariance`: renaming the engine and reversing observation, finding and truth order changes no cell.
+- `benchcore-oracle-isolation` (from revision 2): each case is scored against its truth and against a second truth version with positive and negative labels swapped. The normalized observations must stay byte-identical before and after both scorings, and the swap must have exactly its implied effect on every cell: true positives trade with false positives, false negatives with true negatives, the positives are those of the swapped truth, and every label-independent state stays put. Each suite runs over its own decoded copy of the fixture, so a scorer that changed its inputs in one suite cannot hide it from the next.
+
+The access-denial half runs through the CLI (`TestTheAdapterStepCannotReachTheOracle`). The adapter step, `observe-scabench`, runs from a copy of the repository layout in which the oracle, at the path the corpus keeps it, is in turn a faithful copy, rewritten, unreadable and absent, over observations that also report not-affected relations. Its output is byte-identical every time, so it neither reads the oracle at its corpus path nor shapes findings by it. A runtime test cannot reach an oracle compiled into the binary or found through the source tree, so a static guard (`TestTheObservePathNeverNamesTheOracle`) parses the observe command and the bridge's `Observation`, with every package function they call: neither names an oracle type or decoder, opens a file other than the paths passed as flags, or locates the source tree or the binary, and no `go:embed` in the SCA benchmark packages embeds the oracle. Each command accepts only its own flags, so `observe-scabench -oracle` is a usage error. The rewritten oracle yields another truth version, and `score` refuses it because the manifest froze the original.
 
 The manifest freezes the fixture digest and the expected-outcome digest. A suite run against any other fixture fails. A caller cannot supply control results: `BindScorecard` runs the suites.
 
-## Closure manifest revision 1
+## Closure manifest revisions
+
+Revision 2 (`docs/benchmarks/closure-manifest-v2.json`) supersedes revision 1 by digest and adds the oracle-isolation suite. Its one profile changes only its scorer identity, to version 2, because the scorer digest covers the control code; corpus, truth, population, thresholds and enrollment are unchanged, so everything below about revision 1's profile holds for revision 2. Revision 1 stays committed unchanged. Its scorer digest no longer matches the current source, so it cannot be rebuilt from it, and a scorecard bound to revision 1 with a current binary still claims `benchcore@1`: score new runs against the current revision. `ValidateSuccession` refuses a revision that drops a profile or a control suite without listing it in its changes.
+
+### Revision 1
 
 `docs/benchmarks/closure-manifest-v1.json` enters one profile, `sca.component-advisory.v1`: the legacy SCA oracle (91 relations on three pinned images; 1 Debian and 18 RPM positives, 72 negatives), open world, with the owned engine, Grype, Trivy and OSV-Scanner enrolled. Their declared capabilities come from the oracle's expected coverage: OSV-Scanner declares only the Debian kind. The matching policy is the bridge's identity rule (`scabench.BenchmarkKey`), identified by `scabridge.NormalizationDigest`.
 
@@ -64,14 +71,14 @@ The profile needs 30 positives and 30 negatives per unit kind before it grades: 
 
 Work packages B, E, F and G have no required profile in revision 1, so `status` reports them `not_entered` and the manifest cannot report closure. They enter through later revisions. A profile counts as executed only when every engine it enrolls has a valid scorecard bound to this manifest's digest whose id matches its content. Scorecards are content-addressed, not signed: `status` checks that they are consistent with the manifest; `verify` recomputes a scorecard from its receipt, truth and observations and fails unless the id matches.
 
-`TestClosureManifestIsFrozen` rebuilds the manifest from the committed oracle, catalog, matching policy and control fixture, and a scorer digest over every non-test source file of the core, the SCA bridge and `scabench`'s key normalization. Changing any of them fails the test until a new revision is published with `UPDATE_CLOSURE_MANIFEST=1`.
+`TestClosureManifestIsFrozen` rebuilds the current revision from the committed oracle, catalog, matching policy and control fixture, and a scorer digest over every non-test source file of the core, the SCA bridge and `scabench`'s key normalization. Changing any of them fails the test until a new revision is published with `UPDATE_CLOSURE_MANIFEST=1`.
 
 ## Running it
 
 `synapse-benchcore` executes no scanner. It turns captured outputs into a scorecard:
 
 ```bash
-M=docs/benchmarks/closure-manifest-v1.json
+M=docs/benchmarks/closure-manifest-v2.json
 P=sca.component-advisory.v1
 synapse-benchcore controls -manifest $M
 synapse-benchcore truth-from-scabench -oracle internal/usecase/scabench/corpus/oracle.json \

@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	manifestPath = "../../docs/benchmarks/closure-manifest-v1.json"
-	oraclePath   = "../../internal/usecase/scabench/corpus/oracle.json"
-	catalogPath  = "../../internal/usecase/scabench/corpus/catalog.json"
-	profile      = "sca.component-advisory.v1"
+	manifestPath   = "../../docs/benchmarks/closure-manifest-v1.json"
+	manifestV2Path = "../../docs/benchmarks/closure-manifest-v2.json"
+	oraclePath     = "../../internal/usecase/scabench/corpus/oracle.json"
+	catalogPath    = "../../internal/usecase/scabench/corpus/catalog.json"
+	profile        = "sca.component-advisory.v1"
 )
 
 func runOK(t *testing.T, want int, args ...string) []byte {
@@ -175,4 +176,181 @@ func TestCLIRefusesAnUnenrolledEngineAndBadUsage(t *testing.T) {
 	runOK(t, exitUsage, "score", "-controls", "x.json")
 	runOK(t, exitUsage, "no-such-command")
 	runOK(t, exitUsage)
+}
+
+// TestTheAdapterStepCannotReachTheOracle is the access-denial half of the oracle-isolation control
+// (#1640 WP D). The adapter step runs from a copy of the repository layout in which the oracle, at the
+// path the corpus keeps it, is in turn a faithful copy, rewritten, unreadable and absent. The observation
+// set reports not-affected relations too, so an adapter that consulted the oracle to drop them, or to
+// shape anything else, would change its output. Its output is byte-identical every time. The truth side
+// does follow a rewritten oracle, and score refuses a truth the manifest did not freeze.
+func TestTheAdapterStepCannotReachTheOracle(t *testing.T) {
+	dir := t.TempDir()
+	set := legacySetWithNotAffected(t, dir)
+	original, err := os.ReadFile(oraclePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(manifestV2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := filepath.Abs(catalogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oracle scabench.Oracle
+	if err := json.Unmarshal(original, &oracle); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range oracle.Cases {
+		if c.Truth == scabench.TruthAffected {
+			oracle.Cases[i].Truth = scabench.TruthNotAffected // one relation relabelled: a new truth version
+			break
+		}
+	}
+	rewritten, err := json.Marshal(oracle)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A copy of the repository layout around the command, with the oracle where the corpus keeps it.
+	root := t.TempDir()
+	cwd := filepath.Join(root, "cmd", "synapse-benchcore")
+	corpus := filepath.Join(root, "internal", "usecase", "scabench", "corpus")
+	for _, d := range []string{cwd, corpus, filepath.Join(root, "docs", "benchmarks")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(root, "docs", "benchmarks"), "closure-manifest-v2.json", manifest)
+	reachable := filepath.Join(corpus, "oracle.json")
+	t.Chdir(cwd)
+
+	observe := func() []byte {
+		return runOK(t, exitOK, "observe-scabench", "-observations", set, "-manifest", manifestV2Path, "-profile", profile, "-engine", "grype")
+	}
+	place := func(data []byte, mode os.FileMode) {
+		_ = os.Chmod(reachable, 0o600)
+		if err := os.WriteFile(reachable, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(reachable, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place(original, 0o600)
+	baseline := observe()
+	if !bytes.Contains(baseline, []byte("CVE")) && !bytes.Contains(baseline, []byte("findings")) {
+		t.Fatalf("baseline observations look empty: %s", baseline)
+	}
+	place(rewritten, 0o600)
+	if !bytes.Equal(observe(), baseline) {
+		t.Fatal("the adapter's output followed a rewritten oracle")
+	}
+	place(original, 0)
+	if !bytes.Equal(observe(), baseline) {
+		t.Fatal("the adapter's output changed with the oracle unreadable")
+	}
+	_ = os.Chmod(reachable, 0o600)
+	if err := os.Remove(reachable); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(observe(), baseline) {
+		t.Fatal("the adapter's output changed with the oracle absent")
+	}
+
+	truth := func(name string, data []byte) string {
+		oracleFile := writeFile(t, dir, name, data)
+		return writeFile(t, dir, "truth-"+name, runOK(t, exitOK, "truth-from-scabench", "-oracle", oracleFile, "-catalog", catalog, "-profile", profile, "-version", "oracle@same-sbom-linux-20260922"))
+	}
+	frozen, changed := truth("oracle.json", original), truth("oracle-rewritten.json", rewritten)
+	digest := func(path string) string {
+		return strings.TrimSpace(string(runOK(t, exitOK, "digest", "-kind", "truth", "-file", path)))
+	}
+	if digest(frozen) == digest(changed) {
+		t.Fatal("rewriting the oracle did not change the truth version")
+	}
+	receipt := writeFile(t, dir, "receipt.json", runOK(t, exitOK, "receipt", "-manifest", manifestV2Path, "-profile", profile, "-run-key", "isolation", "-commit", "test", "-runner", "go-test"))
+	obs := writeFile(t, dir, "obs.json", baseline)
+	runOK(t, exitOK, "score", "-manifest", manifestV2Path, "-receipt", receipt, "-truth", frozen, "-observations", obs)
+	runOK(t, exitError, "score", "-manifest", manifestV2Path, "-receipt", receipt, "-truth", changed, "-observations", obs)
+	// The adapter step cannot even be handed the oracle.
+	runOK(t, exitUsage, "observe-scabench", "-observations", set, "-manifest", manifestV2Path, "-profile", profile, "-engine", "grype", "-oracle", oraclePath)
+}
+
+// legacySetWithNotAffected is legacySet with every engine also reporting each not-affected relation, so
+// the observations carry findings an oracle-reading adapter would treat differently. Paths are absolute,
+// so the test can run from another directory.
+func legacySetWithNotAffected(t *testing.T, dir string) string {
+	t.Helper()
+	f, err := os.Open(legacySet(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	set, err := scabench.DecodeObservationSet(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	of, err := os.Open(oraclePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = of.Close() }()
+	oracle, err := scabench.DecodeOracle(of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := 0
+	for i, o := range set.Observations {
+		for _, c := range oracle.Cases {
+			if c.TargetID == o.TargetID && c.Truth != scabench.TruthAffected {
+				set.Observations[i].Findings = append(set.Observations[i].Findings, scabench.Finding{Component: c.Component, AdvisoryID: c.AdvisoryID})
+				added++
+			}
+		}
+	}
+	if added == 0 {
+		t.Fatal("the oracle has no not-affected relation to report")
+	}
+	encoded, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := filepath.Abs(writeFile(t, dir, "legacy-with-not-affected.json", encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRevisionTwoSucceedsRevisionOne: revision 2 adds only the oracle-isolation suite, names revision 1's
+// digest, and runs all three control suites.
+func TestRevisionTwoSucceedsRevisionOne(t *testing.T) {
+	open := func(path string) benchcore.ClosureManifest {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		m, err := benchcore.DecodeManifest(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	v1, v2 := open(manifestPath), open(manifestV2Path)
+	if err := benchcore.ValidateSuccession(v1, v2); err != nil {
+		t.Fatal(err)
+	}
+	var controls []benchcore.ControlSuiteResult
+	if err := json.Unmarshal(runOK(t, exitOK, "controls", "-manifest", manifestV2Path), &controls); err != nil || len(controls) != 3 {
+		t.Fatalf("controls = %+v, %v", controls, err)
+	}
+	for _, c := range controls {
+		if !c.Passed {
+			t.Fatalf("%s failed", c.ID)
+		}
+	}
 }

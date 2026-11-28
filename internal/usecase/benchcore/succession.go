@@ -33,6 +33,24 @@ func ValidateSuccession(prev, next ClosureManifest) error {
 			}
 		}
 	}
+	// A control suite validates every scorecard bound to the manifest, so dropping one narrows what a
+	// valid result means, exactly as dropping a profile narrows the scope.
+	for _, before := range prev.ControlSuites {
+		kept := false
+		for _, after := range next.ControlSuites {
+			kept = kept || (after.ID == before.ID)
+		}
+		if kept {
+			continue
+		}
+		disclosed := false
+		for _, change := range next.Supersedes.Changes {
+			disclosed = disclosed || strings.Contains(change, before.ID)
+		}
+		if !disclosed {
+			return fmt.Errorf("%w: control suite %s was removed without being listed in changes", ErrInvalidManifest, before.ID)
+		}
+	}
 	rank := map[string]int{DispositionRequired: 3, DispositionConditional: 2, DispositionOptional: 1}
 	for _, before := range prev.Profiles {
 		after, ok := next.Profile(before.ID)

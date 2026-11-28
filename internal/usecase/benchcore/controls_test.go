@@ -1,6 +1,7 @@
 package benchcore
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,91 @@ func TestScorecardIsInvalidWithoutPassingControls(t *testing.T) {
 	}
 	if card.Validity.Status != "invalid" || card.EngineGrade != GradeUngraded {
 		t.Fatalf("validity %+v grade %s", card.Validity, card.EngineGrade)
+	}
+}
+
+// TestOracleIsolationPassesOnTheFixture: every case keeps its observations byte-identical across a truth
+// change, and every case with a labelled unit scores differently under the swapped truth.
+func TestOracleIsolationPassesOnTheFixture(t *testing.T) {
+	fixture, _, err := KnownOutcomeFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := oracleIsolationOutcomes(fixture)
+	if len(outcomes) == 0 {
+		t.Fatal("no case ran")
+	}
+	for _, o := range outcomes {
+		if !o.Passed {
+			t.Fatalf("%s: %s", o.Name, o.Detail)
+		}
+	}
+}
+
+// TestOracleIsolationAcceptsCellsThatCannotChange: a case whose units all sit in label-independent states
+// (here a failed execution with one positive and one negative) scores the same cells under both labels,
+// and the suite must accept that.
+func TestOracleIsolationAcceptsCellsThatCannotChange(t *testing.T) {
+	fixture, _, err := KnownOutcomeFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var balanced []ControlCase
+	for _, c := range fixture.Cases {
+		if c.ExpectError || len(c.Observations) == 0 || c.Observations[0].State != StateFailed {
+			continue
+		}
+		var units []TruthUnit
+		seen := map[string]bool{}
+		for _, u := range c.Truth.Units {
+			if !seen[u.Label] {
+				seen[u.Label] = true
+				units = append(units, u)
+			}
+		}
+		c.Truth.Units = units
+		balanced = append(balanced, c)
+	}
+	if len(balanced) == 0 {
+		t.Fatal("the fixture has no failed-execution case")
+	}
+	for _, o := range oracleIsolationOutcomes(ControlFixture{Cases: balanced}) {
+		if !o.Passed {
+			t.Fatalf("%s: %s", o.Name, o.Detail)
+		}
+	}
+}
+
+// TestASucceedingRevisionMustDiscloseADroppedControlSuite: dropping a control suite narrows what a valid
+// scorecard means, so it must be listed in the changes like a dropped profile.
+func TestASucceedingRevisionMustDiscloseADroppedControlSuite(t *testing.T) {
+	f, err := os.Open("../../../docs/benchmarks/closure-manifest-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	prev, err := DecodeManifest(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := DigestManifest(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := prev
+	next.Revision = 3
+	next.Supersedes = &Succession{Revision: 2, Digest: digest, ScopeChangeRationale: "wording", Changes: []string{"wording"}}
+	next.ControlSuites = nil
+	for _, suite := range prev.ControlSuites {
+		if suite.ID != ControlOracleIsolation {
+			next.ControlSuites = append(next.ControlSuites, suite)
+		}
+	}
+	if err := ValidateSuccession(prev, next); err == nil {
+		t.Fatal("a revision dropped a control suite without disclosing it")
+	}
+	next.Supersedes.Changes = append(next.Supersedes.Changes, "control suite "+ControlOracleIsolation+" removed")
+	if err := ValidateSuccession(prev, next); err != nil {
+		t.Fatalf("a disclosed removal was refused: %v", err)
 	}
 }

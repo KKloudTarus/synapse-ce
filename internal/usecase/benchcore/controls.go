@@ -21,6 +21,9 @@ const (
 	// ControlIdentityInvariance checks that renaming the engine and reordering the observations and
 	// truth units changes no cell.
 	ControlIdentityInvariance = "benchcore-identity-invariance"
+	// ControlOracleIsolation keeps the observations fixed and changes only the oracle: the normalized
+	// observations must stay byte-identical while the cells follow the new truth version.
+	ControlOracleIsolation = "benchcore-oracle-isolation"
 )
 
 //go:embed controls/known-outcome-v1.json
@@ -108,6 +111,12 @@ func RunControlSuites(m ClosureManifest) ([]ControlSuiteResult, []ControlReceipt
 	var results []ControlSuiteResult
 	var receipts []ControlReceipt
 	for _, suite := range m.ControlSuites {
+		// Each suite gets its own decoded fixture: the cases hold maps and slices, and a scorer that
+		// changed them in one suite must not hand the next suite already-changed inputs.
+		fixture, _, err := KnownOutcomeFixture()
+		if err != nil {
+			return nil, nil, err
+		}
 		receipt := ControlReceipt{SuiteID: suite.ID, Version: suite.Version, FixtureDigest: fixtureDigest}
 		switch {
 		case suite.FixtureDigest != fixtureDigest || suite.ExpectedOutcomeDigest != expectedDigest:
@@ -116,6 +125,8 @@ func RunControlSuites(m ClosureManifest) ([]ControlSuiteResult, []ControlReceipt
 			receipt.Outcomes = knownOutcomes(fixture)
 		case suite.ID == ControlIdentityInvariance && suite.Version == fixture.Version:
 			receipt.Outcomes = invarianceOutcomes(fixture)
+		case suite.ID == ControlOracleIsolation && suite.Version == fixture.Version:
+			receipt.Outcomes = oracleIsolationOutcomes(fixture)
 		default:
 			receipt.Outcomes = []ControlCaseOutcome{{Name: "suite", Detail: "no runner for " + suite.ID + "@" + suite.Version}}
 		}
@@ -186,4 +197,82 @@ func invarianceOutcomes(f ControlFixture) []ControlCaseOutcome {
 		out = append(out, ControlCaseOutcome{Name: c.Name, Passed: true})
 	}
 	return out
+}
+
+// oracleIsolationOutcomes scores each case against its truth and against a second truth version whose
+// positive and negative labels are swapped. The normalized observations must be byte-identical before
+// and after both scorings, so nothing on the scoring side reads the oracle into them. And the swap must
+// have exactly its implied effect on every cell, in both counting modes: true positives trade places with
+// false positives and false negatives with true negatives, while every label-independent state (unknown,
+// unsupported, incomplete, abstained, failed, unmatched) stays put. A scorer that ignored labels, or let
+// them leak into another state, fails.
+func oracleIsolationOutcomes(f ControlFixture) []ControlCaseOutcome {
+	out := make([]ControlCaseOutcome, 0, len(f.Cases))
+	for _, c := range f.Cases {
+		if c.ExpectError {
+			continue
+		}
+		before, err := DigestObservations(c.Observations)
+		if err != nil {
+			out = append(out, ControlCaseOutcome{Name: c.Name, Detail: err.Error()})
+			continue
+		}
+		swapped := c.Truth
+		swapped.Version = c.Truth.Version + "+swapped"
+		swapped.Units = make([]TruthUnit, len(c.Truth.Units))
+		for i, u := range c.Truth.Units {
+			switch u.Label {
+			case LabelPositive:
+				u.Label = LabelNegative
+			case LabelNegative:
+				u.Label = LabelPositive
+			}
+			swapped.Units[i] = u
+		}
+		original, errOriginal := Score(ScoringInput{Truth: c.Truth, Observations: c.Observations, Capabilities: c.Capabilities})
+		changed, errSwapped := Score(ScoringInput{Truth: swapped, Observations: c.Observations, Capabilities: c.Capabilities})
+		after, errAfter := DigestObservations(c.Observations)
+		switch {
+		case errOriginal != nil || errSwapped != nil || errAfter != nil:
+			out = append(out, ControlCaseOutcome{Name: c.Name, Detail: fmt.Sprint(errors.Join(errOriginal, errSwapped, errAfter))})
+		case before != after:
+			out = append(out, ControlCaseOutcome{Name: c.Name, Detail: "scoring changed the normalized observations"})
+		case !reflect.DeepEqual(swapCells(original, swapped, c.Capabilities), changed):
+			out = append(out, ControlCaseOutcome{Name: c.Name, Detail: fmt.Sprintf("the swapped truth scored %+v, want %+v", changed, swapCells(original, swapped, c.Capabilities))})
+		default:
+			out = append(out, ControlCaseOutcome{Name: c.Name, Passed: true})
+		}
+	}
+	return out
+}
+
+// swapCells is what cells must become when every positive and negative label is swapped: classification
+// trades places, the positives are those of the swapped truth, and nothing else moves.
+func swapCells(cells []CellMetrics, swapped TruthSet, capabilities []string) []CellMetrics {
+	supported := map[string]bool{}
+	for _, kind := range capabilities {
+		supported[kind] = true
+	}
+	positives := map[string]int{}
+	for _, u := range swapped.Units {
+		if u.Label == LabelPositive {
+			positives[u.UnitKind]++
+		}
+	}
+	out := make([]CellMetrics, len(cells))
+	for i, cell := range cells {
+		assessedPositives := 0
+		if supported[cell.UnitKind] {
+			assessedPositives = positives[cell.UnitKind]
+		}
+		out[i] = CellMetrics{UnitKind: cell.UnitKind, EndToEnd: swapCounts(cell.EndToEnd, positives[cell.UnitKind]), AssessedOnly: swapCounts(cell.AssessedOnly, assessedPositives)}
+	}
+	return out
+}
+
+func swapCounts(c Counts, positives int) Counts {
+	c.Positives = positives
+	c.TruePositives, c.FalsePositives = c.FalsePositives, c.TruePositives
+	c.FalseNegatives, c.TrueNegatives = c.TrueNegatives, c.FalseNegatives
+	return c
 }
