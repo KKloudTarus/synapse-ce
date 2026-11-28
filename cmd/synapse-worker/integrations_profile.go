@@ -31,9 +31,12 @@ func workerMaintenanceResource(cfg config.Config) string {
 		return cfg.LeaderResource + "-worker-integrations-maintenance"
 	case config.WorkerProfileLifecycle:
 		return cfg.LeaderResource + "-worker-lifecycle-maintenance"
+	case config.WorkerProfileControl:
+		// The control role campaigns for its own dedicated lease (#1559 section 4). Sharing the legacy
+		// lease would let a leader with a different task set win it. A cutover stops every legacy owner
+		// before it enables control, so the two leases never run the same singleton at once.
+		return cfg.LeaderResource + "-worker-control-maintenance"
 	default:
-		// control shares the all profile's lease: it owns the same singletons, so during a cutover from
-		// all to control only one of them runs each singleton.
 		return cfg.LeaderResource + "-worker-maintenance"
 	}
 }

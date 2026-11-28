@@ -12,8 +12,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Worker roles `control` and `execution` (#1559).** `SYNAPSE_WORKER_PROFILE=control` claims every
   data-only queue kind (integrations, assessment lifecycle, ownership routing, notifications,
   vulnerability intelligence) and runs the control singletons, including the agent session reconciler,
-  the approval sweeper, both stale-work sweepers, the accuracy regression and SIEM export, under the
-  `all` profile's lease, so a cutover between the two never runs a singleton twice; it starts without
+  the approval sweeper, both stale-work sweepers, the accuracy regression and SIEM export, under its own
+  `-worker-control-maintenance` lease; stop the legacy worker profiles before starting it, since the
+  two leases do not exclude each other. It starts without
   a sandbox or egress-grant credentials, as the other data-only profiles now also do, and the Helm
   chart renders every data-only profile without the grant token, the broker socket or the sandbox
   startup probe. `execution` claims only the kinds that run a tool, runs no singleton and campaigns for
