@@ -315,3 +315,16 @@ func TestBuildDeduplicatesRootAndCodeQualityFinding(t *testing.T) {
 		t.Fatalf("analysis=%+v", analysis)
 	}
 }
+
+// TestBuildRefusesAnUnknownSourceBackend: a reader selects the store by this value, so only the known
+// backends are recorded (#1559).
+func TestBuildRefusesAnUnknownSourceBackend(t *testing.T) {
+	for _, backend := range []string{"", SourceBackendLocal, SourceBackendObject} {
+		if _, err := Build(Input{ID: "a", TenantID: "t", ProjectID: "p", SourceBackend: backend}); err != nil {
+			t.Fatalf("%q: %v", backend, err)
+		}
+	}
+	if _, err := Build(Input{ID: "a", TenantID: "t", ProjectID: "p", SourceBackend: "nfs"}); err == nil {
+		t.Fatal("an unknown source backend was recorded")
+	}
+}

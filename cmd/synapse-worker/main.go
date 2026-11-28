@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sourcestore"
+
 	// Messages and digests render in the tenant's IANA time zone (#1359, #1365). Embedding the
 	// database keeps that independent of whether the runtime image ships /usr/share/zoneinfo.
 	_ "time/tzdata"
@@ -56,11 +58,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sandbox"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/scmdecoration"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/signing"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceartifact"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceupload"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/timestamp"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/toolrunner"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/enry"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitdiff"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gobinreach"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/license"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensemeta"
@@ -712,6 +714,19 @@ func main() {
 		log.Error("project analysis recording init failed", "err", err)
 		os.Exit(1)
 	}
+	// With SYNAPSE_PROJECT_SOURCE_STORE=object the worker captures source and the comparison base into the
+	// object store the API reads; with local it captures nothing, since the API cannot read its disk.
+	recorderSources, recorderSourceErr := projectcompose.NewSourceStores(cfg, sourceObjects, false)
+	if recorderSourceErr != nil {
+		log.Error("project source store init failed", "err", recorderSourceErr)
+		os.Exit(1)
+	}
+	if recorderSources.Writer != nil {
+		recorder.SetSourceArtifactStore(recorderSources.Writer)
+		scaService.SetProjectSourceArtifactStore(recorderSources.Writer)
+		scaService.SetProjectComparisonSource(&gitdiff.ComparisonSource{})
+		log.Info("project source capture ENABLED", "store", recorderSources.Writer.Backend())
+	}
 	scaService.SetProjectSourceProjects(recorderProjects)
 	scaService.SetProjectAnalysisRecorder(recorder)
 	scaService.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
@@ -1269,7 +1284,14 @@ func main() {
 			os.Exit(1)
 		}
 		cloudSvc.SetAttributor(attributor)
-		expectations, cerr := cspm.NewExpectationSource(repo, postgres.NewProjectAnalysisStore(pool), sourceartifact.New(cfg.ProjectSourceArtifactDir, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes))
+		// Expectations read each analysis's source from the backend it records: the object store, or the
+		// local directory when this worker shares it with the API (a single-host install).
+		expectationSources, sourceErr := projectcompose.NewSourceStores(cfg, sourceObjects, true)
+		if sourceErr != nil {
+			log.Error("CSPM expectation source stores init failed", "err", sourceErr)
+			os.Exit(1)
+		}
+		expectations, cerr := cspm.NewExpectationSource(repo, postgres.NewProjectAnalysisStore(pool), sourcestore.New(expectationSources.Readers...))
 		if cerr != nil {
 			log.Error("CSPM expectation source init failed", "err", cerr)
 			os.Exit(1)

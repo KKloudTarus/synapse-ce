@@ -24,7 +24,9 @@ type ProjectSourceArtifactPublisher interface {
 	PublishArchive(ctx context.Context, tenantID, projectID shared.ID, analysisID string, writer projectanalysis.SourceWriter, allowedPaths []string, src io.Reader) (projectanalysis.SourceCapture, error)
 	// DiscardPublished removes only the v2 artifact claimed by PublishArchive. It is a narrow
 	// compensation hook for a failed DB+audit commit and must not delete legacy capture paths.
-	DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID string) error
+	// It removes the capture only while its manifest still has manifestDigest, so it never deletes a
+	// capture another publication committed.
+	DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID, manifestDigest string) error
 }
 
 // ProjectAnalysisSourceAtomicMutator combines source attachment and its audit entry in one durable

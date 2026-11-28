@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sourcestore"
+
 	// The tenant settings API validates IANA time zones (#1359). Embedding the database keeps that
 	// independent of whether the runtime image ships /usr/share/zoneinfo.
 	_ "time/tzdata"
@@ -97,7 +99,6 @@ import (
 	syslogtls "github.com/KKloudTarus/synapse-ce/internal/infrastructure/siem/syslog"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/signing"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/slackapi"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceartifact"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceupload"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/teamsbot"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/timestamp"
@@ -2504,17 +2505,32 @@ func main() {
 	scaService.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
 	projectService.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
 	scaService.SetLogger(log)
-	sourceArtifacts := sourceartifact.New(cfg.ProjectSourceArtifactDir, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes)
-	sourceArtifacts.SetRetention(cfg.ProjectSourceRetention)
-	projectService.SetSourceArtifactStore(sourceArtifacts)
-	scaService.SetProjectSourceArtifactStore(sourceArtifacts)
+	// Captured source is written where SYNAPSE_PROJECT_SOURCE_STORE says and read from whichever backend
+	// each analysis records, so captures stay readable across a move (#1559 section 3).
+	sourceStores, sourceErr := projectcompose.NewSourceStores(cfg, sourceObjects, true)
+	if sourceErr != nil {
+		log.Error("project source store init failed", "err", sourceErr)
+		os.Exit(1)
+	}
+	projectService.SetSourceArtifactStore(sourceStores.Writer)
+	for _, reader := range sourceStores.Readers {
+		projectService.AddSourceArtifactReader(reader)
+	}
+	scaService.SetProjectSourceArtifactStore(sourceStores.Writer)
 	scaService.SetProjectComparisonSource(&gitdiff.ComparisonSource{})
 	if cfg.ProjectSourceRetention > 0 {
-		if err := sourceArtifacts.CleanupExpired(context.Background(), time.Now().Add(-cfg.ProjectSourceRetention)); err != nil {
-			log.Warn("source artifact retention cleanup failed", "err", err)
+		// The object sweep lists every capture, so startup does not wait for it.
+		for _, reader := range sourceStores.Readers {
+			reader := reader
+			// topology: exempt=one-shot startup retention sweep of captured source; no loop
+			go func() {
+				if err := reader.CleanupExpired(context.Background(), time.Now().Add(-cfg.ProjectSourceRetention)); err != nil {
+					log.Warn("source artifact retention cleanup failed", "backend", reader.Backend(), "err", err)
+				}
+			}()
 		}
 	}
-	log.Info("immutable project source capture ENABLED", "retention", cfg.ProjectSourceRetention)
+	log.Info("immutable project source capture ENABLED", "store", sourceStores.Writer.Backend(), "retention", cfg.ProjectSourceRetention)
 	router.SetProjects(projectService)
 	// Source-control connectors: tenant-scoped git-host + PAT bindings so a server-initiated scan can
 	// clone a PRIVATE repository. The same store is the acquirer's clone-time credential resolver.
@@ -2901,7 +2917,7 @@ func main() {
 					cerr = aerr
 				} else {
 					cspmSvc.SetAttributor(attributor)
-					expectationSource, eerr := cspm.NewExpectationSource(repo, projectAnalysisStore, sourceArtifacts)
+					expectationSource, eerr := cspm.NewExpectationSource(repo, projectAnalysisStore, sourcestore.New(sourceStores.Readers...))
 					if eerr != nil {
 						cerr = eerr
 					} else {

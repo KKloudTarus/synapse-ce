@@ -96,12 +96,15 @@ type Analysis struct {
 	// before the import route was a server analysis.
 	Origin Origin `json:"origin,omitempty"`
 	// CI is the pipeline's own account of the run, present only for OriginCI.
-	CI                 *CIContext                        `json:"ci,omitempty"`
-	SourceRef          string                            `json:"source_ref,omitempty"`
-	SourceCommit       string                            `json:"source_commit,omitempty"`
-	SourceRevision     SourceRevision                    `json:"source_revision,omitempty"`
-	Capabilities       SourceCapabilities                `json:"capabilities,omitempty"`
-	SourceManifest     SourceManifest                    `json:"source_manifest,omitempty"`
+	CI             *CIContext         `json:"ci,omitempty"`
+	SourceRef      string             `json:"source_ref,omitempty"`
+	SourceCommit   string             `json:"source_commit,omitempty"`
+	SourceRevision SourceRevision     `json:"source_revision,omitempty"`
+	Capabilities   SourceCapabilities `json:"capabilities,omitempty"`
+	SourceManifest SourceManifest     `json:"source_manifest,omitempty"`
+	// SourceBackend is the storage that holds SourceManifest's bytes. It is storage metadata, separate
+	// from the analysis's server or CI provenance, and empty for analyses that predate it (local).
+	SourceBackend      string                            `json:"source_backend,omitempty"`
 	Comparison         Comparison                        `json:"comparison,omitempty"`
 	FileChanges        []FileChange                      `json:"file_changes,omitempty"`
 	Annotations        []Annotation                      `json:"annotations,omitempty"`
@@ -191,6 +194,7 @@ type Input struct {
 	SourceRevision           SourceRevision
 	Capabilities             SourceCapabilities
 	SourceManifest           SourceManifest
+	SourceBackend            string
 	Comparison               Comparison
 	FileChanges              []FileChange
 	Annotations              []Annotation
@@ -214,6 +218,11 @@ type Input struct {
 
 // Build returns one immutable snapshot and evaluates the built-in gate at creation.
 func Build(in Input) (Analysis, error) {
+	switch in.SourceBackend {
+	case "", SourceBackendLocal, SourceBackendObject:
+	default:
+		return Analysis{}, fmt.Errorf("unknown source backend %q", in.SourceBackend)
+	}
 	if in.Coupling != nil {
 		if err := in.Coupling.Validate(); err != nil {
 			return Analysis{}, fmt.Errorf("invalid coupling report: %w", err)
@@ -296,7 +305,7 @@ func Build(in Input) (Analysis, error) {
 		ID: in.ID, TenantID: in.TenantID.String(), ProjectID: in.ProjectID.String(),
 		ProjectKey: in.ProjectKey, CreatedAt: in.CreatedAt, Origin: origin, CI: in.CI, SourceRef: in.SourceRef,
 		SourceCommit: in.SourceCommit, SourceRevision: in.SourceRevision,
-		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations,
+		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, SourceBackend: in.SourceBackend, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations,
 		Measures: measures, Gate: gate,
 		GateInfo: GateInfo{Key: gateDef.Key, Name: gateName, Source: gateSource}, Issues: counts,
 		InternalIssues: issues, NewCode: NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}},
@@ -601,4 +610,12 @@ func subtractCounts(current, previous Counts) Counts {
 		}
 	}
 	return out
+}
+
+// SourceBackendOrLocal is the backend a reader must use for this analysis's source.
+func (a Analysis) SourceBackendOrLocal() string {
+	if a.SourceBackend == "" {
+		return SourceBackendLocal
+	}
+	return a.SourceBackend
 }

@@ -136,7 +136,9 @@ func (m *MinIO) CreateObject(ctx context.Context, key string, src io.Reader, siz
 	opts := minio.PutObjectOptions{ContentType: "application/octet-stream"}
 	opts.SetMatchETagExcept("*")
 	if _, err := m.client.PutObject(ctx, m.bucket, key, src, size, opts); err != nil {
-		if minio.ToErrorResponse(err).Code == "PreconditionFailed" {
+		// PreconditionFailed when the key exists; ConditionalRequestConflict (409) when another conditional
+		// write to the key is in flight. Either way this writer did not create it.
+		if code := minio.ToErrorResponse(err).Code; code == "PreconditionFailed" || code == "ConditionalRequestConflict" {
 			return shared.ErrConflict
 		}
 		return fmt.Errorf("create object: %w", err)

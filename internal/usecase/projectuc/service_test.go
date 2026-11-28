@@ -611,3 +611,5 @@ func TestRecordProjectAnalysisSnapshotFiltersNonRuleFindings(t *testing.T) {
 		t.Fatalf("snapshot RemediationEffortMinutes=%d, want 5", root.Counters.RemediationEffortMinutes)
 	}
 }
+
+func (*cleanupArtifactStore) Backend() string { return "local" }

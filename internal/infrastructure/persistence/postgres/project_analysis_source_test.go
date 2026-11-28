@@ -70,6 +70,7 @@ func TestProjectAnalysisSourceAttachmentIsCreateOnlyAndAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	capture := sourceAttachmentFixture(now)
+	capture.Backend = projectanalysis.SourceBackendObject
 	audit := sourceAttachmentAudit(analysisID, capture)
 	if err := store.AttachSourceWithAudit(ctx, tenantID, projectID, analysisID, capture, audit); err != nil {
 		t.Fatal(err)
@@ -80,6 +81,9 @@ func TestProjectAnalysisSourceAttachmentIsCreateOnlyAndAudited(t *testing.T) {
 	}
 	if !got.Capabilities.Source.Available || !got.Capabilities.Highlighting.Available || got.SourceManifest.Digest != capture.Manifest.Digest {
 		t.Fatalf("source attachment not persisted: %+v", got.SourceManifest)
+	}
+	if got.SourceBackend != projectanalysis.SourceBackendObject {
+		t.Fatalf("attached source backend = %q, want the backend that holds the bytes (#1559)", got.SourceBackend)
 	}
 	// Late source publication must not manufacture diff capabilities.
 	if got.Capabilities.Comparison.Available || got.Capabilities.UnifiedDiff.Available || got.Capabilities.SplitDiff.Available {

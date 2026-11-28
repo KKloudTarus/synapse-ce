@@ -182,7 +182,10 @@ type Config struct {
 	EngagementSourceDir string
 	// ProjectSourceArtifactDir retains immutable, analysis-owned Code source snapshots.
 	// It must be operator-owned; source contents are never fetched again at read time.
-	ProjectSourceArtifactDir      string
+	ProjectSourceArtifactDir string
+	// ProjectSourceStore is where new captures are written: "local" (ProjectSourceArtifactDir) or
+	// "object" (the object store, under the project-source/ prefix). Captures in either are read back.
+	ProjectSourceStore            string
 	ProjectSourceRetention        time.Duration
 	ProjectAnalysisShortLivedKeep int
 	ProjectSourceMaxFileBytes     int64
@@ -953,6 +956,7 @@ func Load() Config {
 		ProjectUploadDir:               getenv("SYNAPSE_PROJECT_UPLOAD_DIR", "data/project-uploads"),
 		EngagementSourceDir:            engagementSourceDir(),
 		ProjectSourceArtifactDir:       projectSourceArtifactDir(),
+		ProjectSourceStore:             normalizeEnv(getenv("SYNAPSE_PROJECT_SOURCE_STORE", ProjectSourceStoreLocal)),
 		ProjectSourceRetention:         getduration("SYNAPSE_PROJECT_SOURCE_RETENTION", 90*24*time.Hour),
 		ProjectAnalysisShortLivedKeep:  getint("SYNAPSE_PROJECT_ANALYSIS_SHORTLIVED_KEEP", 20),
 		ProjectSourceMaxFileBytes:      getint64("SYNAPSE_PROJECT_SOURCE_MAX_FILE_BYTES", 2<<20),
@@ -1509,6 +1513,22 @@ func (p WorkerProfile) DataOnly() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// Project source stores.
+const (
+	ProjectSourceStoreLocal  = "local"
+	ProjectSourceStoreObject = "object"
+)
+
+// ValidateProjectSourceStore refuses an unknown SYNAPSE_PROJECT_SOURCE_STORE.
+func (c Config) ValidateProjectSourceStore() error {
+	switch c.ProjectSourceStore {
+	case ProjectSourceStoreLocal, ProjectSourceStoreObject:
+		return nil
+	default:
+		return fmt.Errorf("SYNAPSE_PROJECT_SOURCE_STORE must be %q or %q (got %q)", ProjectSourceStoreLocal, ProjectSourceStoreObject, c.ProjectSourceStore)
 	}
 }
 

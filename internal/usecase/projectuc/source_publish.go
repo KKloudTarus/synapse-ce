@@ -105,7 +105,7 @@ func (s *Service) PublishSource(ctx context.Context, in PublishSourceInput) (pro
 		// The mutator may fail because the request context itself expired. Compensation must still
 		// get a short bounded opportunity to remove the artifact that this call just published.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourcePublishCompensationTimeout)
-		cleanupErr := publisher.DiscardPublished(cleanupCtx, in.TenantID, project.ID, analysis.ID)
+		cleanupErr := publisher.DiscardPublished(cleanupCtx, in.TenantID, project.ID, analysis.ID, capture.Manifest.Digest)
 		cancel()
 		if cleanupErr != nil {
 			return projectanalysis.SourceManifest{}, errors.Join(err, fmt.Errorf("rollback published artifact: %w", cleanupErr))

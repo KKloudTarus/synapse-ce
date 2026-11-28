@@ -264,3 +264,23 @@ func mustProjectID(t *testing.T, svc *Service) string {
 	}
 	return p.ID.String()
 }
+
+// TestImportAnalysisIgnoresAClaimedSourceCapture: source reaches a CI analysis only through PublishSource,
+// so a capture the payload claims (availability, manifest, backend) is dropped (#1559).
+func TestImportAnalysisIgnoresAClaimedSourceCapture(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, _ := newImportService(t)
+	result := pipelineResult()
+	result.SourceCapture = &projectanalysis.SourceCapture{
+		Capabilities: projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}},
+		Manifest:     projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: "main.go", Available: true, Digest: strings.Repeat("a", 64)}}},
+		Backend:      "attacker-chosen",
+	}
+	analysis, err := svc.ImportAnalysis(ctx, "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", Result: result})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if analysis.Capabilities.Source.Available || analysis.SourceBackend != "" || len(analysis.SourceManifest.Files) != 0 {
+		t.Fatalf("a claimed capture was recorded: capabilities=%+v backend=%q files=%d", analysis.Capabilities.Source, analysis.SourceBackend, len(analysis.SourceManifest.Files))
+	}
+}
