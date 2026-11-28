@@ -86,6 +86,10 @@ func NewService(store ports.ApprovalStore, audit ports.AuditLogger, clock ports.
 // (resume path), that decision is returned. Otherwise: auto-approvable → approved + audited;
 // else enqueued and returned PENDING (the orchestrator suspends; a human Decides).
 func (s *Service) Request(ctx context.Context, p agent.ProposedAction) (agent.ApprovalDecision, error) {
+	if p.ProposedAt.IsZero() {
+		// The timeout window starts at ProposedAt; a proposal without one would be expired on arrival.
+		p.ProposedAt = s.clock.Now()
+	}
 	if s.notifications != nil {
 		return s.requestWithNotifications(ctx, p)
 	}
@@ -195,6 +199,11 @@ func (s *Service) Decide(ctx context.Context, human string, actionID shared.ID, 
 	if human == "" || shared.IsMachineActor(human) {
 		return agent.ApprovalDecision{}, fmt.Errorf("%w: a decision must be attributed to an authenticated human", shared.ErrForbidden)
 	}
+	if expired, err := s.expireIfLate(ctx, actionID); err != nil {
+		return agent.ApprovalDecision{}, err
+	} else if expired {
+		return agent.ApprovalDecision{}, fmt.Errorf("%w: the approval window closed; the action was denied on timeout", shared.ErrConflict)
+	}
 	state := agent.ApprovalApproved
 	if !approve {
 		state = agent.ApprovalDenied
@@ -213,6 +222,37 @@ func (s *Service) Decide(ctx context.Context, human string, actionID shared.ID, 
 		return agent.ApprovalDecision{}, err
 	}
 	return out, nil
+}
+
+// expireIfLate records the fail-closed timeout of a pending action whose window has closed, so a late
+// human decision can never approve it even when the sweeper has not run yet. It reports whether the
+// action is now timed out.
+func (s *Service) expireIfLate(ctx context.Context, actionID shared.ID) (bool, error) {
+	if s.timeout <= 0 {
+		return false, nil
+	}
+	action, current, err := s.store.Get(ctx, actionID)
+	if err != nil {
+		return false, nil // the decision path reports a missing action
+	}
+	if current.State != agent.ApprovalPending && current.State != "" {
+		return current.State == agent.ApprovalTimeout, nil
+	}
+	now := s.clock.Now()
+	if now.Sub(action.ProposedAt) < s.timeout {
+		return false, nil
+	}
+	dec := agent.ApprovalDecision{ActionID: actionID, State: agent.ApprovalTimeout, Reason: "approval timed out (fail-closed)", DecidedAt: now}
+	if _, err := s.timeoutDecision(ctx, dec); err != nil && !errors.Is(err, shared.ErrConflict) {
+		return false, err
+	}
+	if s.resume != nil {
+		if rerr := s.resume(ctx, action.SessionID, action.ID); rerr != nil {
+			slog.Warn("approval: resume-on-timeout enqueue failed; reconciler will retry",
+				"session", action.SessionID.String(), "action", action.ID.String(), "err", rerr)
+		}
+	}
+	return true, nil
 }
 
 // decide writes the decision and its audit record. Both statements land on the caller's bound
