@@ -403,6 +403,18 @@ Historical Code reads are analysis-scoped and private-cacheable. Source and diff
 
 For `docker run`, mount durable storage at the image's configured artifact path (the API image uses `/project-source-artifacts`): `--mount type=volume,source=synapse-project-source-artifacts,target=/project-source-artifacts`. Removing that volume permanently removes retained historical Code source and diffs.
 
+### Moving retained source to the object store
+
+Switching `SYNAPSE_PROJECT_SOURCE_STORE` to `object` changes where new captures go. Captures already on the local volume stay there, and the API keeps reading them from it. `synapse-source-backfill` moves them:
+
+1. Deploy API and worker binaries that read both backends. That binary is the rollback floor; an older one cannot read an analysis that names the object backend.
+2. Give the backfill the API's environment: `SYNAPSE_DB_DSN`, the object store settings, `SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR` with the local volume mounted, and the same `SYNAPSE_PROJECT_SOURCE_RETENTION`. Without `SYNAPSE_BLOB_ENDPOINT`, the object store is a directory: set `SYNAPSE_ENGAGEMENT_SOURCE_DIR` to the API's and mount it, or the command refuses to run.
+3. Run `synapse-source-backfill -dry-run`. It lists, per tenant, each analysis whose source is available and still on the local volume, as `pending`, or as `expired` when it is past retention. An analysis no rerun can move, such as one whose payload predates the tenant column, is `skipped` with its reason; the API cannot serve it from either backend.
+4. Run `synapse-source-backfill -actor <operator>`. For each analysis it copies the head and base captures the analysis records, checks every local blob against the recorded digest and size, reads every copied blob back, and then switches the analysis to the object backend under compare-and-set, with a `project.source.relocate` audit entry in the same transaction.
+5. Rerun until it exits `0`. Exit status `2` means some analyses can still move; each output line names one analysis with a fixed reason such as `local_missing`, `integrity`, or `transient`.
+
+The backfill never deletes or changes the local volume, so a rerun is safe and the local bytes remain for the rollback window. It does not copy a capture past retention: the local sweep removes it on the same clock. A copy expires on the clock of its analysis (or of its later source publication), so moving it does not extend retention beyond that. Keep the local volume mounted on the API until a dry run exits `0` and the rollback window has passed.
+
 ## Fleet attack paths
 
 Attack paths are available when `SYNAPSE_FLEET_ASSETS_ENABLED=true`. They correlate the tenant's

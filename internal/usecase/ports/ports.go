@@ -371,6 +371,19 @@ type ObjectLister interface {
 	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
 }
 
+// ObjectWalker streams stored objects under a key prefix in byte-wise key order, as S3 lists them,
+// starting after the key startAfter, without holding the listing in memory. fn's error stops the walk
+// and is returned.
+type ObjectWalker interface {
+	WalkObjects(ctx context.Context, prefix, startAfter string, fn func(ObjectInfo) error) error
+}
+
+// ObjectBatchDeleter removes many objects in few requests (S3 multi-object delete). A key that does not
+// exist is not an error.
+type ObjectBatchDeleter interface {
+	DeleteObjects(ctx context.Context, keys []string) error
+}
+
 // ObjectCreator stores an object only if its key is unused, and returns shared.ErrConflict otherwise, so
 // two writers racing for one key have exactly one winner.
 type ObjectCreator interface {

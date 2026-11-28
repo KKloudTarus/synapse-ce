@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -200,7 +201,21 @@ func TestMinIOCreateObjectAndListAgainstAServer(t *testing.T) {
 	if string(data) != "one" {
 		t.Fatalf("the first writer's bytes were replaced: %q", data)
 	}
-	for _, object := range listed {
-		_ = store.DeleteObject(ctx, object.Key)
+	var walked []string
+	if err := store.WalkObjects(ctx, prefix, prefix+"a", func(object ports.ObjectInfo) error {
+		walked = append(walked, object.Key)
+		return nil
+	}); err != nil || len(walked) != 1 || walked[0] != prefix+"b/c" {
+		t.Fatalf("walk after the first key = %v, %v", walked, err)
+	}
+	stop := errors.New("stop")
+	if err := store.WalkObjects(ctx, prefix, "", func(ports.ObjectInfo) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("walk stopped by fn = %v", err)
+	}
+	if err := store.DeleteObjects(ctx, []string{prefix + "a", prefix + "b/c", prefix + "never-written"}); err != nil {
+		t.Fatalf("batch delete = %v", err)
+	}
+	if left, err := store.ListObjects(ctx, prefix); err != nil || len(left) != 0 {
+		t.Fatalf("after batch delete = %+v, %v", left, err)
 	}
 }

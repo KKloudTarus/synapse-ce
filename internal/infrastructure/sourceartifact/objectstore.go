@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,10 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
+
+// errBlobMissing is the integrity failure of a manifest whose blob is absent, distinguished so a relocation
+// rerun can write it again.
+var errBlobMissing = fmt.Errorf("%w: source blob is missing", projectanalysis.ErrSourceIntegrity)
 
 // maxManifestBytes bounds a manifest read; a manifest lists at most maxFiles entries.
 const maxManifestBytes = int64(64 << 20)
@@ -47,6 +52,9 @@ type Objects struct {
 	retention   time.Duration
 	// sweepFailed receives the error of a background retention sweep; nil drops it.
 	sweepFailed func(error)
+	// sweepCursor is where the next sweep resumes, after the last capture a sweep settled; guarded by
+	// cleanupMu. Empty starts from the beginning.
+	sweepCursor string
 }
 
 var _ ports.ProjectSourceArtifactStore = (*Objects)(nil)
@@ -271,23 +279,9 @@ func (o *Objects) load(ctx context.Context, tenantID, projectID shared.ID, analy
 				return nil, file, ErrNotRetained
 			}
 		}
-		if !validDigest(file.Digest) {
-			return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceIntegrity
-		}
-		compressed, err := o.read(ctx, base+"blobs/"+file.Digest+".gz", o.limits.maxFileBytes*2+(1<<20))
-		if errors.Is(err, shared.ErrNotFound) {
-			return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceIntegrity
-		}
+		data, err := o.readBlob(ctx, base, file)
 		if err != nil {
 			return nil, projectanalysis.SourceFile{}, err
-		}
-		data, err := gunzipBytes(compressed, o.limits.maxFileBytes)
-		if err != nil {
-			return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceIntegrity
-		}
-		digest := sha256.Sum256(data)
-		if hex.EncodeToString(digest[:]) != file.Digest || int64(len(data)) != file.Bytes {
-			return nil, projectanalysis.SourceFile{}, ErrIntegrity
 		}
 		return data, file, nil
 	}
@@ -310,28 +304,127 @@ func (o *Objects) DeleteProject(ctx context.Context, tenantID, projectID shared.
 	return o.deletePrefix(ctx, o.projectKey(tenantID, projectID))
 }
 
-// CleanupExpired removes each analysis capture whose newest object is older than before. A capture that
-// died before its manifest was written is removed the same way once it is old enough.
+// CleanupExpired removes each analysis capture whose newest object is older than before, or, for a
+// capture the backfill relocated, whose source was first retained before it. A capture that died before
+// its manifest was written is removed the same way once it is old enough.
+//
+// The objects of one capture are contiguous in key order, so the sweep streams the listing and settles
+// each capture when its prefix ends: memory stays O(1) in the store's size. A sweep cut short by its
+// context resumes after the last capture it settled, so a store too large for one sweep is still covered
+// across several.
 func (o *Objects) CleanupExpired(ctx context.Context, before time.Time) error {
-	objects, err := o.lister.ListObjects(ctx, o.root())
-	if err != nil {
-		return fmt.Errorf("list source artifacts: %w", err)
+	o.cleanupMu.Lock()
+	startAfter := o.sweepCursor
+	o.cleanupMu.Unlock()
+	var (
+		group      captureAge
+		deleteErrs []error
+	)
+	// settle decides the capture whose objects just ended. A capture that cannot be deleted is reported
+	// and passed over, so one stuck capture never stops the sweep; the next full pass tries it again.
+	settle := func() {
+		if group.prefix == "" {
+			return
+		}
+		if group.expiredBefore(before) {
+			if err := o.deletePrefix(ctx, group.prefix); err != nil {
+				deleteErrs = append(deleteErrs, err)
+			}
+		}
+		o.cleanupMu.Lock()
+		o.sweepCursor = afterPrefix(group.prefix)
+		o.cleanupMu.Unlock()
+		group = captureAge{}
 	}
-	newest := map[string]time.Time{}
-	for _, object := range objects {
+	err := o.walk(ctx, o.root(), startAfter, func(object ports.ObjectInfo) error {
 		analysis := analysisPrefix(o.root(), object.Key)
 		if analysis == "" {
-			continue
+			return nil
 		}
-		if object.Modified.After(newest[analysis]) {
-			newest[analysis] = object.Modified
-		}
-	}
-	for analysis, at := range newest {
-		if at.Before(before) {
-			if err := o.deletePrefix(ctx, analysis); err != nil {
+		if analysis != group.prefix {
+			settle()
+			if err := ctx.Err(); err != nil {
 				return err
 			}
+			group.prefix = analysis
+		}
+		group.add(object)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sweep source artifacts: %w", errors.Join(append(deleteErrs, err)...))
+	}
+	settle()
+	o.cleanupMu.Lock()
+	o.sweepCursor = "" // a complete pass: the next one starts over, retrying what failed
+	o.cleanupMu.Unlock()
+	if err := errors.Join(deleteErrs...); err != nil {
+		return fmt.Errorf("sweep source artifacts: %w", err)
+	}
+	return nil
+}
+
+// captureAge accumulates one capture's objects. newest ignores the retained-from marker; the marker
+// records its original time and when it was written. A relocated capture ages from its original time
+// only while nothing in it is newer than its marker, so a write after the relocation ages it normally.
+type captureAge struct {
+	prefix          string
+	newest          time.Time
+	hasObject       bool
+	hasMarker       bool
+	markerOriginal  time.Time
+	markerWrittenAt time.Time
+}
+
+func (c *captureAge) add(object ports.ObjectInfo) {
+	if original, ok := retainedFromKey(c.prefix, object.Key); ok {
+		if !c.hasMarker || object.Modified.After(c.markerWrittenAt) {
+			c.hasMarker, c.markerOriginal, c.markerWrittenAt = true, original, object.Modified
+		}
+		return
+	}
+	if !c.hasObject || object.Modified.After(c.newest) {
+		c.hasObject, c.newest = true, object.Modified
+	}
+}
+
+func (c captureAge) expiredBefore(before time.Time) bool {
+	at := c.newest
+	if !c.hasObject {
+		at = c.markerWrittenAt // a capture left with only its marker
+	}
+	if c.hasMarker && !at.After(c.markerWrittenAt) && c.markerOriginal.Before(at) {
+		at = c.markerOriginal
+	}
+	return at.Before(before)
+}
+
+// afterPrefix is the smallest key greater than every key under prefix, which ends in "/": a walk that
+// starts after it skips the whole capture.
+func afterPrefix(prefix string) string {
+	return prefix[:len(prefix)-1] + string(rune('/'+1))
+}
+
+// walk streams the objects under prefix after startAfter in key order: natively when the store can,
+// otherwise from one listing.
+func (o *Objects) walk(ctx context.Context, prefix, startAfter string, fn func(ports.ObjectInfo) error) error {
+	if walker, ok := o.objects.(ports.ObjectWalker); ok {
+		return walker.WalkObjects(ctx, prefix, startAfter, fn)
+	}
+	objects, err := o.lister.ListObjects(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
+	for _, object := range objects {
+		if object.Key <= startAfter {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := fn(object); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -339,15 +432,21 @@ func (o *Objects) CleanupExpired(ctx context.Context, before time.Time) error {
 
 // analysisPrefix returns "<root>t-x/p-y/a-z/" for a key below one analysis, or "".
 func analysisPrefix(root, key string) string {
-	rest, ok := strings.CutPrefix(key, root)
-	if !ok {
+	if !strings.HasPrefix(key, root) {
 		return ""
 	}
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) < 4 || !strings.HasPrefix(parts[0], "t-") || !strings.HasPrefix(parts[1], "p-") || !strings.HasPrefix(parts[2], "a-") {
-		return ""
+	end := len(root)
+	for _, want := range []string{"t-", "p-", "a-"} {
+		if !strings.HasPrefix(key[end:], want) {
+			return ""
+		}
+		slash := strings.IndexByte(key[end:], '/')
+		if slash < 0 {
+			return ""
+		}
+		end += slash + 1
 	}
-	return root + parts[0] + "/" + parts[1] + "/" + parts[2] + "/"
+	return key[:end]
 }
 
 func (o *Objects) deletePrefix(ctx context.Context, prefix string) error {
@@ -357,6 +456,25 @@ func (o *Objects) deletePrefix(ctx context.Context, prefix string) error {
 	}
 	// The manifests go first, so a reader racing the delete sees the capture as not retained rather
 	// than as a manifest whose blobs are vanishing.
+	if batch, ok := o.objects.(ports.ObjectBatchDeleter); ok {
+		var manifests, rest []string
+		for _, object := range objects {
+			if strings.HasSuffix(object.Key, "manifest.json") {
+				manifests = append(manifests, object.Key)
+			} else {
+				rest = append(rest, object.Key)
+			}
+		}
+		for _, keys := range [][]string{manifests, rest} {
+			if len(keys) == 0 {
+				continue
+			}
+			if err := batch.DeleteObjects(ctx, keys); err != nil {
+				return fmt.Errorf("delete source artifacts: %w", err)
+			}
+		}
+		return nil
+	}
 	for pass := 0; pass < 2; pass++ {
 		for _, object := range objects {
 			if strings.HasSuffix(object.Key, "manifest.json") != (pass == 0) {
@@ -368,6 +486,30 @@ func (o *Objects) deletePrefix(ctx context.Context, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// readBlob reads the blob of one available file under base and checks it against the file's digest and
+// size.
+func (o *Objects) readBlob(ctx context.Context, base string, file projectanalysis.SourceFile) ([]byte, error) {
+	if !validDigest(file.Digest) {
+		return nil, projectanalysis.ErrSourceIntegrity
+	}
+	compressed, err := o.read(ctx, base+"blobs/"+file.Digest+".gz", o.limits.maxFileBytes*2+(1<<20))
+	if errors.Is(err, shared.ErrNotFound) {
+		return nil, errBlobMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := gunzipBytes(compressed, o.limits.maxFileBytes)
+	if err != nil {
+		return nil, projectanalysis.ErrSourceIntegrity
+	}
+	digest := sha256.Sum256(data)
+	if hex.EncodeToString(digest[:]) != file.Digest || int64(len(data)) != file.Bytes {
+		return nil, ErrIntegrity
+	}
+	return data, nil
 }
 
 func (o *Objects) exists(ctx context.Context, key string) (bool, error) {
@@ -401,11 +543,15 @@ func (o *Objects) read(ctx context.Context, key string, maxBytes int64) ([]byte,
 	return data, nil
 }
 
+// gzipWriters reuses compressors: a new gzip.Writer allocates about a megabyte of tables, once per blob.
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
 func gzipBytes(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	writer := gzip.NewWriter(&buf)
+	writer := gzipWriters.Get().(*gzip.Writer)
+	defer gzipWriters.Put(writer)
+	writer.Reset(&buf)
 	if _, err := writer.Write(data); err != nil {
-		_ = writer.Close()
 		return nil, err
 	}
 	if err := writer.Close(); err != nil {

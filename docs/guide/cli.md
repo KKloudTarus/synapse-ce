@@ -92,6 +92,32 @@ also emits the evaluated decision JSON on stdout when policy rejects valid input
 Do not use process success alone as production approval: the operations guide
 requires retained evidence and explicit operator/security sign-off.
 
+### Project source backfill
+
+`synapse-source-backfill` moves retained Project source from the local capture volume to the object
+store, verified and audited per analysis. It needs the API's environment, including the local capture
+volume and, without `SYNAPSE_BLOB_ENDPOINT`, an explicit `SYNAPSE_ENGAGEMENT_SOURCE_DIR`, and a database
+role that cannot bypass RLS. See
+[Moving retained source to the object store](configuration.md#moving-retained-source-to-the-object-store).
+
+| Flag | Behavior |
+| --- | --- |
+| `--tenants` | Optional comma-separated tenant IDs; empty runs every tenant, in ID order. |
+| `--actor` | Audit actor of each relocation; required unless `--dry-run`. |
+| `--dry-run` | Report what would move without copying or switching anything. |
+| `--batch-size` | Analyses scanned per page, 1–1000, default 100. |
+| `--concurrency` | Blobs copied or verified at once within an analysis, 1–64, default 16. |
+| `--resume-after` | Skip analyses up to and including this analysis ID; exactly one tenant required. |
+| `--timeout` | Positive duration, default `6h`. |
+
+It writes one JSON line per analysis to stdout as it goes (`{"item": ...}` with an `outcome` of
+`relocated`, `pending`, `expired`, `deleted`, `skipped`, `failed`, `changed`, or `uncertain`), then one
+`{"summary": ...}` line per tenant with counts and the last analysis ID. It exits `0` when no listed
+analysis is left to move, `2` when some are (a dry run's `pending` ones, or a run's `failed`,
+`changed`, or `uncertain` ones), and `1` on any other error. A `skipped` analysis cannot be moved by
+any rerun (an undecodable payload, or one written before tenants were recorded in it) and does not
+affect the exit status.
+
 ## RulePack release commands
 
 The `rulepack` command group verifies signed detection-content artifacts, replays their deterministic

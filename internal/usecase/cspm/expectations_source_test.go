@@ -13,6 +13,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceartifact"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/cspm"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sourcestore"
 )
 
 // TestExpectationsFollowTheAssessmentProject: a visible cloud engagement reaches its Project's Terraform
@@ -51,7 +52,7 @@ func TestExpectationsFollowTheAssessmentProject(t *testing.T) {
 	if err := analyses.SaveWithResult(ctx, analysis, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	source, err := cspm.NewExpectationSource(engagements, analyses, artifacts)
+	source, err := cspm.NewExpectationSource(engagements, analyses, sourcestore.New(artifacts))
 	if err != nil {
 		t.Fatal(err)
 	}

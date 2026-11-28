@@ -243,22 +243,43 @@ func (s *Store) load(ctx context.Context, tenantID, projectID shared.ID, analysi
 	if err != nil || canonical == "" || canonical != path {
 		return nil, projectanalysis.SourceFile{}, fmt.Errorf("%w: source path is invalid", shared.ErrValidation)
 	}
+	root, err := s.sideRoot(tenantID, projectID, analysisID, side)
+	if err != nil {
+		return nil, projectanalysis.SourceFile{}, err
+	}
+	return s.loadFrom(ctx, root, canonical)
+}
+
+// sideRoot is the directory holding one side of an analysis's capture, in the v2 layout or, before it,
+// the legacy one.
+func (s *Store) sideRoot(tenantID, projectID shared.ID, analysisID, side string) (string, error) {
 	root := s.analysisDir(tenantID, projectID, analysisID)
 	if side != "" {
 		root = filepath.Join(root, side)
 	}
 	if _, err := os.Stat(s.analysisDir(tenantID, projectID, analysisID)); err == nil {
-		return s.loadFrom(ctx, root, canonical)
+		return existingRoot(root)
 	} else if !os.IsNotExist(err) {
-		return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceTransient
+		return "", projectanalysis.ErrSourceTransient
 	}
 	if legacy := s.legacyAnalysisDir(tenantID, projectID, analysisID); legacy != "" {
 		if side != "" {
 			legacy = filepath.Join(legacy, side)
 		}
-		return s.loadFrom(ctx, legacy, canonical)
+		return existingRoot(legacy)
 	}
-	return nil, projectanalysis.SourceFile{}, ErrNotRetained
+	return "", ErrNotRetained
+}
+
+// existingRoot returns root when it holds a manifest, so a side that was never captured, or was
+// expired, reads as not retained rather than as a capture missing its blobs.
+func existingRoot(root string) (string, error) {
+	if _, err := os.Stat(filepath.Join(root, "manifest.json")); err == nil {
+		return root, nil
+	} else if os.IsNotExist(err) {
+		return "", ErrNotRetained
+	}
+	return "", projectanalysis.ErrSourceTransient
 }
 
 func (s *Store) loadFrom(ctx context.Context, root, canonical string) ([]byte, projectanalysis.SourceFile, error) {
@@ -293,23 +314,33 @@ func (s *Store) loadFrom(ctx context.Context, root, canonical string) ([]byte, p
 		if err := ctx.Err(); err != nil {
 			return nil, projectanalysis.SourceFile{}, err
 		}
-		if !validDigest(file.Digest) {
-			return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceIntegrity
-		}
-		data, err := readGzip(filepath.Join(root, "blobs", file.Digest+".gz"), s.maxFileBytes)
+		data, err := s.readBlob(root, file)
 		if err != nil {
-			if os.IsNotExist(err) || errors.Is(err, projectanalysis.ErrSourceIntegrity) {
-				return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceIntegrity
-			}
-			return nil, projectanalysis.SourceFile{}, projectanalysis.ErrSourceTransient
-		}
-		digest := sha256.Sum256(data)
-		if hex.EncodeToString(digest[:]) != file.Digest || int64(len(data)) != file.Bytes {
-			return nil, projectanalysis.SourceFile{}, ErrIntegrity
+			return nil, projectanalysis.SourceFile{}, err
 		}
 		return data, file, nil
 	}
 	return nil, projectanalysis.SourceFile{}, ErrNotRetained
+}
+
+// readBlob reads the blob of one available file under root and checks it against the file's digest
+// and size.
+func (s *Store) readBlob(root string, file projectanalysis.SourceFile) ([]byte, error) {
+	if !validDigest(file.Digest) {
+		return nil, projectanalysis.ErrSourceIntegrity
+	}
+	data, err := readGzip(filepath.Join(root, "blobs", file.Digest+".gz"), s.maxFileBytes)
+	if err != nil {
+		if os.IsNotExist(err) || errors.Is(err, projectanalysis.ErrSourceIntegrity) {
+			return nil, projectanalysis.ErrSourceIntegrity
+		}
+		return nil, projectanalysis.ErrSourceTransient
+	}
+	digest := sha256.Sum256(data)
+	if hex.EncodeToString(digest[:]) != file.Digest || int64(len(data)) != file.Bytes {
+		return nil, ErrIntegrity
+	}
+	return data, nil
 }
 
 func (s *Store) DeleteAnalysis(_ context.Context, tenantID, projectID shared.ID, analysisID string) error {

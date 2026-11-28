@@ -293,6 +293,12 @@ func (m SourceManifest) ArtifactDigest() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// Stored reports whether a store holds a manifest for m: a head capture always writes one, and a base
+// capture writes one once it lists a file or was truncated.
+func (m SourceManifest) Stored() bool {
+	return m.Digest != "" || len(m.Files) != 0 || m.Truncated
+}
+
 func (m *SourceManifest) SetArtifactDigest() {
 	m.Digest = m.ArtifactDigest()
 }

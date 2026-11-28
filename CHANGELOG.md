@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`synapse-source-backfill` moves retained Project source to the object store (#1559).** It copies
+  each analysis's head and base captures from the local volume, verifies every blob against the
+  analysis record and again after the copy, and switches the analysis to the object backend under
+  compare-and-set with a `project.source.relocate` audit entry. It is resumable, copies blobs
+  concurrently, never deletes the local copy, keeps each copy on its analysis's retention clock, and
+  streams one JSON line per analysis, with a reason for each one it leaves behind.
+
 - **Project source can live in the object store (#1559).** `SYNAPSE_PROJECT_SOURCE_STORE=object` writes
   captured Project source to the object store under `project-source/`, from the API and from the
   worker, so a worker-run analysis keeps its source and its comparison base, and the API and the

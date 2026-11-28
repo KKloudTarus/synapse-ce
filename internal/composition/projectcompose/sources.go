@@ -68,3 +68,23 @@ func NewSourceStores(cfg config.Config, objects ports.ObjectStore, local bool) (
 	}
 	return out, nil
 }
+
+// NewSourceRelocator builds the copier the source backfill uses: the configured local store as the
+// source and the object store, which must create-if-absent, as the destination. Both apply the configured
+// limits and retention, as in NewSourceStores, and the copier moves at most concurrency blobs at once.
+func NewSourceRelocator(ctx context.Context, cfg config.Config, objects ports.ObjectStore, concurrency int) (*sourceartifact.Relocator, error) {
+	if objects == nil {
+		return nil, fmt.Errorf("source relocation needs an object store")
+	}
+	local := sourceartifact.New(cfg.ProjectSourceArtifactDir, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes)
+	local.SetRetention(cfg.ProjectSourceRetention)
+	store, err := sourceartifact.NewObjects(objects, SourceObjectPrefix, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	store.SetRetention(cfg.ProjectSourceRetention)
+	if err := store.VerifyCreateIfAbsent(ctx); err != nil {
+		return nil, err
+	}
+	return sourceartifact.NewRelocator(local, store, concurrency)
+}
