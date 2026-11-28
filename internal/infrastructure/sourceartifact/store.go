@@ -82,6 +82,9 @@ func (s *Store) cleanupBeforeWrite(ctx context.Context) error {
 
 var _ ports.ProjectSourceArtifactStore = (*Store)(nil)
 
+// Backend reports that this store holds captures on a local filesystem.
+func (s *Store) Backend() string { return projectanalysis.SourceBackendLocal }
+
 func (s *Store) Capture(ctx context.Context, tenantID, projectID shared.ID, analysisID, sourceDir string) (projectanalysis.SourceCapture, error) {
 	unavailable := func(reason projectanalysis.UnavailableReason) projectanalysis.SourceCapture {
 		return projectanalysis.SourceCapture{Capabilities: unavailableCapabilities(reason)}
@@ -150,7 +153,7 @@ func (s *Store) Capture(ctx context.Context, tenantID, projectID shared.ID, anal
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("publish source manifest: %w", err)
 	}
 	published = true
-	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest}, nil
+	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest, Backend: projectanalysis.SourceBackendLocal}, nil
 }
 
 func (s *Store) Load(ctx context.Context, tenantID, projectID shared.ID, analysisID, path string) ([]byte, projectanalysis.SourceFile, error) {

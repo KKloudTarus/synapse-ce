@@ -302,7 +302,17 @@ func (m *SourceManifest) SetArtifactDigest() {
 type SourceCapture struct {
 	Capabilities SourceCapabilities `json:"capabilities"`
 	Manifest     SourceManifest     `json:"manifest"`
+	// Backend names the storage that holds the captured bytes (SourceBackendLocal or
+	// SourceBackendObject), set by the store that captured them.
+	Backend string `json:"backend,omitempty"`
 }
+
+// Storage backends of captured source. A reader serves an analysis's source only from the backend its
+// analysis records; an analysis that records none predates the field and is local.
+const (
+	SourceBackendLocal  = "local"
+	SourceBackendObject = "object"
+)
 
 // FileStatus is the complete persisted Git-style status used by source and diff views.
 type FileStatus string

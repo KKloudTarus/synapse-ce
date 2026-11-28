@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
@@ -35,15 +37,22 @@ const maxManifestBytes = int64(64 << 20)
 // Blobs are written first and the manifest last, so a reader never sees a manifest whose blobs are
 // missing; a manifest that already exists means the analysis is already retained.
 type Objects struct {
-	objects   ports.ObjectStore
-	lister    ports.ObjectLister
-	creator   ports.ObjectCreator
-	prefix    string
-	limits    limits
-	retention time.Duration
+	cleanupMu   sync.Mutex
+	lastCleanup time.Time
+	objects     ports.ObjectStore
+	lister      ports.ObjectLister
+	creator     ports.ObjectCreator
+	prefix      string
+	limits      limits
+	retention   time.Duration
+	// sweepFailed receives the error of a background retention sweep; nil drops it.
+	sweepFailed func(error)
 }
 
 var _ ports.ProjectSourceArtifactStore = (*Objects)(nil)
+
+// Backend reports that this store holds captures in an object store.
+func (o *Objects) Backend() string { return projectanalysis.SourceBackendObject }
 
 // NewObjects builds an object-backed source store. The store must list, because deleting or expiring an
 // analysis removes every object under its prefix, and must create-if-absent, because the manifest is the
@@ -69,6 +78,10 @@ func (o *Objects) SetRetention(retention time.Duration) {
 	o.retention = retention
 }
 
+// SetSweepErrorHandler receives the error of each failed background retention sweep, which no caller
+// waits for. The composition root logs it.
+func (o *Objects) SetSweepErrorHandler(handle func(error)) { o.sweepFailed = handle }
+
 func (o *Objects) root() string { return o.prefix + "/v2/" }
 
 func (o *Objects) projectKey(tenantID, projectID shared.ID) string {
@@ -90,19 +103,41 @@ func validAnalysis(projectID shared.ID, analysisID string) error {
 	return nil
 }
 
+// cleanupInterval bounds how often a process sweeps expired captures from its write path: a sweep lists
+// every capture of every tenant, so running it on each write would let one tenant's publications load the
+// object store for all.
+const cleanupInterval = time.Hour
+
+// beforeWrite expires old captures at most once per cleanupInterval. A failed sweep never fails the write;
+// the next interval retries it.
 func (o *Objects) beforeWrite(ctx context.Context) error {
 	if o.retention <= 0 {
 		return nil
 	}
-	if err := o.CleanupExpired(ctx, time.Now().Add(-o.retention)); err != nil {
-		return fmt.Errorf("clean expired source artifacts: %w", err)
+	o.cleanupMu.Lock()
+	due := time.Since(o.lastCleanup) >= cleanupInterval
+	if due {
+		o.lastCleanup = time.Now()
+	}
+	o.cleanupMu.Unlock()
+	if due {
+		// The sweep lists every capture of every tenant, so it runs in the background and never holds up
+		// the write that triggered it.
+		go func() {
+			sweepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+			defer cancel()
+			if err := o.CleanupExpired(sweepCtx, time.Now().Add(-o.retention)); err != nil && o.sweepFailed != nil {
+				o.sweepFailed(err)
+			}
+		}()
 	}
 	return nil
 }
 
-// publish writes the blobs collect produces, then claims the capture by creating its manifest. Blobs are
-// content-addressed and created only if absent, so a publication deletes on failure only the blobs it
-// created itself, and when another publication won the manifest, only those the winner does not list.
+// publish writes the blobs collect produces, then claims the capture by creating its manifest. It never
+// deletes a blob: blobs are content-addressed under the analysis, so a blob this attempt created may be
+// the one a concurrent publication's manifest lists, and no attempt can tell. Blobs of an attempt that
+// never wrote its manifest stay until retention expires the analysis prefix.
 func (o *Objects) publish(ctx context.Context, base string, collect func(put func(string, []byte) error) (projectanalysis.SourceManifest, error)) (projectanalysis.SourceManifest, error) {
 	manifestKey := base + "manifest.json"
 	if exists, err := o.exists(ctx, manifestKey); err != nil {
@@ -111,16 +146,6 @@ func (o *Objects) publish(ctx context.Context, base string, collect func(put fun
 		return projectanalysis.SourceManifest{}, shared.ErrConflict
 	}
 	seen := map[string]bool{}
-	created := map[string]bool{}
-	cleanup := func(keep map[string]bool) {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		for key := range created {
-			if !keep[key] {
-				_ = o.objects.DeleteObject(cleanupCtx, key)
-			}
-		}
-	}
 	manifest, err := collect(func(digest string, data []byte) error {
 		key := base + "blobs/" + digest + ".gz"
 		if seen[key] {
@@ -131,52 +156,25 @@ func (o *Objects) publish(ctx context.Context, base string, collect func(put fun
 		if err != nil {
 			return err
 		}
-		switch err := o.creator.CreateObject(ctx, key, bytes.NewReader(compressed), int64(len(compressed))); {
-		case err == nil:
-			created[key] = true
-		case errors.Is(err, shared.ErrConflict):
-		default:
+		if err := o.creator.CreateObject(ctx, key, bytes.NewReader(compressed), int64(len(compressed))); err != nil && !errors.Is(err, shared.ErrConflict) {
 			return fmt.Errorf("put source blob: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		cleanup(nil)
 		return projectanalysis.SourceManifest{}, err
 	}
 	data, err := json.Marshal(manifest)
 	if err != nil {
-		cleanup(nil)
 		return projectanalysis.SourceManifest{}, fmt.Errorf("marshal source manifest: %w", err)
 	}
 	if err := o.creator.CreateObject(ctx, manifestKey, bytes.NewReader(data), int64(len(data))); err != nil {
 		if errors.Is(err, shared.ErrConflict) {
-			if keep, known := o.blobKeysOf(ctx, base); known {
-				cleanup(keep)
-			}
 			return projectanalysis.SourceManifest{}, shared.ErrConflict
 		}
-		cleanup(nil)
 		return projectanalysis.SourceManifest{}, fmt.Errorf("put source manifest: %w", err)
 	}
 	return manifest, nil
-}
-
-// blobKeysOf lists the blob keys the stored manifest under base references. known is false when the
-// manifest cannot be read, and the caller then deletes nothing it cannot prove unused.
-func (o *Objects) blobKeysOf(ctx context.Context, base string) (map[string]bool, bool) {
-	data, err := o.read(ctx, base+"manifest.json", maxManifestBytes)
-	var manifest projectanalysis.SourceManifest
-	if err != nil || json.Unmarshal(data, &manifest) != nil {
-		return nil, false
-	}
-	keep := map[string]bool{}
-	for _, file := range manifest.Files {
-		if file.Available {
-			keep[base+"blobs/"+file.Digest+".gz"] = true
-		}
-	}
-	return keep, true
 }
 
 // Capture retains the analyzed source tree.
@@ -190,16 +188,19 @@ func (o *Objects) Capture(ctx context.Context, tenantID, projectID shared.ID, an
 	if err := o.beforeWrite(ctx); err != nil {
 		return unavailable(projectanalysis.UnavailableCaptureFailed), err
 	}
-	manifest, err := o.publish(ctx, o.analysisKey(tenantID, projectID, analysisID, ""), func(put func(string, []byte) error) (projectanalysis.SourceManifest, error) {
+	base := o.analysisKey(tenantID, projectID, analysisID, "")
+	manifest, err := o.publish(ctx, base, func(put func(string, []byte) error) (projectanalysis.SourceManifest, error) {
 		return o.limits.collectTree(ctx, sourceDir, put)
 	})
 	if errors.Is(err, shared.ErrConflict) {
+		// Captures are create-only, as in the local store: a redelivered job may capture a tree that
+		// changed, and must not be told the earlier bytes are its source.
 		return unavailable(projectanalysis.UnavailableAlreadyRetained), shared.ErrConflict
 	}
 	if err != nil {
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("capture project source: %w", err)
 	}
-	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest}, nil
+	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest, Backend: projectanalysis.SourceBackendObject}, nil
 }
 
 // CaptureBase retains the base-side files of a comparison.
@@ -217,7 +218,8 @@ func (o *Objects) CaptureBase(ctx context.Context, tenantID, projectID shared.ID
 	if len(probe.Files) == 0 && !probe.Truncated {
 		return probe, nil
 	}
-	return o.publish(ctx, o.analysisKey(tenantID, projectID, analysisID, "base"), func(put func(string, []byte) error) (projectanalysis.SourceManifest, error) {
+	base := o.analysisKey(tenantID, projectID, analysisID, "base")
+	return o.publish(ctx, base, func(put func(string, []byte) error) (projectanalysis.SourceManifest, error) {
 		return o.limits.collectFiles(ctx, files, put)
 	})
 }
@@ -374,7 +376,7 @@ func (o *Objects) exists(ctx context.Context, key string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, projectanalysis.ErrSourceTransient
+		return false, fmt.Errorf("%w: %v", projectanalysis.ErrSourceTransient, err)
 	}
 	_ = reader.Close()
 	return true, nil
@@ -386,12 +388,12 @@ func (o *Objects) read(ctx context.Context, key string, maxBytes int64) ([]byte,
 		return nil, shared.ErrNotFound
 	}
 	if err != nil {
-		return nil, projectanalysis.ErrSourceTransient
+		return nil, fmt.Errorf("%w: %v", projectanalysis.ErrSourceTransient, err)
 	}
 	defer func() { _ = reader.Close() }()
 	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
 	if err != nil {
-		return nil, projectanalysis.ErrSourceTransient
+		return nil, fmt.Errorf("%w: %v", projectanalysis.ErrSourceTransient, err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, projectanalysis.ErrSourceIntegrity
@@ -472,14 +474,45 @@ func (o *Objects) PublishArchive(ctx context.Context, tenantID, projectID shared
 	if err != nil {
 		return unavailable(reason), err
 	}
-	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest}, nil
+	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest, Backend: projectanalysis.SourceBackendObject}, nil
 }
 
 // DiscardPublished removes a capture claimed by PublishArchive, the compensation for a failed
 // analysis-and-audit commit.
-func (o *Objects) DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID string) error {
+func (o *Objects) DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID, manifestDigest string) error {
 	if err := validAnalysis(projectID, analysisID); err != nil {
 		return err
 	}
-	return o.deletePrefix(ctx, o.analysisKey(tenantID, projectID, analysisID, ""))
+	base := o.analysisKey(tenantID, projectID, analysisID, "")
+	data, err := o.read(ctx, base+"manifest.json", maxManifestBytes)
+	if errors.Is(err, shared.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var stored projectanalysis.SourceManifest
+	if json.Unmarshal(data, &stored) != nil || stored.Digest != manifestDigest {
+		return nil // another publication's capture: not ours to discard
+	}
+	return o.deletePrefix(ctx, base)
+}
+
+// VerifyCreateIfAbsent proves the object store refuses a second create of one key. A capture's manifest
+// is its only claim, so a store that silently overwrites (an S3-compatible server that ignores
+// If-None-Match) would let two publications both believe they won and one discard the other's bytes.
+func (o *Objects) VerifyCreateIfAbsent(ctx context.Context) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	key := o.prefix + "/probe/" + hex.EncodeToString(nonce[:])
+	defer func() { _ = o.objects.DeleteObject(context.WithoutCancel(ctx), key) }()
+	if err := o.creator.CreateObject(ctx, key, bytes.NewReader([]byte("1")), 1); err != nil {
+		return fmt.Errorf("probe create-if-absent: %w", err)
+	}
+	if err := o.creator.CreateObject(ctx, key, bytes.NewReader([]byte("2")), 1); !errors.Is(err, shared.ErrConflict) {
+		return fmt.Errorf("object store does not refuse a second create of one key (got %v); it cannot hold Project source", err)
+	}
+	return nil
 }

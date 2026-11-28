@@ -96,20 +96,27 @@ func (s *Store) PublishArchive(ctx context.Context, tenantID, projectID shared.I
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("write source manifest: %w", err)
 	}
 	committed = true
-	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest}, nil
+	return projectanalysis.SourceCapture{Capabilities: availableCapabilities(), Manifest: manifest, Backend: projectanalysis.SourceBackendLocal}, nil
 }
 
 // DiscardPublished removes only the v2 directory claimed by PublishArchive. It is used as a
 // compensation action when the subsequent analysis+audit transaction fails; legacy capture
 // locations are deliberately untouched.
-func (s *Store) DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID string) error {
+func (s *Store) DiscardPublished(ctx context.Context, tenantID, projectID shared.ID, analysisID, manifestDigest string) error {
 	if err := s.validateAnalysisContext(projectID, analysisID); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(s.analysisDir(tenantID, projectID, analysisID)); err != nil {
+	root := s.analysisDir(tenantID, projectID, analysisID)
+	if data, err := os.ReadFile(filepath.Join(root, "manifest.json")); err == nil {
+		var stored projectanalysis.SourceManifest
+		if json.Unmarshal(data, &stored) != nil || stored.Digest != manifestDigest {
+			return nil // another publication's capture: not ours to discard
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
 		return fmt.Errorf("discard published source artifact: %w", err)
 	}
 	return nil

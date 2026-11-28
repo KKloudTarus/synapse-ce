@@ -334,6 +334,9 @@ type ProjectComparisonSource interface {
 // Capture must run before the acquired workspace is closed; failures are returned as
 // unavailable metadata so they never turn a completed analysis into a failed scan.
 type ProjectSourceArtifactStore interface {
+	// Backend names the storage this store holds captures in (projectanalysis.SourceBackendLocal or
+	// SourceBackendObject). An analysis records it, and its source is read back only from that backend.
+	Backend() string
 	Capture(ctx context.Context, tenantID, projectID shared.ID, analysisID string, sourceDir string) (projectanalysis.SourceCapture, error)
 	CaptureBase(ctx context.Context, tenantID, projectID shared.ID, analysisID string, files map[string][]byte) (projectanalysis.SourceManifest, error)
 	Load(ctx context.Context, tenantID, projectID shared.ID, analysisID, path string) ([]byte, projectanalysis.SourceFile, error)

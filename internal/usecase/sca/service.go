@@ -5151,7 +5151,7 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 	}
 	manifest, err := s.sourceArtifacts.CaptureBase(ctx, engagement.TenantID, engagement.ProjectID, analysisID, baseFiles)
 	if err != nil {
-		s.logger().Warn("project source snapshot unavailable", "analysis_id", analysisID, "stage", "base", "reason", projectanalysis.UnavailableCaptureFailed)
+		s.logger().Warn("project source snapshot unavailable", "analysis_id", analysisID, "stage", "base", "reason", projectanalysis.UnavailableCaptureFailed, "cause", sourceCaptureCause(err))
 		result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableCaptureFailed}
 		return
 	}
@@ -5166,6 +5166,28 @@ func comparisonFromWorkspace(req ports.AcquireRequest, ws *ports.Workspace) proj
 		return projectanalysis.Comparison{Reason: projectanalysis.UnavailableNoComparableBase}
 	}
 	return projectanalysis.Comparison{Available: true, BaseRef: req.BaseRef, BaseCommit: ws.BaseCommit, MergeBase: ws.MergeBase}
+}
+
+// sourceCaptureCause names the class of a capture error for the log. The error text itself can carry
+// workspace paths, so only the matching domain sentinel, or the context's end, is logged.
+func sourceCaptureCause(err error) string {
+	for _, known := range []struct {
+		err   error
+		cause string
+	}{
+		{context.Canceled, "canceled"},
+		{context.DeadlineExceeded, "deadline"},
+		{projectanalysis.ErrSourceTransient, "transient"},
+		{projectanalysis.ErrSourceLimit, "limit"},
+		{projectanalysis.ErrSourceUnsupported, "unsupported"},
+		{projectanalysis.ErrSourceIntegrity, "integrity"},
+		{shared.ErrConflict, "conflict"},
+	} {
+		if errors.Is(err, known.err) {
+			return known.cause
+		}
+	}
+	return "other"
 }
 
 func (s *Service) captureProjectSource(ctx context.Context, engagementID shared.ID, analysisID, sourceDir string, result *ScanResult) {
@@ -5187,7 +5209,7 @@ func (s *Service) captureProjectSource(ctx context.Context, engagementID shared.
 	}
 	capture, err := s.sourceArtifacts.Capture(ctx, engagement.TenantID, engagement.ProjectID, analysisID, sourceDir)
 	if err != nil {
-		s.logger().Warn("project source snapshot unavailable", "analysis_id", analysisID, "stage", "head", "reason", projectanalysis.UnavailableCaptureFailed)
+		s.logger().Warn("project source snapshot unavailable", "analysis_id", analysisID, "stage", "head", "reason", projectanalysis.UnavailableCaptureFailed, "cause", sourceCaptureCause(err))
 		capture = projectanalysis.SourceCapture{Capabilities: unavailableSourceCapabilities(projectanalysis.UnavailableCaptureFailed)}
 	}
 	result.SourceCapture = &capture

@@ -2,7 +2,10 @@ package sourceartifact
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,5 +234,117 @@ func TestObjectsConcurrentPublishersHaveExactlyOneWinner(t *testing.T) {
 		if _, _, err := store.Load(ctx, "tenant", "project", "analysis", path); err != nil {
 			t.Fatalf("winning capture lost %s: %v", path, err)
 		}
+	}
+}
+
+// TestDiscardPublishedRemovesOnlyItsOwnCapture: the compensation of a failed attachment deletes the
+// capture only while its manifest is the one this publication wrote.
+func TestDiscardPublishedRemovesOnlyItsOwnCapture(t *testing.T) {
+	ctx := context.Background()
+	tree := writeTree(t, map[string]string{"a.go": "package a\n"})
+	for _, b := range backends(t) {
+		t.Run(b.name, func(t *testing.T) {
+			publisher := b.store.(ports.ProjectSourceArtifactPublisher)
+			capture, err := b.store.Capture(ctx, "tenant", "project", "analysis", tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := publisher.DiscardPublished(ctx, "tenant", "project", "analysis", "sha256:someone-else"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.store.Load(ctx, "tenant", "project", "analysis", "a.go"); err != nil {
+				t.Fatalf("a mismatched discard removed the capture: %v", err)
+			}
+			if err := publisher.DiscardPublished(ctx, "tenant", "project", "analysis", capture.Manifest.Digest); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.store.Load(ctx, "tenant", "project", "analysis", "a.go"); !errors.Is(err, ErrNotRetained) {
+				t.Fatalf("own discard kept the capture: %v", err)
+			}
+		})
+	}
+}
+
+// failingCreate fails creating keys that end in failSuffix, as a publication interrupted mid-way.
+type failingCreate struct {
+	*blob.Memory
+	failSuffix string
+	onFail     func()
+}
+
+func (f failingCreate) CreateObject(ctx context.Context, key string, src io.Reader, size int64) error {
+	if strings.HasSuffix(key, f.failSuffix) {
+		if f.onFail != nil {
+			f.onFail()
+		}
+		return errors.New("connection reset")
+	}
+	return f.Memory.CreateObject(ctx, key, src, size)
+}
+
+// TestAFailedPublicationDeletesNoBlob: an interrupted publication leaves the blobs it created, because a
+// concurrent publication of the same analysis may list them; the one that completes reads them back.
+func TestAFailedPublicationDeletesNoBlob(t *testing.T) {
+	ctx := context.Background()
+	memory := blob.NewMemory()
+	tree := writeTree(t, map[string]string{"a.go": "package shared\n", "b.go": "package b\n"})
+	digestB := sha256Hex([]byte("package b\n"))
+	winner, err := NewObjects(memory, "project-source", 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The winner publishes completely while the interrupted publication is between its blobs: it finds
+	// a.go already created by the other, creates b.go, and claims the manifest.
+	var winnerErr error
+	interrupted, err := NewObjects(failingCreate{Memory: memory, failSuffix: digestB + ".gz", onFail: func() {
+		_, winnerErr = winner.Capture(ctx, "tenant", "project", "analysis", tree)
+	}}, "project-source", 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interrupted.Capture(ctx, "tenant", "project", "analysis", tree); err == nil {
+		t.Fatal("the interrupted publication succeeded")
+	}
+	if winnerErr != nil {
+		t.Fatal(winnerErr)
+	}
+	for _, path := range []string{"a.go", "b.go"} {
+		if _, _, err := winner.Load(ctx, "tenant", "project", "analysis", path); err != nil {
+			t.Fatalf("%s after an interrupted concurrent publication: %v", path, err)
+		}
+	}
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+type failingList struct{ *blob.Memory }
+
+func (failingList) ListObjects(context.Context, string) ([]ports.ObjectInfo, error) {
+	return nil, errors.New("list unavailable")
+}
+
+// TestAFailedBackgroundSweepIsReported: nothing waits for the write path's retention sweep, so its
+// failure reaches the handler instead of vanishing, and the write that started it still succeeds.
+func TestAFailedBackgroundSweepIsReported(t *testing.T) {
+	objects, err := NewObjects(failingList{blob.NewMemory()}, "project-source", 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects.SetRetention(time.Hour)
+	failures := make(chan error, 1)
+	objects.SetSweepErrorHandler(func(err error) { failures <- err })
+	if _, err := objects.Capture(context.Background(), "tenant", "project", "analysis", writeTree(t, map[string]string{"a.go": "package a\n"})); err != nil {
+		t.Fatalf("a failed sweep failed the write: %v", err)
+	}
+	select {
+	case err := <-failures:
+		if err == nil || !strings.Contains(err.Error(), "list unavailable") {
+			t.Fatalf("sweep error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the failed sweep was never reported")
 	}
 }

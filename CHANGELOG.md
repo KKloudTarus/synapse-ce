@@ -9,6 +9,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Project source can live in the object store (#1559).** `SYNAPSE_PROJECT_SOURCE_STORE=object` writes
+  captured Project source to the object store under `project-source/`, from the API and from the
+  worker, so a worker-run analysis keeps its source and its comparison base, and the API and the
+  workers no longer need a shared volume for it. The default, `local`, keeps today's directory. Each
+  analysis records the backend holding its source and is read back only from that one, so captures
+  made before a switch stay readable; the API, Project deletion, retention and CSPM drift expectations
+  cover both backends. Captures are written create-if-absent with the manifest last, under the same
+  retention policy as the local store.
+
 - **Worker roles `control` and `execution` (#1559).** `SYNAPSE_WORKER_PROFILE=control` claims every
   data-only queue kind (integrations, assessment lifecycle, ownership routing, notifications,
   vulnerability intelligence) and runs the control singletons, including the agent session reconciler,

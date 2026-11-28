@@ -831,6 +831,15 @@ func TestProjectCaptureFailureIsSafeAndNonFatal(t *testing.T) {
 	if !strings.Contains(output, "analysis") || !strings.Contains(output, "stage=head") || strings.Contains(output, "/secret/workspace") || strings.Contains(output, "main.go") {
 		t.Fatalf("unsafe capture log %q", output)
 	}
+	if !strings.Contains(output, "cause=other") {
+		t.Fatalf("capture log names no cause: %q", output)
+	}
+	logs.Reset()
+	svc.SetProjectSourceArtifactStore(failingSourceArtifacts{err: fmt.Errorf("%w: /secret/workspace", projectanalysis.ErrSourceTransient)})
+	svc.captureProjectSource(context.Background(), "engagement", "analysis", "/secret/workspace", &ScanResult{})
+	if output := logs.String(); !strings.Contains(output, "cause=transient") || strings.Contains(output, "/secret/workspace") {
+		t.Fatalf("transient capture log %q", output)
+	}
 }
 
 func TestProjectAnalysisCapturesSourceWhenImportedSBOMIsActive(t *testing.T) {
@@ -2477,3 +2486,7 @@ func TestProjectAnalysisWithoutRecorderFailsJob(t *testing.T) {
 		t.Fatalf("status=%q err=%q, want a failed scan naming the missing publication", final.Status, final.Error)
 	}
 }
+
+func (failingSourceArtifacts) Backend() string { return "local" }
+
+func (*recordingSourceArtifacts) Backend() string { return "local" }
