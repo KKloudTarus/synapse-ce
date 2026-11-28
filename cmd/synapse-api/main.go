@@ -1510,6 +1510,7 @@ func main() {
 			scaWorker = worker.New(reconQueue, map[string]worker.Handler{
 				scauc.ScanJobKind: scaJobHandler{svc: scaService},
 			}, worker.Config{Visibility: cfg.ScanTimeout + time.Minute, MaxAttempts: 3}, log)
+			enableAtomicSCACompletion(scaService, databasePool, reconQueue, log)
 			log.Info("legacy durable execution enabled: recon via synapse-worker, SCA via in-process worker")
 		} else {
 			log.Warn("SYNAPSE_RECON_VIA_WORKER set but no Postgres queue (set SYNAPSE_DB_DSN) – running in-process")
@@ -1598,6 +1599,7 @@ func main() {
 			scaWorker = worker.New(reconQueue, map[string]worker.Handler{
 				scauc.ScanJobKind: scaJobHandler{svc: scaService},
 			}, worker.Config{Visibility: cfg.ScanTimeout + time.Minute, MaxAttempts: 3}, log)
+			enableAtomicSCACompletion(scaService, databasePool, reconQueue, log)
 		}
 		webhookRepository := postgres.NewInboundWebhookRepository(databasePool)
 		githubWebhookReceiver := scmwebhookuc.NewService(integrationService, projectService)
@@ -4339,4 +4341,15 @@ func channelTypeNames[T ~string](types []T) []string {
 		out[i] = string(channelType)
 	}
 	return out
+}
+
+// enableAtomicSCACompletion gives the API's in-process SCA worker the same atomic completion the worker
+// binary uses (#1559 section 2): a claimed scan refuses to complete through separate writes.
+func enableAtomicSCACompletion(svc *scauc.Service, pool *pgxpool.Pool, queue ports.JobQueue, log *slog.Logger) {
+	completer, ok := queue.(ports.LeasedJobCompleter)
+	if pool == nil || !ok {
+		log.Error("in-process SCA worker needs a PostgreSQL queue that supports leased completion")
+		os.Exit(1)
+	}
+	svc.SetAtomicCompletion(postgres.NewTenantTransactionRunner(pool), completer)
 }

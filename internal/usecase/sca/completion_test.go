@@ -206,10 +206,14 @@ func TestAtomicCompletionReadsBackAnUncertainOutcome(t *testing.T) {
 func TestAtomicCompletionFailsClosedWithoutConfiguration(t *testing.T) {
 	repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
 	jobs := newFakeJobStore()
-	svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
+	acquirer := &fakeAcquirer{dir: "/tmp/ws"}
+	svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, acquirer, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
 	final, claim, err := runAtomicErr(t, svc, jobs, false)
 	if !errors.Is(err, errAtomicCompletionUnavailable) || final.Status != ports.ScanRunning || claim.Completed() {
 		t.Fatalf("err=%v status=%s completed=%t", err, final.Status, claim.Completed())
+	}
+	if acquirer.called {
+		t.Fatal("the refusal must come before the pipeline runs")
 	}
 }
 

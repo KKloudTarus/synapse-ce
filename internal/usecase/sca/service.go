@@ -2869,6 +2869,11 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 			return nil
 		}
 	}
+	if _, claimed := ports.QueueClaimFrom(ctx); claimed && s.jobs != nil && (s.completionTx == nil || s.leasedCompleter == nil) {
+		// Refuse before running the pipeline: completing a claimed scan through separate writes would
+		// leave its publication unfenced (#1559 section 2).
+		return errAtomicCompletionUnavailable
+	}
 	if opts.ProjectAnalysis {
 		opts.ProjectAnalysisID = job.ID
 	}
@@ -2927,9 +2932,6 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 
 	fin := s.clock.Now()
 	if claim, ok := ports.QueueClaimFrom(ctx); ok && s.jobs != nil {
-		if s.completionTx == nil || s.leasedCompleter == nil {
-			return errAtomicCompletionUnavailable
-		}
 		done, completeErr := s.completeAtomically(ctx, engagementID, job, fin, result, err, opts, claim)
 		if done {
 			s.observeSyncTerminal(execStarted, err)
