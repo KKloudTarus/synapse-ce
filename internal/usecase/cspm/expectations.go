@@ -45,10 +45,13 @@ func (s *ExpectationSource) Expectations(ctx context.Context, tenantID, engageme
 	if err != nil {
 		return nil, nil, err
 	}
-	if engagement.ProjectID.IsZero() {
+	// A visible engagement links its Project through AssessmentProjectID. ProjectID marks a hidden Project
+	// analysis context, which GetByIDInTenant never returns.
+	projectID := engagement.AssessmentProjectID
+	if projectID.IsZero() {
 		return nil, nil, nil
 	}
-	analysis, _, err := s.analyses.LatestWithResult(ctx, tenantID, engagement.ProjectID, "")
+	analysis, _, err := s.analyses.LatestWithResult(ctx, tenantID, projectID, "")
 	if err != nil {
 		return nil, []cloudposture.CoverageIssue{{Category: "drift", Code: "source_unavailable"}}, nil
 	}
@@ -65,7 +68,7 @@ func (s *ExpectationSource) Expectations(ctx context.Context, tenantID, engageme
 			break
 		}
 		tfFiles++
-		content, _, loadErr := s.artifacts.Load(ctx, tenantID, engagement.ProjectID, analysis.ID, file.Path)
+		content, _, loadErr := s.artifacts.Load(ctx, tenantID, projectID, analysis.ID, file.Path)
 		if loadErr != nil {
 			gaps = append(gaps, cloudposture.CoverageIssue{Category: "drift", Scope: file.Path, Code: "source_unavailable"})
 			continue
