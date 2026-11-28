@@ -14,15 +14,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -57,6 +54,8 @@ func New(root string, maxFileBytes int64, maxFiles int, maxBytes int64) *Store {
 	}
 	return &Store{root: root, maxFileBytes: maxFileBytes, maxFiles: maxFiles, maxBytes: maxBytes}
 }
+
+func (s *Store) limits() limits { return newLimits(s.maxFileBytes, s.maxFiles, s.maxBytes) }
 
 // SetRetention makes retention a write-path invariant, not merely a startup task.
 // A non-positive duration disables age-based cleanup.
@@ -116,83 +115,15 @@ func (s *Store) Capture(ctx context.Context, tenantID, projectID shared.ID, anal
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("create source blob directory: %w", err)
 	}
 
-	manifest := projectanalysis.SourceManifest{}
-	var total int64
-	walkErr := filepath.WalkDir(sourceDir, func(full string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
+	manifest, walkErr := s.limits().collectTree(ctx, sourceDir, func(digest string, data []byte) error {
+		if err := writeGzip(filepath.Join(tmp, "blobs", digest+".gz"), data); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		if full == sourceDir {
-			return nil
-		}
-		if entry.IsDir() && entry.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() || !entry.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(sourceDir, full)
-		if err != nil {
-			return err
-		}
-		path, err := measure.CanonicalPath(filepath.ToSlash(rel))
-		if err != nil || path == "" {
-			return fmt.Errorf("invalid source path: %w", err)
-		}
-		if !sourcepolicy.RetainPath(path) {
-			return nil
-		}
-		if len(manifest.Files) >= s.maxFiles {
-			manifest.Truncated = true
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if info.Size() > s.maxFileBytes {
-			manifest.Files = append(manifest.Files, unavailableFile(path, info.Size(), projectanalysis.UnavailableLimitExceeded))
-			manifest.Truncated = true
-			return nil
-		}
-		if total+info.Size() > s.maxBytes {
-			manifest.Files = append(manifest.Files, unavailableFile(path, info.Size(), projectanalysis.UnavailableLimitExceeded))
-			manifest.Truncated = true
-			return nil
-		}
-		data, err := os.ReadFile(full) // #nosec G304 -- full is enumerated below the acquired workspace root
-		if err != nil {
-			return err
-		}
-		if !utf8.Valid(data) || bytesContainNUL(data) {
-			manifest.Files = append(manifest.Files, unavailableFile(path, int64(len(data)), binaryReason(data)))
-			return nil
-		}
-		digest := sha256.Sum256(data)
-		digestHex := hex.EncodeToString(digest[:])
-		if err := writeGzip(filepath.Join(tmp, "blobs", digestHex+".gz"), data); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		manifest.Files = append(manifest.Files, projectanalysis.SourceFile{
-			Path: path, Digest: digestHex, Bytes: int64(len(data)), Lines: lineCount(data), Generated: isGenerated(path, data), Available: true,
-		})
-		total += int64(len(data))
 		return nil
 	})
 	if walkErr != nil {
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("capture project source: %w", walkErr)
 	}
-	sort.Slice(manifest.Files, func(i, j int) bool { return manifest.Files[i].Path < manifest.Files[j].Path })
-	manifest.SetArtifactDigest()
 	manifestData, err := json.Marshal(manifest)
 	if err != nil {
 		return unavailable(projectanalysis.UnavailableCaptureFailed), fmt.Errorf("marshal source manifest: %w", err)
@@ -255,50 +186,19 @@ func (s *Store) CaptureBase(ctx context.Context, tenantID, projectID shared.ID, 
 	if err := os.MkdirAll(filepath.Join(tmp, "blobs"), 0o700); err != nil {
 		return manifest, fmt.Errorf("create base source blobs: %w", err)
 	}
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		canonical, err := measure.CanonicalPath(path)
-		if err != nil || canonical == "" || canonical != path {
-			return projectanalysis.SourceManifest{}, fmt.Errorf("%w: base source path is invalid", shared.ErrValidation)
+	collected, err := s.limits().collectFiles(ctx, files, func(digest string, data []byte) error {
+		if err := writeGzip(filepath.Join(tmp, "blobs", digest+".gz"), data); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("write base source artifact: %w", err)
 		}
-		if !sourcepolicy.RetainPath(path) {
-			continue
-		}
-		paths = append(paths, path)
+		return nil
+	})
+	if err != nil {
+		return projectanalysis.SourceManifest{}, err
 	}
-	if len(paths) == 0 {
-		manifest.SetArtifactDigest()
-		return manifest, nil
+	if len(collected.Files) == 0 && !collected.Truncated {
+		return collected, nil
 	}
-	sort.Strings(paths)
-	var total int64
-	for _, path := range paths {
-		if err := ctx.Err(); err != nil {
-			return projectanalysis.SourceManifest{}, err
-		}
-		if len(manifest.Files) >= s.maxFiles {
-			manifest.Truncated = true
-			break
-		}
-		data := files[path]
-		if int64(len(data)) > s.maxFileBytes || total+int64(len(data)) > s.maxBytes {
-			manifest.Files = append(manifest.Files, unavailableFile(path, int64(len(data)), projectanalysis.UnavailableLimitExceeded))
-			manifest.Truncated = true
-			continue
-		}
-		if !utf8.Valid(data) || bytesContainNUL(data) {
-			manifest.Files = append(manifest.Files, unavailableFile(path, int64(len(data)), binaryReason(data)))
-			continue
-		}
-		digest := sha256.Sum256(data)
-		digestHex := hex.EncodeToString(digest[:])
-		if err := writeGzip(filepath.Join(tmp, "blobs", digestHex+".gz"), data); err != nil && !errors.Is(err, fs.ErrExist) {
-			return projectanalysis.SourceManifest{}, fmt.Errorf("write base source artifact: %w", err)
-		}
-		manifest.Files = append(manifest.Files, projectanalysis.SourceFile{Path: path, Digest: digestHex, Bytes: int64(len(data)), Lines: lineCount(data), Generated: isGenerated(path, data), Available: true})
-		total += int64(len(data))
-	}
-	manifest.SetArtifactDigest()
+	manifest = collected
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return projectanalysis.SourceManifest{}, err

@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -16,22 +19,57 @@ import (
 // Memory is an in-memory content-addressed BlobStore for dev + tests (no object
 // store required). Not durable – artifacts are lost on restart.
 type Memory struct {
-	mu sync.RWMutex
-	m  map[string][]byte
+	mu  sync.RWMutex
+	m   map[string][]byte
+	mod map[string]time.Time
 }
 
 // NewMemory returns an empty in-memory blob store.
-func NewMemory() *Memory { return &Memory{m: map[string][]byte{}} }
+func NewMemory() *Memory { return &Memory{m: map[string][]byte{}, mod: map[string]time.Time{}} }
 
 var _ ports.BlobStore = (*Memory)(nil)
 var _ ports.ObjectStore = (*Memory)(nil)
 var _ ports.RestoreBlobReader = (*Memory)(nil)
+var _ ports.ObjectLister = (*Memory)(nil)
+var _ ports.ObjectCreator = (*Memory)(nil)
+
+// CreateObject stores the object only if the key is unused.
+func (s *Memory) CreateObject(ctx context.Context, key string, src io.Reader, size int64) error {
+	if size < 0 {
+		return fmt.Errorf("object size must not be negative")
+	}
+	data, err := io.ReadAll(io.LimitReader(src, size+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) != size {
+		return fmt.Errorf("object size mismatch")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.m[key]; exists {
+		return shared.ErrConflict
+	}
+	s.m[key] = data
+	if s.mod == nil {
+		s.mod = map[string]time.Time{}
+	}
+	s.mod[key] = time.Now().UTC()
+	return nil
+}
 
 func (s *Memory) Put(_ context.Context, key string, data []byte) error {
 	cp := make([]byte, len(data))
 	copy(cp, data)
 	s.mu.Lock()
 	s.m[key] = cp
+	if s.mod == nil {
+		s.mod = map[string]time.Time{}
+	}
+	s.mod[key] = time.Now().UTC()
 	s.mu.Unlock()
 	return nil
 }
@@ -76,8 +114,36 @@ func (s *Memory) OpenObject(ctx context.Context, key string) (io.ReadCloser, err
 func (s *Memory) DeleteObject(_ context.Context, key string) error {
 	s.mu.Lock()
 	delete(s.m, key)
+	delete(s.mod, key)
 	s.mu.Unlock()
 	return nil
+}
+
+// ListObjects returns the objects under prefix in key order.
+func (s *Memory) ListObjects(ctx context.Context, prefix string) ([]ports.ObjectInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ports.ObjectInfo, 0)
+	for key, data := range s.m {
+		if strings.HasPrefix(key, prefix) {
+			out = append(out, ports.ObjectInfo{Key: key, Size: int64(len(data)), Modified: s.mod[key]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// SetModified backdates an object, so tests can exercise age-based expiry.
+func (s *Memory) SetModified(key string, at time.Time) {
+	s.mu.Lock()
+	if s.mod == nil {
+		s.mod = map[string]time.Time{}
+	}
+	s.mod[key] = at
+	s.mu.Unlock()
 }
 
 // Verify streams the stored bytes into SHA-256 and compares them with expected.
