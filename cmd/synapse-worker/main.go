@@ -1093,6 +1093,8 @@ func main() {
 		reconService.SetSandboxEnforcement(egresspolicy.Compile)
 	}
 	reconService.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
+	// A delivery that lost its claim cannot write the run (#1559 section 2).
+	reconService.SetClaimFencing(postgres.NewTenantTransactionRunner(pool), queue)
 
 	var maintenanceTasks []func(context.Context)
 	if ownsControlWork {
@@ -1244,6 +1246,7 @@ func main() {
 		cloudSvc.SetEvidenceSealer(evidenceSealer)
 		cloudSvc.SetObservationStore(postgres.NewCloudObservationStore(pool))
 		cloudSvc.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
+		cloudSvc.SetClaimFencing(postgres.NewTenantTransactionRunner(pool), queue)
 		egressHosts := map[cloudposture.Provider][]string{}
 		for _, entry := range cfg.CSPMEgressHosts {
 			providerName, host, ok := strings.Cut(entry, "=")

@@ -37,6 +37,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A recon or CSPM delivery that lost its claim no longer overwrites the run (#1559).** A worker paused
+  past its lease could, on resuming, mark failed, cancelled, requeued or succeeded a run another
+  worker had reclaimed and was executing; a review reproduced each case. Queued recon and CSPM runs now
+  write through `internal/usecase/jobcompletion`: running and requeued states only while the claim is
+  current (`VerifyClaim`), the terminal state together with the queue acknowledgement. A delivery that
+  lost its claim writes nothing and the worker abandons it. A delivery that cannot take the run lock,
+  or loses the run lease, releases the job for redelivery instead of acknowledging it with the run
+  unfinished. A finished recon run can no longer be moved by a late write, and a CSPM delivery that is
+  stopped no longer records the run cancelled.
+
 - **A queued scan commits its outcome and its queue acknowledgement together (#1559).** The worker
   wrote the Project analysis, then the scan's terminal record, then acknowledged the queue job, each in
   its own transaction, so a worker that lost its lease mid-way could still publish, and a crash between

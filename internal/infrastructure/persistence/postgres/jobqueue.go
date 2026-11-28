@@ -118,6 +118,21 @@ func (q *JobQueue) CompleteLeased(ctx context.Context, id string, fence int64) e
 	return q.update(ctx, id, fence, `UPDATE jobs SET status='done',claimed_until=NULL,updated_at=now() WHERE id=$1 AND status='claimed' AND claim_fence=$2 AND claimed_until > clock_timestamp()`)
 }
 
+// VerifyClaim locks the job's row and requires the claim to be current, with an unexpired lease.
+func (q *JobQueue) VerifyClaim(ctx context.Context, id string, fence int64) error {
+	return WithContextTenant(ctx, q.pool, func(tx pgx.Tx) error {
+		var held bool
+		err := tx.QueryRow(ctx, `SELECT true FROM jobs WHERE id=$1 AND status='claimed' AND claim_fence=$2 AND claimed_until > clock_timestamp() FOR UPDATE`, id, fence).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
+		}
+		if err != nil {
+			return fmt.Errorf("verify job %s claim: %w", id, err)
+		}
+		return nil
+	})
+}
+
 func (q *JobQueue) Deadletter(ctx context.Context, id string, fence int64) error {
 	return q.update(ctx, id, fence, `UPDATE jobs SET status='failed',claimed_until=NULL,updated_at=now() WHERE id=$1 AND status='claimed' AND claim_fence=$2`)
 }

@@ -333,3 +333,37 @@ func TestPostgresJobQueueCompleteLeased(t *testing.T) {
 		t.Fatalf("a completed job must not be claimable, got %+v", j)
 	}
 }
+
+// TestPostgresJobQueueVerifyClaim: the intermediate-write fence holds only for the current fence with an
+// unexpired lease, and does not complete the job.
+func TestPostgresJobQueueVerifyClaim(t *testing.T) {
+	q, ctx := setupJobQueue(t)
+	id, err := q.Enqueue(ctx, "recon", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := q.Claim(ctx, time.Second)
+	if err != nil || first == nil {
+		t.Fatalf("claim = %+v, %v", first, err)
+	}
+	if err := q.VerifyClaim(ctx, id, first.Fence); err != nil {
+		t.Fatalf("current claim: %v", err)
+	}
+	if err := q.VerifyClaim(ctx, id, first.Fence+1); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("wrong fence = %v", err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if err := q.VerifyClaim(ctx, id, first.Fence); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("expired lease = %v", err)
+	}
+	second, err := q.Claim(ctx, time.Minute)
+	if err != nil || second == nil {
+		t.Fatalf("reclaim = %+v, %v", second, err)
+	}
+	if err := q.VerifyClaim(ctx, id, second.Fence); err != nil {
+		t.Fatalf("new owner: %v", err)
+	}
+	if err := q.Heartbeat(ctx, id, second.Fence, time.Minute); err != nil {
+		t.Fatalf("VerifyClaim must not complete the job: %v", err)
+	}
+}

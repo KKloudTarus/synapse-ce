@@ -155,6 +155,20 @@ func (q *JobQueue) CompleteLeased(_ context.Context, id string, fence int64) err
 	return nil
 }
 
+// VerifyClaim requires the claim to be current, with an unexpired lease.
+func (q *JobQueue) VerifyClaim(_ context.Context, id string, fence int64) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	j := q.jobs[id]
+	if j == nil {
+		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
+	}
+	if j.status != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
+		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
+	}
+	return nil
+}
+
 func (q *JobQueue) Deadletter(_ context.Context, id string, fence int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

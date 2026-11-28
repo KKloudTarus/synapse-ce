@@ -22,6 +22,8 @@ type fakeLeasedQueue struct {
 	attempts  int
 }
 
+func (q *fakeLeasedQueue) VerifyClaim(context.Context, string, int64) error { return q.err }
+
 func (q *fakeLeasedQueue) Complete(ctx context.Context, id string, fence int64) error {
 	q.fenceOnly++
 	return q.CompleteLeased(ctx, id, fence)

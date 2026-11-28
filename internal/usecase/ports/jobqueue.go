@@ -136,9 +136,13 @@ type LeaseRunLocker interface {
 // Complete is the fence-only acknowledgement. A caller whose first transaction held the job's row lock
 // and rolled back may use it for its fallback commit: a reclaim always advances the fence under that
 // lock, so an unchanged fence proves no other worker owns the job even if the lease expired meanwhile.
+//
+// VerifyClaim locks the job's row and checks the same claim without completing it, so a handler can
+// fence an intermediate write (a run marked running or requeued) inside its own transaction.
 type LeasedJobCompleter interface {
 	CompleteLeased(ctx context.Context, id string, fence int64) error
 	Complete(ctx context.Context, id string, fence int64) error
+	VerifyClaim(ctx context.Context, id string, fence int64) error
 }
 
 // QueueClaim is the claim a handler runs under. The worker binds it to the handler's context; a handler
