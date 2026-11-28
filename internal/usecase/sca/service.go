@@ -2834,6 +2834,10 @@ func (s *Service) withInventoryAdmission(ctx context.Context, engagementID share
 	return context.WithValue(ctx, inventoryAdmissionContextKey{}, admission), nil
 }
 
+// errProjectAnalysisPublicationUnavailable fails a Project analysis scan in a process that has no
+// Project analysis recorder wired.
+var errProjectAnalysisPublicationUnavailable = errors.New("project analysis publication is not configured in this process")
+
 // runScanJob runs the pipeline on a detached background context (the request that
 // started the scan has returned), advancing + finishing the job.
 func retryableScanInterruption(ctx context.Context, err error) error {
@@ -2892,7 +2896,11 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		result *ScanResult
 		err    error
 	)
-	if imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts); loadErr != nil {
+	if opts.ProjectAnalysis && s.projectAnalysisRecorder == nil {
+		// A Project analysis is published by the recorder; success without it would report a scan the
+		// Project never sees (#1559). Fail before running the pipeline rather than skip the publication.
+		err = errProjectAnalysisPublicationUnavailable
+	} else if imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts); loadErr != nil {
 		err = loadErr
 	} else if ok {
 		result, err = s.runImportedSBOMPipeline(executionCtx, actor, engagementID, now, imported, doc, opts, report, shared.ID(job.ID))

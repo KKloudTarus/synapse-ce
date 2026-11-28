@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
 	// The tenant settings API validates IANA time zones (#1359). Embedding the database keeps that
 	// independent of whether the runtime image ships /usr/share/zoneinfo.
 	_ "time/tzdata"
@@ -32,6 +33,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/httpapi"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/notificationbuiltin"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/ticketruntime"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
@@ -101,14 +103,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/timestamp"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/toolrunner"
 	asttool "github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ast"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeanalysis"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeinventory"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/coupling"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/dotnetreach"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/duplication"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/enry"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitdiff"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/githistory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gobinreach"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/govulncheck"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsimports"
@@ -149,7 +146,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/businessassetuc"
 	capabilitiesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/capabilities"
 	chainrehearsaluc "github.com/KKloudTarus/synapse-ce/internal/usecase/chainrehearsal"
-	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	credentialsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/credentials"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/crosscheckjudge"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/cspm"
@@ -1054,56 +1050,41 @@ func main() {
 		integrationService.SetRunLock(memory.NewRunLock())
 	}
 	projectService.SetArchiveStore(file.NewProjectArchiveStore(cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes))
-	projectService.SetAnalysisStore(projectAnalysisStore)
-	// Lets the project overview say, before the operator clicks Delete, that this project cannot be
-	// deleted because its analyses sealed evidence. The delete path refuses either way; this only
-	// moves the refusal to where the decision is made.
-	projectService.SetEvidenceStore(evidenceStore)
-	// A pipeline-imported analysis leaves a scan-job record, so the project's status and job history
-	// show the CI run exactly as they show a server run.
-	projectService.SetScanJobs(scanJobStore)
-	if issueStore, ok := projectAnalysisStore.(ports.ProjectIssueStore); ok {
-		projectService.SetIssueStore(issueStore)
-	} else {
-		log.Error("project issue store is not configured")
-		os.Exit(1)
-	}
-	if hotspotStore, ok := projectAnalysisStore.(ports.ProjectHotspotStore); ok {
-		projectService.SetHotspotStore(hotspotStore)
-	} else {
-		log.Error("project hotspot store is not configured")
-		os.Exit(1)
-	}
-	projectService.SetFindingRepository(findingRepo)
 	qualityGateService := qualitygatesuc.NewService(qualityGateStore, auditLog, clock)
 	qualityGateService.SetMutator(qualityGateMutator)
-	projectService.SetQualityGates(qualityGateService)
-	projectService.SetQualityGateMutator(qualityGateMutator)
 	ruleCatalog, catalogErr := rulecatalog.Default()
 	if catalogErr != nil {
 		log.Error("rule catalog init failed", "err", catalogErr)
 		os.Exit(1)
 	}
-	projectService.SetRuleCatalog(ruleCatalog)
 	qualityProfileService := qualityprofilesuc.NewService(qualityProfileStore, ruleCatalog, projectRepo, auditLog, clock)
-	projectService.SetQualityProfiles(qualityProfileService)
 	// PR decoration writes the quality-gate result back to the forge for a project that opted in
 	// (project.DecoratePullRequests). One multiplexing decorator serves all forges, resolving the
 	// write credential from the tenant-scoped SCM connector store per call. It stays off for every
 	// project by default, so composing it here performs no outward write until a project opts in.
 	// A project hosted on GHES or self-managed GitLab is decorated through its connector's API base,
 	// only while that host stays on the operator's integration host allowlist.
+	var prDecorator ports.PRDecorator
 	if scmConnectorStore != nil {
 		if decorator, decErr := scmdecoration.NewMultiplexDecorator(scmConnectorStore, scmdecoration.WithSelfHostedRules(integrationRules)); decErr != nil {
 			log.Warn("pr decoration disabled: multiplex decorator not constructed", "error", decErr.Error())
 		} else {
-			projectService.SetPRDecorator(decorator)
+			prDecorator = decorator
 		}
 	}
+	// The recorder is configured by the same function the worker uses, so an analysis the API records
+	// (a CI import, or a scan without a durable queue) is built exactly as a worker-recorded one.
 	// Retention: after a new analysis lands on a short-lived (feature/PR) branch, keep only the newest
-	// N and prune the rest, so transient branch history does not accumulate. Long-lived branches are
-	// retained in full. A value < 1 disables pruning.
-	projectService.SetShortLivedBranchKeep(cfg.ProjectAnalysisShortLivedKeep)
+	// N and prune the rest. A value < 1 disables pruning.
+	if err := projectcompose.ConfigureAnalysisRecording(projectService, projectcompose.AnalysisRecording{
+		Analyses: projectAnalysisStore, Evidence: evidenceStore, ScanJobs: scanJobStore, Findings: findingRepo,
+		QualityGates: qualityGateService, QualityGateMutator: qualityGateMutator, RuleCatalog: ruleCatalog,
+		QualityProfiles: qualityProfileService, Decorator: prDecorator,
+		ShortLivedBranchKeep: cfg.ProjectAnalysisShortLivedKeep, CompletionTimeout: cfg.ProjectAnalysisCompletionTimeout,
+	}); err != nil {
+		log.Error("project analysis recording init failed", "err", err)
+		os.Exit(1)
+	}
 	// Measures API cursor signing: an HMAC-SHA256 key that prevents pagination token tampering.
 	// Production MUST supply at least 32 bytes via SYNAPSE_MEASURE_CURSOR_SECRET; dev gets an
 	// ephemeral random key (cursors won't survive a restart, which is acceptable for dev).
@@ -2630,26 +2611,7 @@ func main() {
 	// Read-only code-quality dashboard. The API remains a pure-Go binary: complexity is delegated to the
 	// synapse-ast sidecar and Git history to git, and both are enabled only through the confined runner.
 	// Their absence leaves behavioral hotspots explicitly unavailable without changing findings or gates.
-	codeQualityOptions := []codequality.Option{
-		codequality.WithDuplication(duplication.New(0)),
-		codequality.WithInventory(codeinventory.New()),
-		codequality.WithCoupling(coupling.New(jsimports.New())),
-	}
-	if scaSandbox != nil {
-		codeQualityOptions = append(codeQualityOptions,
-			codequality.WithComplexityMetricsOnly(asttool.New(cfg.ASTBin).WithRunner(scaSandbox)),
-			codequality.WithGitHistory(githistory.New().WithRunner(scaSandbox), cfg.ProjectGitComparisonDepth),
-		)
-	} else {
-		codeQualityOptions = append(codeQualityOptions,
-			codequality.WithBehavioralHotspotsUnavailable("confined_tool_runner_unavailable"),
-		)
-		log.Warn("behavioral hotspots disabled: confined AST and Git runners are not configured")
-	}
-	codeQualityService := codequality.New(
-		codeanalysis.New(),
-		codeQualityOptions...,
-	)
+	codeQualityService := scacompose.CodeQuality(cfg, scaSandbox, log)
 	scaService.SetCodeQuality(codeQualityService)
 	if rulesSvc, rerr := rules.NewService(ruleCatalog); rerr != nil {
 		log.Error("rules service init failed", "err", rerr)

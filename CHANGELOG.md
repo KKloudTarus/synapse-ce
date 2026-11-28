@@ -37,6 +37,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Project scan run by the worker publishes its analysis (#1559).** The API is dispatch-only in
+  production, so every Project scan runs on the worker, and the worker had no Project analysis
+  recorder: the scan reported success and the Project never received the analysis. The worker now
+  configures the recorder and the code-quality engine through the same functions as the API
+  (`internal/composition/projectcompose`, `scacompose.CodeQuality`), so the analysis carries the same
+  issues, hotspots, quality gate, profiles and code-quality data. A process with no recorder now fails a
+  Project scan before running it instead of reporting success. Captured source and the comparison
+  source need storage the API can read and arrive with object storage; until then a worker analysis
+  records source as not retained, and its PR decoration has no inline annotations and no new-code
+  coverage.
+
 - **Two assessment-cycle closes may reuse one `Idempotency-Key` (#1733).** The closure and reopen
   commits recorded the client's key unchanged as the audit entry's idempotency key, and the audit log
   deduplicates on tenant, action and key, so a second actor or a second cycle reusing a key failed with
