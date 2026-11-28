@@ -152,8 +152,14 @@ func (s *Service) ReadCodeFile(ctx context.Context, tenantID shared.ID, key, ana
 	if err != nil || canonical == "" || canonical != path {
 		return CodeFileView{}, analysis.Capabilities, fmt.Errorf("%w: source path is invalid", shared.ErrValidation)
 	}
-	if !analysis.Capabilities.Source.Available || s.sourceArtifacts == nil {
+	if !analysis.Capabilities.Source.Available {
 		return CodeFileView{}, analysis.Capabilities, projectanalysis.ErrSourceNotRetained
+	}
+	store := s.sourceReader(analysis)
+	if store == nil {
+		// The analysis retained its source in a backend this server does not read: a configuration
+		// gap, not a retention decision.
+		return CodeFileView{}, analysis.Capabilities, projectanalysis.ErrSourceMissingFromStore
 	}
 	file, found := codeFileByPath(analysis, canonical)
 	if !found {
@@ -172,9 +178,9 @@ func (s *Service) ReadCodeFile(ctx context.Context, tenantID shared.ID, key, ana
 	var source projectanalysis.SourceFile
 	var data []byte
 	if baseSide {
-		data, source, err = s.sourceArtifacts.LoadBase(ctx, tenantID, shared.ID(analysis.ProjectID), analysis.ID, canonical)
+		data, source, err = store.LoadBase(ctx, tenantID, shared.ID(analysis.ProjectID), analysis.ID, canonical)
 	} else {
-		data, source, err = s.sourceArtifacts.Load(ctx, tenantID, shared.ID(analysis.ProjectID), analysis.ID, canonical)
+		data, source, err = store.Load(ctx, tenantID, shared.ID(analysis.ProjectID), analysis.ID, canonical)
 	}
 	if err != nil {
 		// The analysis recorded these bytes as captured (file.SourceAvailable above), so an empty store

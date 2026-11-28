@@ -243,3 +243,5 @@ func TestReadCodeDiffReportsTruncatedBaseAsLimit(t *testing.T) {
 		t.Fatalf("artifact store read despite omitted truncated manifest: %+v", artifacts)
 	}
 }
+
+func (*codeArtifactStub) Backend() string { return "local" }

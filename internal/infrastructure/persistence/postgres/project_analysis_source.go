@@ -49,6 +49,7 @@ func (r *ProjectAnalysisStore) AttachSourceWithAudit(ctx context.Context, tenant
 		}
 
 		analysis.SourceManifest = capture.Manifest
+		analysis.SourceBackend = capture.Backend
 		analysis.Capabilities.Source = projectanalysis.Capability{Available: true}
 		analysis.Capabilities.Highlighting = projectanalysis.Capability{Available: true}
 		updated, err := json.Marshal(analysis)

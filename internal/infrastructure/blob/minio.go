@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"sort"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -122,6 +124,85 @@ func (m *MinIO) Put(ctx context.Context, key string, data []byte) error {
 // Get returns the bytes stored under key (shared.ErrNotFound if absent).
 func (m *MinIO) Get(ctx context.Context, key string) ([]byte, error) {
 	return get(m.client, ctx, m.bucket, key)
+}
+
+var _ ports.ObjectLister = (*MinIO)(nil)
+var _ ports.ObjectCreator = (*MinIO)(nil)
+
+// CreateObject stores the object only if the key is unused (If-None-Match: *).
+func (m *MinIO) CreateObject(ctx context.Context, key string, src io.Reader, size int64) error {
+	if size < 0 {
+		return fmt.Errorf("object size must not be negative")
+	}
+	opts := minio.PutObjectOptions{ContentType: "application/octet-stream"}
+	opts.SetMatchETagExcept("*")
+	if _, err := m.client.PutObject(ctx, m.bucket, key, src, size, opts); err != nil {
+		// PreconditionFailed when the key exists; ConditionalRequestConflict (409) when another conditional
+		// write to the key is in flight. Either way this writer did not create it.
+		if code := minio.ToErrorResponse(err).Code; code == "PreconditionFailed" || code == "ConditionalRequestConflict" {
+			return shared.ErrConflict
+		}
+		return fmt.Errorf("create object: %w", err)
+	}
+	return nil
+}
+
+// ListObjects returns the objects under prefix in key order.
+func (m *MinIO) ListObjects(ctx context.Context, prefix string) ([]ports.ObjectInfo, error) {
+	out := make([]ports.ObjectInfo, 0)
+	for object := range m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if object.Err != nil {
+			return nil, fmt.Errorf("list objects: %w", object.Err)
+		}
+		out = append(out, ports.ObjectInfo{Key: object.Key, Size: object.Size, Modified: object.LastModified.UTC()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+var _ ports.ObjectWalker = (*MinIO)(nil)
+
+// WalkObjects streams the bucket listing, which S3 returns in key order, one object at a time.
+func (m *MinIO) WalkObjects(ctx context.Context, prefix, startAfter string, fn func(ports.ObjectInfo) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the listing goroutine when fn ends the walk early
+	for object := range m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, StartAfter: startAfter, Recursive: true}) {
+		if object.Err != nil {
+			return fmt.Errorf("list objects: %w", object.Err)
+		}
+		if err := fn(ports.ObjectInfo{Key: object.Key, Size: object.Size, Modified: object.LastModified.UTC()}); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+var _ ports.ObjectBatchDeleter = (*MinIO)(nil)
+
+// DeleteObjects removes keys with S3 multi-object delete, up to 1000 keys per request, and returns every
+// key's failure.
+func (m *MinIO) DeleteObjects(ctx context.Context, keys []string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	objects := make(chan minio.ObjectInfo)
+	go func() {
+		defer close(objects)
+		for _, key := range keys {
+			select {
+			case objects <- minio.ObjectInfo{Key: key}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var errs []error
+	for failure := range m.client.RemoveObjects(ctx, m.bucket, objects, minio.RemoveObjectsOptions{}) {
+		errs = append(errs, fmt.Errorf("delete object %s: %w", failure.ObjectName, failure.Err))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (m *MinIO) PutObject(ctx context.Context, key string, src io.Reader, size int64) error {

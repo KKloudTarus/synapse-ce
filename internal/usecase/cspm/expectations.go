@@ -7,7 +7,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sourcestore"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -28,13 +31,13 @@ var (
 type ExpectationSource struct {
 	engagements ports.EngagementRepository
 	analyses    ports.ProjectAnalysisStore
-	artifacts   ports.ProjectSourceArtifactStore
+	artifacts   sourcestore.Readers
 }
 
 var _ ports.CloudExpectationSource = (*ExpectationSource)(nil)
 
-func NewExpectationSource(engagements ports.EngagementRepository, analyses ports.ProjectAnalysisStore, artifacts ports.ProjectSourceArtifactStore) (*ExpectationSource, error) {
-	if engagements == nil || analyses == nil || artifacts == nil {
+func NewExpectationSource(engagements ports.EngagementRepository, analyses ports.ProjectAnalysisStore, artifacts sourcestore.Readers) (*ExpectationSource, error) {
+	if engagements == nil || analyses == nil || len(artifacts) == 0 {
 		return nil, fmt.Errorf("%w: CSPM expectation source requires engagements, analyses, and artifacts", shared.ErrValidation)
 	}
 	return &ExpectationSource{engagements: engagements, analyses: analyses, artifacts: artifacts}, nil
@@ -68,7 +71,17 @@ func (s *ExpectationSource) Expectations(ctx context.Context, tenantID, engageme
 			break
 		}
 		tfFiles++
-		content, _, loadErr := s.artifacts.Load(ctx, tenantID, projectID, analysis.ID, file.Path)
+		store := s.artifacts.For(analysis)
+		if store == nil {
+			gaps = append(gaps, cloudposture.CoverageIssue{Category: "drift", Scope: file.Path, Code: "source_unavailable"})
+			continue
+		}
+		content, stored, loadErr := store.Load(ctx, tenantID, projectID, analysis.ID, file.Path)
+		// The bytes must be the ones the analysis recorded, not only consistent with the stored manifest:
+		// the object bucket is a wider write surface than the database.
+		if loadErr == nil && (stored.Digest != file.Digest || stored.Bytes != file.Bytes) {
+			loadErr = projectanalysis.ErrSourceIntegrity
+		}
 		if loadErr != nil {
 			gaps = append(gaps, cloudposture.CoverageIssue{Category: "drift", Scope: file.Path, Code: "source_unavailable"})
 			continue

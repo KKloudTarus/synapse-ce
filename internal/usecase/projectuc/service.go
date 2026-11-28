@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sourcestore"
+
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/aftercommit"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -45,6 +47,7 @@ type Service struct {
 	jobs                             ports.ScanJobStore
 	archives                         ports.ProjectArchiveStore
 	sourceArtifacts                  ports.ProjectSourceArtifactStore
+	sourceReaders                    sourcestore.Readers
 	analyses                         ports.ProjectAnalysisStore
 	hotspots                         ports.ProjectHotspotStore
 	issues                           ports.ProjectIssueStore
@@ -76,8 +79,27 @@ func (s *Service) SetBitbucketCommitResolver(resolver ports.BitbucketCommitResol
 // status and its job history show the CI run the same way they show a server run.
 func (s *Service) SetScanJobs(jobs ports.ScanJobStore)             { s.jobs = jobs }
 func (s *Service) SetArchiveStore(store ports.ProjectArchiveStore) { s.archives = store }
+
+// SetSourceArtifactStore sets the store new captures are written to, and registers it as the reader of
+// its backend.
 func (s *Service) SetSourceArtifactStore(store ports.ProjectSourceArtifactStore) {
 	s.sourceArtifacts = store
+	s.AddSourceArtifactReader(store)
+}
+
+// AddSourceArtifactReader registers a store that serves captures already held in its backend, so source
+// written before a writer moved to another backend stays readable (#1559 section 3).
+func (s *Service) AddSourceArtifactReader(store ports.ProjectSourceArtifactStore) {
+	if s.sourceReaders == nil {
+		s.sourceReaders = sourcestore.Readers{}
+	}
+	s.sourceReaders.Add(store)
+}
+
+// sourceReader returns the store that holds an analysis's source: the backend the analysis records, with
+// no fallback to another one, since bytes absent from the recorded backend are not elsewhere by design.
+func (s *Service) sourceReader(analysis projectanalysis.Analysis) ports.ProjectSourceArtifactStore {
+	return s.sourceReaders.For(analysis)
 }
 func (s *Service) SetAnalysisStore(store ports.ProjectAnalysisStore) { s.analyses = store }
 
@@ -783,6 +805,9 @@ func (s *Service) ImportAnalysis(ctx context.Context, tenantID shared.ID, key st
 	}
 
 	result := *in.Result
+	// Source reaches a CI analysis only through PublishSource, which captures it server-side. A capture
+	// claimed in the payload (capabilities, manifest, backend) is the server's metadata, not the pipeline's.
+	result.SourceCapture = nil
 	// The pipeline's branch and commit stand in for what the server would have resolved from its
 	// own clone. They are claims, and the analysis says so through its origin.
 	if result.SourceRef == "" {
@@ -1172,10 +1197,15 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		UnifiedDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, SplitDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, Highlighting: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained},
 	}
 	manifest := projectanalysis.SourceManifest{}
+	sourceBackend := ""
 	if result.SourceCapture != nil {
 		capabilities, manifest = result.SourceCapture.Capabilities, result.SourceCapture.Manifest
+		sourceBackend = result.SourceCapture.Backend
 	}
 	capabilities, manifest = reconcileSourceCapture(snapshot, capabilities, manifest)
+	if !capabilities.Source.Available {
+		sourceBackend = ""
+	}
 	comparison := result.Comparison
 	if comparison.Available && comparison.Validate() == nil && capabilities.Source.Available {
 		capabilities.Comparison = projectanalysis.Capability{Available: true}
@@ -1197,7 +1227,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		Origin: origin, CI: ci,
 		SourceRef: result.SourceRef, SourceCommit: result.SourceCommit,
 		SourceRevision: projectanalysis.SourceRevision{Kind: projectScanKind(p.SourceBinding.Kind), Head: result.SourceCommit, Base: comparison.BaseCommit, MergeBase: comparison.MergeBase, AnalysisID: jobID},
-		Capabilities:   capabilities, SourceManifest: manifest, Comparison: comparison, FileChanges: result.FileChanges, Annotations: annotations,
+		Capabilities:   capabilities, SourceManifest: manifest, SourceBackend: sourceBackend, Comparison: comparison, FileChanges: result.FileChanges, Annotations: annotations,
 		Findings: issues, Gate: gate, GateSource: gateSource, GateExempt: exempt, LinesOfCode: loc,
 		Coverage: analysisCoverage, Duplication: dupPtr, Coupling: couplingPtr, BehavioralHotspots: behavioralPtr, AnalysisTruncated: analysisTruncated, Previous: baseline,
 		ComplexityBaseline: complexityBaseline, ComplexityBaselineReason: complexityBaselineReason,
@@ -1555,10 +1585,15 @@ func (s *Service) Delete(ctx context.Context, actor string, tenantID shared.ID, 
 			return fmt.Errorf("get project analysis context: %w", err)
 		}
 	}
-	if s.sourceArtifacts != nil {
-		if err := s.sourceArtifacts.DeleteProject(ctx, p.TenantID, p.ID); err != nil {
-			return fmt.Errorf("delete project source artifacts: %w", err)
+	// Every backend is attempted, so one unreachable store does not leave the others' captures behind.
+	var sourceErrs []error
+	for _, store := range s.sourceReaders {
+		if err := store.DeleteProject(ctx, p.TenantID, p.ID); err != nil {
+			sourceErrs = append(sourceErrs, fmt.Errorf("%s: %w", store.Backend(), err))
 		}
+	}
+	if err := errors.Join(sourceErrs...); err != nil {
+		return fmt.Errorf("delete project source artifacts: %w", err)
 	}
 	if err := s.repo.DeleteByKey(ctx, tenantID, p.Key); err != nil {
 		return fmt.Errorf("delete project: %w", err)

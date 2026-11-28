@@ -388,6 +388,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR` | `data/project-source-artifacts` | Operator-owned local storage for immutable, gzip-compressed Project Code head/base artifacts. Restrict OS access, encrypt/back up it according to source-data policy, and do not place it on a shared writable volume. The full Compose stack mounts its dedicated `project-source-artifacts` named volume here. |
+| `SYNAPSE_PROJECT_SOURCE_STORE` | `local` | Where new Project source captures are written. `local` keeps them under `SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR` on the API; a worker in this mode captures no source, because the API cannot read the worker's disk, and its analyses record source as not retained. `object` writes them to the object store (`SYNAPSE_BLOB_ENDPOINT`, or the engagement source directory without one) under the `project-source/` prefix, from the API and the worker alike. Each analysis records the backend that holds its source and is read back only from that backend, so captures written before a switch stay readable; the API reads both backends whichever is set. Set the same value on the API and the workers. |
 | `SYNAPSE_PROJECT_SOURCE_RETENTION` | `2160h` (90 days) | How long captured analysis artifacts remain available. Startup cleanup removes expired analysis directories; project deletion removes all of that project's artifacts. Legacy analyses are never backfilled. |
 | `SYNAPSE_PROJECT_ANALYSIS_SHORTLIVED_KEEP` | `20` | How many of the newest analyses to keep on a short-lived (feature/pull-request) branch. After a new analysis is recorded on such a branch, older ones beyond this count are pruned. Long-lived branches (main/develop, release lines, the project default) are retained in full. Set `0` to disable pruning and keep all history. |
 | `SYNAPSE_PROJECT_SOURCE_MAX_FILE_BYTES` | `2097152` | Maximum captured source file size. Bigger files are retained as unavailable metadata. |
@@ -401,6 +402,18 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 Historical Code reads are analysis-scoped and private-cacheable. Source and diff APIs never fetch the current repository or read mutable local paths. Git comparison requires configured, validated head/base/default-branch refs; local and archive scans intentionally expose source-only capability. Generated files are hidden by default from the Code inventory but remain retained and explicitly addressable. Binary/non-UTF-8/limited artifacts expose an unavailable reason instead of content.
 
 For `docker run`, mount durable storage at the image's configured artifact path (the API image uses `/project-source-artifacts`): `--mount type=volume,source=synapse-project-source-artifacts,target=/project-source-artifacts`. Removing that volume permanently removes retained historical Code source and diffs.
+
+### Moving retained source to the object store
+
+Switching `SYNAPSE_PROJECT_SOURCE_STORE` to `object` changes where new captures go. Captures already on the local volume stay there, and the API keeps reading them from it. `synapse-source-backfill` moves them:
+
+1. Deploy API and worker binaries that read both backends. That binary is the rollback floor; an older one cannot read an analysis that names the object backend.
+2. Give the backfill the API's environment: `SYNAPSE_DB_DSN`, the object store settings, `SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR` with the local volume mounted, and the same `SYNAPSE_PROJECT_SOURCE_RETENTION`. Without `SYNAPSE_BLOB_ENDPOINT`, the object store is a directory: set `SYNAPSE_ENGAGEMENT_SOURCE_DIR` to the API's and mount it, or the command refuses to run.
+3. Run `synapse-source-backfill -dry-run`. It lists, per tenant, each analysis whose source is available and still on the local volume, as `pending`, or as `expired` when it is past retention. An analysis no rerun can move, such as one whose payload predates the tenant column, is `skipped` with its reason; the API cannot serve it from either backend.
+4. Run `synapse-source-backfill -actor <operator>`. For each analysis it copies the head and base captures the analysis records, checks every local blob against the recorded digest and size, reads every copied blob back, and then switches the analysis to the object backend under compare-and-set, with a `project.source.relocate` audit entry in the same transaction.
+5. Rerun until it exits `0`. Exit status `2` means some analyses can still move; each output line names one analysis with a fixed reason such as `local_missing`, `integrity`, or `transient`.
+
+The backfill never deletes or changes the local volume, so a rerun is safe and the local bytes remain for the rollback window. It does not copy a capture past retention: the local sweep removes it on the same clock. A copy expires on the clock of its analysis (or of its later source publication), so moving it does not extend retention beyond that. Keep the local volume mounted on the API until a dry run exits `0` and the rollback window has passed.
 
 ## Fleet attack paths
 

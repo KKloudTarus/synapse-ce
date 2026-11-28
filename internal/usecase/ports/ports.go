@@ -334,6 +334,9 @@ type ProjectComparisonSource interface {
 // Capture must run before the acquired workspace is closed; failures are returned as
 // unavailable metadata so they never turn a completed analysis into a failed scan.
 type ProjectSourceArtifactStore interface {
+	// Backend names the storage this store holds captures in (projectanalysis.SourceBackendLocal or
+	// SourceBackendObject). An analysis records it, and its source is read back only from that backend.
+	Backend() string
 	Capture(ctx context.Context, tenantID, projectID shared.ID, analysisID string, sourceDir string) (projectanalysis.SourceCapture, error)
 	CaptureBase(ctx context.Context, tenantID, projectID shared.ID, analysisID string, files map[string][]byte) (projectanalysis.SourceManifest, error)
 	Load(ctx context.Context, tenantID, projectID shared.ID, analysisID, path string) ([]byte, projectanalysis.SourceFile, error)
@@ -353,6 +356,38 @@ type ObjectStore interface {
 	PutObject(ctx context.Context, key string, src io.Reader, size int64) error
 	OpenObject(ctx context.Context, key string) (io.ReadCloser, error)
 	DeleteObject(ctx context.Context, key string) error
+}
+
+// ObjectInfo describes one stored object.
+type ObjectInfo struct {
+	Key      string
+	Size     int64
+	Modified time.Time
+}
+
+// ObjectLister enumerates stored objects under a key prefix, in key order. A store that keeps derived
+// artifacts as several objects needs it to delete or expire them as a unit.
+type ObjectLister interface {
+	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
+}
+
+// ObjectWalker streams stored objects under a key prefix in byte-wise key order, as S3 lists them,
+// starting after the key startAfter, without holding the listing in memory. fn's error stops the walk
+// and is returned.
+type ObjectWalker interface {
+	WalkObjects(ctx context.Context, prefix, startAfter string, fn func(ObjectInfo) error) error
+}
+
+// ObjectBatchDeleter removes many objects in few requests (S3 multi-object delete). A key that does not
+// exist is not an error.
+type ObjectBatchDeleter interface {
+	DeleteObjects(ctx context.Context, keys []string) error
+}
+
+// ObjectCreator stores an object only if its key is unused, and returns shared.ErrConflict otherwise, so
+// two writers racing for one key have exactly one winner.
+type ObjectCreator interface {
+	CreateObject(ctx context.Context, key string, src io.Reader, size int64) error
 }
 
 type EngagementSourceStore interface {

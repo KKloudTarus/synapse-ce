@@ -293,6 +293,12 @@ func (m SourceManifest) ArtifactDigest() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// Stored reports whether a store holds a manifest for m: a head capture always writes one, and a base
+// capture writes one once it lists a file or was truncated.
+func (m SourceManifest) Stored() bool {
+	return m.Digest != "" || len(m.Files) != 0 || m.Truncated
+}
+
 func (m *SourceManifest) SetArtifactDigest() {
 	m.Digest = m.ArtifactDigest()
 }
@@ -302,7 +308,17 @@ func (m *SourceManifest) SetArtifactDigest() {
 type SourceCapture struct {
 	Capabilities SourceCapabilities `json:"capabilities"`
 	Manifest     SourceManifest     `json:"manifest"`
+	// Backend names the storage that holds the captured bytes (SourceBackendLocal or
+	// SourceBackendObject), set by the store that captured them.
+	Backend string `json:"backend,omitempty"`
 }
+
+// Storage backends of captured source. A reader serves an analysis's source only from the backend its
+// analysis records; an analysis that records none predates the field and is local.
+const (
+	SourceBackendLocal  = "local"
+	SourceBackendObject = "object"
+)
 
 // FileStatus is the complete persisted Git-style status used by source and diff views.
 type FileStatus string
