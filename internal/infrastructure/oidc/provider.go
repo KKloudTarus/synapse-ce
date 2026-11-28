@@ -306,6 +306,12 @@ func (k *boundedKeySet) VerifySignature(ctx context.Context, rawIDToken string) 
 		return nil, ctx.Err()
 	case result := <-refreshed:
 		if result.Err != nil {
+			// Another caller's refresh may have landed between this caller's cache miss and its own
+			// attempt, which then found the cooldown running. The cache is checked again: it only
+			// verifies against keys already fetched, so it cannot let an unknown key through.
+			if payload, err := k.verifyCached(ctx, kid, rawIDToken); err == nil {
+				return payload, nil
+			}
 			return nil, result.Err
 		}
 	}
