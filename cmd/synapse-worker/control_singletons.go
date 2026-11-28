@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -9,11 +10,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/siem"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/accuracyprobe"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/logstream"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationsender"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	elastic "github.com/KKloudTarus/synapse-ce/internal/infrastructure/siem/elastic"
@@ -29,6 +32,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/approval"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/fleetaudit"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/orchestrator"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	reconuc "github.com/KKloudTarus/synapse-ce/internal/usecase/recon"
@@ -92,18 +96,9 @@ func accuracyEvalTask(cfg config.Config, pool *pgxpool.Pool, clock ports.Clock, 
 // decisions commit with their audit record, it notifies when notifications are on, and a timed-out
 // approval re-enqueues the suspended session.
 func newAgentApprovalService(cfg config.Config, pool *pgxpool.Pool, queue ports.JobQueue, sessions ports.AgentSessionStore, auditLog ports.AuditLogger, clock ports.Clock) (*approval.Service, error) {
-	approvalSvc, err := approval.NewService(postgres.NewApprovalStore(pool), auditLog, clock, agent.ApprovalMode(cfg.AgentApprovalMode), cfg.AgentApprovalTimeout)
+	approvalSvc, err := newApprovalService(cfg, pool, auditLog, clock)
 	if err != nil {
 		return nil, err
-	}
-	// A human's approve or deny and its audit record commit together, so an operator is never told the
-	// decision failed while the agent acts on it.
-	approvalSvc.SetTransactionRunner(postgres.NewTenantTransactionRunner(pool))
-	if cfg.NotificationEnabled {
-		facts := postgres.NewNotificationLifecycleFactsReader(pool)
-		if err := approvalSvc.SetNotifications(postgres.NewTenantTransactionRunner(pool), postgres.NewNotificationOutbox(pool), facts, facts); err != nil {
-			return nil, err
-		}
 	}
 	approvalSvc.SetResumeEnqueuer(func(ctx context.Context, sid, aid shared.ID) error {
 		sess, err := sessions.GetSession(ctx, sid)
@@ -118,6 +113,26 @@ func newAgentApprovalService(cfg config.Config, pool *pgxpool.Pool, queue ports.
 		_, err = queue.Enqueue(tenantCtx, orchestrator.JobKind, p)
 		return err
 	})
+	return approvalSvc, nil
+}
+
+// newApprovalService builds the approval service without re-driving agent sessions: the sweeper the
+// control worker takes over from the API when the agent is off times out DAST and response approvals,
+// whose sessions are not agent sessions.
+func newApprovalService(cfg config.Config, pool *pgxpool.Pool, auditLog ports.AuditLogger, clock ports.Clock) (*approval.Service, error) {
+	approvalSvc, err := approval.NewService(postgres.NewApprovalStore(pool), auditLog, clock, agent.ApprovalMode(cfg.AgentApprovalMode), cfg.AgentApprovalTimeout)
+	if err != nil {
+		return nil, err
+	}
+	// A human's approve or deny and its audit record commit together, so an operator is never told the
+	// decision failed while the agent acts on it.
+	approvalSvc.SetTransactionRunner(postgres.NewTenantTransactionRunner(pool))
+	if cfg.NotificationEnabled {
+		facts := postgres.NewNotificationLifecycleFactsReader(pool)
+		if err := approvalSvc.SetNotifications(postgres.NewTenantTransactionRunner(pool), postgres.NewNotificationOutbox(pool), facts, facts); err != nil {
+			return nil, err
+		}
+	}
 	return approvalSvc, nil
 }
 
@@ -237,4 +252,52 @@ func dispatchOnlyReconSweeper(cfg config.Config, pool *pgxpool.Pool, repo ports.
 	}
 	service.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
 	return service, nil
+}
+
+// apiSingletons are the API's global periodic tasks that the control worker runs instead when
+// SYNAPSE_SINGLETON_OWNER=control (#1559 section 4). The API keeps its startup barriers and its
+// per-replica loops; promotion, detection and response reconciliation stay in the API for now, because
+// their runners need the API's full service graph.
+type apiSingletons struct {
+	identityCleanup func(context.Context)
+	identityAlerts  func(context.Context) // nil without SMTP: alerts stay retained
+	fleetAudit      func(context.Context)
+	approvalSweep   func(context.Context) // nil when the agent block already composed one
+}
+
+func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, queue ports.JobQueue, sender *notificationsender.Sender, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, approvalComposed bool, log *slog.Logger) (apiSingletons, error) {
+	identity, err := identitycompose.New(cfg, pool, sender, clock, ids, log)
+	if err != nil {
+		return apiSingletons{}, err
+	}
+	privacyPolicies, err := postgres.NewPrivacyPolicyRepository(pool)
+	if err != nil {
+		return apiSingletons{}, fmt.Errorf("fleet audit store: %w", err)
+	}
+	// In PostgreSQL every fleet audit intent store shares the one fleet_audit_intents table, so the
+	// privacy policy repository sweeps them all, as the API does.
+	reconciler, err := fleetaudit.NewReconciler([]ports.FleetAuditIntentStore{privacyPolicies}, auditLog)
+	if err != nil {
+		return apiSingletons{}, fmt.Errorf("fleet audit reconciler: %w", err)
+	}
+	runner, err := fleetaudit.NewReconciliationRunner(repo, reconciler, log)
+	if err != nil {
+		return apiSingletons{}, fmt.Errorf("fleet audit runner: %w", err)
+	}
+	if !identity.MailerConfigured() {
+		log.Warn("control owns identity recovery alerts but this worker has no SMTP; alerts stay retained until SYNAPSE_NOTIFICATION_SMTP_HOST and SYNAPSE_NOTIFICATION_SMTP_FROM are set here")
+	}
+	out := apiSingletons{
+		identityCleanup: identity.CleanupTask(),
+		identityAlerts:  identity.AlertTask(),
+		fleetAudit:      func(ctx context.Context) { runner.RunPeriodic(ctx, fleetaudit.DefaultInterval) },
+	}
+	if !approvalComposed {
+		approvalSvc, err := newApprovalService(cfg, pool, auditLog, clock)
+		if err != nil {
+			return apiSingletons{}, fmt.Errorf("approval sweeper: %w", err)
+		}
+		out.approvalSweep = func(ctx context.Context) { approvalSvc.RunSweeper(ctx, cfg.ApprovalSweepInterval) }
+	}
+	return out, nil
 }

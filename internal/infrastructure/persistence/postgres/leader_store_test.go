@@ -116,3 +116,40 @@ func TestMigration0061(t *testing.T) {
 		t.Fatalf("leader_leases must NOT be RLS-forced (global control-plane state)")
 	}
 }
+
+// TestLeaderStoreLeaseHeld: a reader sees a live lease, not an absent, resigned or expired one.
+func TestLeaderStoreLeaseHeld(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	const resource = "lease-held-test"
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM leader_leases WHERE resource=$1`, resource) })
+	s := NewLeaderStore(pool)
+	now := time.Now().UTC()
+	check := func(at time.Time, want bool, what string) {
+		t.Helper()
+		if held, err := s.LeaseHeld(ctx, resource, at); err != nil || held != want {
+			t.Fatalf("%s: held=%v err=%v, want %v", what, held, err, want)
+		}
+	}
+	check(now, false, "absent")
+	if _, _, err := s.Acquire(ctx, resource, "inst-a", 15*time.Second, now); err != nil {
+		t.Fatal(err)
+	}
+	check(now.Add(time.Second), true, "live")
+	check(now.Add(16*time.Second), false, "expired")
+	if err := s.Resign(ctx, resource, "inst-a", now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	check(now.Add(3*time.Second), false, "resigned")
+}

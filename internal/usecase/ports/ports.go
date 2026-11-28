@@ -209,6 +209,12 @@ type LeaderStore interface {
 	Resign(ctx context.Context, resource, holder string, now time.Time) error
 }
 
+// LeaderLeaseReader reports whether some instance currently holds a lease, without campaigning for it.
+// A process that hands work to another tier's leader uses it to notice that no such leader exists.
+type LeaderLeaseReader interface {
+	LeaseHeld(ctx context.Context, resource string, now time.Time) (bool, error)
+}
+
 // CertificateIssuer issues a client certificate for a fleet agent from a certificate signing
 // request, binding it to (agentID, tenantID) and returning the certificate PEM and its SHA-256
 // fingerprint. Implemented by the control-plane CA in infrastructure; the usecase depends only on

@@ -142,6 +142,10 @@ func main() {
 		log.Error("SYNAPSE_OWNERSHIP_MODE must be off, observe or enforce")
 		os.Exit(1)
 	}
+	if err := cfg.ValidateSingletonOwner(config.ProcessRoleWorker); err != nil {
+		log.Error("singleton owner invalid", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateWorkerProfile(); err != nil {
 		log.Error("worker profile invalid", "err", err)
 		os.Exit(1)
@@ -973,7 +977,8 @@ func main() {
 			// topology: id=loop:accuracy-eval
 			maintenance = append(maintenance, task)
 		}
-		if cfg.AgentEnabled && cfg.LLMModel != "" {
+		approvalComposed := cfg.AgentEnabled && cfg.LLMModel != ""
+		if approvalComposed {
 			reconcile, sweep, agentErr := agentRecoveryTasks(cfg, pool, queue, auditLog, clock, log)
 			if agentErr != nil {
 				log.Error("agent recovery init failed", "err", agentErr)
@@ -983,6 +988,26 @@ func main() {
 			maintenance = append(maintenance, reconcile)
 			// topology: id=loop:approval-sweeper
 			maintenance = append(maintenance, sweep)
+		}
+		if cfg.SingletonOwner == config.SingletonOwnerControl {
+			moved, movedErr := newAPISingletons(cfg, pool, repo, queue, notificationSender, auditLog, clock, ids, approvalComposed, log)
+			if movedErr != nil {
+				log.Error("control ownership of the API singletons failed to initialize", "err", movedErr)
+				os.Exit(1)
+			}
+			// topology: id=loop:identity-maintenance
+			maintenance = append(maintenance, moved.identityCleanup)
+			if moved.identityAlerts != nil {
+				// topology: id=loop:identity-alert-delivery
+				maintenance = append(maintenance, moved.identityAlerts)
+			}
+			// topology: id=loop:fleet-audit-reconcile
+			maintenance = append(maintenance, moved.fleetAudit)
+			if moved.approvalSweep != nil {
+				// topology: id=loop:approval-sweeper
+				maintenance = append(maintenance, moved.approvalSweep)
+			}
+			log.Info("control owns the API singletons", "owner", cfg.SingletonOwner)
 		}
 		reconSweeper, sweeperErr := dispatchOnlyReconSweeper(cfg, pool, repo, evidenceService, auditLog, clock, ids)
 		if sweeperErr != nil {
@@ -1562,7 +1587,9 @@ func runWorkerRuntime(
 			log.Error("worker singleton supervisor configuration invalid", "err", err)
 			os.Exit(1)
 		}
-		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin())
+		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), func(ctx context.Context) error {
+			return waitForLegacyOwners(ctx, cfg, leaderStore, clock, log)
+		})
 		log.Info("worker maintenance leader election ENABLED", "resource", resource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew, "stop_bound", cfg.LeaderStopBound)
 	} else {
 		for _, task := range maintenanceTasks {
@@ -1805,13 +1832,19 @@ func newNotificationRepository(pool *pgxpool.Pool) *postgres.NotificationReposit
 // before the lease, as last renewed, can lapse. The elector runs on its own context and is cancelled only
 // after the supervisor has returned: it resigns on cancel, and a lease resigned while a slow task is still
 // stopping would let the next leader run beside it.
-func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration) <-chan struct{} {
+//
+// beforeCampaign, when set, runs first and the elector campaigns only if it returns nil: a control worker
+// under the control owner waits there until every legacy owner's lease has ended.
+func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration, beforeCampaign func(context.Context) error) <-chan struct{} {
 	elector.SetSafetyMargin(margin)
 	electorCtx, stopElector := context.WithCancel(context.WithoutCancel(ctx))
 	electorStopped := make(chan struct{})
 	// topology: exempt=leader elector; the lease, not an owner
 	go func() {
 		defer close(electorStopped)
+		if beforeCampaign != nil && beforeCampaign(ctx) != nil {
+			return
+		}
 		elector.Run(electorCtx)
 	}()
 	stopped := make(chan struct{})
@@ -1823,4 +1856,36 @@ func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervi
 		<-electorStopped // the lease is resigned only now
 	}()
 	return stopped
+}
+
+// legacyOwnerLeases are the leases of every owner the control owner replaces: the API's elector, the
+// worker profiles that ran the same singletons, and the control worker's own lease under the legacy owner.
+func legacyOwnerLeases(cfg config.Config) []string {
+	legacy := cfg
+	legacy.SingletonOwner = config.SingletonOwnerLegacy
+	return []string{
+		cfg.LeaderResource,
+		cfg.LeaderResource + "-worker-maintenance",
+		cfg.LeaderResource + "-worker-integrations-maintenance",
+		cfg.LeaderResource + "-worker-lifecycle-maintenance",
+		notificationMaintenanceResource(cfg),
+		legacy.ControlMaintenanceResource(),
+	}
+}
+
+// waitForLegacyOwners holds a control worker under SYNAPSE_SINGLETON_OWNER=control back from campaigning
+// until every legacy owner's lease has ended (#1559 section 4: verify old tasks and leases have ended
+// before enabling the new owner). Without it a rolling owner change would run every control singleton
+// under two leaders at once. It returns at once for any other worker.
+func waitForLegacyOwners(ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) error {
+	if cfg.SingletonOwner != config.SingletonOwnerControl || cfg.WorkerProfile != config.WorkerProfileControl {
+		return nil
+	}
+	reader, ok := store.(ports.LeaderLeaseReader)
+	if !ok {
+		return nil
+	}
+	return leaderuc.WaitLeasesFree(ctx, reader, clock, legacyOwnerLeases(cfg), cfg.LeaderTerm, func(held []string) {
+		log.Warn("waiting for legacy singleton owners to stop before campaigning", "held", held)
+	})
 }

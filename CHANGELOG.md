@@ -9,6 +9,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`SYNAPSE_SINGLETON_OWNER` moves the API's global periodic work to the control worker (#1559).**
+  The default `legacy` changes nothing. Under `control`, the leader of the `control` worker runs
+  identity cleanup and recovery alert delivery, fleet audit reconciliation, the approval sweeper, the
+  stale-scan and stale-run sweepers and the vulnerability scheduler, and the API keeps only its
+  startup barriers and per-replica loops, such as the identity writer heartbeat. The API's own
+  vulnerability scheduler and the `all`, `integrations`, `lifecycle` and `notifications` worker
+  profiles refuse to start under `control`, which also requires PostgreSQL, leader election and a
+  positive approval timeout, and the API logs an error while no control worker holds the lease. Promotion, detection and response
+  reconciliation stay in the API for now.
+
 - **Worker singletons stop as a group within a bound (#1559).** A worker that leads its maintenance
   lease now supervises its singletons together. Losing the lease or shutting down cancels the whole
   group and waits for it within `SYNAPSE_LEADER_STOP_BOUND` (default `5s`); a group that does not stop
