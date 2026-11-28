@@ -258,7 +258,7 @@ func (w *Worker) process(ctx context.Context, job ports.QueuedJob) {
 		return
 	}
 	w.log.Warn("job failed – requeueing with backoff", "kind", job.Kind, "job", job.ID, "attempt", job.Attempts, "err", err)
-	if ferr := w.queue.Fail(jobCtx, job.ID, job.Fence, retryIn); ferr != nil {
+	if ferr := w.queue.Fail(context.WithoutCancel(jobCtx), job.ID, job.Fence, retryIn); ferr != nil {
 		if errors.Is(ferr, ports.ErrStaleLease) {
 			w.log.Warn("job was reclaimed by another worker – abandoning", "job", job.ID, "err", ferr)
 			return

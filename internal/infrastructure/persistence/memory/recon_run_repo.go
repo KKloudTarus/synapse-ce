@@ -26,7 +26,7 @@ func NewReconRunRepository() *ReconRunRepository {
 
 var _ ports.ReconRunStore = (*ReconRunRepository)(nil)
 
-// Save upserts a run.
+// Save upserts a run. A run already terminal is left unchanged.
 func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
 	tenantID := shared.DefaultTenant
 	if bound, ok := shared.TenantFrom(ctx); ok {
@@ -36,6 +36,9 @@ func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
 	defer r.mu.Unlock()
 	if storedTenant, exists := r.tenantByID[run.ID]; exists && storedTenant != tenantID {
 		return fmt.Errorf("recon run %s: %w", run.ID, shared.ErrNotFound)
+	}
+	if stored, exists := r.byID[run.ID]; exists && stored.Status.Terminal() {
+		return nil // a terminal run is final, as the PostgreSQL upsert enforces
 	}
 	r.byID[run.ID] = run
 	r.tenantByID[run.ID] = tenantID

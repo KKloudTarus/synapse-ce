@@ -490,3 +490,81 @@ func TestDurableRunDeniesOperationAfterCancellation(t *testing.T) {
 		t.Fatalf("run=%+v err=%v", got, err)
 	}
 }
+
+// fencedCSPM builds a durable CSPM service with claim fencing over the memory queue, and submits one run.
+func fencedCSPM(t *testing.T) (*cspm.Service, *memory.JobQueue, cloudposture.Run, *ports.QueuedJob) {
+	t.Helper()
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	now := time.Now()
+	audit := &auditStub{}
+	assets, _ := assetuc.NewService(memory.NewAssetStore(), audit, clockStub{now}, &idsStub{})
+	engagements := memory.NewEngagementRepository()
+	eng, _ := engagement.New("eng", "tenant", "cloud", "client", now)
+	eng.Status = engagement.StatusActive
+	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetCloudAccount, Value: "organization/o-1"}}}
+	_ = engagements.Create(ctx, eng)
+	inventory := cloudposture.Inventory{Provider: cloudposture.ProviderAWS, Complete: true, Resources: []cloudposture.Resource{{Provider: cloudposture.ProviderAWS, ID: "account", Kind: asset.KindCloudAccount}}}
+	svc, _ := cspm.NewService(map[cloudposture.Provider]ports.CloudConnector{cloudposture.ProviderAWS: connectorStub{inventory: inventory}}, assets, memory.NewFindingRepository(), engagements, audit, clockStub{now})
+	svc.SetEvidenceSealer(evidenceStub{})
+	svc.SetSandboxExecutor(executorStub{connector: connectorStub{inventory: inventory}})
+	ids := &idsStub{}
+	queue := memory.NewJobQueue(ids, nil)
+	if err := svc.SetDurableExecution(memory.NewCloudRunStore(), queue, ids); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetRunLock(memory.NewRunLock())
+	svc.SetClaimFencing(memory.NewTenantTransactionRunner(), queue)
+	run, err := svc.Submit(ctx, cspm.RunInput{TenantID: "tenant", EngagementID: "eng", Actor: "operator", Scopes: []ports.CloudScope{{EngagementID: "eng", Provider: cloudposture.ProviderAWS, Root: "organization/o-1", CredentialRef: "aws"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := queue.Claim(ctx, time.Minute, cspm.JobKind)
+	if err != nil || job == nil {
+		t.Fatalf("job=%#v err=%v", job, err)
+	}
+	return svc, queue, run, job
+}
+
+// TestCSPMRunUnderAClaimCommitsWithTheAck (#1559 section 2): the terminal run commits with the queue
+// acknowledgement and the worker is told the job is complete.
+func TestCSPMRunUnderAClaimCommitsWithTheAck(t *testing.T) {
+	svc, queue, run, job := fencedCSPM(t)
+	ctx, claim := ports.WithQueueClaim(shared.WithTenant(context.Background(), "tenant"), job.ID, job.Fence)
+	if err := svc.RunJob(ctx, job.Payload); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := svc.GetRun(ctx, "tenant", run.ID)
+	if err != nil || finished.Status != cloudposture.RunSucceeded || !claim.Completed() {
+		t.Fatalf("finished=%#v err=%v completed=%t", finished, err, claim.Completed())
+	}
+	if err := queue.Complete(ctx, job.ID, job.Fence); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("the job must already be done: %v", err)
+	}
+}
+
+// TestCSPMRunWithALostClaimWritesNothing: a delivery whose claim moved to a newer fence cannot mark the
+// run running or finalize it, and reports the lost claim so the worker abandons the job.
+func TestCSPMRunWithALostClaimWritesNothing(t *testing.T) {
+	svc, _, run, job := fencedCSPM(t)
+	ctx, claim := ports.WithQueueClaim(shared.WithTenant(context.Background(), "tenant"), job.ID, job.Fence+1)
+	if err := svc.RunJob(ctx, job.Payload); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("RunJob = %v, want ErrStaleLease", err)
+	}
+	current, err := svc.GetRun(ctx, "tenant", run.ID)
+	if err != nil || current.Status != cloudposture.RunQueued || claim.Completed() {
+		t.Fatalf("a lost claim wrote the run: %#v err=%v completed=%t", current, err, claim.Completed())
+	}
+}
+
+type heldCloudLock struct{}
+
+func (heldCloudLock) TryLock(context.Context, string) (func(), bool, error) { return func() {}, false, nil }
+
+// TestCSPMRunHeldByAnotherDeliveryIsReleased: a delivery that cannot take the run lock releases the job.
+func TestCSPMRunHeldByAnotherDeliveryIsReleased(t *testing.T) {
+	svc, _, _, job := fencedCSPM(t)
+	svc.SetRunLock(heldCloudLock{})
+	if err := svc.RunJob(shared.WithTenant(context.Background(), "tenant"), job.Payload); !errors.Is(err, ports.ErrRetryable) {
+		t.Fatalf("RunJob = %v, want ErrRetryable", err)
+	}
+}

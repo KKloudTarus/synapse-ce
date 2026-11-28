@@ -63,7 +63,8 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 		 ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, stage=EXCLUDED.stage,
 		     error=EXCLUDED.error, result_count=EXCLUDED.result_count,
 		     evidence_id=EXCLUDED.evidence_id, finished_at=EXCLUDED.finished_at,
-		     containment=EXCLUDED.containment`,
+		     containment=EXCLUDED.containment
+		 WHERE recon_runs.status NOT IN ('succeeded','failed')`,
 			run.ID.String(), run.EngagementID.String(), run.Tool, run.Target, string(run.Status),
 			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment)
 		if err != nil {

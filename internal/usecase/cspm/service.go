@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/jobcompletion"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/attackpath"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
@@ -67,6 +69,7 @@ type Service struct {
 	observations ports.CloudObservationStore
 	queue        ports.JobQueue
 	runLock      ports.RunLocker
+	fence        *jobcompletion.Fence
 }
 
 // Evaluator applies provider-neutral rules. Enumeration always requires CloudSandboxExecutor.
@@ -123,6 +126,28 @@ func (s *Service) SetDurableExecution(runs ports.CloudRunStore, queue ports.JobQ
 }
 
 func (s *Service) SetRunLock(lock ports.RunLocker) { s.runLock = lock }
+
+// SetClaimFencing makes a queued run's writes check its claim in the database (#1559 section 2): a
+// delivery that lost its claim cannot mark the run running, requeue it, or finalize it while another
+// delivery executes it.
+func (s *Service) SetClaimFencing(tx ports.TenantTransactionRunner, queue ports.LeasedJobCompleter) {
+	s.fence = jobcompletion.New(tx, queue)
+}
+
+// saveFenced writes a run through the claim fence when the delivery runs under a queue claim: a terminal
+// run together with the queue acknowledgement, any other state only while the claim is current.
+func (s *Service) saveFenced(ctx context.Context, tenantID shared.ID, run cloudposture.Run) error {
+	write := func(c context.Context) error { return s.runs.SaveCloudRun(c, run) }
+	fenced := s.fence.Guard
+	if run.Status.Terminal() {
+		fenced = s.fence.Commit
+	}
+	claimed, err := fenced(ctx, tenantID, write)
+	if !claimed {
+		return write(ctx)
+	}
+	return err
+}
 
 type cloudJob = ports.CloudRunJob
 
@@ -194,7 +219,9 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 		return err
 	}
 	if !locked {
-		return nil
+		// Another delivery holds the run; release this one for redelivery instead of acknowledging a job
+		// whose run has no outcome yet.
+		return fmt.Errorf("CSPM run %s is held by another delivery: %w", job.RunID, ports.ErrRetryable)
 	}
 	defer release()
 	ctx = leaseCtx
@@ -214,7 +241,7 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 		return nil
 	}
 	run.Status = cloudposture.RunRunning
-	if err := s.runs.SaveCloudRun(ctx, run); err != nil {
+	if err := s.saveFenced(ctx, job.TenantID, run); err != nil {
 		return err
 	}
 	for index := range job.Scopes {
@@ -237,30 +264,26 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 		finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			// The run lease or the delivery's claim was lost, or the worker is stopping. In each case
+			// another delivery may own the run now, so this one writes nothing: the redelivery resumes it,
+			// and an operator's cancellation is already recorded on the run by the API.
 			if parent, ok := ctx.Value(leaseContextKey{}).(context.Context); ok && parent.Err() == nil {
-				run.Status, run.ErrorCode = cloudposture.RunQueued, "lease_lost"
-				if saveErr := s.runs.SaveCloudRun(finalCtx, run); saveErr != nil {
-					return fmt.Errorf("record CSPM lease loss: %w", saveErr)
-				}
-				return fmt.Errorf("CSPM execution lease lost: %w", runErr)
+				return fmt.Errorf("CSPM execution lease lost: %w: %w", runErr, ports.ErrRetryable)
 			}
-			finished := s.clock.Now()
-			run.Status, run.ErrorCode, run.FinishedAt = cloudposture.RunCancelled, "cancelled", &finished
-			if saveErr := s.runs.SaveCloudRun(finalCtx, run); saveErr != nil {
-				return fmt.Errorf("record cancelled CSPM run: %w", saveErr)
-			}
-			return nil
+			// A stopping worker releases the job without charging an attempt, so the run is resumed
+			// rather than dead-lettered after a clean shutdown.
+			return fmt.Errorf("CSPM delivery stopped: %w: %w", runErr, ports.ErrRetryable)
 		}
 		if errors.Is(runErr, shared.ErrForbidden) || errors.Is(runErr, shared.ErrValidation) {
 			finished := s.clock.Now()
 			run.Status, run.ErrorCode, run.FinishedAt = cloudposture.RunFailed, "permanent_execution_failure", &finished
-			if saveErr := s.runs.SaveCloudRun(finalCtx, run); saveErr != nil {
+			if saveErr := s.saveFenced(finalCtx, job.TenantID, run); saveErr != nil {
 				return fmt.Errorf("record failed CSPM run: %w", saveErr)
 			}
 			return nil
 		}
 		run.Status, run.ErrorCode = cloudposture.RunQueued, "retryable_execution_failure"
-		if saveErr := s.runs.SaveCloudRun(finalCtx, run); saveErr != nil {
+		if saveErr := s.saveFenced(finalCtx, job.TenantID, run); saveErr != nil {
 			return fmt.Errorf("record retryable CSPM failure: %w", saveErr)
 		}
 		return runErr
@@ -275,7 +298,7 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 	run.ErrorCode = ""
 	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.runs.SaveCloudRun(finalCtx, run); err != nil {
+	if err := s.saveFenced(finalCtx, job.TenantID, run); err != nil {
 		return fmt.Errorf("finalize CSPM run: %w", err)
 	}
 	return nil

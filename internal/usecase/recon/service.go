@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/jobcompletion"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -126,11 +128,25 @@ type Service struct {
 	// redelivery that arrives while a run is still executing is skipped, so a live scan is
 	// never duplicated. nil = no cross-delivery guard (only the terminal-status check).
 	runLock ports.RunLocker
+	// fence keeps a delivery that lost its queue claim from writing the run (#1559 section 2).
+	fence *jobcompletion.Fence
 }
 
 // SetRunLock guards against duplicate concurrent execution of the same run under
 // at-least-once queue redelivery.
 func (s *Service) SetRunLock(l ports.RunLocker) { s.runLock = l }
+
+// SetClaimFencing makes a queued run's writes check its claim in the database: running and requeued
+// states while the claim is current, and the terminal state together with the queue acknowledgement.
+func (s *Service) SetClaimFencing(tx ports.TenantTransactionRunner, queue ports.LeasedJobCompleter) {
+	s.fence = jobcompletion.New(tx, queue)
+}
+
+// fenceOutcomeKey carries the first claim refusal of a delivery back to RunJob, which returns it so the
+// worker abandons the job instead of acknowledging it.
+type fenceOutcomeKey struct{}
+
+type fenceOutcome struct{ err error }
 
 // JobKind is the queue Kind for a recon run.
 const JobKind = "recon"
@@ -183,7 +199,9 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 			return fmt.Errorf("run lock unavailable for %s (will retry): %w", j.RunID, lerr)
 		}
 		if !ok {
-			return nil
+			// Another delivery holds the run. Acknowledging this one would mark the job done before the
+			// run has an outcome; release it for redelivery instead.
+			return fmt.Errorf("recon run %s is held by another delivery: %w", j.RunID, ports.ErrRetryable)
 		}
 		defer release()
 		runCtx = leaseCtx
@@ -193,39 +211,44 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 			return fmt.Errorf("run lock unavailable for %s (will retry): %w", j.RunID, lerr)
 		}
 		if !ok {
-			return nil // another worker is executing this run; nothing to do
+			return fmt.Errorf("recon run %s is held by another delivery: %w", j.RunID, ports.ErrRetryable)
 		}
 		defer release()
 	}
+	outcome := &fenceOutcome{}
+	runCtx = context.WithValue(runCtx, fenceOutcomeKey{}, outcome)
 	s.execute(runCtx, j.Actor, shared.ID(j.RunID), j.Tool, target)
+	if outcome.err != nil {
+		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Completed() {
+			return nil // the terminal state committed with the acknowledgement after an earlier failed write
+		}
+		return outcome.err
+	}
 	// Lease lost mid-run (runCtx cancelled, but NOT a parent shutdown): the in-flight tool was
 	// aborted via runCtx – finalize the run failed + audit the abort.
 	if runCtx.Err() != nil && ctx.Err() == nil {
 		s.finalizeLeaseLost(j, target)
+		if claim, ok := ports.QueueClaimFrom(ctx); !ok || !claim.Completed() {
+			// The run has no outcome this delivery may write. Release the job: if this delivery still
+			// holds the claim the run is retried; if not, the release is refused and the job abandoned.
+			return fmt.Errorf("recon run %s lease lost: %w", j.RunID, ports.ErrRetryable)
+		}
 	}
 	return nil
 }
 
-// finalizeLeaseLost records a recon run whose lease was lost mid-execution: mark it failed on a
-// FRESH context (the run's own context is cancelled, so execute's finishFailed Save may not have
-// persisted) when not already terminal, and write an append-only audit entry attributing the
-// abort – a lost lease means another worker may now own the host, so we stopped.
+// finalizeLeaseLost audits a recon run whose lease was lost mid-execution, attributing the abort: a lost
+// lease means another worker may now own the host, so this one stopped.
 func (s *Service) finalizeLeaseLost(j reconJob, target engagement.Target) {
 	if j.TenantID == nil {
 		return
 	}
+	// The run is not written: the lease passed to another delivery, which owns the run now, or to no
+	// one, and then SweepStaleRuns finalizes it. Writing it failed here overwrote a live owner's run.
 	bg := shared.WithTenant(context.Background(), shared.ID(*j.TenantID))
 	run, err := s.runs.Get(bg, shared.ID(j.RunID))
 	if err != nil {
 		return
-	}
-	if !run.Status.Terminal() {
-		fin := s.clock.Now()
-		run.Status = recon.StatusFailed
-		run.Stage = "lease-lost"
-		run.Error = "run lease lost mid-execution – aborted (another worker may have reclaimed the host)"
-		run.FinishedAt = &fin
-		_ = s.runs.Save(bg, run)
 	}
 	s.guard.AuditDenial(bg, execution.Request{
 		Actor: j.Actor, EngagementID: run.EngagementID, Action: "recon", Target: target,
@@ -524,7 +547,9 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 
 	run.Status = recon.StatusRunning
 	run.Stage = "authorizing"
-	_ = s.saveRun(ctx, &run)
+	if err := s.saveRun(ctx, &run); claimRefused(err) {
+		return // the claim is gone: another delivery owns the run, so nothing runs against the host
+	}
 	s.logs.Publish(rid, fmt.Sprintf("recon %s on %s", tool.Name(), target.Value))
 
 	// Defense-in-depth: re-check capability-sensitivity + the lab-only flag against
@@ -582,7 +607,9 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	}
 
 	run.Stage = "running " + tool.Binary()
-	_ = s.saveRun(ctx, &run)
+	if err := s.saveRun(ctx, &run); claimRefused(err) {
+		return // the claim was lost before the tool started
+	}
 	s.logs.Publish(rid, "$ "+spec.Name+" "+strings.Join(spec.Args, " "))
 
 	res, runErr := s.runner.Run(ctx, spec)
@@ -678,10 +705,45 @@ func (s *Service) finishFailed(ctx context.Context, run *recon.Run, stage, msg s
 	return err
 }
 
+// claimRefused reports a write the claim fence refused: the delivery must stop before it touches the
+// host or seals evidence.
+func claimRefused(err error) bool {
+	return err != nil && (errors.Is(err, ports.ErrStaleLease) || errors.Is(err, jobcompletion.ErrUnavailable))
+}
+
 // saveRun persists a run and surfaces a persistence failure on the log stream so a
 // dropped write is not invisible (the run record + audit could otherwise diverge).
 func (s *Service) saveRun(ctx context.Context, run *recon.Run) error {
-	if err := s.runs.Save(ctx, *run); err != nil {
+	write := func(c context.Context) error { return s.runs.Save(c, *run) }
+	tenantID, _ := shared.TenantFrom(ctx)
+	fenced := s.fence.Guard
+	if run.Status.Terminal() {
+		fenced = s.fence.Commit
+	}
+	claimed, err := fenced(ctx, tenantID, write)
+	if !claimed {
+		err = write(ctx)
+	}
+	if err != nil && claimed && !claimRefused(err) && run.Status.Terminal() {
+		// The terminal commit failed for another reason, so its outcome is unknown. Read the run back:
+		// terminal means it committed with the acknowledgement; otherwise report the failure, so the
+		// worker fails the delivery for retry instead of acknowledging a job whose run has no outcome.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		stored, readErr := s.runs.Get(readCtx, run.ID)
+		cancel()
+		if readErr == nil && stored.Status.Terminal() {
+			if claim, ok := ports.QueueClaimFrom(ctx); ok {
+				claim.MarkCompleted()
+			}
+			err = nil
+		}
+	}
+	if err != nil && claimed {
+		if outcome, ok := ctx.Value(fenceOutcomeKey{}).(*fenceOutcome); ok && outcome.err == nil {
+			outcome.err = err
+		}
+	}
+	if err != nil {
 		s.logs.Publish(run.ID.String(), "WARN: failed to persist run state: "+err.Error())
 		return err
 	}

@@ -93,6 +93,19 @@ func TestRunTerminalProducersPostgresSnapshotsAndReplay(t *testing.T) {
 	if err := reconStore.Save(ctx, reconRun); err != nil {
 		t.Fatal(err)
 	}
+	// A finished run is final: a late write from a delivery that lost its claim cannot move it (#1559).
+	late := reconRun
+	late.Status, late.Stage, late.Error = recon.StatusRunning, "late", "stale owner"
+	if err := reconStore.Save(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	late.Status = recon.StatusFailed
+	if err := reconStore.Save(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := reconStore.Get(ctx, reconRun.ID); err != nil || stored.Status != recon.StatusSucceeded || stored.ResultCount != 9 {
+		t.Fatalf("terminal recon run changed: %+v err=%v", stored, err)
+	}
 
 	scanStore := NewScanJobStore(pool)
 	scan := ports.ScanJob{ID: "run-scan", EngagementID: eng.ID.String(), Target: "example.test?token=secret", Kind: "sast", Status: ports.ScanRunning, StartedAt: at}
