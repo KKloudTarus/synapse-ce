@@ -277,3 +277,59 @@ func TestPostgresJobQueueAggregateJobQueueStatsAcrossTenants(t *testing.T) {
 		t.Fatalf("aggregate queued = %d, want 2 (across tenant %s and %s)", stats.Queued, tenantA, otherTenant)
 	}
 }
+
+// TestPostgresJobQueueCompleteLeased (#1559 section 2): the acknowledgement a handler commits with its
+// terminal writes requires the current fence and an unexpired lease, and rolls back with the transaction
+// it joined.
+func TestPostgresJobQueueCompleteLeased(t *testing.T) {
+	q, ctx := setupJobQueue(t)
+	runner := NewTenantTransactionRunner(q.pool)
+
+	// An expired lease is refused even at the current fence.
+	id, err := q.Enqueue(ctx, "sca", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, err := q.Claim(ctx, time.Second)
+	if err != nil || expired == nil {
+		t.Fatalf("claim = %+v, %v", expired, err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if err := q.CompleteLeased(ctx, id, expired.Fence); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("expired lease complete = %v, want ErrStaleLease", err)
+	}
+
+	// A reclaimed job refuses the older fence; a rolled-back transaction leaves the claim open.
+	current, err := q.Claim(ctx, time.Minute)
+	if err != nil || current == nil || current.Fence <= expired.Fence {
+		t.Fatalf("reclaim = %+v, %v", current, err)
+	}
+	if err := q.CompleteLeased(ctx, id, expired.Fence); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("old fence complete = %v, want ErrStaleLease", err)
+	}
+	rollback := errors.New("terminal write failed")
+	if err := runner.Run(ctx, shared.DefaultTenant, func(txCtx context.Context) error {
+		if err := q.CompleteLeased(txCtx, id, current.Fence); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("rolled back transaction = %v", err)
+	}
+	if err := q.Heartbeat(ctx, id, current.Fence, time.Minute); err != nil {
+		t.Fatalf("a rolled-back acknowledgement must leave the claim held: %v", err)
+	}
+
+	// Committed with the transaction, the job is done and no longer claimable.
+	if err := runner.Run(ctx, shared.DefaultTenant, func(txCtx context.Context) error {
+		return q.CompleteLeased(txCtx, id, current.Fence)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Heartbeat(ctx, id, current.Fence, time.Minute); !errors.Is(err, ports.ErrStaleLease) {
+		t.Fatalf("heartbeat after commit = %v, want ErrStaleLease", err)
+	}
+	if j, _ := q.Claim(ctx, time.Second); j != nil {
+		t.Fatalf("a completed job must not be claimable, got %+v", j)
+	}
+}

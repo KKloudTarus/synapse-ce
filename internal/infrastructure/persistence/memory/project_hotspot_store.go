@@ -14,6 +14,26 @@ import (
 var _ ports.ProjectHotspotStore = (*ProjectAnalysisStore)(nil)
 var _ ports.ProjectAnalysisProjectionStore = (*ProjectAnalysisStore)(nil)
 
+// HotspotsByKeys returns the Project's hotspots with the given keys, by key.
+func (s *ProjectAnalysisStore) HotspotsByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]hotspot.Hotspot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]hotspot.Hotspot, len(keys))
+	for _, item := range s.hotspots {
+		if item.TenantID == tenantID && item.ProjectID == projectID && want[item.Key] {
+			out[item.Key] = cloneHotspot(item)
+		}
+	}
+	return out, nil
+}
+
 func (s *ProjectAnalysisStore) ListHotspots(ctx context.Context, tenantID, projectID shared.ID, filter hotspot.ListFilter) (hotspot.Page, error) {
 	if err := ctx.Err(); err != nil {
 		return hotspot.Page{}, err

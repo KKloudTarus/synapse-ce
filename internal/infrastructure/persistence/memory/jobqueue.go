@@ -137,6 +137,24 @@ func (q *JobQueue) Complete(_ context.Context, id string, fence int64) error {
 	return nil
 }
 
+var _ ports.LeasedJobCompleter = (*JobQueue)(nil)
+
+// CompleteLeased marks the job done only while it is claimed at fence with an unexpired lease.
+func (q *JobQueue) CompleteLeased(_ context.Context, id string, fence int64) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	j := q.jobs[id]
+	if j == nil {
+		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
+	}
+	if j.status != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
+		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
+	}
+	j.status = "done"
+	j.claimedUntil = time.Time{}
+	return nil
+}
+
 func (q *JobQueue) Deadletter(_ context.Context, id string, fence int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

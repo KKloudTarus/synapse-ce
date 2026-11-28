@@ -39,7 +39,9 @@ func upsertHotspotsTx(ctx context.Context, tx pgx.Tx, analysis projectanalysis.A
 	}
 
 	// Fetch existing hotspots to detect reappearance of fixed hotspots
-	existingRows, err := tx.Query(ctx, `SELECT hotspot_key, status, version, last_seen_at FROM project_hotspots WHERE tenant_id=$1 AND project_id=$2 AND hotspot_key = ANY($3) FOR UPDATE`, analysis.TenantID, analysis.ProjectID, keys)
+	// Locked in key order, so two analyses of one Project that touch the same hotspots wait for each
+	// other instead of deadlocking.
+	existingRows, err := tx.Query(ctx, `SELECT hotspot_key, status, version, last_seen_at FROM project_hotspots WHERE tenant_id=$1 AND project_id=$2 AND hotspot_key = ANY($3) ORDER BY hotspot_key COLLATE "C" FOR UPDATE`, analysis.TenantID, analysis.ProjectID, keys)
 	if err != nil {
 		return fmt.Errorf("query existing hotspots: %w", err)
 	}
@@ -159,6 +161,35 @@ func upsertHotspotsTx(ctx context.Context, tx pgx.Tx, analysis projectanalysis.A
 		}
 	}
 	return nil
+}
+
+// HotspotsByKeys reads the Project's hotspots with the given keys through the (tenant, project, key) key.
+func (r *ProjectAnalysisStore) HotspotsByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]hotspot.Hotspot, error) {
+	out := make(map[string]hotspot.Hotspot, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT ph.id, ph.tenant_id, ph.project_id, ph.hotspot_key, ph.finding_identity, ph.rule_key, ph.title, ph.description, ph.severity, ph.finding_kind, ph.cwe, ph.location, ph.source_file, ph.start_line, ph.end_line, ph.start_column, ph.end_column,
+		ph.status, ph.version, ph.first_seen_analysis_id, ph.last_seen_analysis_id, ph.first_seen_at, ph.last_seen_at, ph.created_at, ph.updated_at, ph.last_reviewed_by, ph.last_reviewed_at
+		FROM project_hotspots ph WHERE ph.tenant_id=$1 AND ph.project_id=$2 AND ph.hotspot_key = ANY($3)`, tenantID, projectID, keys)
+		if err != nil {
+			return fmt.Errorf("hotspots by key: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, err := scanHotspot(rows)
+			if err != nil {
+				return fmt.Errorf("scan project hotspot: %w", err)
+			}
+			out[item.Key] = item
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *ProjectAnalysisStore) ListHotspots(ctx context.Context, tenantID, projectID shared.ID, filter hotspot.ListFilter) (hotspot.Page, error) {

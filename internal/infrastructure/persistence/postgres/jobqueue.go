@@ -109,6 +109,15 @@ func (q *JobQueue) Complete(ctx context.Context, id string, fence int64) error {
 	return q.update(ctx, id, fence, `UPDATE jobs SET status='done',claimed_until=NULL,updated_at=now() WHERE id=$1 AND status='claimed' AND claim_fence=$2`)
 }
 
+// CompleteLeased marks the job done only while it is claimed at fence with a lease unexpired by the
+// database clock. Called with a bound tenant transaction it joins it, so the acknowledgement commits with
+// the handler's terminal writes.
+var _ ports.LeasedJobCompleter = (*JobQueue)(nil)
+
+func (q *JobQueue) CompleteLeased(ctx context.Context, id string, fence int64) error {
+	return q.update(ctx, id, fence, `UPDATE jobs SET status='done',claimed_until=NULL,updated_at=now() WHERE id=$1 AND status='claimed' AND claim_fence=$2 AND claimed_until > clock_timestamp()`)
+}
+
 func (q *JobQueue) Deadletter(ctx context.Context, id string, fence int64) error {
 	return q.update(ctx, id, fence, `UPDATE jobs SET status='failed',claimed_until=NULL,updated_at=now() WHERE id=$1 AND status='claimed' AND claim_fence=$2`)
 }

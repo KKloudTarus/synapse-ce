@@ -715,6 +715,9 @@ func main() {
 	scaService.SetProjectSourceProjects(recorderProjects)
 	scaService.SetProjectAnalysisRecorder(recorder)
 	scaService.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
+	// A queued scan commits its analysis, its terminal record and the queue acknowledgement in one
+	// tenant transaction guarded by the claim's fence and lease (#1559 section 2).
+	scaService.SetAtomicCompletion(postgres.NewTenantTransactionRunner(pool), queue)
 	// Scheduled document delivery uses the same bounded, tenant-scoped stored
 	// report sources in the all and integrations worker profiles.
 	documentReportRenderer := reportinfra.NewRenderer()

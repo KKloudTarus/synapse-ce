@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/aftercommit"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/hotspot"
@@ -896,8 +898,10 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("get project for analysis: %w", err)
 	}
-	defer func() {
-		if recordErr == nil || s.sourceArtifacts == nil {
+	// Captured source is deleted when no analysis references it. Inside a caller's transaction that
+	// decision waits for the rollback, run outside the transaction; otherwise it runs on this error.
+	compensate := func(ctx context.Context) {
+		if s.sourceArtifacts == nil {
 			return
 		}
 		// WithoutCancel, not Background: the compensation must survive the request being canceled
@@ -908,7 +912,14 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 			return
 		}
 		_ = s.sourceArtifacts.DeleteAnalysis(cleanupCtx, p.TenantID, p.ID, jobID)
-	}()
+	}
+	if !aftercommit.OnRollback(ctx, compensate) {
+		defer func() {
+			if recordErr != nil {
+				compensate(ctx)
+			}
+		}()
+	}
 	// The New-Code baseline is the previous analysis on the SAME branch as the one being recorded,
 	// so a feature branch diffs against its own history, not whichever branch scanned last.
 	recordingBranch := projectanalysis.Analysis{SourceRef: result.SourceRef, CI: ci}.Branch()
@@ -980,26 +991,19 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	}
 
 	// Compute Hotspot Summaries
-	var existingHotspots []hotspot.Hotspot
-	if s.hotspots != nil {
-		var beforeID shared.ID
-		var beforeLastSeenAt time.Time
-		for {
-			page, err := s.hotspots.ListHotspots(ctx, p.TenantID, p.ID, hotspot.ListFilter{Limit: 1000, BeforeID: beforeID, BeforeLastSeenAt: beforeLastSeenAt})
-			if err != nil {
-				break
-			}
-			existingHotspots = append(existingHotspots, page.Items...)
-			if page.Next == nil {
-				break
-			}
-			beforeID = page.Next.BeforeID
-			beforeLastSeenAt = page.Next.BeforeLastSeenAt
+	existingMap := map[string]hotspot.Hotspot{}
+	if s.hotspots != nil && len(candidates) > 0 {
+		keys := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			keys = append(keys, c.Key)
 		}
-	}
-	existingMap := make(map[string]hotspot.Hotspot, len(existingHotspots))
-	for _, h := range existingHotspots {
-		existingMap[h.Key] = h
+		// Only the hotspots this analysis touches: paging the Project's whole hotspot history was
+		// quadratic in it and ran inside the completion transaction (#1559 section 2).
+		found, err := s.hotspots.HotspotsByKeys(ctx, p.TenantID, p.ID, keys)
+		if err != nil {
+			return fmt.Errorf("read project hotspots: %w", err)
+		}
+		existingMap = found
 	}
 
 	hsTotal := len(candidates)
@@ -1224,9 +1228,12 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	} else if err := s.analyses.SaveWithResult(ctx, analysis, data); err != nil {
 		return fmt.Errorf("save project analysis: %w", err)
 	}
-	s.pruneShortLivedBranch(ctx, p, recordingBranch)
+	// Retention pruning is best effort and decoration writes to the forge. Inside a completion
+	// transaction a failed best-effort write would abort the transaction and a network call would hold
+	// it open, so both run after commit when the caller collects them (#1559 section 2).
+	aftercommit.Do(ctx, func(ctx context.Context) { s.pruneShortLivedBranch(ctx, p, recordingBranch) })
 	if !result.WebhookFork {
-		s.decorateProjectAnalysis(ctx, analysis)
+		aftercommit.Do(ctx, func(ctx context.Context) { s.decorateProjectAnalysis(ctx, analysis) })
 	}
 	return nil
 }
