@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -157,5 +161,46 @@ func TestNewClientRejectsPartialStaticCredentials(t *testing.T) {
 		if _, err := newClient(cfg); err == nil {
 			t.Fatal("partial static credentials must fail closed")
 		}
+	}
+}
+
+// TestMinIOCreateObjectAndListAgainstAServer exercises create-if-absent and listing on a real
+// S3-compatible server when SYNAPSE_TEST_MINIO_ENDPOINT is set (make docker-up starts MinIO on :9000).
+func TestMinIOCreateObjectAndListAgainstAServer(t *testing.T) {
+	endpoint := os.Getenv("SYNAPSE_TEST_MINIO_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("set SYNAPSE_TEST_MINIO_ENDPOINT to run against MinIO")
+	}
+	ctx := context.Background()
+	store, err := NewMinIO(ctx, Config{Endpoint: endpoint, Bucket: "blob-create-test",
+		AccessKey: os.Getenv("SYNAPSE_TEST_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("SYNAPSE_TEST_MINIO_SECRET_KEY")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "create-" + time.Now().Format("150405.000000000") + "/"
+	if err := store.CreateObject(ctx, prefix+"a", strings.NewReader("one"), 3); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if err := store.CreateObject(ctx, prefix+"a", strings.NewReader("two"), 3); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("second create = %v, want ErrConflict", err)
+	}
+	if err := store.PutObject(ctx, prefix+"b/c", strings.NewReader("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := store.ListObjects(ctx, prefix)
+	if err != nil || len(listed) != 2 || listed[0].Key != prefix+"a" || listed[1].Key != prefix+"b/c" || listed[0].Size != 3 {
+		t.Fatalf("listed = %+v, %v", listed, err)
+	}
+	reader, err := store.OpenObject(ctx, prefix+"a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if string(data) != "one" {
+		t.Fatalf("the first writer's bytes were replaced: %q", data)
+	}
+	for _, object := range listed {
+		_ = store.DeleteObject(ctx, object.Key)
 	}
 }

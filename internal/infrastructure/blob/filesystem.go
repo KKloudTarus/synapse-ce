@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -21,6 +23,13 @@ import (
 type Filesystem struct{ root *os.Root }
 
 var _ ports.ObjectStore = (*Filesystem)(nil)
+var _ ports.ObjectLister = (*Filesystem)(nil)
+var _ ports.ObjectCreator = (*Filesystem)(nil)
+
+// CreateObject is PutObject: a filesystem object is already create-only.
+func (s *Filesystem) CreateObject(ctx context.Context, key string, src io.Reader, size int64) error {
+	return s.PutObject(ctx, key, src, size)
+}
 
 func NewFilesystem(directory string) (*Filesystem, error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) == string(filepath.Separator) {
@@ -152,4 +161,51 @@ func (s *Filesystem) DeleteObject(ctx context.Context, key string) error {
 		return fmt.Errorf("%w: object is not a regular file", shared.ErrValidation)
 	}
 	return s.root.Remove(key)
+}
+
+// ListObjects returns the published objects whose keys start with prefix, in key order. Staging files
+// (hidden names) are never listed.
+func (s *Filesystem) ListObjects(ctx context.Context, prefix string) ([]ports.ObjectInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir := "."
+	if i := strings.LastIndex(prefix, "/"); i > 0 {
+		dir = prefix[:i]
+		if err := validateObjectKey(dir); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ports.ObjectInfo, 0)
+	err := fs.WalkDir(s.root.FS(), dir, func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) && name == dir {
+				return fs.SkipAll
+			}
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if strings.HasPrefix(entry.Name(), ".") && name != "." {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, prefix) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		out = append(out, ports.ObjectInfo{Key: name, Size: info.Size(), Modified: info.ModTime().UTC()})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list objects: %w", err)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
 }

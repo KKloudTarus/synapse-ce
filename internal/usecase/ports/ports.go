@@ -355,6 +355,25 @@ type ObjectStore interface {
 	DeleteObject(ctx context.Context, key string) error
 }
 
+// ObjectInfo describes one stored object.
+type ObjectInfo struct {
+	Key      string
+	Size     int64
+	Modified time.Time
+}
+
+// ObjectLister enumerates stored objects under a key prefix, in key order. A store that keeps derived
+// artifacts as several objects needs it to delete or expire them as a unit.
+type ObjectLister interface {
+	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
+}
+
+// ObjectCreator stores an object only if its key is unused, and returns shared.ErrConflict otherwise, so
+// two writers racing for one key have exactly one winner.
+type ObjectCreator interface {
+	CreateObject(ctx context.Context, key string, src io.Reader, size int64) error
+}
+
 type EngagementSourceStore interface {
 	Save(ctx context.Context, tenantID, engagementID shared.ID, filename, actor string, createdAt time.Time, size int64, sha256hex string, src io.Reader) (sourcepackage.Package, error)
 	Get(ctx context.Context, tenantID, engagementID shared.ID) (sourcepackage.Package, error)
