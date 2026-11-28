@@ -166,13 +166,16 @@ func (w *Worker) process(ctx context.Context, job ports.QueuedJob) {
 	// publishing domain state or evidence – while another worker owns the job at a newer fence.
 	claimCtx, abandonClaim := context.WithCancel(jobCtx)
 	defer abandonClaim()
+	// The claim travels with the handler so a handler that commits its terminal state and the queue
+	// acknowledgement in one transaction can say so; the worker then does not complete the job again.
+	claimCtx, claim := ports.WithQueueClaim(claimCtx, job.ID, job.Fence)
 	// Lease loss is recorded explicitly: the claim context is also cancelled on the normal path
 	// (handler returned, shutdown), so its error cannot distinguish the two.
 	var leaseLost atomic.Bool
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		w.heartbeat(claimCtx, job.ID, job.Fence, func() {
+		w.heartbeat(claimCtx, claim, func() {
 			leaseLost.Store(true)
 			abandonClaim()
 		})
@@ -184,10 +187,21 @@ func (w *Worker) process(ctx context.Context, job ports.QueuedJob) {
 	abandonClaim()
 	<-hbDone
 
+	// A handler that committed the job's completion itself is done, whatever the heartbeat saw after
+	// the commit: a heartbeat against a job already marked done reads as a lost lease.
+	if err == nil && claim.Completed() {
+		return
+	}
 	// The lease was lost mid-flight: another worker owns this job at a newer fence. Abandon it
 	// silently without publishing terminal state or evidence.
 	if leaseLost.Load() {
 		w.log.Warn("job claim was lost during execution – abandoning", "kind", job.Kind, "job", job.ID)
+		return
+	}
+	if errors.Is(err, ports.ErrStaleLease) {
+		// The handler found its claim already lost when it tried to commit: another worker owns the job,
+		// or its lease expired. Acknowledging it now would mark done a job whose outcome was never written.
+		w.log.Warn("handler reports the job claim was lost – abandoning", "kind", job.Kind, "job", job.ID, "err", err)
 		return
 	}
 	if errors.Is(err, ports.ErrRetryable) {
@@ -258,7 +272,8 @@ func (w *Worker) process(ctx context.Context, job ports.QueuedJob) {
 // lease so a stalled queue call cannot leak this goroutine or delay lease-loss detection.
 // Losing the lease calls abandon, cancelling the handler: another worker owns the job now, and
 // continued execution would hit real hosts and publish state behind that worker's back.
-func (w *Worker) heartbeat(ctx context.Context, id string, fence int64, abandon context.CancelFunc) {
+func (w *Worker) heartbeat(ctx context.Context, claim ports.QueueClaim, abandon context.CancelFunc) {
+	id, fence := claim.ID, claim.Fence
 	t := time.NewTicker(w.cfg.Heartbeat)
 	defer t.Stop()
 	leaseDeadline := time.Now().Add(w.cfg.Visibility)
@@ -267,6 +282,11 @@ func (w *Worker) heartbeat(ctx context.Context, id string, fence int64, abandon 
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if claim.Completing() {
+				// The handler's completion transaction holds this job's row lock and decides its fate:
+				// a heartbeat would block on it and then read the committed job as a lost lease.
+				continue
+			}
 			remaining := time.Until(leaseDeadline)
 			if remaining <= 0 {
 				w.log.Warn("job lease expired after heartbeat failure – abandoning", "job", id)

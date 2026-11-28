@@ -133,6 +133,17 @@ func TestProjectHotspotStoreIntegration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE project_hotspots SET status='safe', version=7 WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
+	// HotspotsByKeys returns exactly the requested keys the Project has, with their review state.
+	byKey, err := store.HotspotsByKeys(ctx, tenantID, projectID, []string{candidate.Key, "sast:absent:x.go:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := byKey[candidate.Key]; len(byKey) != 1 || !ok || got.Status != hotspot.Status("safe") || got.Version != 7 {
+		t.Fatalf("HotspotsByKeys = %+v", byKey)
+	}
+	if none, err := store.HotspotsByKeys(ctx, tenantID, projectID, nil); err != nil || len(none) != 0 {
+		t.Fatalf("HotspotsByKeys(nil) = %+v, %v", none, err)
+	}
 	candidate.Title = "updated"
 	secondAt := firstAt.Add(time.Hour)
 	if err := store.SaveWithResultAndHotspots(ctx, projectanalysis.Analysis{ID: "hotspot-analysis-2", TenantID: tenantID.String(), ProjectID: projectID.String(), CreatedAt: secondAt}, []byte(`{"result":2}`), []hotspot.Candidate{candidate}); err != nil {

@@ -2457,3 +2457,23 @@ func TestEngineOutcomePlanDistinguishesDisabledUnavailableAndTargetCapabilities(
 		t.Fatalf("history without scanner capability=%+v", history)
 	}
 }
+
+// TestProjectAnalysisWithoutRecorderFailsJob (#1559 section 2): a Project analysis whose publication has
+// no recorder must not succeed. The production worker ran every dispatched scan without one, so a Project
+// scan reported success and published nothing.
+func TestProjectAnalysisWithoutRecorderFailsJob(t *testing.T) {
+	repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
+	jobs := newFakeJobStore()
+	svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
+	job := ports.ScanJob{ID: "job-1", EngagementID: "e1", Target: "myrepo", Kind: ports.TargetLocal, Status: ports.ScanRunning, StartedAt: time.Unix(0, 0).UTC()}
+
+	svc.runScanJob(shared.WithTenant(context.Background(), shared.DefaultTenant), "operator", "e1", time.Unix(0, 0).UTC(), ports.AcquireRequest{Kind: "local", Value: "myrepo"}, ScanOptions{Mode: ScanModeFull, ProjectAnalysis: true}, job)
+
+	final, err := jobs.LatestForEngagement(context.Background(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != ports.ScanFailed || !strings.Contains(final.Error, "project analysis publication is not configured") {
+		t.Fatalf("status=%q err=%q, want a failed scan naming the missing publication", final.Status, final.Error)
+	}
+}

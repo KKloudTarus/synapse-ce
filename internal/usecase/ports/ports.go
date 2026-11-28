@@ -311,6 +311,10 @@ type ProjectIssueStore interface {
 // Review mutations are intentionally outside this PR's port.
 type ProjectHotspotStore interface {
 	ListHotspots(ctx context.Context, tenantID, projectID shared.ID, filter hotspot.ListFilter) (hotspot.Page, error)
+	// HotspotsByKeys returns the Project's hotspots whose keys are in keys, by key. Recording an analysis
+	// reads only the hotspots it is about to upsert, so its cost follows this analysis, not the Project's
+	// whole history.
+	HotspotsByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]hotspot.Hotspot, error)
 	GetHotspot(ctx context.Context, tenantID, projectID, hotspotID shared.ID) (hotspot.Hotspot, error)
 
 	TransitionHotspot(ctx context.Context, cmd hotspot.TransitionCommand) (hotspot.Hotspot, hotspot.ReviewEvent, error)

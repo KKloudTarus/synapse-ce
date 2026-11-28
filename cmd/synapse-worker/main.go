@@ -25,6 +25,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
@@ -51,7 +52,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	reportinfra "github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sandbox"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/scmdecoration"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/signing"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceartifact"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sourceupload"
@@ -101,6 +104,8 @@ import (
 	ownershipuc "github.com/KKloudTarus/synapse-ce/internal/usecase/ownership"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	projectuc "github.com/KKloudTarus/synapse-ce/internal/usecase/projectuc"
+	qualitygatesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualitygates"
+	qualityprofilesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualityprofiles"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachproof"
 	reconuc "github.com/KKloudTarus/synapse-ce/internal/usecase/recon"
 	reportuc "github.com/KKloudTarus/synapse-ce/internal/usecase/report"
@@ -674,6 +679,45 @@ func main() {
 		log.Info("compliance report ENABLED (Synapse AppSec Baseline; deterministic, LLM-free)")
 	}
 	scaService.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ScanTimeout+time.Minute))
+	// A Project analysis carries code-quality data; the engine is the API's, built by the shared
+	// composition. Without a sandbox (the dispatch-only profiles, which run no scan) behavioral hotspots are
+	// reported unavailable.
+	scaService.SetCodeQuality(scacompose.CodeQuality(cfg, scaSandbox, log))
+	// Project analysis publication (#1559 section 2). The API is dispatch-only in production, so every
+	// Project scan runs here; without a recorder the scan now fails rather than succeed unpublished.
+	// The recorder is configured by the same function the API uses. Captured source needs storage the
+	// API can read, which arrives with section 3; until then the analysis records source as not retained.
+	recorderProjects := postgres.NewProjectRepository(pool)
+	recorder := projectuc.NewService(recorderProjects, repo, clock, ids, auditLog, !cfg.IsProduction())
+	recorderCatalog, recorderCatalogErr := rulecatalog.Default()
+	if recorderCatalogErr != nil {
+		log.Error("rule catalog init failed", "err", recorderCatalogErr)
+		os.Exit(1)
+	}
+	recorderGates := qualitygatesuc.NewService(postgres.NewQualityGateStore(pool), auditLog, clock)
+	recorderGateMutator := postgres.NewQualityGateMutator(pool)
+	recorderGates.SetMutator(recorderGateMutator)
+	var recorderDecorator ports.PRDecorator
+	if decorator, decErr := scmdecoration.NewMultiplexDecorator(scmConnectorStore, scmdecoration.WithSelfHostedRules(integrationRules)); decErr != nil {
+		log.Warn("pr decoration disabled: multiplex decorator not constructed", "error", decErr.Error())
+	} else {
+		recorderDecorator = decorator
+	}
+	if err := projectcompose.ConfigureAnalysisRecording(recorder, projectcompose.AnalysisRecording{
+		Analyses: postgres.NewProjectAnalysisStore(pool), Evidence: evidenceStore, ScanJobs: scanJobStore, Findings: findingRepo,
+		QualityGates: recorderGates, QualityGateMutator: recorderGateMutator, RuleCatalog: recorderCatalog,
+		QualityProfiles: qualityprofilesuc.NewService(postgres.NewQualityProfileStore(pool), recorderCatalog, recorderProjects, auditLog, clock),
+		Decorator:       recorderDecorator, ShortLivedBranchKeep: cfg.ProjectAnalysisShortLivedKeep, CompletionTimeout: cfg.ProjectAnalysisCompletionTimeout,
+	}); err != nil {
+		log.Error("project analysis recording init failed", "err", err)
+		os.Exit(1)
+	}
+	scaService.SetProjectSourceProjects(recorderProjects)
+	scaService.SetProjectAnalysisRecorder(recorder)
+	scaService.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
+	// A queued scan commits its analysis, its terminal record and the queue acknowledgement in one
+	// tenant transaction guarded by the claim's fence and lease (#1559 section 2).
+	scaService.SetAtomicCompletion(postgres.NewTenantTransactionRunner(pool), queue)
 	// Scheduled document delivery uses the same bounded, tenant-scoped stored
 	// report sources in the all and integrations worker profiles.
 	documentReportRenderer := reportinfra.NewRenderer()

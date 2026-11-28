@@ -37,6 +37,29 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A queued scan commits its outcome and its queue acknowledgement together (#1559).** The worker
+  wrote the Project analysis, then the scan's terminal record, then acknowledged the queue job, each in
+  its own transaction, so a worker that lost its lease mid-way could still publish, and a crash between
+  the writes left them disagreeing. The scan now acknowledges the job (`CompleteLeased`: claimed at its
+  fence, lease unexpired by the database clock), publishes the analysis and records its terminal state in
+  one tenant transaction. A lost claim writes nothing and the worker does not acknowledge the job, so it
+  is redelivered. A failed publication rolls back and the scan is committed as failed in a second
+  transaction with its own deadline. An unknown commit outcome is settled by reading the scan job back.
+  Retention pruning and PR decoration run after the commit, never inside it, and the worker stops
+  heartbeating while the commit holds the job's row. Recording reads only the hotspots the analysis
+  touches instead of paging the Project's whole hotspot history, and locks them in key order.
+
+- **A Project scan run by the worker publishes its analysis (#1559).** The API is dispatch-only in
+  production, so every Project scan runs on the worker, and the worker had no Project analysis
+  recorder: the scan reported success and the Project never received the analysis. The worker now
+  configures the recorder and the code-quality engine through the same functions as the API
+  (`internal/composition/projectcompose`, `scacompose.CodeQuality`), so the analysis carries the same
+  issues, hotspots, quality gate, profiles and code-quality data. A process with no recorder now fails a
+  Project scan before running it instead of reporting success. Captured source and the comparison
+  source need storage the API can read and arrive with object storage; until then a worker analysis
+  records source as not retained, and its PR decoration has no inline annotations and no new-code
+  coverage.
+
 - **Two assessment-cycle closes may reuse one `Idempotency-Key` (#1733).** The closure and reopen
   commits recorded the client's key unchanged as the audit entry's idempotency key, and the audit log
   deduplicates on tenant, action and key, so a second actor or a second cycle reusing a key failed with

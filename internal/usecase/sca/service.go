@@ -145,6 +145,8 @@ type Service struct {
 		RecordProjectAnalysis(context.Context, shared.ID, string, time.Time, *ScanResult) error
 	}
 	sourceArtifacts     ports.ProjectSourceArtifactStore
+	completionTx        ports.TenantTransactionRunner
+	leasedCompleter     ports.LeasedJobCompleter
 	comparisonSource    ports.ProjectComparisonSource
 	log                 *slog.Logger
 	gateDecoder         ports.GateDecoder
@@ -211,6 +213,13 @@ func (s *Service) SetProjectAnalysisRecorder(r interface {
 	RecordProjectAnalysis(context.Context, shared.ID, string, time.Time, *ScanResult) error
 }) {
 	s.projectAnalysisRecorder = r
+}
+
+// SetAtomicCompletion makes a queued scan commit its terminal state, its Project analysis and the queue
+// acknowledgement in one tenant transaction, guarded by the claim's fence and unexpired lease (#1559
+// section 2). Without it, or for a scan run outside a queue claim, completion keeps its separate writes.
+func (s *Service) SetAtomicCompletion(tx ports.TenantTransactionRunner, completer ports.LeasedJobCompleter) {
+	s.completionTx, s.leasedCompleter = tx, completer
 }
 
 // SetProjectAnalysisCompletionTimeout bounds post-scan immutable Project persistence.
@@ -2834,6 +2843,10 @@ func (s *Service) withInventoryAdmission(ctx context.Context, engagementID share
 	return context.WithValue(ctx, inventoryAdmissionContextKey{}, admission), nil
 }
 
+// errProjectAnalysisPublicationUnavailable fails a Project analysis scan in a process that has no
+// Project analysis recorder wired.
+var errProjectAnalysisPublicationUnavailable = errors.New("project analysis publication is not configured in this process")
+
 // runScanJob runs the pipeline on a detached background context (the request that
 // started the scan has returned), advancing + finishing the job.
 func retryableScanInterruption(ctx context.Context, err error) error {
@@ -2855,6 +2868,11 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 			latest.ID == job.ID && (latest.Status == ports.ScanSucceeded || latest.Status == ports.ScanFailed) {
 			return nil
 		}
+	}
+	if _, claimed := ports.QueueClaimFrom(ctx); claimed && s.jobs != nil && (s.completionTx == nil || s.leasedCompleter == nil) {
+		// Refuse before running the pipeline: completing a claimed scan through separate writes would
+		// leave its publication unfenced (#1559 section 2).
+		return errAtomicCompletionUnavailable
 	}
 	if opts.ProjectAnalysis {
 		opts.ProjectAnalysisID = job.ID
@@ -2892,7 +2910,11 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		result *ScanResult
 		err    error
 	)
-	if imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts); loadErr != nil {
+	if opts.ProjectAnalysis && s.projectAnalysisRecorder == nil {
+		// A Project analysis is published by the recorder; success without it would report a scan the
+		// Project never sees (#1559). Fail before running the pipeline rather than skip the publication.
+		err = errProjectAnalysisPublicationUnavailable
+	} else if imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts); loadErr != nil {
 		err = loadErr
 	} else if ok {
 		result, err = s.runImportedSBOMPipeline(executionCtx, actor, engagementID, now, imported, doc, opts, report, shared.ID(job.ID))
@@ -2909,6 +2931,13 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 	}
 
 	fin := s.clock.Now()
+	if claim, ok := ports.QueueClaimFrom(ctx); ok && s.jobs != nil {
+		done, completeErr := s.completeAtomically(ctx, engagementID, job, fin, result, err, opts, claim)
+		if done {
+			s.observeSyncTerminal(execStarted, err)
+		}
+		return completeErr
+	}
 	if err == nil && opts.ProjectAnalysis && s.projectAnalysisRecorder != nil {
 		// Detach from the request's cancellation but KEEP the tenant that runScanJob's ctx
 		// carries: the recorder reads the engagement through a tenant-scoped (RLS) repository,
@@ -2923,6 +2952,30 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		cancel()
 	}
 
+	s.finishScanJob(&job, fin, result, err)
+	if s.jobs != nil {
+		// Detached from cancellation so the record still lands when the completion
+		// timeout above has fired. context.WithoutCancel retains ctx values,
+		// including the tenant required by the PostgreSQL snapshot writer.
+		if saveErr := s.jobs.Save(context.WithoutCancel(ctx), job); saveErr != nil {
+			// Do NOT return saveErr here: the durable queue treats a non-nil error as
+			// redeliverable, but the scan already executed. The job is left stranded at
+			// Status=Running (not terminal), so runScanJob's idempotency guard above would
+			// NOT skip a redelivery – it would re-run the pipeline and seal a DUPLICATE "scan"
+			// evidence link plus a phantom ScanRun row, violating the append-only evidence
+			// chain. SweepStaleScans is the single component that finalizes a stranded running
+			// job, so it alone counts the eventual "failed" outcome; observing here too would
+			// double-count. Log and swallow instead.
+			s.logger().Error("terminal scan job save failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", saveErr)
+			return nil
+		}
+	}
+	s.observeSyncTerminal(execStarted, err)
+	return nil
+}
+
+// finishScanJob sets a scan job's terminal fields from the run's result and error.
+func (s *Service) finishScanJob(job *ports.ScanJob, fin time.Time, result *ScanResult, err error) {
 	job.FinishedAt, job.Progress = &fin, 100
 	if result != nil {
 		job.EngineOutcomes = scanrun.CloneEngineOutcomes(result.EngineOutcomes)
@@ -2943,25 +2996,6 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 			job.NotificationSnapshot = result.notificationScanSummary(job.Target, job.Kind)
 		}
 	}
-	if s.jobs != nil {
-		// Detached from cancellation so the record still lands when the completion
-		// timeout above has fired. context.WithoutCancel retains ctx values,
-		// including the tenant required by the PostgreSQL snapshot writer.
-		if saveErr := s.jobs.Save(context.WithoutCancel(ctx), job); saveErr != nil {
-			// Do NOT return saveErr here: the durable queue treats a non-nil error as
-			// redeliverable, but the scan already executed. The job is left stranded at
-			// Status=Running (not terminal), so runScanJob's idempotency guard above would
-			// NOT skip a redelivery – it would re-run the pipeline and seal a DUPLICATE "scan"
-			// evidence link plus a phantom ScanRun row, violating the append-only evidence
-			// chain. SweepStaleScans is the single component that finalizes a stranded running
-			// job, so it alone counts the eventual "failed" outcome; observing here too would
-			// double-count. Log and swallow instead.
-			s.logger().Error("terminal scan job save failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", saveErr)
-			return nil
-		}
-	}
-	s.observeSyncTerminal(execStarted, err)
-	return nil
 }
 
 // runPipeline is the read-only tool chain (acquire -> detect -> SBOM -> vulns ->

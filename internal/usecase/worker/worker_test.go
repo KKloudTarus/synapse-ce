@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -493,7 +494,8 @@ func TestWorkerHeartbeatHonorsParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		w.heartbeat(ctx, "job-1", 1, func() {})
+		_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
+		w.heartbeat(ctx, claim, func() {})
 		close(done)
 	}()
 
@@ -530,5 +532,79 @@ func TestWorkerDeadLettersUnknownKind(t *testing.T) {
 	}
 	if !status.DeadLettered {
 		t.Errorf("status = %+v, want the job dead-lettered, not completed", status)
+	}
+}
+
+// TestWorkerDoesNotAcknowledgeAJobItsHandlerCompleted (#1559 section 2): a handler that committed the
+// queue acknowledgement with its own terminal writes marks the claim completed; the worker then neither
+// completes, fails nor dead-letters the job, and a heartbeat that sees the job done is not a lost lease.
+func TestWorkerDoesNotAcknowledgeAJobItsHandlerCompleted(t *testing.T) {
+	q := &staleCompleteQueue{}
+	var sawClaim ports.QueueClaim
+	w := New(q, map[string]Handler{
+		"sca": HandlerFunc(func(ctx context.Context, job ports.QueuedJob) error {
+			claim, ok := ports.QueueClaimFrom(ctx)
+			if !ok || claim.ID != job.ID || claim.Fence != job.Fence {
+				t.Errorf("handler claim = %+v ok=%t", claim, ok)
+			}
+			sawClaim = claim
+			claim.MarkCompleted()
+			return nil
+		}),
+	}, cfg(), nil)
+	w.process(context.Background(), ports.QueuedJob{ID: "job-1", TenantID: "tenant-test", Kind: "sca", Fence: 7})
+	if q.completeCalls.Load() != 0 || q.failCalls.Load() != 0 || q.deadletterCalls.Load() != 0 {
+		t.Fatalf("complete=%d fail=%d deadletter=%d", q.completeCalls.Load(), q.failCalls.Load(), q.deadletterCalls.Load())
+	}
+	if !sawClaim.Completed() {
+		t.Fatal("the claim the handler marked is not completed")
+	}
+}
+
+// TestWorkerAbandonsAJobWhoseHandlerLostTheClaim: a handler that found its claim lost when it tried to
+// commit returns ErrStaleLease; the worker must not acknowledge, fail or dead-letter the job.
+func TestWorkerAbandonsAJobWhoseHandlerLostTheClaim(t *testing.T) {
+	q := &staleCompleteQueue{}
+	w := New(q, map[string]Handler{
+		"sca": HandlerFunc(func(context.Context, ports.QueuedJob) error {
+			return fmt.Errorf("scan completion refused: %w", ports.ErrStaleLease)
+		}),
+	}, cfg(), nil)
+	w.process(context.Background(), ports.QueuedJob{ID: "job-1", TenantID: "tenant-test", Kind: "sca", Fence: 7})
+	if q.completeCalls.Load() != 0 || q.failCalls.Load() != 0 || q.deadletterCalls.Load() != 0 {
+		t.Fatalf("complete=%d fail=%d deadletter=%d", q.completeCalls.Load(), q.failCalls.Load(), q.deadletterCalls.Load())
+	}
+}
+
+// countingHeartbeatQueue counts heartbeats.
+type countingHeartbeatQueue struct {
+	staleCompleteQueue
+	beats atomic.Int64
+}
+
+func (q *countingHeartbeatQueue) Heartbeat(context.Context, string, int64, time.Duration) error {
+	q.beats.Add(1)
+	return nil
+}
+
+// TestWorkerSkipsHeartbeatsWhileTheHandlerCompletes: a handler committing the job holds its row lock, so
+// the worker stops heartbeating instead of blocking on that lock and misreading the outcome.
+func TestWorkerSkipsHeartbeatsWhileTheHandlerCompletes(t *testing.T) {
+	q := &countingHeartbeatQueue{}
+	w := New(q, nil, Config{Visibility: 50 * time.Millisecond, Heartbeat: time.Millisecond}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
+	claim.MarkCompleting()
+	abandoned := atomic.Bool{}
+	done := make(chan struct{})
+	go func() {
+		w.heartbeat(ctx, claim, func() { abandoned.Store(true) })
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	if q.beats.Load() != 0 || abandoned.Load() {
+		t.Fatalf("heartbeats=%d abandoned=%t while completing", q.beats.Load(), abandoned.Load())
 	}
 }
