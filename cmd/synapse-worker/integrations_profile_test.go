@@ -67,4 +67,8 @@ func TestWorkerProfilesHaveIndependentMaintenanceLeases(t *testing.T) {
 	if got := workerMaintenanceResource(config.Config{WorkerProfile: config.WorkerProfileAll, LeaderResource: "synapse"}); got != "synapse-worker-maintenance" {
 		t.Fatalf("all profile legacy lease changed: %s", got)
 	}
+	// control campaigns for its own dedicated lease (#1559 section 4), never the legacy one.
+	if got := workerMaintenanceResource(config.Config{WorkerProfile: config.WorkerProfileControl, LeaderResource: "synapse"}); got != "synapse-worker-control-maintenance" {
+		t.Fatalf("control lease = %s, want its dedicated lease", got)
+	}
 }

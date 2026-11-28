@@ -20,7 +20,7 @@ func integrationsProfile(cfg config.Config) bool {
 }
 
 func usesDispatchOnlySCA(cfg config.Config) bool {
-	return integrationsProfile(cfg)
+	return integrationsProfile(cfg) || cfg.WorkerProfile == config.WorkerProfileControl
 }
 
 func workerMaintenanceResource(cfg config.Config) string {
@@ -31,6 +31,11 @@ func workerMaintenanceResource(cfg config.Config) string {
 		return cfg.LeaderResource + "-worker-integrations-maintenance"
 	case config.WorkerProfileLifecycle:
 		return cfg.LeaderResource + "-worker-lifecycle-maintenance"
+	case config.WorkerProfileControl:
+		// The control role campaigns for its own dedicated lease (#1559 section 4). Sharing the legacy
+		// lease would let a leader with a different task set win it. A cutover stops every legacy owner
+		// before it enables control, so the two leases never run the same singleton at once.
+		return cfg.LeaderResource + "-worker-control-maintenance"
 	default:
 		return cfg.LeaderResource + "-worker-maintenance"
 	}
