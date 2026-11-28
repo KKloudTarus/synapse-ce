@@ -37,6 +37,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Cloud posture drift reads the Terraform of the engagement's linked Project.** IaC-to-live drift
+  looked up the Project through the hidden analysis-context field, which a visible engagement never
+  carries since the Assessment Project link moved to its own column, so no run produced a
+  `cloud-iac-live-drift` finding. Drift now follows the engagement's Assessment Project.
+
 - **A recon or CSPM delivery that lost its claim no longer overwrites the run (#1559).** A worker paused
   past its lease could, on resuming, mark failed, cancelled, requeued or succeeded a run another
   worker had reclaimed and was executing; a review reproduced each case. Queued recon and CSPM runs now
