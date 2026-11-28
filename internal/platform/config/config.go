@@ -468,6 +468,10 @@ type Config struct {
 	// LeaderTerm is the lease term; LeaderRenew is the renewal interval (must be < Term/2).
 	LeaderTerm  time.Duration
 	LeaderRenew time.Duration
+	// LeaderStopBound is how long a worker's singleton group has to stop once its lease is lost or one
+	// of its tasks fails (#1559 section 4). Renew, the one-second leadership poll, and this bound must
+	// fit inside the term, so the group has stopped before another instance can take the lease.
+	LeaderStopBound time.Duration
 	// WorkerConcurrency is the number of durable-queue claim loops in one synapse-worker process.
 	WorkerConcurrency int
 	// WorkerProfile narrows synapse-worker composition and queue claims. "all" keeps the
@@ -1095,7 +1099,8 @@ func Load() Config {
 		LeaderElectionEnabled:                       getbool("SYNAPSE_LEADER_ENABLED", false),
 		LeaderResource:                              getenv("SYNAPSE_LEADER_RESOURCE", "scheduler"),
 		LeaderTerm:                                  getduration("SYNAPSE_LEADER_TERM", 15*time.Second),
-		LeaderRenew:                                 getduration("SYNAPSE_LEADER_RENEW", 5*time.Second),
+		LeaderRenew:                                 getduration("SYNAPSE_LEADER_RENEW", 3*time.Second),
+		LeaderStopBound:                             getduration("SYNAPSE_LEADER_STOP_BOUND", 5*time.Second),
 		WorkerConcurrency:                           getint("SYNAPSE_WORKER_CONCURRENCY", defaultWorkerConcurrency),
 		WorkerProfile:                               WorkerProfile(normalizeEnv(getenv("SYNAPSE_WORKER_PROFILE", string(WorkerProfileAll)))),
 		VulnerabilitySchedulerEnabled:               getbool("SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED", false),
@@ -1377,6 +1382,35 @@ func (c Config) IsProduction() bool {
 	default: // production, prod, staging, or any unrecognized/misspelled value → fail closed
 		return true
 	}
+}
+
+// LeaderPoll is how often a singleton supervisor reads its leadership view.
+const LeaderPoll = time.Second
+
+// LeaderClockSkew is the clock difference between hosts that the lease tolerates. A leader judges its
+// lease by its own clock and a challenger judges expiry by its clock, so the leader stops this much
+// earlier than its own clock alone would require.
+const LeaderClockSkew = 2 * time.Second
+
+// LeaderSafetyMargin is how long before its lease, as last renewed, expires that a leader stops
+// reporting leadership: one poll, the stop bound, and the tolerated clock skew.
+func (c Config) LeaderSafetyMargin() time.Duration {
+	return LeaderPoll + c.LeaderStopBound + LeaderClockSkew
+}
+
+// ValidateLeaderStopBound requires a positive stop bound whose safety margin leaves room for a renewal
+// and one retry: a leader stops reporting leadership the margin before its last renewal expires, and a
+// failed renewal is retried after a fifth of the renew interval. A single transient failure therefore
+// keeps the group running only while renew, that retry, and the margin are shorter than the term.
+func (c Config) ValidateLeaderStopBound() error {
+	if c.LeaderStopBound <= 0 {
+		return fmt.Errorf("SYNAPSE_LEADER_STOP_BOUND must be positive")
+	}
+	if c.LeaderRenew+c.LeaderRenew/5+c.LeaderSafetyMargin() >= c.LeaderTerm {
+		return fmt.Errorf("SYNAPSE_LEADER_RENEW (%s) + one retry (%s) + 1s poll + SYNAPSE_LEADER_STOP_BOUND (%s) + %s clock skew must be less than SYNAPSE_LEADER_TERM (%s)",
+			c.LeaderRenew, c.LeaderRenew/5, c.LeaderStopBound, LeaderClockSkew, c.LeaderTerm)
+	}
+	return nil
 }
 
 // ValidateFleetTransportPosture rejects a production fleet transport that shares its client-certificate

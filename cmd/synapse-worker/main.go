@@ -1534,49 +1534,36 @@ func runWorkerRuntime(
 		log.Error("worker role owns no singleton but was given maintenance tasks", "profile", cfg.WorkerProfile, "tasks", len(maintenanceTasks))
 		os.Exit(1)
 	}
+	// singletonsStopped closes once the supervised singleton group has stopped on shutdown.
+	var singletonsStopped <-chan struct{}
 	if cfg.LeaderElectionEnabled && campaign {
 		resource := workerMaintenanceResource(cfg)
+		// Validate everything before campaigning: exiting after the elector won would hold the lease for
+		// a term without anyone running the singletons.
+		if err := cfg.ValidateLeaderStopBound(); err != nil {
+			log.Error("worker singleton stop bound invalid", "err", err)
+			os.Exit(1)
+		}
 		elector, err := leaderuc.NewElector(leaderStore, auditLog, clock, resource, ids.NewID().String(), cfg.LeaderTerm, cfg.LeaderRenew)
 		if err != nil {
 			log.Error("worker leader election configuration invalid", "err", err)
 			os.Exit(1)
 		}
-		// topology: exempt=leader elector; the lease, not an owner
-		go elector.Run(ctx)
-		// topology: exempt=leader watcher; starts the singleton group on the leader
-		go func() {
-			var maintenanceCancel context.CancelFunc
-			wasLeader := false
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			defer func() {
-				if maintenanceCancel != nil {
-					maintenanceCancel()
-				}
-			}()
-			for {
-				leader := elector.IsLeader()
-				if leader && !wasLeader {
-					maintenanceCtx, cancel := context.WithCancel(ctx)
-					maintenanceCancel = cancel
-					for _, task := range maintenanceTasks {
-						// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
-						go task(maintenanceCtx)
-					}
-				}
-				if !leader && wasLeader && maintenanceCancel != nil {
-					maintenanceCancel()
-					maintenanceCancel = nil
-				}
-				wasLeader = leader
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
-		log.Info("worker maintenance leader election ENABLED", "resource", resource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew)
+		tasks := make([]leaderuc.Task, 0, len(maintenanceTasks))
+		for index, task := range maintenanceTasks {
+			tasks = append(tasks, leaderuc.Task{Name: fmt.Sprintf("maintenance-%d", index+1), Run: task})
+		}
+		supervisor, err := leaderuc.NewSupervisor(elector, tasks, cfg.LeaderStopBound, config.LeaderPoll, func(err error) {
+			// The group may still be mutating; the next leader must not run beside it.
+			log.Error("worker singleton group did not stop; exiting", "err", err)
+			os.Exit(1)
+		}, log)
+		if err != nil {
+			log.Error("worker singleton supervisor configuration invalid", "err", err)
+			os.Exit(1)
+		}
+		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin())
+		log.Info("worker maintenance leader election ENABLED", "resource", resource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew, "stop_bound", cfg.LeaderStopBound)
 	} else {
 		for _, task := range maintenanceTasks {
 			// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
@@ -1597,6 +1584,9 @@ func runWorkerRuntime(
 		}(index)
 	}
 	loops.Wait()
+	if singletonsStopped != nil {
+		<-singletonsStopped // the supervisor returns within the stop bound, or exits the process
+	}
 	log.Info("synapse-worker stopped", "loops", cfg.WorkerConcurrency)
 }
 
@@ -1808,4 +1798,29 @@ func newNotificationRepository(pool *pgxpool.Pool) *postgres.NotificationReposit
 	repo := postgres.NewNotificationRepository(pool)
 	repo.SetEventProjector(notificationuc.NewEventBuilders())
 	return repo
+}
+
+// superviseSingletons runs the elector and the supervisor for one maintenance lease and returns a channel
+// that closes once the group has stopped and the lease is resigned. The group stops the safety margin
+// before the lease, as last renewed, can lapse. The elector runs on its own context and is cancelled only
+// after the supervisor has returned: it resigns on cancel, and a lease resigned while a slow task is still
+// stopping would let the next leader run beside it.
+func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration) <-chan struct{} {
+	elector.SetSafetyMargin(margin)
+	electorCtx, stopElector := context.WithCancel(context.WithoutCancel(ctx))
+	electorStopped := make(chan struct{})
+	// topology: exempt=leader elector; the lease, not an owner
+	go func() {
+		defer close(electorStopped)
+		elector.Run(electorCtx)
+	}()
+	stopped := make(chan struct{})
+	// topology: exempt=singleton supervisor; starts and stops the group the leader owns
+	go func() {
+		defer close(stopped)
+		supervisor.Run(ctx)
+		stopElector()
+		<-electorStopped // the lease is resigned only now
+	}()
+	return stopped
 }
