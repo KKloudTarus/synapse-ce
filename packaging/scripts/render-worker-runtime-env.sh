@@ -16,7 +16,8 @@ aws secretsmanager get-secret-value \
     --query SecretString \
     --output text >"$payload_file"
 
-python3 - "$payload_file" "$worker_tmp" "$broker_tmp" <<'PY'
+package_pins=/usr/share/synapse/worker-tool-hashes
+python3 - "$payload_file" "$worker_tmp" "$broker_tmp" "$package_pins" <<'PY'
 import json
 import os
 import pathlib
@@ -54,6 +55,26 @@ def quote(raw):
 
 
 public_key = value.pop("SYNAPSE_EGRESS_GRANT_PUBLIC_KEY")
+
+# Merge the package's build-time pins into SYNAPSE_TOOL_HASHES. The secret may add pins; it may not
+# contradict a packaged binary's digest, and a package without its pin file is refused.
+pins = {}
+for pair in str(value["SYNAPSE_TOOL_HASHES"]).split(","):
+    name, sep, digest = pair.strip().partition("=")
+    if sep and name.strip():
+        pins[name.strip()] = digest.strip().lower()
+package_pins = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8").splitlines()
+if not any(line.startswith("/opt/synapse/synapse-sandbox-check=") for line in package_pins):
+    raise SystemExit("package tool hashes do not pin /opt/synapse/synapse-sandbox-check")
+for line in package_pins:
+    name, sep, digest = line.strip().partition("=")
+    if not sep:
+        continue
+    digest = digest.lower()
+    if pins.get(name, digest) != digest:
+        raise SystemExit(f"SYNAPSE_TOOL_HASHES contradicts the packaged digest of {name}")
+    pins[name] = digest
+value["SYNAPSE_TOOL_HASHES"] = ",".join(f"{name}={digest}" for name, digest in sorted(pins.items()))
 worker_path = pathlib.Path(sys.argv[2])
 with worker_path.open("w", encoding="utf-8", newline="\n") as output:
     for key in sorted(value):

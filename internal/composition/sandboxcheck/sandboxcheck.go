@@ -351,6 +351,56 @@ func resultDetail(err error, res ports.ToolResult) string {
 	return strings.Join(parts, "; ")
 }
 
+// FullCheckNames are the checks a full conformance run reports. TestFullCheckNamesMatchSource keeps
+// the list equal to the checks this file builds.
+func FullCheckNames() []string {
+	return []string{
+		"runner-ready", "capabilities", "network", "filesystem", "seccomp", "timeout",
+		"pids-limit", "memory-limit", "binary-integrity", "output-truncation", "secret-redaction", "recovery",
+	}
+}
+
+// Exact returns nil only for the production conformance result the worker launch gate requires: a
+// full, strict run with enforced cgroup limits in which every check of FullCheckNames ran exactly
+// once and passed, and no other check appeared.
+func Exact(r Report) error {
+	if r.Mode != "full" {
+		return fmt.Errorf("conformance mode is %q, want full", r.Mode)
+	}
+	if !r.Strict {
+		return errors.New("conformance did not run strict")
+	}
+	if !r.CgroupLimitsEnforced {
+		return errors.New("delegated cgroup limits are not enforced")
+	}
+	want := map[string]bool{}
+	for _, name := range FullCheckNames() {
+		want[name] = true
+	}
+	seen := map[string]bool{}
+	var problems []string
+	for _, c := range r.Checks {
+		switch {
+		case !want[c.Name]:
+			problems = append(problems, fmt.Sprintf("unexpected check %q", c.Name))
+		case seen[c.Name]:
+			problems = append(problems, fmt.Sprintf("check %q reported twice", c.Name))
+		case c.Status != StatusPass:
+			problems = append(problems, fmt.Sprintf("check %q is %s: %s", c.Name, c.Status, c.Detail))
+		}
+		seen[c.Name] = true
+	}
+	for _, name := range FullCheckNames() {
+		if !seen[name] {
+			problems = append(problems, fmt.Sprintf("check %q did not run", name))
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
 func Failed(r Report) bool {
 	if r.Strict {
 		for _, c := range r.Checks {

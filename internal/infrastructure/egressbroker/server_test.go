@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"log/slog"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +43,7 @@ func TestServerFailedSetupBurnsGrant(t *testing.T) {
 		active:   make(map[string]*egress.Netns),
 		pending:  make(map[string]struct{}),
 	}
+	server.recovered.Store(true)
 	req := request{
 		Version:       protocolVersion,
 		Action:        "setup",
@@ -99,6 +102,7 @@ func TestServerReservesRunDuringSetup(t *testing.T) {
 		active:   make(map[string]*egress.Netns),
 		pending:  make(map[string]struct{}),
 	}
+	server.recovered.Store(true)
 	requestFor := func(executionID string) request {
 		req := request{Version: protocolVersion, Action: "setup", TenantID: "tenant-test", ExecutionKind: "recon", ExecutionID: executionID, RunID: "syn1", Slot: 1, PID: 1234, Rules: []CanonicalRule{{Allow: true, CIDR: "203.0.113.0/24", Ports: []uint16{443}}}}
 		req.Grant, err = signer.Sign(GrantRequest{TenantID: req.TenantID, ExecutionKind: req.ExecutionKind, ExecutionID: req.ExecutionID, RunID: req.RunID, Slot: req.Slot, PID: req.PID, Rules: req.Rules}, now, time.Minute)
@@ -129,5 +133,72 @@ func TestServerReservesRunDuringSetup(t *testing.T) {
 	server.mu.Unlock()
 	if pending {
 		t.Fatal("failed setup retained the run reservation")
+	}
+}
+
+// TestServerRefusesRequestsBeforeRecovery pins the launch-gate contract (#1559 section 5): the broker
+// answers no request, the readiness probe included, until startup recovery has finished.
+func TestServerRefusesRequestsBeforeRecovery(t *testing.T) {
+	server := &Server{log: slog.Default(), now: time.Now, active: map[string]*egress.Netns{}, pending: map[string]struct{}{}}
+	for _, action := range []string{"probe", "setup", "cleanup"} {
+		if _, err := server.execute(context.Background(), request{Version: protocolVersion, Action: action, RunID: "syn1"}, nil); !errors.Is(err, errRecoveryIncomplete) {
+			t.Fatalf("%s before recovery: error = %v, want %v", action, err, errRecoveryIncomplete)
+		}
+	}
+}
+
+// TestRunRecoversBeforeListening pins the order inside Server.Run, which needs root and so cannot run
+// here: startup recovery completes before the socket is bound, so no client can reach a broker that
+// has not recovered.
+func TestRunRecoversBeforeListening(t *testing.T) {
+	source, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(source)
+	start := strings.Index(src, "func (s *Server) Run(ctx context.Context) error {")
+	end := strings.Index(src, "func (s *Server) handle(")
+	if start < 0 || end < start {
+		t.Fatal("Server.Run not found")
+	}
+	run := src[start:end]
+	recoverAt := strings.Index(run, "s.recoverStartup(ctx, s.applier)")
+	listenAt := strings.Index(run, `net.Listen("unix", s.socketPath)`)
+	if recoverAt < 0 || listenAt < 0 || recoverAt > listenAt {
+		t.Fatalf("recoverStartup at %d must precede net.Listen at %d in Server.Run", recoverAt, listenAt)
+	}
+	if strings.Count(run, "net.Listen(") != 1 || strings.Count(src, "recovered.Store(true)") != 1 {
+		t.Fatal("Server.Run must bind exactly one listener and only recoverStartup may mark recovery")
+	}
+}
+
+type fakeRecoverer struct{ recoverErr, probeErr error }
+
+func (f fakeRecoverer) RecoverStale(context.Context) error { return f.recoverErr }
+func (f fakeRecoverer) Probe(context.Context) error        { return f.probeErr }
+
+// TestRecoverStartupMarksRecoveredOnlyOnSuccess covers the step Run takes before it listens: the
+// server is marked recovered after both stale-state recovery and the enforcement probe succeed.
+func TestRecoverStartupMarksRecoveredOnlyOnSuccess(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		recoverer fakeRecoverer
+		want      bool
+	}{
+		{"recovery and probe succeed", fakeRecoverer{}, true},
+		{"stale recovery fails", fakeRecoverer{recoverErr: errors.New("netns busy")}, false},
+		{"enforcement probe fails", fakeRecoverer{probeErr: errors.New("nft missing")}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := &Server{log: slog.Default(), now: time.Now, active: map[string]*egress.Netns{}, pending: map[string]struct{}{}}
+			err := server.recoverStartup(context.Background(), tt.recoverer)
+			if (err == nil) != tt.want || server.recovered.Load() != tt.want {
+				t.Fatalf("recoverStartup() = %v, recovered = %t, want %t", err, server.recovered.Load(), tt.want)
+			}
+			_, execErr := server.execute(context.Background(), request{Version: protocolVersion, Action: "cleanup", RunID: "syn1"}, nil)
+			if refused := errors.Is(execErr, errRecoveryIncomplete); refused == tt.want {
+				t.Fatalf("after recoverStartup: execute error = %v, want refused=%t", execErr, !tt.want)
+			}
+		})
 	}
 }

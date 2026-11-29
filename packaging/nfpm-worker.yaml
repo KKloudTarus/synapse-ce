@@ -45,6 +45,12 @@ contents:
       mode: 0755
       owner: root
       group: root
+  - src: ./dist/worker-tool-hashes
+    dst: /usr/share/synapse/worker-tool-hashes
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
   - src: ./packaging/systemd/synapse-worker.service
     dst: /usr/lib/systemd/system/synapse-worker.service
     file_info:

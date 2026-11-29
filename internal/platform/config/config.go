@@ -488,6 +488,17 @@ type Config struct {
 	// hardened scanner worker; "integrations" runs only provider polling jobs and needs no
 	// executable-tool sandbox.
 	WorkerProfile WorkerProfile
+	// WorkerLaunchGate is the execution launch gate mode (#1559 section 5): "enforce" refuses to claim
+	// when a launch check fails, "report" logs the failure and claims anyway. Empty selects enforce in
+	// production and report elsewhere; production refuses report.
+	WorkerLaunchGate string
+	// WorkerLaunchUnits are the systemd units the launch gate requires active before claiming.
+	WorkerLaunchUnits []string
+	// WorkerLaunchRequiredTools are absolute tool paths the launch gate requires present and, when
+	// pinned in SYNAPSE_TOOL_HASHES, matching their pin.
+	WorkerLaunchRequiredTools []string
+	// SandboxCheckBin is the synapse-sandbox-check helper the launch gate runs for exact conformance.
+	SandboxCheckBin string
 	// VulnerabilitySchedulerEnabled dispatches due vulnerability-source syncs and recovers stale
 	// runs. Postgres deployments must also enable fenced leader election to prevent duplicate work.
 	VulnerabilitySchedulerEnabled      bool
@@ -1115,6 +1126,10 @@ func Load() Config {
 		WorkerDrainTimeout:                          getduration("SYNAPSE_WORKER_DRAIN_TIMEOUT", DefaultWorkerDrainTimeout),
 		WorkerCleanupTimeout:                        getduration("SYNAPSE_WORKER_CLEANUP_TIMEOUT", DefaultWorkerCleanupTimeout),
 		WorkerProfile:                               WorkerProfile(normalizeEnv(getenv("SYNAPSE_WORKER_PROFILE", string(WorkerProfileAll)))),
+		WorkerLaunchGate:                            normalizeEnv(getenv("SYNAPSE_WORKER_LAUNCH_GATE", "")),
+		WorkerLaunchUnits:                           splitList(getenv("SYNAPSE_WORKER_LAUNCH_UNITS", "")),
+		WorkerLaunchRequiredTools:                   splitList(getenv("SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS", "")),
+		SandboxCheckBin:                             getenv("SYNAPSE_SANDBOX_CHECK_BIN", DefaultSandboxCheckBin),
 		SingletonOwner:                              SingletonOwner(normalizeEnv(getenv("SYNAPSE_SINGLETON_OWNER", string(SingletonOwnerLegacy)))),
 		VulnerabilitySchedulerEnabled:               getbool("SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED", false),
 		VulnerabilitySchedulerPollInterval:          getduration("SYNAPSE_VULNERABILITY_SCHEDULER_POLL", time.Minute),

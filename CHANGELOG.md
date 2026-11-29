@@ -9,6 +9,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Execution workers pass a launch gate before their first claim (#1559).** A worker with the
+  `execution` or `all` profile now checks the host after composition and before any claim loop
+  starts: the systemd units in `SYNAPSE_WORKER_LAUNCH_UNITS` are active, the egress broker answers a
+  probe, the full strict sandbox conformance suite reports exactly every check as passed, and every
+  binary an enabled engine runs exists and matches its `SYNAPSE_TOOL_HASHES` pin. The gate takes
+  those paths from the same settings the worker hands each engine (synapse-ast, syft and grype when
+  selected, the mvn, gradle and npm resolvers when enabled, the CSPM helper), so Helm workers get
+  the check too; `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS` adds extra tools such as the recon binaries.
+  The native package now pins every binary it ships at build time and merges those pins into
+  `SYNAPSE_TOOL_HASHES`, and production with pins requires the conformance helper pinned. The
+  broker now refuses every request, the probe included, until it has finished startup recovery, so
+  a probe answer proves replay recovery completed. A failed check exits the worker with status 1
+  before it claims anything. Production always enforces: `SYNAPSE_WORKER_LAUNCH_GATE=report` is a
+  startup error there. Before, a Kubernetes worker started claiming while its sandbox startup probe
+  was still running, and a native worker relied only on unit ordering. The `control` role skips the
+  gate. The native package's `worker.env` declares the units and shipped tools. An upgrade keeps
+  the existing `worker.env`, and a production worker under systemd with no declared units fails
+  the gate, so merge the new launch gate lines from `worker.env.example` before upgrading a host.
 - **`synapse-worker` drains in-flight jobs on SIGTERM within finite bounds (#1559).** The signal
   stops claims at once. A job in flight keeps its heartbeat and limits for up to
   `SYNAPSE_WORKER_DRAIN_TIMEOUT` (default `60s`) and completes normally if it finishes in time.
