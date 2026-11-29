@@ -56,6 +56,18 @@ def quote(raw):
 
 public_key = value.pop("SYNAPSE_EGRESS_GRANT_PUBLIC_KEY")
 
+# The host role is not secret, so it comes from bootstrap.env (the launch template user data), never from the
+# secret payload. runtime.env is read after worker.env, so the role set here wins over the worker.env an
+# upgrade kept. execution pairs with the control owner; all is the legacy single-tier role and keeps the
+# legacy owner, which is the only owner it may run under.
+role_owners = {"execution": "control", "all": "legacy"}
+role = os.environ.get("SYNAPSE_WORKER_PROFILE", "").strip()
+if role:
+    if role not in role_owners:
+        raise SystemExit(f"SYNAPSE_WORKER_PROFILE in bootstrap.env must be one of {sorted(role_owners)}")
+    value["SYNAPSE_WORKER_PROFILE"] = role
+    value["SYNAPSE_SINGLETON_OWNER"] = role_owners[role]
+
 # Merge the package's build-time pins into SYNAPSE_TOOL_HASHES. The secret may add pins; it may not
 # contradict a packaged binary's digest, and a package without its pin file is refused.
 pins = {}

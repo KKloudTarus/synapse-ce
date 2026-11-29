@@ -111,6 +111,8 @@ grep -Fq 'src: ./dist/worker-tool-hashes' packaging/nfpm-worker.yaml
 grep -Fq 'dst: /usr/share/synapse/worker-tool-hashes' packaging/nfpm-worker.yaml
 render_tmp=$(mktemp -d)
 trap 'rm -rf "$render_tmp"' EXIT
+# The renderer reads the host role from its environment; start from none.
+unset SYNAPSE_WORKER_PROFILE
 sed -n "/<<'PY'$/,/^PY$/p" packaging/scripts/render-worker-runtime-env.sh | sed '1d;$d' >"$render_tmp/render.py"
 printf '/opt/synapse/synapse-sandbox-check=aa\n/opt/synapse/naabu=bb\n' >"$render_tmp/pins"
 render_secret() {
@@ -121,6 +123,37 @@ render_secret 'naabu=cc'
 grep -Fqx "SYNAPSE_TOOL_HASHES='/opt/synapse/naabu=bb,/opt/synapse/synapse-sandbox-check=aa,naabu=cc'" "$render_tmp/worker.env"
 if render_secret '/opt/synapse/synapse-sandbox-check=ff' 2>/dev/null; then
     printf '%s\n' 'renderer accepted a secret pin that contradicts a packaged digest' >&2
+    exit 1
+fi
+# Role rendering (#1559 section 6): the package default is execution; bootstrap.env may override it with
+# execution or all, written with the matching owner into runtime.env; anything else is refused, and the
+# secret payload cannot carry the role.
+grep -Fqx 'SYNAPSE_WORKER_PROFILE=execution' packaging/worker.env.example
+grep -Fqx 'SYNAPSE_SINGLETON_OWNER=control' packaging/worker.env.example
+if grep -Eq '^SYNAPSE_WORKER_PROFILE=(all|control)$' packaging/worker.env.example; then
+    printf '%s\n' 'the native package must default to the execution role' >&2
+    exit 1
+fi
+grep -Fqx 'SYNAPSE_WORKER_PROFILE=' packaging/worker-bootstrap.env.example
+if grep -Eq '^SYNAPSE_(WORKER_PROFILE|SINGLETON_OWNER)=' "$render_tmp/worker.env"; then
+    printf '%s\n' 'renderer wrote a role without one in bootstrap.env' >&2
+    exit 1
+fi
+SYNAPSE_WORKER_PROFILE=execution render_secret 'naabu=cc'
+grep -Fqx "SYNAPSE_WORKER_PROFILE='execution'" "$render_tmp/worker.env"
+grep -Fqx "SYNAPSE_SINGLETON_OWNER='control'" "$render_tmp/worker.env"
+SYNAPSE_WORKER_PROFILE=all render_secret 'naabu=cc'
+grep -Fqx "SYNAPSE_WORKER_PROFILE='all'" "$render_tmp/worker.env"
+grep -Fqx "SYNAPSE_SINGLETON_OWNER='legacy'" "$render_tmp/worker.env"
+for role in control notifications 'execution;id' EXECUTION; do
+    if SYNAPSE_WORKER_PROFILE=$role render_secret 'naabu=cc' 2>/dev/null; then
+        printf 'renderer accepted host role %s\n' "$role" >&2
+        exit 1
+    fi
+done
+printf '{"SYNAPSE_API_TOKEN":"t","SYNAPSE_BLOB_BUCKET":"b","SYNAPSE_BLOB_ENDPOINT":"e","SYNAPSE_DB_DSN":"d","SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN":"g","SYNAPSE_EGRESS_GRANT_AUTHORITY_URL":"u","SYNAPSE_EGRESS_GRANT_PUBLIC_KEY":"k","SYNAPSE_EVIDENCE_SIGNING_SEED":"s","SYNAPSE_MEASURE_CURSOR_SECRET":"c","SYNAPSE_TOOL_HASHES":"","SYNAPSE_VAULT_MASTER_KEY":"v","SYNAPSE_WORKER_PROFILE":"all"}' >"$render_tmp/secret.json"
+if python3 -I "$render_tmp/render.py" "$render_tmp/secret.json" "$render_tmp/worker.env" "$render_tmp/broker.env" "$render_tmp/pins" 2>/dev/null; then
+    printf '%s\n' 'renderer accepted a role from the secret payload' >&2
     exit 1
 fi
 printf '/opt/synapse/naabu=bb\n' >"$render_tmp/pins"

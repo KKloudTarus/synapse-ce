@@ -341,6 +341,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Changed
 
+- **BREAKING CHANGE: the native worker package defaults to the execution role, and the staging
+  Terraform chooses the host role (#1559).** `worker.env` now ships `SYNAPSE_WORKER_PROFILE=execution` and
+  `SYNAPSE_SINGLETON_OWNER=control` instead of `all`. A new install claims only tool-running kinds and
+  needs a control worker for data-only jobs and singletons. On upgrade, rpm and dpkg replace a
+  `worker.env` the operator never edited, so such a host also moves to `execution`; an edited file is
+  kept. `SYNAPSE_WORKER_PROFILE` in `bootstrap.env` now overrides it at every boot: the runtime
+  renderer writes the role with its owner (`execution` with `control`, `all` with `legacy`) into
+  `runtime.env`, which systemd reads after `worker.env`, and refuses any other value. The staging
+  stack adds `worker_profile` (default `execution`, validated to `execution` or `all`) and writes it to
+  `bootstrap.env` from the launch template user data. A staging stack without a control worker must set
+  `worker_profile = "all"` before it applies or upgrades the package. The migration steps are in
+  [deployment](docs/guide/deployment.md#control-image-and-role-cutover).
 - **BREAKING CHANGE: only the Helm migration Job receives the owner DSN, and the chart's role
   boundaries are stricter (#1559).** `SYNAPSE_DB_MIGRATION_DSN` is no longer set on the API or worker
   pods. With `responseExecution.enabled`, deploy this chart with the API image of the same release: an
