@@ -4,7 +4,16 @@
 #   --target api   minimal distroless API image
 #   --target full  Debian development image with JVM dependency resolvers
 # Production:
-#   --target production  non-root API/worker/migrate image with sandbox helpers and tools
+#   --target control     non-root control-plane image: API, worker (control role), migrator and the
+#                        trusted backfill/restore utilities. No egress broker, sandbox helper,
+#                        bubblewrap or scanner tool. The Helm chart runs the API, the control worker
+#                        and the migration Job from it.
+#   --target production  non-root all-in-one image: everything in control plus the egress broker,
+#                        sandbox helpers and pinned scanner tools. The in-cluster execution worker
+#                        (execution.mode=inClusterBroker) runs from it.
+#
+# The execution tier on native hosts ships as the packaging/ worker package, not as an image.
+# deploy/control_image_test.go fails when the control target copies a binary outside its allowlist.
 #
 # The production target is Linux/amd64 because Synapse's seccomp filter is built for
 # linux/amd64. Its Kubernetes workload must also permit unprivileged user namespaces
@@ -146,7 +155,60 @@ USER nonroot:nonroot
 ENTRYPOINT ["/synapse-api"]
 
 # ---------------------------------------------------------------------------
-# target: production – hardened control-plane runtime.
+# target: control – the shared control-plane image (#1559 section 6).
+#
+# It carries what the API, the control worker and the one-shot migration Job execute, plus the trusted
+# operator utilities that run against the same database: the backfills, the rollout gate, the integrity
+# check and the restore verifier. No control process runs a tool: the API is dispatch-only and the
+# control worker claims only data-only kinds. So the image has no egress broker, no sandbox helper or
+# conformance check, no bubblewrap, no version-control client and no scanner. A control process that
+# reached for one fails on the missing binary instead of running it unconfined.
+#
+# The binary list is an allowlist. deploy/control_image_test.go compares it with the COPY lines below,
+# so adding a binary here also changes that test.
+# ---------------------------------------------------------------------------
+FROM debian:trixie-slim AS control
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 synapse \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/synapse --shell /usr/sbin/nologin synapse \
+    && install -d -o synapse -g synapse -m 0750 \
+         /var/lib/synapse/engagement-sources \
+         /var/lib/synapse/project-uploads \
+         /var/lib/synapse/project-source-artifacts \
+         /var/lib/synapse/cache
+COPY internal/infrastructure/report/assets/LiberationSans-LICENSE.txt /usr/share/licenses/synapse-ce/LiberationSans-LICENSE.txt
+COPY --from=build /out/synapse-api /opt/synapse/synapse-api
+COPY --from=build /out/synapse-worker /opt/synapse/synapse-worker
+COPY --from=build /out/synapse-migrate /opt/synapse/synapse-migrate
+COPY --from=build /out/synapse-assessment-backfill /opt/synapse/synapse-assessment-backfill
+COPY --from=build /out/synapse-assessment-snapshot-backfill /opt/synapse/synapse-assessment-snapshot-backfill
+COPY --from=build /out/synapse-assessment-comparison-backfill /opt/synapse/synapse-assessment-comparison-backfill
+COPY --from=build /out/synapse-assessment-rollout-gate /opt/synapse/synapse-assessment-rollout-gate
+COPY --from=build /out/synapse-finding-lineage-backfill /opt/synapse/synapse-finding-lineage-backfill
+COPY --from=build /out/synapse-identity-backfill /opt/synapse/synapse-identity-backfill
+COPY --from=build /out/synapse-source-backfill /opt/synapse/synapse-source-backfill
+COPY --from=build /out/synapse-assessment-integrity /opt/synapse/synapse-assessment-integrity
+COPY --from=build /out/synapse-verify-restore /opt/synapse/synapse-verify-restore
+# The binaries stay root-owned and read-only to the runtime user, so a compromised process cannot
+# replace one even where a pod runs without readOnlyRootFilesystem.
+ENV PATH=/opt/synapse:/usr/bin:/bin \
+    HOME=/home/synapse \
+    SYNAPSE_PROJECT_UPLOAD_DIR=/var/lib/synapse/project-uploads \
+    SYNAPSE_ENGAGEMENT_SOURCE_DIR=/var/lib/synapse/engagement-sources \
+    SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR=/var/lib/synapse/project-source-artifacts
+WORKDIR /home/synapse
+EXPOSE 8080
+USER synapse:synapse
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/synapse/synapse-api"]
+
+# ---------------------------------------------------------------------------
+# target: production – hardened all-in-one runtime: the control binaries plus the egress broker,
+# sandbox helpers and pinned scanners. The in-cluster execution worker runs from it.
+#
+# It stays the last stage, so a build without --target (make docker) still produces the image it
+# always did.
 #
 # Debian supplies bwrap. Synapse creates its seccomp BPF program itself, so no
 # libseccomp runtime is needed. The OCI/Kubernetes runtime must enable

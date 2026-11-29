@@ -112,12 +112,20 @@ jobs:
             file: Dockerfile.cli
             target: ""
             platforms: linux/amd64,linux/arm64
-          # The control plane: api, worker, migrate, the egress broker and the sandbox helpers, at the
+          # The all-in-one image: api, worker, migrate, the egress broker and the sandbox helpers, at the
           # /opt/synapse paths the chart's commands name. amd64 only, because the production target builds
           # Synapse's seccomp filter for linux/amd64 and bubblewrap needs that runtime.
           - image: synapse
             file: deploy/Dockerfile
             target: production
+            platforms: linux/amd64
+          # The control plane without the execution tier (#1559 section 6): api, worker (control role),
+          # migrate and the backfill/restore utilities, no broker, sandbox helper or scanner. The chart runs
+          # the API, the control worker and the migration Job from it once controlImage.digest is set.
+          # amd64 only, like synapse: its nodes and the migration Job share the API's placement.
+          - image: synapse-control
+            file: deploy/Dockerfile
+            target: control
             platforms: linux/amd64
           # The dashboard: a static server, since the ingress routes /api, /healthz and /readyz to the api.
           - image: synapse-web
