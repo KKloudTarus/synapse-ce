@@ -147,8 +147,18 @@ func (m launchReadyMarker) clear() error {
 	return nil
 }
 
-// mark writes the marker atomically: a temporary file in the same directory, renamed into place.
+// mark records a passed launch gate in the marker.
 func (m launchReadyMarker) mark(mode string) error {
+	return m.write("launch gate passed mode=" + mode)
+}
+
+// markWithoutGate records that a data-only role is ready; the launch gate does not apply to it.
+func (m launchReadyMarker) markWithoutGate() error {
+	return m.write("ready; launch gate not applicable to a data-only role")
+}
+
+// write writes the marker atomically: a temporary file in the same directory, renamed into place.
+func (m launchReadyMarker) write(status string) error {
 	if m.path == "" {
 		return nil
 	}
@@ -162,7 +172,7 @@ func (m launchReadyMarker) mark(mode string) error {
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
-	_, werr := fmt.Fprintf(tmp, "launch gate passed mode=%s at=%s\n", mode, now().UTC().Format(time.RFC3339))
+	_, werr := fmt.Fprintf(tmp, "%s at=%s\n", status, now().UTC().Format(time.RFC3339))
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}

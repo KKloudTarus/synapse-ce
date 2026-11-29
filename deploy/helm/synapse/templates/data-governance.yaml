@@ -12,6 +12,15 @@ from the same Terraform provider region and tests KMS encryption separately.
 {{- if eq $dataRegion "" -}}
 {{- fail "production execution.mode requires api.nodeSelector[\"topology.kubernetes.io/region\"] to pin the control-plane data-processing tier to its governed data region" -}}
 {{- end -}}
+{{- /* A data-only (control) worker reads and writes the same tenant data as the API, so it is pinned to
+       the same region. Its placement inherits the API's when worker.nodeSelector is empty. */ -}}
+{{- if and (include "synapse.workerRendered" .) (include "synapse.workerDataOnly" .) -}}
+{{- $placement := include "synapse.workerPlacement" . | fromYaml -}}
+{{- $controlRegion := default "" (index ($placement.nodeSelector | default dict) "topology.kubernetes.io/region") | trim -}}
+{{- if ne $controlRegion $dataRegion -}}
+{{- fail (printf "a %s worker processes tenant data: its nodeSelector[\"topology.kubernetes.io/region\"] must be %q, the control-plane data region (got %q). Leave worker.nodeSelector empty to inherit the API's placement" .Values.worker.profile $dataRegion $controlRegion) -}}
+{{- end -}}
+{{- end -}}
 {{- if eq $mode "inClusterBroker" -}}
 {{- $executionRegion := default "" (index .Values.egressBroker.nodeSelector "topology.kubernetes.io/region") | trim -}}
 {{- if ne $executionRegion $dataRegion -}}

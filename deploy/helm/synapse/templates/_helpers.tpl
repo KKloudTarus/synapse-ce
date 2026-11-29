@@ -41,6 +41,59 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end }}
 
+{{- /* synapse.controlImageValues picks the image the control workloads run: the API, a data-only worker
+       and the migration Job (#1559 section 6). controlImage carries no broker, sandbox helper or scanner.
+       An install that has not set controlImage.digest (or a dev tag) keeps running everything from
+       `image`, so upgrading the chart alone changes no pod's image. */ -}}
+{{- define "synapse.controlImageValues" -}}
+{{- $c := .Values.controlImage | default dict -}}
+{{- if or $c.digest $c.tag -}}
+{{- toYaml $c -}}
+{{- else -}}
+{{- toYaml .Values.image -}}
+{{- end -}}
+{{- end }}
+
+{{- define "synapse.controlImage" -}}
+{{- include "synapse.image" (include "synapse.controlImageValues" . | fromYaml) -}}
+{{- end }}
+
+{{- define "synapse.controlImagePullPolicy" -}}
+{{- (include "synapse.controlImageValues" . | fromYaml).pullPolicy -}}
+{{- end }}
+
+{{- /* synapse.workerDataOnly is "true" when worker.profile runs no tool: control and the data-only
+       legacy roles. Such a worker gets no broker socket, grant token or sandbox, runs from the control
+       image and is placed with the control plane. */ -}}
+{{- define "synapse.workerDataOnly" -}}
+{{- if has .Values.worker.profile (list "control" "integrations" "lifecycle" "notifications") -}}true{{- end -}}
+{{- end }}
+
+{{- /* synapse.workerRendered is "true" when the chart renders the worker Deployment. inClusterBroker
+       renders it for any profile, as before. externalNative renders it only for a data-only profile with
+       worker.enabled: that is the control-background tier on Kubernetes, while the execution tier runs
+       on native hosts. controlPlaneOnly never renders it. */ -}}
+{{- define "synapse.workerRendered" -}}
+{{- $mode := include "synapse.executionMode" . -}}
+{{- if eq $mode "inClusterBroker" -}}true
+{{- else if and (eq $mode "externalNative") .Values.worker.enabled (include "synapse.workerDataOnly" .) -}}true
+{{- end -}}
+{{- end }}
+
+{{- /* synapse.workerPlacement returns the worker's nodeSelector and tolerations. An execution role
+       co-schedules with the broker DaemonSet. A data-only role uses worker.nodeSelector and
+       worker.tolerations, and inherits the API's when they are empty, so a control worker lands in the
+       control compute pool and the governed data region unless placed on purpose. */ -}}
+{{- define "synapse.workerPlacement" -}}
+{{- if include "synapse.workerDataOnly" . -}}
+nodeSelector: {{ (.Values.worker.nodeSelector | default .Values.api.nodeSelector) | default dict | toJson }}
+tolerations: {{ (.Values.worker.tolerations | default .Values.api.tolerations) | default list | toJson }}
+{{- else -}}
+nodeSelector: {{ .Values.egressBroker.nodeSelector | default dict | toJson }}
+tolerations: {{ .Values.egressBroker.tolerations | default list | toJson }}
+{{- end -}}
+{{- end }}
+
 {{- define "synapse.podSecurityContext" -}}
 {{- toYaml .Values.podSecurityContext }}
 {{- end }}
@@ -170,8 +223,8 @@ broker DaemonSet enabled and an execution node selector.
   value: production
 - name: SYNAPSE_SANDBOX_ENABLED
   value: "true"
-- name: SYNAPSE_TOOL_EXECUTION_MODE
-  value: dispatch-only
+{{- /* SYNAPSE_TOOL_EXECUTION_MODE is per role: dispatch-only on the API (api.yaml), worker on the worker
+       (worker.yaml). synapse-worker refuses dispatch-only, so it cannot be shared here. */}}
 {{- end }}
 - name: SYNAPSE_DB_AUTO_MIGRATE
   value: "false"
@@ -183,10 +236,11 @@ broker DaemonSet enabled and an execution node selector.
   value: {{ .Values.objectStore.useSSL | quote }}
 - name: SYNAPSE_API_TOKEN
   valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.apiToken.name is required" .Values.existingSecrets.apiToken.name }}, key: {{ required "existingSecrets.apiToken.key is required" .Values.existingSecrets.apiToken.key }}}}
+{{- /* The DDL (owner) credential is deliberately absent: only the migration Job receives it, through
+       synapse.migrateEnv. The API and the workers run with SYNAPSE_DB_AUTO_MIGRATE=false and need only
+       the runtime role (#1559 section 6, AC03). */}}
 - name: SYNAPSE_DB_DSN
   valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.runtime.name is required" .Values.existingSecrets.database.runtime.name }}, key: {{ required "existingSecrets.database.runtime.key is required" .Values.existingSecrets.database.runtime.key }}}}
-- name: SYNAPSE_DB_MIGRATION_DSN
-  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.migration.name is required" .Values.existingSecrets.database.migration.name }}, key: {{ required "existingSecrets.database.migration.key is required" .Values.existingSecrets.database.migration.key }}}}
 - name: SYNAPSE_BLOB_ACCESS_KEY
   valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.objectStore.accessKey.name is required" .Values.existingSecrets.objectStore.accessKey.name }}, key: {{ required "existingSecrets.objectStore.accessKey.key is required" .Values.existingSecrets.objectStore.accessKey.key }}}}
 - name: SYNAPSE_BLOB_SECRET_KEY
@@ -315,4 +369,104 @@ broker DaemonSet enabled and an execution node selector.
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 0 }}
 {{- end }}
+{{- end }}
+
+{{- /* synapse.fleetResponseEnv is the fleet ingestion, correlation and live response configuration. The
+       API reads it, and so does a control worker under singletonOwner=control, which runs the promotion,
+       detection and response reconcilers the API ran before and must read the same switches. The fleet
+       signer key and the halt writer stay out of it: each workload adds the identities it needs. */ -}}
+{{- define "synapse.fleetResponseEnv" -}}
+- name: SYNAPSE_FLEET_ENABLED
+  value: {{ .Values.fleet.enabled | quote }}
+- name: SYNAPSE_FLEET_ASSETS_ENABLED
+  value: {{ .Values.fleet.assetsEnabled | quote }}
+- name: SYNAPSE_FLEET_HOST_INGEST_ENABLED
+  value: {{ .Values.fleet.hostIngestEnabled | quote }}
+- name: SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED
+  value: {{ .Values.fleet.telemetryIngestEnabled | quote }}
+- name: SYNAPSE_FLEET_DETECTION_INGEST_ENABLED
+  value: {{ .Values.fleet.detectionIngestEnabled | quote }}
+- name: SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED
+  value: {{ .Values.fleet.keyRegistrationEnabled | quote }}
+- name: SYNAPSE_FLEET_CLIENT_CERT_HEADER
+  value: {{ .Values.fleet.clientCertHeader | quote }}
+- name: SYNAPSE_FLEET_CLIENT_CERT_HOST
+  value: {{ .Values.fleet.clientCertHost | quote }}
+- name: SYNAPSE_FLEET_ENROLLMENT_HOST
+  value: {{ .Values.fleet.enrollmentHost | quote }}
+- name: SYNAPSE_FLEET_STALE_AFTER
+  value: {{ .Values.fleet.staleAfter | quote }}
+- name: SYNAPSE_FLEET_CORRELATION_ENABLED
+  value: {{ .Values.fleet.correlation.enabled | quote }}
+- name: SYNAPSE_FLEET_CORRELATION_WINDOW
+  value: {{ .Values.fleet.correlation.window | quote }}
+- name: SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS
+  value: {{ .Values.fleet.correlation.allowedLateness | quote }}
+- name: SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT
+  value: {{ .Values.fleet.correlation.maxPerIncident | quote }}
+- name: SYNAPSE_RESPONSE_EXECUTION_ENABLED
+  value: {{ .Values.responseExecution.enabled | quote }}
+{{- if .Values.responseExecution.enabled }}
+- name: SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE
+  value: /etc/synapse/response-command-signing/key
+{{- end }}
+- name: SYNAPSE_RESPONSE_COMMAND_TTL
+  value: {{ .Values.responseExecution.commandTTL | quote }}
+- name: SYNAPSE_RESPONSE_EXECUTION_POLL_INTERVAL
+  value: {{ .Values.responseExecution.pollInterval | quote }}
+{{- end }}
+
+{{- /* synapse.migrateEnv is the whole environment of the one-shot migration Job. It is the only workload
+       that receives the DDL (owner) credential, and it receives nothing it does not use: no object-store,
+       vault, signing, OIDC or API token secret, and not the chart-wide extraEnv, which may carry runtime
+       secrets. synapse-migrate needs the owner DSN to migrate, the runtime DSN to grant that role its
+       privileges, and with live response the halt-writer DSN to check the three roles apart and grant
+       the halt writer. migration.extraEnv is its own escape hatch. */ -}}
+{{- define "synapse.migrateEnv" -}}
+- name: SYNAPSE_ENV
+  value: {{ if eq (include "synapse.executionMode" .) "controlPlaneOnly" }}development{{ else }}production{{ end }}
+- name: SYNAPSE_DB_DSN
+  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.runtime.name is required" .Values.existingSecrets.database.runtime.name }}, key: {{ required "existingSecrets.database.runtime.key is required" .Values.existingSecrets.database.runtime.key }}}}
+- name: SYNAPSE_DB_MIGRATION_DSN
+  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.migration.name is required" .Values.existingSecrets.database.migration.name }}, key: {{ required "existingSecrets.database.migration.key is required" .Values.existingSecrets.database.migration.key }}}}
+{{- if .Values.responseExecution.enabled }}
+- name: SYNAPSE_RESPONSE_EXECUTION_ENABLED
+  value: "true"
+- name: SYNAPSE_DB_HALT_WRITER_DSN
+  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.haltWriter.name is required" .Values.existingSecrets.database.haltWriter.name }}, key: {{ required "existingSecrets.database.haltWriter.key is required" .Values.existingSecrets.database.haltWriter.key }}}}
+{{- end }}
+{{- with .Values.migration.extraEnv }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end }}
+
+{{- /* synapse.dbBudgetEnv sets SYNAPSE_DB_MAX_CONNS for one role from its database.maxConns. Callers render
+       it only above 0, so 0 leaves the binary default (32). PostgreSQL must admit the sum over every pod of every role:
+       api.replicaCount x api.database.maxConns (plus the halt writer's 2 per API pod)
+       + worker.replicaCount x worker.database.maxConns + the native execution hosts' own pools. */ -}}
+{{- define "synapse.dbBudgetEnv" -}}
+- name: SYNAPSE_DB_MAX_CONNS
+  value: {{ .maxConns | int | quote }}
+{{- end }}
+
+{{- /* synapse.validateTopology refuses role placements the binaries would refuse at startup, so the
+       failure is a render error instead of a CrashLoopBackOff after the migration already ran. */ -}}
+{{- define "synapse.validateTopology" -}}
+{{- $mode := include "synapse.executionMode" . -}}
+{{- range .Values.extraEnv -}}
+{{- if eq (toString .name) "SYNAPSE_DB_MIGRATION_DSN" -}}
+{{- fail "extraEnv must not carry SYNAPSE_DB_MIGRATION_DSN: it reaches the API and the workers, and only the migration Job may hold the owner credential. The Job reads existingSecrets.database.migration" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has .Values.singletonOwner (list "legacy" "control")) -}}
+{{- fail (printf "singletonOwner must be legacy or control, got %q" .Values.singletonOwner) -}}
+{{- end -}}
+{{- if eq .Values.singletonOwner "control" -}}
+{{- if ne $mode "externalNative" -}}
+{{- fail (printf "singletonOwner=control needs a control worker and an execution tier. Only execution.mode=externalNative renders both: the control worker here and execution on native hosts. With %s this release renders one worker, so either the control worker or every tool-running worker would be missing" $mode) -}}
+{{- end -}}
+{{- if not (and (include "synapse.workerRendered" .) (eq .Values.worker.profile "control")) -}}
+{{- fail "singletonOwner=control moves the API's periodic work to the control worker: set worker.enabled=true and worker.profile=control. Every other worker profile refuses to start under the control owner" -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
