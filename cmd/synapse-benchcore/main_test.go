@@ -354,3 +354,114 @@ func TestRevisionTwoSucceedsRevisionOne(t *testing.T) {
 		}
 	}
 }
+
+const manifestV3Path = "../../docs/benchmarks/closure-manifest-v3.json"
+
+// TestRevisionThreeSucceedsRevisionTwo: revision 3 names revision 2's digest, keeps every profile and
+// control suite, and preregisters no comparison plan or track for the SCA profile.
+func TestRevisionThreeSucceedsRevisionTwo(t *testing.T) {
+	decode := func(path string) benchcore.ClosureManifest {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		m, err := benchcore.DecodeManifest(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	v2, v3 := decode(manifestV2Path), decode(manifestV3Path)
+	if err := benchcore.ValidateSuccession(v2, v3); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := v3.Profile(profile)
+	if !ok || p.Comparison != nil || p.Scorer.Version != "3" {
+		t.Fatalf("profile %+v", p)
+	}
+	for _, e := range p.RequiredEnrollment {
+		if e.Track != "" {
+			t.Fatalf("revision 3 declares track %q for %s", e.Track, e.EngineID)
+		}
+	}
+}
+
+// TestCLIScorecardAndCompare runs the standalone report and both comparison modes over the committed
+// manifest. The SCA profile is below its truth support and has no comparison plan, so the reports are
+// valid and descriptive and every difference is descriptive; a missing participant makes a comparison
+// incomplete and exits 3.
+func TestCLIScorecardAndCompare(t *testing.T) {
+	dir := t.TempDir()
+	truth := writeFile(t, dir, "truth.json", runOK(t, exitOK, "truth-from-scabench", "-oracle", oraclePath, "-catalog", catalogPath, "-profile", profile, "-version", "oracle@same-sbom-linux-20260922"))
+	set := legacySet(t, dir)
+	receipt := writeFile(t, dir, "receipt.json", runOK(t, exitOK, "receipt", "-manifest", manifestV3Path, "-profile", profile, "-run-key", "c-test", "-commit", "test", "-runner", "go-test"))
+	reports := map[string]string{}
+	for _, engine := range []string{"owned", "grype"} {
+		obs := writeFile(t, dir, engine+"-obs.json", runOK(t, exitOK, "observe-scabench", "-observations", set, "-manifest", manifestV3Path, "-profile", profile, "-engine", engine))
+		args := []string{"scorecard", "-manifest", manifestV3Path, "-receipt", receipt, "-truth", truth, "-observations", obs}
+		first := runOK(t, exitOK, args...)
+		if again := runOK(t, exitOK, args...); !bytes.Equal(first, again) {
+			t.Fatalf("%s: scorecard output is not deterministic", engine)
+		}
+		var r benchcore.Report
+		if err := json.Unmarshal(first, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Scorecard.Validity.Status != "valid" || r.Assessment.Grade != benchcore.GradeDescriptive || r.Track != benchcore.TrackUndeclared || r.Performance.Status != "not_measured" {
+			t.Fatalf("%s report: validity %s grade %s track %s", engine, r.Scorecard.Validity.Status, r.Assessment.Grade, r.Track)
+		}
+		reports[engine] = writeFile(t, dir, engine+"-report.json", first)
+		md := string(runOK(t, exitOK, append(args, "-format", "markdown")...))
+		for _, want := range []string{"## Evidence validity", "## Engine grade", "Grade: **descriptive**", "## Accuracy and coverage", r.ID} {
+			if !strings.Contains(md, want) {
+				t.Fatalf("%s markdown lacks %q", engine, want)
+			}
+		}
+	}
+
+	var c benchcore.Comparison
+	out := runOK(t, exitOK, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype", reports["owned"], reports["grype"])
+	if err := json.Unmarshal(out, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != benchcore.ComparisonComplete || len(c.Differences) != 4 {
+		t.Fatalf("comparison %s with %d differences", c.Status, len(c.Differences))
+	}
+	for _, d := range c.Differences {
+		if d.Decision != benchcore.DecisionDescriptiveOnly {
+			t.Fatalf("difference %+v on a profile without a plan", d)
+		}
+	}
+
+	out = runOK(t, exitIncomplete, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype,trivy", reports["grype"], reports["owned"])
+	if err := json.Unmarshal(out, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != benchcore.ComparisonIncomplete || c.Participants[2].Label != "trivy" || c.Participants[2].Status != benchcore.ParticipantMissing {
+		t.Fatalf("incomplete comparison %+v", c.Participants)
+	}
+	md := string(runOK(t, exitIncomplete, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype,trivy", "-format", "markdown", reports["owned"], reports["grype"]))
+	if !strings.Contains(md, "Status: **incomplete**") || !strings.Contains(md, "| trivy | missing |") {
+		t.Fatalf("markdown comparison:\n%s", md)
+	}
+
+	runOK(t, exitIncomplete, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "regression", "-baseline", reports["owned"])
+	runOK(t, exitUsage, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "regression", "-baseline", reports["owned"], reports["grype"])
+	runOK(t, exitUsage, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "ranking")
+	runOK(t, exitUsage, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype", "-candidate", reports["owned"])
+	runOK(t, exitUsage, "scorecard", "-manifest", manifestV3Path, "-receipt", receipt, "-truth", truth, "-observations", reports["owned"], "-format", "xml")
+	runOK(t, exitUsage, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned", reports["owned"])
+	runOK(t, exitUsage, "compare", "-manifest", manifestV3Path, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype", reports["owned"], reports["grype"])
+	// A report bound to another revision is rejected, never silently dropped.
+	other := writeFile(t, dir, "v2-receipt.json", runOK(t, exitOK, "receipt", "-manifest", manifestV2Path, "-profile", profile, "-run-key", "c-test", "-commit", "test", "-runner", "go-test"))
+	obs := filepath.Join(dir, "owned-obs.json")
+	v2Report := writeFile(t, dir, "owned-v2-report.json", runOK(t, exitOK, "scorecard", "-manifest", manifestV2Path, "-receipt", other, "-truth", truth, "-observations", obs))
+	out = runOK(t, exitIncomplete, "compare", "-manifest", manifestV3Path, "-truth", truth, "-profile", profile, "-mode", "multi-engine", "-engines", "owned,grype", v2Report, reports["grype"])
+	if err := json.Unmarshal(out, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Participants[1].Label != "owned" || c.Participants[1].Status != benchcore.ParticipantRejected {
+		t.Fatalf("a report bound to revision 2: %+v", c.Participants)
+	}
+}

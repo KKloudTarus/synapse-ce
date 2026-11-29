@@ -6,11 +6,13 @@ The benchmark core (`internal/usecase/benchcore`, #1640) scores any engine that 
 
 | Document | Schema | Who writes it |
 | --- | --- | --- |
-| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; current revision `docs/benchmarks/closure-manifest-v2.json`, earlier ones kept unchanged |
+| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; current revision `docs/benchmarks/closure-manifest-v3.json`, earlier ones kept unchanged |
 | Truth set | `synapse-benchmark-truth-v1` | the oracle owner; subjects with digests, labels, provenance, alternate identities |
 | Observation | `synapse-benchmark-observation-v1` | an adapter, per engine and subject; no label, count or verdict field |
 | Run-start receipt | `synapse-benchmark-run-start-receipt-v1` | the runner, before scoring |
 | Scorecard | `synapse-benchmark-scorecard-v1` | the core only |
+| Standalone report | `synapse-benchmark-standalone-report-v1` | the core only, through `scorecard` |
+| Comparison | `synapse-benchmark-comparison-v1` | the core only, through `compare` |
 
 Every document decodes strictly: an unknown field is refused, so an adapter cannot slip a label or a verdict into an observation.
 
@@ -44,8 +46,51 @@ Only a complete, untruncated observation's findings are evidence. Each unit kind
 Validity is about the measurement: a scorecard is valid when every control suite in the manifest passed when `BindScorecard` ran it. Grade is about the engine:
 
 - `ungraded`: the measurement is invalid.
+- `no_criteria_published`: the profile sets no recall or precision floor above zero. A rationale or an unknown ceiling alone passes an engine that reports nothing, so the core grades nothing against it and invents no threshold.
 - `descriptive`: some unit kind of the profile has fewer labelled positives or negatives than the profile's minimum truth support.
 - `pass` or `fail`: every unit kind's end-to-end cell is held to the thresholds; one failing kind fails the profile. An engine that reported nothing judgeable fails a precision threshold above zero, and in a closed-world profile any out-of-scope finding fails the grade. The unknown ceiling applies only to closed-world profiles, where `unknown` counts units only.
+
+From revision 3 a scorecard also carries `truth_support`, each unit kind's labelled positives and negatives, which the support minimum was applied to.
+
+## Standalone report
+
+`synapse-benchcore scorecard` takes the same inputs as `score` and writes the standalone report for one engine on one profile. It binds the scorecard itself, so it never accepts a scorecard from a caller, and it reads no other engine's output. The report embeds the scorecard and the run-start receipt and adds, per unit kind and for both cells:
+
+- counts with recall and precision as Wilson score intervals at 95%. The interval treats units as independent; units that share a subject are not, and the report says so and how many subjects there are.
+- coverage in separate states: `assessed`, `unsupported`, `unknown`, `not_executed` (no observation), `incomplete` and `execution_failed`, plus `positives_not_assessed`, the labelled positives the engine never judged. A profile that could not run because an authorization was not obtained is `blocked` in `status`; it has no report.
+- the assessment: each kind's support against the minimum and each criterion with its threshold, observed value and whether it applied and was met. The grade is derived from these checks, so the explanation cannot disagree with it.
+- the per-subject cells, which sum to the scorecard's cells and are what a comparison resamples.
+- performance as `not_measured`: observations carry no duration, resource or cost fields yet (work package F).
+
+Evidence validity (the scorecard's validity, its control suites, and the manifest, receipt, truth and observation digests) is a separate section from the engine grade. A complete, correctly scored run stays valid when the engine misses positives, reports false ones or fails a threshold.
+
+`-format markdown` renders the same report for a reader; the default is JSON. Both are byte-deterministic for the same inputs. `ValidateReport` checks a report against the manifest: its scorecard binds to the manifest and the embedded receipt, every derived section (metrics, assessment, support bounds, limitations, interval method) equals what the scorecard implies, subject ids are unique, every subject cell places each unit in one state, and the id matches the content. It does not see the truth set, so it bounds a report's truth support by its own cells and cannot tell a renamed or split subject from a real one; `compare` holds every report to the frozen truth. Reports are content-addressed like scorecards: rerunning `scorecard` over the same inputs and comparing ids attests that the core computed one.
+
+## Comparison
+
+Comparison is optional and never blocks a standalone evaluation. `synapse-benchcore compare` consumes standalone reports bound to one manifest revision and profile and has two modes:
+
+- `multi-engine`: `-engines` lists the requested engine ids and the report paths follow the flags. Every requested engine must be enrolled in the profile. Each pair is differenced once, oriented by engine id.
+- `regression`: `-baseline` and `-candidate` name two runs of one enrolled engine, such as a previous and a current version. Both must be the same engine, adapter and scored component, and their observations must differ.
+
+`-truth` is the profile's frozen truth set. Every report is held to it: its truth support and the units and positives on each of its subjects must be the truth's, so a report whose subjects were renamed, split, merged or duplicated cannot be paired.
+
+A requested participant without a report is `missing`, one whose report does not validate is `rejected`, and one whose measurement is invalid is `invalid`. Each stays listed with its reasons and makes the comparison `incomplete`. Participants on different tracks make it `incomparable`. An enrollment may declare a `track` (`default`, `enhanced`, `tuned` or an edition's name); a tuned variant is enrolled under its own engine id. `compare` exits 3 unless the comparison is `complete`, and a malformed request (an unknown mode, fewer than two engines, an unrequested or duplicate report, a truth the profile did not freeze) is a usage error.
+
+Each difference is participant minus reference on one unit kind's end-to-end recall or precision. A profile's `comparison` plan preregisters the endpoints, the noninferiority and superiority margins, the family-wise confidence, the resamples, the seed, the minimum clusters and the multiplicity rule, with a rationale. The interval is a paired percentile bootstrap over subjects as clusters: each resample draws subjects with replacement from the truth's subjects and sums both sides over the same draws, so the pairing and the correlation within a subject are kept. The generator is SplitMix64, specified in the core, so a recorded seed reproduces the same resamples on any Go release; every test replays the same draws. The family-wise confidence is split evenly over every test the request could make (Bonferroni), counted from the request and never from the results. The cost is O(T x B x S) for T tests, B resamples and S subjects. Because each tail needs 10 resamples after the Bonferroni split, a request can make a claim on at most (1 - confidence) x B / 20 tests: 50 at 20000 resamples and 95%, which is seven engines on one kind with two endpoints. A larger request is inconclusive throughout, and the bootstrap is skipped for it.
+
+The decision rules are symmetric, and `favors` names the side a claim is about:
+
+| Decision | When |
+| --- | --- |
+| `superior` | the whole interval lies beyond the superiority margin on one side |
+| `equivalent` | the interval lies inside the noninferiority margin on both sides |
+| `noninferior` | the interval clears the noninferiority margin on one side |
+| `inconclusive` | the interval clears no margin, the endpoint is undefined on the full sample or in some resample, or fewer than 10 resamples fall in each tail at the adjusted confidence |
+| `descriptive_only` | the profile has no plan or no published criteria, a participant's truth support is below the minimum, a multi-engine track is undeclared, or fewer subjects carry the kind than the plan's minimum clusters |
+| `withheld` | the comparison is not complete, or the claim would favor a side that does not grade `pass` |
+
+A claim never substitutes for the absolute criteria: superiority or noninferiority is withheld unless the favored side passes, and equivalence unless both do. No overall winner is named. A plan needs at least 20 clusters, between 1000 and 20000 resamples, a noninferiority margin in (0, 1) and margins of at most six decimals, because bounds are rounded to six decimals before the decision. Duration, resource, data and cost budgets are not recorded by observations, so the comparison does not check that they were comparable.
 
 ## Control suites
 
@@ -60,6 +105,8 @@ The access-denial half runs through the CLI (`TestTheAdapterStepCannotReachTheOr
 The manifest freezes the fixture digest and the expected-outcome digest. A suite run against any other fixture fails. A caller cannot supply control results: `BindScorecard` runs the suites.
 
 ## Closure manifest revisions
+
+Revision 3 (`docs/benchmarks/closure-manifest-v3.json`) supersedes revision 2 by digest. Its one profile changes only its scorer identity, to version 3, because the scorer digest covers the standalone report, the comparison and the grade's new `no_criteria_published` outcome. Corpus, truth, population, thresholds, enrollment and control suites are unchanged. The profile preregisters no comparison plan and declares no track, so comparisons on it stay `descriptive_only`: the revision publishes no margin it could not justify, and three images are too few clusters for one anyway.
 
 Revision 2 (`docs/benchmarks/closure-manifest-v2.json`) supersedes revision 1 by digest and adds the oracle-isolation suite. Its one profile changes only its scorer identity, to version 2, because the scorer digest covers the control code; corpus, truth, population, thresholds and enrollment are unchanged, so everything below about revision 1's profile holds for revision 2. Revision 1 stays committed unchanged. Its scorer digest no longer matches the current source, so it cannot be rebuilt from it, and a scorecard bound to revision 1 with a current binary still claims `benchcore@1`: score new runs against the current revision. `ValidateSuccession` refuses a revision that drops a profile or a control suite without listing it in its changes.
 
@@ -78,7 +125,7 @@ Work packages B, E, F and G have no required profile in revision 1, so `status` 
 `synapse-benchcore` executes no scanner. It turns captured outputs into a scorecard:
 
 ```bash
-M=docs/benchmarks/closure-manifest-v2.json
+M=docs/benchmarks/closure-manifest-v3.json
 P=sca.component-advisory.v1
 synapse-benchcore controls -manifest $M
 synapse-benchcore truth-from-scabench -oracle internal/usecase/scabench/corpus/oracle.json \
@@ -88,8 +135,12 @@ synapse-benchcore observe-scabench -observations observation-set.json -manifest 
 synapse-benchcore score -manifest $M -receipt receipt.json -truth truth.json -observations owned.json > owned-card.json
 synapse-benchcore verify -manifest $M -receipt receipt.json -truth truth.json -observations owned.json -card owned-card.json
 synapse-benchcore status -manifest $M owned-card.json grype-card.json trivy-card.json osv-scanner-card.json
+synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json > owned-report.json
+synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json -format markdown
+synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode multi-engine -engines owned,grype owned-report.json grype-report.json
+synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode regression -baseline owned-previous-report.json -candidate owned-report.json
 ```
 
-`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed. Exit 2 is a usage error and exit 1 any other failure.
+`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed; `compare` takes its flags before the report paths and exits 3 while the comparison is not complete. Exit 2 is a usage error and exit 1 any other failure.
 
 The legacy reduction in `internal/usecase/scabench` keeps running unchanged. `TestBridgeReproducesLegacyCells` scores the same observations through both, for all four engines, over a scenario with an aliased relation, a duplicated finding, an invalid purl, an incomplete run, declared-unsupported targets and a missing engine, and requires equal counts. The legacy reduction folds three core states into its own: a covered relation with no observation is legacy `incomplete` and core `abstained`, and an unmatched or unnormalizable finding is legacy `unknown` and core `unadjudicated_findings` or `unmapped`. The legacy reduction counts unnormalizable findings once per advisory; the core counts each one.

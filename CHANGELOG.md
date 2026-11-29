@@ -9,6 +9,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Standalone benchmark scorecards and optional comparisons (#1640, work package C).**
+  `synapse-benchcore scorecard` builds one engine's standalone report from its receipt, truth and
+  observations: per-kind recall and precision with Wilson intervals, coverage states kept apart
+  (assessed, unsupported, unknown, not executed, incomplete, execution failed), each absolute
+  criterion with its observed value, and evidence validity as a separate section from the engine
+  grade. It writes JSON or Markdown and needs no other engine. `synapse-benchcore compare` runs a
+  multi-engine comparison or a previous-version regression over those reports, held to the frozen
+  truth: a missing, rejected or invalid participant makes the comparison incomplete (exit 3), and
+  mixed tracks make it incomparable. Differences use a paired cluster bootstrap over subjects with a
+  recorded seed, Bonferroni over the requested tests, and margins preregistered in the manifest; a
+  superiority, noninferiority or equivalence claim needs the favored side to pass its absolute
+  criteria. A profile with no recall or precision floor now grades `no_criteria_published`.
+  Closure manifest revision 3 moves the SCA profile's scorer to version 3 and preregisters no
+  comparison plan, so comparisons on it stay descriptive. See `docs/guide/benchmark-core.md`.
 - **Native execution hosts answer Auto Scaling lifecycle hooks and refresh launch before terminate
   (#1559).** The worker package adds `synapse-asg-lifecycle.service`, which runs as the new
   `synapse-lifecycle` user with no capabilities. It completes the group's launch hook only after the
