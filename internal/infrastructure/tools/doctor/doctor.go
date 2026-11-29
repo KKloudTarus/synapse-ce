@@ -62,7 +62,7 @@ type Inventory struct {
 	Truncated      bool        `json:"truncated"`
 	helmInput      bool
 	kustomizeInput bool
-	// unreadBunLockfiles are the bun.lockb files with no bun.lock in the same directory. They are not
+	// unreadBunLockfiles are the bun.lockb files no bun.lock covers, beside them or at a workspace root. They are not
 	// markers: a marker is something the scan reads, and nothing but Bun reads this binary lockfile.
 	unreadBunLockfiles []string
 }
@@ -381,9 +381,15 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		languages = append(languages, Language{Name: name, Files: count})
 	}
 	sort.Slice(languages, func(i, j int) bool { return languages[i].Name < languages[j].Name })
+	// The same coverage rule as the acquirer: a bun.lock beside it, or in the root of a workspace that
+	// lists its directory, makes a bun.lockb a leftover.
+	hasBunText := func(dir string) bool {
+		rel, err := filepath.Rel(root, dir)
+		return err == nil && bunText[rel]
+	}
 	var unreadBun []string
 	for dir, lockb := range bunBinary {
-		if !bunText[dir] {
+		if !ownsbom.BunBinaryLockfileCovered(root, filepath.Join(root, dir), hasBunText) {
 			unreadBun = append(unreadBun, lockb)
 		}
 	}
@@ -425,9 +431,14 @@ func markerKind(name string) string {
 	return "manifest"
 }
 
+// skipDir prunes every directory the owned SBOM producer skips, so doctor and the scan read the same
+// lockfiles, plus build output and caches that only slow the readiness walk down.
 func skipDir(name string) bool {
+	if ownsbom.SkipDir(name) {
+		return true
+	}
 	switch name {
-	case ".git", ".hg", ".svn", ".idea", ".vscode", ".gradle", "__pycache__", "node_modules", "vendor", "dist", "build", "target", "coverage", ".next":
+	case ".gradle", "__pycache__", "dist", "build", "target", "coverage", ".next":
 		return true
 	}
 	return false
@@ -533,9 +544,9 @@ func firstSCAGap(inv Inventory, tools []ToolProbe) *DimensionReadiness {
 	if len(inv.unreadBunLockfiles) > 0 {
 		return &DimensionReadiness{
 			Dimension: "sca", Status: StatusPartial,
-			Reason: fmt.Sprintf("%s has no bun.lock beside it: bun.lockb is Bun's binary lockfile, which Synapse cannot read, "+
+			Reason: fmt.Sprintf("%s has no bun.lock covering it: bun.lockb is Bun's binary lockfile, which Synapse cannot read, "+
 				"so the scan cannot report the versions Bun installed", strings.Join(inv.unreadBunLockfiles, ", ")),
-			NextStep: "Run `bun install --save-text-lockfile` and commit bun.lock.",
+			NextStep: "Run `bun install --save-text-lockfile` and commit bun.lock, or delete a leftover bun.lockb in a workspace member.",
 		}
 	}
 	if has["package.json"] && !(has["package-lock.json"] || has["npm-shrinkwrap.json"] || has["yarn.lock"] || has["pnpm-lock.yaml"] || has["bun.lock"]) {

@@ -47,6 +47,77 @@ func TestInspectWorkspaceBunLockfiles(t *testing.T) {
 			wantLockfile:   true,
 			wantUnresolved: true,
 		},
+		{
+			// The owned producer never reads a lockfile inside an installed package, so it cannot make a
+			// project with no lockfile of its own look locked.
+			name: "a text lockfile under node_modules is not counted",
+			files: map[string]string{
+				"package.json": "{}",
+				filepath.Join("node_modules", "x", "package.json"): "{}", filepath.Join("node_modules", "x", "bun.lock"): "{}",
+			},
+		},
+		{
+			// A published tarball can carry a bun.lockb. Nothing the user runs can clear it, and the scan
+			// never reads it.
+			name: "a binary lockfile under node_modules is not flagged",
+			files: map[string]string{
+				"package.json": "{}", "bun.lock": "{}",
+				filepath.Join("node_modules", "somepkg", "package.json"): "{}", filepath.Join("node_modules", "somepkg", "bun.lockb"): binary,
+			},
+			wantLockfile: true,
+		},
+		{
+			name: "a member's leftover binary lockfile is covered by the workspace root (array form)",
+			files: map[string]string{
+				"package.json": `{"name":"root","workspaces":["packages/*"]}`, "bun.lock": "{}",
+				filepath.Join("packages", "a", "package.json"): "{}", filepath.Join("packages", "a", "bun.lockb"): binary,
+			},
+			wantLockfile: true,
+		},
+		{
+			name: "a member's leftover binary lockfile is covered by the workspace root (packages form)",
+			files: map[string]string{
+				"package.json": `{"name":"root","workspaces":{"packages":["./packages/*"]}}`, "bun.lock": "{}",
+				filepath.Join("packages", "a", "package.json"): "{}", filepath.Join("packages", "a", "bun.lockb"): binary,
+			},
+			wantLockfile: true,
+		},
+		{
+			name: "a nested member is covered by a recursive workspace glob",
+			files: map[string]string{
+				"package.json": `{"name":"root","workspaces":["apps/**"]}`, "bun.lock": "{}",
+				filepath.Join("apps", "web", "ui", "package.json"): "{}", filepath.Join("apps", "web", "ui", "bun.lockb"): binary,
+			},
+			wantLockfile: true,
+		},
+		{
+			name: "a package the workspace globs do not list stays unresolved",
+			files: map[string]string{
+				"package.json": `{"name":"root","workspaces":["packages/*"]}`, "bun.lock": "{}",
+				filepath.Join("tools", "x", "package.json"): "{}", filepath.Join("tools", "x", "bun.lockb"): binary,
+			},
+			wantLockfile:   true,
+			wantUnresolved: true,
+		},
+		{
+			// The globs match, but the workspace root has no text lockfile to cover the member with.
+			name: "a workspace root without bun.lock covers no member",
+			files: map[string]string{
+				"package.json": `{"name":"root","workspaces":["packages/*"]}`, "bun.lockb": binary,
+				filepath.Join("packages", "a", "package.json"): "{}", filepath.Join("packages", "a", "bun.lockb"): binary,
+			},
+			wantUnresolved: true,
+		},
+		{
+			// A bun.lock in a non-workspace ancestor says nothing about a package below it.
+			name: "an ancestor bun.lock with no workspaces covers nothing below it",
+			files: map[string]string{
+				"package.json": `{"name":"root"}`, "bun.lock": "{}",
+				filepath.Join("packages", "a", "package.json"): "{}", filepath.Join("packages", "a", "bun.lockb"): binary,
+			},
+			wantLockfile:   true,
+			wantUnresolved: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

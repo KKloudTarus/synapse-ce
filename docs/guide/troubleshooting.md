@@ -96,6 +96,13 @@ git add bun.lock
 Bun has written `bun.lock` by default since 1.2. With `bun.lock` beside it, a leftover `bun.lockb` is
 ignored, because Bun reads `bun.lock` first.
 
+In a Bun workspace, the root `bun.lock` covers every member its `package.json` lists under `workspaces`
+(for example `packages/*`), so a `bun.lockb` left in such a member is not reported. A `bun.lockb` in a
+directory the workspace globs do not match is still reported. Running `bun install --save-text-lockfile`
+inside a member writes the root lockfile, so it does not clear the warning for a member's file. Delete a
+leftover `bun.lockb` in a workspace member instead. Files under `node_modules`, `vendor` and `.git` are
+never counted, because the scan does not read lockfiles there.
+
 ### Starting a scan returns 409 conflict, and it never stops
 
 One scan may run per engagement, enforced by a partial unique index

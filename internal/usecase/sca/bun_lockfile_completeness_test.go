@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
 // bunPackageJSON declares a range, as a real project does, so a resolver that ignored bun.lock would pick
@@ -78,5 +80,40 @@ func TestUnresolvedRemediationForBun(t *testing.T) {
 	}
 	if strings.Contains(tip, "mvn") || strings.Contains(tip, "gradle") {
 		t.Errorf("bun guidance must not carry another ecosystem's advice, got %q", tip)
+	}
+	// Running Bun inside a workspace member writes the root lockfile, so the member's leftover has to go.
+	if !strings.Contains(tip, "delete a leftover bun.lockb in a workspace member") {
+		t.Errorf("bun guidance must name the workspace-member fix, got %q", tip)
+	}
+}
+
+// Beside a lone bun.lockb the npm resolver supplies the versions. The warning names bun as unresolved, and
+// also has to say the versions are npm's scan-time resolution, which only troubleshooting.md said before.
+func TestUnresolvedWarningCarriesTheScanTimeResolution(t *testing.T) {
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "lodash", Version: "4.18.1", PURL: "pkg:npm/lodash@4.18.1"}}}
+	tests := []struct {
+		name         string
+		lockfiles    []string
+		wantScanTime bool
+	}{
+		{"npm resolved the components", []string{"npm-resolved-tree"}, true},
+		{"a committed lockfile supplied them", []string{"package-lock.json"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := computeCompleteness(doc, tt.lockfiles, []string{"bun"})
+			if c.Confident {
+				t.Fatalf("completeness = %+v: an unresolved ecosystem keeps the scan incomplete", c)
+			}
+			for _, want := range []string{"Unresolved build system(s) present: bun", "bun install --save-text-lockfile"} {
+				if !strings.Contains(c.Warning, want) {
+					t.Errorf("warning %q does not contain %q", c.Warning, want)
+				}
+			}
+			got := strings.Contains(c.Warning, "Versions for npm were resolved at scan time")
+			if got != tt.wantScanTime {
+				t.Errorf("warning %q carries the scan-time sentence = %v, want %v", c.Warning, got, tt.wantScanTime)
+			}
+		})
 	}
 }

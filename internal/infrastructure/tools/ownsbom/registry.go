@@ -249,7 +249,7 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, visit fu
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path != targetRef && skipDir(d.Name()) {
+			if path != targetRef && SkipDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -302,9 +302,11 @@ func (r *Registry) pathParser(root, path string) (EcosystemParser, bool) {
 	return nil, false
 }
 
-// skipDir prunes dependency-cache + VCS directories so the registry parses only top-level manifests, not
-// a vendored copy's nested manifests (which would double-count or mis-scope).
-func skipDir(name string) bool {
+// SkipDir prunes dependency-cache + VCS directories so the registry parses only top-level manifests, not
+// a vendored copy's nested manifests (which would double-count or mis-scope). The acquirer's completeness
+// walk and synapse-cli doctor prune the same directories, so a lockfile the registry never reads cannot
+// change what they report.
+func SkipDir(name string) bool {
 	switch name {
 	case ".git", "node_modules", "vendor", ".idea", ".vscode", ".hg", ".svn":
 		return true
