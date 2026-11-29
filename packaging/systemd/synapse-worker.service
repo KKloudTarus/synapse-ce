@@ -18,6 +18,10 @@ Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=90s
 KillSignal=SIGTERM
+# SIGTERM goes to the worker alone, which drains its runs within D + C and stops their tools. The
+# default control-group mode would also signal every tool in the delegated cgroup before any drain.
+# Whatever is left when the worker exits, or at TimeoutStopSec, gets SIGKILL.
+KillMode=mixed
 UMask=0027
 Delegate=yes
 

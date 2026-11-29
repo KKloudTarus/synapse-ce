@@ -169,6 +169,10 @@ worker:
   enabled: true
   # Fenced claim leases, per-run execution locks, and leader-gated maintenance permit safe worker replicas.
   replicaCount: 1
+  # T_stop. On SIGTERM the worker stops claiming, drains a run in flight for SYNAPSE_WORKER_DRAIN_TIMEOUT
+  # (60s) and waits SYNAPSE_WORKER_CLEANUP_TIMEOUT (20s) for a cancelled run to stop. The worker refuses
+  # to start unless the two add up to less than 85s (90s minus a 5s exit margin), so keep this at 90 or above.
+  terminationGracePeriodSeconds: 90
   # Worker role (SYNAPSE_WORKER_PROFILE). `all` keeps today's single worker. `control` claims the
   # data-only kinds and owns every singleton. Every data-only role (control, integrations, lifecycle,
   # notifications) renders without the broker socket, the grant token and the sandbox startup probe, on

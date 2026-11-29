@@ -218,6 +218,16 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 	outcome := &fenceOutcome{}
 	runCtx = context.WithValue(runCtx, fenceOutcomeKey{}, outcome)
 	s.execute(runCtx, j.Actor, shared.ID(j.RunID), j.Tool, target)
+	// The worker's drain deadline cut the run off. The claim is still this delivery's, and the tool was
+	// stopped by the worker rather than by a lost lease: audit it as a drain and release the job, so a
+	// live worker reruns it. execute wrote no terminal state.
+	if drained(ctx) {
+		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Completed() {
+			return nil
+		}
+		s.auditAbort(j, target, "drain_expired")
+		return fmt.Errorf("recon run %s cut off by the worker drain deadline: %w", j.RunID, ports.ErrRetryable)
+	}
 	if outcome.err != nil {
 		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Completed() {
 			return nil // the terminal state committed with the acknowledgement after an earlier failed write
@@ -227,7 +237,7 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 	// Lease lost mid-run (runCtx cancelled, but NOT a parent shutdown): the in-flight tool was
 	// aborted via runCtx – finalize the run failed + audit the abort.
 	if runCtx.Err() != nil && ctx.Err() == nil {
-		s.finalizeLeaseLost(j, target)
+		s.auditAbort(j, target, "lease_lost")
 		if claim, ok := ports.QueueClaimFrom(ctx); !ok || !claim.Completed() {
 			// The run has no outcome this delivery may write. Release the job: if this delivery still
 			// holds the claim the run is retried; if not, the release is refused and the job abandoned.
@@ -237,9 +247,15 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 	return nil
 }
 
-// finalizeLeaseLost audits a recon run whose lease was lost mid-execution, attributing the abort: a lost
-// lease means another worker may now own the host, so this one stopped.
-func (s *Service) finalizeLeaseLost(j reconJob, target engagement.Target) {
+// drained reports a run the worker cancelled because its drain deadline passed during shutdown.
+func drained(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ports.ErrDrainExpired)
+}
+
+// auditAbort audits a recon run stopped mid-execution, attributing the abort. "lease_lost" means
+// another worker may now own the host, so this one stopped. "drain_expired" means this worker was
+// shutting down and its drain deadline passed.
+func (s *Service) auditAbort(j reconJob, target engagement.Target, reason string) {
 	if j.TenantID == nil {
 		return
 	}
@@ -252,8 +268,8 @@ func (s *Service) finalizeLeaseLost(j reconJob, target engagement.Target) {
 	}
 	s.guard.AuditDenial(bg, execution.Request{
 		Actor: j.Actor, EngagementID: run.EngagementID, Action: "recon", Target: target,
-		Metadata: map[string]string{"tool": j.Tool, "run": j.RunID, "outcome": "lease_lost"},
-	}, "lease_lost")
+		Metadata: map[string]string{"tool": j.Tool, "run": j.RunID, "outcome": reason},
+	}, reason)
 }
 
 // FailStrandedJob marks the run behind a DEAD-LETTERED recon job failed if it has not already
@@ -695,6 +711,12 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 // stream (the stream is closed by execute's deferred Close). Callers that can make
 // a recovery decision must handle the persistence error.
 func (s *Service) finishFailed(ctx context.Context, run *recon.Run, stage, msg string) error {
+	if drained(ctx) {
+		// The failure is the worker cutting the run off at its drain deadline. The run is redelivered,
+		// so it stays non-terminal for the next delivery.
+		s.logs.Publish(run.ID.String(), "run cut off by the worker drain deadline ("+stage+"); it will be redelivered")
+		return nil
+	}
 	run.Status = recon.StatusFailed
 	run.Stage = stage
 	run.Error = msg

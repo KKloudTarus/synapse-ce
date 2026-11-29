@@ -109,6 +109,8 @@ services:
       jenkins:
         condition: service_healthy
     entrypoint: ["/opt/synapse/synapse-worker"]
+    # T_stop for the worker drain contract: the worker refuses D + C at or above 85s of this 90s.
+    stop_grace_period: 90s
     volumes:
       - jenkins-home:/jenkins:ro
     environment:

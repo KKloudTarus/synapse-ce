@@ -9,6 +9,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`synapse-worker` drains in-flight jobs on SIGTERM within finite bounds (#1559).** The signal
+  stops claims at once. A job in flight keeps its heartbeat and limits for up to
+  `SYNAPSE_WORKER_DRAIN_TIMEOUT` (default `60s`) and completes normally if it finishes in time.
+  When the drain deadline passes, the worker cancels the run, which kills the tool's process group,
+  and releases the job through its fence without spending a delivery attempt. Before, SIGTERM
+  cancelled the run at once and counted the interruption as a failed attempt, which could dead-letter
+  a job on its last delivery. Lease loss still cancels the run at once. A cancelled run that does not
+  stop within `SYNAPSE_WORKER_CLEANUP_TIMEOUT` (default `20s`) publishes nothing and stops the whole
+  process: the other claim loops drain under the same bounds and the process exits with status 1.
+  Queue transitions after a run end by the stop time plus D + C, and every shutdown step shares one
+  deadline taken when the stop begins; a watchdog exits the process at that deadline. Once the drain
+  starts, each claim's lease ends exactly at the shutdown deadline, so a run that outlives the cleanup
+  bound keeps its claim until the process exits. The systemd unit sets `KillMode=mixed`, so SIGTERM
+  reaches the worker alone instead of killing its tools before the drain. A recon run cut off by
+  the drain is audited as `drain_expired` and left non-terminal for redelivery. The worker refuses to
+  start unless the two bounds add up to less than 85s, the 90s stop timeout minus a 5s exit margin.
+  The Helm chart now sets the worker's `terminationGracePeriodSeconds` to 90 (the Kubernetes default
+  was 30s), and the Jenkins integration compose file sets `stop_grace_period: 90s`. The API's
+  in-process workers keep cancelling a run at once on shutdown, with the same retry and attempt
+  accounting as before.
+
 - **`SYNAPSE_SINGLETON_OWNER` moves the API's global periodic work to the control worker (#1559).**
   The default `legacy` changes nothing. Under `control`, the leader of the `control` worker runs
   identity cleanup and recovery alert delivery, fleet audit reconciliation, the approval sweeper, the

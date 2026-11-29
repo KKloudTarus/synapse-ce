@@ -478,6 +478,12 @@ type Config struct {
 	LeaderStopBound time.Duration
 	// WorkerConcurrency is the number of durable-queue claim loops in one synapse-worker process.
 	WorkerConcurrency int
+	// WorkerDrainTimeout (D) is how long a run in flight may continue after the worker stops claiming
+	// on SIGTERM. WorkerCleanupTimeout (C) bounds the wait for a cancelled run to stop. D + C must stay
+	// below WorkerStopTimeout minus WorkerStopMargin; WorkerStopTimeout is the stop timeout the shipped
+	// systemd unit and Helm chart give the process (#1559 section 5).
+	WorkerDrainTimeout   time.Duration
+	WorkerCleanupTimeout time.Duration
 	// WorkerProfile narrows synapse-worker composition and queue claims. "all" keeps the
 	// hardened scanner worker; "integrations" runs only provider polling jobs and needs no
 	// executable-tool sandbox.
@@ -1106,6 +1112,8 @@ func Load() Config {
 		LeaderRenew:                                 getduration("SYNAPSE_LEADER_RENEW", 3*time.Second),
 		LeaderStopBound:                             getduration("SYNAPSE_LEADER_STOP_BOUND", 5*time.Second),
 		WorkerConcurrency:                           getint("SYNAPSE_WORKER_CONCURRENCY", defaultWorkerConcurrency),
+		WorkerDrainTimeout:                          getduration("SYNAPSE_WORKER_DRAIN_TIMEOUT", DefaultWorkerDrainTimeout),
+		WorkerCleanupTimeout:                        getduration("SYNAPSE_WORKER_CLEANUP_TIMEOUT", DefaultWorkerCleanupTimeout),
 		WorkerProfile:                               WorkerProfile(normalizeEnv(getenv("SYNAPSE_WORKER_PROFILE", string(WorkerProfileAll)))),
 		SingletonOwner:                              SingletonOwner(normalizeEnv(getenv("SYNAPSE_SINGLETON_OWNER", string(SingletonOwnerLegacy)))),
 		VulnerabilitySchedulerEnabled:               getbool("SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED", false),
@@ -1842,6 +1850,39 @@ func (c Config) ValidateMigrationPosture() error {
 func (c Config) ValidateWorkerConcurrency() error {
 	if c.WorkerConcurrency < 1 || c.WorkerConcurrency > maxWorkerConcurrency {
 		return fmt.Errorf("SYNAPSE_WORKER_CONCURRENCY must be between 1 and %d (got %d)", maxWorkerConcurrency, c.WorkerConcurrency)
+	}
+	return nil
+}
+
+// WorkerStopTimeout is T_stop: how long the supervisor waits after SIGTERM before it kills the worker.
+// packaging/systemd/synapse-worker.service sets TimeoutStopSec and the Helm chart sets
+// worker.terminationGracePeriodSeconds to this value; a test in cmd/synapse-worker checks both.
+const WorkerStopTimeout = 90 * time.Second
+
+// WorkerStopMargin is the part of WorkerStopTimeout the worker keeps for itself: its shutdown deadline
+// is WorkerStopTimeout minus this margin after the stop begins, so it exits on its own before the
+// supervisor kills it.
+const WorkerStopMargin = 5 * time.Second
+
+// Default drain (D) and cleanup (C) bounds. D + C leaves 5s before the shutdown deadline for the
+// steps after the claim loops.
+const (
+	DefaultWorkerDrainTimeout   = 60 * time.Second
+	DefaultWorkerCleanupTimeout = 20 * time.Second
+)
+
+// ValidateWorkerDrain requires positive drain and cleanup bounds whose sum stays below the shutdown
+// deadline, WorkerStopTimeout minus WorkerStopMargin, so the claim loops stop before it.
+func (c Config) ValidateWorkerDrain() error {
+	if c.WorkerDrainTimeout <= 0 {
+		return fmt.Errorf("SYNAPSE_WORKER_DRAIN_TIMEOUT must be positive (got %s)", c.WorkerDrainTimeout)
+	}
+	if c.WorkerCleanupTimeout <= 0 {
+		return fmt.Errorf("SYNAPSE_WORKER_CLEANUP_TIMEOUT must be positive (got %s)", c.WorkerCleanupTimeout)
+	}
+	if limit := WorkerStopTimeout - WorkerStopMargin; c.WorkerDrainTimeout+c.WorkerCleanupTimeout >= limit {
+		return fmt.Errorf("SYNAPSE_WORKER_DRAIN_TIMEOUT (%s) plus SYNAPSE_WORKER_CLEANUP_TIMEOUT (%s) must be less than %s: the %s worker stop timeout minus a %s exit margin",
+			c.WorkerDrainTimeout, c.WorkerCleanupTimeout, limit, WorkerStopTimeout, WorkerStopMargin)
 	}
 	return nil
 }

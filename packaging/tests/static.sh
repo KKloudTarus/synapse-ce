@@ -10,6 +10,7 @@ grep -Fq 'install -d -o root -g root -m 0755 /run/netns' packaging/scripts/worke
 
 grep -Fq 'User=synapse-worker' packaging/systemd/synapse-worker.service
 grep -Fq 'Delegate=yes' packaging/systemd/synapse-worker.service
+grep -Fxq 'KillMode=mixed' packaging/systemd/synapse-worker.service
 grep -Fq 'CapabilityBoundingSet=' packaging/systemd/synapse-worker.service
 grep -Fq 'Requires=synapse-worker-runtime-env.service synapse-egress-broker.service synapse-worker-sandbox-check.service' packaging/systemd/synapse-worker.service
 grep -Fq 'User=synapse-worker' packaging/systemd/synapse-worker-sandbox-check.service
