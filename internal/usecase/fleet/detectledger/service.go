@@ -131,12 +131,18 @@ func (s *Service) WaitCorrelation() {
 	}
 }
 
+// maxConcurrentCorrelations caps how many engagements correlate at once in one process. Each run holds a
+// database connection per transaction; a repair pass that touches hundreds of engagements would otherwise
+// open as many runs together and drain the shared pool, including the connections lease renewal needs.
+const maxConcurrentCorrelations = 4
+
 // correlationRuns coalesces correlation per engagement: at most one run in flight and at most one
-// pending rerun.
+// pending rerun. Across engagements, at most cap(slots) runs execute at once; the others wait for a slot.
 type correlationRuns struct {
 	mu      sync.Mutex
 	active  map[shared.ID]*correlationRun
 	inflght sync.WaitGroup
+	slots   chan struct{}
 }
 
 type correlationRun struct {
@@ -146,7 +152,7 @@ type correlationRun struct {
 }
 
 func newCorrelationRuns() *correlationRuns {
-	return &correlationRuns{active: map[shared.ID]*correlationRun{}}
+	return &correlationRuns{active: map[shared.ID]*correlationRun{}, slots: make(chan struct{}, maxConcurrentCorrelations)}
 }
 
 // schedule starts a run for the engagement, or marks a rerun if one is in flight. run is invoked on a
@@ -164,7 +170,9 @@ func (r *correlationRuns) schedule(ctx context.Context, actor string, engagement
 	go func() {
 		defer r.inflght.Done()
 		for {
+			r.slots <- struct{}{}
 			run(cur.ctx, cur.actor)
+			<-r.slots
 			r.mu.Lock()
 			if !cur.pending {
 				delete(r.active, engagementID)

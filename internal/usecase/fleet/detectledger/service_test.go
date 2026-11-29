@@ -1695,3 +1695,45 @@ func TestIngestWithoutCorrelatorIsUnchanged(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// A repair pass can schedule correlation for many engagements at once. At most maxConcurrentCorrelations
+// of them run together, and every one still runs.
+func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
+	runs := newCorrelationRuns()
+	var mu sync.Mutex
+	running, peak, done := 0, 0, 0
+	release := make(chan struct{})
+	const engagements = 20
+	for i := range engagements {
+		runs.schedule(context.Background(), "system", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
+			mu.Lock()
+			running++
+			peak = max(peak, running)
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			running--
+			done++
+			mu.Unlock()
+		})
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		r := running
+		mu.Unlock()
+		if r == maxConcurrentCorrelations || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	runs.wait()
+	if peak != maxConcurrentCorrelations {
+		t.Fatalf("peak concurrent correlations = %d, want %d", peak, maxConcurrentCorrelations)
+	}
+	if done != engagements {
+		t.Fatalf("completed correlations = %d, want %d", done, engagements)
+	}
+}

@@ -16,8 +16,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   startup barriers and per-replica loops, such as the identity writer heartbeat. The API's own
   vulnerability scheduler and the `all`, `integrations`, `lifecycle` and `notifications` worker
   profiles refuse to start under `control`, which also requires PostgreSQL, leader election and a
-  positive approval timeout, and the API logs an error while no control worker holds the lease. Promotion, detection and response
-  reconciliation stay in the API for now.
+  positive approval timeout, and the API logs an error while no control worker holds the lease. Response
+  reconciliation stays in the API for now.
+
+- **The control worker runs promotion and detection reconciliation under `SYNAPSE_SINGLETON_OWNER=control` (#1559).**
+  The periodic `loop:promotion-reconcile` and `loop:detection-reconcile` move from every API replica
+  to the leader of the `control` worker. The API still runs both startup barriers under either owner,
+  and `legacy` changes nothing. Both binaries build the runners from shared composition packages, so a
+  detection repaired in the worker is still correlated into incidents, risk-scored and alerted, and
+  the legal hold still guards it. The worker reads the same judgment, fleet, correlation, tri-score
+  and alert webhook settings as the API; set them identically on both. A deployment already on
+  `control` must set them on the control worker before upgrading, since the API no longer runs these
+  loops; the worker warns for each loop it does not compose. A new leader runs one repair
+  pass at once instead of waiting a full interval. At most four engagements correlate at once per
+  process, so a repair pass that touches many engagements cannot drain the connection pool that lease
+  renewal shares. Response reconciliation stays in the API.
 
 - **Worker singletons stop as a group within a bound (#1559).** A worker that leads its maintenance
   lease now supervises its singletons together. Losing the lease or shutting down cancels the whole
