@@ -62,6 +62,8 @@ type Supervisor struct {
 	escalated   map[string]time.Time
 	// now reads the time for the restart policy; tests replace it.
 	now func() time.Time
+	// observer receives telemetry; set before Run.
+	observer Observer
 }
 
 // escalationMemory is how long a task's escalation is remembered. A task that escalates again within it
@@ -82,7 +84,14 @@ func NewSupervisor(leadership Leadership, tasks []Task, stopBound, poll time.Dur
 			return nil, fmt.Errorf("%w: every singleton task needs a name and a function", shared.ErrValidation)
 		}
 	}
-	return &Supervisor{leadership: leadership, tasks: tasks, stopBound: stopBound, poll: poll, stuck: stuck, log: log, backoff: restartBackoff, escalated: map[string]time.Time{}, now: time.Now}, nil
+	return &Supervisor{leadership: leadership, tasks: tasks, stopBound: stopBound, poll: poll, stuck: stuck, log: log, backoff: restartBackoff, escalated: map[string]time.Time{}, now: time.Now, observer: noopObserver{}}, nil
+}
+
+// SetObserver installs the telemetry observer. Call it before Run; nil keeps the no-op observer.
+func (s *Supervisor) SetObserver(observer Observer) {
+	if observer != nil {
+		s.observer = observer
+	}
 }
 
 // group is one run of every task under one leadership term.
@@ -137,6 +146,7 @@ func (s *Supervisor) keep(groupCtx context.Context, task Task, failed chan<- str
 			s.escalated[task.Name] = now
 			s.escalatedMu.Unlock()
 			if again {
+				s.observer.ObserveSingletonTaskEnd(TaskQuarantined)
 				// Quarantined: it no longer escalates, and it is retried at the longest backoff so a fix
 				// in the shared state it trips over is picked up without a restart.
 				s.log.Error("singleton task quarantined: it kept failing after a takeover; retrying it every backoff while the other singletons keep running", "task", task.Name, "backoff", maxBackoff)
@@ -147,12 +157,14 @@ func (s *Supervisor) keep(groupCtx context.Context, task Task, failed chan<- str
 				}
 				continue
 			}
+			s.observer.ObserveSingletonTaskEnd(TaskEscalated)
 			select {
 			case failed <- task.Name:
 			default:
 			}
 			return
 		}
+		s.observer.ObserveSingletonTaskEnd(TaskRestarted)
 		s.log.Warn("singleton task ended while leading; restarting it", "task", task.Name, "failures", len(failures), "backoff", backoff)
 		if !sleepCtx(groupCtx, backoff) {
 			return
@@ -210,6 +222,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 		g := running
 		running = nil
 		if s.stop(g) {
+			s.observer.ObserveSingletonGroup(false)
 			s.log.Info("singleton group stopped", "reason", why)
 			return true
 		}
@@ -226,6 +239,8 @@ func (s *Supervisor) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			halt("shutdown")
+			// The elector resigns the lease once Run returns; this instance leads no more.
+			s.observer.ObserveSingletonLeader(false)
 			return
 		case name := <-failed:
 			s.log.Error("singleton task kept failing; stopping the group and relinquishing the lease", "task", name, "failures", failureLimit, "window", failureWindow)
@@ -233,11 +248,14 @@ func (s *Supervisor) Run(ctx context.Context) {
 				return
 			}
 			s.leadership.Relinquish(ctx, "singleton "+name+" ended")
+			s.observer.ObserveSingletonLeader(false)
 		case <-ticker.C:
 			leader := s.leadership.IsLeader()
+			s.observer.ObserveSingletonLeader(leader)
 			switch {
 			case leader && running == nil:
 				running = s.start(ctx)
+				s.observer.ObserveSingletonGroup(true)
 				s.log.Info("singleton group started", "tasks", len(s.tasks))
 			case !leader && running != nil:
 				if !halt("leadership lost") {

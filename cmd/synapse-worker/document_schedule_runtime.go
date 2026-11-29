@@ -19,15 +19,13 @@ import (
 )
 
 type documentScheduleRuntime struct {
-	handlers        map[string]worker.Handler
-	maintenance     []func(context.Context)
-	metricsRegistry *prometheus.Registry
-	close           func()
+	handlers    map[string]worker.Handler
+	maintenance []func(context.Context)
+	close       func()
 }
 
 type documentScheduleRuntimeDependencies struct {
-	ctx                       context.Context
-	stop                      context.CancelFunc
+	registry                  *prometheus.Registry
 	cfg                       config.Config
 	pool                      *pgxpool.Pool
 	vaultCipher               *vault.Cipher
@@ -43,7 +41,7 @@ type documentScheduleRuntimeDependencies struct {
 
 func configureDocumentScheduleRuntime(deps documentScheduleRuntimeDependencies) (documentScheduleRuntime, error) {
 	notifications, err := configureNotificationWorkerRuntime(
-		deps.ctx, deps.stop, deps.cfg, deps.pool, deps.vaultCipher, deps.sender, deps.disabledNotificationTypes,
+		deps.registry, deps.cfg, deps.pool, deps.vaultCipher, deps.sender, deps.disabledNotificationTypes,
 		deps.audit, deps.clock, deps.ids, deps.log,
 	)
 	if err != nil {
@@ -70,7 +68,6 @@ func configureDocumentScheduleRuntime(deps documentScheduleRuntimeDependencies) 
 	// topology: id=loop:document-schedule-runner
 	maintenance = append(maintenance, runner.Run)
 	return documentScheduleRuntime{
-		handlers: notifications.handlers, maintenance: maintenance,
-		metricsRegistry: notifications.metricsRegistry, close: notifications.close,
+		handlers: notifications.handlers, maintenance: maintenance, close: notifications.close,
 	}, nil
 }

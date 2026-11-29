@@ -286,7 +286,7 @@ func TestMainClearsTheMarkerBeforeTheDatabaseWait(t *testing.T) {
 	src := string(source)
 	clear := strings.Index(src, "if err := launchReady.clear(); err != nil {")
 	wait := strings.Index(src, "pool, err := waitForShared(ctx, newDBWait(cfg.WorkerDBWaitTimeout), \"database\"")
-	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, launchReady, log)")
+	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, launchReady, telemetry, log)")
 	if clear < 0 || wait < 0 || gate < 0 || !(clear < wait && wait < gate) {
 		t.Fatalf("order clear=%d wait=%d gate=%d, want clear < wait < gate", clear, wait, gate)
 	}
@@ -316,7 +316,7 @@ func TestRunLaunchGateFailsWhenTheMarkerCannotBeWritten(t *testing.T) {
 	t.Setenv("SYNAPSE_ENV", "production")
 	t.Setenv("SYNAPSE_WORKER_PROFILE", "control")
 	marker := launchReadyMarker{path: filepath.Join(t.TempDir(), "absent", "launch-gate.ready")}
-	if err := runLaunchGate(context.Background(), config.Load(), downBroker{}, marker, log); err == nil {
+	if err := runLaunchGate(context.Background(), config.Load(), downBroker{}, marker, workerTelemetry{}, log); err == nil {
 		t.Fatal("runLaunchGate() = nil with an unwritable ready file")
 	}
 }

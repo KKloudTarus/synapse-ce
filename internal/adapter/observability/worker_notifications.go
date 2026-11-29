@@ -59,14 +59,18 @@ func workerNotificationLabels(channel notification.ChannelType) (string, string)
 	}
 }
 
-// NewWorkerNotificationMetrics installs an isolated, worker-owned registry.
+// NewWorkerNotificationMetrics registers the notification series on the worker
+// process registry, or on a new isolated registry when registry is nil.
 // Pending age is a live per-scrape RLS-safe aggregate, not the age of the last
 // claimed job (which could hide an older, stranded pending delivery).
-func NewWorkerNotificationMetrics(reader ports.NotificationPendingMetricsReader) *WorkerNotificationMetrics {
+func NewWorkerNotificationMetrics(registry *prometheus.Registry, reader ports.NotificationPendingMetricsReader) *WorkerNotificationMetrics {
+	if registry == nil {
+		registry = prometheus.NewRegistry()
+	}
 	const subsystem = "notification_worker"
 	labels := []string{"channel_type", "provider"}
 	m := &WorkerNotificationMetrics{
-		registry: prometheus.NewRegistry(),
+		registry: registry,
 		sent: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "synapse", Subsystem: subsystem, Name: "sent_total",
 			Help: "Committed successful notification delivery attempts in this worker process.",

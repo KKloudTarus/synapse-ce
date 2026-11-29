@@ -37,6 +37,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Closure manifest revision 3 moves the SCA profile's scorer to version 3 and preregisters no
   comparison plan, so comparisons on it stay descriptive. See `docs/guide/benchmark-core.md`.
 
+
+- **Role-labelled worker telemetry (#1559).** Every `synapse-worker` role now opens the metrics
+  listener when `SYNAPSE_METRICS_ENABLED=true`, before its database wait. Before, a worker opened it
+  only when its notification or SIEM composition did, so `execution` and `lifecycle` workers exported
+  nothing. The new `synapse_worker_*` series carry a constant `role` label and count
+  claims by outcome and latency, claimed jobs and run results by registered kind, run duration, runs
+  in flight and by drain phase (`running`, `draining`, `cleanup`), queue publication and recovery
+  failures by transition, readiness, stopping, each launch gate check's status, singleton leadership,
+  the singleton group and singleton task restarts. A job kind outside the registered kind set is
+  counted as `other`, and every other label is a closed set, so an `execution` worker exports under 300
+  series. The claim path resolves its series once per role and does no allocation per job. The
+  metric list is in [configuration](docs/guide/configuration.md#observability). A worker that shares
+  the API's environment file and metrics port now fails at start on that port even with notifications
+  off; give it its own `SYNAPSE_METRICS_ADDR`.
 - **A control image, a migration-only DDL credential and a production topology overlay (#1559).**
   `deploy/Dockerfile --target control` builds `synapse-control`: `synapse-api`, `synapse-worker`,
   `synapse-migrate`, the backfills, the rollout gate, the integrity check and

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -155,21 +156,14 @@ func agentRecoveryTasks(cfg config.Config, pool *pgxpool.Pool, queue ports.JobQu
 }
 
 // startSIEMExport starts the SIEM export loop when SIEM is enabled. Leases, not leader election, decide
-// which replica commits a partition. Its counters share registry when one is given; otherwise, with
-// metrics on, it opens the worker /metrics listener itself. The returned function closes that listener.
-func startSIEMExport(ctx context.Context, stop context.CancelFunc, cfg config.Config, pool *pgxpool.Pool, vaultCipher *vault.Cipher, auditLog ports.AuditLogger, clock ports.Clock, ids ports.IDGenerator, registry *prometheus.Registry, log *slog.Logger) (func(), error) {
-	closeMetrics := func() {}
+// which replica commits a partition. Its counters register on the worker process registry, which is
+// nil only with metrics off.
+func startSIEMExport(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, vaultCipher *vault.Cipher, auditLog ports.AuditLogger, clock ports.Clock, ids ports.IDGenerator, registry *prometheus.Registry, log *slog.Logger) error {
 	if !cfg.SIEMEnabled {
-		return closeMetrics, nil
+		return nil
 	}
 	if cfg.MetricsEnabled && registry == nil {
-		registry = prometheus.NewRegistry()
-		server, err := startWorkerMetrics(ctx, stop, cfg.MetricsAddr, registry, log)
-		if err != nil {
-			return closeMetrics, err
-		}
-		closeMetrics = server.close
-		log.Info("private worker metrics enabled", "addr", server.address)
+		return errors.New("siem export needs the worker metrics registry when metrics are enabled")
 	}
 	// topology: id=loop:siem-tick
 	go func() {
@@ -213,7 +207,7 @@ func startSIEMExport(ctx context.Context, stop context.CancelFunc, cfg config.Co
 			}
 		}
 	}()
-	return closeMetrics, nil
+	return nil
 }
 
 // staleSweepTask re-runs a stale-work sweep every five minutes. Leases, not this loop, decide which run is

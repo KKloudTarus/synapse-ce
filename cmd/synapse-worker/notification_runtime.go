@@ -35,11 +35,10 @@ import (
 )
 
 type notificationWorkerRuntime struct {
-	service         *notificationuc.Service
-	handlers        map[string]worker.Handler
-	maintenance     []func(context.Context)
-	metricsRegistry *prometheus.Registry
-	close           func()
+	service     *notificationuc.Service
+	handlers    map[string]worker.Handler
+	maintenance []func(context.Context)
+	close       func()
 }
 
 type workerMetricsServer struct {
@@ -82,12 +81,11 @@ func notificationWorkerVaultCipher(cfg config.Config) (*vault.Cipher, error) {
 }
 
 // configureNotificationWorkerRuntime owns the notification-only composition shared
-// by the all and notifications worker profiles. The caller keeps the returned close
-// function alive for the root lifetime; this helper must not defer it because the
-// registry is also used by optional SIEM metrics in the all profile.
+// by the all and notifications worker profiles. Delivery metrics register on the
+// worker process registry, which is nil when metrics are off. The caller keeps the
+// returned close function alive for the root lifetime.
 func configureNotificationWorkerRuntime(
-	ctx context.Context,
-	stop context.CancelFunc,
+	registry *prometheus.Registry,
 	cfg config.Config,
 	pool *pgxpool.Pool,
 	vaultCipher *vault.Cipher,
@@ -140,15 +138,11 @@ func configureNotificationWorkerRuntime(
 
 	runtime := notificationWorkerRuntime{service: notificationService, handlers: make(map[string]worker.Handler, len(notificationWorkerKinds())), close: func() {}}
 	if cfg.MetricsEnabled {
-		metrics := observability.NewWorkerNotificationMetrics(postgres.NewNotificationRepository(pool))
-		runtime.metricsRegistry = metrics.Registry()
-		notificationService.SetDeliveryObserver(metrics)
-		metricsServer, err := startWorkerMetrics(ctx, stop, cfg.MetricsAddr, runtime.metricsRegistry, log)
-		if err != nil {
-			return notificationWorkerRuntime{}, err
+		if registry == nil {
+			return notificationWorkerRuntime{}, errors.New("notification worker metrics need the worker metrics registry")
 		}
-		runtime.close = metricsServer.close
-		log.Info("private worker notification metrics enabled", "addr", cfg.MetricsAddr)
+		notificationService.SetDeliveryObserver(observability.NewWorkerNotificationMetrics(registry, postgres.NewNotificationRepository(pool)))
+		log.Info("private worker notification metrics enabled")
 	}
 
 	runtime.handlers[notificationuc.JobKind] = notificationJobHandler{svc: notificationService}

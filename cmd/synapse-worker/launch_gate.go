@@ -22,18 +22,31 @@ type launchGateRunner interface {
 // broker client and enforces it. A configuration error is returned like a failed check. When the
 // gate passed, or the role runs none, it writes the launch ready marker the Helm startupProbe tests.
 // A gate that failed in report mode claims but leaves no marker.
-func runLaunchGate(ctx context.Context, cfg config.Config, broker launchgate.BrokerProber, marker launchReadyMarker, log *slog.Logger) error {
+func runLaunchGate(ctx context.Context, cfg config.Config, broker launchgate.BrokerProber, marker launchReadyMarker, telemetry workerTelemetry, log *slog.Logger) error {
 	mode, err := cfg.ResolveWorkerLaunchGate()
 	if err != nil {
 		return err
 	}
 	gateCtx, cancel := context.WithTimeout(ctx, launchGateTimeout)
 	defer cancel()
-	passed, err := enforceLaunchGate(gateCtx, cfg.WorkerProfile, launchgate.New(cfg, mode, broker), log)
+	passed, err := enforceLaunchGate(gateCtx, cfg.WorkerProfile, observedGate{gate: launchgate.New(cfg, mode, broker), observe: telemetry.observeLaunchGate}, log)
 	if err != nil || !passed {
 		return err
 	}
 	return marker.mark(mode)
+}
+
+// observedGate reports each check's status to telemetry before the gate's result is enforced, so a
+// report-mode failure stays visible on /metrics while the worker claims.
+type observedGate struct {
+	gate    launchGateRunner
+	observe func(launchgate.Result)
+}
+
+func (g observedGate) Run(ctx context.Context) launchgate.Result {
+	result := g.gate.Run(ctx)
+	g.observe(result)
+	return result
 }
 
 // enforceLaunchGate runs the launch gate for a role that claims tool-running kinds (#1559 section 5,
