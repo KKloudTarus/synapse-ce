@@ -87,6 +87,30 @@ contents:
       mode: 0755
       owner: root
       group: root
+  - src: ./packaging/systemd/synapse-asg-lifecycle.service
+    dst: /usr/lib/systemd/system/synapse-asg-lifecycle.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: ./packaging/systemd/synapse-worker-drain.path
+    dst: /usr/lib/systemd/system/synapse-worker-drain.path
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: ./packaging/systemd/synapse-worker-drain.service
+    dst: /usr/lib/systemd/system/synapse-worker-drain.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: ./packaging/scripts/asg-lifecycle.sh
+    dst: /usr/libexec/synapse/asg-lifecycle
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
   - src: ./packaging/scripts/render-worker-runtime-env.sh
     dst: /usr/libexec/synapse/render-worker-runtime-env
     file_info:

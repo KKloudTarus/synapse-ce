@@ -276,10 +276,11 @@ Before a rollout:
 4. Prove worker-to-private-NLB TLS using the certificate hostname, and prove other VPC identities cannot connect.
 5. Prove the authority Pod observes only dedicated NLB-subnet sources and that browser Ingress has no authority
    route.
-6. Start an ASG instance refresh. Verify a terminated worker loses its queue lease, cannot finalize through its
-   stale fence, its entire tool process tree is gone, the instance is replaced, and the replacement passes strict
-   conformance before claiming work. Let automatic rollback retain the previous Launch Template/AMI if a health
-   check fails.
+6. Start an ASG instance refresh. Verify the replacement leaves `Pending:Wait` only after its launch gate
+   passed, the old instance then drains before it terminates, a terminated worker cannot finalize through
+   its stale fence, its entire tool process tree is gone, and the group never drops below its desired
+   capacity. Let automatic rollback retain the previous Launch Template/AMI if a replacement never passes.
+   [Host lifecycle](#native-host-lifecycle-launch-refresh-and-termination) has the timings.
 
 Use SSM Session Manager and `journalctl -u synapse-worker -u synapse-egress-broker`; do not add SSH ingress or a
 key pair. Broker startup recovers stale namespace state before listening. Failed setup consumes its signed grant,
@@ -335,8 +336,10 @@ gate. The probe budget, `periodSeconds` x `failureThreshold` (default 1200s), mu
 (600s), one database attempt (120s), the gate (180s) and 120s for the rest of startup; the chart refuses
 less than 1020s. A database outage longer than the wait exits the container with status 75 and the
 kubelet restarts it with its CrashLoopBackOff delay, up to 5 minutes, so a pod can rejoin up to 5 minutes
-after the database returns. Native hosts leave
-`SYNAPSE_WORKER_LAUNCH_READY_FILE` empty and write nothing.
+after the database returns. Native hosts set `SYNAPSE_WORKER_LAUNCH_READY_FILE=/run/synapse/launch-ready`
+in `worker.env`. `/run/synapse` is the worker unit's `RuntimeDirectory`, so the file goes away whenever
+the worker stops, and the Auto Scaling launch hook waits on it (see
+[host lifecycle](#native-host-lifecycle-launch-refresh-and-termination)).
 
 ## Worker bounded restarts and host health
 
@@ -437,6 +440,109 @@ the old pod to drain and terminate, so a rollout of N workers takes about N x (D
 T_ready is the time a new pod needs to pass readiness. At the defaults that is up to 80s plus T_ready per
 replica. Set `helm upgrade --timeout` above that total, or the release is marked failed while pods are
 still draining.
+
+## Native host lifecycle: launch, refresh and termination
+
+The staging Terraform gives the worker Auto Scaling group two lifecycle hooks, and the package ships an
+agent that answers them (#1559 section 5, AC13, AC14). `synapse-asg-lifecycle.service` runs
+`/usr/libexec/synapse/asg-lifecycle` as the `synapse-lifecycle` system user with no capabilities. It reads
+the instance id, region and `autoscaling/target-lifecycle-state` from IMDSv2 every 5 seconds and calls
+`aws autoscaling complete-lifecycle-action` with argv only. It runs when `bootstrap.env` sets
+`SYNAPSE_ASG_LIFECYCLE=asg` together with `SYNAPSE_ASG_NAME`, `SYNAPSE_ASG_LAUNCH_HOOK` and
+`SYNAPSE_ASG_TERMINATE_HOOK`; the package default is `off`, and the staging user data sets all four. The
+worker role gets `autoscaling:CompleteLifecycleAction` on the worker group alone and no
+`RecordLifecycleActionHeartbeat`.
+
+**Launch.** A new instance waits in `Pending:Wait` under the launch hook (`heartbeat_timeout` 1920s,
+default result `ABANDON`). The agent completes the hook with `CONTINUE` once the worker wrote
+`/run/synapse/launch-ready`, which it does only after every launch gate check passed. The timeout covers
+one worker start at its slowest: the 600s database wait with a 120s attempt, the same for the object
+store, the 180s gate, and 300s for boot, the runtime secret and the sandbox conformance unit. A host whose
+gate never passes is terminated at the timeout; a worker that exits with status 75 and starts again is
+not covered. The target lifecycle state reads `InService` both in `Pending:Wait` and after it. The agent
+retries a failed acknowledgement at every 5s poll until it succeeds or AWS answers `ValidationError` (no
+action waiting, for example on a host that was in service before the hook existed, or a misnamed hook,
+whose error text it logs). The worker claims as soon as its gate passes, a few seconds before the hook
+completes. The group's `wait_for_capacity_timeout` is 35m so `terraform apply` outlasts the hook.
+
+**Refresh and replacement.** `instance_refresh` and `instance_maintenance_policy` both set
+`min_healthy_percentage = 100` and `max_healthy_percentage = 200`, so a refresh and a health replacement
+launch the new instance first and terminate the old one only after the new one is `InService`, which the
+launch hook holds back until the gate passed. At a one-host baseline the old claim-ready host keeps
+working until then. `instance_warmup` is 60s on top of that. A refresh whose replacements never pass
+fails after AWS's one-hour retry and auto rollback keeps the previous launch template. `worker_max_size`
+must exceed `worker_desired_size` so the group has room for the surge; the variable validation refuses
+otherwise. The group's health check type stays `EC2`. The host's own signals supplement it: the launch
+hook keeps a host that never passes its gate out of service, and
+[`synapse-host-unhealthy@`](#worker-bounded-restarts-and-host-health) sets a host with a persistent local
+failure `Unhealthy`. An ELB health check does not apply: the worker serves no traffic.
+
+**Termination.** Scale-in, refresh and health replacement terminate through the termination hook
+(`heartbeat_timeout` 240s, default result `CONTINUE`). When the target lifecycle state turns `Terminated`,
+the agent creates `/run/synapse-lifecycle/drain-requested`. The root-managed `synapse-worker-drain.path`
+starts `synapse-worker-drain.service`, a oneshot that runs `/usr/bin/true` and declares
+`Conflicts=synapse-worker.service`, so systemd stops the worker first. The stop runs the
+[drain contract](#worker-shutdown-and-drain): claims stop at once, runs drain for up to `D`, cleanup takes
+at most `C`, the worker exits by its 85s deadline, and `TimeoutStopSec=90s` kills whatever is left. The
+drain unit becomes active only after that stop finished. The agent completes the hook with `CONTINUE` once
+the drain unit is active and the worker unit is `inactive` or `failed` (killed at `TimeoutStopSec`).
+systemd ends the stop when the unit's cgroup is empty, or one more `TimeoutStopSec` after the final
+SIGKILL when a process cannot die; that second case falls past the agent's 105s wait, so the agent does
+not acknowledge it. Claims are then completed, released through
+their fence, or held by a lease that ends at the worker's shutdown deadline and recovers.
+
+The agent never records a heartbeat, so the hook cannot keep a run alive past its deadline. If the worker
+is still stopping after 105s, the agent acknowledges nothing and the 240s timeout lets the termination
+proceed; lease expiry and control recovery handle what the host left behind.
+
+| Bound | Value | Source |
+| --- | --- | --- |
+| `D` drain | 60s | `SYNAPSE_WORKER_DRAIN_TIMEOUT` default |
+| `C` cleanup | 20s | `SYNAPSE_WORKER_CLEANUP_TIMEOUT` default |
+| Worker shutdown deadline | 85s | `T_stop` minus the 5s exit margin; the worker refuses `D + C` of 85s or more |
+| `T_stop` | 90s | `TimeoutStopSec` in `synapse-worker.service` |
+| Agent wait for the stop | 105s | `drain_wait_seconds` in `asg-lifecycle` |
+| Agent worst case | 180s | 5s poll + two 2s metadata requests + 105s wait + 3 acknowledgement attempts of at most 22s each (20s bound, 1s kill grace, 1s pause) |
+| `T_hook` | 240s | termination hook `heartbeat_timeout` in `deploy/aws/staging/worker.tf` |
+| Launch hook | 1920s | launch hook `heartbeat_timeout`; covers 2 x (600 + 120) + 180 + 300s |
+
+`T_hook > T_stop > D + C` holds as 240s > 90s > 80s, inside the provider's 30s to 7200s range.
+`deploy/aws/staging/tests/static.sh` reads every number in this table from the Go constants, the unit, the
+agent and the Terraform and fails when the chain breaks.
+
+The agent cannot stop units by itself. It holds no capability, sudo entry or polkit rule; the one action
+it can cause is the fixed drain, through a file in its own `0700` runtime directory that the worker user
+cannot write. A polkit rule scoped to `stop` on `synapse-worker.service` would also work, but it adds
+`polkitd` to the image and a JavaScript policy to review. A root oneshot that calls `systemctl stop`
+would run a privileged process where the conflict needs none.
+
+A stack created before the hooks needs one manual step. Terraform creates the hooks after it updates
+the group, and that update starts the instance refresh, so replacements could launch before the launch
+hook exists. Create both hooks first and import them, then apply:
+
+```bash
+aws autoscaling put-lifecycle-hook --auto-scaling-group-name <prefix>-execution-worker \
+  --lifecycle-hook-name <prefix>-worker-launch-gate \
+  --lifecycle-transition autoscaling:EC2_INSTANCE_LAUNCHING --heartbeat-timeout 1920 --default-result ABANDON
+aws autoscaling put-lifecycle-hook --auto-scaling-group-name <prefix>-execution-worker \
+  --lifecycle-hook-name <prefix>-worker-drain \
+  --lifecycle-transition autoscaling:EC2_INSTANCE_TERMINATING --heartbeat-timeout 240 --default-result CONTINUE
+terraform import aws_autoscaling_lifecycle_hook.worker_launch <prefix>-execution-worker/<prefix>-worker-launch-gate
+terraform import aws_autoscaling_lifecycle_hook.worker_terminate <prefix>-execution-worker/<prefix>-worker-drain
+terraform apply
+```
+
+The old hosts run no agent, so each of their terminations waits out the 240s hook; the worker still
+drains when the instance shuts down. On a new stack the first instances launch before the hooks exist,
+with no old capacity to protect, and their agents log the `ValidationError` and move on.
+
+`autoscaling:CompleteLifecycleAction` has no condition key for the instance id, the hook or the result,
+so a process holding the worker role can complete a peer's pending action with either result. `ABANDON`
+terminates a peer still in `Pending:Wait`; `CONTINUE` puts a peer whose gate failed in service, where its
+worker still claims nothing, or cuts a terminating peer's drain short, and lease expiry recovers its
+runs. Every effect is on worker availability, and the same role already reads the runtime secret. Read
+the agent with
+`journalctl -u synapse-asg-lifecycle -u synapse-worker-drain`.
 
 ## Secret, key, DNS, and certificate rotation
 

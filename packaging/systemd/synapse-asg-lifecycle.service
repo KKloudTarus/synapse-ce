@@ -1,0 +1,60 @@
+[Unit]
+Description=Answer Auto Scaling lifecycle hooks for this Synapse execution host
+Documentation=https://github.com/KKloudTarus/synapse-ce/blob/main/docs/guide/deployment.md
+After=network-online.target
+Wants=network-online.target synapse-worker-drain.path
+# (#1559 section 5, AC13, AC14.) The agent completes the launch hook once the worker's launch gate passed,
+# and on termination asks synapse-worker-drain.path to stop the worker, then completes the termination
+# hook after the worker unit is inactive. It may restart without limit: a hook it misses ends at the
+# hook timeout, and the agent itself holds no claim.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Unprivileged. The agent cannot stop units itself: it creates a file in its own runtime directory and the
+# root-managed path unit starts the fixed drain unit. No polkit rule, sudo or capability is involved.
+User=synapse-lifecycle
+Group=synapse-lifecycle
+EnvironmentFile=-/etc/synapse-worker/bootstrap.env
+Environment=HOME=/tmp
+Environment=PATH=/usr/bin:/bin
+# The script bounds each acknowledgement itself; the CLI must not retry on top of it.
+Environment=AWS_RETRY_MODE=standard
+Environment=AWS_MAX_ATTEMPTS=1
+ExecStart=/usr/libexec/synapse/asg-lifecycle
+Restart=on-failure
+RestartSec=5s
+# Status 2 is a configuration error in bootstrap.env; restarting does not fix it.
+RestartPreventExitStatus=2
+RuntimeDirectory=synapse-lifecycle
+RuntimeDirectoryMode=0700
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+# Unlike the oneshot health hook, this process holds role credentials for the host's lifetime.
+ProtectProc=invisible
+PrivateIPC=true
+RemoveIPC=true
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_UNIX reads unit state over D-Bus; AF_INET reaches the instance metadata service and the AWS API.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

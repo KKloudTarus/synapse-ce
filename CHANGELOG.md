@@ -9,6 +9,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Native execution hosts answer Auto Scaling lifecycle hooks and refresh launch before terminate
+  (#1559).** The worker package adds `synapse-asg-lifecycle.service`, which runs as the new
+  `synapse-lifecycle` user with no capabilities. It completes the group's launch hook only after the
+  worker's launch gate passed (`SYNAPSE_WORKER_LAUNCH_READY_FILE=/run/synapse/launch-ready`), and on
+  termination it stops the worker through `synapse-worker-drain.path` and
+  `synapse-worker-drain.service` (a conflict with the worker unit), waits until the unit is inactive,
+  and then completes the termination hook. It sends no heartbeat. `SYNAPSE_ASG_LIFECYCLE=asg` in
+  `bootstrap.env` turns it on. The staging Terraform adds a 1920s launch hook (`ABANDON`), a 240s
+  termination hook (`CONTINUE`) and `autoscaling:CompleteLifecycleAction` on the worker group, and
+  sets instance refresh and the instance maintenance policy to 100% minimum and 200% maximum healthy.
+  `worker_max_size` must now exceed `worker_desired_size`, so a tfvars file with equal values fails
+  validation; an existing stack needs the hooks created and imported before the apply (see the
+  deployment guide). Before, a refresh could terminate the only claim-ready host before its
+  replacement passed the gate, and a scale-in did not wait for the drain.
 - **Native execution hosts bound their restarts and report a persistent local failure (#1559).**
   `synapse-worker.service` now allows 4 starts in 30 minutes and `synapse-egress-broker.service` 5 in
   10 minutes. When either exhausts its start limit, or the sandbox conformance unit fails, the new

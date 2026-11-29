@@ -1,0 +1,26 @@
+[Unit]
+Description=Stop claims and drain the Synapse worker before this instance terminates
+Documentation=https://github.com/KKloudTarus/synapse-ce/blob/main/docs/guide/deployment.md
+# Starting this unit stops synapse-worker.service: systemd queues a stop job for a conflicting unit and
+# runs it before this start. The stop sends SIGTERM to the worker alone (KillMode=mixed), which stops
+# claiming, drains for D, cleans up within C and exits by its 85s deadline; TimeoutStopSec=90s kills
+# whatever is left. This unit becomes active only after that stop finished, which is what the lifecycle
+# agent waits for before it completes the termination hook. Starting the worker again stops this unit.
+Conflicts=synapse-worker.service
+After=synapse-worker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+DynamicUser=yes
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=none
+SystemCallFilter=@system-service

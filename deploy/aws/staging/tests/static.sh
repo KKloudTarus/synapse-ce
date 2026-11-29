@@ -61,12 +61,95 @@ grep -Fq 'cidrhost(cidr, 4)' locals.tf || fail "grant NLB output must match the 
 # SetInstanceHealth, allowed on the worker group alone, and its bootstrap turns the report on.
 perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_health"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:SetInstanceHealth"\](?:(?!\n  \}).)*?resources\s*=\s*\[aws_autoscaling_group\.worker\.arn\]/s)' worker-iam.tf ||
   fail "worker health policy must allow only SetInstanceHealth on the worker group"
-if grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' | grep -Fqv 'autoscaling.amazonaws.com'; then
-  fail "no autoscaling action other than SetInstanceHealth may be granted"
+perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_lifecycle"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:CompleteLifecycleAction"\](?:(?!\n  \}).)*?resources\s*=\s*\[aws_autoscaling_group\.worker\.arn\]/s)' worker-iam.tf ||
+  fail "worker lifecycle policy must allow only CompleteLifecycleAction on the worker group"
+if grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' | grep -v 'autoscaling:CompleteLifecycleAction' |
+  grep -v 'autoscaling:EC2_INSTANCE_' | grep -Fqv 'autoscaling.amazonaws.com'; then
+  fail "no autoscaling action other than SetInstanceHealth and CompleteLifecycleAction may be granted"
 fi
-if grep -Eq 'autoscaling:\*|"autoscaling:Set\*"' ./*.tf; then
-  fail "autoscaling actions must not be wildcarded"
+if grep -hEv '^\s*#' ./*.tf | grep -Eq 'autoscaling:\*|"autoscaling:(Set|Complete|Record)[A-Za-z]*\*"|RecordLifecycleActionHeartbeat'; then
+  fail "autoscaling actions must not be wildcarded, and the worker must not heartbeat a lifecycle hook"
 fi
 grep -Fq 'SYNAPSE_HOST_HEALTH_REPORT=asg' worker.tf || fail "worker user data must enable the ASG health report"
+
+# Native host lifecycle (#1559 section 5, AC13, AC14).
+# hook_setting NAME KEY: the value KEY takes inside resource aws_autoscaling_lifecycle_hook NAME.
+hook_setting() {
+  perl -0777 -ne 'if (/resource\s+"aws_autoscaling_lifecycle_hook"\s+"'"$1"'"\s*\{(.*?)\n\}/s) { my $b = $1; print "$1\n" if $b =~ /^\s*'"$2"'\s*=\s*"?([^"\n]*?)"?\s*$/m }' -- worker.tf
+}
+[[ "$(hook_setting worker_terminate lifecycle_transition)" == autoscaling:EC2_INSTANCE_TERMINATING ]] || fail "worker termination hook must watch EC2_INSTANCE_TERMINATING"
+[[ "$(hook_setting worker_terminate default_result)" == CONTINUE ]] || fail "worker termination hook must let termination proceed at its timeout"
+[[ "$(hook_setting worker_terminate autoscaling_group_name)" == aws_autoscaling_group.worker.name ]] || fail "termination hook must belong to the worker group"
+[[ "$(hook_setting worker_launch lifecycle_transition)" == autoscaling:EC2_INSTANCE_LAUNCHING ]] || fail "worker launch hook must watch EC2_INSTANCE_LAUNCHING"
+[[ "$(hook_setting worker_launch default_result)" == ABANDON ]] || fail "a host whose launch gate never passes must be abandoned"
+[[ "$(hook_setting worker_launch autoscaling_group_name)" == aws_autoscaling_group.worker.name ]] || fail "launch hook must belong to the worker group"
+t_hook=$(hook_setting worker_terminate heartbeat_timeout)
+t_launch=$(hook_setting worker_launch heartbeat_timeout)
+[[ "$t_hook" =~ ^[0-9]+$ && "$t_launch" =~ ^[0-9]+$ ]] || fail "lifecycle hooks must set a numeric heartbeat_timeout"
+((t_hook >= 30 && t_hook <= 7200 && t_launch >= 30 && t_launch <= 7200)) || fail "hook timeouts must stay within the 30s..7200s provider limits"
+
+repo=../../..
+go_seconds() { # go_seconds FILE NAME: a "NAME = N * time.Second|Minute" constant, in seconds
+  perl -ne 'if (/^\s*(?:const\s+)?'"$2"'\s*=\s*(\d+)\s*\*\s*time\.(Second|Minute)\b/) { print $2 eq "Minute" ? $1 * 60 : $1; exit }' -- "$repo/$1"
+}
+t_stop=$(sed -n 's/^TimeoutStopSec=\([0-9]*\)s$/\1/p' "$repo/packaging/systemd/synapse-worker.service")
+drain=$(go_seconds internal/platform/config/config.go DefaultWorkerDrainTimeout)
+cleanup=$(go_seconds internal/platform/config/config.go DefaultWorkerCleanupTimeout)
+margin=$(perl -ne 'if (/^const WorkerStopMargin = (\d+) \* time\.Second/) { print $1; exit }' -- "$repo/internal/platform/config/config.go")
+agent="$repo/packaging/scripts/asg-lifecycle.sh"
+agent_value() { sed -n "s/^readonly $1=\([0-9]*\)\$/\1/p" "$agent"; }
+poll=$(agent_value poll_seconds)
+imds_timeout=$(agent_value imds_timeout_seconds)
+drain_wait=$(agent_value drain_wait_seconds)
+attempts=$(agent_value complete_attempts)
+attempt_seconds=$(agent_value complete_attempt_seconds)
+for value in t_stop drain cleanup margin poll imds_timeout drain_wait attempts attempt_seconds; do
+  [[ "${!value}" =~ ^[1-9][0-9]*$ ]] || fail "could not read ${value} for the lifecycle timing chain"
+done
+# T_hook > agent work > T_stop > D + C + exit margin. The agent's work is one poll and one metadata read
+# (token and value) to see the state, the wait for the worker unit, and every acknowledgement attempt with
+# its 1s kill grace and the 1s pause after it.
+grep -Fq 'timeout --kill-after=1 "$complete_attempt_seconds" aws autoscaling complete-lifecycle-action' "$agent" ||
+  fail "the agent must bound each acknowledgement attempt with complete_attempt_seconds"
+((drain + cleanup + margin <= t_stop)) || fail "D + C + margin (${drain}+${cleanup}+${margin}s) must fit in T_stop=${t_stop}s"
+((drain_wait > t_stop)) || fail "the agent's drain wait ${drain_wait}s must outlast T_stop=${t_stop}s"
+agent_work=$((poll + 2 * imds_timeout + drain_wait + attempts * (attempt_seconds + 2)))
+((t_hook > agent_work)) || fail "T_hook=${t_hook}s must exceed the agent's worst case ${agent_work}s"
+# The launch hook covers one worker start at its slowest: the database wait and one attempt, the object
+# store wait and one attempt (the same budget), the launch gate, and 300s for boot, the runtime secret and
+# the sandbox conformance unit.
+db_wait=$(go_seconds internal/platform/config/worker_restart.go DefaultWorkerDBWaitTimeout)
+db_attempt=$(go_seconds cmd/synapse-worker/restart_policy.go databaseAttemptTimeout)
+gate=$(perl -ne 'if (/^const launchGateTimeout = (\d+) \* time\.Minute/) { print $1 * 60; exit }' -- "$repo/cmd/synapse-worker/launch_gate.go")
+for value in db_wait db_attempt gate; do
+  [[ "${!value}" =~ ^[1-9][0-9]*$ ]] || fail "could not read ${value} for the launch hook budget"
+done
+grep -Fq 'waitForShared(ctx, newDBWait(cfg.WorkerDBWaitTimeout), "object store"' "$repo/cmd/synapse-worker/main.go" ||
+  fail "the object store wait changed; recompute the launch hook budget"
+((t_launch >= 2 * (db_wait + db_attempt) + gate + 300)) ||
+  fail "launch hook timeout ${t_launch}s must cover two ${db_wait}s shared-dependency waits with ${db_attempt}s attempts, the ${gate}s gate and 300s boot"
+wait_capacity=$(sed -n 's/^ *wait_for_capacity_timeout *= *"\([0-9]*\)m"$/\1/p' worker.tf)
+[[ "$wait_capacity" =~ ^[0-9]+$ ]] && ((wait_capacity * 60 > t_launch)) ||
+  fail "wait_for_capacity_timeout must outlast the ${t_launch}s launch hook"
+
+# Launch before terminate: refresh and health replacement keep 100% of the desired capacity healthy and
+# may surge above it, and the group has headroom for the surge.
+asg_block=$(perl -0777 -ne 'print $1 if /resource\s+"aws_autoscaling_group"\s+"worker"\s*\{(.*?)\n\}/s' -- worker.tf)
+for block in instance_maintenance_policy instance_refresh; do
+  body=$(perl -0777 -ne 'print $1 if /'"$block"'\s*\{(.*?)\n  \}/s' <<<"$asg_block")
+  min=$(sed -n 's/^ *min_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
+  max=$(sed -n 's/^ *max_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
+  [[ "$min" == 100 ]] || fail "${block} must keep min_healthy_percentage = 100"
+  [[ "$max" =~ ^[0-9]+$ ]] && ((max > 100 && max <= 200)) || fail "${block} must surge with 100 < max_healthy_percentage <= 200"
+done
+grep -Fq 'name                      = local.worker_asg_name' worker.tf || fail "the worker group must take its name from local.worker_asg_name"
+perl -0777 -ne 'exit !(/variable\s+"worker_max_size"\s*\{.*?var\.worker_desired_size\s*<\s*var\.worker_max_size/s)' variables.tf ||
+  fail "worker_max_size must stay above worker_desired_size for replacement headroom"
+for line in 'SYNAPSE_ASG_LIFECYCLE=asg' 'SYNAPSE_ASG_NAME=${local.worker_asg_name}' 'SYNAPSE_ASG_LAUNCH_HOOK=${local.worker_launch_hook_name}' \
+  'SYNAPSE_ASG_TERMINATE_HOOK=${local.worker_terminate_hook_name}' 'systemctl enable --now synapse-asg-lifecycle.service'; do
+  grep -Fq "$line" worker.tf || fail "worker user data must carry ${line}"
+done
+grep -Fq 'name                   = local.worker_launch_hook_name' worker.tf || fail "launch hook name must match the user data"
+grep -Fq 'name                   = local.worker_terminate_hook_name' worker.tf || fail "termination hook name must match the user data"
 
 printf '%s\n' 'static security and data-governance checks passed'

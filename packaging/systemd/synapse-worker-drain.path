@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for a Synapse worker drain request from the lifecycle agent
+Documentation=https://github.com/KKloudTarus/synapse-ce/blob/main/docs/guide/deployment.md
+# synapse-asg-lifecycle.service pulls this in. Only that service's user can create the file:
+# /run/synapse-lifecycle is its RuntimeDirectory, mode 0700. The file carries no data; its existence
+# starts the one fixed unit below.
+
+[Path]
+PathExists=/run/synapse-lifecycle/drain-requested
+Unit=synapse-worker-drain.service

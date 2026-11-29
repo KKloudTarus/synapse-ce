@@ -133,7 +133,7 @@ resource "aws_imagebuilder_component" "worker" {
             inputs = {
               commands = [
                 "rpm -q synapse-worker",
-                "systemd-analyze verify /usr/lib/systemd/system/synapse-worker-runtime-env.service /usr/lib/systemd/system/synapse-egress-broker.service /usr/lib/systemd/system/synapse-worker-sandbox-check.service /usr/lib/systemd/system/synapse-worker.service",
+                "systemd-analyze verify /usr/lib/systemd/system/synapse-worker-runtime-env.service /usr/lib/systemd/system/synapse-egress-broker.service /usr/lib/systemd/system/synapse-worker-sandbox-check.service /usr/lib/systemd/system/synapse-worker.service /usr/lib/systemd/system/synapse-asg-lifecycle.service /usr/lib/systemd/system/synapse-worker-drain.path /usr/lib/systemd/system/synapse-worker-drain.service",
                 "test -x /opt/synapse/synapse-worker",
                 "test -x /opt/synapse/synapse-egress-broker",
                 "test -x /opt/synapse/synapse-sandbox-check",
@@ -231,6 +231,12 @@ resource "aws_imagebuilder_image" "worker" {
 
 locals {
   worker_ami_id = tolist(aws_imagebuilder_image.worker.output_resources[0].amis)[0].image
+
+  # Names, not resource references: user data carries them, and the launch template must not depend on the
+  # group or its hooks.
+  worker_asg_name            = "${local.prefix}-execution-worker"
+  worker_launch_hook_name    = "${local.prefix}-worker-launch-gate"
+  worker_terminate_hook_name = "${local.prefix}-worker-drain"
 }
 
 resource "aws_launch_template" "worker" {
@@ -278,9 +284,14 @@ resource "aws_launch_template" "worker" {
     AWS_REGION=${var.aws_region}
     SYNAPSE_WORKER_SECRET_ID=${var.worker_runtime_secret_arn}
     SYNAPSE_HOST_HEALTH_REPORT=asg
+    SYNAPSE_ASG_LIFECYCLE=asg
+    SYNAPSE_ASG_NAME=${local.worker_asg_name}
+    SYNAPSE_ASG_LAUNCH_HOOK=${local.worker_launch_hook_name}
+    SYNAPSE_ASG_TERMINATE_HOOK=${local.worker_terminate_hook_name}
     BOOTSTRAP
     chown root:root /etc/synapse-worker/bootstrap.env
     chmod 0600 /etc/synapse-worker/bootstrap.env
+    systemctl enable --now synapse-asg-lifecycle.service
     systemctl enable --now synapse-worker.service
   USERDATA
   )
@@ -299,12 +310,14 @@ resource "aws_launch_template" "worker" {
 }
 
 resource "aws_autoscaling_group" "worker" {
-  name                      = "${local.prefix}-execution-worker"
+  name                      = local.worker_asg_name
   desired_capacity          = var.worker_desired_size
   min_size                  = var.worker_min_size
   max_size                  = var.worker_max_size
   health_check_type         = "EC2"
   health_check_grace_period = 300
+  # A new instance is not InService until the launch hook completes, which may take its whole timeout.
+  wait_for_capacity_timeout = "35m"
   vpc_zone_identifier       = [for subnet in aws_subnet.worker : subnet.id]
 
   launch_template {
@@ -312,13 +325,22 @@ resource "aws_autoscaling_group" "worker" {
     version = tostring(aws_launch_template.worker.latest_version)
   }
 
+  # Launch before terminate (#1559 section 5, AC14). A replacement counts as healthy only once it is
+  # InService, which the launch hook holds back until the worker's launch gate passed, so the old
+  # claim-ready capacity stays until then. max_size must leave room for the surge (variables.tf).
+  instance_maintenance_policy {
+    min_healthy_percentage = 100
+    max_healthy_percentage = 200
+  }
+
   instance_refresh {
     strategy = "Rolling"
 
     preferences {
       auto_rollback                = true
-      instance_warmup              = 300
-      min_healthy_percentage       = 50
+      instance_warmup              = 60
+      min_healthy_percentage       = 100
+      max_healthy_percentage       = 200
       skip_matching                = true
       scale_in_protected_instances = "Ignore"
       standby_instances            = "Ignore"
@@ -333,4 +355,32 @@ resource "aws_autoscaling_group" "worker" {
       propagate_at_launch = true
     }
   }
+}
+
+# Launch hook (#1559 section 5, AC14). A new instance stays in Pending:Wait until synapse-asg-lifecycle
+# completes this hook, which it does only after the worker's launch gate passed. The timeout covers one
+# worker start at its slowest: the 600s database wait and a 120s attempt, the same for the object store,
+# the 180s gate, and 300s for boot, the runtime secret and the sandbox conformance unit. A host whose gate
+# never passes is abandoned (terminated), and an instance refresh, which needs 100% healthy capacity, keeps
+# the old host meanwhile.
+resource "aws_autoscaling_lifecycle_hook" "worker_launch" {
+  name                   = local.worker_launch_hook_name
+  autoscaling_group_name = aws_autoscaling_group.worker.name
+  lifecycle_transition   = "autoscaling:EC2_INSTANCE_LAUNCHING"
+  heartbeat_timeout      = 1920
+  default_result         = "ABANDON"
+}
+
+# Termination hook (#1559 section 5, AC13). synapse-asg-lifecycle sees the Terminated target state within
+# 5s, stops the worker (drain D=60s plus cleanup C=20s, 85s deadline, SIGKILL at TimeoutStopSec=90s),
+# waits up to 105s for the unit to be inactive and then completes the hook. It never records a heartbeat,
+# so no run outlives its deadline; at the timeout the default result CONTINUE lets the termination proceed
+# and lease expiry recovers whatever the host left behind. T_hook > T_stop > D + C:
+# 240s > 90s > 80s. deploy/aws/staging/tests/static.sh checks the chain against the shipped files.
+resource "aws_autoscaling_lifecycle_hook" "worker_terminate" {
+  name                   = local.worker_terminate_hook_name
+  autoscaling_group_name = aws_autoscaling_group.worker.name
+  lifecycle_transition   = "autoscaling:EC2_INSTANCE_TERMINATING"
+  heartbeat_timeout      = 240
+  default_result         = "CONTINUE"
 }
