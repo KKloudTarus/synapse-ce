@@ -132,6 +132,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Bun project's scan says what it read.**
+  - **`bun.lock` now counts as a committed lockfile** for completeness and for `synapse-cli doctor`. Before, a
+    fully locked Bun project fell into one of two wrong messages. Without the npm resolver it read "Only 1 of
+    1 components have pinned versions; some dependencies are unresolved". With the resolver it was told its
+    versions were resolved at scan time and to commit a lockfile. `doctor` also asked for a lockfile.
+  - **The npm resolver no longer runs beside `bun.lock`.** Resolving `package.json` there added npm's newest
+    match for each range next to the version Bun installed. A `^4.17.20` range put both lodash 4.17.20 and
+    4.18.1 in the inventory, and only the first was installed.
+  - **A `bun.lockb` that no `bun.lock` covers reports `bun` as unresolved.** That is Bun's binary lockfile,
+    which nothing but Bun can read. A `bun.lock` covers it from the same directory, or from the root of a
+    workspace whose `workspaces` globs list its directory. The warning and `doctor` name it and give the fix,
+    `bun install --save-text-lockfile`, or deleting a leftover `bun.lockb` in a workspace member. When the
+    npm resolver supplied the versions, the warning also says they were resolved at scan time. Before, the
+    scan never mentioned the file, and was confident on the versions npm resolved instead.
+  - **Lockfiles under `node_modules`, `vendor` and `.git` no longer count for completeness.** The owned
+    producer never reads them. A `yarn.lock` or `bun.lock` inside an installed package made a project with
+    no lockfile report a confident result with 0 components, and a `bun.lockb` there marked a locked
+    project incomplete. A `package.json` there no longer marks that package as a first-party module.
+
 - **OIDC sign-in no longer fails with "unknown key refresh is cooling down" for a key just fetched.**
   A login whose ID token named a new signing key could miss the key cache just before another login's
   refresh stored that key, then find the refresh cooldown running and be refused. The key set now

@@ -35,6 +35,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scmconnector"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -1222,9 +1223,16 @@ func validateGitRef(ref string) error {
 // pinned versions (and thus a complete SCA result). Lowercased for matching.
 var lockfileNames = map[string]bool{
 	"package-lock.json": true, "npm-shrinkwrap.json": true, "yarn.lock": true, "pnpm-lock.yaml": true,
+	"bun.lock":     true,
 	"gemfile.lock": true, "poetry.lock": true, "pipfile.lock": true, "uv.lock": true,
 	"go.sum": true, "cargo.lock": true, "composer.lock": true, "gradle.lockfile": true,
 }
+
+// bunBinaryLockfile is the lockfile Bun wrote before 1.2. It is binary and nothing but Bun can read it,
+// so it is never a resolving lockfile (the owned Bun parser reads bun.lock only). A directory that has it
+// and no bun.lock reports the bun ecosystem as unresolved, so the scan says its lockfile went unread
+// instead of reporting whatever else it found as if Bun's install had been read.
+const bunBinaryLockfile = "bun.lockb"
 
 var goModModuleRE = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 
@@ -1242,11 +1250,29 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 	// build manifest basename -> (ecosystem, lockfile that would resolve it)
 	hasManifest := map[string]bool{} // ecosystem -> manifest present
 	hasResolved := map[string]bool{} // ecosystem -> resolving lockfile present
+	// A bun.lock covers the bun.lockb in its own directory, and the members of the workspace it is the
+	// root of. One at the root says nothing about an unrelated package that still has only bun.lockb.
+	bunBinaryDirs := map[string]bool{}
+	bunTextDirs := map[string]bool{}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // unreadable entry: skip
 		}
 		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		fi, e := d.Info()
+		if e != nil {
+			return nil
+		}
+		total += fi.Size()
+		if total > maxBytes {
+			return fmt.Errorf("%w: target exceeds the %d-byte workspace cap", shared.ErrValidation, maxBytes)
+		}
+		// The size cap covers the whole tree, but a lockfile or manifest inside a directory the owned
+		// producer prunes (node_modules, vendor, .git, ...) is never read, so it says nothing about what
+		// the scan resolved or which modules are first-party.
+		if underPrunedDir(root, path) {
 			return nil
 		}
 		base := strings.ToLower(d.Name())
@@ -1262,6 +1288,10 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 			hasResolved["gradle"] = true
 		case "pom.xml":
 			hasManifest["maven"] = true // Maven has no standard lockfile; always a resolution risk
+		case bunBinaryLockfile:
+			bunBinaryDirs[filepath.Dir(path)] = true
+		case "bun.lock":
+			bunTextDirs[filepath.Dir(path)] = true
 		}
 		switch base {
 		case "go.mod":
@@ -1272,14 +1302,6 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 			if m := readPackageName(path); m != "" {
 				seenMod[m] = true
 			}
-		}
-		fi, e := d.Info()
-		if e != nil {
-			return nil
-		}
-		total += fi.Size()
-		if total > maxBytes {
-			return fmt.Errorf("%w: target exceeds the %d-byte workspace cap", shared.ErrValidation, maxBytes)
 		}
 		return nil
 	})
@@ -1292,7 +1314,29 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 			unresolved[eco] = true
 		}
 	}
+	hasBunText := func(dir string) bool { return bunTextDirs[dir] }
+	for dir := range bunBinaryDirs {
+		if !ownsbom.BunBinaryLockfileCovered(root, dir, hasBunText) {
+			unresolved["bun"] = true
+			break
+		}
+	}
 	return sortedKeys(seenLock), sortedKeys(seenMod), sortedKeys(unresolved), nil
+}
+
+// underPrunedDir reports whether path sits below a directory the owned SBOM producer skips. The root
+// itself is never pruned, so a target that is itself named vendor still scans.
+func underPrunedDir(root, path string) bool {
+	rel, err := filepath.Rel(root, filepath.Dir(path))
+	if err != nil || rel == "." {
+		return false
+	}
+	for _, segment := range strings.Split(rel, string(filepath.Separator)) {
+		if ownsbom.SkipDir(segment) {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedKeys(m map[string]bool) []string {

@@ -62,6 +62,9 @@ type Inventory struct {
 	Truncated      bool        `json:"truncated"`
 	helmInput      bool
 	kustomizeInput bool
+	// unreadBunLockfiles are the bun.lockb files no bun.lock covers, beside them or at a workspace root. They are not
+	// markers: a marker is something the scan reads, and nothing but Bun reads this binary lockfile.
+	unreadBunLockfiles []string
 }
 
 // MarkerHit is a recognized dependency marker in the target tree.
@@ -294,6 +297,8 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	entries := 0
 	truncated := false
 	helmInput, kustomizeInput := false, false
+	bunBinary := map[string]string{} // directory -> its bun.lockb, relative to root
+	bunText := map[string]bool{}     // directory -> has bun.lock
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -339,6 +344,12 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		if misconfig.IsKustomizationName(name) {
 			kustomizeInput = true
 		}
+		switch lower {
+		case "bun.lockb":
+			bunBinary[filepath.Dir(rel)] = filepath.ToSlash(rel)
+		case "bun.lock":
+			bunText[filepath.Dir(rel)] = true
+		}
 		if ecosystem, ok := markers[lower]; ok {
 			key := rel + "\x00" + lower
 			if !seenHits[key] {
@@ -370,7 +381,20 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		languages = append(languages, Language{Name: name, Files: count})
 	}
 	sort.Slice(languages, func(i, j int) bool { return languages[i].Name < languages[j].Name })
-	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, helmInput: helmInput, kustomizeInput: kustomizeInput}, nil
+	// The same coverage rule as the acquirer: a bun.lock beside it, or in the root of a workspace that
+	// lists its directory, makes a bun.lockb a leftover.
+	hasBunText := func(dir string) bool {
+		rel, err := filepath.Rel(root, dir)
+		return err == nil && bunText[rel]
+	}
+	var unreadBun []string
+	for dir, lockb := range bunBinary {
+		if !ownsbom.BunBinaryLockfileCovered(root, filepath.Join(root, dir), hasBunText) {
+			unreadBun = append(unreadBun, lockb)
+		}
+	}
+	sort.Strings(unreadBun)
+	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
 }
 
 func depth(rel string) int {
@@ -407,9 +431,14 @@ func markerKind(name string) string {
 	return "manifest"
 }
 
+// skipDir prunes every directory the owned SBOM producer skips, so doctor and the scan read the same
+// lockfiles, plus build output and caches that only slow the readiness walk down.
 func skipDir(name string) bool {
+	if ownsbom.SkipDir(name) {
+		return true
+	}
 	switch name {
-	case ".git", ".hg", ".svn", ".idea", ".vscode", ".gradle", "__pycache__", "node_modules", "vendor", "dist", "build", "target", "coverage", ".next":
+	case ".gradle", "__pycache__", "dist", "build", "target", "coverage", ".next":
 		return true
 	}
 	return false
@@ -510,11 +539,21 @@ func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 
 func firstSCAGap(inv Inventory, tools []ToolProbe) *DimensionReadiness {
 	has := markerSet(inv.Markers)
-	if has["package.json"] && !(has["package-lock.json"] || has["npm-shrinkwrap.json"] || has["yarn.lock"] || has["pnpm-lock.yaml"]) {
-		if foundTool(tools, "npm") {
-			return &DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: "package.json found without a committed npm/yarn/pnpm lockfile; npm is available for transitive resolution", NextStep: "Commit a lockfile for deterministic full coverage."}
+	// Checked before the package.json gap below, which would otherwise tell this user to commit a lockfile
+	// they already committed.
+	if len(inv.unreadBunLockfiles) > 0 {
+		return &DimensionReadiness{
+			Dimension: "sca", Status: StatusPartial,
+			Reason: fmt.Sprintf("%s has no bun.lock covering it: bun.lockb is Bun's binary lockfile, which Synapse cannot read, "+
+				"so the scan cannot report the versions Bun installed", strings.Join(inv.unreadBunLockfiles, ", ")),
+			NextStep: "Run `bun install --save-text-lockfile` and commit bun.lock, or delete a leftover bun.lockb in a workspace member.",
 		}
-		return &DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: "package.json found without a committed npm/yarn/pnpm lockfile and npm is not on PATH", NextStep: "Install npm or commit package-lock.json, yarn.lock, or pnpm-lock.yaml."}
+	}
+	if has["package.json"] && !(has["package-lock.json"] || has["npm-shrinkwrap.json"] || has["yarn.lock"] || has["pnpm-lock.yaml"] || has["bun.lock"]) {
+		if foundTool(tools, "npm") {
+			return &DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: "package.json found without a committed npm/yarn/pnpm/bun lockfile; npm is available for transitive resolution", NextStep: "Commit a lockfile for deterministic full coverage."}
+		}
+		return &DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: "package.json found without a committed npm/yarn/pnpm/bun lockfile and npm is not on PATH", NextStep: "Install npm or commit package-lock.json, yarn.lock, pnpm-lock.yaml, or bun.lock."}
 	}
 	if has["composer.json"] && !has["composer.lock"] {
 		return toolGap(tools, "composer", "composer.json found without composer.lock", "Install composer or commit composer.lock.")

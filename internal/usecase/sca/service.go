@@ -6129,13 +6129,16 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		c.Warning = fmt.Sprintf("Unresolved build system(s) present: %s. Their dependencies are NOT fully captured "+
 			"(the transitive tree wasn't resolved from source), so this result is INCOMPLETE – a low finding count does NOT mean clean. %s",
 			strings.Join(unresolvedEco, ", "), unresolvedRemediation(unresolvedEco))
+		// Beside a lone bun.lockb the npm resolver supplies the versions. The reader has to know those are
+		// npm's resolution today, not what the unread lockfile pinned.
+		if len(c.ResolvedAtScan) > 0 {
+			c.Warning += " " + resolvedAtScanNotice(c.ResolvedAtScan)
+		}
 	case c.Confident && len(c.ResolvedAtScan) > 0:
 		// The versions are pinned, so the result is confident about what it scanned. What it scanned is
 		// today's resolution of the manifest's ranges, which a reader must not take for the shipped build
 		// (#1665).
-		c.Warning = fmt.Sprintf("Versions for %s were resolved at scan time from the manifest's version ranges, not read "+
-			"from a committed lockfile. They describe what those ranges resolve to today, which may differ from what was "+
-			"built and shipped. Commit a lockfile for a reproducible result.", strings.Join(c.ResolvedAtScan, ", "))
+		c.Warning = resolvedAtScanNotice(c.ResolvedAtScan)
 	case c.Confident:
 	case total == 0:
 		// Two different situations reach zero components, and the message used to assert only the first.
@@ -6260,6 +6263,14 @@ func removeEcosystem(unresolvedEco []string, name string) []string {
 	return out
 }
 
+// resolvedAtScanNotice says that the versions of the named ecosystems came from resolving manifest
+// ranges during the scan rather than from a committed lockfile.
+func resolvedAtScanNotice(ecosystems []string) string {
+	return fmt.Sprintf("Versions for %s were resolved at scan time from the manifest's version ranges, not read "+
+		"from a committed lockfile. They describe what those ranges resolve to today, which may differ from what was "+
+		"built and shipped. Commit a lockfile for a reproducible result.", strings.Join(ecosystems, ", "))
+}
+
 // unresolvedRemediation gives ECOSYSTEM-ACCURATE guidance for turning an incomplete scan into a
 // complete one. Maven has no lockfile, so the generic "write a lockfile" advice (correct for Gradle)
 // misleads a Maven user – the fix there is to scan a built artifact or resolve the tree first. This is
@@ -6280,6 +6291,13 @@ func unresolvedRemediation(unresolvedEco []string) string {
 	}
 	if has("gradle") {
 		tips = append(tips, "Gradle – generate a lockfile (`gradle dependencies --write-locks`) then re-scan")
+	}
+	if has("bun") {
+		// The acquirer reports bun only for a bun.lockb that no bun.lock covers, beside it or at the root of
+		// a workspace listing its directory. Bun has written the text lockfile by default since 1.2; this
+		// flag writes it from an older project's binary one.
+		tips = append(tips, "Bun – bun.lockb is Bun's binary lockfile, which Synapse cannot read; write the text lockfile "+
+			"with `bun install --save-text-lockfile`, commit bun.lock, or delete a leftover bun.lockb in a workspace member, then re-scan")
 	}
 	if len(tips) == 0 {
 		tips = append(tips, "provide a resolved lockfile or a built artifact, then re-scan")
