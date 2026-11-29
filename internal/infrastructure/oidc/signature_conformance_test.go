@@ -341,3 +341,80 @@ func TestEntraKeyRefreshRetainsScopeAndOriginalKeyCountLimit(t *testing.T) {
 		t.Fatalf("requests=%d", requests)
 	}
 }
+
+// TestAKeyRefreshedByAnotherCallerIsUsedDuringTheCooldown: a caller that missed the cache before another
+// caller's refresh landed must not fail with "cooling down" when the key it needs is now cached.
+func TestAKeyRefreshedByAnotherCallerIsUsedDuringTheCooldown(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+	keys := &boundedKeySet{client: server.Client(), url: server.URL, cooldown: time.Minute}
+	keys.nextUnknownRefresh = time.Now().Add(time.Hour) // another caller refreshed a moment ago
+	// The refresh it made lands between this caller's cache miss and its own refresh attempt: now is
+	// read under the key set's lock inside that attempt, which is exactly that window.
+	keys.now = func() time.Time {
+		keys.keys = []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "approved", Use: "sig", Algorithm: "RS256"}}
+		return time.Now()
+	}
+	if _, err := keys.VerifySignature(t.Context(), signIdentity(t, key, "approved", map[string]any{"sub": "late"})); err != nil {
+		t.Fatalf("a token signed by a key already refreshed was refused: %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("the cooldown let %d fetches through", requests.Load())
+	}
+	attacker, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.VerifySignature(t.Context(), signIdentity(t, attacker, "approved", map[string]any{"sub": "attack"})); err == nil {
+		t.Fatal("an invalid signature was accepted during the cooldown")
+	}
+}
+
+// TestAFailedRefreshStillRefusesAKeyThatIsNotCached: re-checking the cache after a failed refresh admits
+// only keys fetched before; a key the provider never served, or removed, is still refused.
+func TestAFailedRefreshStillRefusesAKeyThatIsNotCached(t *testing.T) {
+	current, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fail atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &current.PublicKey, KeyID: "current", Use: "sig", Algorithm: "RS256"}}})
+	}))
+	defer server.Close()
+	clock := time.Now()
+	keys := &boundedKeySet{client: server.Client(), url: server.URL, cooldown: time.Minute, now: func() time.Time { return clock }}
+	// The provider rotated "old" out: the cache holds it until a refresh replaces the set.
+	keys.keys = []jose.JSONWebKey{{Key: &removed.PublicKey, KeyID: "old", Use: "sig", Algorithm: "RS256"}}
+	if _, err := keys.VerifySignature(t.Context(), signIdentity(t, current, "current", map[string]any{"sub": "a"})); err != nil {
+		t.Fatalf("a served key was refused: %v", err)
+	}
+	fail.Store(true)
+	clock = clock.Add(2 * time.Minute) // past the cooldown: the next refresh is attempted and fails
+	if _, err := keys.VerifySignature(t.Context(), signIdentity(t, removed, "old", map[string]any{"sub": "b"})); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Fatalf("a removed key after a failed refresh = %v, want the refresh error", err)
+	}
+	clock = clock.Add(2 * time.Minute)
+	stranger, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.VerifySignature(t.Context(), signIdentity(t, stranger, "never-served", map[string]any{"sub": "c"})); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Fatalf("a never-served key after a failed refresh = %v, want the refresh error", err)
+	}
+}

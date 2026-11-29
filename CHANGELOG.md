@@ -85,6 +85,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **OIDC sign-in no longer fails with "unknown key refresh is cooling down" for a key just fetched.**
+  A login whose ID token named a new signing key could miss the key cache just before another login's
+  refresh stored that key, then find the refresh cooldown running and be refused. The key set now
+  checks its cache again before reporting the cooldown; it still verifies only against fetched keys.
+
 - **A late approval decision can no longer approve an expired action.** The fail-closed approval
   timeout was enforced only by the periodic sweeper, so a human who decided after the window but
   before the next sweep could still approve the action. A decision now checks the window first: an
