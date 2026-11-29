@@ -13,6 +13,15 @@ func TestValidateSingletonOwner(t *testing.T) {
 		c.LeaderTerm, c.LeaderRenew = 15*time.Second, 3*time.Second
 		return c
 	}
+	// live is a control worker with live response execution and every dispatch setting, but no halt-writer
+	// identity, which the worker does not need.
+	live := func(edit func(*Config)) Config {
+		c := ready(Config{SingletonOwner: SingletonOwnerControl, WorkerProfile: WorkerProfileControl, ResponseExecutionEnabled: true,
+			FleetEnabled: true, FleetAssetsEnabled: true, FleetHostIngestEnabled: true, FleetTelemetryIngestEnabled: true, FleetKeyRegistrationEnabled: true,
+			ResponseCommandSigningKeyFile: "/keys/response", ResponseCommandTTL: 2 * time.Minute, ResponseExecutionPollInterval: 100 * time.Millisecond, FleetSignerKey: "k"})
+		edit(&c)
+		return c
+	}
 	for _, tc := range []struct {
 		name    string
 		cfg     Config
@@ -33,6 +42,15 @@ func TestValidateSingletonOwner(t *testing.T) {
 		{"control with all", ready(Config{SingletonOwner: SingletonOwnerControl, WorkerProfile: WorkerProfileAll}), ProcessRoleWorker, "legacy owner"},
 		{"control with integrations", ready(Config{SingletonOwner: SingletonOwnerControl, WorkerProfile: WorkerProfileIntegrations}), ProcessRoleWorker, "legacy owner"},
 		{"control with lifecycle", ready(Config{SingletonOwner: SingletonOwnerControl, WorkerProfile: WorkerProfileLifecycle}), ProcessRoleWorker, "legacy owner"},
+		{"control worker with live response", live(func(*Config) {}), ProcessRoleWorker, ""},
+		{"control worker with live response and no command key", live(func(c *Config) { c.ResponseCommandSigningKeyFile = "" }), ProcessRoleWorker, "SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE"},
+		{"control worker with live response and no work-order key", live(func(c *Config) { c.FleetSignerKey = "" }), ProcessRoleWorker, "SYNAPSE_FLEET_SIGNER_KEY"},
+		{"control worker with live response and no fleet transport", live(func(c *Config) { c.FleetTelemetryIngestEnabled = false }), ProcessRoleWorker, "fleet transport"},
+		{"control worker with live response and an unbounded command TTL", live(func(c *Config) { c.ResponseCommandTTL = time.Hour }), ProcessRoleWorker, "SYNAPSE_RESPONSE_COMMAND_TTL"},
+		{"control worker with live response and a slow poll", live(func(c *Config) { c.ResponseExecutionPollInterval = 0 }), ProcessRoleWorker, "SYNAPSE_RESPONSE_EXECUTION_POLL_INTERVAL"},
+		{"control execution worker with live response", ready(Config{SingletonOwner: SingletonOwnerControl, WorkerProfile: WorkerProfileExecution, ResponseExecutionEnabled: true}), ProcessRoleWorker, ""},
+		{"control api with live response", ready(Config{SingletonOwner: SingletonOwnerControl, ResponseExecutionEnabled: true}), ProcessRoleAPI, ""},
+		{"legacy control worker with live response", Config{SingletonOwner: SingletonOwnerLegacy, WorkerProfile: WorkerProfileControl, ResponseExecutionEnabled: true}, ProcessRoleWorker, ""},
 	} {
 		err := tc.cfg.ValidateSingletonOwner(tc.role)
 		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {

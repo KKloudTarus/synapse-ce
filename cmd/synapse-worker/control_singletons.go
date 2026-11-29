@@ -256,8 +256,7 @@ func dispatchOnlyReconSweeper(cfg config.Config, pool *pgxpool.Pool, repo ports.
 
 // apiSingletons are the API's global periodic tasks that the control worker runs instead when
 // SYNAPSE_SINGLETON_OWNER=control (#1559 section 4). The API keeps its startup barriers and its
-// per-replica loops; response reconciliation stays in the API for now, because its runner needs the
-// response command signing key.
+// per-replica loops.
 type apiSingletons struct {
 	identityCleanup    func(context.Context)
 	identityAlerts     func(context.Context) // nil without SMTP: alerts stay retained
@@ -265,9 +264,10 @@ type apiSingletons struct {
 	approvalSweep      func(context.Context) // nil when the agent block already composed one
 	promotionReconcile func(context.Context) // nil when SYNAPSE_JUDGMENTS_ENABLED is off
 	detectionReconcile func(context.Context) // nil unless fleet detection ingest is on
+	responseReconcile  func(context.Context) // always composed, as the API always composes its runner
 }
 
-func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, queue ports.JobQueue, sender *notificationsender.Sender, evidence *evidenceuc.Service, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, approvalComposed bool, log *slog.Logger) (apiSingletons, error) {
+func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, queue ports.JobQueue, sender *notificationsender.Sender, evidence *evidenceuc.Service, evidencePublicKey string, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, approvalComposed bool, log *slog.Logger) (apiSingletons, error) {
 	identity, err := identitycompose.New(cfg, pool, sender, clock, ids, log)
 	if err != nil {
 		return apiSingletons{}, err
@@ -306,6 +306,9 @@ func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.Enga
 	}
 	if out.detectionReconcile, err = detectionReconcileTask(cfg, pool, repo, evidence, auditLog, clock, ids, log); err != nil {
 		return apiSingletons{}, fmt.Errorf("detection reconciliation: %w", err)
+	}
+	if out.responseReconcile, err = responseReconcileTask(cfg, pool, repo, evidence, evidencePublicKey, auditLog, clock, ids, log); err != nil {
+		return apiSingletons{}, fmt.Errorf("response reconciliation: %w", err)
 	}
 	return out, nil
 }

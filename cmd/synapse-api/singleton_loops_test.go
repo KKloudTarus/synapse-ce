@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,8 +15,8 @@ import (
 // TestTheAPIRunsOnlyTheSingletonsItsOwnerAssigns: under legacy the API runs every global loop and does not
 // watch a control lease; under control it runs only the ones that have not moved and watches the lease.
 func TestTheAPIRunsOnlyTheSingletonsItsOwnerAssigns(t *testing.T) {
-	moved := []string{"loop:identity-maintenance", "loop:identity-alert-delivery", "loop:fleet-audit-reconcile", "loop:approval-sweeper", "loop:sca-stale-scan-sweeper", "loop:recon-stale-run-sweeper", "lease:api-elector", "loop:promotion-reconcile", "loop:detection-reconcile"}
-	stays := []string{"loop:response-reconcile"}
+	moved := []string{"loop:identity-maintenance", "loop:identity-alert-delivery", "loop:fleet-audit-reconcile", "loop:approval-sweeper", "loop:sca-stale-scan-sweeper", "loop:recon-stale-run-sweeper", "lease:api-elector", "loop:promotion-reconcile", "loop:detection-reconcile", "loop:response-reconcile"}
+	var stays []string
 	legacy := apiSingletonLoops(config.Config{SingletonOwner: config.SingletonOwnerLegacy})
 	control := apiSingletonLoops(config.Config{SingletonOwner: config.SingletonOwnerControl})
 	for _, id := range moved {
@@ -30,6 +31,20 @@ func TestTheAPIRunsOnlyTheSingletonsItsOwnerAssigns(t *testing.T) {
 	}
 	if legacy["loop:control-owner-watch"] || !control["loop:control-owner-watch"] {
 		t.Fatal("the control lease watch must run under control only")
+	}
+	// The deliberate exception: with live response execution on, the API keeps its response loop under
+	// either owner, because only it holds the live executor posture. Every other gate ignores the switch.
+	for _, owner := range []config.SingletonOwner{config.SingletonOwnerLegacy, config.SingletonOwnerControl} {
+		live := apiSingletonLoops(config.Config{SingletonOwner: owner, ResponseExecutionEnabled: true})
+		plain := apiSingletonLoops(config.Config{SingletonOwner: owner})
+		if !live["loop:response-reconcile"] {
+			t.Fatalf("owner=%s with live response execution: the API must run loop:response-reconcile", owner)
+		}
+		for id, runs := range plain {
+			if id != "loop:response-reconcile" && live[id] != runs {
+				t.Fatalf("owner=%s: live response execution changed the %s gate", owner, id)
+			}
+		}
 	}
 	// Every gate names a row of the ownership inventory.
 	doc, err := os.ReadFile("../../docs/guide/background-ownership.md")
@@ -60,8 +75,8 @@ func TestMainReadsEveryOwnerGate(t *testing.T) {
 	}
 }
 
-// TestReconcilerBarriersRunUnderEveryOwner: the promotion and detection startup barriers in main.go sit
-// outside every owner gate, so the API runs them under legacy and control alike, while each periodic loop
+// TestReconcilerBarriersRunUnderEveryOwner: the promotion, detection and response startup barriers in
+// main.go sit outside every owner gate, so the API runs them under legacy and control alike, while each periodic loop
 // starts only inside its own gate.
 func TestReconcilerBarriersRunUnderEveryOwner(t *testing.T) {
 	calls := reconcilerCalls(t)
@@ -70,6 +85,7 @@ func TestReconcilerBarriersRunUnderEveryOwner(t *testing.T) {
 	}{
 		{runner: "promotionRunner", loop: "loop:promotion-reconcile"},
 		{runner: "detectionRunner", loop: "loop:detection-reconcile"},
+		{runner: "responseRunner", loop: "loop:response-reconcile"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.runner, func(t *testing.T) {
@@ -95,6 +111,69 @@ func TestReconcilerBarriersRunUnderEveryOwner(t *testing.T) {
 				t.Fatalf("%s.RunPeriodic runs under %v, want it inside %s", tc.runner, loops[0], gate)
 			}
 		})
+	}
+}
+
+// TestResponseBarrierFailsClosedUnderEveryOwner: with live execution on, a failed response startup run
+// stops the API under legacy and control alike. The exit sits inside the barrier's error branch and
+// outside every owner gate.
+func TestResponseBarrierFailsClosedUnderEveryOwner(t *testing.T) {
+	var exits [][]string
+	for _, conds := range reconcilerCalls(t)["os.Exit"] {
+		joined := strings.Join(conds, " && ")
+		if strings.Contains(joined, "cfg.ResponseExecutionEnabled") && strings.Contains(joined, "responseRunner != nil") {
+			exits = append(exits, conds)
+		}
+	}
+	if len(exits) != 1 {
+		t.Fatalf("main.go has %d fail-closed exits for the response barrier, want 1", len(exits))
+	}
+	for _, cond := range exits[0] {
+		if strings.Contains(cond, "apiLoops") {
+			t.Fatalf("the response barrier exit is gated by %s; it must hold under every owner", cond)
+		}
+	}
+	if !slices.Contains(exits[0], "startupErr != nil") {
+		t.Fatalf("the response barrier exit runs under %v, want it inside the startup error branch", exits[0])
+	}
+}
+
+// TestTheAPIPassesTheHaltWriterToTheResponseBuilder: only the API holds the narrowly privileged halt-writer
+// identity, and an operator halt advances the generation through it. The builder leaves the writer unset
+// when the field is nil, so dropping it from main.go would silently fall back to the runtime role.
+func TestTheAPIPassesTheHaltWriterToTheResponseBuilder(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		sel, ok := lit.Type.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Deps" {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "responsecompose" {
+			return true
+		}
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, keyOK := kv.Key.(*ast.Ident)
+			value, valueOK := kv.Value.(*ast.Ident)
+			if keyOK && valueOK && key.Name == "HaltWriter" && value.Name == "haltWriter" {
+				found++
+			}
+		}
+		return true
+	})
+	if found != 1 {
+		t.Fatalf("main.go passes HaltWriter: haltWriter to responsecompose.Deps %d times, want 1", found)
 	}
 }
 
@@ -130,7 +209,7 @@ func reconcilerCalls(t *testing.T) map[string][][]string {
 			return true
 		}
 		recv, ok := sel.X.(*ast.Ident)
-		if !ok || (recv.Name != "promotionRunner" && recv.Name != "detectionRunner") {
+		if !ok || (recv.Name != "promotionRunner" && recv.Name != "detectionRunner" && recv.Name != "responseRunner" && recv.Name != "os") {
 			return true
 		}
 		var conds []string

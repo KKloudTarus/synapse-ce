@@ -10,16 +10,23 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/responsecompose"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/responsekey"
 	responseobserverinfra "github.com/KKloudTarus/synapse-ce/internal/infrastructure/responseobserver"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/worksign"
 	attackpathuc "github.com/KKloudTarus/synapse-ce/internal/usecase/attackpath"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	findingsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/findings"
 	correlationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 	incidentuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
 	riskscoreuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/riskscoreuc"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetwork"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	responseuc "github.com/KKloudTarus/synapse-ce/internal/usecase/response"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
 // The promotion and detection reconciliation loops the control worker's leader runs instead of every API
@@ -164,6 +171,133 @@ func newControlCorrelator(cfg config.Config, pool *pgxpool.Pool, repo *postgres.
 	})
 }
 
+// responseReconcileTask returns the response reconciliation loop. The API composes its runner under every
+// switch, so the control worker always composes it too. Each pass replays pending halt dispatches through
+// the executor, re-dispatches issued attempts, reconciles verifications and audits, and repairs incident
+// links, for every tenant.
+//
+// With SYNAPSE_RESPONSE_EXECUTION_ENABLED on, the executor signs fleet commands, so this worker loads the
+// response command signing key and the fleet work-order signer key and fails startup without either, as
+// the API does. The worker reconciles only the attempts its own executor journaled: it cannot see the
+// API's executor, so a simulation worker must not redispatch, verify or terminalize a live attempt. An
+// API with live execution on keeps its own periodic loop for those. The worker takes no halt-writer
+// credential: only an operator halt advances the halt generation, and that runs in the API.
+func responseReconcileTask(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, evidence *evidenceuc.Service, evidencePublicKey string, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (func(context.Context), error) {
+	runner, err := newControlResponseRunner(cfg, pool, repo, evidence, evidencePublicKey, auditLog, clock, ids, log)
+	if err != nil {
+		return nil, err
+	}
+	return leaderRepairLoop("response reconciliation", runner, responseuc.DefaultReconciliationInterval, log), nil
+}
+
+// newControlResponseRunner composes the response reconciliation runner over the PostgreSQL stores.
+func newControlResponseRunner(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, evidence *evidenceuc.Service, evidencePublicKey string, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (*responseuc.ReconciliationRunner, error) {
+	return buildControlResponseRunner(cfg, pool, repo, repo, evidence, evidencePublicKey, auditLog, clock, ids, log)
+}
+
+// buildControlResponseRunner is newControlResponseRunner with the tenant enumeration passed in, so a test
+// can reconcile only the tenants it owns.
+func buildControlResponseRunner(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, tenants responseuc.TenantLister, evidence *evidenceuc.Service, evidencePublicKey string, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (*responseuc.ReconciliationRunner, error) {
+	deps, err := controlResponseDeps(cfg, pool, repo, evidence, evidencePublicKey, auditLog, clock, ids, log)
+	if err != nil {
+		return nil, err
+	}
+	service, err := responsecompose.New(deps)
+	if err != nil {
+		return nil, err
+	}
+	incidents, err := incidentuc.NewService(postgres.NewIncidentEventRepository(pool))
+	if err != nil {
+		return nil, fmt.Errorf("incident service: %w", err)
+	}
+	_, runner, err := responsecompose.NewRunner(service, incidents, tenants, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	return runner, nil
+}
+
+// controlResponseDeps gathers the dependencies the API passes to responsecompose, read from PostgreSQL.
+// The only differences from the API are own-attempt reconciliation and the absent halt writer.
+func controlResponseDeps(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, evidence *evidenceuc.Service, evidencePublicKey string, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (responsecompose.Deps, error) {
+	// The signing keys load before this builder opens a response store. main validates the response
+	// execution settings at startup, before any store.
+	var commandSigner *responsekey.Signer
+	var workSigner ports.WorkOrderSigner
+	if cfg.ResponseExecutionEnabled {
+		var err error
+		if commandSigner, err = responsekey.LoadSignerFile(cfg.ResponseCommandSigningKeyFile); err != nil {
+			return responsecompose.Deps{}, fmt.Errorf("response command signer (SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE): %w", err)
+		}
+		if workSigner, err = worksign.New([]byte(cfg.FleetSignerKey)); err != nil {
+			return responsecompose.Deps{}, fmt.Errorf("fleet work-order signer (SYNAPSE_FLEET_SIGNER_KEY): %w", err)
+		}
+	}
+	guard, err := execution.NewGuard(repo, clock, auditLog)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("execution guard: %w", err)
+	}
+	approvals, err := newApprovalService(cfg, pool, auditLog, clock)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("approval service: %w", err)
+	}
+	gate, err := safety.NewGate(guard, approvals, evidence)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("safety gate: %w", err)
+	}
+	verifications, err := postgres.NewResponseVerificationRepository(pool)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("response verification store: %w", err)
+	}
+	observers, err := postgres.NewResponseObserverBindingRepository(pool)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("response-observer binding store: %w", err)
+	}
+	transport, err := postgres.NewTelemetryTransportRepository(pool)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("telemetry transport store: %w", err)
+	}
+	coverage, err := postgres.NewCoverageWindowRepository(pool)
+	if err != nil {
+		return responsecompose.Deps{}, fmt.Errorf("coverage window store: %w", err)
+	}
+	deps := responsecompose.Deps{
+		Gate: gate, Store: postgres.NewResponseRepository(pool), Verifications: verifications, Timeline: postgres.NewEndpointTimelineRepository(pool),
+		Coverage: coverage, Evidence: evidence, EvidencePublicKey: evidencePublicKey, SigningKeys: postgres.NewAgentSigningKeyRepository(pool),
+		Approvals: approvals, Audit: auditLog, Clock: clock, VerificationTimeout: cfg.ResponseCommandTTL,
+		Fleet: responsecompose.Fleet{
+			Agents: postgres.NewFleetAgentRepository(pool), Bindings: transport, Observers: observers, AgentStaleAfter: cfg.FleetAgentStaleAfter,
+		},
+	}
+	if commandSigner == nil {
+		// A simulation executor cannot verify, re-apply or revert an attempt a live executor journaled, so a
+		// simulation worker leaves those to the live API until their deadline and then only terminalizes them.
+		// A live worker acts on every attempt, as a live API under legacy does.
+		deps.OwnAttemptsLog = log
+	}
+	if commandSigner != nil {
+		// Work orders are rows in fleet_work_orders. The API serves them to agents and reads their results
+		// from the same table, so an order this worker issues reaches the agent through any API replica.
+		work, err := fleetwork.NewService(postgres.NewWorkOrderRepository(pool), workSigner, auditLog, clock, ids)
+		if err != nil {
+			return responsecompose.Deps{}, fmt.Errorf("fleet work service: %w", err)
+		}
+		work.SetExecutionAuthorizer(guard)
+		deps.Live = &responsecompose.Live{Work: work, Signer: commandSigner, CommandTTL: cfg.ResponseCommandTTL, PollInterval: cfg.ResponseExecutionPollInterval}
+		log.Warn("control owns response reconciliation with live fleet execution", "interval", responseuc.DefaultReconciliationInterval,
+			"signing_key_id", commandSigner.PublicKey().KeyID, "evidence_key_id", responsecompose.EvidenceKeyID(evidencePublicKey))
+	} else {
+		log.Info("control owns response reconciliation with the simulation executor", "interval", responseuc.DefaultReconciliationInterval,
+			"evidence_key_id", responsecompose.EvidenceKeyID(evidencePublicKey))
+	}
+	if cfg.NotificationEnabled {
+		deps.Notifications = &responsecompose.Notifications{
+			Transactions: postgres.NewTenantTransactionRunner(pool), Outbox: postgres.NewNotificationOutbox(pool), Facts: postgres.NewNotificationLifecycleFactsReader(pool),
+		}
+	}
+	return deps, nil
+}
+
 // repairRunner is the shape both reconciliation runners share.
 type repairRunner interface {
 	RunOnce(context.Context) error
@@ -186,13 +320,19 @@ func leaderRepairLoop(name string, runner repairRunner, interval time.Duration, 
 // reconcilerGaps names each reconciliation loop this control worker did not compose. Under control the
 // API no longer runs these loops, and it cannot see this worker's switches, so a switch the API has on
 // and this worker has off leaves the loop with no owner. A warning per gap makes that visible.
-func reconcilerGaps(moved apiSingletons) []string {
+//
+// Response reconciliation is always composed. Without live execution here it reconciles only simulated
+// attempts, so a warning names the switch and the API loop that covers live attempts.
+func reconcilerGaps(moved apiSingletons, responseLive bool) []string {
 	var gaps []string
 	if moved.promotionReconcile == nil {
 		gaps = append(gaps, "control worker runs no promotion reconciliation: SYNAPSE_JUDGMENTS_ENABLED is off here; if the API has it on, no process repairs promotions periodically")
 	}
 	if moved.detectionReconcile == nil {
 		gaps = append(gaps, "control worker runs no detection reconciliation: SYNAPSE_FLEET_ENABLED or SYNAPSE_FLEET_DETECTION_INGEST_ENABLED is off here; if the API has both on, no process repairs pending detections periodically")
+	}
+	if !responseLive {
+		gaps = append(gaps, "control worker reconciles responses without live execution: SYNAPSE_RESPONSE_EXECUTION_ENABLED is off here, so it skips attempts a live executor journaled and replays halts without fencing agents; an API with it on keeps its own periodic response loop for those")
 	}
 	return gaps
 }

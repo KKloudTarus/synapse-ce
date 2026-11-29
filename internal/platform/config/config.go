@@ -1581,6 +1581,16 @@ func (c Config) ValidateSingletonOwner(role ProcessRole) error {
 		case WorkerProfileAll, WorkerProfileIntegrations, WorkerProfileLifecycle, WorkerProfileNotifications:
 			return fmt.Errorf("SYNAPSE_SINGLETON_OWNER=control requires the control and execution worker profiles; SYNAPSE_WORKER_PROFILE=%s is a legacy owner of the same singletons", c.WorkerProfile)
 		}
+		// The control worker replays live halts and re-dispatches live attempts as signed fleet commands,
+		// so it needs the API's dispatch settings and both keys. It needs no halt-writer identity.
+		if c.WorkerProfile == WorkerProfileControl && c.ResponseExecutionEnabled {
+			if err := c.ValidateResponseExecutionDispatch(); err != nil {
+				return fmt.Errorf("SYNAPSE_SINGLETON_OWNER=control runs response reconciliation in the control worker: %w", err)
+			}
+			if strings.TrimSpace(c.FleetSignerKey) == "" {
+				return errors.New("SYNAPSE_SINGLETON_OWNER=control with SYNAPSE_RESPONSE_EXECUTION_ENABLED runs response reconciliation in the control worker; set SYNAPSE_FLEET_SIGNER_KEY on it")
+			}
+		}
 	}
 	return nil
 }
@@ -1724,8 +1734,23 @@ func (c Config) ResolveToolExecution(role ProcessRole) (ToolExecution, error) {
 	}
 }
 
-// ValidateResponseExecutionPosture rejects a partially wired live response boundary.
+// ValidateResponseExecutionPosture rejects a partially wired live response boundary in the API, which
+// also needs the separate halt-writer database identity.
 func (c Config) ValidateResponseExecutionPosture() error {
+	if err := c.ValidateResponseExecutionDispatch(); err != nil || !c.ResponseExecutionEnabled {
+		return err
+	}
+	if c.DBDSN == "" || c.DBHaltWriterDSN == "" {
+		return errors.New("SYNAPSE_DB_DSN and SYNAPSE_DB_HALT_WRITER_DSN are required when live response execution is enabled")
+	}
+	return validateResponseDatabaseRoleSeparation(c.MigrationDSN(), c.DBDSN, c.DBHaltWriterDSN)
+}
+
+// ValidateResponseExecutionDispatch rejects live response execution without the fleet transport, the
+// command signing key or bounded command timing. The control worker, which dispatches replayed halts and
+// re-dispatched attempts under SYNAPSE_SINGLETON_OWNER=control, checks it too; it never advances the halt
+// generation, so it needs no halt-writer identity.
+func (c Config) ValidateResponseExecutionDispatch() error {
 	if !c.ResponseExecutionEnabled {
 		return nil
 	}
@@ -1740,12 +1765,6 @@ func (c Config) ValidateResponseExecutionPosture() error {
 	}
 	if c.ResponseExecutionPollInterval <= 0 || c.ResponseExecutionPollInterval > time.Second {
 		return errors.New("SYNAPSE_RESPONSE_EXECUTION_POLL_INTERVAL must be greater than zero and at most 1s")
-	}
-	if c.DBDSN == "" || c.DBHaltWriterDSN == "" {
-		return errors.New("SYNAPSE_DB_DSN and SYNAPSE_DB_HALT_WRITER_DSN are required when live response execution is enabled")
-	}
-	if err := validateResponseDatabaseRoleSeparation(c.MigrationDSN(), c.DBDSN, c.DBHaltWriterDSN); err != nil {
-		return err
 	}
 	return nil
 }

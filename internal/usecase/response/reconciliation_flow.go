@@ -78,9 +78,26 @@ func (s *Service) ReconcileVerifications(ctx context.Context) error {
 		return fmt.Errorf("list pending response verifications: %w", err)
 	}
 	var errs []error
+	skipped := 0
+	defer func() {
+		if skipped > 0 {
+			s.ownAttemptsLog.Debug("response reconciliation skipped attempts journaled by another executor",
+				"count", skipped, "executor", s.exec.Identity())
+		}
+	}()
 	for _, attempt := range attempts {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
+		}
+		expired := !s.clock.Now().UTC().Before(s.attemptDeadline(attempt))
+		if !s.ownsAttempt(attempt) && (!expired || !deadlineTerminalizable(attempt.State)) {
+			// Another executor journaled this attempt. Before its deadline only that executor can re-apply,
+			// verify or revert it, so it stays unchanged. Past the deadline the branches below for these
+			// states only terminalize from the journal, which needs no executor, so the escalation still
+			// happens. The check runs before any read and covers the Issued re-apply and
+			// RollbackRequested re-revert paths too.
+			skipped++
+			continue
 		}
 		rec, found, err := s.store.Get(ctx, attempt.ActionID)
 		if err != nil {
@@ -91,7 +108,6 @@ func (s *Service) ReconcileVerifications(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%w: response %s for pending attempt", shared.ErrNotFound, attempt.ActionID))
 			continue
 		}
-		expired := !s.clock.Now().UTC().Before(s.attemptDeadline(attempt))
 		switch attempt.State {
 		case responsesaga.StateIssued:
 			if expired {
@@ -336,4 +352,19 @@ func (s *Service) ReconcilePending(ctx context.Context) error {
 	verificationErr := s.ReconcileVerifications(ctx)
 	auditErr := s.ReconcileAudits(ctx)
 	return errors.Join(haltErr, verificationErr, auditErr)
+}
+
+// deadlineTerminalizable reports whether ReconcileVerifications terminalizes an expired attempt in this
+// state from the journal alone. For these states the expired branch calls only terminalizeAttempt, so a
+// process that does not own the attempt may still run it.
+func deadlineTerminalizable(state responsesaga.SagaState) bool {
+	switch state {
+	case responsesaga.StateIssued, responsesaga.StateClaimed, responsesaga.StateExecuting,
+		responsesaga.StateCommandApplied, responsesaga.StateVerifying, responsesaga.StateOutcomeUnknown,
+		responsesaga.StateRollbackRequested, responsesaga.StateRollingBack,
+		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown:
+		return true
+	default:
+		return false
+	}
 }

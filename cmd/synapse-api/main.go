@@ -39,6 +39,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/responsecompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/ticketruntime"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
@@ -83,7 +84,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/reachcache"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/responsefleet"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/responsekey"
 	responseobserverinfra "github.com/KKloudTarus/synapse-ce/internal/infrastructure/responseobserver"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
@@ -1927,66 +1927,40 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	responseVerifier, err := responseuc.NewTelemetryEffectVerifier(
-		"control-plane:response-verifier", responseVerificationStore, responseVerificationStore, endpointTimelineStore, coverageWindowStore, evidenceService,
-	)
-	if err != nil {
-		log.Error("response telemetry verifier init failed", "err", err)
-		os.Exit(1)
+	// The control worker builds the same graph from responsecompose (#1559 section 4).
+	responseDeps := responsecompose.Deps{
+		Gate: safetyGate, Store: responseStore, Verifications: responseVerificationStore, Timeline: endpointTimelineStore,
+		Coverage: coverageWindowStore, Evidence: evidenceService, EvidencePublicKey: evidencePublicKey, SigningKeys: agentSigningKeyStore,
+		Approvals: approvalSvc, Audit: auditLog, Clock: clock, VerificationTimeout: cfg.ResponseCommandTTL, HaltWriter: haltWriter,
+		Fleet: responsecompose.Fleet{
+			Agents: fleetAgentStore, Bindings: telemetryTransportStore, Observers: responseObserverBindingStore, AgentStaleAfter: cfg.FleetAgentStaleAfter,
+		},
 	}
-	var responseExecutor responseuc.Executor = responseuc.SimulationExecutor{}
 	if cfg.ResponseExecutionEnabled {
 		commandSigner, signerErr := responsekey.LoadSignerFile(cfg.ResponseCommandSigningKeyFile)
 		if signerErr != nil {
 			log.Error("response command signer init failed", "err", signerErr)
 			os.Exit(1)
 		}
-		responseExecutor, err = responsefleet.New(workSvc, fleetAgentStore, telemetryTransportStore, commandSigner, clock, responsefleet.Config{
-			CommandTTL: cfg.ResponseCommandTTL, PollInterval: cfg.ResponseExecutionPollInterval, AgentStaleAfter: cfg.FleetAgentStaleAfter,
-		})
-		if err != nil {
-			log.Error("fleet response executor init failed", "err", err)
-			os.Exit(1)
+		responseDeps.Live = &responsecompose.Live{
+			Work: workSvc, Signer: commandSigner, CommandTTL: cfg.ResponseCommandTTL, PollInterval: cfg.ResponseExecutionPollInterval,
 		}
-		observerDispatcher, observerErr := responsefleet.NewObserverDispatcher(
-			workSvc, fleetAgentStore, responseObserverBindingStore, clock, cfg.ResponseCommandTTL, cfg.FleetAgentStaleAfter,
-		)
-		if observerErr != nil {
-			log.Error("fleet response observer dispatcher init failed", "err", observerErr)
-			os.Exit(1)
-		}
-		receiptBuilder, receiptErr := responsefleet.NewTargetEvidenceReceiptBuilder(telemetryTransportStore, fleetAgentStore, endpointTimelineStore, coverageWindowStore, responseVerificationStore, clock, cfg.FleetAgentStaleAfter)
-		if receiptErr != nil {
-			log.Error("response target evidence receipt builder init failed", "err", receiptErr)
-			os.Exit(1)
-		}
-		observerDispatcher.SetTargetEvidenceReceiptBuilder(receiptBuilder)
-		responseVerifier.SetObservationDispatcher(observerDispatcher)
 		log.Warn("live fleet response execution ENABLED", "signing_key_id", commandSigner.PublicKey().KeyID)
 	}
-	responseService, err := responseuc.NewService(
-		safetyGate, responseExecutor, responseStore, auditLog, clock,
-		responseVerifier, evidenceService, evidencePublicKey, responseVerificationStore, responseVerificationStore, agentSigningKeyStore,
-	)
+	if cfg.NotificationEnabled {
+		responseDeps.Notifications = &responsecompose.Notifications{
+			Transactions: postgres.NewTenantTransactionRunner(databasePool), Outbox: postgres.NewNotificationOutbox(databasePool),
+			Facts: postgres.NewNotificationLifecycleFactsReader(databasePool),
+		}
+	}
+	responseService, err := responsecompose.New(responseDeps)
 	if err != nil {
 		log.Error("governed response service init failed", "err", err)
 		os.Exit(1)
 	}
-	if err := responseService.SetHaltWriter(haltWriter); err != nil {
-		log.Error("governed response halt writer init failed", "err", err)
-		os.Exit(1)
-	}
-	if err := responseService.SetVerificationTimeout(cfg.ResponseCommandTTL); err != nil {
-		log.Error("governed response verification timeout invalid", "err", err)
-		os.Exit(1)
-	}
-	responseService.SetApprovalDecider(approvalSvc)
-	if cfg.NotificationEnabled {
-		if err := responseService.SetNotifications(postgres.NewTenantTransactionRunner(databasePool), postgres.NewNotificationOutbox(databasePool), postgres.NewNotificationLifecycleFactsReader(databasePool)); err != nil {
-			log.Error("response notification producers init failed", "err", err)
-			os.Exit(1)
-		}
-	}
+	// The control worker logs the same key id; a mismatch means the two derive different keys from
+	// SYNAPSE_EVIDENCE_SIGNING_SEED and the worker rejects verification evidence this API attested.
+	log.Info("governed response trusts evidence attestation key", "evidence_key_id", responsecompose.EvidenceKeyID(evidencePublicKey))
 	var incidentResponseCoordinator *responseuc.IncidentCoordinator
 	// Hoisted so the agent catalog can read incidents too; the read service itself stays the same instance
 	// the operator surface uses, so the agent sees exactly what a human analyst sees.
@@ -3035,14 +3009,9 @@ func main() {
 		}
 		router.SetIncidents(incidentSvc)
 		agentIncidentSvc = incidentSvc
-		incidentResponseCoordinator, ierr = responseuc.NewIncidentCoordinator(responseService, incidentSvc, clock)
+		incidentResponseCoordinator, responseRunner, ierr = responsecompose.NewRunner(responseService, incidentSvc, tenantLister, clock, log)
 		if ierr != nil {
-			log.Error("incident response coordinator init failed", "err", ierr)
-			os.Exit(1)
-		}
-		responseRunner, ierr = responseuc.NewReconciliationRunner(tenantLister, responseService, log, incidentResponseCoordinator)
-		if ierr != nil {
-			log.Error("response reconciliation runner incident-link init failed", "err", ierr)
+			log.Error("response reconciliation init failed", "err", ierr)
 			os.Exit(1)
 		}
 		triageSvc, terr := incidenttriage.NewService(incidentSvc, auditLog, func() time.Time { return clock.Now().UTC() })
@@ -4305,8 +4274,14 @@ func enableAtomicSCACompletion(svc *scauc.Service, pool *pgxpool.Pool, queue por
 
 // apiSingletonLoops lists, by their row in docs/guide/background-ownership.md, the global periodic loops
 // this API runs under cfg's SYNAPSE_SINGLETON_OWNER. Under control the control worker's leader runs the
-// moved ones and the API watches that worker's lease instead. The promotion and detection startup
-// barriers stay here under both owners; response reconciliation stays here entirely for now.
+// moved ones and the API watches that worker's lease instead. The promotion, detection and response startup
+// barriers stay here under both owners, and the response barrier still fails closed with live execution on.
+//
+// Response reconciliation is a deliberate exception. With SYNAPSE_RESPONSE_EXECUTION_ENABLED on, this API
+// keeps its periodic loop under control too: it holds the live executor posture, which the control worker
+// cannot see, and the worker reconciles only the attempts its own executor journaled. The two runs overlap
+// safely, as N API replicas always did: attempt claims are compare-and-set, Halt is monotonic, and audit
+// delivery is RecordOnce. Follow-up (#1559): publish the executor posture so control can own the loop alone.
 func apiSingletonLoops(cfg config.Config) map[string]bool {
 	owns := cfg.SingletonOwner != config.SingletonOwnerControl
 	return map[string]bool{
@@ -4320,6 +4295,6 @@ func apiSingletonLoops(cfg config.Config) map[string]bool {
 		"loop:control-owner-watch":     !owns,
 		"loop:promotion-reconcile":     owns,
 		"loop:detection-reconcile":     owns,
-		"loop:response-reconcile":      true,
+		"loop:response-reconcile":      owns || cfg.ResponseExecutionEnabled,
 	}
 }

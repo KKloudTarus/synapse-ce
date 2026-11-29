@@ -569,6 +569,9 @@ func main() {
 	// read. Wire the SAME ed25519 signer (shared seed ⇒ consistent attestation with the API) +
 	// RFC-3161 TSA, fail-CLOSED in production (an ephemeral attestation key cannot back an
 	// "origin" claim across restarts). recon.execute calls Verify after a seal to anchor here.
+	// The response verifier trusts only evidence attested by this key, so the control worker reconciles
+	// responses the API verified only when both carry the same seed.
+	var evidencePublicKey string
 	if seed, serr := signing.DecodeSeed(cfg.EvidenceSigningSeed); serr != nil {
 		log.Error("evidence signing seed invalid", "err", serr) // never log the seed itself
 		os.Exit(1)
@@ -581,6 +584,7 @@ func main() {
 			os.Exit(1)
 		}
 		evidenceService.SetSigner(signer.WithContext(evidence.AttestationContextEvidence))
+		evidencePublicKey = signer.PublicKey()
 		if signer.Ephemeral() {
 			log.Warn("worker chain-head signing key is ephemeral – set SYNAPSE_EVIDENCE_SIGNING_SEED", "key_id", signer.KeyID())
 		} else {
@@ -991,7 +995,7 @@ func main() {
 			maintenance = append(maintenance, sweep)
 		}
 		if cfg.SingletonOwner == config.SingletonOwnerControl {
-			moved, movedErr := newAPISingletons(cfg, pool, repo, queue, notificationSender, evidenceService, auditLog, clock, ids, approvalComposed, log)
+			moved, movedErr := newAPISingletons(cfg, pool, repo, queue, notificationSender, evidenceService, evidencePublicKey, auditLog, clock, ids, approvalComposed, log)
 			if movedErr != nil {
 				log.Error("control ownership of the API singletons failed to initialize", "err", movedErr)
 				os.Exit(1)
@@ -1016,8 +1020,10 @@ func main() {
 				// topology: id=loop:detection-reconcile
 				maintenance = append(maintenance, moved.detectionReconcile)
 			}
-			log.Info("control owns the API singletons", "owner", cfg.SingletonOwner, "promotion_reconcile", moved.promotionReconcile != nil, "detection_reconcile", moved.detectionReconcile != nil)
-			for _, gap := range reconcilerGaps(moved) {
+			// topology: id=loop:response-reconcile
+			maintenance = append(maintenance, moved.responseReconcile)
+			log.Info("control owns the API singletons", "owner", cfg.SingletonOwner, "promotion_reconcile", moved.promotionReconcile != nil, "detection_reconcile", moved.detectionReconcile != nil, "response_live", cfg.ResponseExecutionEnabled)
+			for _, gap := range reconcilerGaps(moved, cfg.ResponseExecutionEnabled) {
 				log.Warn(gap)
 			}
 		}
