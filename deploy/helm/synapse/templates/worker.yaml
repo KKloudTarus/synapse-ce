@@ -72,6 +72,8 @@ spec:
             {{- include "synapse.runtimeEnv" . | nindent 12 }}
             {{- if not $control }}
             {{- include "synapse.workerEgressEnv" . | nindent 12 }}
+            - name: SYNAPSE_WORKER_LAUNCH_READY_FILE
+              value: {{ .Values.worker.startupProbe.launchReadyFile | quote }}
             {{- end }}
             - name: SYNAPSE_LEADER_ENABLED
               value: "true"
@@ -94,15 +96,20 @@ spec:
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           {{- if not $control }}
+          {{- $probe := .Values.worker.startupProbe }}
+          {{- if lt (mul (int $probe.periodSeconds) (int $probe.failureThreshold)) 1020 }}
+          {{- fail "worker.startupProbe periodSeconds x failureThreshold must be at least 1020s: the database wait (600s), one database attempt (120s), the launch gate (180s) and 120s for the rest of startup" }}
+          {{- end }}
           startupProbe:
-            # Runs the FULL production sandbox conformance suite (every strict control, not just the
-            # host/kernel-dependent subset) before this worker can claim work; -strict fails closed
-            # until delegated cgroup limits are actually enforced. The wider timeout gives the
-            # behavioral probes (seccomp/filesystem/memory/pids/timeout/output/redaction) headroom.
-            exec: {command: ["/opt/synapse/synapse-sandbox-check", "-mode=full", "-strict"]}
-            periodSeconds: 15
-            failureThreshold: 6
-            timeoutSeconds: 30
+            # The launch gate (#1559 section 5) runs the full strict sandbox conformance suite, the broker
+            # probe and the dependency pins before the first claim, and writes this file only when every
+            # check passed. The probe tests the file instead of running the suite a second time, so the
+            # rollout waits on the same gate that decides whether the worker claims.
+            exec: {command: ["/usr/bin/test", "-f", {{ $probe.launchReadyFile | quote }}]}
+            initialDelaySeconds: {{ $probe.initialDelaySeconds }}
+            periodSeconds: {{ $probe.periodSeconds }}
+            failureThreshold: {{ $probe.failureThreshold }}
+            timeoutSeconds: {{ $probe.timeoutSeconds }}
           {{- end }}
           volumeMounts:
             - {name: synapse-data, mountPath: /var/lib/synapse}

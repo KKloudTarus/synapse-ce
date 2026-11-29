@@ -499,6 +499,12 @@ type Config struct {
 	WorkerLaunchRequiredTools []string
 	// SandboxCheckBin is the synapse-sandbox-check helper the launch gate runs for exact conformance.
 	SandboxCheckBin string
+	// WorkerLaunchReadyFile, when set, is the file the worker writes once its launch gate passed and
+	// removes at start. The Helm startupProbe tests it. Empty writes nothing.
+	WorkerLaunchReadyFile string
+	// WorkerDBWaitTimeout bounds how long the worker retries its database setup at startup before it
+	// exits with the shared-dependency status (#1559 section 5).
+	WorkerDBWaitTimeout time.Duration
 	// VulnerabilitySchedulerEnabled dispatches due vulnerability-source syncs and recovers stale
 	// runs. Postgres deployments must also enable fenced leader election to prevent duplicate work.
 	VulnerabilitySchedulerEnabled      bool
@@ -1130,6 +1136,8 @@ func Load() Config {
 		WorkerLaunchUnits:                           splitList(getenv("SYNAPSE_WORKER_LAUNCH_UNITS", "")),
 		WorkerLaunchRequiredTools:                   splitList(getenv("SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS", "")),
 		SandboxCheckBin:                             getenv("SYNAPSE_SANDBOX_CHECK_BIN", DefaultSandboxCheckBin),
+		WorkerLaunchReadyFile:                       getenv("SYNAPSE_WORKER_LAUNCH_READY_FILE", ""),
+		WorkerDBWaitTimeout:                         getduration("SYNAPSE_WORKER_DB_WAIT_TIMEOUT", DefaultWorkerDBWaitTimeout),
 		SingletonOwner:                              SingletonOwner(normalizeEnv(getenv("SYNAPSE_SINGLETON_OWNER", string(SingletonOwnerLegacy)))),
 		VulnerabilitySchedulerEnabled:               getbool("SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED", false),
 		VulnerabilitySchedulerPollInterval:          getduration("SYNAPSE_VULNERABILITY_SCHEDULER_POLL", time.Minute),

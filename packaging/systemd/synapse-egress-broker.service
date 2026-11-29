@@ -5,6 +5,11 @@ After=network-online.target synapse-worker-runtime-env.service
 Wants=network-online.target
 Requires=synapse-worker-runtime-env.service
 Before=synapse-worker.service
+# Bounded restarts (#1559 section 5, AC14): the broker depends on nothing shared at startup, so 5 failed
+# starts in 10 minutes are a local failure. The unit then fails and the hook marks the host unhealthy.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=synapse-host-unhealthy@%N.service
 
 [Service]
 Type=simple

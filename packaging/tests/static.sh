@@ -129,4 +129,125 @@ if render_secret '' 2>/dev/null; then
     exit 1
 fi
 
+# Bounded restarts (#1559 section 5, AC14). The worker's numbers are checked against its exit statuses
+# and the database wait in cmd/synapse-worker/restart_contract_test.go; these lines pin the wiring.
+unit_section() { # print the [Unit] section of $1
+    awk '/^\[/ { section=$0; next } section == "[Unit]" { print }' "$1"
+}
+for unit in synapse-worker synapse-egress-broker synapse-worker-sandbox-check; do
+    unit_section "packaging/systemd/$unit.service" | grep -Fqx 'OnFailure=synapse-host-unhealthy@%N.service' ||
+        { printf '%s.service must report a persistent failure through the health hook\n' "$unit" >&2; exit 1; }
+done
+for unit in synapse-worker synapse-egress-broker; do
+    unit_section "packaging/systemd/$unit.service" | grep -Eqx 'StartLimitIntervalSec=[0-9]+(s|min)?' ||
+        { printf '%s.service must bound its restarts with StartLimitIntervalSec in [Unit]\n' "$unit" >&2; exit 1; }
+    unit_section "packaging/systemd/$unit.service" | grep -Eqx 'StartLimitBurst=[1-9][0-9]*' ||
+        { printf '%s.service must bound its restarts with StartLimitBurst in [Unit]\n' "$unit" >&2; exit 1; }
+    grep -Fqx 'Restart=on-failure' "packaging/systemd/$unit.service"
+    # The hook tells a refused restart from a failed stop by a gap of at least 1s.
+    grep -Fqx 'RestartSec=5s' "packaging/systemd/$unit.service"
+done
+hook_unit='packaging/systemd/synapse-host-unhealthy@.service'
+grep -Fqx 'ExecStart=/usr/libexec/synapse/mark-host-unhealthy %i' "$hook_unit"
+grep -Fqx 'User=synapse-health' "$hook_unit"
+grep -Fq 'useradd --system --gid synapse-health' packaging/scripts/worker-preinstall.sh
+grep -Fqx 'CapabilityBoundingSet=' "$hook_unit"
+grep -Fqx 'NoNewPrivileges=true' "$hook_unit"
+grep -Fqx 'EnvironmentFile=-/etc/synapse-worker/bootstrap.env' "$hook_unit"
+grep -Fq 'src: ./packaging/systemd/synapse-host-unhealthy@.service' packaging/nfpm-worker.yaml
+grep -Fq 'dst: /usr/libexec/synapse/mark-host-unhealthy' packaging/nfpm-worker.yaml
+grep -Fqx 'SYNAPSE_HOST_HEALTH_REPORT=off' packaging/worker-bootstrap.env.example
+bash -n packaging/scripts/mark-host-unhealthy.sh
+
+# Drive the hook with fake systemctl, python3 (instance metadata) and aws commands. The states come from
+# a real systemd 257 run of a unit with Restart=on-failure and StartLimitBurst=4 whose ExecStart exits
+# 3: OnFailure= fires after every failed run; runs 1 to 4 leave activating/auto-restart, and the refused
+# fifth start leaves failed/failed with Result=exit-code (not start-limit-hit) and NRestarts=4.
+hook_tmp=$(mktemp -d)
+trap 'rm -rf "$render_tmp" "$hook_tmp"' EXIT
+mkdir "$hook_tmp/bin"
+cat >"$hook_tmp/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == show && "$3" == --value && "$4" == -- ]] || exit 1
+case "$2" in
+    --property=Result) printf '%s\n' "$FAKE_RESULT" ;;
+    --property=ExecMainStatus) printf '%s\n' "$FAKE_STATUS" ;;
+    --property=ActiveState) printf '%s\n' "${FAKE_STATE%/*}" ;;
+    --property=SubState) printf '%s\n' "${FAKE_STATE#*/}" ;;
+    --property=NRestarts) printf '%s\n' "$FAKE_RESTARTS" ;;
+    --property=StartLimitBurst) printf '%s\n' 4 ;;
+    --property=ExecMainExitTimestampMonotonic) printf '%s\n' 100000000 ;;
+    --property=InactiveEnterTimestampMonotonic) printf '%s\n' "${FAKE_INACTIVE:-$((100000000 + ${FAKE_GAP:-5000000}))}" ;;
+    *) exit 1 ;;
+esac
+SH
+cat >"$hook_tmp/bin/python3" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' "$FAKE_IDENTITY"
+SH
+cat >"$hook_tmp/bin/aws" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE_AWS_LOG"
+SH
+chmod 0755 "$hook_tmp/bin/systemctl" "$hook_tmp/bin/python3" "$hook_tmp/bin/aws"
+# run_hook UNIT STATE RESULT STATUS RESTARTS REPORT IDENTITY: the hook's exit status; aws argv lands in
+# $hook_tmp/aws.
+run_hook() {
+    rm -f "$hook_tmp/aws"
+    PATH="$hook_tmp/bin:$PATH" FAKE_STATE=$2 FAKE_RESULT=$3 FAKE_STATUS=$4 FAKE_RESTARTS=$5 \
+        SYNAPSE_HOST_HEALTH_REPORT=$6 FAKE_IDENTITY=$7 FAKE_AWS_LOG="$hook_tmp/aws" \
+        bash packaging/scripts/mark-host-unhealthy.sh "$1" 2>/dev/null
+}
+expect_marked() {
+    run_hook "$@" || { printf 'hook failed for %s\n' "$*" >&2; exit 1; }
+    [[ -f "$hook_tmp/aws" ]] || { printf 'hook did not mark the host for %s\n' "$*" >&2; exit 1; }
+}
+expect_not_marked() {
+    run_hook "$@" || true
+    if [[ -f "$hook_tmp/aws" ]]; then
+        printf 'hook marked the host for %s\n' "$*" >&2
+        exit 1
+    fi
+}
+ident='i-0123456789abcdef0 us-east-1'
+final=failed/failed
+retrying=activating/auto-restart
+# The refused start after a launch gate loop, a crash loop, and a broker loop replace the host; so does a
+# failed conformance suite (a oneshot without restarts).
+expect_marked synapse-worker "$final" exit-code 3 4 asg "$ident"
+[[ "$(tr '\n' ' ' <"$hook_tmp/aws")" == 'autoscaling set-instance-health --region us-east-1 --instance-id i-0123456789abcdef0 --health-status Unhealthy --no-should-respect-grace-period ' ]] ||
+    { printf 'unexpected aws argv: %s\n' "$(cat "$hook_tmp/aws")" >&2; exit 1; }
+expect_marked synapse-worker "$final" signal 0 4 asg "$ident"
+expect_marked synapse-worker "$final" start-limit-hit 1 4 asg "$ident"
+expect_marked synapse-egress-broker "$final" exit-code 1 4 asg "$ident"
+expect_marked synapse-worker-sandbox-check "$final" exit-code 1 0 asg "$ident"
+# Every run the restart loop retries keeps the host.
+for restarts in 0 1 2 3; do
+    expect_not_marked synapse-worker "$retrying" exit-code 3 "$restarts" asg "$ident"
+done
+# A shared outage at the start limit, a stop that failed outside a restart loop, and garbage keep it too.
+expect_not_marked synapse-worker "$final" exit-code 75 4 asg "$ident"
+expect_not_marked synapse-worker "$final" timeout 0 0 asg "$ident"
+expect_not_marked synapse-worker "$final" exit-code 1 3 asg "$ident"
+expect_not_marked synapse-worker "$final" exit-code 1 '' asg "$ident"
+# NRestarts counts every automatic restart since the last manual start, across start-limit windows, so a
+# host that crashed now and then over days can exceed the burst while it is still restarting.
+expect_not_marked synapse-worker "$retrying" exit-code 1 7 asg "$ident"
+# A stop that failed after restarts which never hit the limit (old exit-75 restarts, then a stuck run at
+# shutdown): systemd 257 left failed/failed with NRestarts=4, but the unit went inactive 215us after the
+# last run exited instead of RestartSec later.
+FAKE_GAP=215 expect_not_marked synapse-worker "$final" exit-code 1 4 asg "$ident"
+FAKE_GAP=215 expect_not_marked synapse-worker "$final" signal 9 4 asg "$ident"
+FAKE_INACTIVE='exited*2' expect_not_marked synapse-worker "$final" exit-code 1 4 asg "$ident"
+# A non-numeric property must never reach bash arithmetic, where a name evaluates as a variable.
+expect_not_marked synapse-worker "$final" exit-code 1 burst asg "$ident"
+expect_not_marked synapse-worker-sandbox-check inactive/dead success 0 0 asg "$ident"
+# Reporting is opt-in, the unit name is allowlisted, and bad metadata is refused.
+expect_not_marked synapse-worker "$final" exit-code 3 4 off "$ident"
+expect_not_marked sshd "$final" exit-code 3 4 asg "$ident"
+expect_not_marked '--help' "$final" exit-code 3 4 asg "$ident"
+expect_not_marked synapse-worker "$final" exit-code 3 4 asg 'i-0123;id us-east-1'
+expect_not_marked synapse-worker "$final" exit-code 3 4 asg 'i-0123456789abcdef0 us-east-1;id'
+
 printf '%s\n' 'native worker packaging static checks passed'

@@ -299,9 +299,10 @@ line per check with its name, status and reason:
 | `dependencies` | Every binary an enabled engine runs exists and matches its `SYNAPSE_TOOL_HASHES` pin when one exists. The gate takes each path from the same setting the worker hands the engine and resolves a bare name on PATH as the sandbox runner does, so it hashes the file the worker will execute: `SYNAPSE_SANDBOX_CHECK_BIN`; `synapse-ast` (`SYNAPSE_AST_BIN`, or the sidecar next to the worker), which code-quality complexity runs on every execution worker; `SYNAPSE_SYFT_BIN` when `SYNAPSE_SBOM_PRODUCER=syft`; `SYNAPSE_GRYPE_BIN` when `SYNAPSE_DETECTION_SOURCES` selects `grype`; `SYNAPSE_MVN_BIN`, `SYNAPSE_GRADLE_BIN` and `SYNAPSE_NPM_BIN` when their resolvers are enabled; the CSPM helper when `SYNAPSE_CSPM_ENABLED=true` (which also requires a pin); and each extra tool in `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS`. A disabled engine adds nothing. The worker never runs the DAST helper or the taint call-graph builder, so neither is checked. In production with a non-empty pin set, the conformance helper must be pinned. |
 | `sandbox` | `synapse-sandbox-check -mode=full -strict` reports exactly the full suite: strict, cgroup limits enforced, and every check of the suite ran once and passed. The gate never runs a helper that failed its own dependency check. |
 
-In `enforce` mode a failed check stops the worker with status 1 before it claims anything, so the host
-never enters service. The systemd unit restarts it; an instance whose worker never passes stays out of
-service for the ASG health check to replace. `SYNAPSE_WORKER_LAUNCH_GATE` selects the mode. Production
+In `enforce` mode a failed check stops the worker with status 3 before it claims anything, so the host
+never enters service. The systemd unit restarts it within a bounded start limit, and a host whose worker
+never passes is marked unhealthy for replacement (see
+[bounded restarts](#worker-bounded-restarts-and-host-health)). `SYNAPSE_WORKER_LAUNCH_GATE` selects the mode. Production
 always enforces, and `report` is a startup error there, as is any value other than `enforce` or
 `report`. Development defaults to `report`, which logs the failures and claims anyway.
 
@@ -321,6 +322,79 @@ keeps, so on an upgraded host merge the `SYNAPSE_WORKER_LAUNCH_UNITS`, `SYNAPSE_
 `SYNAPSE_SANDBOX_CHECK_BIN` lines from the new `worker.env.example` into it; until then the unit check fails and the worker does not
 claim. The worker has no readiness endpoint, so the journal is where the
 result is read: `journalctl -u synapse-worker | grep 'launch gate'`.
+
+On Helm the worker's startupProbe tests the file the gate writes once every check passed,
+`worker.startupProbe.launchReadyFile` (default `/var/lib/synapse/launch-gate.ready`, on the
+`synapse-data` emptyDir), passed to the worker as `SYNAPSE_WORKER_LAUNCH_READY_FILE`. The probe runs
+`/usr/bin/test -f <file>` and no longer runs the conformance suite itself, so a rollout waits on the
+same gate that decides whether the worker claims, and the suite runs once per start. The worker removes
+the file at start, before it reaches the database, so a file left by an earlier container of the same
+pod cannot pass the probe; `initialDelaySeconds` (default 5) covers the moment before that removal. A
+failed check leaves no file, in `report` mode too, and a data-only role writes the file when it skips the
+gate. The probe budget, `periodSeconds` x `failureThreshold` (default 1200s), must cover the database wait
+(600s), one database attempt (120s), the gate (180s) and 120s for the rest of startup; the chart refuses
+less than 1020s. A database outage longer than the wait exits the container with status 75 and the
+kubelet restarts it with its CrashLoopBackOff delay, up to 5 minutes, so a pod can rejoin up to 5 minutes
+after the database returns. Native hosts leave
+`SYNAPSE_WORKER_LAUNCH_READY_FILE` empty and write nothing.
+
+## Worker bounded restarts and host health
+
+The native units restart local failures a bounded number of times and then take the host out of the
+Auto Scaling group; a shared dependency outage holds claims instead (#1559 section 5, AC14).
+
+| Failure | Worker behaviour | Unit result |
+| --- | --- | --- |
+| Configuration error or a failed local startup step | exits with status 1 | restarted; counts toward the start limit |
+| Launch gate check fails in `enforce` mode | exits with status 3 | restarted; counts toward the start limit |
+| Database unreachable, migrations not current, or the RLS role check fails at startup | claims nothing and retries with jittered backoff (1s doubling to 30s, each delay between half and all of the step) for `SYNAPSE_WORKER_DB_WAIT_TIMEOUT` (default and production floor 10 minutes), then exits with status 75 | restarted; starts at least 10 minutes apart never reach the limit |
+| Object store unreachable at startup (`SYNAPSE_BLOB_ENDPOINT` set) | the same wait, after the database, then status 75 | the same |
+| Egress broker crashes | systemd restarts it | restarted; counts toward its own start limit |
+| Sandbox conformance unit fails | the worker never starts | failed at once |
+
+Every database error at startup waits, a bad password or an unparsable DSN included. The DSN, the role and
+the password come from the runtime secret that every host renders, so such an error is fleet-wide: a fast
+exit would hit every host's start limit together and replace the fleet. The wait logs each attempt; a DSN
+parse error is logged as `SYNAPSE_DB_DSN could not be parsed` without its text.
+
+`synapse-worker.service` sets `StartLimitIntervalSec=30min` and `StartLimitBurst=4` in `[Unit]`. A local
+failure takes at most one database attempt (2 minutes) plus the gate (3 minutes) plus `RestartSec=5s`,
+so the fifth start falls inside 30 minutes and systemd refuses it: the unit ends `failed/failed` with
+`NRestarts=4`. systemd keeps the last run's `Result` (`exit-code`, `signal`), so `Result` alone does not
+show the start limit. A database outage spaces starts by at least 10 minutes, so five starts span more
+than 30 minutes and the limit is never reached, on any host. `synapse-egress-broker.service` allows 5
+starts in 10 minutes. `cmd/synapse-worker/restart_contract_test.go` checks the worker's numbers against
+the database wait, the attempt bound and the gate timeout.
+
+The worker, broker and sandbox-check units name `OnFailure=synapse-host-unhealthy@%N.service`. systemd
+starts it after every failed run, the runs `Restart=on-failure` retries included. That oneshot runs
+`/usr/libexec/synapse/mark-host-unhealthy` as the `synapse-health` system user, which the package
+creates, with no capabilities. It reads the failed unit's `ActiveState`, `SubState`, `NRestarts`,
+`StartLimitBurst`, `Result`, `ExecMainStatus` and the exit and inactive timestamps through `systemctl show` and reports the host only when
+the failure is local and persistent:
+
+- the worker or broker is `failed/failed` after at least `StartLimitBurst` restarts, it went inactive at
+  least 1s after its last run exited (a start refused `RestartSec=5s` later; a failed stop goes inactive
+  at once, and `NRestarts` keeps counting across start-limit windows), and the worker's last exit was
+  not 75;
+- or the sandbox-check unit is `failed/failed`.
+
+A run being retried (`activating/auto-restart`), a stop that failed outside a restart loop, and a shared
+outage report nothing. To report, the hook reads the instance id and region from IMDSv2 and runs
+`aws autoscaling set-instance-health --health-status Unhealthy --no-should-respect-grace-period`, which
+the ASG acts on even though its health check type stays `EC2`. The report runs only when
+`/etc/synapse-worker/bootstrap.env` sets `SYNAPSE_HOST_HEALTH_REPORT=asg`; the package default is `off`,
+which only logs. The staging Terraform sets `asg` in user data and grants the worker role
+`autoscaling:SetInstanceHealth` on the worker group alone. IAM cannot tie the target instance to the
+caller, so a process holding the worker role could mark a peer in the same group unhealthy. The same role
+reads the runtime secret with the database credentials and the vault key, so that exposure adds
+replacement of worker instances to what a stolen role already allows. Read the decision with
+`journalctl -u 'synapse-host-unhealthy@*'`.
+
+A configuration error carried by the shared runtime secret fails every host the same way and replaces
+them in turn; roll such a change out through an instance refresh, whose auto rollback stops it. A failure
+of `synapse-worker-runtime-env.service` (Secrets Manager unreachable) leaves the worker unstarted
+without reporting the host, and it does not retry until the next boot.
 
 ## Worker shutdown and drain
 

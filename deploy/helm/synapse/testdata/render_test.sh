@@ -239,7 +239,40 @@ refute grep -q 'synapse.example/runtime: execution' "$out"
 grep -q 'app.kubernetes.io/component: worker' "$in_cluster"
 # The worker and broker co-schedule onto execution-capable nodes via the broker's node selector.
 grep -q 'synapse.dev/execution-node' "$in_cluster"
-grep -q 'synapse-sandbox-check' "$in_cluster"
+# The startupProbe tests the launch gate's ready file instead of running the conformance suite a second
+# time; the worker gets the same path to write (#1559 section 5).
+worker_probe=$(awk '
+  /^---$/ { worker=0; next }
+  /app\.kubernetes\.io\/component: worker/ { worker=1 }
+  worker && /startupProbe:/ { probe=1 }
+  worker && probe { print; if (/timeoutSeconds:/) probe=0 }
+' "$in_cluster")
+case "$worker_probe" in
+  *'exec: {command: ["/usr/bin/test", "-f", "/var/lib/synapse/launch-gate.ready"]}'*) ;;
+  *) printf 'worker startupProbe must test the launch ready file:\n%s\n' "$worker_probe" >&2; exit 1 ;;
+esac
+case "$worker_probe" in
+  *synapse-sandbox-check*) printf '%s\n' 'worker startupProbe must not run the conformance suite again' >&2; exit 1 ;;
+esac
+for setting in 'initialDelaySeconds: 5' 'periodSeconds: 10' 'failureThreshold: 120' 'timeoutSeconds: 5'; do
+  case "$worker_probe" in
+    *"$setting"*) ;;
+    *) printf 'worker startupProbe is missing %s\n' "$setting" >&2; exit 1 ;;
+  esac
+done
+grep -A1 -F 'name: SYNAPSE_WORKER_LAUNCH_READY_FILE' "$in_cluster" | grep -qF 'value: "/var/lib/synapse/launch-gate.ready"'
+grep -q 'mountPath: /var/lib/synapse}' "$in_cluster"
+# A probe budget below the database wait, one database attempt and the gate is refused, and so is a
+# ready file off the synapse-data emptyDir.
+in_cluster_args='--set execution.mode=inClusterBroker --set egressBroker.enabled=true --set egressBroker.grantAuthorityURL=https://grant.internal.example --set egressBroker.grantPublicKey=Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMzJieXRlcw== --set egressBroker.privileged=true'
+# shellcheck disable=SC2086
+helm template synapse "$chart_dir" -f "$values" $in_cluster_args --set worker.startupProbe.failureThreshold=101 >/dev/null 2>&1 &&
+  { printf '%s\n' 'a startupProbe budget below 1020s must be refused' >&2; exit 1; }
+# shellcheck disable=SC2086
+helm template synapse "$chart_dir" -f "$values" $in_cluster_args --set worker.startupProbe.failureThreshold=102 >/dev/null
+# shellcheck disable=SC2086
+helm template synapse "$chart_dir" -f "$values" $in_cluster_args --set worker.startupProbe.launchReadyFile=/etc/ready >/dev/null 2>&1 &&
+  { printf '%s\n' 'a launch ready file off the synapse-data volume must be refused' >&2; exit 1; }
 # The privileged per-run egress broker renders as a DaemonSet with hostPID and reaches the worker over a
 # node-local socket; the worker carries the broker socket + grant-authority env.
 grep -q 'app.kubernetes.io/component: egress-broker' "$in_cluster"
@@ -328,6 +361,8 @@ helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
 grep -q 'value: "control"' "$control_worker"
 grep -q 'tier: control' "$control_worker"
 refute grep -q 'synapse-sandbox-check' "$control_worker"
+refute grep -q 'startupProbe' "$control_worker"
+refute grep -q 'SYNAPSE_WORKER_LAUNCH_READY_FILE' "$control_worker"
 refute grep -q 'egress-broker-socket' "$control_worker"
 refute grep -q 'SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN' "$control_worker"
 grep -q 'egress-broker-socket' "$in_cluster"

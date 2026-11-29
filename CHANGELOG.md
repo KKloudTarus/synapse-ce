@@ -9,6 +9,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Native execution hosts bound their restarts and report a persistent local failure (#1559).**
+  `synapse-worker.service` now allows 4 starts in 30 minutes and `synapse-egress-broker.service` 5 in
+  10 minutes. When either exhausts its start limit, or the sandbox conformance unit fails, the new
+  `synapse-host-unhealthy@.service` sets the instance `Unhealthy` in its Auto Scaling group through
+  IMDSv2 and `aws autoscaling set-instance-health`, when `bootstrap.env` sets
+  `SYNAPSE_HOST_HEALTH_REPORT=asg` (the staging Terraform does, and grants
+  `autoscaling:SetInstanceHealth` on the worker group only). The hook runs as the new
+  `synapse-health` system user and acts only on a unit left `failed/failed` after its restarts ran
+  out. A database or object store outage at startup no longer
+  exits the worker at once: it claims nothing and retries with jitter for
+  `SYNAPSE_WORKER_DB_WAIT_TIMEOUT` (default `10m`, the production floor), then exits with status 75,
+  so restarts during a shared
+  outage stay below every host's start limit and the hook never replaces a host whose last exit was
+  75. Before, the worker exited at once on a database failure and restarted every 5 seconds without
+  a limit, and nothing took a host whose worker could never start out of service. On Helm, the
+  worker's startupProbe now tests a file the launch gate writes only after every check passed
+  (`worker.startupProbe.launchReadyFile`, `SYNAPSE_WORKER_LAUNCH_READY_FILE`) instead of running the
+  conformance suite a second time beside the worker, so a rollout waits for the gate. The probe
+  budget defaults to 1200s and the chart refuses less than 1020s.
 - **Execution workers pass a launch gate before their first claim (#1559).** A worker with the
   `execution` or `all` profile now checks the host after composition and before any claim loop
   starts: the systemd units in `SYNAPSE_WORKER_LAUNCH_UNITS` are active, the egress broker answers a
@@ -20,7 +39,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The native package now pins every binary it ships at build time and merges those pins into
   `SYNAPSE_TOOL_HASHES`, and production with pins requires the conformance helper pinned. The
   broker now refuses every request, the probe included, until it has finished startup recovery, so
-  a probe answer proves replay recovery completed. A failed check exits the worker with status 1
+  a probe answer proves replay recovery completed. A failed check exits the worker with status 3
   before it claims anything. Production always enforces: `SYNAPSE_WORKER_LAUNCH_GATE=report` is a
   startup error there. Before, a Kubernetes worker started claiming while its sandbox startup probe
   was still running, and a native worker relied only on unit ordering. The `control` role skips the

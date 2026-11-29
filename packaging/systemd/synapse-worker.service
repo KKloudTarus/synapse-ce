@@ -4,6 +4,15 @@ Documentation=https://github.com/KKloudTarus/synapse-ce/blob/main/docs/guide/dep
 After=network-online.target synapse-worker-runtime-env.service synapse-egress-broker.service synapse-worker-sandbox-check.service
 Wants=network-online.target
 Requires=synapse-worker-runtime-env.service synapse-egress-broker.service synapse-worker-sandbox-check.service
+# Bounded restarts (#1559 section 5, AC14). A local failure (launch gate, exit 3; configuration, exit 1;
+# a crash) exits within one database attempt plus the launch gate, about 5 minutes, so 4 starts fit in
+# 30 minutes and the fifth is refused: the unit fails and the hook marks the host unhealthy for
+# replacement. A shared database outage exits only after SYNAPSE_WORKER_DB_WAIT_TIMEOUT (10 minutes or
+# more in production) with status 75, so its starts never fit the burst, and the hook ignores a failure
+# whose last exit was 75. cmd/synapse-worker/restart_contract_test.go checks these numbers.
+StartLimitIntervalSec=30min
+StartLimitBurst=4
+OnFailure=synapse-host-unhealthy@%N.service
 
 [Service]
 Type=simple

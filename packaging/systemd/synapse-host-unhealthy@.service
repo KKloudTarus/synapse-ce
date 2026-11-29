@@ -1,0 +1,43 @@
+[Unit]
+Description=Report this Synapse execution host unhealthy after %i failed
+Documentation=https://github.com/KKloudTarus/synapse-ce/blob/main/docs/guide/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+# Started by OnFailure= on synapse-worker, synapse-egress-broker and synapse-worker-sandbox-check
+# (#1559 section 5, AC14). The script decides from the failed unit's Result and last exit status whether
+# the failure is local and persistent, and only then sets the instance Unhealthy in its Auto Scaling
+# group. SYNAPSE_HOST_HEALTH_REPORT=asg in bootstrap.env turns the report on; anything else only logs.
+[Service]
+Type=oneshot
+# A fixed system user: under DynamicUser=yes systemctl could not read unit properties over D-Bus.
+User=synapse-health
+Group=synapse-health
+EnvironmentFile=-/etc/synapse-worker/bootstrap.env
+Environment=HOME=/tmp
+Environment=PATH=/usr/bin:/bin
+ExecStart=/usr/libexec/synapse/mark-host-unhealthy %i
+TimeoutStartSec=120s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_UNIX reaches systemd over D-Bus; AF_INET reaches the instance metadata service and the AWS API.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
