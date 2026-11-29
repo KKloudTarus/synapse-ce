@@ -316,13 +316,14 @@ Run it in this order. Each step is safe to stop after, and each has a rollback.
    digest of the same release and upgrade; if you mirror images, set `controlImage.repository` too, since it
    defaults to `ghcr.io/kkloudtarus/synapse-control`. The migration Job, the API and any data-only worker now run without
    broker, sandbox or scanner binaries. Check `/readyz` on every API pod.
-3. **Move the native hosts to the execution role.** Set `SYNAPSE_WORKER_PROFILE=execution` and add
-   `SYNAPSE_SINGLETON_OWNER=control` in `/etc/synapse-worker/worker.env`, from the launch template user data before
-   it starts `synapse-worker.service`, then roll the Auto Scaling group with an instance refresh. The package
-   installs that file as `config|noreplace` with `all`, and `bootstrap.env` and the runtime secret do not carry the
-   role, so a host whose user data does not change it keeps the legacy role. From here until step 4, data-only jobs (integrations, notifications, Assessment lifecycle,
-   ownership routing, vulnerability sync) wait in the durable queue, and the `all` profile's maintenance stops;
-   the API still runs its own periodic work.
+3. **Move the native hosts to the execution role.** With the staging Terraform, set `worker_profile = "execution"`
+   (the default) and roll the Auto Scaling group with an instance refresh. Elsewhere, write
+   `SYNAPSE_WORKER_PROFILE=execution` into `/etc/synapse-worker/bootstrap.env` from the launch template user data.
+   The runtime renderer copies the role, with `SYNAPSE_SINGLETON_OWNER=control`, into `runtime.env`, which
+   systemd reads after `worker.env`, so it wins over whatever `worker.env` an upgrade kept. It accepts only
+   `execution` and `all` and stops the boot on any other value. From here until step 4, data-only jobs
+   (integrations, notifications, Assessment lifecycle, ownership routing, vulnerability sync) wait in the durable
+   queue, and the `all` profile's maintenance stops; the API still runs its own periodic work.
 4. **Start the control worker and move the owner.** Upgrade with `-f values-production.yaml` before the site
    values. The API stops its global periodic work and the control worker starts claiming data-only jobs. The control
    worker campaigns for `<resource>-worker-control-owner` only after every legacy lease has ended and logs which
@@ -330,7 +331,23 @@ Run it in this order. Each step is safe to stop after, and each has a rollback.
    the data-only queue age falling, and the control worker logs naming its reconcilers.
 
 Rollback runs the steps backwards. Upgrade without the overlay (`singletonOwner: legacy`, no control worker)
-first, then roll the native hosts back to `all`. Never run a control worker beside `all` workers with different
+first, then roll the native hosts back to `all` with `worker_profile = "all"` (or `SYNAPSE_WORKER_PROFILE=all` in
+`bootstrap.env`); the renderer pairs it with the legacy owner.
+
+### Native package role on install and upgrade
+
+The native package is the execution artifact. Its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
+`SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. The file is
+`config|noreplace`: rpm and dpkg keep a `worker.env` the operator edited and replace one that was never edited.
+A host upgraded from a release that shipped `all` therefore either keeps `all` (edited file) or moves to
+`execution` (unedited file). Make the role explicit before the upgrade instead of relying on either:
+
+- Set the role in `bootstrap.env` (`worker_profile` in the staging Terraform). It overrides `worker.env` on
+  every boot, so the package default and the kept file stop mattering.
+- `all` is the legacy single-tier role for a staging stack that runs no control worker. The staging variable
+  accepts it and nothing else besides `execution`.
+- When an upgrade keeps an edited `worker.env`, merge the role lines from the new `worker.env.example` with the
+  launch gate lines listed under [worker launch gate](#worker-launch-gate), or leave the role to `bootstrap.env`. Never run a control worker beside `all` workers with different
 owners; [background ownership](background-ownership.md) has the lease rules.
 
 The chart refuses the render when `singletonOwner=control` has no control worker or a mode other than
@@ -407,7 +424,8 @@ configures (`/opt/synapse/synapse-ast` always, and syft or grype when selected).
 binary. The recon tools are not in the image, so Helm does not declare them. The package installs `worker.env` as a config file that an upgrade
 keeps, so on an upgraded host merge the `SYNAPSE_WORKER_LAUNCH_UNITS`, `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS` and
 `SYNAPSE_SANDBOX_CHECK_BIN` lines from the new `worker.env.example` into it; until then the unit check fails and the worker does not
-claim. The worker has no readiness endpoint, so the journal is where the
+claim. Merge the `SYNAPSE_WORKER_PROFILE` and `SYNAPSE_SINGLETON_OWNER` lines in the same pass, or set the role in
+`bootstrap.env` ([native package role](#native-package-role-on-install-and-upgrade)). The worker has no readiness endpoint, so the journal is where the
 result is read: `journalctl -u synapse-worker | grep 'launch gate'`.
 
 On Helm the worker's startupProbe tests the file the gate writes once every check passed,

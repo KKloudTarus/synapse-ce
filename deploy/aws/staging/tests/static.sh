@@ -152,4 +152,15 @@ done
 grep -Fq 'name                   = local.worker_launch_hook_name' worker.tf || fail "launch hook name must match the user data"
 grep -Fq 'name                   = local.worker_terminate_hook_name' worker.tf || fail "termination hook name must match the user data"
 
+# Host role (#1559 section 6): one validated variable chooses it, execution by default, and the user data
+# hands it to the runtime renderer through bootstrap.env.
+perl -0777 -ne 'exit !(/variable\s+"worker_profile"\s*\{(?:(?!\n\}).)*?default\s*=\s*"execution"(?:(?!\n\}).)*?condition\s*=\s*contains\(\["execution",\s*"all"\],\s*var\.worker_profile\)/s)' variables.tf ||
+  fail "worker_profile must default to execution and accept only execution or all"
+grep -Fq 'SYNAPSE_WORKER_PROFILE=${var.worker_profile}' worker.tf || fail "worker user data must carry the worker_profile role"
+if grep -En 'SYNAPSE_(WORKER_PROFILE|SINGLETON_OWNER)=[A-Za-z]' ./*.tf; then
+  fail "the host role must come from var.worker_profile, never a literal"
+fi
+grep -Fq 'role_owners = {"execution": "control", "all": "legacy"}' "$repo/packaging/scripts/render-worker-runtime-env.sh" ||
+  fail "the runtime renderer must accept the same roles as worker_profile"
+
 printf '%s\n' 'static security and data-governance checks passed'

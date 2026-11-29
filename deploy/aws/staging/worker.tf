@@ -288,6 +288,7 @@ resource "aws_launch_template" "worker" {
     SYNAPSE_ASG_NAME=${local.worker_asg_name}
     SYNAPSE_ASG_LAUNCH_HOOK=${local.worker_launch_hook_name}
     SYNAPSE_ASG_TERMINATE_HOOK=${local.worker_terminate_hook_name}
+    SYNAPSE_WORKER_PROFILE=${var.worker_profile}
     BOOTSTRAP
     chown root:root /etc/synapse-worker/bootstrap.env
     chmod 0600 /etc/synapse-worker/bootstrap.env

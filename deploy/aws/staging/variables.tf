@@ -314,6 +314,17 @@ variable "worker_image_builder_instance_type" {
   }
 }
 
+variable "worker_profile" {
+  description = "Role of the native worker hosts. execution claims only tool-running kinds and pairs with a control worker on Kubernetes; all is the legacy single-tier role for a staging stack without one."
+  type        = string
+  default     = "execution"
+
+  validation {
+    condition     = contains(["execution", "all"], var.worker_profile)
+    error_message = "worker_profile must be execution, or all for a legacy staging stack without a control worker."
+  }
+}
+
 variable "worker_instance_type" {
   description = "EC2 instance type for native execution workers."
   type        = string
