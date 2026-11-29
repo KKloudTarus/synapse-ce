@@ -285,6 +285,43 @@ Use SSM Session Manager and `journalctl -u synapse-worker -u synapse-egress-brok
 key pair. Broker startup recovers stale namespace state before listening. Failed setup consumes its signed grant,
 and replay after worker or broker restart is refused.
 
+## Worker launch gate
+
+A worker whose profile claims tool-running kinds (`execution` and `all`) runs a launch gate after
+composition and before its first claim (#1559 section 5). Data-only profiles, `control` included, skip
+it: they have no sandbox, broker or tools. The gate runs four checks and logs one `launch gate check`
+line per check with its name, status and reason:
+
+| Check | Passes when |
+| --- | --- |
+| `units` | Every unit in `SYNAPSE_WORKER_LAUNCH_UNITS` reports `ActiveState=active` through `systemctl show`, called with an argv array. An empty list is a `skip` on Kubernetes, which has no units; the broker check covers the DaemonSet. A production worker running as a systemd service fails the check when the list is empty. The gate decides that from facts the service environment cannot set: `/run/systemd/system` exists and the process's cgroup v2 path runs through a `.service` unit. It runs `/usr/bin/systemctl`, or `/bin/systemctl` when that is missing, never a PATH lookup. |
+| `broker` | The egress broker answers a probe. The broker loads its grant replay journal before it is constructed, and it answers no request, the probe included, until it has recovered stale namespace state and probed enforcement. A probe answer therefore proves replay recovery finished. |
+| `dependencies` | Every binary an enabled engine runs exists and matches its `SYNAPSE_TOOL_HASHES` pin when one exists. The gate takes each path from the same setting the worker hands the engine and resolves a bare name on PATH as the sandbox runner does, so it hashes the file the worker will execute: `SYNAPSE_SANDBOX_CHECK_BIN`; `synapse-ast` (`SYNAPSE_AST_BIN`, or the sidecar next to the worker), which code-quality complexity runs on every execution worker; `SYNAPSE_SYFT_BIN` when `SYNAPSE_SBOM_PRODUCER=syft`; `SYNAPSE_GRYPE_BIN` when `SYNAPSE_DETECTION_SOURCES` selects `grype`; `SYNAPSE_MVN_BIN`, `SYNAPSE_GRADLE_BIN` and `SYNAPSE_NPM_BIN` when their resolvers are enabled; the CSPM helper when `SYNAPSE_CSPM_ENABLED=true` (which also requires a pin); and each extra tool in `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS`. A disabled engine adds nothing. The worker never runs the DAST helper or the taint call-graph builder, so neither is checked. In production with a non-empty pin set, the conformance helper must be pinned. |
+| `sandbox` | `synapse-sandbox-check -mode=full -strict` reports exactly the full suite: strict, cgroup limits enforced, and every check of the suite ran once and passed. The gate never runs a helper that failed its own dependency check. |
+
+In `enforce` mode a failed check stops the worker with status 1 before it claims anything, so the host
+never enters service. The systemd unit restarts it; an instance whose worker never passes stays out of
+service for the ASG health check to replace. `SYNAPSE_WORKER_LAUNCH_GATE` selects the mode. Production
+always enforces, and `report` is a startup error there, as is any value other than `enforce` or
+`report`. Development defaults to `report`, which logs the failures and claims anyway.
+
+The native package's `/etc/synapse-worker/worker.env` declares the three units the worker unit requires and
+the recon tools (`subfinder`, `httpx`, `naabu`), which have no enable switch and run by bare name.
+`packaging/tests/static.sh` keeps those lists in step with the unit and the build script. The package
+build writes a SHA-256 pin for every binary it installs under `/opt/synapse` to
+`/usr/share/synapse/worker-tool-hashes`, and the runtime renderer merges those pins into
+`SYNAPSE_TOOL_HASHES`; it refuses a secret that contradicts a packaged digest.
+
+Helm execution workers get the same dependency check: the gate hashes the engine binaries the image
+configures (`/opt/synapse/synapse-ast` always, and syft or grype when selected). The chart sets no
+`SYNAPSE_TOOL_HASHES`, so on Helm the check proves presence and the helper pin rule does not apply; set
+`SYNAPSE_TOOL_HASHES` in the worker environment to have the gate and the sandbox refuse a changed
+binary. The recon tools are not in the image, so Helm does not declare them. The package installs `worker.env` as a config file that an upgrade
+keeps, so on an upgraded host merge the `SYNAPSE_WORKER_LAUNCH_UNITS`, `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS` and
+`SYNAPSE_SANDBOX_CHECK_BIN` lines from the new `worker.env.example` into it; until then the unit check fails and the worker does not
+claim. The worker has no readiness endpoint, so the journal is where the
+result is read: `journalctl -u synapse-worker | grep 'launch gate'`.
+
 ## Worker shutdown and drain
 
 `synapse-worker` separates stopping claims from stopping runs (#1559 section 5):

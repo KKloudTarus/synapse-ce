@@ -334,6 +334,12 @@ func ResolveDetectionSources(cfg config.Config, c DetectionCandidates, log *slog
 // than a false clean posture. An operator restores Grype by listing it explicitly
 // (SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store). Offline with the owned advisory store disabled resolves
 // to no sources, which fails closed in ResolveDetectionSources.
+// DetectionSourceNames is the ordered detection-source list a config selects, the same list
+// ResolveDetectionSources builds sources from. The worker launch gate reads it to know whether Grype runs.
+func DetectionSourceNames(cfg config.Config) ([]string, error) {
+	return resolveDetectionSourceNames(cfg)
+}
+
 func resolveDetectionSourceNames(cfg config.Config) ([]string, error) {
 	if raw := strings.TrimSpace(cfg.DetectionSources); raw != "" {
 		out := make([]string, 0, 4)

@@ -81,4 +81,52 @@ for tool in subfinder httpx naabu; do
     grep -Fq "dist/worker/$tool" packaging/scripts/build-worker-package.sh
 done
 
+# The launch gate must name every unit the worker unit requires, and every tool the package ships.
+launch_units=$(sed -n 's/^SYNAPSE_WORKER_LAUNCH_UNITS=//p' packaging/worker.env.example)
+for unit in $(sed -n 's/^Requires=//p' packaging/systemd/synapse-worker.service); do
+    case ",$launch_units," in
+        *",$unit,"*) ;;
+        *) printf 'SYNAPSE_WORKER_LAUNCH_UNITS is missing %s\n' "$unit" >&2; exit 1 ;;
+    esac
+done
+launch_tools=$(sed -n 's/^SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS=//p' packaging/worker.env.example)
+# Engine binaries are derived from the *_BIN settings; only the recon tools, which have no enable
+# switch, are declared, by the bare name the worker runs them by.
+for tool in subfinder httpx naabu; do
+    case ",$launch_tools," in
+        *",$tool,"*) ;;
+        *) printf 'SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS is missing %s\n' "$tool" >&2; exit 1 ;;
+    esac
+done
+for setting in SYNAPSE_AST_BIN=/opt/synapse/synapse-ast SYNAPSE_SYFT_BIN=/opt/synapse/syft SYNAPSE_GRYPE_BIN=/opt/synapse/grype SYNAPSE_CSPM_HELPER_BIN=/opt/synapse/synapse-cspm; do
+    grep -Fqx "$setting" packaging/worker.env.example
+done
+grep -Fq 'SYNAPSE_SANDBOX_CHECK_BIN=/opt/synapse/synapse-sandbox-check' packaging/worker.env.example
+
+# The package pins every binary it ships at build time, and the renderer merges those pins into
+# SYNAPSE_TOOL_HASHES, refusing a secret that contradicts one.
+grep -Fq 'dist/worker-tool-hashes' packaging/scripts/build-worker-package.sh
+grep -Fq "grep -Fq '/opt/synapse/synapse-sandbox-check=' dist/worker-tool-hashes" packaging/scripts/build-worker-package.sh
+grep -Fq 'src: ./dist/worker-tool-hashes' packaging/nfpm-worker.yaml
+grep -Fq 'dst: /usr/share/synapse/worker-tool-hashes' packaging/nfpm-worker.yaml
+render_tmp=$(mktemp -d)
+trap 'rm -rf "$render_tmp"' EXIT
+sed -n "/<<'PY'$/,/^PY$/p" packaging/scripts/render-worker-runtime-env.sh | sed '1d;$d' >"$render_tmp/render.py"
+printf '/opt/synapse/synapse-sandbox-check=aa\n/opt/synapse/naabu=bb\n' >"$render_tmp/pins"
+render_secret() {
+    printf '{"SYNAPSE_API_TOKEN":"t","SYNAPSE_BLOB_BUCKET":"b","SYNAPSE_BLOB_ENDPOINT":"e","SYNAPSE_DB_DSN":"d","SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN":"g","SYNAPSE_EGRESS_GRANT_AUTHORITY_URL":"u","SYNAPSE_EGRESS_GRANT_PUBLIC_KEY":"k","SYNAPSE_EVIDENCE_SIGNING_SEED":"s","SYNAPSE_MEASURE_CURSOR_SECRET":"c","SYNAPSE_TOOL_HASHES":"%s","SYNAPSE_VAULT_MASTER_KEY":"v"}' "$1" >"$render_tmp/secret.json"
+    python3 -I "$render_tmp/render.py" "$render_tmp/secret.json" "$render_tmp/worker.env" "$render_tmp/broker.env" "$render_tmp/pins"
+}
+render_secret 'naabu=cc'
+grep -Fqx "SYNAPSE_TOOL_HASHES='/opt/synapse/naabu=bb,/opt/synapse/synapse-sandbox-check=aa,naabu=cc'" "$render_tmp/worker.env"
+if render_secret '/opt/synapse/synapse-sandbox-check=ff' 2>/dev/null; then
+    printf '%s\n' 'renderer accepted a secret pin that contradicts a packaged digest' >&2
+    exit 1
+fi
+printf '/opt/synapse/naabu=bb\n' >"$render_tmp/pins"
+if render_secret '' 2>/dev/null; then
+    printf '%s\n' 'renderer accepted package pins without the conformance helper' >&2
+    exit 1
+fi
+
 printf '%s\n' 'native worker packaging static checks passed'

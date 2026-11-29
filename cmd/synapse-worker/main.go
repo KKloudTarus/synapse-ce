@@ -204,6 +204,10 @@ func main() {
 		log.Error("worker drain bounds invalid", "err", err)
 		os.Exit(1)
 	}
+	if err := cfg.ValidateWorkerLaunchGate(); err != nil {
+		log.Error("worker launch gate configuration invalid", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateNotificationChannelHealth(); err != nil {
 		log.Error("notification channel health configuration invalid", "err", err)
 		os.Exit(1)
@@ -1508,6 +1512,19 @@ func main() {
 		maintenanceTasks = append(maintenanceTasks, staleSweepTask("sca stale-scan", cfg.ScanTimeout+5*time.Minute, scaService.SweepStaleScans, log))
 		// topology: id=loop:recon-stale-run-sweeper
 		maintenanceTasks = append(maintenanceTasks, staleSweepTask("recon stale-run", cfg.ReconTimeout+5*time.Minute, reconService.SweepStaleRuns, log))
+	}
+
+	// The launch gate (#1559 section 5, AC14) runs after composition and before any claim loop for both
+	// roles that reach this point, execution and all. Data-only roles returned above and never reach it.
+	gateErr := runLaunchGate(ctx, cfg, broker, log)
+	if ctx.Err() != nil {
+		// SIGTERM arrived while the gate ran; its checks failed because they were cancelled.
+		log.Info("worker stopped during its launch gate; claimed nothing")
+		return
+	}
+	if gateErr != nil {
+		log.Error("worker failed its launch gate; refusing to claim work", "err", gateErr)
+		os.Exit(1)
 	}
 
 	if cfg.WorkerProfile == config.WorkerProfileExecution {

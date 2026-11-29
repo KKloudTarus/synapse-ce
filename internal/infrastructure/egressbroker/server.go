@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/egress"
@@ -35,7 +36,33 @@ type Server struct {
 	mu         sync.Mutex
 	active     map[string]*egress.Netns
 	pending    map[string]struct{}
+	// recovered is set once the replay journal is loaded (NewServer requires it), broker-owned
+	// namespace state from a prior process is recovered, and enforcement probes clean. No request is
+	// served before that, so a successful probe tells the worker's launch gate that recovery finished.
+	recovered atomic.Bool
 }
+
+// startupRecoverer is the part of the egress applier that startup recovery uses.
+type startupRecoverer interface {
+	RecoverStale(ctx context.Context) error
+	Probe(ctx context.Context) error
+}
+
+// recoverStartup removes namespace state a prior broker left behind and probes enforcement, then
+// marks the server recovered. Only after that does execute answer any request.
+func (s *Server) recoverStartup(ctx context.Context, r startupRecoverer) error {
+	if err := r.RecoverStale(ctx); err != nil {
+		return fmt.Errorf("recover stale egress state: %w", err)
+	}
+	if err := r.Probe(ctx); err != nil {
+		return fmt.Errorf("probe egress enforcement: %w", err)
+	}
+	s.recovered.Store(true)
+	return nil
+}
+
+// errRecoveryIncomplete refuses every request until Run has finished startup recovery.
+var errRecoveryIncomplete = errors.New("egress broker startup recovery has not completed")
 
 func NewServer(socketPath string, workerUID, groupID int, bwrapPath string, applier *egress.Applier, verifier *GrantVerifier, replays GrantReplayStore, log *slog.Logger) (*Server, error) {
 	if socketPath == "" {
@@ -91,11 +118,8 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := removeStaleSocket(s.socketPath); err != nil {
 		return err
 	}
-	if err := s.applier.RecoverStale(ctx); err != nil {
-		return fmt.Errorf("recover stale egress state: %w", err)
-	}
-	if err := s.applier.Probe(ctx); err != nil {
-		return fmt.Errorf("probe egress enforcement: %w", err)
+	if err := s.recoverStartup(ctx, s.applier); err != nil {
+		return err
 	}
 	listener, err := net.Listen("unix", s.socketPath)
 	if err != nil {
@@ -178,6 +202,9 @@ func (s *Server) handle(serverCtx context.Context, conn net.Conn) {
 }
 
 func (s *Server) execute(ctx context.Context, req request, process sandboxProcessHandle) (response, error) {
+	if !s.recovered.Load() {
+		return response{}, errRecoveryIncomplete
+	}
 	switch req.Action {
 	case "probe":
 		if err := s.applier.Probe(ctx); err != nil {
