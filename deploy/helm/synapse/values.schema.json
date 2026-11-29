@@ -527,6 +527,7 @@
       "required": [
         "enabled",
         "replicaCount",
+        "terminationGracePeriodSeconds",
         "profile",
         "resources",
         "nodeSelector",
@@ -543,6 +544,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 64
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 90
         },
         "profile": {
           "type": "string",

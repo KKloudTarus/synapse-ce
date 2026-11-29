@@ -143,6 +143,7 @@ resource "aws_imagebuilder_component" "worker" {
                 "grep -Fq 'RuntimeDirectoryMode=0750' /usr/lib/systemd/system/synapse-egress-broker.service",
                 "grep -Fq 'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_PTRACE' /usr/lib/systemd/system/synapse-egress-broker.service",
                 "grep -Fq 'CapabilityBoundingSet=' /usr/lib/systemd/system/synapse-worker.service",
+                "grep -Fxq 'KillMode=mixed' /usr/lib/systemd/system/synapse-worker.service",
                 "grep -Fq 'Delegate=yes' /usr/lib/systemd/system/synapse-worker-sandbox-check.service",
                 "grep -Fq 'CapabilityBoundingSet=' /usr/lib/systemd/system/synapse-worker-sandbox-check.service",
               ]

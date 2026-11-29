@@ -30,6 +30,11 @@ helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
   `# A render guard now refuses that combination; this leg has to ask for the posture it is testing.` \
   --set egressBroker.privileged=true >"$in_cluster"
 
+# The worker's stop timeout must exceed SYNAPSE_WORKER_DRAIN_TIMEOUT plus SYNAPSE_WORKER_CLEANUP_TIMEOUT
+# (#1559 section 5). The schema refuses a grace period below the 90s the worker validates against.
+grep -q 'terminationGracePeriodSeconds: 90$' "$in_cluster"
+refute helm template synapse "$chart_dir" -f "$values" --set worker.terminationGracePeriodSeconds=30
+
 # controlPlaneOnly must BOOT on any node (managed EKS / kind): non-production, sandbox off, in-process,
 # no worker, no broker, and it does NOT require the grant authority. This is the portable/offline posture.
 cpo=$(mktemp); trap 'rm -f "$out" "$in_cluster" "$cpo"' EXIT

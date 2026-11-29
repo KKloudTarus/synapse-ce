@@ -28,6 +28,10 @@ var (
 	// ErrRetryable tells the claim loop to release the current delivery without consuming an
 	// attempt. It is used when another worker owns the run-level execution lease.
 	ErrRetryable = errors.New("job execution is temporarily owned by another worker")
+	// ErrDrainExpired is the cancellation cause of a run the worker cut off when its drain deadline
+	// passed during shutdown. The claim is still held: the handler must not commit a terminal state,
+	// and returns ErrRetryable so the job is released for another worker.
+	ErrDrainExpired = errors.New("worker drain deadline passed")
 )
 
 type JobStats struct {

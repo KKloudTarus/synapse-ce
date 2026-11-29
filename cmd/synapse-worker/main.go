@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -201,6 +200,10 @@ func main() {
 		log.Error("worker concurrency invalid", "err", err)
 		os.Exit(1)
 	}
+	if err := cfg.ValidateWorkerDrain(); err != nil {
+		log.Error("worker drain bounds invalid", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateNotificationChannelHealth(); err != nil {
 		log.Error("notification channel health configuration invalid", "err", err)
 		os.Exit(1)
@@ -236,8 +239,19 @@ func main() {
 		log.Error("integration scheduler requires SYNAPSE_LEADER_ENABLED=true")
 		os.Exit(1)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// shutdown is the process-wide stop: SIGTERM, or a claim loop whose cancelled run outlived the
+	// cleanup timeout. Its absolute deadline bounds every shutdown step (#1559 section 5).
+	shutdown := newProcessStop(signalCtx, config.WorkerStopTimeout-config.WorkerStopMargin, log, os.Exit)
+	ctx := shutdown.Context()
+	// Registered first, so it runs after every other deferred shutdown step: a stop caused by a stuck
+	// run still exits non-zero, after the egress and pool teardown ran.
+	defer func() {
+		if shutdown.Failed() {
+			os.Exit(1)
+		}
+	}()
 
 	clock := idgen.SystemClock{}
 	ids := idgen.RandomID{}
@@ -301,7 +315,7 @@ func main() {
 		}
 		defer notificationRuntime.close()
 		log.Info("durable notification delivery ENABLED", "profile", cfg.WorkerProfile)
-		runWorkerRuntime(ctx, cfg, queue, notificationRuntime.handlers, notificationRuntime.maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, notificationRuntime.handlers, notificationRuntime.maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
 	var ownershipRepo *postgres.OwnershipRepository
@@ -380,7 +394,7 @@ func main() {
 			maintenance = append(maintenance, ownershipWorker.Run)
 			log.Info("durable finding ownership routing enabled", "mode", cfg.OwnershipMode, "profile", cfg.WorkerProfile)
 		}
-		runWorkerRuntime(ctx, cfg, queue, handlers, maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
 	vulnerabilitySources := postgres.NewVulnerabilitySourceStore(pool)
@@ -794,7 +808,7 @@ func main() {
 		maintenance := append([]func(context.Context){}, integrationMaintenanceTasks...)
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenance = append(maintenance, scheduleRuntime.maintenance...)
-		runWorkerRuntime(ctx, cfg, queue, integrationsProfileHandlers(integrationJobHandler{svc: integrationService}, scheduleRuntime.handlers), maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, integrationsProfileHandlers(integrationJobHandler{svc: integrationService}, scheduleRuntime.handlers), maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
 	vulnerabilityRegistry := vulnerabilitymonitor.NewRegistry()
@@ -1050,7 +1064,7 @@ func main() {
 			log.Error("control worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
-		runWorkerRuntime(ctx, cfg, queue, handlers, maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
 	guard, err := execution.NewGuard(repo, clock, auditLog)
@@ -1366,7 +1380,14 @@ func main() {
 		decisionStore := postgres.NewAgentDecisionStore(pool)
 
 		agentReconPool := jobs.NewPool(cfg.AgentReconConcurrency, cfg.ReconQueueSize)
-		defer agentReconPool.Shutdown(context.Background()) // graceful drain on shutdown (symmetry with the API)
+		// The pool cancels its runs on shutdown. This deferred wait runs after the claim loops and gets
+		// what is left of the shutdown deadline, so a stuck run cannot hold the process past the stop
+		// timeout.
+		defer func() {
+			stopCtx, cancel := context.WithDeadline(context.Background(), shutdown.Deadline())
+			defer cancel()
+			agentReconPool.Shutdown(stopCtx)
+		}()
 		agentReconSvc, aerr := reconuc.NewService(guard, sb, reconRunStore, evidenceService, repo, logBroker, agentReconPool, clock, ids,
 			recontools.Registry(), cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.ReconAllowCapabilitySensitive)
 		if aerr != nil {
@@ -1497,7 +1518,7 @@ func main() {
 			log.Error("execution worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
-		runWorkerRuntime(ctx, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
 		return
 	}
 
@@ -1512,7 +1533,7 @@ func main() {
 		log.Error("worker claim set is wrong", "err", err)
 		os.Exit(1)
 	}
-	runWorkerRuntime(ctx, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
+	runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
 }
 
 // configureWorkerJudgmentScanners is the worker's production configuration gate.
@@ -1558,7 +1579,7 @@ func installGoBinaryReachability(scaService *scauc.Service, judgmentSvc *analysi
 }
 
 func runWorkerRuntime(
-	ctx context.Context,
+	shutdown *processStop,
 	cfg config.Config,
 	queue ports.JobQueue,
 	handlers map[string]worker.Handler,
@@ -1577,6 +1598,7 @@ func runWorkerRuntime(
 		log.Error("worker role owns no singleton but was given maintenance tasks", "profile", cfg.WorkerProfile, "tasks", len(maintenanceTasks))
 		os.Exit(1)
 	}
+	ctx := shutdown.Context()
 	// singletonsStopped closes once the supervised singleton group has stopped on shutdown.
 	var singletonsStopped <-chan struct{}
 	if cfg.LeaderElectionEnabled && campaign {
@@ -1616,23 +1638,33 @@ func runWorkerRuntime(
 		}
 	}
 
-	var loops sync.WaitGroup
-	for index := 0; index < cfg.WorkerConcurrency; index++ {
-		loops.Add(1)
-		// topology: exempt=queue claim loop; consumers are inventoried by kind
-		go func(loop int) {
-			defer loops.Done()
-			claimWorker := worker.New(queue, handlers, worker.Config{Visibility: visibility, MaxAttempts: 3}, log.With("loop", loop+1))
-			if err := claimWorker.Run(ctx); err != nil && ctx.Err() == nil {
-				log.Error("worker claim loop exited with error", "loop", loop+1, "err", err)
-			}
-		}(index)
+	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
+	// run drains for up to SYNAPSE_WORKER_DRAIN_TIMEOUT before it is cancelled (#1559 section 5).
+	stopped := runClaimLoops(shutdown, cfg.WorkerConcurrency, func(ctx context.Context, loop int) error {
+		return worker.New(queue, handlers, workerLoopConfig(cfg, visibility), log.With("loop", loop+1)).Run(ctx)
+	}, log)
+	if !stopped {
+		log.Error("claim loops did not stop before the shutdown deadline; exiting")
+		os.Exit(1)
 	}
-	loops.Wait()
-	if singletonsStopped != nil {
-		<-singletonsStopped // the supervisor returns within the stop bound, or exits the process
+	if singletonsStopped != nil && !waitUntil(singletonsStopped, shutdown.Deadline()) {
+		log.Error("singleton group did not stop before the shutdown deadline; exiting")
+		os.Exit(1)
 	}
 	log.Info("synapse-worker stopped", "loops", cfg.WorkerConcurrency)
+}
+
+// workerLoopConfig builds one claim loop's configuration. The drain and cleanup bounds come from
+// SYNAPSE_WORKER_DRAIN_TIMEOUT and SYNAPSE_WORKER_CLEANUP_TIMEOUT. StopTimeout is the process's
+// shutdown budget, so a draining claim's lease ends when the process does.
+func workerLoopConfig(cfg config.Config, visibility time.Duration) worker.Config {
+	return worker.Config{
+		Visibility:     visibility,
+		MaxAttempts:    3,
+		DrainTimeout:   cfg.WorkerDrainTimeout,
+		CleanupTimeout: cfg.WorkerCleanupTimeout,
+		StopTimeout:    config.WorkerStopTimeout - config.WorkerStopMargin,
+	}
 }
 
 // scaSLAAssessorWiring keeps the composition boundary narrow: SCA only needs the

@@ -13,7 +13,9 @@ metadata:
 spec:
   replicas: {{ .Values.worker.replicaCount }}
   # Fenced claim leases, per-run execution locks, and leader-gated maintenance make replicas safe.
-  # maxSurge zero bounds replacement overlap while the old worker drains its current claim.
+  # maxSurge zero adds no extra replica during a rollout. It does not stop a replacement from starting
+  # while the old pod drains: a terminating pod no longer counts toward the replica count, so the two
+  # can claim side by side for up to D + C. Fencing keeps that overlap safe.
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -30,6 +32,9 @@ spec:
         app.kubernetes.io/component: worker
     spec:
       hostUsers: {{ .Values.sandbox.hostUsers }}
+      # T_stop for the drain contract (#1559 section 5): SIGTERM stops claims, a run in flight drains for
+      # SYNAPSE_WORKER_DRAIN_TIMEOUT and then has SYNAPSE_WORKER_CLEANUP_TIMEOUT to stop.
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       serviceAccountName: {{ include "synapse.serviceAccountName" . }}
       automountServiceAccountToken: false
       securityContext:

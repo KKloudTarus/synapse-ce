@@ -495,7 +495,7 @@ func TestWorkerHeartbeatHonorsParentCancellation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
-		w.heartbeat(ctx, claim, func() {})
+		w.heartbeat(ctx, claim, func() {}, noDeadline, nil)
 		close(done)
 	}()
 
@@ -598,7 +598,7 @@ func TestWorkerSkipsHeartbeatsWhileTheHandlerCompletes(t *testing.T) {
 	abandoned := atomic.Bool{}
 	done := make(chan struct{})
 	go func() {
-		w.heartbeat(ctx, claim, func() { abandoned.Store(true) })
+		w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, noDeadline, nil)
 		close(done)
 	}()
 	time.Sleep(100 * time.Millisecond)

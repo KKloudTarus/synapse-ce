@@ -285,6 +285,48 @@ Use SSM Session Manager and `journalctl -u synapse-worker -u synapse-egress-brok
 key pair. Broker startup recovers stale namespace state before listening. Failed setup consumes its signed grant,
 and replay after worker or broker restart is refused.
 
+## Worker shutdown and drain
+
+`synapse-worker` separates stopping claims from stopping runs (#1559 section 5):
+
+1. SIGTERM stops every claim loop at once. The process claims no new job after the signal. The unit sets
+   `KillMode=mixed`, so the signal reaches the worker alone. The default `control-group` mode would also
+   signal every tool in the delegated cgroup and kill it before any drain.
+2. A job in flight keeps its run context, lease heartbeat, and handler limits for up to
+   `SYNAPSE_WORKER_DRAIN_TIMEOUT` (`D`, default 60s). A job that finishes in time completes normally.
+3. When `D` passes, the worker cancels the run with the cause `drain expired`. The tool runner kills the
+   tool's process group. The worker releases the job through its fence without spending a delivery
+   attempt, so another worker reruns it. A handler that reports success after the cancellation is not
+   completed. Recon audits such a run as `drain_expired` and leaves it non-terminal.
+4. Losing the lease at any point cancels the run at once and publishes nothing.
+5. The worker waits at most `SYNAPSE_WORKER_CLEANUP_TIMEOUT` (`C`, default 20s) for a cancelled run to
+   stop. Every queue transition after a run, such as complete, fail, or release, ends by the stop time
+   plus `D + C`.
+6. A run that outlives `C` publishes nothing and stops the whole process, even without SIGTERM. Every
+   other claim loop drains under the same bounds, the shutdown steps run, and the process exits with
+   status 1. The claim recovers through its lease.
+7. The shutdown deadline is taken when the stop begins: 85s later, the 90s stop timeout minus a 5s exit
+   margin. Steps after the claim loops, such as the agent recon pool, get what is left of it. A watchdog
+   armed when the stop begins exits the process with status 1 at the deadline, so a blocked teardown
+   step or a stop that no supervisor will kill still ends.
+8. When the drain starts, the worker renews each claim at once so its lease ends exactly at the
+   shutdown deadline, and every later renewal ends there too. A run that outlives `C` keeps its claim
+   until the process exits, so no other worker can run it beside the stuck one. No heartbeat is sent
+   after the deadline.
+
+`T_stop` must exceed `D + C` plus the exit margin. `packaging/systemd/synapse-worker.service` sets
+`TimeoutStopSec=90s`, the Helm chart sets `worker.terminationGracePeriodSeconds: 90`, and the Jenkins
+integration compose file sets `stop_grace_period: 90s`. The worker refuses to start when `D + C` is 85s or
+more, the chart schema refuses a grace period below 90, and `cmd/synapse-worker/drain_contract_test.go`
+checks the unit and the chart against the defaults. Raise the unit's `TimeoutStopSec` or the chart value
+only together with a matching change to the worker's validation.
+
+A rolling update replaces worker pods one at a time. Without spare node capacity a replacement waits for
+the old pod to drain and terminate, so a rollout of N workers takes about N x (D + C + T_ready), where
+T_ready is the time a new pod needs to pass readiness. At the defaults that is up to 80s plus T_ready per
+replica. Set `helm upgrade --timeout` above that total, or the release is marked failed while pods are
+still draining.
+
 ## Secret, key, DNS, and certificate rotation
 
 - Rotate the dedicated worker authority bearer token independently from `SYNAPSE_API_TOKEN`. Update the governed
