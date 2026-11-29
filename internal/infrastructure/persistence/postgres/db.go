@@ -233,8 +233,8 @@ func MigrateLocked(ctx context.Context, dsn string) error {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_lock($1)", migrationLockKey()); err != nil {
-		return fmt.Errorf("acquire migration advisory lock: %w", err)
+	if err := acquireMigrationLock(ctx, db); err != nil {
+		return err
 	}
 	defer func() {
 		// A network failure during cleanup must not turn a bounded migration startup
@@ -245,6 +245,33 @@ func MigrateLocked(ctx context.Context, dsn string) error {
 		_, _ = db.ExecContext(releaseCtx, "SELECT pg_advisory_unlock($1)", migrationLockKey())
 	}()
 	return migrate(ctx, db)
+}
+
+// migrationLockPoll is how often a waiting migrator retries the migration lock.
+const migrationLockPoll = 200 * time.Millisecond
+
+// acquireMigrationLock takes the session-level migration lock by polling pg_try_advisory_lock rather than
+// blocking in pg_advisory_lock. A blocked pg_advisory_lock is a running statement with a snapshot, and a
+// migration such as CREATE INDEX CONCURRENTLY waits for every older snapshot to end: the lock holder
+// would wait for the waiter while the waiter waits for the lock, which PostgreSQL reports as a deadlock.
+// Between polls the waiter runs no statement, so it holds no snapshot.
+func acquireMigrationLock(ctx context.Context, db *sql.DB) error {
+	for {
+		var acquired bool
+		if err := db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", migrationLockKey()).Scan(&acquired); err != nil {
+			return fmt.Errorf("acquire migration advisory lock: %w", err)
+		}
+		if acquired {
+			return nil
+		}
+		timer := time.NewTimer(migrationLockPoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("acquire migration advisory lock: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
