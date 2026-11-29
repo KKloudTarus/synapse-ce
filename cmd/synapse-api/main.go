@@ -35,6 +35,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/httpapi"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/notificationbuiltin"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/ticketruntime"
@@ -367,7 +368,11 @@ func main() {
 		log.Error("tool execution posture invalid", "err", err)
 		os.Exit(1)
 	}
-	log.Info("starting synapse-api", "env", cfg.Environment, "single_tenant", cfg.SingleTenant, "tool_execution", toolExecution)
+	if err := cfg.ValidateSingletonOwner(config.ProcessRoleAPI); err != nil {
+		log.Error("singleton owner invalid", "err", err)
+		os.Exit(1)
+	}
+	log.Info("starting synapse-api", "env", cfg.Environment, "single_tenant", cfg.SingleTenant, "tool_execution", toolExecution, "singleton_owner", cfg.SingletonOwner)
 	if toolExecution == config.ToolExecutionInProcess {
 		if err := cfg.ValidateSandboxPosture(); err != nil {
 			log.Error("sandbox posture invalid", "err", err)
@@ -3975,7 +3980,28 @@ func main() {
 		// topology: id=loop:ticket-runner-dev
 		go developmentTicketRunner.Run(ctx)
 	}
-	startIdentityMaintenance(ctx, cfg, databasePool, notificationSender, clock, ids, log)
+	// The API stops owning global periodic work once SYNAPSE_SINGLETON_OWNER=control moves it to the control
+	// worker's leader (#1559 section 4); barriers and per-replica loops stay here either way.
+	apiLoops := apiSingletonLoops(cfg)
+	if databasePool != nil {
+		identityMaintenance, identityErr := identitycompose.New(cfg, databasePool, notificationSender, clock, ids, log)
+		if identityErr != nil {
+			log.Error("identity maintenance initialization failed", "err", identityErr)
+		} else {
+			// topology: id=loop:identity-heartbeat
+			go identityMaintenance.HeartbeatTask()(ctx)
+			if apiLoops["loop:identity-maintenance"] {
+				// topology: id=loop:identity-maintenance
+				go identityMaintenance.CleanupTask()(ctx)
+			}
+			if apiLoops["loop:identity-alert-delivery"] {
+				if alerts := identityMaintenance.AlertTask(); alerts != nil {
+					// topology: id=loop:identity-alert-delivery
+					go alerts(ctx)
+				}
+			}
+		}
+	}
 	if promotionRunner != nil {
 		startupTimeout := cfg.PromotionReconcileInterval
 		if startupTimeout <= 0 {
@@ -3987,8 +4013,10 @@ func main() {
 			log.Warn("promotion reconciliation startup run failed", "err", err)
 		}
 		cancelPromotionStartup()
-		// topology: id=loop:promotion-reconcile
-		go promotionRunner.RunPeriodic(ctx, cfg.PromotionReconcileInterval)
+		if apiLoops["loop:promotion-reconcile"] {
+			// topology: id=loop:promotion-reconcile
+			go promotionRunner.RunPeriodic(ctx, cfg.PromotionReconcileInterval)
+		}
 	}
 	if detectionRunner != nil {
 		startupTimeout := cfg.FleetDetectionReconcileInterval
@@ -4001,8 +4029,10 @@ func main() {
 			log.Warn("detection reconciliation startup run failed", "err", err)
 		}
 		cancelDetectionStartup()
-		// topology: id=loop:detection-reconcile
-		go detectionRunner.RunPeriodic(ctx, cfg.FleetDetectionReconcileInterval)
+		if apiLoops["loop:detection-reconcile"] {
+			// topology: id=loop:detection-reconcile
+			go detectionRunner.RunPeriodic(ctx, cfg.FleetDetectionReconcileInterval)
+		}
 	}
 	if fleetAuditRunner != nil {
 		// Startup recovery first: intentions committed before the last shutdown must reach the audit
@@ -4013,8 +4043,10 @@ func main() {
 			log.Warn("fleet audit reconciliation startup run failed", "err", err)
 		}
 		cancelFleetAuditStartup()
-		// topology: id=loop:fleet-audit-reconcile
-		go fleetAuditRunner.RunPeriodic(ctx, fleetaudit.DefaultInterval)
+		if apiLoops["loop:fleet-audit-reconcile"] {
+			// topology: id=loop:fleet-audit-reconcile
+			go fleetAuditRunner.RunPeriodic(ctx, fleetaudit.DefaultInterval)
+		}
 	}
 	if responseRunner != nil {
 		startupCtx, cancelResponseStartup := context.WithTimeout(ctx, responseuc.DefaultReconciliationInterval)
@@ -4031,11 +4063,15 @@ func main() {
 			}
 			log.Warn("response reconciliation startup run failed", "err", startupErr)
 		}
-		// topology: id=loop:response-reconcile
-		go responseRunner.RunPeriodic(ctx, responseuc.DefaultReconciliationInterval)
+		if apiLoops["loop:response-reconcile"] {
+			// topology: id=loop:response-reconcile
+			go responseRunner.RunPeriodic(ctx, responseuc.DefaultReconciliationInterval)
+		}
 	}
-	// topology: id=loop:approval-sweeper
-	go approvalSvc.RunSweeper(ctx, cfg.ApprovalSweepInterval) // fail-closed HITL approval timeouts for agent + DAST
+	if apiLoops["loop:approval-sweeper"] {
+		// topology: id=loop:approval-sweeper
+		go approvalSvc.RunSweeper(ctx, cfg.ApprovalSweepInterval) // fail-closed HITL approval timeouts for agent + DAST
+	}
 
 	// AI agent orchestration. Off unless SYNAPSE_AGENT_ENABLED.
 	if cfg.AgentEnabled {
@@ -4135,9 +4171,10 @@ func main() {
 	//
 	// It runs on every Postgres deployment, not only the ones that wire a worker. One
 	// stranded row blocks the engagement permanently: scan_jobs_one_running_per_engagement
-	// rejects the next scan with a conflict, and the API is the only process that runs
-	// when synapse-worker is not deployed.
-	if reconRunLock != nil {
+	// rejects the next scan with a conflict, and under SYNAPSE_SINGLETON_OWNER=legacy the API
+	// is the only process that runs when synapse-worker is not deployed. Under control the
+	// control worker's leader sweeps instead. Both sweepers share one gate.
+	if reconRunLock != nil && apiLoops["loop:sca-stale-scan-sweeper"] {
 		// topology: id=loop:sca-stale-scan-sweeper
 		go func() {
 			staleFor := cfg.ScanTimeout + 5*time.Minute
@@ -4186,7 +4223,25 @@ func main() {
 	if cfg.LeaderElectionEnabled && leaderStore == nil {
 		log.Warn("leader election enabled but ignored: it requires Postgres (a single in-memory process is trivially the leader)")
 	}
-	if cfg.LeaderElectionEnabled && leaderStore != nil {
+	// Under control ownership the obligations above run only while a control worker leads its lease, so the
+	// API watches that lease and says so loudly when nobody holds it.
+	if apiLoops["loop:control-owner-watch"] && leaderStore != nil {
+		if reader, ok := leaderStore.(ports.LeaderLeaseReader); ok {
+			resource := cfg.ControlMaintenanceResource()
+			// topology: id=loop:control-owner-watch
+			go leaderuc.WatchLease(ctx, reader, clock, resource, 2*cfg.LeaderTerm, cfg.LeaderTerm, 10*time.Minute, func(held bool) {
+				if held {
+					log.Info("control worker holds the singleton lease", "resource", resource)
+					return
+				}
+				log.Error("no control worker holds the singleton lease; approval timeouts, stale-work reclaim, identity cleanup and fleet audit delivery are not running",
+					"resource", resource, "owner", cfg.SingletonOwner)
+			})
+		}
+	}
+	// The API's elector only gates its vulnerability scheduler; under control ownership that scheduler runs
+	// in the control worker, so the API campaigns for nothing.
+	if cfg.LeaderElectionEnabled && leaderStore != nil && apiLoops["lease:api-elector"] {
 		elector, eerr := leaderuc.NewElector(leaderStore, auditLog, clock, cfg.LeaderResource, ids.NewID().String(), cfg.LeaderTerm, cfg.LeaderRenew)
 		if eerr != nil {
 			log.Error("leader election enabled but misconfigured (require 0 < renew < term/2)", "err", eerr)
@@ -4368,4 +4423,25 @@ func enableAtomicSCACompletion(svc *scauc.Service, pool *pgxpool.Pool, queue por
 		os.Exit(1)
 	}
 	svc.SetAtomicCompletion(postgres.NewTenantTransactionRunner(pool), completer)
+}
+
+// apiSingletonLoops lists, by their row in docs/guide/background-ownership.md, the global periodic loops
+// this API runs under cfg's SYNAPSE_SINGLETON_OWNER. Under control the control worker's leader runs the
+// moved ones and the API watches that worker's lease instead; promotion, detection and response
+// reconciliation stay here under both owners for now.
+func apiSingletonLoops(cfg config.Config) map[string]bool {
+	owns := cfg.SingletonOwner != config.SingletonOwnerControl
+	return map[string]bool{
+		"loop:identity-maintenance":    owns,
+		"loop:identity-alert-delivery": owns,
+		"loop:fleet-audit-reconcile":   owns,
+		"loop:approval-sweeper":        owns,
+		"loop:sca-stale-scan-sweeper":  owns,
+		"loop:recon-stale-run-sweeper": owns,
+		"lease:api-elector":            owns,
+		"loop:control-owner-watch":     !owns,
+		"loop:promotion-reconcile":     true,
+		"loop:detection-reconcile":     true,
+		"loop:response-reconcile":      true,
+	}
 }

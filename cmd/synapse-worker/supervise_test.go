@@ -59,7 +59,7 @@ func TestShutdownResignsTheLeaseOnlyAfterTheGroupStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	stopped := superviseSingletons(ctx, elector, supervisor, 100*time.Millisecond)
+	stopped := superviseSingletons(ctx, elector, supervisor, 100*time.Millisecond, nil)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -90,7 +90,7 @@ func TestSupervisedLeadershipEndsAtTheSafetyMargin(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopped := superviseSingletons(ctx, elector, supervisor, 8*time.Second)
+	stopped := superviseSingletons(ctx, elector, supervisor, 8*time.Second, nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for !elector.IsLeader() {
 		if time.Now().After(deadline) {

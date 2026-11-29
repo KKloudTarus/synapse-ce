@@ -17,7 +17,20 @@ type LeaderStore struct{ pool *pgxpool.Pool }
 // NewLeaderStore constructs the Postgres leader store.
 func NewLeaderStore(pool *pgxpool.Pool) *LeaderStore { return &LeaderStore{pool: pool} }
 
-var _ ports.LeaderStore = (*LeaderStore)(nil)
+var (
+	_ ports.LeaderStore       = (*LeaderStore)(nil)
+	_ ports.LeaderLeaseReader = (*LeaderStore)(nil)
+)
+
+// LeaseHeld reports whether an instance holds resource's lease and its term has not expired by now.
+func (s *LeaderStore) LeaseHeld(ctx context.Context, resource string, now time.Time) (bool, error) {
+	var held bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM leader_leases WHERE resource=$1 AND holder <> '' AND term_expires > $2)`, resource, now).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("read leader lease: %w", err)
+	}
+	return held, nil
+}
 
 // Acquire atomically takes or renews leadership in a single upsert: it takes the lease when the
 // row is absent, already held by holder (renewal), or expired (takeover, which bumps the fence),

@@ -35,7 +35,7 @@ func workerMaintenanceResource(cfg config.Config) string {
 		// The control role campaigns for its own dedicated lease (#1559 section 4). Sharing the legacy
 		// lease would let a leader with a different task set win it. A cutover stops every legacy owner
 		// before it enables control, so the two leases never run the same singleton at once.
-		return cfg.LeaderResource + "-worker-control-maintenance"
+		return cfg.ControlMaintenanceResource()
 	default:
 		return cfg.LeaderResource + "-worker-maintenance"
 	}

@@ -460,6 +460,10 @@ type Config struct {
 	// bearer enrollment exchange. Both are mandatory and distinct for production fleet transport.
 	FleetClientCertHost string
 	FleetEnrollmentHost string
+	// SingletonOwner selects who runs the global periodic work the API used to run (#1559 section 4):
+	// "legacy" (default) keeps it in the API; "control" moves every singleton the control worker can
+	// run there. Promotion, detection and response reconciliation still run in the API under both.
+	SingletonOwner SingletonOwner
 	// LeaderElectionEnabled runs the fenced-lease leader elector (#406). Off by default. Postgres
 	// only (a single in-memory process is trivially the leader). Renewing < Term/2 is enforced.
 	LeaderElectionEnabled bool
@@ -1103,6 +1107,7 @@ func Load() Config {
 		LeaderStopBound:                             getduration("SYNAPSE_LEADER_STOP_BOUND", 5*time.Second),
 		WorkerConcurrency:                           getint("SYNAPSE_WORKER_CONCURRENCY", defaultWorkerConcurrency),
 		WorkerProfile:                               WorkerProfile(normalizeEnv(getenv("SYNAPSE_WORKER_PROFILE", string(WorkerProfileAll)))),
+		SingletonOwner:                              SingletonOwner(normalizeEnv(getenv("SYNAPSE_SINGLETON_OWNER", string(SingletonOwnerLegacy)))),
 		VulnerabilitySchedulerEnabled:               getbool("SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED", false),
 		VulnerabilitySchedulerPollInterval:          getduration("SYNAPSE_VULNERABILITY_SCHEDULER_POLL", time.Minute),
 		VulnerabilitySchedulerStaleAfter:            getduration("SYNAPSE_VULNERABILITY_SCHEDULER_STALE_AFTER", 30*time.Minute),
@@ -1518,6 +1523,67 @@ const (
 	ProcessRoleWorker ProcessRole = "worker"
 	ProcessRoleCLI    ProcessRole = "cli"
 )
+
+// ControlMaintenanceResource is the lease the control worker's singletons run under (#1559 section 4).
+// Under SYNAPSE_SINGLETON_OWNER=control it is a different lease, so holding it proves the worker runs the
+// singletons it took over from the API: the API watches that one, and a control worker still configured
+// for legacy cannot satisfy the watch.
+func (c Config) ControlMaintenanceResource() string {
+	if c.SingletonOwner == SingletonOwnerControl {
+		return c.LeaderResource + "-worker-control-owner"
+	}
+	return c.LeaderResource + "-worker-control-maintenance"
+}
+
+// SingletonOwner names the owner of the global periodic work that predates the control tier.
+type SingletonOwner string
+
+const (
+	// SingletonOwnerLegacy keeps that work where it ran before #1559: in every API replica.
+	SingletonOwnerLegacy SingletonOwner = "legacy"
+	// SingletonOwnerControl moves it to the control worker's leader.
+	SingletonOwnerControl SingletonOwner = "control"
+)
+
+// ValidateSingletonOwner refuses an unknown owner and, with the control owner, the legacy owners that
+// would run the same work a second time: the API's own vulnerability scheduler, and the all,
+// integrations, lifecycle and notifications worker profiles, which a cutover stops before it enables
+// control (the control profile composes their singletons too).
+func (c Config) ValidateSingletonOwner(role ProcessRole) error {
+	switch c.SingletonOwner {
+	case SingletonOwnerLegacy:
+		return nil
+	case SingletonOwnerControl:
+	default:
+		return fmt.Errorf("SYNAPSE_SINGLETON_OWNER must be %q or %q (got %q)", SingletonOwnerLegacy, SingletonOwnerControl, c.SingletonOwner)
+	}
+	// The control owner is a leader elected over PostgreSQL; the API watches its lease, and the approval
+	// sweeper it takes over must enforce a real window.
+	if strings.TrimSpace(c.DBDSN) == "" {
+		return errors.New("SYNAPSE_SINGLETON_OWNER=control requires PostgreSQL (SYNAPSE_DB_DSN): the control worker runs only against it")
+	}
+	if !c.LeaderElectionEnabled {
+		return errors.New("SYNAPSE_SINGLETON_OWNER=control requires SYNAPSE_LEADER_ENABLED=true on the API and the workers")
+	}
+	if c.AgentApprovalTimeout <= 0 {
+		return errors.New("SYNAPSE_SINGLETON_OWNER=control requires a positive SYNAPSE_AGENT_APPROVAL_TIMEOUT, the same on the API and the workers")
+	}
+	// The API no longer builds an elector under control, which used to reject a bad term; its lease watch
+	// and the control worker's elector both run on these values.
+	if c.LeaderTerm <= 0 || c.LeaderRenew <= 0 || c.LeaderRenew >= c.LeaderTerm/2 {
+		return fmt.Errorf("SYNAPSE_SINGLETON_OWNER=control requires 0 < SYNAPSE_LEADER_RENEW < SYNAPSE_LEADER_TERM/2 (term=%s renew=%s)", c.LeaderTerm, c.LeaderRenew)
+	}
+	if role == ProcessRoleAPI && c.VulnerabilitySchedulerEnabled {
+		return errors.New("SYNAPSE_SINGLETON_OWNER=control moves the vulnerability scheduler to the control worker; unset SYNAPSE_VULNERABILITY_SCHEDULER_ENABLED on the API and set SYNAPSE_VULNERABILITY_SYNC_SCHEDULER_INTERVAL on the worker")
+	}
+	if role == ProcessRoleWorker {
+		switch c.WorkerProfile {
+		case WorkerProfileAll, WorkerProfileIntegrations, WorkerProfileLifecycle, WorkerProfileNotifications:
+			return fmt.Errorf("SYNAPSE_SINGLETON_OWNER=control requires the control and execution worker profiles; SYNAPSE_WORKER_PROFILE=%s is a legacy owner of the same singletons", c.WorkerProfile)
+		}
+	}
+	return nil
+}
 
 // WorkerProfile selects the smallest safe composition for a durable worker.
 type WorkerProfile string

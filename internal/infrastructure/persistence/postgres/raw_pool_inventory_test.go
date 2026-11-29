@@ -79,6 +79,7 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"jobqueue.go:Claim":                                            {1, rawTenantEnumerate},
 	"leader_store.go:Acquire":                                      {1, rawLegacyGlobal},
 	"leader_store.go:Resign":                                       {1, rawLegacyGlobal},
+	"leader_store.go:LeaseHeld":                                    {1, rawLegacyGlobal},
 	"notification_source.go:Poll":                                  {1, rawTenantEnumerate},
 	"ownership_execution.go:DispatchOwnership":                     {1, rawTenantEnumerate},
 	"recon_run_repo.go:Get":                                        {1, rawLegacyGlobal},
