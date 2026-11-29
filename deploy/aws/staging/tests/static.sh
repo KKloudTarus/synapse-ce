@@ -57,4 +57,16 @@ grep -Fq 'update-ca-trust extract' worker.tf || fail "AMI must install the pinne
 grep -Fq 'worker_trust_anchor_sha256' worker.tf || fail "AMI must verify the private trust anchor digest"
 grep -Fq 'cidrhost(cidr, 4)' locals.tf || fail "grant NLB output must match the fixed private addresses assigned by Helm"
 
+# Bounded restarts (#1559 section 5, AC14): a worker host reports a persistent local failure through
+# SetInstanceHealth, allowed on the worker group alone, and its bootstrap turns the report on.
+perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_health"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:SetInstanceHealth"\](?:(?!\n  \}).)*?resources\s*=\s*\[aws_autoscaling_group\.worker\.arn\]/s)' worker-iam.tf ||
+  fail "worker health policy must allow only SetInstanceHealth on the worker group"
+if grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' | grep -Fqv 'autoscaling.amazonaws.com'; then
+  fail "no autoscaling action other than SetInstanceHealth may be granted"
+fi
+if grep -Eq 'autoscaling:\*|"autoscaling:Set\*"' ./*.tf; then
+  fail "autoscaling actions must not be wildcarded"
+fi
+grep -Fq 'SYNAPSE_HOST_HEALTH_REPORT=asg' worker.tf || fail "worker user data must enable the ASG health report"
+
 printf '%s\n' 'static security and data-governance checks passed'

@@ -277,6 +277,7 @@ resource "aws_launch_template" "worker" {
     cat >/etc/synapse-worker/bootstrap.env <<'BOOTSTRAP'
     AWS_REGION=${var.aws_region}
     SYNAPSE_WORKER_SECRET_ID=${var.worker_runtime_secret_arn}
+    SYNAPSE_HOST_HEALTH_REPORT=asg
     BOOTSTRAP
     chown root:root /etc/synapse-worker/bootstrap.env
     chmod 0600 /etc/synapse-worker/bootstrap.env

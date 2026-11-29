@@ -9,6 +9,15 @@ if ! getent passwd synapse-worker >/dev/null 2>&1; then
         --home-dir /var/lib/synapse --shell /sbin/nologin synapse-worker
 fi
 
+# synapse-host-unhealthy@.service reads unit state and reports host health as this user.
+if ! getent group synapse-health >/dev/null 2>&1; then
+    groupadd --system synapse-health
+fi
+if ! getent passwd synapse-health >/dev/null 2>&1; then
+    useradd --system --gid synapse-health --no-create-home \
+        --home-dir / --shell /sbin/nologin synapse-health
+fi
+
 install -d -o root -g synapse-worker -m 0750 /etc/synapse-worker
 install -d -o root -g root -m 0755 /run/netns
 install -d -o synapse-worker -g synapse-worker -m 0750 \

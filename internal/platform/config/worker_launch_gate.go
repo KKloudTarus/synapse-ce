@@ -64,6 +64,9 @@ func (c Config) ValidateWorkerLaunchGate() error {
 			return fmt.Errorf("SYNAPSE_WORKER_LAUNCH_UNITS entry %q is not a systemd unit name", unit)
 		}
 	}
+	if err := validateLaunchReadyFile(c.WorkerLaunchReadyFile); err != nil {
+		return err
+	}
 	for _, tool := range c.WorkerLaunchRequiredTools {
 		// A bare name is resolved on PATH, as the sandbox runner resolves the tool when it runs it.
 		if !filepath.IsAbs(tool) && strings.ContainsAny(tool, `/\`) {

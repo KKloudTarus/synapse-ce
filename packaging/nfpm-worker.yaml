@@ -75,6 +75,18 @@ contents:
       mode: 0644
       owner: root
       group: root
+  - src: ./packaging/systemd/synapse-host-unhealthy@.service
+    dst: /usr/lib/systemd/system/synapse-host-unhealthy@.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: ./packaging/scripts/mark-host-unhealthy.sh
+    dst: /usr/libexec/synapse/mark-host-unhealthy
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
   - src: ./packaging/scripts/render-worker-runtime-env.sh
     dst: /usr/libexec/synapse/render-worker-runtime-env
     file_info:

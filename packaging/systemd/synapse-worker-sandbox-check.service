@@ -5,6 +5,9 @@ After=network-online.target synapse-worker-runtime-env.service synapse-egress-br
 Wants=network-online.target
 Requires=synapse-worker-runtime-env.service synapse-egress-broker.service
 Before=synapse-worker.service
+# The helper already waits for delegated cgroup controllers, so a failed suite is a persistent local
+# failure: the worker never starts, and the hook marks the host unhealthy (#1559 section 5, AC14).
+OnFailure=synapse-host-unhealthy@%N.service
 
 [Service]
 Type=oneshot

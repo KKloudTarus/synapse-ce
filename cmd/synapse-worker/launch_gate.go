@@ -18,25 +18,33 @@ type launchGateRunner interface {
 }
 
 // runLaunchGate resolves the gate mode from cfg, wires the production gate around the worker's
-// broker client and enforces it. A configuration error is returned like a failed check.
-func runLaunchGate(ctx context.Context, cfg config.Config, broker launchgate.BrokerProber, log *slog.Logger) error {
+// broker client and enforces it. A configuration error is returned like a failed check. When the
+// gate passed, or the role runs none, it writes the launch ready marker the Helm startupProbe tests.
+// A gate that failed in report mode claims but leaves no marker.
+func runLaunchGate(ctx context.Context, cfg config.Config, broker launchgate.BrokerProber, marker launchReadyMarker, log *slog.Logger) error {
 	mode, err := cfg.ResolveWorkerLaunchGate()
 	if err != nil {
 		return err
 	}
 	gateCtx, cancel := context.WithTimeout(ctx, launchGateTimeout)
 	defer cancel()
-	return enforceLaunchGate(gateCtx, cfg.WorkerProfile, launchgate.New(cfg, mode, broker), log)
+	passed, err := enforceLaunchGate(gateCtx, cfg.WorkerProfile, launchgate.New(cfg, mode, broker), log)
+	if err != nil || !passed {
+		return err
+	}
+	return marker.mark(mode)
 }
 
 // enforceLaunchGate runs the launch gate for a role that claims tool-running kinds (#1559 section 5,
-// AC14) and returns an error when the worker must not claim. It logs one line per check so an
-// operator, or the instance health hook reading the journal, sees which check held the host back.
-// The worker exits non-zero on the error, so systemd or the ASG treats the host as unhealthy.
-func enforceLaunchGate(ctx context.Context, profile config.WorkerProfile, gate launchGateRunner, log *slog.Logger) error {
+// AC14). It returns an error when the worker must not claim, and passed=true only when every check
+// passed or the role runs no gate. It logs one line per check so an operator, or the instance health
+// hook reading the journal, sees which check held the host back. The worker exits with
+// exitLaunchGateFailed on the error, so systemd restarts it within its start limit and a persistent
+// failure marks the host unhealthy.
+func enforceLaunchGate(ctx context.Context, profile config.WorkerProfile, gate launchGateRunner, log *slog.Logger) (passed bool, err error) {
 	if !launchgate.Applies(profile) {
 		log.Info("launch gate skipped: the role claims no tool-running kind", "profile", profile)
-		return nil
+		return true, nil
 	}
 	result := gate.Run(ctx)
 	for _, check := range result.Checks {
@@ -47,12 +55,12 @@ func enforceLaunchGate(ctx context.Context, profile config.WorkerProfile, gate l
 		log.Log(ctx, level, "launch gate check", "check", check.Name, "status", check.Status, "reason", check.Reason, "mode", result.Mode)
 	}
 	if result.Blocks() {
-		return result.Err()
+		return false, result.Err()
 	}
 	if err := result.Err(); err != nil {
 		log.Warn("launch gate failed in report mode; claiming anyway (refused in production)", "err", err)
-		return nil
+		return false, nil
 	}
 	log.Info("launch gate passed; the worker may claim", "mode", result.Mode)
-	return nil
+	return true, nil
 }

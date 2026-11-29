@@ -173,6 +173,17 @@ worker:
   # (60s) and waits SYNAPSE_WORKER_CLEANUP_TIMEOUT (20s) for a cancelled run to stop. The worker refuses
   # to start unless the two add up to less than 85s (90s minus a 5s exit margin), so keep this at 90 or above.
   terminationGracePeriodSeconds: 90
+  # The startupProbe of a tool-running role tests the file the worker writes once its launch gate
+  # passed (SYNAPSE_WORKER_LAUNCH_READY_FILE). The worker removes it at start and writes nothing when a
+  # check fails, report mode included. The file must sit on the synapse-data emptyDir. The budget,
+  # periodSeconds x failureThreshold, must cover the database wait (600s), one database attempt (120s),
+  # the launch gate (180s) and 120s for the rest of startup: a render guard refuses less than 1020s.
+  startupProbe:
+    launchReadyFile: /var/lib/synapse/launch-gate.ready
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    failureThreshold: 120
+    timeoutSeconds: 5
   # Worker role (SYNAPSE_WORKER_PROFILE). `all` keeps today's single worker. `control` claims the
   # data-only kinds and owns every singleton. Every data-only role (control, integrations, lifecycle,
   # notifications) renders without the broker socket, the grant token and the sandbox startup probe, on

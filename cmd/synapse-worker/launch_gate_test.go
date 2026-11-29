@@ -46,23 +46,29 @@ func TestEnforceLaunchGate(t *testing.T) {
 		result  launchgate.Result
 		wantRun bool
 		wantErr string
+		// wantPassed: the gate passed or does not apply, so the ready marker may be written.
+		wantPassed bool
 	}{
-		{"execution passes and claims", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce), true, ""},
-		{"all passes and claims", config.WorkerProfileAll, gateResult(config.LaunchGateEnforce), true, ""},
-		{"failed unit blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckUnits), true, "units: stub"},
-		{"failed broker blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckBroker), true, "broker: stub"},
-		{"failed dependency blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckDependencies), true, "dependencies: stub"},
-		{"failed sandbox blocks", config.WorkerProfileAll, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), true, "sandbox: stub"},
-		{"report mode claims despite a failure", config.WorkerProfileExecution, gateResult(config.LaunchGateReport, launchgate.CheckBroker), true, ""},
-		{"control never runs the gate", config.WorkerProfileControl, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), false, ""},
-		{"notifications never runs the gate", config.WorkerProfileNotifications, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), false, ""},
+		{"execution passes and claims", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce), true, "", true},
+		{"all passes and claims", config.WorkerProfileAll, gateResult(config.LaunchGateEnforce), true, "", true},
+		{"report mode pass is ready", config.WorkerProfileExecution, gateResult(config.LaunchGateReport), true, "", true},
+		{"failed unit blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckUnits), true, "units: stub", false},
+		{"failed broker blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckBroker), true, "broker: stub", false},
+		{"failed dependency blocks", config.WorkerProfileExecution, gateResult(config.LaunchGateEnforce, launchgate.CheckDependencies), true, "dependencies: stub", false},
+		{"failed sandbox blocks", config.WorkerProfileAll, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), true, "sandbox: stub", false},
+		{"report mode claims despite a failure but is not ready", config.WorkerProfileExecution, gateResult(config.LaunchGateReport, launchgate.CheckBroker), true, "", false},
+		{"control never runs the gate", config.WorkerProfileControl, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), false, "", true},
+		{"notifications never runs the gate", config.WorkerProfileNotifications, gateResult(config.LaunchGateEnforce, launchgate.CheckSandbox), false, "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gate := &stubGate{result: tt.result}
-			err := enforceLaunchGate(context.Background(), tt.profile, gate, log)
+			passed, err := enforceLaunchGate(context.Background(), tt.profile, gate, log)
 			if gate.ran != tt.wantRun {
 				t.Fatalf("gate ran = %t, want %t", gate.ran, tt.wantRun)
+			}
+			if passed != tt.wantPassed {
+				t.Fatalf("passed = %t, want %t", passed, tt.wantPassed)
 			}
 			if tt.wantErr == "" {
 				if err != nil {
@@ -85,7 +91,7 @@ func TestLaunchGateRunsBeforeExecutionClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(source)
-	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, log)")
+	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, launchReady, log)")
 	control := strings.Index(src, "if cfg.WorkerProfile == config.WorkerProfileControl {")
 	execution := strings.Index(src, "if cfg.WorkerProfile == config.WorkerProfileExecution {")
 	if gate < 0 || control < 0 || execution < 0 {
@@ -97,7 +103,7 @@ func TestLaunchGateRunsBeforeExecutionClaims(t *testing.T) {
 	if strings.Count(src, "runWorkerRuntime(shutdown") != strings.Count(src[:gate], "runWorkerRuntime(shutdown")+2 {
 		t.Fatal("exactly the execution and all claim loops must start after the launch gate")
 	}
-	if !strings.Contains(src[gate:gate+700], "refusing to claim work\", \"err\", gateErr)\n\t\tos.Exit(1)") {
+	if !strings.Contains(src[gate:gate+700], "refusing to claim work\", \"err\", gateErr)\n\t\tos.Exit(exitLaunchGateFailed)") {
 		t.Fatal("a blocking launch gate result must exit non-zero before claiming")
 	}
 }
@@ -114,19 +120,24 @@ func TestRunLaunchGateProductionCannotSkip(t *testing.T) {
 		name, env, gate string
 		profile         config.WorkerProfile
 		wantErr         string
+		wantMarker      bool
 	}{
-		{"production default enforces a failed broker", "production", "", config.WorkerProfileExecution, "broker: "},
-		{"production refuses report", "production", "report", config.WorkerProfileExecution, "refused in production"},
-		{"misspelled production enforces", "prod", "", config.WorkerProfileAll, "broker: "},
-		{"production control skips", "production", "", config.WorkerProfileControl, ""},
-		{"development report claims", "development", "", config.WorkerProfileExecution, ""},
+		{"production default enforces a failed broker", "production", "", config.WorkerProfileExecution, "broker: ", false},
+		{"production refuses report", "production", "report", config.WorkerProfileExecution, "refused in production", false},
+		{"misspelled production enforces", "prod", "", config.WorkerProfileAll, "broker: ", false},
+		{"production control skips and is ready", "production", "", config.WorkerProfileControl, "", true},
+		{"development report claims without a marker", "development", "", config.WorkerProfileExecution, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SYNAPSE_ENV", tt.env)
 			t.Setenv("SYNAPSE_WORKER_LAUNCH_GATE", tt.gate)
 			t.Setenv("SYNAPSE_WORKER_PROFILE", string(tt.profile))
 			t.Setenv("SYNAPSE_SANDBOX_CHECK_BIN", filepath.Join(t.TempDir(), "absent-sandbox-check"))
-			err := runLaunchGate(context.Background(), config.Load(), downBroker{}, log)
+			marker := launchReadyMarker{path: filepath.Join(t.TempDir(), "launch-gate.ready")}
+			err := runLaunchGate(context.Background(), config.Load(), downBroker{}, marker, log)
+			if _, statErr := os.Stat(marker.path); (statErr == nil) != tt.wantMarker {
+				t.Fatalf("marker present = %t, want %t", statErr == nil, tt.wantMarker)
+			}
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("runLaunchGate() = %v, want nil", err)

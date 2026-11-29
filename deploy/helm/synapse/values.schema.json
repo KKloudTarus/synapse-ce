@@ -528,6 +528,7 @@
         "enabled",
         "replicaCount",
         "terminationGracePeriodSeconds",
+        "startupProbe",
         "profile",
         "resources",
         "nodeSelector",
@@ -548,6 +549,42 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 90
+        },
+        "startupProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "launchReadyFile",
+            "initialDelaySeconds",
+            "periodSeconds",
+            "failureThreshold",
+            "timeoutSeconds"
+          ],
+          "properties": {
+            "launchReadyFile": {
+              "type": "string",
+              "pattern": "^/var/lib/synapse/[A-Za-z0-9_][A-Za-z0-9._-]*$"
+            },
+            "initialDelaySeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "periodSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "failureThreshold": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            }
+          }
         },
         "profile": {
           "type": "string",

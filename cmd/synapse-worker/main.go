@@ -208,6 +208,10 @@ func main() {
 		log.Error("worker launch gate configuration invalid", "err", err)
 		os.Exit(1)
 	}
+	if err := cfg.ValidateWorkerDBWait(); err != nil {
+		log.Error("worker database wait invalid", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateNotificationChannelHealth(); err != nil {
 		log.Error("notification channel health configuration invalid", "err", err)
 		os.Exit(1)
@@ -243,6 +247,13 @@ func main() {
 		log.Error("integration scheduler requires SYNAPSE_LEADER_ENABLED=true")
 		os.Exit(1)
 	}
+	// A ready marker from an earlier start in the same pod must not pass the startupProbe before this
+	// worker's own launch gate ran.
+	launchReady := launchReadyMarker{path: cfg.WorkerLaunchReadyFile}
+	if err := launchReady.clear(); err != nil {
+		log.Error("launch ready marker could not be reset", "err", err)
+		os.Exit(exitLocalFailure)
+	}
 	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// shutdown is the process-wide stop: SIGTERM, or a claim loop whose cancelled run outlived the
@@ -260,38 +271,24 @@ func main() {
 	clock := idgen.SystemClock{}
 	ids := idgen.RandomID{}
 
-	startup, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	if cfg.DBAutoMigrate {
-		migrationStarted := time.Now()
-		if err := postgres.MigrateLocked(startup, cfg.MigrationDSN()); err != nil {
-			log.Error("db migrate failed", "err", err)
-			os.Exit(1)
-		}
-		log.Info("db migrations complete", "duration", time.Since(migrationStarted))
-	} else {
+	if !cfg.DBAutoMigrate {
 		log.Info("db auto-migration disabled; readiness requires current migrations")
 	}
-	pool, err := postgres.ConnectPool(startup, cfg.DBDSN, postgres.PoolConfig{
-		MaxConns: int32(cfg.DBMaxConns), MinConns: int32(cfg.DBMinConns),
-		MaxConnLifetime: cfg.DBMaxConnLifetime, MaxConnIdleTime: cfg.DBMaxConnIdleTime,
-		SIEMCaptureEnabled: &cfg.SIEMEnabled,
-	})
+	// Every worker shares the database, so an outage retries here instead of exiting: a fast exit loop
+	// on every host at once would exhaust each unit's start limit and replace the fleet (#1559 section 5,
+	// AC14). Only a wait that outlasts SYNAPSE_WORKER_DB_WAIT_TIMEOUT exits, with its own status.
+	pool, err := waitForShared(ctx, newDBWait(cfg.WorkerDBWaitTimeout), "database", func(attempt context.Context) (*pgxpool.Pool, error) {
+		return setupDatabase(attempt, cfg, log)
+	}, log)
 	if err != nil {
-		log.Error("db connect failed", "err", err)
-		os.Exit(1)
+		if ctx.Err() != nil {
+			log.Info("worker stopped while waiting for its database; claimed nothing")
+			return
+		}
+		log.Error("database unreachable for the whole startup wait; exiting with the shared-dependency status", "err", err, "status", exitSharedDependency)
+		os.Exit(exitSharedDependency)
 	}
 	defer pool.Close()
-	if !cfg.DBAutoMigrate {
-		if err := postgres.CheckMigrationsReady(startup, pool); err != nil {
-			log.Error("database migrations are not current", "err", err)
-			os.Exit(1)
-		}
-	}
-	if err := postgres.CheckRLSRuntimeRole(startup, pool); err != nil {
-		log.Error("the worker DB role cannot enforce row level security – refusing to serve", "err", err)
-		os.Exit(1)
-	}
 	// Concurrent workers are safe: queue claim fences reject stale deliveries, each run has a
 	// per-run execution lease, and only deployment-global sweepers run under a leader lease.
 
@@ -545,10 +542,18 @@ func main() {
 	var blobStore ports.BlobStore
 	var objectStore ports.ObjectStore
 	if cfg.BlobEndpoint != "" {
-		bs, berr := blob.NewMinIO(context.Background(), blob.Config{Endpoint: cfg.BlobEndpoint, AccessKey: cfg.BlobAccessKey, SecretKey: cfg.BlobSecretKey, Bucket: cfg.BlobBucket, UseSSL: cfg.BlobUseSSL})
+		// The object store is shared by the fleet like the database: an outage waits, then exits with
+		// the shared-dependency status, so it cannot spend every host's start limit at once.
+		bs, berr := waitForShared(ctx, newDBWait(cfg.WorkerDBWaitTimeout), "object store", func(attempt context.Context) (*blob.MinIO, error) {
+			return blob.NewMinIO(attempt, blob.Config{Endpoint: cfg.BlobEndpoint, AccessKey: cfg.BlobAccessKey, SecretKey: cfg.BlobSecretKey, Bucket: cfg.BlobBucket, UseSSL: cfg.BlobUseSSL})
+		}, log)
 		if berr != nil {
-			log.Error("blob store init failed", "err", berr)
-			os.Exit(1)
+			if ctx.Err() != nil {
+				log.Info("worker stopped while waiting for its object store; claimed nothing")
+				return
+			}
+			log.Error("object store unreachable for the whole startup wait; exiting with the shared-dependency status", "err", berr, "status", exitSharedDependency)
+			os.Exit(exitSharedDependency)
 		}
 		blobStore = bs
 		objectStore = bs
@@ -1516,7 +1521,7 @@ func main() {
 
 	// The launch gate (#1559 section 5, AC14) runs after composition and before any claim loop for both
 	// roles that reach this point, execution and all. Data-only roles returned above and never reach it.
-	gateErr := runLaunchGate(ctx, cfg, broker, log)
+	gateErr := runLaunchGate(ctx, cfg, broker, launchReady, log)
 	if ctx.Err() != nil {
 		// SIGTERM arrived while the gate ran; its checks failed because they were cancelled.
 		log.Info("worker stopped during its launch gate; claimed nothing")
@@ -1524,7 +1529,7 @@ func main() {
 	}
 	if gateErr != nil {
 		log.Error("worker failed its launch gate; refusing to claim work", "err", gateErr)
-		os.Exit(1)
+		os.Exit(exitLaunchGateFailed)
 	}
 
 	if cfg.WorkerProfile == config.WorkerProfileExecution {
@@ -1955,4 +1960,35 @@ func waitForLegacyOwners(ctx context.Context, cfg config.Config, store ports.Lea
 	return leaderuc.WaitLeasesFree(ctx, reader, clock, legacyOwnerLeases(cfg), cfg.LeaderTerm, func(held []string) {
 		log.Warn("waiting for legacy singleton owners to stop before campaigning", "held", held)
 	})
+}
+
+// setupDatabase is one attempt at the worker's database startup: migrations when auto-migrate is on,
+// the pool, the migration check when it is off, and the RLS role check. It closes the pool on failure.
+func setupDatabase(ctx context.Context, cfg config.Config, log *slog.Logger) (*pgxpool.Pool, error) {
+	if cfg.DBAutoMigrate {
+		migrationStarted := time.Now()
+		if err := postgres.MigrateLocked(ctx, cfg.MigrationDSN()); err != nil {
+			return nil, fmt.Errorf("db migrate: %w", err)
+		}
+		log.Info("db migrations complete", "duration", time.Since(migrationStarted))
+	}
+	pool, err := postgres.ConnectPool(ctx, cfg.DBDSN, postgres.PoolConfig{
+		MaxConns: int32(cfg.DBMaxConns), MinConns: int32(cfg.DBMinConns),
+		MaxConnLifetime: cfg.DBMaxConnLifetime, MaxConnIdleTime: cfg.DBMaxConnIdleTime,
+		SIEMCaptureEnabled: &cfg.SIEMEnabled,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db connect: %w", withoutDSN(err))
+	}
+	if !cfg.DBAutoMigrate {
+		if err := postgres.CheckMigrationsReady(ctx, pool); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("database migrations are not current: %w", err)
+		}
+	}
+	if err := postgres.CheckRLSRuntimeRole(ctx, pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("the worker DB role cannot enforce row level security: %w", err)
+	}
+	return pool, nil
 }
