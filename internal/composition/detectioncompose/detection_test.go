@@ -1,0 +1,291 @@
+package detectioncompose
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/alerting"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
+	alertinguc "github.com/KKloudTarus/synapse-ce/internal/usecase/alerting"
+	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	correlationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
+	incidentuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+type audit struct{}
+
+func (audit) Record(context.Context, ports.AuditEntry) error     { return nil }
+func (audit) RecordOnce(context.Context, ports.AuditEntry) error { return nil }
+
+type telemetry struct{}
+
+func (telemetry) ResolveTelemetryReferences(context.Context, shared.ID, shared.ID, string, []fleetagent.TelemetryReference) (ports.TelemetryReferenceStatus, error) {
+	return ports.TelemetryReferencesMissing, nil
+}
+
+type tenants []shared.ID
+
+func (t tenants) ListTenantIDs(context.Context) ([]shared.ID, error) { return t, nil }
+
+// acknowledgedProvenance reports one pending detection whose history is already acknowledged, so a
+// reconciliation pass completes it without needing signed agent input.
+type acknowledgedProvenance struct {
+	ports.DetectionProvenanceStore
+	current detectionprovenance.Current
+}
+
+func (p acknowledgedProvenance) ListPending(context.Context) ([]detectionprovenance.Current, error) {
+	return []detectionprovenance.Current{p.current}, nil
+}
+
+func (p acknowledgedProvenance) ListTransitions(context.Context, shared.ID, shared.ID) ([]detectionprovenance.Transition, error) {
+	return []detectionprovenance.Transition{
+		{Kind: detectionprovenance.Received, Status: detectionprovenance.StatusPending},
+		{Kind: detectionprovenance.Acknowledged, Status: detectionprovenance.StatusComplete, EvidenceID: "ev1"},
+	}, nil
+}
+
+type correlator struct {
+	mu          sync.Mutex
+	engagements []shared.ID
+}
+
+func (c *correlator) CorrelateEngagement(_ context.Context, _ string, engagementID shared.ID) (correlationuc.Result, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.engagements = append(c.engagements, engagementID)
+	return correlationuc.Result{}, nil
+}
+
+func ledgerDeps(t *testing.T) LedgerDeps {
+	t.Helper()
+	evidence, err := evidenceuc.NewService(memory.NewEvidenceStore(), blob.NewMemory(), audit{}, idgen.SystemClock{}, idgen.RandomID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return LedgerDeps{
+		Records: memory.NewDetectionRecordStore(),
+		Provenance: acknowledgedProvenance{current: detectionprovenance.Current{
+			TenantID: "t1", EngagementID: "e1", DetectionID: "d1", Status: detectionprovenance.StatusPending,
+		}},
+		Telemetry: telemetry{}, Evidence: evidence, Keys: memory.NewAgentSigningKeyStore(),
+		LegalHolds: memory.NewLegalHoldStore(), Tenants: tenants{"t1"},
+		Audit: audit{}, Clock: idgen.SystemClock{}, IDs: idgen.RandomID{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+// TestNewLedgerRefusesAMissingDependency: each required dependency is checked at composition.
+func TestNewLedgerRefusesAMissingDependency(t *testing.T) {
+	cases := map[string]func(*LedgerDeps){
+		"records":     func(d *LedgerDeps) { d.Records = nil },
+		"provenance":  func(d *LedgerDeps) { d.Provenance = nil },
+		"telemetry":   func(d *LedgerDeps) { d.Telemetry = nil },
+		"evidence":    func(d *LedgerDeps) { d.Evidence = nil },
+		"keys":        func(d *LedgerDeps) { d.Keys = nil },
+		"legal holds": func(d *LedgerDeps) { d.LegalHolds = nil },
+		"tenants":     func(d *LedgerDeps) { d.Tenants = nil },
+		"audit":       func(d *LedgerDeps) { d.Audit = nil },
+		"clock":       func(d *LedgerDeps) { d.Clock = nil },
+		"ids":         func(d *LedgerDeps) { d.IDs = nil },
+		"log":         func(d *LedgerDeps) { d.Log = nil },
+	}
+	for name, drop := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := ledgerDeps(t)
+			drop(&d)
+			if _, err := NewLedger(d); !errors.Is(err, shared.ErrValidation) {
+				t.Fatalf("NewLedger without %s = %v, want ErrValidation", name, err)
+			}
+		})
+	}
+}
+
+// TestLedgerRunnerCorrelatesARepairedDetection: a detection the reconciliation runner completes is
+// folded into incidents by the attached correlator, in the worker as in the API.
+func TestLedgerRunnerCorrelatesARepairedDetection(t *testing.T) {
+	cases := []struct {
+		name string
+		corr *correlator
+		want int
+	}{
+		{name: "with correlation", corr: &correlator{}, want: 1},
+		{name: "without correlation", corr: nil, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ledgerDeps(t)
+			if tc.corr != nil {
+				d.Correlator = tc.corr
+			}
+			ledger, err := NewLedger(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.Runner.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			ledger.Service.WaitCorrelation()
+			if tc.corr == nil {
+				return
+			}
+			tc.corr.mu.Lock()
+			defer tc.corr.mu.Unlock()
+			if len(tc.corr.engagements) != tc.want || tc.corr.engagements[0] != "e1" {
+				t.Fatalf("correlated engagements = %v, want [e1]", tc.corr.engagements)
+			}
+		})
+	}
+}
+
+// TestLedgerHonoursALegalHold: the composed ledger consults the legal hold before an erasure, so a held
+// engagement's detections cannot be purged.
+func TestLedgerHonoursALegalHold(t *testing.T) {
+	ledger, err := NewLedger(ledgerDeps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := shared.WithTenant(context.Background(), "t1")
+	if _, err := ledger.LegalHolds.Place(ctx, "human:dpo", "e1", "litigation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Service.Purge(ctx, "e1", "human:dpo", "erasure request"); !errors.Is(err, shared.ErrForbidden) {
+		t.Fatalf("purge under a legal hold = %v, want ErrForbidden", err)
+	}
+}
+
+// TestAlertsFollowsTheWebhookSetting: no webhook means no notifier, and an invalid one fails composition.
+func TestAlertsFollowsTheWebhookSetting(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cases := []struct {
+		name    string
+		url     string
+		wantSvc bool
+		wantErr bool
+	}{
+		{name: "unset", url: ""},
+		{name: "valid", url: "https://alerts.example.com/hook", wantSvc: true},
+		{name: "plain http to a remote host", url: "http://alerts.example.com/hook", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{AlertWebhookURL: tc.url, AlertWebhookSecret: "0123456789abcdef0123456789abcdef", AlertMinSeverity: "high"}
+			svc, err := Alerts(cfg, audit{}, idgen.SystemClock{}, idgen.RandomID{}, log)
+			if (err != nil) != tc.wantErr || (svc != nil) != tc.wantSvc {
+				t.Fatalf("Alerts(%q) = %v, %v; want service=%v error=%v", tc.url, svc, err, tc.wantSvc, tc.wantErr)
+			}
+		})
+	}
+}
+
+type sink struct{ delivered int }
+
+func (*sink) Name() string { return "test" }
+func (s *sink) Deliver(context.Context, alerting.Alert) error {
+	s.delivered++
+	return nil
+}
+
+type alertAudit struct{ actions []string }
+
+func (a *alertAudit) Record(_ context.Context, e ports.AuditEntry) error {
+	a.actions = append(a.actions, e.Action)
+	return nil
+}
+
+type transactions struct{ runs int }
+
+func (t *transactions) Run(ctx context.Context, _ shared.ID, fn func(context.Context) error) error {
+	t.runs++
+	return fn(ctx)
+}
+
+// TestNewCorrelatorAttachesTheNotifierAndTransactions: a created incident reaches the alert service and
+// each consume page commits through the transaction runner, when the API or the worker passes them.
+func TestNewCorrelatorAttachesTheNotifierAndTransactions(t *testing.T) {
+	cases := []struct {
+		name     string
+		optional bool
+	}{
+		{name: "with notifier and transactions", optional: true},
+		{name: "without them"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := shared.WithTenant(context.Background(), "t1")
+			records := memory.NewDetectionRecordStore()
+			observed := time.Now().UTC().Add(-time.Hour)
+			rule, ok := detection.Lookup("det.process_enumeration")
+			if !ok {
+				t.Fatal("missing detection rule fixture")
+			}
+			detected, err := detection.NewDetection(rule, "host-1", "agent-1", []detection.Event{{Class: detection.ClassProcess, At: observed, Host: "host-1", Process: &detection.ProcessEvent{PID: 1, Comm: "ps", Path: "/usr/bin/ps"}}}, observed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := records.AppendDetection(ctx, detection.Record{
+				ID: "d1", TenantID: "t1", EngagementID: "e1", AssetID: "asset-1", AgentID: "agent-1", EvidenceID: "ev1", RecordedAt: observed, Detection: detected,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			incidents, err := incidentuc.NewService(memory.NewIncidentEventStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliveries, audits, tx := &sink{}, &alertAudit{}, &transactions{}
+			d := CorrelatorDeps{
+				Detections: records, Provenance: memory.NewDetectionProvenanceStore(), Timeline: memory.NewEndpointTimelineStore(),
+				State: memory.NewCorrelationStateStore(), Incidents: incidents, Audit: audit{}, Clock: idgen.SystemClock{},
+			}
+			var notifier *alertinguc.Service
+			if tc.optional {
+				notifier, err = alertinguc.NewService([]ports.AlertSink{deliveries}, alerting.Rule{MinSeverity: shared.SeverityLow}, audits, idgen.SystemClock{}, idgen.RandomID{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Notifier, d.Transactions = notifier, tx
+			}
+			cfg := config.Config{FleetCorrelationWindow: time.Hour, FleetCorrelationAllowedLateness: time.Minute, FleetCorrelationMaxPerIncident: 50}
+			corr, err := NewCorrelator(cfg, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			created := 0
+			for range 32 {
+				res, err := corr.CorrelateEngagement(ctx, "system:test", "e1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				created += len(res.Created)
+				if res.Phase == "" && !res.HasMore {
+					break
+				}
+			}
+			if created == 0 {
+				t.Fatal("correlation created no incident from the seeded detection")
+			}
+			if !tc.optional {
+				return
+			}
+			notifier.Flush() // delivery is asynchronous
+			if tx.runs == 0 {
+				t.Fatal("correlation never committed through the transaction runner")
+			}
+			if deliveries.delivered == 0 {
+				t.Fatalf("the created incident never reached the alert sink; alert audit: %v", audits.actions)
+			}
+		})
+	}
+}

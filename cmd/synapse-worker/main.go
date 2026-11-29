@@ -556,6 +556,7 @@ func main() {
 		log.Error("evidence service init failed", "err", err)
 		os.Exit(1)
 	}
+	evidenceService.SetLogger(log)
 	if cfg.NotificationEnabled {
 		if err := evidenceService.SetNotifications(postgres.NewTenantTransactionRunner(pool), postgres.NewNotificationOutbox(pool), postgres.NewNotificationLifecycleFactsReader(pool)); err != nil {
 			log.Error("evidence notification producers init failed", "err", err)
@@ -990,7 +991,7 @@ func main() {
 			maintenance = append(maintenance, sweep)
 		}
 		if cfg.SingletonOwner == config.SingletonOwnerControl {
-			moved, movedErr := newAPISingletons(cfg, pool, repo, queue, notificationSender, auditLog, clock, ids, approvalComposed, log)
+			moved, movedErr := newAPISingletons(cfg, pool, repo, queue, notificationSender, evidenceService, auditLog, clock, ids, approvalComposed, log)
 			if movedErr != nil {
 				log.Error("control ownership of the API singletons failed to initialize", "err", movedErr)
 				os.Exit(1)
@@ -1007,7 +1008,18 @@ func main() {
 				// topology: id=loop:approval-sweeper
 				maintenance = append(maintenance, moved.approvalSweep)
 			}
-			log.Info("control owns the API singletons", "owner", cfg.SingletonOwner)
+			if moved.promotionReconcile != nil {
+				// topology: id=loop:promotion-reconcile
+				maintenance = append(maintenance, moved.promotionReconcile)
+			}
+			if moved.detectionReconcile != nil {
+				// topology: id=loop:detection-reconcile
+				maintenance = append(maintenance, moved.detectionReconcile)
+			}
+			log.Info("control owns the API singletons", "owner", cfg.SingletonOwner, "promotion_reconcile", moved.promotionReconcile != nil, "detection_reconcile", moved.detectionReconcile != nil)
+			for _, gap := range reconcilerGaps(moved) {
+				log.Warn(gap)
+			}
 		}
 		reconSweeper, sweeperErr := dispatchOnlyReconSweeper(cfg, pool, repo, evidenceService, auditLog, clock, ids)
 		if sweeperErr != nil {

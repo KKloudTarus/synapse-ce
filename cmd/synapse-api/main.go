@@ -35,28 +35,26 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/httpapi"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/notificationbuiltin"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/ticketruntime"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/alerting"
 	ap "github.com/KKloudTarus/synapse-ce/internal/domain/attackpath"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/consolelink"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	integrationdom "github.com/KKloudTarus/synapse-ce/internal/domain/integration"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/offensivepolicy"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/riskassessment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/siem"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/symbolcanon"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/taint"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityreconcile"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/acquire"
-	alertwebhook "github.com/KKloudTarus/synapse-ce/internal/infrastructure/alertsink/webhook"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastengine"
@@ -133,7 +131,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/platform/worksign"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
 	aitriagereviewuc "github.com/KKloudTarus/synapse-ce/internal/usecase/aitriagereviewuc"
-	alertinguc "github.com/KKloudTarus/synapse-ce/internal/usecase/alerting"
 	analysisuc "github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/approval"
 	comparisonuc "github.com/KKloudTarus/synapse-ce/internal/usecase/assessmentcomparison"
@@ -167,8 +164,6 @@ import (
 	exportuc "github.com/KKloudTarus/synapse-ce/internal/usecase/export"
 	lineageuc "github.com/KKloudTarus/synapse-ce/internal/usecase/findinglineage"
 	findingsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/findings"
-	baselineuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/baselineuc"
-	behaviorbaseline "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/behaviorbaseline"
 	clusterinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/clusterinventory"
 	correlationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 	coverageuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/coverage"
@@ -176,22 +171,18 @@ import (
 	desired "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/desired"
 	detectledger "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
 	endpointstate "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/endpointstate"
-	exposurereader "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/exposurereader"
-	exposureuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/exposureuc"
 	fleetaudit "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/fleetaudit"
 	hostinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/hostinventory"
 	hostvulnuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/hostvuln"
 	incidenttriage "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidenttriage"
 	incidentuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
 	keyregistry "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/keyregistry"
-	legalholduc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/legalholduc"
 	privacyexport "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/privacyexport"
 	privacypolicy "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/privacypolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/processreport"
 	responseobserveruc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/responseobserver"
 	responseverificationingest "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/responseverificationingest"
 	retrohunt "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/retrohunt"
-	riskscorebridge "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/riskscorebridge"
 	riskscoreuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/riskscoreuc"
 	runtimeevidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/runtimeevidence"
 	telemetryingest "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/telemetryingest"
@@ -2649,55 +2640,24 @@ func main() {
 		router.SetThreatModel(tmSvc)
 	}
 	var judgmentSvc *analysisuc.Service                   // shared by the HTTP verify/accept routes + the agent propose tool
-	var promotionEval *promotionuc.Evaluator              // optional source-signal reevaluator; proposes only
 	var promotionRunner *promotionuc.ReconciliationRunner // server-only promotion recovery
 	if cfg.JudgmentsEnabled {                             // AI judgment lifecycle (verify/accept/list); on by default
-		svc, aerr := analysisuc.NewService(judgmentStore, evidenceService, auditLog, clock, ids)
-		if aerr != nil {
-			log.Error("analysis (judgment) service init failed", "err", aerr)
-			os.Exit(1)
-		}
-		judgmentSvc = svc
-		judgmentSvc.SetThreatRecorder(findingsService) // a ratified threat auto-emits a Kind=threat finding
-		judgmentSvc.SetSASTRecorder(findingsService)   // a confirmed CapSAST (taint) judgment auto-emits a Kind=sast finding
-		judgmentSvc.SetDASTRecorder(findingsService)   // a RUNTIME-confirmed CapSAST judgment auto-emits a Kind=dast finding (via VerifyRuntime)
-		promotionRecorder, perr := promotionuc.NewConfirmedRecorder(evidenceService, promotionStore, findingRepo, repo, auditLog, clock)
-		if perr != nil {
-			log.Error("promotion recorder init failed", "err", perr)
-			os.Exit(1)
-		}
-		judgmentSvc.SetPromotionRecorder(promotionRecorder)
-		promotionReconciler, perr := promotionuc.NewReconciler(judgmentStore, promotionStore, promotionRecorder, auditLog, clock)
-		if perr != nil {
-			log.Error("promotion reconciler init failed", "err", perr)
-			os.Exit(1)
-		}
-		promotionEval, perr = promotionuc.NewEvaluator(judgmentSvc, findingRepo, judgmentStore, attackPathStore, assetStore, detectionRecordStore, repo, promotionStore, clock, auditLog)
-		if perr != nil {
-			log.Error("promotion evaluator init failed", "err", perr)
-			os.Exit(1)
-		}
 		promotionScopes, ok := repo.(ports.PromotionReconciliationScopeReader)
 		if !ok {
 			log.Error("promotion reconciliation scope reader is not configured")
 			os.Exit(1)
 		}
-		promotionRunner, perr = promotionuc.NewReconciliationRunner(promotionScopes, promotionEval, promotionReconciler, log)
+		// The control worker composes the same graph when it owns the periodic reconciliation (#1559).
+		promotionGraph, perr := promotioncompose.New(promotioncompose.Deps{
+			Judgments: judgmentStore, Evidence: evidenceService, Findings: findingsService, Promotions: promotionStore,
+			FindingRepo: findingRepo, Engagements: repo, Scopes: promotionScopes, AttackPaths: attackPathStore,
+			Assets: assetStore, Detections: detectionRecordStore, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
+		})
 		if perr != nil {
-			log.Error("promotion reconciliation runner init failed", "err", perr)
+			log.Error("judgment and promotion init failed", "err", perr)
 			os.Exit(1)
 		}
-		judgmentAuditStore, ok := judgmentStore.(ports.JudgmentAuditStore)
-		if !ok {
-			log.Error("judgment audit outbox is not configured")
-			os.Exit(1)
-		}
-		governanceReconciler, gerr := analysisuc.NewGovernanceReconciler(judgmentAuditStore, auditLog)
-		if gerr != nil {
-			log.Error("judgment governance reconciler init failed", "err", gerr)
-			os.Exit(1)
-		}
-		promotionRunner.SetGovernanceReconciler(governanceReconciler)
+		judgmentSvc, promotionRunner = promotionGraph.Judgments, promotionGraph.Runner
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the
 		// agent's model, a distinct verifier independently scores each proposed gated judgment and seals a
@@ -2844,23 +2804,14 @@ func main() {
 	// Deprecated (#1347): tenant notification rules for incident.created are delivered by the worker's
 	// notification framework whether or not this webhook is set, so both paths deliver while it is
 	// configured. It stays as a compatibility path until alertinguc.LegacyWebhookRemovalRelease.
-	var alertSvc *alertinguc.Service
-	if cfg.AlertWebhookURL != "" {
-		alertinguc.WarnLegacyWebhookDeprecated(log, true)
-		rule := alerting.Rule{MinSeverity: shared.Severity(strings.ToLower(strings.TrimSpace(cfg.AlertMinSeverity)))}
-		sink, aerr := alertwebhook.New(cfg.AlertWebhookURL, cfg.AlertWebhookSecret, 10*time.Second, cfg.AlertWebhookAllowPrivate, cfg.AlertWebhookAllowUnsigned)
-		if aerr != nil {
-			log.Error("alert webhook init failed (SYNAPSE_ALERT_WEBHOOK_URL / SYNAPSE_ALERT_WEBHOOK_SECRET)", "err", aerr)
-			os.Exit(1)
-		}
-		var aerr2 error
-		alertSvc, aerr2 = alertinguc.NewService([]ports.AlertSink{sink}, rule, auditLog, clock, ids)
-		if aerr2 != nil {
-			log.Error("alerting init failed (SYNAPSE_ALERT_MIN_SEVERITY)", "err", aerr2)
-			os.Exit(1)
-		}
+	alertSvc, alertErr := detectioncompose.Alerts(cfg, auditLog, clock, ids, log)
+	if alertErr != nil {
+		log.Error("operator alerting init failed", "err", alertErr)
+		os.Exit(1)
+	}
+	if alertSvc != nil {
 		router.SetAlerts(alertSvc)
-		log.Info("operator alerting ENABLED (signed webhook; POST /api/v1/alerts/test sends a test alert)", "min_severity", rule.MinSeverity)
+		log.Info("operator alerting ENABLED (signed webhook; POST /api/v1/alerts/test sends a test alert)", "min_severity", strings.ToLower(strings.TrimSpace(cfg.AlertMinSeverity)))
 	}
 	var incidentCorrelator *correlationuc.Service
 	if cfg.FleetAssetsEnabled {
@@ -3109,22 +3060,13 @@ func main() {
 		// Behavioral baseline (#594 D): learn each asset's normal running-process profile at report time and
 		// score the current profile read-only at risk-assessment time (the assembler's Behavior factor). It
 		// is the ONLY place a behavior anomaly becomes a risk factor, and stays a factor (never sets Risk).
-		baselineSvc, blErr := baselineuc.NewService(baselineStore, auditLog, func() time.Time { return clock.Now().UTC() }, baselineuc.DefaultPolicy())
-		if blErr != nil {
-			log.Error("behavioral baseline service init failed", "err", blErr)
-			os.Exit(1)
-		}
 		// Fold the host's recent per-class detection rate into the behavior baseline (#822): the detection
 		// ledger already stores each detection with its asset and telemetry class, so the network,
 		// privilege and file features the process snapshot cannot carry are read from it. Optional: a
 		// detection store that does not implement the reader (or none) leaves those features at 0.
-		var detRates behaviorbaseline.DetectionRates
-		if dr, ok := detectionRecordStore.(behaviorbaseline.DetectionRates); ok {
-			detRates = dr
-		}
-		behaviorSvc, bhErr := behaviorbaseline.NewService(baselineSvc, endpointProcessStore, detRates, func() time.Time { return clock.Now().UTC() }, 0)
+		behaviorSvc, bhErr := detectioncompose.Behavior(baselineStore, endpointProcessStore, detectionRecordStore, auditLog, clock)
 		if bhErr != nil {
-			log.Error("behavior-baseline producer init failed", "err", bhErr)
+			log.Error("behavioral baseline init failed", "err", bhErr)
 			os.Exit(1)
 		}
 		router.SetEndpointProcesses(endpointProcessStore) // #594 B5: running-process report/read + Exposure running-vs-installed
@@ -3192,41 +3134,12 @@ func main() {
 			// Exposure is the real X5 producer; Behavior/Coverage abstain honestly until their producers
 			// (baselineuc / coveragewindow) are wired — an abstaining factor contributes 0 and records its
 			// reason in the CoverageVector, never fabricating risk. incidentSvc satisfies the IncidentStore.
-			scorer, serr := riskassessment.NewScorer(riskassessment.DefaultPolicy())
-			if serr != nil {
-				log.Error("tri-score scorer init failed", "err", serr)
-				os.Exit(1)
-			}
-			// Exposure (X5, #634): the real producer over the SCA stores. When the component inventory
-			// exposes ListCurrentComponentsByEngagement, wire the RUNNING-vs-installed reader (B5): it marks
-			// which vulnerable components are actually running (endpointProcessStore) so exposure reflects
-			// runtime reachability, not just installed presence. Otherwise fall back to installed-only, which
-			// records that running-vs-installed precision is limited (an honest coverage note, never a Risk
-			// discount).
-			var exposureReader *exposurereader.Reader
-			var xrerr error
-			if componentLister, ok := vulnerabilityInventory.(exposurereader.ComponentLister); ok {
-				exposureReader, xrerr = exposurereader.NewReaderWithRuntime(businessAssetStore, repo, vulnerabilityOccurrences, vulnerabilityAssessments, endpointProcessStore, componentLister)
-				log.Info("exposure: running-vs-installed ENABLED (B5 process store + component inventory)")
-			} else {
-				exposureReader, xrerr = exposurereader.NewReader(businessAssetStore, repo, vulnerabilityOccurrences, vulnerabilityAssessments)
-			}
-			if xrerr != nil {
-				log.Error("exposure reader init failed", "err", xrerr)
-				os.Exit(1)
-			}
-			exposureSvc, xerr := exposureuc.NewService(exposureReader)
-			if xerr != nil {
-				log.Error("exposure service init failed", "err", xerr)
-				os.Exit(1)
-			}
-			assembler, aerr := riskscoreuc.NewService(
-				incidentSvc,
-				riskscorebridge.NewExposure(exposureSvc),
-				riskscorebridge.NewBehavior(behaviorSvc),
-				riskscorebridge.NewCoverage(coverageWindowStore),
-				scorer, auditLog, ids, func() time.Time { return clock.Now().UTC() },
-			)
+			assembler, aerr := detectioncompose.TriScore(detectioncompose.TriScoreDeps{
+				Incidents: incidentSvc, Behavior: behaviorSvc, Coverage: coverageWindowStore,
+				Memberships: businessAssetStore, Contexts: repo, Occurrences: vulnerabilityOccurrences,
+				Risk: vulnerabilityAssessments, Processes: endpointProcessStore, Components: vulnerabilityInventory,
+				Audit: auditLog, IDs: ids, Clock: clock, Log: log,
+			})
 			if aerr != nil {
 				log.Error("tri-score assembler init failed", "err", aerr)
 				os.Exit(1)
@@ -3239,20 +3152,14 @@ func main() {
 			// Correlation orchestration (#594 C2/C3): fold an engagement's sealed detections into incidents,
 			// and — when tri-score is enabled — auto-score each freshly created incident. This is the caller
 			// that turns detection ingest → incident → risk into a running pipeline.
-			var reassessor correlationuc.RiskReassessor
-			if triScore != nil {
-				reassessor = triScore
-			}
-			corr, cerr := correlationuc.NewService(detectionRecordStore, detectionProvenanceStore, endpointTimelineStore, correlationStateStore, incidentSvc, reassessor, correlation.Config{Window: cfg.FleetCorrelationWindow, AllowedLateness: cfg.FleetCorrelationAllowedLateness, MaxPerIncident: cfg.FleetCorrelationMaxPerIncident, PageSize: cfg.FleetCorrelationPageSize, MaxActiveSessions: cfg.FleetCorrelationMaxActiveSessions, MaxTimelineRefsPerDetection: cfg.FleetCorrelationMaxTimelineRefsPerDetection, MaxTimelineRefsPerPage: cfg.FleetCorrelationMaxTimelineRefsPerPage}, auditLog, func() time.Time { return clock.Now().UTC() })
+			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
+				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
+				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore, Notifier: alertSvc,
+				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock,
+			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)
 				os.Exit(1)
-			}
-			if alertSvc != nil {
-				corr.SetNotifier(alertSvc)
-			}
-			if vulnerabilityTransactions != nil {
-				corr.SetTransactionRunner(vulnerabilityTransactions)
 			}
 			incidentCorrelator = corr
 			router.SetIncidentCorrelator(corr)
@@ -3496,40 +3403,27 @@ func main() {
 		// the first link, never a second); VerifyChainError translates evidence.Verify's Intact=false into an
 		// ErrChainBroken-wrapping error. Gated by its own flag; requires the A0.2 key registry above.
 		if cfg.FleetDetectionIngestEnabled {
-			sealOnce := func(ctx context.Context, engagementID shared.ID, kind, idempotencyKey string, content []byte, createdBy string) (shared.ID, error) {
-				ev, serr := evidenceService.SealOnce(ctx, engagementID, kind, idempotencyKey, content, createdBy)
-				if serr != nil {
-					return "", serr
-				}
-				return ev.ID, nil
-			}
-			verifyChain := func(ctx context.Context, engagementID shared.ID) error {
-				return evidenceService.VerifyChainError(ctx, engagementID)
-			}
-			chainBridge, cberr := detectledger.NewEvidenceChainBridge(sealOnce, verifyChain)
-			if cberr != nil {
-				log.Error("fleet detection ingest chain bridge init failed", "err", cberr)
+			tenantStore, ok := repo.(ports.DetectionReconciliationTenantStore)
+			if !ok {
+				log.Error("fleet detection ingest requires tenant enumeration for provenance reconciliation")
 				os.Exit(1)
 			}
-			// retention 0 = keep the projection forever; the evidence chain is always permanent regardless.
-			var derr error
-			detectSvc, derr = detectledger.NewServiceWithProvenance(detectionRecordStore, detectionProvenanceStore, observerAwareBindings, chainBridge, agentSigningKeyStore, auditLog, clock, ids, 0)
+			// Correlate on ingest: the batch that seals new detections folds them into incidents at once.
+			// The control worker composes the same ledger when it owns the periodic repair (#1559).
+			var correlator detectioncompose.Correlator
+			if incidentCorrelator != nil {
+				correlator = incidentCorrelator
+			}
+			ledger, derr := detectioncompose.NewLedger(detectioncompose.LedgerDeps{
+				Records: detectionRecordStore, Provenance: detectionProvenanceStore, Telemetry: observerAwareBindings,
+				Evidence: evidenceService, Keys: agentSigningKeyStore, LegalHolds: legalHoldStore, Tenants: tenantStore,
+				Correlator: correlator, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
+			})
 			if derr != nil {
 				log.Error("fleet detection ingest init failed", "err", derr)
 				os.Exit(1)
 			}
-			if incidentCorrelator != nil {
-				// Correlate on ingest: the batch that seals new detections folds them into incidents at once.
-				corr := incidentCorrelator
-				detectSvc.SetCorrelator(func(ctx context.Context, actor string, engagementID shared.ID) (detectledger.CorrelationProgress, error) {
-					res, err := corr.CorrelateEngagement(ctx, actor, engagementID)
-					return detectledger.CorrelationProgress{
-						Created: len(res.Created),
-						Phase:   string(res.Phase),
-						HasMore: res.HasMore,
-					}, err
-				})
-			}
+			detectSvc, detectionRunner = ledger.Service, ledger.Runner
 			router.SetFleetDetectionIngest(detectSvc)
 			if telemetrySvc != nil {
 				telemetrySvc.SetDetectionReconciler(detectSvc)
@@ -3539,13 +3433,8 @@ func main() {
 			// dashboard tab, and no composition root ever built them, so the Data Governance tab could
 			// only report the feature as switched off. They ride the detection ledger because that is
 			// the data they govern.
-			legalHoldSvc, lherr := legalholduc.NewService(legalHoldStore, auditLog, clock.Now)
-			if lherr != nil {
-				log.Error("legal-hold service init failed", "err", lherr)
-				os.Exit(1)
-			}
 			// Retention expiry and erasure both consult the hold before deleting, fail-closed.
-			detectSvc.SetLegalHoldChecker(legalHoldSvc)
+			legalHoldSvc := ledger.LegalHolds
 			router.SetLegalHolds(legalHoldSvc)
 			router.SetDataPurge(detectSvc)
 			privacyExportSvc, peerr := privacyexport.NewService(detectionRecordStore, legalHoldSvc, auditLog, clock.Now)
@@ -3555,17 +3444,6 @@ func main() {
 			}
 			router.SetPrivacyExport(privacyExportSvc)
 			log.Info("data governance ENABLED (legal hold, subject-access export, on-demand erasure)")
-
-			tenantStore, ok := repo.(ports.DetectionReconciliationTenantStore)
-			if !ok {
-				log.Error("fleet detection ingest requires tenant enumeration for provenance reconciliation")
-				os.Exit(1)
-			}
-			detectionRunner, derr = detectledger.NewReconciliationRunner(tenantStore, detectSvc, log)
-			if derr != nil {
-				log.Error("fleet detection reconciliation init failed", "err", derr)
-				os.Exit(1)
-			}
 			if cfg.DBDSN != "" {
 				log.Info("fleet detection ingest ENABLED (durable; server-side identity/key/content verification, sealed once into the evidence chain)")
 			} else {
@@ -4427,8 +4305,8 @@ func enableAtomicSCACompletion(svc *scauc.Service, pool *pgxpool.Pool, queue por
 
 // apiSingletonLoops lists, by their row in docs/guide/background-ownership.md, the global periodic loops
 // this API runs under cfg's SYNAPSE_SINGLETON_OWNER. Under control the control worker's leader runs the
-// moved ones and the API watches that worker's lease instead; promotion, detection and response
-// reconciliation stay here under both owners for now.
+// moved ones and the API watches that worker's lease instead. The promotion and detection startup
+// barriers stay here under both owners; response reconciliation stays here entirely for now.
 func apiSingletonLoops(cfg config.Config) map[string]bool {
 	owns := cfg.SingletonOwner != config.SingletonOwnerControl
 	return map[string]bool{
@@ -4440,8 +4318,8 @@ func apiSingletonLoops(cfg config.Config) map[string]bool {
 		"loop:recon-stale-run-sweeper": owns,
 		"lease:api-elector":            owns,
 		"loop:control-owner-watch":     !owns,
-		"loop:promotion-reconcile":     true,
-		"loop:detection-reconcile":     true,
+		"loop:promotion-reconcile":     owns,
+		"loop:detection-reconcile":     owns,
 		"loop:response-reconcile":      true,
 	}
 }
