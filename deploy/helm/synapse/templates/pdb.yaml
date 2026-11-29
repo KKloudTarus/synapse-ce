@@ -23,3 +23,20 @@ spec:
     matchLabels:
       {{- include "synapse.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: web
+{{- if and (include "synapse.workerRendered" .) (include "synapse.workerDataOnly" .) (gt (int .Values.worker.replicaCount) 1) }}
+---
+# The control-background tier keeps one replica through a voluntary disruption, so queue consumers
+# continue and the singleton lease has a standby to fail over to.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "synapse.fullname" . }}-worker
+  labels:
+    {{- include "synapse.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "synapse.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+{{- end }}

@@ -8,10 +8,31 @@ fullnameOverride: ""
 execution:
   mode: controlPlaneOnly
 
+# The all-in-one image (deploy/Dockerfile --target production): API, worker, migrator, egress broker,
+# sandbox helpers and pinned scanners. The in-cluster execution worker (execution.mode=inClusterBroker
+# with a tool-running worker.profile) runs from it, and so does every control workload while
+# controlImage below is unset.
 image:
   repository: ghcr.io/kkloudtarus/synapse
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   pullPolicy: IfNotPresent
+
+# The control image (deploy/Dockerfile --target control, published as synapse-control, #1559 section 6):
+# API, worker, migrator and the trusted backfill/restore utilities, with no egress broker, sandbox
+# helper, bubblewrap or scanner. When digest (or a dev tag) is set, the API, a data-only worker and the
+# migration Job run from it. Empty keeps them on `image`, so an existing install changes no image until
+# it opts in. Pin the digest published with the same release as `image`.
+controlImage:
+  repository: ghcr.io/kkloudtarus/synapse-control
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Owner of the global periodic work the API ran before the control tier (SYNAPSE_SINGLETON_OWNER).
+# `legacy` keeps it in every API replica. `control` moves it to the control worker's leader and requires
+# execution.mode=externalNative with worker.enabled=true and worker.profile=control in this release; every native or in-cluster worker
+# must then run the `execution` profile with SYNAPSE_SINGLETON_OWNER=control. Follow the cutover order
+# in docs/guide/deployment.md ("Control image and role cutover") before switching.
+singletonOwner: legacy
 
 web:
   # nginx writes only its PID and small client bodies to /tmp.
@@ -108,9 +129,15 @@ api:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "2", memory: 2Gi}
+  # Connection budget per API pod (SYNAPSE_DB_MAX_CONNS). 0 keeps the binary default of 32. Size the
+  # database for api.replicaCount x maxConns, plus 2 halt-writer connections per API pod, plus every
+  # worker's budget.
+  database:
+    maxConns: 0
 
-# Agent fleet and live response are opt-in. The response signer remains API-only and is mounted
-# from an existing Secret only when live response is explicitly enabled.
+# Agent fleet and live response are opt-in. The response signer is mounted from an existing Secret
+# only when live response is explicitly enabled: into the API, and under singletonOwner=control also
+# into the control worker together with the fleet signer key.
 fleet:
   enabled: false
   assetsEnabled: false
@@ -165,7 +192,9 @@ worker:
   scratch:
     tmpSizeLimit: 4Gi
     dataSizeLimit: 1Gi
-  # Disable this Deployment when execution workers run on the hardened external EC2 tier.
+  # execution.mode=inClusterBroker always renders this Deployment. externalNative renders it only when
+  # enabled is true and profile is a data-only role (control): that is the control-background tier,
+  # while the execution workers run on the native EC2 tier. controlPlaneOnly never renders it.
   enabled: true
   # Fenced claim leases, per-run execution locks, and leader-gated maintenance permit safe worker replicas.
   replicaCount: 1
@@ -186,8 +215,9 @@ worker:
     timeoutSeconds: 5
   # Worker role (SYNAPSE_WORKER_PROFILE). `all` keeps today's single worker. `control` claims the
   # data-only kinds and owns every singleton. Every data-only role (control, integrations, lifecycle,
-  # notifications) renders without the broker socket, the grant token and the sandbox startup probe, on
-  # worker.nodeSelector. `execution` claims only the tool kinds and
+  # notifications) renders from the control image without the broker socket or the grant token, on
+  # worker.nodeSelector (the API's placement when empty), and its startupProbe waits for the ready file
+  # the worker writes once composed. `execution` claims only the tool kinds and
   # campaigns for no lease. This chart renders one worker Deployment, so one release runs one role;
   # rendering both tiers from one release is a later step of #1559.
   # Values: all, control, execution, integrations, lifecycle, notifications.
@@ -209,11 +239,17 @@ worker:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "2", memory: 2Gi}
+  # Connection budget per worker pod (SYNAPSE_DB_MAX_CONNS). 0 keeps the binary default of 32.
+  database:
+    maxConns: 0
 
 migration:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: 500m, memory: 512Mi}
+  # The Job's own extra environment. It does not receive the chart-wide extraEnv, which may carry
+  # runtime secrets the migrator has no use for.
+  extraEnv: []
   # The Job inherits api.nodeSelector and api.tolerations, because it runs the same
   # amd64-only control-plane image and writes the same tenant-owned state. Set these only to
   # place the Job somewhere other than the API's pool; each one replaces the API's value
@@ -259,7 +295,8 @@ existingSecrets:
     evidenceSigningSeed: {name: synapse-evidence-signing, key: seed}
     measureCursorSecret: {name: synapse-cursor-secret, key: secret}
     fleetSignerKey: {name: synapse-fleet-signer, key: key}
-    # API-only Ed25519 response-command signer. Used only when responseExecution.enabled is true.
+    # Ed25519 response-command signer. Used only when responseExecution.enabled is true; mounted into the
+    # API, and into the control worker under singletonOwner=control, which re-dispatches live attempts.
     responseCommandSigningKey: {name: synapse-response-command-signing, key: key.json}
   egressGrant:
     issuerToken: {name: synapse-egress-grant-issuer, key: token}
@@ -364,6 +401,10 @@ networkPolicy:
   # Leave false unless a cluster-level allowlist (FQDN-aware CNI or egress gateway) is in
   # place; engagement scope and the sandbox gate execution, not this policy.
   allowInternetEgress: false
+  # Provider CIDRs a data-only (control) worker may reach on 443 and 587: ticketing, chat, the SMTP
+  # relay and vulnerability feeds. allowInternetEgress never applies to a data-only worker, because it
+  # holds the vault key and, under singletonOwner=control with live response, the command signing keys.
+  controlWorkerEgress: []
 
 topologySpreadConstraints:
   - maxSkew: 1

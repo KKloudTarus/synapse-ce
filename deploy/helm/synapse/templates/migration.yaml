@@ -1,10 +1,14 @@
 {{- /*
-The Job runs the same image as the API and writes the same tenant-owned durable state, so it
+The Job runs the same control image as the API and writes the same tenant-owned durable state, so it
 inherits the API's placement wholesale rather than one key of it. Copying only
 topology.kubernetes.io/region left the Job with no architecture constraint, and on a cluster with
 both amd64 and graviton pools the scheduler placed it on arm64, where the amd64-only control-plane
 image cannot be pulled (ImagePullBackOff, "no match for platform in manifest"). Set
 migration.nodeSelector or migration.tolerations to place the Job somewhere else on purpose.
+
+It is the only workload that receives the DDL (owner) credential (#1559 section 6, AC03): its
+environment is synapse.migrateEnv, never synapse.runtimeEnv. As a pre-install/pre-upgrade hook it keeps
+migrate-first rollout: Helm changes no Deployment until this Job succeeded.
 */ -}}
 {{- $nodeSelector := .Values.api.nodeSelector -}}
 {{- if .Values.migration.nodeSelector -}}
@@ -50,13 +54,13 @@ spec:
         {{- include "synapse.podSecurityContext" . | nindent 8 }}
       containers:
         - name: migrate
-          image: {{ include "synapse.image" .Values.image | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ include "synapse.controlImage" . | quote }}
+          imagePullPolicy: {{ include "synapse.controlImagePullPolicy" . }}
           command: ["/opt/synapse/synapse-migrate"]
           securityContext:
             {{- include "synapse.containerSecurityContext" . | nindent 12 }}
           env:
-            {{- include "synapse.runtimeEnv" . | nindent 12 }}
+            {{- include "synapse.migrateEnv" . | nindent 12 }}
           resources:
             {{- toYaml .Values.migration.resources | nindent 12 }}
           volumeMounts:

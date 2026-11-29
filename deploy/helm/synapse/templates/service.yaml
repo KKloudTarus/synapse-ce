@@ -18,7 +18,7 @@ spec:
       port: {{ .Values.api.metrics.port }}
       targetPort: metrics
     {{- end }}
-{{- if and .Values.worker.metrics.enabled (eq (include "synapse.executionMode" .) "inClusterBroker") }}
+{{- if and .Values.worker.metrics.enabled (include "synapse.workerRendered" .) }}
 ---
 apiVersion: v1
 kind: Service

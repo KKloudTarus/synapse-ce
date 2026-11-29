@@ -983,6 +983,39 @@ func TestValidateResponseExecutionPostureRequiresSeparatedHaltWriter(t *testing.
 	}
 }
 
+// TestValidateResponseExecutionPostureWithoutMigrationDSN covers the production API, which the chart no
+// longer gives the DDL credential (#1559 section 6). The runtime DSN must not stand in for the missing
+// owner DSN, or the check compares the runtime role with itself and refuses every install.
+func TestValidateResponseExecutionPostureWithoutMigrationDSN(t *testing.T) {
+	base := Config{
+		ResponseExecutionEnabled: true, FleetEnabled: true, FleetAssetsEnabled: true,
+		FleetHostIngestEnabled: true, FleetTelemetryIngestEnabled: true, FleetKeyRegistrationEnabled: true,
+		ResponseCommandSigningKeyFile: "key.json", ResponseCommandTTL: time.Minute, ResponseExecutionPollInterval: time.Millisecond,
+		DBDSN: "postgres://runtime@db.example/synapse",
+	}
+	for _, tc := range []struct {
+		name, migration, halt string
+		wantErr               bool
+	}{
+		{name: "distinct runtime and halt writer", halt: "postgres://halt@db.example/synapse"},
+		{name: "keyword form halt writer", halt: "host=db.example user=halt dbname=synapse"},
+		{name: "halt writer reuses the runtime user", halt: "postgres://runtime@db.example/other", wantErr: true},
+		{name: "halt writer without a user", halt: "postgres://db.example/synapse", wantErr: true},
+		{name: "blank migration DSN is treated as absent", migration: "  ", halt: "postgres://halt@db.example/synapse"},
+		{name: "owner DSN present still checks all three", migration: "postgres://runtime@db.example/synapse", halt: "postgres://halt@db.example/synapse", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.DBMigrationDSN = tc.migration
+			cfg.DBHaltWriterDSN = tc.halt
+			err := cfg.ValidateResponseExecutionPosture()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateResponseExecutionPosture() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestLoadObservabilityDefaults pins the opt-in-metrics / on-by-default-access-log
 // posture: metrics stay off and loopback-bound until explicitly enabled, while
 // access logging is on by default so a fresh deployment gets request correlation

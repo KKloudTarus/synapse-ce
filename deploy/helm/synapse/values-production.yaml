@@ -1,0 +1,57 @@
+# Production topology overlay for the Synapse chart (#1559 section 6).
+#
+# values.yaml keeps the defaults an existing install was rendered with, so upgrading the chart alone
+# changes no role, image or owner. This file is the final topology, stated once:
+#
+#   - the dispatch-only API and a control-background worker on Kubernetes, both from the control
+#     image, with separate replicas, resources, connection budgets and readiness;
+#   - the one-shot migration Job from the control image, the only workload with the DDL credential;
+#   - the execution tier (worker `execution` profile, egress broker, sandbox) on native EC2 hosts from
+#     the packaging/ worker package, outside this chart;
+#   - the global periodic work owned by the control worker's leader (singletonOwner: control).
+#
+# It is an overlay. It carries no site value (digests, CIDRs, NLB, hosts), and it renders only together
+# with a values file that supplies them. Put it first so the site file wins:
+#
+#   helm upgrade --install synapse deploy/helm/synapse \
+#     -f deploy/helm/synapse/values-production.yaml -f my-site-values.yaml
+#
+# Do not apply it to a running install before its cutover: the native hosts must run
+# SYNAPSE_WORKER_PROFILE=execution with SYNAPSE_SINGLETON_OWNER=control first. The order is in
+# docs/guide/deployment.md, "Control image and role cutover".
+
+execution:
+  mode: externalNative
+
+# The synapse-control image published with the same release as `image`. The all-zero placeholder
+# satisfies the schema and will not pull: set the real digest in the site file.
+controlImage:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+singletonOwner: control
+
+api:
+  replicaCount: 2
+  grantAuthority:
+    enabled: true
+  # Starting budget, not a measured one: 2 API pods x 20, plus 2 halt-writer connections each, plus
+  # 2 control workers x 10 is 64 connections for the control plane. Add every native execution host's
+  # pool (SYNAPSE_DB_MAX_CONNS on the host, 32 by default) and keep the sum under max_connections.
+  database:
+    maxConns: 20
+
+worker:
+  enabled: true
+  profile: control
+  # Two replicas: queue consumers keep running through a disruption and the singleton lease has a
+  # standby. Only the leader runs the singletons; both claim.
+  replicaCount: 2
+  database:
+    maxConns: 10
+  # A control worker runs no tool and stages no scan, so it needs less than the execution defaults.
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  scratch:
+    tmpSizeLimit: 1Gi
+    dataSizeLimit: 256Mi

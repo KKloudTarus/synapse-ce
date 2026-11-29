@@ -1,8 +1,11 @@
-{{- if eq (include "synapse.executionMode" .) "inClusterBroker" }}
+{{- if include "synapse.workerRendered" . }}
 {{- /* A data-only role (#1559: control, and the retired integrations, lifecycle and notifications) runs
-       no tool: it gets no broker socket, no grant token, no sandbox probe, and schedules on the worker's
-       own node selector instead of the broker nodes. */ -}}
-{{- $control := has .Values.worker.profile (list "control" "integrations" "lifecycle" "notifications") }}
+       no tool: it gets no broker socket, no grant token and no sandbox, runs from the control image, and
+       schedules with the control plane (worker.nodeSelector, else the API's) instead of on the broker
+       nodes. externalNative renders only such a role; the execution tier runs on native hosts. */ -}}
+{{- $control := include "synapse.workerDataOnly" . }}
+{{- $placement := include "synapse.workerPlacement" . | fromYaml }}
+{{- $ownerControl := and $control (eq .Values.singletonOwner "control") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,25 +44,26 @@ spec:
         {{- include "synapse.podSecurityContext" . | nindent 8 }}
       topologySpreadConstraints:
         {{- include "synapse.topologySpreadConstraints" (list . "worker") | nindent 8 }}
-      {{- if $control }}
-      nodeSelector:
-        {{- toYaml .Values.worker.nodeSelector | nindent 8 }}
-      tolerations:
-        {{- toYaml .Values.worker.tolerations | nindent 8 }}
-      {{- else }}
+      {{- if not $control }}
       # The worker must land on the SAME execution-capable nodes as the broker DaemonSet, so it inherits the
       # broker's node selector and tolerations and reads the node-local broker socket via hostPath.
-      nodeSelector:
-        {{- toYaml .Values.egressBroker.nodeSelector | nindent 8 }}
-      tolerations:
-        {{- toYaml .Values.egressBroker.tolerations | nindent 8 }}
       {{- end }}
+      nodeSelector:
+        {{- toYaml $placement.nodeSelector | nindent 8 }}
+      tolerations:
+        {{- toYaml $placement.tolerations | nindent 8 }}
       affinity:
         {{- toYaml .Values.worker.affinity | nindent 8 }}
       containers:
         - name: worker
+          {{- if $control }}
+          image: {{ include "synapse.controlImage" . | quote }}
+          imagePullPolicy: {{ include "synapse.controlImagePullPolicy" . }}
+          {{- else }}
+          # A tool-running role needs the all-in-one image: sandbox helpers, conformance check and scanners.
           image: {{ include "synapse.image" .Values.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- end }}
           command: ["/opt/synapse/synapse-worker"]
           {{- if .Values.worker.metrics.enabled }}
           ports:
@@ -70,15 +74,35 @@ spec:
             {{- include "synapse.containerSecurityContext" . | nindent 12 }}
           env:
             {{- include "synapse.runtimeEnv" . | nindent 12 }}
+            # synapse-worker exists to execute queued work and refuses dispatch-only.
+            - name: SYNAPSE_TOOL_EXECUTION_MODE
+              value: worker
+            {{- if gt (int .Values.worker.database.maxConns) 0 }}
+            {{- include "synapse.dbBudgetEnv" .Values.worker.database | nindent 12 }}
+            {{- end }}
             {{- if not $control }}
             {{- include "synapse.workerEgressEnv" . | nindent 12 }}
+            {{- end }}
+            # Execution roles write it after the launch gate passed; data-only roles after composition.
             - name: SYNAPSE_WORKER_LAUNCH_READY_FILE
               value: {{ .Values.worker.startupProbe.launchReadyFile | quote }}
-            {{- end }}
             - name: SYNAPSE_LEADER_ENABLED
               value: "true"
             - name: SYNAPSE_WORKER_PROFILE
               value: {{ .Values.worker.profile | quote }}
+            {{- if eq .Values.singletonOwner "control" }}
+            - name: SYNAPSE_SINGLETON_OWNER
+              value: "control"
+            {{- end }}
+            {{- if $ownerControl }}
+            # Under the control owner this worker runs the promotion, detection and response reconcilers
+            # the API ran before, so it reads the same fleet and response switches as the API.
+            {{- include "synapse.fleetResponseEnv" . | nindent 12 }}
+            {{- if .Values.responseExecution.enabled }}
+            - name: SYNAPSE_FLEET_SIGNER_KEY
+              valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.cryptography.fleetSignerKey.name is required when responseExecution.enabled" .Values.existingSecrets.cryptography.fleetSignerKey.name }}, key: {{ required "existingSecrets.cryptography.fleetSignerKey.key is required when responseExecution.enabled" .Values.existingSecrets.cryptography.fleetSignerKey.key }}}}
+            {{- end }}
+            {{- end }}
             - name: SYNAPSE_INTEGRATION_SCHEDULER_ENABLED
               value: {{ .Values.worker.integrationScheduler.enabled | quote }}
             - name: SYNAPSE_INTEGRATION_SCHEDULER_POLL
@@ -95,22 +119,26 @@ spec:
             {{- end }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
-          {{- if not $control }}
           {{- $probe := .Values.worker.startupProbe }}
           {{- if lt (mul (int $probe.periodSeconds) (int $probe.failureThreshold)) 1020 }}
           {{- fail "worker.startupProbe periodSeconds x failureThreshold must be at least 1020s: the database wait (600s), one database attempt (120s), the launch gate (180s) and 120s for the rest of startup" }}
           {{- end }}
           startupProbe:
+            {{- if $control }}
+            # A data-only role runs no launch gate. It writes this file once its database setup and
+            # composition passed, right before its first claim, so the rollout of a control worker waits
+            # on the same readiness the worker itself decides (#1559 section 6).
+            {{- else }}
             # The launch gate (#1559 section 5) runs the full strict sandbox conformance suite, the broker
             # probe and the dependency pins before the first claim, and writes this file only when every
             # check passed. The probe tests the file instead of running the suite a second time, so the
             # rollout waits on the same gate that decides whether the worker claims.
+            {{- end }}
             exec: {command: ["/usr/bin/test", "-f", {{ $probe.launchReadyFile | quote }}]}
             initialDelaySeconds: {{ $probe.initialDelaySeconds }}
             periodSeconds: {{ $probe.periodSeconds }}
             failureThreshold: {{ $probe.failureThreshold }}
             timeoutSeconds: {{ $probe.timeoutSeconds }}
-          {{- end }}
           volumeMounts:
             - {name: synapse-data, mountPath: /var/lib/synapse}
             - {name: tmp, mountPath: /tmp}
@@ -118,6 +146,9 @@ spec:
             {{- if not $control }}
             # The node-local broker socket, shared with the privileged broker DaemonSet on this node.
             - {name: egress-broker-socket, mountPath: {{ .Values.egressBroker.socketHostPath }}}
+            {{- end }}
+            {{- if and $ownerControl .Values.responseExecution.enabled }}
+            - {name: response-command-signing-key, mountPath: /etc/synapse/response-command-signing, readOnly: true}
             {{- end }}
       volumes:
         - name: synapse-data
@@ -141,5 +172,14 @@ spec:
           hostPath:
             path: {{ .Values.egressBroker.socketHostPath }}
             type: DirectoryOrCreate
+        {{- end }}
+        {{- if and $ownerControl .Values.responseExecution.enabled }}
+        # The control worker re-dispatches live response attempts as signed fleet commands.
+        - name: response-command-signing-key
+          secret:
+            secretName: {{ required "existingSecrets.cryptography.responseCommandSigningKey.name is required when responseExecution.enabled" .Values.existingSecrets.cryptography.responseCommandSigningKey.name }}
+            items:
+              - key: {{ required "existingSecrets.cryptography.responseCommandSigningKey.key is required when responseExecution.enabled" .Values.existingSecrets.cryptography.responseCommandSigningKey.key }}
+                path: key
         {{- end }}
 {{- end }}

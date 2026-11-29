@@ -1,7 +1,14 @@
 Synapse requires pre-existing split Secrets; this chart deliberately never creates Secret data.
 
-The migration hook runs before install and upgrade. API and worker are configured with
-SYNAPSE_DB_AUTO_MIGRATE=false and wait for the migration schema state.
+The migration hook runs before install and upgrade, and it is the only workload that receives the
+owner (DDL) DSN. API and worker are configured with SYNAPSE_DB_AUTO_MIGRATE=false and wait for the
+migration schema state.
+{{- if not (or .Values.controlImage.digest .Values.controlImage.tag) }}
+
+controlImage.digest is not set, so the API, the worker and the migration Job run the all-in-one
+image, which also carries the egress broker, sandbox helpers and scanners. Set controlImage.digest to
+the synapse-control image of the same release to run them without those binaries.
+{{- end }}
 
 Production image references are digest-only. The recommended production posture is
 execution.mode=externalNative: the control plane runs here on Kubernetes and the sandboxed execution tier

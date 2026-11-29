@@ -346,7 +346,8 @@ awk '
 }
 
 # Worker roles (#1559). The control role runs no tool, so its pod carries no broker socket, no grant
-# token and no sandbox probe, and it schedules on worker.nodeSelector; the default role keeps all three.
+# token and no sandbox conformance run, and it schedules on worker.nodeSelector; the default role keeps
+# all three. Its startupProbe tests the ready file the worker writes once composed (#1559 section 6).
 control_worker=$(mktemp)
 trap 'rm -f "$out" "$in_cluster" "$cpo" "$worker_metrics" "$ephemeral" "$control_worker"' EXIT
 helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
@@ -357,12 +358,13 @@ helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
   --set egressBroker.privileged=true \
   --set worker.profile=control \
   --set worker.nodeSelector.tier=control \
+  --set 'worker.nodeSelector.topology\.kubernetes\.io/region=us-east-1' \
   --show-only templates/worker.yaml >"$control_worker"
 grep -q 'value: "control"' "$control_worker"
 grep -q 'tier: control' "$control_worker"
 refute grep -q 'synapse-sandbox-check' "$control_worker"
-refute grep -q 'startupProbe' "$control_worker"
-refute grep -q 'SYNAPSE_WORKER_LAUNCH_READY_FILE' "$control_worker"
+grep -qF 'exec: {command: ["/usr/bin/test", "-f", "/var/lib/synapse/launch-gate.ready"]}' "$control_worker"
+grep -A1 -F 'name: SYNAPSE_WORKER_LAUNCH_READY_FILE' "$control_worker" | grep -qF 'value: "/var/lib/synapse/launch-gate.ready"'
 refute grep -q 'egress-broker-socket' "$control_worker"
 refute grep -q 'SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN' "$control_worker"
 grep -q 'egress-broker-socket' "$in_cluster"
@@ -374,6 +376,7 @@ helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
   --set egressBroker.grantPublicKey=Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMzJieXRlcw== \
   --set egressBroker.privileged=true \
   --set worker.profile=integrations \
+  --set 'worker.nodeSelector.topology\.kubernetes\.io/region=us-east-1' \
   --show-only templates/worker.yaml >"$control_worker"
 refute grep -q 'SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN' "$control_worker"
 refute grep -q 'egress-broker-socket' "$control_worker"
@@ -381,3 +384,170 @@ if helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 --set w
   printf '%s\n' 'worker.profile must be validated by values.schema.json' >&2
   exit 1
 fi
+
+# ---------------------------------------------------------------------------------------------------
+# Control image, migration credential and role split (#1559 section 6, AC03, AC18).
+# ---------------------------------------------------------------------------------------------------
+# objects_matching prints "kind:component" for every rendered object whose text matches the ERE $1.
+objects_matching() {
+  awk -v pat="$1" '
+    function flush() { if (hit) print kind ":" comp; kind = ""; comp = ""; hit = 0 }
+    /^---$/ { flush(); next }
+    /^kind:/ { kind = $2 }
+    /^    app\.kubernetes\.io\/component:/ && comp == "" { comp = $2 }
+    $0 ~ pat { hit = 1 }
+    END { flush() }
+  ' "$2" | sort -u
+}
+expect_objects() {
+  # expect_objects <description> <ERE> <file> <expected kind:component lines, sorted>
+  got=$(objects_matching "$2" "$3")
+  if [ "$got" != "$4" ]; then
+    printf '%s\nwant:\n%s\ngot:\n%s\n' "$1" "$4" "$got" >&2
+    exit 1
+  fi
+}
+
+# The final topology: tests/production-values.yaml as the site, values-production.yaml as the
+# topology overlay, and tests/control-topology-values.yaml for the control image digest.
+final=$(mktemp)
+trap 'rm -f "$out" "$in_cluster" "$cpo" "$worker_metrics" "$ephemeral" "$control_worker" "$final"' EXIT
+helm lint --strict "$chart_dir" -f "$values" -f "$chart_dir/values-production.yaml" \
+  -f "$chart_dir/tests/control-topology-values.yaml" >/dev/null
+helm template synapse "$chart_dir" -f "$values" -f "$chart_dir/values-production.yaml" \
+  -f "$chart_dir/tests/control-topology-values.yaml" --kube-version 1.29.0 >"$final"
+
+# Only the migration Job references the DDL credential, in every posture the chart renders.
+for render in "$out" "$in_cluster" "$cpo" "$final"; do
+  expect_objects 'only the migration Job may reference the owner DSN' \
+    'synapse-db-migration|SYNAPSE_DB_MIGRATION_DSN' "$render" 'Job:migrate'
+done
+# The Job receives the runtime DSN for grants and nothing else it does not use.
+migrate_job=$(awk '/^# Source: synapse\/templates\/migration.yaml$/{on=1} on && /^---$/{on=0} on' "$final")
+for secret in SYNAPSE_API_TOKEN SYNAPSE_VAULT_MASTER_KEY SYNAPSE_EVIDENCE_SIGNING_SEED SYNAPSE_BLOB_ACCESS_KEY SYNAPSE_BLOB_SECRET_KEY SYNAPSE_MEASURE_CURSOR_SECRET SYNAPSE_FLEET_SIGNER_KEY SYNAPSE_OIDC_CLIENT_SECRET; do
+  case "$migrate_job" in
+    *"name: $secret"*) printf 'the migration Job must not receive %s\n' "$secret" >&2; exit 1 ;;
+  esac
+done
+case "$migrate_job" in
+  *'name: SYNAPSE_DB_DSN'*) ;;
+  *) printf '%s\n' 'the migration Job needs the runtime DSN to grant the runtime role' >&2; exit 1 ;;
+esac
+# With live response on, the Job also grants the halt writer and checks the three roles apart.
+case "$migrate_job" in
+  *'name: SYNAPSE_DB_HALT_WRITER_DSN'*) ;;
+  *) printf '%s\n' 'the migration Job must grant the halt writer when live response is enabled' >&2; exit 1 ;;
+esac
+# chart-wide extraEnv reaches the runtime workloads, never the Job.
+extra=$(helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
+  --set 'extraEnv[0].name=SYNAPSE_RUNTIME_ONLY' --set 'extraEnv[0].value=x' \
+  --set 'migration.extraEnv[0].name=SYNAPSE_MIGRATE_ONLY' --set 'migration.extraEnv[0].value=y')
+printf '%s\n' "$extra" >"$control_worker"
+expect_objects 'extraEnv belongs to the runtime workloads' 'SYNAPSE_RUNTIME_ONLY' "$control_worker" 'Deployment:api'
+expect_objects 'migration.extraEnv belongs to the Job' 'SYNAPSE_MIGRATE_ONLY' "$control_worker" 'Job:migrate'
+
+# Control workloads run from the control image; nothing in the final topology runs the all-in-one image.
+expect_objects 'the API, the control worker and the Job run the control image' \
+  'image: "registry\.example\.invalid/synapse-control@sha256:' "$final" "$(printf 'Deployment:api\nDeployment:worker\nJob:migrate')"
+expect_objects 'no control workload runs the all-in-one image' \
+  'image: "registry\.example\.invalid/synapse@sha256:' "$final" ''
+# Compatibility: without controlImage.digest every workload keeps `image`, and an in-cluster execution
+# worker always runs the all-in-one image because it needs the sandbox helpers and scanners.
+expect_objects 'an install without controlImage keeps image' \
+  'image: "registry\.example\.invalid/synapse@sha256:' "$out" "$(printf 'Deployment:api\nJob:migrate')"
+refute grep -q 'synapse-control' "$out"
+# shellcheck disable=SC2086
+helm template synapse "$chart_dir" -f "$values" -f "$chart_dir/tests/control-topology-values.yaml" \
+  --kube-version 1.29.0 $in_cluster_args >"$control_worker"
+expect_objects 'the execution worker runs the all-in-one image' \
+  'image: "registry\.example\.invalid/synapse@sha256:' "$control_worker" "$(printf 'DaemonSet:egress-broker\nDeployment:worker')"
+
+# The control worker: profile control, owner control, its own budget, readiness and disruption budget,
+# placed with the API, and no execution-only mount, socket, token or host path.
+worker_doc=$(awk '/^# Source: synapse\/templates\/worker.yaml$/{on=1} on && /^---$/{on=0} on' "$final")
+for want in 'name: SYNAPSE_WORKER_PROFILE' 'value: "control"' 'name: SYNAPSE_SINGLETON_OWNER' \
+  'name: SYNAPSE_DB_MAX_CONNS' 'value: "10"' 'replicas: 2' 'synapse.example/runtime: control-plane' \
+  'exec: {command: ["/usr/bin/test", "-f", "/var/lib/synapse/launch-gate.ready"]}'; do
+  case "$worker_doc" in
+    *"$want"*) ;;
+    *) printf 'control worker is missing %s\n' "$want" >&2; exit 1 ;;
+  esac
+done
+grep -A1 -F 'name: SYNAPSE_WORKER_PROFILE' "$final" | grep -qF 'value: "control"'
+for forbidden in egress-broker-socket hostPath SYNAPSE_EGRESS_BROKER_SOCKET SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN \
+  SYNAPSE_EGRESS_GRANT_AUTHORITY_URL synapse-sandbox-check SYNAPSE_DB_HALT_WRITER_DSN 'synapse.example/runtime: execution'; do
+  case "$worker_doc" in
+    *"$forbidden"*) printf 'control worker must not carry %s\n' "$forbidden" >&2; exit 1 ;;
+  esac
+done
+refute grep -q 'app.kubernetes.io/component: egress-broker' "$final"
+grep -q 'name: synapse-synapse-worker$' "$final"
+awk '/^kind: PodDisruptionBudget$/{pdb=1} /^---$/{pdb=0} pdb && /name: synapse-synapse-worker$/{ok=1} END{exit ok?0:1}' "$final"
+api_doc=$(awk '/^# Source: synapse\/templates\/api.yaml$/{on=1} on && /^---$/{on=0} on' "$final")
+for want in 'name: SYNAPSE_SINGLETON_OWNER' 'name: SYNAPSE_LEADER_ENABLED' 'name: SYNAPSE_DB_MAX_CONNS' 'value: "20"' \
+  'value: dispatch-only'; do
+  case "$api_doc" in
+    *"$want"*) ;;
+    *) printf 'API is missing %s\n' "$want" >&2; exit 1 ;;
+  esac
+done
+# legacy is the binary default and is not rendered, so an owner set through extraEnv is not overridden.
+refute grep -q 'SYNAPSE_SINGLETON_OWNER' "$out"
+refute grep -q 'SYNAPSE_DB_MAX_CONNS' "$out"
+
+# The migration Job's egress is DNS and PostgreSQL only, and the runtime egress policy excludes it.
+migrate_policy=$(awk '/name: synapse-synapse-migrate-egress$/{on=1} on && /^---$/{on=0} on' "$final")
+case "$migrate_policy" in
+  *'port: 5432'*) ;;
+  *) printf '%s\n' 'the migration Job egress policy must admit PostgreSQL' >&2; exit 1 ;;
+esac
+case "$migrate_policy" in
+  *'port: 443'*) printf '%s\n' 'the migration Job must not reach the object store or OIDC' >&2; exit 1 ;;
+esac
+grep -qF '{key: app.kubernetes.io/component, operator: NotIn, values: [migrate]}' "$final"
+grep -qF '{key: app.kubernetes.io/component, operator: In, values: [api, web]}' "$final"
+
+# Role guards fail the render instead of shipping a pod that refuses to start.
+must_fail() {
+  if helm template synapse "$chart_dir" "$@" --kube-version 1.29.0 >/dev/null 2>&1; then
+    printf 'expected the render to fail: %s\n' "$*" >&2
+    exit 1
+  fi
+}
+must_fail -f "$values" --set singletonOwner=control
+must_fail -f "$values" -f "$chart_dir/values-production.yaml" -f "$chart_dir/tests/control-topology-values.yaml" \
+  --set worker.enabled=false
+must_fail -f "$values" -f "$chart_dir/values-production.yaml" -f "$chart_dir/tests/control-topology-values.yaml" \
+  --set worker.profile=integrations
+must_fail -f "$chart_dir/values-dev.yaml" --set singletonOwner=control --set worker.profile=control
+# inClusterBroker renders one worker: a control worker there leaves no tool-running worker.
+# shellcheck disable=SC2086
+must_fail -f "$values" -f "$chart_dir/values-production.yaml" -f "$chart_dir/tests/control-topology-values.yaml" \
+  $in_cluster_args
+# The control worker never receives dispatch-only, which synapse-worker refuses.
+case "$worker_doc" in
+  *'value: dispatch-only'*) printf '%s\n' 'the worker must not receive SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only' >&2; exit 1 ;;
+esac
+must_fail -f "$values" --set singletonOwner=bogus
+must_fail -f "$values" --set 'extraEnv[0].name=SYNAPSE_DB_MIGRATION_DSN' --set 'extraEnv[0].value=x'
+# The control worker holds the vault key and, under the control owner, the signing keys: the recon rule
+# never selects it, and its provider egress is the explicit CIDR list.
+helm template synapse "$chart_dir" -f "$values" -f "$chart_dir/values-production.yaml" \
+  -f "$chart_dir/tests/control-topology-values.yaml" --kube-version 1.29.0 \
+  --set networkPolicy.allowInternetEgress=true --set 'networkPolicy.controlWorkerEgress[0]=203.0.113.0/24' >"$control_worker"
+refute grep -q 'worker-recon-egress' "$control_worker"
+grep -q 'name: synapse-synapse-worker-control-egress' "$control_worker"
+grep -q 'cidr: "203.0.113.0/24"' "$control_worker"
+refute grep -q 'worker-control-egress' "$final"
+# shellcheck disable=SC2086
+helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 $in_cluster_args \
+  --set worker.enabled=true --set networkPolicy.allowInternetEgress=true >"$control_worker"
+grep -q 'worker-recon-egress' "$control_worker"
+must_fail -f "$values" --set controlImage.digest=sha256:short
+# A control worker processes tenant data, so it stays in the governed region.
+must_fail -f "$values" -f "$chart_dir/values-production.yaml" -f "$chart_dir/tests/control-topology-values.yaml" \
+  --set 'worker.nodeSelector.topology\.kubernetes\.io/region=eu-west-1'
+# externalNative renders no worker for a tool-running profile: the execution tier runs on native hosts.
+helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
+  --set worker.enabled=true --set worker.profile=execution >"$control_worker"
+refute grep -q 'app.kubernetes.io/component: worker' "$control_worker"
