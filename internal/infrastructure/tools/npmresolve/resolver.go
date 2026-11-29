@@ -38,7 +38,12 @@ var defaultRegistryHosts = []string{"registry.npmjs.org"}
 
 // lockfileNames are the committed lockfiles that make resolution redundant (the owned NPM/other parsers
 // already read them on their own marker pass), so the resolver stays a no-op when one is present.
-var lockfileNames = []string{"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"}
+// Resolving beside one is worse than redundant: npm picks today's newest match for each range, which can
+// differ from the version the lockfile pinned, and both would reach the inventory.
+//
+// bun.lockb is not listed. Nothing but Bun reads that binary lockfile, so this resolution is the only
+// inventory such a directory gets, and the scan reports bun as unresolved beside it.
+var lockfileNames = []string{"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"}
 
 // Resolver runs `npm install --package-lock-only` to resolve a package.json with no committed lockfile.
 type Resolver struct {

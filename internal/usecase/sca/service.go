@@ -6281,6 +6281,12 @@ func unresolvedRemediation(unresolvedEco []string) string {
 	if has("gradle") {
 		tips = append(tips, "Gradle – generate a lockfile (`gradle dependencies --write-locks`) then re-scan")
 	}
+	if has("bun") {
+		// The acquirer reports bun only for a bun.lockb with no bun.lock beside it. Bun has written the text
+		// lockfile by default since 1.2; this flag writes it from an older project's binary one.
+		tips = append(tips, "Bun – bun.lockb is Bun's binary lockfile, which Synapse cannot read; write the text lockfile "+
+			"with `bun install --save-text-lockfile`, commit bun.lock, then re-scan")
+	}
 	if len(tips) == 0 {
 		tips = append(tips, "provide a resolved lockfile or a built artifact, then re-scan")
 	}

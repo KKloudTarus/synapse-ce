@@ -78,6 +78,24 @@ curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
        with_path: ([.vulnerabilities[]|select(.Path)]|length)}'
 ```
 
+### The scan says bun.lockb was not read
+
+The completeness warning names `bun` as an unresolved build system, and `synapse-cli doctor` names a
+`bun.lockb` that has no `bun.lock` beside it. `bun.lockb` is the binary lockfile Bun wrote before 1.2.
+Nothing but Bun can read it, so Synapse cannot report the versions Bun installed. Where the npm resolver
+runs, the components come from npm resolving `package.json`'s ranges today, which can differ from what
+Bun installed. The result is therefore reported incomplete rather than confident.
+
+Write the text lockfile and commit it:
+
+```bash
+bun install --save-text-lockfile
+git add bun.lock
+```
+
+Bun has written `bun.lock` by default since 1.2. With `bun.lock` beside it, a leftover `bun.lockb` is
+ignored, because Bun reads `bun.lock` first.
+
 ### Starting a scan returns 409 conflict, and it never stops
 
 One scan may run per engagement, enforced by a partial unique index

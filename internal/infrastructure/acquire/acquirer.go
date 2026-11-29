@@ -1222,9 +1222,16 @@ func validateGitRef(ref string) error {
 // pinned versions (and thus a complete SCA result). Lowercased for matching.
 var lockfileNames = map[string]bool{
 	"package-lock.json": true, "npm-shrinkwrap.json": true, "yarn.lock": true, "pnpm-lock.yaml": true,
+	"bun.lock":     true,
 	"gemfile.lock": true, "poetry.lock": true, "pipfile.lock": true, "uv.lock": true,
 	"go.sum": true, "cargo.lock": true, "composer.lock": true, "gradle.lockfile": true,
 }
+
+// bunBinaryLockfile is the lockfile Bun wrote before 1.2. It is binary and nothing but Bun can read it,
+// so it is never a resolving lockfile (the owned Bun parser reads bun.lock only). A directory that has it
+// and no bun.lock reports the bun ecosystem as unresolved, so the scan says its lockfile went unread
+// instead of reporting whatever else it found as if Bun's install had been read.
+const bunBinaryLockfile = "bun.lockb"
 
 var goModModuleRE = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 
@@ -1242,6 +1249,10 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 	// build manifest basename -> (ecosystem, lockfile that would resolve it)
 	hasManifest := map[string]bool{} // ecosystem -> manifest present
 	hasResolved := map[string]bool{} // ecosystem -> resolving lockfile present
+	// Bun's lockfile covers the directory it sits in, so its two formats are paired per directory: a
+	// bun.lock at the root says nothing about a package elsewhere that still has only bun.lockb.
+	bunBinaryDirs := map[string]bool{}
+	bunTextDirs := map[string]bool{}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // unreadable entry: skip
@@ -1262,6 +1273,10 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 			hasResolved["gradle"] = true
 		case "pom.xml":
 			hasManifest["maven"] = true // Maven has no standard lockfile; always a resolution risk
+		case bunBinaryLockfile:
+			bunBinaryDirs[filepath.Dir(path)] = true
+		case "bun.lock":
+			bunTextDirs[filepath.Dir(path)] = true
 		}
 		switch base {
 		case "go.mod":
@@ -1290,6 +1305,11 @@ func inspectWorkspace(root string, maxBytes int64) (lockfiles, localModules, unr
 	for eco := range hasManifest {
 		if !hasResolved[eco] {
 			unresolved[eco] = true
+		}
+	}
+	for dir := range bunBinaryDirs {
+		if !bunTextDirs[dir] {
+			unresolved["bun"] = true
 		}
 	}
 	return sortedKeys(seenLock), sortedKeys(seenMod), sortedKeys(unresolved), nil
