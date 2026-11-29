@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,9 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationsender"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/signing"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
@@ -47,9 +54,94 @@ func testEvidence(t *testing.T, pool *pgxpool.Pool, auditLog *postgres.AuditLog)
 	return evidence
 }
 
+// testEvidenceKey is the public half of an evidence attestation key, as the worker derives it from
+// SYNAPSE_EVIDENCE_SIGNING_SEED.
+func testEvidenceKey(t *testing.T) string {
+	t.Helper()
+	signer, err := signing.NewEd25519Signer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer.PublicKey()
+}
+
+// writeResponseSigningKey writes an owner-only response command signing key and returns its path.
+func writeResponseSigningKey(t *testing.T) string {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	document, err := json.Marshal(map[string]any{
+		"version": 1, "private_key": base64.StdEncoding.EncodeToString(private.Seed()),
+		"not_before": now.Add(-time.Hour), "not_after": now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "response-signing-key.json")
+	if err := os.WriteFile(path, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestControlComposesResponseReconciliation: the control worker composes the response loop with the
+// simulation executor, and with live execution on, with the signed fleet executor. Each loop runs its first
+// pass over PostgreSQL and stops when its leader term ends.
+func TestControlComposesResponseReconciliation(t *testing.T) {
+	pool := testPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	auditLog := postgres.NewAuditLog(pool)
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{{name: "simulation"}, {name: "live", live: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Load()
+			cfg.SingletonOwner = config.SingletonOwnerControl
+			cfg.NotificationEnabled = true
+			if tc.live {
+				cfg.ResponseExecutionEnabled = true
+				cfg.ResponseCommandSigningKeyFile = writeResponseSigningKey(t)
+				cfg.FleetSignerKey = "0123456789abcdef0123456789abcdef"
+			}
+			deps, err := controlResponseDeps(cfg, pool, postgres.NewEngagementRepository(pool), testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A simulation worker reconciles only its own executor's attempts; a live worker reconciles every
+			// attempt. Neither holds a halt-writer credential, and both attach the API's notification producers.
+			if (deps.OwnAttemptsLog != nil) == tc.live || (deps.Live != nil) != tc.live || deps.HaltWriter != nil || deps.Notifications == nil {
+				t.Fatalf("ownOnly=%v live=%v haltWriter=%v notifications=%v", deps.OwnAttemptsLog != nil, deps.Live != nil, deps.HaltWriter != nil, deps.Notifications != nil)
+			}
+			// The pass covers a tenant of this test only: the shared test database carries other tests'
+			// tenants, whose fixtures need not be valid response or incident state.
+			own := singleTenant{shared.ID("resp-" + idgen.RandomID{}.NewID().String())}
+			runner, err := buildControlResponseRunner(cfg, pool, postgres.NewEngagementRepository(pool), own, testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("first pass: %v", err)
+			}
+			task, err := responseReconcileTask(cfg, pool, postgres.NewEngagementRepository(pool), testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, log)
+			if err != nil || task == nil {
+				t.Fatalf("task=%v err=%v", task != nil, err)
+			}
+			stopped, stop := context.WithCancel(context.Background())
+			stop()
+			task(stopped)
+		})
+	}
+}
+
 // TestControlComposesTheAPISingletons: under SYNAPSE_SINGLETON_OWNER=control the control worker builds
-// the identity cleanup, the fleet audit reconciliation and, unless the agent block already did, the
-// approval sweeper.
+// the identity cleanup, the fleet audit reconciliation, the response reconciliation and, unless the agent
+// block already did, the approval sweeper.
 func TestControlComposesTheAPISingletons(t *testing.T) {
 	pool := testPool(t)
 	cfg := config.Load()
@@ -58,11 +150,11 @@ func TestControlComposesTheAPISingletons(t *testing.T) {
 	sender := notificationsender.New(notificationsender.SMTPConfig{}, time.Second)
 	auditLog := postgres.NewAuditLog(pool)
 	for _, approvalComposed := range []bool{false, true} {
-		moved, err := newAPISingletons(cfg, pool, postgres.NewEngagementRepository(pool), postgres.NewJobQueue(pool, idgen.RandomID{}), sender, testEvidence(t, pool, auditLog), auditLog, idgen.SystemClock{}, idgen.RandomID{}, approvalComposed, log)
+		moved, err := newAPISingletons(cfg, pool, postgres.NewEngagementRepository(pool), postgres.NewJobQueue(pool, idgen.RandomID{}), sender, testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, approvalComposed, log)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if moved.identityCleanup == nil || moved.fleetAudit == nil || (moved.approvalSweep == nil) != approvalComposed {
+		if moved.identityCleanup == nil || moved.fleetAudit == nil || moved.responseReconcile == nil || (moved.approvalSweep == nil) != approvalComposed {
 			t.Fatalf("approvalComposed=%v: %+v", approvalComposed, moved)
 		}
 	}
@@ -101,7 +193,7 @@ func TestControlComposesTheReconcilersItsFeaturesEnable(t *testing.T) {
 			cfg.TriScoreReassessEnabled = tc.triScore
 			cfg.AlertWebhookURL = tc.alertURL
 			cfg.AlertWebhookSecret = "0123456789abcdef0123456789abcdef"
-			moved, err := newAPISingletons(cfg, pool, postgres.NewEngagementRepository(pool), postgres.NewJobQueue(pool, idgen.RandomID{}), sender, testEvidence(t, pool, auditLog), auditLog, idgen.SystemClock{}, idgen.RandomID{}, true, log)
+			moved, err := newAPISingletons(cfg, pool, postgres.NewEngagementRepository(pool), postgres.NewJobQueue(pool, idgen.RandomID{}), sender, testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, true, log)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,3 +253,8 @@ func TestControlRegistersEveryMovedSingleton(t *testing.T) {
 		}
 	}
 }
+
+// singleTenant lists exactly one tenant.
+type singleTenant []shared.ID
+
+func (s singleTenant) ListTenantIDs(context.Context) ([]shared.ID, error) { return s, nil }

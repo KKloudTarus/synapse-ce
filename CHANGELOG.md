@@ -17,7 +17,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   vulnerability scheduler and the `all`, `integrations`, `lifecycle` and `notifications` worker
   profiles refuse to start under `control`, which also requires PostgreSQL, leader election and a
   positive approval timeout, and the API logs an error while no control worker holds the lease. Response
-  reconciliation stays in the API for now.
+  reconciliation moves to the control worker too (see below).
 
 - **The control worker runs promotion and detection reconciliation under `SYNAPSE_SINGLETON_OWNER=control` (#1559).**
   The periodic `loop:promotion-reconcile` and `loop:detection-reconcile` move from every API replica
@@ -30,7 +30,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   loops; the worker warns for each loop it does not compose. A new leader runs one repair
   pass at once instead of waiting a full interval. At most four engagements correlate at once per
   process, so a repair pass that touches many engagements cannot drain the connection pool that lease
-  renewal shares. Response reconciliation stays in the API.
+  renewal shares. `loop:response-reconcile` moves the same way, and the API keeps its response startup
+  barrier, which still stops the API when live execution is on and the run fails. Both binaries build
+  the response service from `internal/composition/responsecompose`. With
+  `SYNAPSE_RESPONSE_EXECUTION_ENABLED` on, the control worker signs replayed halts and re-dispatched
+  attempts itself, so it needs the API's fleet transport and response timing settings,
+  `SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE` and `SYNAPSE_FLEET_SIGNER_KEY`, and refuses to start
+  without them; it needs no halt-writer DSN. A simulation worker reconciles only attempts its own
+  executor journaled, so it never verifies, redispatches or reverts a live attempt; past an attempt's
+  deadline it still terminalizes it from the journal, which needs no executor; a live worker
+  reconciles every attempt, as a live API does. As a
+  deliberate exception, an API with live execution on keeps its periodic response loop under
+  `control`, because only it holds the live executor posture; the overlap is safe, as it was across API
+  replicas. Publishing the executor posture so control owns the loop alone is a follow-up. Both
+  binaries log the evidence attestation key id the response verifier trusts.
 
 - **Worker singletons stop as a group within a bound (#1559).** A worker that leads its maintenance
   lease now supervises its singletons together. Losing the lease or shutting down cancels the whole

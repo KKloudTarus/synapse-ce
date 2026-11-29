@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -2465,5 +2467,152 @@ func TestRollbackRecoveryRevalidatesPersistedReceipt(t *testing.T) {
 	}
 	if verifier.calls != 2 {
 		t.Fatalf("rollback recovery re-ran telemetry verifier %d times, want persisted receipt validation", verifier.calls)
+	}
+}
+
+// TestReconcileOwnAttemptsOnly: a service set to reconcile only its own attempts leaves an attempt another
+// executor journaled untouched, even past its deadline. Without the option, and for its own executor's
+// attempts, reconciliation proceeds as before.
+func TestReconcileOwnAttemptsOnly(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		name       string
+		simulation bool // reconcile with the simulation executor instead of the journaling one
+		ownOnly    bool
+		expired    bool
+		wantState  responsesaga.SagaState
+	}{
+		{name: "foreign attempt before its deadline, own-only", simulation: true, ownOnly: true, wantState: responsesaga.StateCommandApplied},
+		// Past the deadline the escalation needs no executor, so a process that does not own the attempt
+		// still terminalizes it; otherwise nothing would while no live process runs the loop.
+		{name: "foreign attempt past its deadline, own-only", simulation: true, ownOnly: true, expired: true, wantState: responsesaga.StateTimedOut},
+		{name: "foreign attempt past its deadline, option off", simulation: true, expired: true, wantState: responsesaga.StateTimedOut},
+		{name: "own attempt past its deadline, own-only", ownOnly: true, expired: true, wantState: responsesaga.StateTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			attempt := seedAttemptState(t, h, responsesaga.StateCommandApplied, false)
+			if tc.simulation {
+				h.svc.exec = SimulationExecutor{}
+			}
+			if tc.ownOnly {
+				if err := h.svc.SetReconcileOwnAttemptsOnly(log); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.svc.clock = fixedClock{t: attempt.DeadlineAt.Add(-time.Second)}
+			if tc.expired {
+				h.svc.clock = fixedClock{t: attempt.DeadlineAt.Add(time.Second)}
+			}
+			if err := h.svc.ReconcileVerifications(tctx()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			stored, found, err := h.store.GetAttempt(tctx(), attempt.IdempotencyKey)
+			if err != nil || !found || stored.State != tc.wantState {
+				t.Fatalf("attempt=%+v found=%v err=%v, want state %s", stored, found, err, tc.wantState)
+			}
+			rec, _, err := h.store.Get(tctx(), attempt.ActionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantState == responsesaga.StateCommandApplied && (rec.State != StatePending || h.audit.has("response.attempt_terminal")) {
+				t.Fatalf("a skipped attempt changed its response: %+v", rec)
+			}
+		})
+	}
+	if err := newHarness(t).svc.SetReconcileOwnAttemptsOnly(nil); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("nil logger: %v", err)
+	}
+}
+
+// A finished attempt whose response projection is behind is repaired only by the executor that journaled
+// it: the repair may re-run verification. A process limited to its own attempts leaves it alone even past
+// its deadline, while the same process without the option repairs it.
+func TestReconcileOwnAttemptsOnlyLeavesAForeignProjectionAlone(t *testing.T) {
+	for _, ownOnly := range []bool{false, true} {
+		h := newHarness(t)
+		attempt := seedAttemptState(t, h, responsesaga.StateCommandApplied, false)
+		var err error
+		for _, next := range []responsesaga.SagaState{responsesaga.StateVerifying, responsesaga.StateVerificationUnknown} {
+			if attempt, err = h.svc.transitionAttempt(tctx(), attempt, attempt.State, next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _, err := h.store.Get(tctx(), attempt.ActionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.svc.exec = SimulationExecutor{}
+		if ownOnly {
+			if err := h.svc.SetReconcileOwnAttemptsOnly(slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.svc.clock = fixedClock{t: attempt.DeadlineAt.Add(time.Hour)}
+		_ = h.svc.ReconcileVerifications(tctx())
+		rec, _, err := h.store.Get(tctx(), attempt.ActionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if untouched := reflect.DeepEqual(rec, before); untouched != ownOnly {
+			t.Fatalf("ownOnly=%v: response %s -> %s, want it untouched only with the option", ownOnly, before.State, rec.State)
+		}
+	}
+}
+
+// An attempt journaled before executor identities were recorded has no ExecutorID; a process limited to
+// its own attempts cannot prove it owns one, so it treats it as foreign.
+func TestOwnsAttemptRefusesAnAttemptWithoutAnExecutor(t *testing.T) {
+	h := newHarness(t)
+	h.svc.exec = SimulationExecutor{}
+	if !h.svc.ownsAttempt(responsesaga.ResponseAttempt{}) {
+		t.Fatal("without the option every attempt is owned")
+	}
+	if err := h.svc.SetReconcileOwnAttemptsOnly(slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		executor string
+		want     bool
+	}{
+		{"", false},
+		{"control-plane:fleet-response-dispatcher", false},
+		{SimulationExecutor{}.Identity(), true},
+		{" " + strings.ToUpper(SimulationExecutor{}.Identity()) + " ", true},
+	} {
+		if got := h.svc.ownsAttempt(responsesaga.ResponseAttempt{ExecutorID: tc.executor}); got != tc.want {
+			t.Fatalf("ownsAttempt(%q) = %v, want %v", tc.executor, got, tc.want)
+		}
+	}
+}
+
+// TestReconcileOwnAttemptsOnlyProcessesSimulationAttempts: a simulation worker still reconciles an attempt
+// the simulation executor journaled.
+func TestReconcileOwnAttemptsOnlyProcessesSimulationAttempts(t *testing.T) {
+	h := newHarness(t)
+	h.svc.exec = SimulationExecutor{}
+	if err := h.store.Put(tctx(), h.svc.record("t1", "eng-1", act("a1"), target(), fingerprint(), "alice", StatePending, "bob", "approval-evidence")); err != nil {
+		t.Fatal(err)
+	}
+	attempt := h.svc.newAttempt(act("a1"), fingerprint(), false, responsesaga.StateIssued, 0, "bob", time.Unix(1000, 0).UTC())
+	attempt.ExecutorID = SimulationExecutor{}.Identity()
+	attempt.ExecutorAgentID = "simulation-response-executor"
+	if err := setVerificationChallenge(&attempt); err != nil {
+		t.Fatal(err)
+	}
+	attempt, _, err := h.store.StartAttempt(tctx(), attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.SetReconcileOwnAttemptsOnly(slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.clock = fixedClock{t: attempt.DeadlineAt.Add(time.Second)}
+	if err := h.svc.ReconcileVerifications(tctx()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	stored, _, err := h.store.GetAttempt(tctx(), attempt.IdempotencyKey)
+	if err != nil || stored.State != responsesaga.StateCommandFailed {
+		t.Fatalf("attempt=%+v err=%v, want the simulation attempt reconciled to %s", stored, err, responsesaga.StateCommandFailed)
 	}
 }

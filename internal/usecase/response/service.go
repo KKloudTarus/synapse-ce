@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -399,6 +400,9 @@ type Service struct {
 	notificationTx      ports.TenantTransactionRunner
 	notifications       ports.NotificationOutbox
 	notificationFacts   ports.NotificationLifecycleFactsReader
+	// ownAttemptsLog is non-nil when reconciliation acts only on attempts this service's executor
+	// journaled. See SetReconcileOwnAttemptsOnly.
+	ownAttemptsLog *slog.Logger
 	// effectMu and inFlight close the local Apply/Halt race. Distributed production execution remains
 	// disabled until the agent-side claim protocol carries the same durable fence.
 	effectMu sync.Mutex
@@ -409,6 +413,25 @@ const (
 	DefaultVerificationTimeout = 2 * time.Minute
 	verificationCallTimeout    = 5 * time.Second
 )
+
+// SetReconcileOwnAttemptsOnly makes ReconcileVerifications leave an attempt whose ExecutorID differs from
+// this service's executor identity unchanged until its deadline. A process that reconciles responses
+// another process admits sets it: it cannot see that process's executor, and a simulation executor must
+// not redispatch, verify or revert an attempt a live executor journaled. Past the deadline the attempt is
+// still terminalized from the journal, which needs no executor, so the safety escalation is never lost.
+// Each pass that skips attempts logs their count at debug level.
+func (s *Service) SetReconcileOwnAttemptsOnly(log *slog.Logger) error {
+	if log == nil {
+		return fmt.Errorf("%w: own-attempt reconciliation needs a logger", shared.ErrValidation)
+	}
+	s.ownAttemptsLog = log
+	return nil
+}
+
+// ownsAttempt reports whether reconciliation may act on attempt.
+func (s *Service) ownsAttempt(attempt responsesaga.ResponseAttempt) bool {
+	return s.ownAttemptsLog == nil || strings.EqualFold(strings.TrimSpace(attempt.ExecutorID), strings.TrimSpace(s.exec.Identity()))
+}
 
 // SetHaltWriter replaces the halt-fence capability. PostgreSQL composition provides a
 // dedicated narrow pool; in-memory operation retains the single transactional store.
