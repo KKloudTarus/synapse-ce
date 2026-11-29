@@ -108,6 +108,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   two replicas seeding the same administrator at once could fail with `23505` on
   `idx_users_api_key_hash`. The seed now takes a per-user transaction lock first.
 
+- **Concurrent migrators no longer deadlock on a concurrent index build.** A process waiting for the
+  migration lock blocked inside `pg_advisory_lock`, a running statement with a snapshot, while the lock
+  holder ran a migration such as `CREATE INDEX CONCURRENTLY` that waits for every older snapshot to end;
+  PostgreSQL reported a deadlock and the waiting process failed to start. Waiters now poll the lock and
+  hold no statement between polls.
+
 - **A late approval decision can no longer approve an expired action.** The fail-closed approval
   timeout was enforced only by the periodic sweeper, so a human who decided after the window but
   before the next sweep could still approve the action. A decision now checks the window first: an

@@ -132,34 +132,28 @@ func TestMigrateLockedWaitsForMigrationLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- MigrateLocked(contenderCtx, contenderDSN) }()
 
+	// The contender polls the lock (acquireMigrationLock), so it shows no waiting lock row; it must be
+	// connected, and it must still be waiting after several polls while the lock is held.
 	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer waitCancel()
 	for {
-		var waiting bool
-		err := holder.QueryRow(waitCtx, `
-SELECT EXISTS (
-	SELECT 1
-	FROM pg_stat_activity AS activity
-	JOIN pg_locks AS lock ON lock.pid = activity.pid
-	WHERE activity.application_name = $1
-		AND lock.locktype = 'advisory'
-		AND NOT lock.granted
-		AND lock.database = activity.datid
-		AND lock.objsubid = 1
-		AND ((lock.classid::bigint << 32) | lock.objid::bigint) = $2
-)`, contenderName, migrationLockKey()).Scan(&waiting)
-		if err != nil {
-			t.Fatalf("inspect contender advisory lock request: %v", err)
+		var connected bool
+		if err := holder.QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1)`, contenderName).Scan(&connected); err != nil {
+			t.Fatalf("inspect contender session: %v", err)
 		}
-		if waiting {
+		if connected {
 			break
 		}
-
 		select {
 		case <-waitCtx.Done():
-			t.Fatalf("contender did not request the migration advisory lock: %v", waitCtx.Err())
+			t.Fatalf("contender never connected: %v", waitCtx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("MigrateLocked returned while another session held the migration lock: %v", err)
+	case <-time.After(3 * migrationLockPoll):
 	}
 
 	if _, err := holder.Exec(ctx, "SELECT pg_advisory_unlock($1)", migrationLockKey()); err != nil {
