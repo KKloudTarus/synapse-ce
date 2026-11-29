@@ -28,7 +28,7 @@ func (r *workerPendingReader) NotificationOldestPending(ctx context.Context) (ma
 }
 
 func TestWorkerNotificationMetricsCountOnlyBoundedChannels(t *testing.T) {
-	metrics := NewWorkerNotificationMetrics(nil)
+	metrics := NewWorkerNotificationMetrics(nil, nil)
 	metrics.ObserveNotificationAttempt(notification.ChannelWebhook, 20*time.Millisecond, true, false)
 	metrics.ObserveNotificationAttempt(notification.ChannelSlack, 100*time.Millisecond, false, true)
 	metrics.ObserveNotificationAttempt(notification.ChannelEmail, -time.Second, false, false)
@@ -125,7 +125,7 @@ func TestWorkerNotificationPendingAgeAndFailedScrape(t *testing.T) {
 }
 
 func TestWorkerNotificationMetricsConcurrentAttempts(t *testing.T) {
-	metrics := NewWorkerNotificationMetrics(nil)
+	metrics := NewWorkerNotificationMetrics(nil, nil)
 	const n = 32
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {

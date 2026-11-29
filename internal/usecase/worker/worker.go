@@ -80,6 +80,8 @@ type Config struct {
 	// until the process exits, and its claim must not be free for another worker before then. Zero,
 	// or a value below D + C, uses D + C.
 	StopTimeout time.Duration
+	// Observer receives claim-loop telemetry. Nil observes nothing.
+	Observer Observer
 }
 
 // stopBudget is the lease budget from the start of a stop: StopTimeout, never less than D + C.
@@ -106,6 +108,9 @@ func (c *Config) withDefaults() {
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = 5
 	}
+	if c.Observer == nil {
+		c.Observer = noopObserver{}
+	}
 }
 
 // Worker runs the claim/dispatch/complete loop over a JobQueue.
@@ -130,25 +135,32 @@ func New(queue ports.JobQueue, handlers map[string]Handler, cfg Config, log *slo
 // error – it logs and keeps polling – so a brief DB blip doesn't kill the worker. It returns
 // ErrCleanupTimeout when a cancelled run outlives Config.CleanupTimeout.
 func (w *Worker) Run(ctx context.Context) error {
-	w.log.Info("worker started", "kinds", w.kinds(), "visibility", w.cfg.Visibility)
+	// The handler set is fixed for the worker's life, so the claim filter is built once.
+	kinds := w.kinds()
+	w.log.Info("worker started", "kinds", kinds, "visibility", w.cfg.Visibility)
 	for {
 		if ctx.Err() != nil {
 			w.log.Info("worker stopped")
 			return ctx.Err()
 		}
-		job, err := w.queue.Claim(ctx, w.cfg.Visibility, w.kinds()...)
+		started := time.Now()
+		job, err := w.queue.Claim(ctx, w.cfg.Visibility, kinds...)
+		elapsed := time.Since(started)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			w.cfg.Observer.ObserveClaim(ClaimError, "", elapsed)
 			w.log.Error("claim failed", "err", err)
 			w.sleep(ctx, w.cfg.Poll)
 			continue
 		}
 		if job == nil {
+			w.cfg.Observer.ObserveClaim(ClaimEmpty, "", elapsed)
 			w.sleep(ctx, w.cfg.Poll) // queue empty
 			continue
 		}
+		w.cfg.Observer.ObserveClaim(ClaimJob, job.Kind, elapsed)
 		if err := w.process(ctx, *job); err != nil {
 			return err
 		}
@@ -173,6 +185,7 @@ func (w *Worker) safeHandle(ctx context.Context, h Handler, job ports.QueuedJob)
 // cancellation. Once stop ends, the run drains for up to Config.DrainTimeout. It returns
 // ErrCleanupTimeout when a run the worker cancelled does not return within Config.CleanupTimeout.
 func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
+	obs := w.cfg.Observer
 	if job.TenantID.IsZero() {
 		// Defensive guard: durable Enqueue requires a tenant and the tenant-scoped claim never
 		// returns a tenant-less row, so this is unreachable in practice. If it ever fired we could
@@ -180,6 +193,7 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 		// tenant to scope one with – so skip it and log loudly rather than claim a terminal
 		// transition we cannot make.
 		w.log.Error("job has no tenant – skipping (cannot tenant-scope a terminal transition)", "kind", job.Kind, "job", job.ID)
+		obs.ObserveRunResult(job.Kind, ResultAbandoned, 0)
 		return nil
 	}
 	// The run keeps the stop context's values and drops its cancellation: a shutdown stops claims,
@@ -195,9 +209,11 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 		// this is a handler-set mismatch, not routing. Dead-letter it so it neither spins nor reads as
 		// done: a completed job that no handler ran would hide a misconfigured role (#1559).
 		w.log.Error("no handler for job kind, dead-lettering job", "reason", "unsupported_kind", "kind", job.Kind, "job", job.ID)
-		if err := w.queue.Deadletter(txCtx, job.ID, job.Fence); err != nil {
+		err := w.queue.Deadletter(txCtx, job.ID, job.Fence)
+		if err != nil {
 			w.log.Error("dead-letter unsupported job kind failed", "kind", job.Kind, "job", job.ID, "err", err)
 		}
+		obs.ObserveRunResult(job.Kind, w.settle(job.Kind, TransitionDeadletter, err, ResultUnsupported), 0)
 		return nil
 	}
 
@@ -230,7 +246,7 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 				return time.Unix(0, n), true
 			}
 			return time.Time{}, false
-		}, kick)
+		}, kick, job.Kind)
 	}()
 	onDrain := func(start time.Time) {
 		stopDeadline.Store(start.Add(w.cfg.stopBudget()).UnixNano())
@@ -246,20 +262,29 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 		drainCause = ports.ErrDrainExpired
 	}
 
+	phase := &phaseTracker{observer: obs, kind: job.Kind}
+	phase.move(PhaseRunning)
+	started := time.Now()
 	result := make(chan error, 1) // buffered: a handler that outlives the cleanup bound must not block
 	go func() { result <- w.safeHandle(claimCtx, h, job) }()
-	out := w.await(stop, claimCtx, func() { abandonClaim(drainCause) }, onDrain, job, result)
+	out := w.await(stop, claimCtx, func() { abandonClaim(drainCause) }, onDrain, job, result, phase)
 	// Stop heartbeating and join the goroutine before acting on the result, so the lease-loss
 	// signal cannot land after we have decided the job's terminal state.
 	abandonClaim(nil)
 	<-hbDone
 	if !out.returned {
 		// The handler ignored its cancellation past the cleanup bound. Publish nothing: the claim
-		// recovers through its lease once this process exits.
+		// recovers through its lease once this process exits. The run stays in the cleanup phase, since
+		// its handler still executes until the process exits, and it has no handler wall time.
 		w.log.Error("cancelled job did not stop within the cleanup timeout – leaving the claim to lease recovery",
 			"kind", job.Kind, "job", job.ID, "cleanup_timeout", w.cfg.CleanupTimeout, "lease_lost", leaseLost.Load())
+		obs.ObserveRunResult(job.Kind, ResultCleanupTimeout, 0)
 		return ErrCleanupTimeout
 	}
+	elapsed := time.Since(started)
+	phase.move(PhaseNone)
+	outcome := ResultCompleted
+	defer func() { obs.ObserveRunResult(job.Kind, outcome, elapsed) }()
 	err := out.err
 
 	// A handler that committed the job's completion itself is done, whatever the heartbeat saw after
@@ -271,6 +296,7 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 	// silently without publishing terminal state or evidence.
 	if leaseLost.Load() {
 		w.log.Warn("job claim was lost during execution – abandoning", "kind", job.Kind, "job", job.ID)
+		outcome = ResultAbandoned
 		return nil
 	}
 	if out.drainExpired && w.cfg.DrainTimeout > 0 {
@@ -279,27 +305,30 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 		// claim through its fence without spending an attempt, so a live worker reruns it. A stale
 		// owner gets ErrStaleLease and publishes nothing. With no drain (D == 0) the result takes the
 		// paths below, exactly as before: ErrRetryable is retried, any other error fails the attempt.
-		w.release(txCtx, job, err)
+		outcome = w.settle(job.Kind, TransitionRelease, w.release(txCtx, job, err), ResultReleased)
 		return nil
 	}
 	if errors.Is(err, ports.ErrStaleLease) {
 		// The handler found its claim already lost when it tried to commit: another worker owns the job,
 		// or its lease expired. Acknowledging it now would mark done a job whose outcome was never written.
 		w.log.Warn("handler reports the job claim was lost – abandoning", "kind", job.Kind, "job", job.ID, "err", err)
+		outcome = ResultAbandoned
 		return nil
 	}
 	if errors.Is(err, ports.ErrRetryable) {
-		if rerr := w.queue.Retry(txCtx, job.ID, job.Fence, w.cfg.Backoff); rerr != nil {
+		rerr := w.queue.Retry(txCtx, job.ID, job.Fence, w.cfg.Backoff)
+		if rerr != nil {
 			if errors.Is(rerr, ports.ErrStaleLease) {
 				w.log.Warn("job was reclaimed by another worker – abandoning", "job", job.ID, "err", rerr)
 			} else {
 				w.log.Error("retryable job release failed", "job", job.ID, "err", rerr)
 			}
 		}
+		outcome = w.settle(job.Kind, TransitionRetry, rerr, ResultRetried)
 		return nil
 	}
 	if err == nil {
-		w.complete(txCtx, job.ID, job.Fence)
+		outcome = w.settle(job.Kind, TransitionComplete, w.complete(txCtx, job.ID, job.Fence), ResultCompleted)
 		return nil
 	}
 	retryIn := w.cfg.Backoff
@@ -327,8 +356,10 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 			} else {
 				w.log.Error("dead-letter failed", "job", job.ID, "err", derr)
 			}
+			outcome = w.settle(job.Kind, TransitionDeadletter, derr, ResultDeadlettered)
 			return nil
 		}
+		outcome = ResultDeadlettered
 		// Terminal FAILED state (not done) is now recorded, so an abandoned authorized scan stays
 		// operator-visible + queryable. Drive the backing domain entity terminal too, so a
 		// reconciler keyed on the entity's status stops re-enqueuing it – closing the
@@ -336,20 +367,52 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 		// the entity to the existing stranded-job reconciler.
 		if dl, ok := h.(DeadLetterer); ok {
 			if derr := dl.OnDeadLetter(txCtx, job, err); derr != nil {
+				obs.ObserveTransitionError(job.Kind, TransitionDeadletterFinalize)
 				w.log.Error("dead-letter entity finalize failed", "kind", job.Kind, "job", job.ID, "err", derr)
 			}
 		}
 		return nil
 	}
 	w.log.Warn("job failed – requeueing with backoff", "kind", job.Kind, "job", job.ID, "attempt", job.Attempts, "err", err)
-	if ferr := w.queue.Fail(txCtx, job.ID, job.Fence, retryIn); ferr != nil {
+	ferr := w.queue.Fail(txCtx, job.ID, job.Fence, retryIn)
+	if ferr != nil {
 		if errors.Is(ferr, ports.ErrStaleLease) {
 			w.log.Warn("job was reclaimed by another worker – abandoning", "job", job.ID, "err", ferr)
-			return nil
+		} else {
+			w.log.Error("requeue failed", "job", job.ID, "err", ferr)
 		}
-		w.log.Error("requeue failed", "job", job.ID, "err", ferr)
 	}
+	outcome = w.settle(job.Kind, TransitionFail, ferr, ResultFailed)
 	return nil
+}
+
+// settle maps a queue transition's error onto the run result: success keeps want, a lost claim is
+// abandoned, and any other error is a transition failure the observer counts.
+func (w *Worker) settle(kind string, transition Transition, err error, want RunResult) RunResult {
+	switch {
+	case err == nil:
+		return want
+	case errors.Is(err, ports.ErrStaleLease):
+		return ResultAbandoned
+	default:
+		w.cfg.Observer.ObserveTransitionError(kind, transition)
+		return ResultTransitionFailed
+	}
+}
+
+// phaseTracker reports one run's phase changes. Only the goroutine running process touches it.
+type phaseTracker struct {
+	observer Observer
+	kind     string
+	phase    RunPhase
+}
+
+func (p *phaseTracker) move(to RunPhase) {
+	if p == nil || p.phase == to {
+		return
+	}
+	p.observer.ObserveRunPhase(p.kind, p.phase, to)
+	p.phase = to
 }
 
 // heartbeat extends the job's lease on an interval until its context is cancelled (the
@@ -362,7 +425,7 @@ func (w *Worker) process(stop context.Context, job ports.QueuedJob) error {
 // extension ends exactly at it, whatever Visibility is: the claim covers a run that outlives C until
 // the process exits, and is free for another worker right after. No heartbeat is sent at or after
 // it. kick requests one renewal at once, when the drain starts.
-func (w *Worker) heartbeat(ctx context.Context, claim ports.QueueClaim, abandon context.CancelFunc, deadline func() (time.Time, bool), kick <-chan struct{}) {
+func (w *Worker) heartbeat(ctx context.Context, claim ports.QueueClaim, abandon context.CancelFunc, deadline func() (time.Time, bool), kick <-chan struct{}, kind string) {
 	id, fence := claim.ID, claim.Fence
 	t := time.NewTicker(w.cfg.Heartbeat)
 	defer t.Stop()
@@ -410,6 +473,10 @@ func (w *Worker) heartbeat(ctx context.Context, claim ports.QueueClaim, abandon 
 			w.log.Warn("job was reclaimed by another worker – abandoning", "job", id, "err", err)
 			abandon()
 			return
+		}
+		if ctx.Err() == nil {
+			// A call cut off because the run ended is not a failed heartbeat.
+			w.cfg.Observer.ObserveTransitionError(kind, TransitionHeartbeat)
 		}
 		w.log.Warn("heartbeat failed", "job", id, "err", err)
 		if time.Now().After(leaseDeadline) {
@@ -464,7 +531,7 @@ func (w *Worker) transitionContext(stop, base context.Context) (context.Context,
 // when that deadline passes, and bounds the wait for a cancelled run by Config.CleanupTimeout. The
 // run is cancelled by the drain deadline or by the heartbeat on lease loss; either starts the bound.
 // onDrain is called with the time the drain started.
-func (w *Worker) await(stop, run context.Context, cancelRun context.CancelFunc, onDrain func(time.Time), job ports.QueuedJob, result <-chan error) runOutcome {
+func (w *Worker) await(stop, run context.Context, cancelRun context.CancelFunc, onDrain func(time.Time), job ports.QueuedJob, result <-chan error, phase *phaseTracker) runOutcome {
 	var out runOutcome
 	draining := stop.Done()
 	cancelled := run.Done()
@@ -487,6 +554,7 @@ func (w *Worker) await(stop, run context.Context, cancelRun context.CancelFunc, 
 			return out
 		case <-draining:
 			draining = nil
+			phase.move(PhaseDraining)
 			onDrain(time.Now())
 			w.log.Info("claims stopped – draining in-flight job", "kind", job.Kind, "job", job.ID, "drain_timeout", w.cfg.DrainTimeout)
 			drainExpired = after(w.cfg.DrainTimeout)
@@ -505,6 +573,7 @@ func (w *Worker) await(stop, run context.Context, cancelRun context.CancelFunc, 
 		case <-cancelled:
 			cancelled = nil
 			draining, drainExpired = nil, nil // the run is already cancelled; nothing is left to drain
+			phase.move(PhaseCleanup)
 			if w.cfg.CleanupTimeout > 0 {
 				cleanupExpired = after(w.cfg.CleanupTimeout)
 			}
@@ -515,27 +584,31 @@ func (w *Worker) await(stop, run context.Context, cancelRun context.CancelFunc, 
 }
 
 // release hands a drained job back to the queue through its fence without consuming an attempt. ctx
-// is the transition context, so the release cannot stretch shutdown past D + C.
-func (w *Worker) release(ctx context.Context, job ports.QueuedJob, cause error) {
+// is the transition context, so the release cannot stretch shutdown past D + C. It returns the
+// queue's error so the caller can classify the run.
+func (w *Worker) release(ctx context.Context, job ports.QueuedJob, cause error) error {
 	if err := w.queue.Retry(ctx, job.ID, job.Fence, 0); err != nil {
 		if errors.Is(err, ports.ErrStaleLease) {
 			w.log.Warn("drained job was reclaimed by another worker – abandoning", "job", job.ID, "err", err)
-			return
+			return err
 		}
 		w.log.Error("drained job release failed – leaving the claim to lease recovery", "job", job.ID, "err", err)
-		return
+		return err
 	}
 	w.log.Info("drained job released for another worker", "kind", job.Kind, "job", job.ID, "cause", cause)
+	return nil
 }
 
-func (w *Worker) complete(ctx context.Context, id string, fence int64) {
-	if err := w.queue.Complete(ctx, id, fence); err != nil {
+func (w *Worker) complete(ctx context.Context, id string, fence int64) error {
+	err := w.queue.Complete(ctx, id, fence)
+	if err != nil {
 		if errors.Is(err, ports.ErrStaleLease) {
 			w.log.Warn("job was reclaimed by another worker – abandoning", "job", id, "err", err)
-			return
+			return err
 		}
 		w.log.Error("complete failed", "job", id, "err", err)
 	}
+	return err
 }
 
 // sleep waits d, returning early if ctx is cancelled.

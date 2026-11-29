@@ -91,7 +91,7 @@ func TestLaunchGateRunsBeforeExecutionClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(source)
-	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, launchReady, log)")
+	gate := strings.Index(src, "gateErr := runLaunchGate(ctx, cfg, broker, launchReady, telemetry, log)")
 	control := strings.Index(src, "if cfg.WorkerProfile == config.WorkerProfileControl {")
 	execution := strings.Index(src, "if cfg.WorkerProfile == config.WorkerProfileExecution {")
 	if gate < 0 || control < 0 || execution < 0 {
@@ -134,9 +134,21 @@ func TestRunLaunchGateProductionCannotSkip(t *testing.T) {
 			t.Setenv("SYNAPSE_WORKER_PROFILE", string(tt.profile))
 			t.Setenv("SYNAPSE_SANDBOX_CHECK_BIN", filepath.Join(t.TempDir(), "absent-sandbox-check"))
 			marker := launchReadyMarker{path: filepath.Join(t.TempDir(), "launch-gate.ready")}
-			err := runLaunchGate(context.Background(), config.Load(), downBroker{}, marker, log)
+			telemetry := testTelemetry(t, tt.profile)
+			err := runLaunchGate(context.Background(), config.Load(), downBroker{}, marker, telemetry, log)
 			if _, statErr := os.Stat(marker.path); (statErr == nil) != tt.wantMarker {
 				t.Fatalf("marker present = %t, want %t", statErr == nil, tt.wantMarker)
+			}
+			// The gate's checks reach /metrics before the result is enforced, so a report-mode
+			// failure stays visible while the worker claims.
+			// -1 is no series: the control role runs no gate, and production refuses report mode
+			// before any check runs.
+			wantBrokerFail := -1.0
+			if launchgate.Applies(tt.profile) && tt.gate != "report" {
+				wantBrokerFail = 1
+			}
+			if got := metricValue(t, telemetry, "synapse_worker_launch_gate_check", map[string]string{"check": "broker", "status": "fail"}); got != wantBrokerFail {
+				t.Fatalf("broker fail gauge = %v, want %v", got, wantBrokerFail)
 			}
 			if tt.wantErr == "" {
 				if err != nil {

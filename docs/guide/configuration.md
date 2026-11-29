@@ -171,7 +171,7 @@ Request logs and metrics contain no raw path IDs, credentials or tenant IDs.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SYNAPSE_METRICS_ENABLED` | `false` | Expose Prometheus metrics on a SEPARATE listener (`SYNAPSE_METRICS_ADDR`). Off by default; the listener is never bearer-protected and is never itself instrumented. On an `all` or `notifications` profile worker with notifications enabled, it also exposes worker-owned delivery metrics. |
+| `SYNAPSE_METRICS_ENABLED` | `false` | Expose Prometheus metrics on a SEPARATE listener (`SYNAPSE_METRICS_ADDR`). Off by default; the listener is never bearer-protected and is never itself instrumented. Every `synapse-worker` role opens its own listener with the role-labelled worker series; with notifications enabled it also exposes worker-owned delivery metrics. |
 | `SYNAPSE_METRICS_ADDR` | `127.0.0.1:9090` | Metrics listener address. Loopback-only by default; widen it only onto a private scrape network, never a public interface. |
 | `SYNAPSE_ACCESS_LOG_ENABLED` | `true` | Emit one structured `http access` log event per request (method, matched route, status, latency, request id, and (once authenticated) the resolved principal id). Never logs raw paths, query strings, headers, bodies, tenant ids, remote addresses, user agents, or secrets. |
 
@@ -207,6 +207,41 @@ Metric names and label cardinality:
 
 Only the explicitly documented Assessment Comparison rollout series carry `tenant_id`; access logs and every other metric omit tenant, engagement, target, raw path, and free-form error text. All non-tenant label values are fixed allowlists or bounded bands.
 
+Worker role metrics (#1559 section 6). Every `synapse-worker` role opens the listener when
+`SYNAPSE_METRICS_ENABLED=true`, before its database wait, and every series below carries a constant
+`role` label: `control`, `execution`, `all`, `integrations`, `lifecycle` or `notifications`. `kind` is a
+registered job kind (the union of the control and execution kind sets in
+`internal/composition/workerroles`) or `other`; a queue row's kind never becomes a label by itself, and a
+role exports kind series only for the kinds its handlers claim. Every other label is a closed set.
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `synapse_worker_claim_duration_seconds` | histogram | `role`, `outcome` | One queue claim call. `outcome` is `claimed`, `empty` or `error`; the `error` count is the claim failure rate. |
+| `synapse_worker_jobs_claimed_total` | counter | `role`, `kind` | Jobs this process claimed. |
+| `synapse_worker_runs_total` | counter | `role`, `kind`, `result` | Claimed jobs by outcome: `completed`, `retried` (released without an attempt), `failed` (requeued with backoff), `deadlettered`, `released` (drain deadline), `abandoned` (claim lost), `unsupported` (no handler), `cleanup_timeout`, `transition_failed` (the queue call after the run failed; the claim recovers by lease). |
+| `synapse_worker_run_duration_seconds` | histogram | `role`, `kind` | Handler wall time, 0.1 s to 2 h buckets. |
+| `synapse_worker_runs_in_flight` | gauge | `role`, `kind` | Runs whose handler is executing in this process. A run that outlives `SYNAPSE_WORKER_CLEANUP_TIMEOUT` stays counted, in phase `cleanup`, until the process exits. |
+| `synapse_worker_runs_by_phase` | gauge | `role`, `phase` | In-flight runs by `running`, `draining` (claims stopped, within `SYNAPSE_WORKER_DRAIN_TIMEOUT`) and `cleanup` (cancelled, within `SYNAPSE_WORKER_CLEANUP_TIMEOUT`). |
+| `synapse_worker_transition_errors_total` | counter | `role`, `kind`, `transition` | Publication and recovery calls that failed for a reason other than a lost claim: `heartbeat`, `complete`, `retry`, `fail`, `deadletter`, `release`, `deadletter_finalize` (the handler's `OnDeadLetter`). |
+| `synapse_worker_ready` | gauge | `role` | 1 once composition and the launch gate ran (passed, or failed in report mode) and the claim loops started; 0 before, and from the moment claims stop, even if the loops start after it. |
+| `synapse_worker_stopping` | gauge | `role` | 1 once SIGTERM or a stuck run stopped claims. |
+| `synapse_worker_launch_gate_check` | gauge | `role`, `check`, `status` | 1 for each check's last status, 0 for the others. `check` is `units`, `broker`, `dependencies`, `sandbox` or `other`; `status` is `pass`, `fail`, `skip` or `other`. Only `execution` and `all` run the gate. An enforced failure exits the process, so this series shows a pass or a report-mode failure; an enforced failure is read from the journal and exit status 3. |
+| `synapse_worker_singleton_leader` | gauge | `role` | 1 while this process holds its maintenance lease, as of the supervisor's last poll; 0 once it relinquishes the lease or stops. Always 0 on `execution` and with leader election off. |
+| `synapse_worker_singleton_group_running` | gauge | `role` | 1 while this process runs its singleton group. |
+| `synapse_worker_singleton_task_ends_total` | counter | `role`, `outcome` | Singleton tasks that ended while leading: `restarted`, `escalated` (the lease is relinquished) or `quarantined`. |
+
+The SIEM and notification series register on the same worker registry and keep their own labels.
+On an `execution` or `all` host, keep `SYNAPSE_METRICS_ADDR` on loopback and scrape through a local agent: a
+sandboxed tool reaches the host's other addresses whenever its engagement scope covers them, so a
+non-loopback listener is scrapeable by the tools the host runs. The worker logs a warning when such a role
+listens beyond loopback.
+Per-kind queue depth and oldest age are not exported by the worker: the aggregate
+`synapse_job_queue_*` gauges come from the API listener, and a per-kind version would need one grouped
+read per tenant per scrape on every worker replica. `synapse_worker_claim_duration_seconds` measures the
+claim query, not queue wait. Counting each histogram bucket as a series, a role exports 34 series per
+claimed kind plus one `other` set, and at most 72 fixed series; an `execution` worker with its 5 kinds
+exports under 300.
+
 Example Prometheus scrape config:
 
 ```yaml
@@ -216,7 +251,7 @@ scrape_configs:
       - targets: ["127.0.0.1:9090"]
 ```
 
-The metrics listener has no authentication of its own. Keep `SYNAPSE_METRICS_ADDR` on loopback or a private network reachable only by your scrape infrastructure; do not put it behind the same reverse-proxy path as the bearer-protected API, and do not widen it to a public interface. The API warns when a configured metrics listener is non-loopback. A co-located `synapse-worker` must use a different metrics port (for example `127.0.0.1:9091`); its listener is enabled in the `all` or `notifications` profile when notifications are enabled. Worker delivery metric labels are fixed to `webhook/generic`, `slack/slack`, `email/smtp`, `teams/teams`, `telegram/telegram`, `google_chat/google_chat`, `discord/discord`, `slack_bot/slack` or `other/other`, never tenant or destination data.
+The metrics listener has no authentication of its own. Keep `SYNAPSE_METRICS_ADDR` on loopback or a private network reachable only by your scrape infrastructure; do not put it behind the same reverse-proxy path as the bearer-protected API, and do not widen it to a public interface. The API warns when a configured metrics listener is non-loopback. A co-located `synapse-worker` must use a different metrics port (for example `127.0.0.1:9091`); every worker role opens its listener when `SYNAPSE_METRICS_ENABLED=true`, so a worker that shares the API's environment file fails at start on the same port. Worker delivery metric labels are fixed to `webhook/generic`, `slack/slack`, `email/smtp`, `teams/teams`, `telegram/telegram`, `google_chat/google_chat`, `discord/discord`, `slack_bot/slack` or `other/other`, never tenant or destination data.
 
 ## Persistence
 
@@ -713,7 +748,7 @@ Provider receivers receive only the authenticated tenant/owner context and the b
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SYNAPSE_METRICS_ENABLED` | `false` | Expose Prometheus metrics on a SEPARATE listener (`SYNAPSE_METRICS_ADDR`). Off by default; the listener is never bearer-protected and is never itself instrumented. On an `all` or `notifications` profile worker with notifications enabled, it also exposes worker-owned delivery metrics. |
+| `SYNAPSE_METRICS_ENABLED` | `false` | Expose Prometheus metrics on a SEPARATE listener (`SYNAPSE_METRICS_ADDR`). Off by default; the listener is never bearer-protected and is never itself instrumented. Every `synapse-worker` role opens its own listener with the role-labelled worker series; with notifications enabled it also exposes worker-owned delivery metrics. |
 | `SYNAPSE_METRICS_ADDR` | `127.0.0.1:9090` | Metrics listener address. Loopback-only by default; widen it only onto a private scrape network, never a public interface. |
 | `SYNAPSE_ACCESS_LOG_ENABLED` | `true` | Emit one structured `http access` log event per request (method, matched route, status, latency, request id, and (once authenticated) the resolved principal id). Never logs raw paths, query strings, headers, bodies, tenant ids, remote addresses, user agents, or secrets. |
 
@@ -749,6 +784,41 @@ Metric names and label cardinality:
 
 Only the explicitly documented Assessment Comparison rollout series carry `tenant_id`; access logs and every other metric omit tenant, engagement, target, raw path, and free-form error text. All non-tenant label values are fixed allowlists or bounded bands.
 
+Worker role metrics (#1559 section 6). Every `synapse-worker` role opens the listener when
+`SYNAPSE_METRICS_ENABLED=true`, before its database wait, and every series below carries a constant
+`role` label: `control`, `execution`, `all`, `integrations`, `lifecycle` or `notifications`. `kind` is a
+registered job kind (the union of the control and execution kind sets in
+`internal/composition/workerroles`) or `other`; a queue row's kind never becomes a label by itself, and a
+role exports kind series only for the kinds its handlers claim. Every other label is a closed set.
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `synapse_worker_claim_duration_seconds` | histogram | `role`, `outcome` | One queue claim call. `outcome` is `claimed`, `empty` or `error`; the `error` count is the claim failure rate. |
+| `synapse_worker_jobs_claimed_total` | counter | `role`, `kind` | Jobs this process claimed. |
+| `synapse_worker_runs_total` | counter | `role`, `kind`, `result` | Claimed jobs by outcome: `completed`, `retried` (released without an attempt), `failed` (requeued with backoff), `deadlettered`, `released` (drain deadline), `abandoned` (claim lost), `unsupported` (no handler), `cleanup_timeout`, `transition_failed` (the queue call after the run failed; the claim recovers by lease). |
+| `synapse_worker_run_duration_seconds` | histogram | `role`, `kind` | Handler wall time, 0.1 s to 2 h buckets. |
+| `synapse_worker_runs_in_flight` | gauge | `role`, `kind` | Runs whose handler is executing in this process. A run that outlives `SYNAPSE_WORKER_CLEANUP_TIMEOUT` stays counted, in phase `cleanup`, until the process exits. |
+| `synapse_worker_runs_by_phase` | gauge | `role`, `phase` | In-flight runs by `running`, `draining` (claims stopped, within `SYNAPSE_WORKER_DRAIN_TIMEOUT`) and `cleanup` (cancelled, within `SYNAPSE_WORKER_CLEANUP_TIMEOUT`). |
+| `synapse_worker_transition_errors_total` | counter | `role`, `kind`, `transition` | Publication and recovery calls that failed for a reason other than a lost claim: `heartbeat`, `complete`, `retry`, `fail`, `deadletter`, `release`, `deadletter_finalize` (the handler's `OnDeadLetter`). |
+| `synapse_worker_ready` | gauge | `role` | 1 once composition and the launch gate ran (passed, or failed in report mode) and the claim loops started; 0 before, and from the moment claims stop, even if the loops start after it. |
+| `synapse_worker_stopping` | gauge | `role` | 1 once SIGTERM or a stuck run stopped claims. |
+| `synapse_worker_launch_gate_check` | gauge | `role`, `check`, `status` | 1 for each check's last status, 0 for the others. `check` is `units`, `broker`, `dependencies`, `sandbox` or `other`; `status` is `pass`, `fail`, `skip` or `other`. Only `execution` and `all` run the gate. An enforced failure exits the process, so this series shows a pass or a report-mode failure; an enforced failure is read from the journal and exit status 3. |
+| `synapse_worker_singleton_leader` | gauge | `role` | 1 while this process holds its maintenance lease, as of the supervisor's last poll; 0 once it relinquishes the lease or stops. Always 0 on `execution` and with leader election off. |
+| `synapse_worker_singleton_group_running` | gauge | `role` | 1 while this process runs its singleton group. |
+| `synapse_worker_singleton_task_ends_total` | counter | `role`, `outcome` | Singleton tasks that ended while leading: `restarted`, `escalated` (the lease is relinquished) or `quarantined`. |
+
+The SIEM and notification series register on the same worker registry and keep their own labels.
+On an `execution` or `all` host, keep `SYNAPSE_METRICS_ADDR` on loopback and scrape through a local agent: a
+sandboxed tool reaches the host's other addresses whenever its engagement scope covers them, so a
+non-loopback listener is scrapeable by the tools the host runs. The worker logs a warning when such a role
+listens beyond loopback.
+Per-kind queue depth and oldest age are not exported by the worker: the aggregate
+`synapse_job_queue_*` gauges come from the API listener, and a per-kind version would need one grouped
+read per tenant per scrape on every worker replica. `synapse_worker_claim_duration_seconds` measures the
+claim query, not queue wait. Counting each histogram bucket as a series, a role exports 34 series per
+claimed kind plus one `other` set, and at most 72 fixed series; an `execution` worker with its 5 kinds
+exports under 300.
+
 Example Prometheus scrape config:
 
 ```yaml
@@ -758,7 +828,7 @@ scrape_configs:
       - targets: ["127.0.0.1:9090"]
 ```
 
-The metrics listener has no authentication of its own. Keep `SYNAPSE_METRICS_ADDR` on loopback or a private network reachable only by your scrape infrastructure; do not put it behind the same reverse-proxy path as the bearer-protected API, and do not widen it to a public interface. The API warns when a configured metrics listener is non-loopback. A co-located `synapse-worker` must use a different metrics port (for example `127.0.0.1:9091`); its listener is enabled in the `all` or `notifications` profile when notifications are enabled. Worker delivery metric labels are fixed to `webhook/generic`, `slack/slack`, `email/smtp`, `teams/teams`, `telegram/telegram`, `google_chat/google_chat`, `discord/discord`, `slack_bot/slack` or `other/other`, never tenant or destination data.
+The metrics listener has no authentication of its own. Keep `SYNAPSE_METRICS_ADDR` on loopback or a private network reachable only by your scrape infrastructure; do not put it behind the same reverse-proxy path as the bearer-protected API, and do not widen it to a public interface. The API warns when a configured metrics listener is non-loopback. A co-located `synapse-worker` must use a different metrics port (for example `127.0.0.1:9091`); every worker role opens its listener when `SYNAPSE_METRICS_ENABLED=true`, so a worker that shares the API's environment file fails at start on the same port. Worker delivery metric labels are fixed to `webhook/generic`, `slack/slack`, `email/smtp`, `teams/teams`, `telegram/telegram`, `google_chat/google_chat`, `discord/discord`, `slack_bot/slack` or `other/other`, never tenant or destination data.
 
 ## Persistence
 

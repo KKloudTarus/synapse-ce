@@ -342,7 +342,7 @@ func TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline(t *testing.T) {
 			var abandoned atomic.Bool
 			done := make(chan struct{})
 			go func() {
-				w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, func() (time.Time, bool) { return deadline, true }, nil)
+				w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, func() (time.Time, bool) { return deadline, true }, nil, "test")
 				close(done)
 			}()
 			select {
@@ -567,7 +567,7 @@ func TestWorkerDrainTieKeepsTheHandlerResult(t *testing.T) {
 		run, cancelRun := context.WithCancel(context.Background())
 		result := make(chan error, 1)
 		result <- nil
-		out := w.await(stop, run, cancelRun, func(time.Time) {}, ports.QueuedJob{ID: "job-1"}, result)
+		out := w.await(stop, run, cancelRun, func(time.Time) {}, ports.QueuedJob{ID: "job-1"}, result, nil)
 		cancelRun()
 		if !out.returned || out.drainExpired || out.err != nil {
 			t.Fatalf("iteration %d: outcome %+v, want the handler's nil result kept", i, out)

@@ -127,7 +127,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/worker"
 	writeupdraftuc "github.com/KKloudTarus/synapse-ce/internal/usecase/writeupdraftuc"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 func main() {
@@ -279,6 +278,14 @@ func main() {
 	clock := idgen.SystemClock{}
 	ids := idgen.RandomID{}
 
+	// One /metrics listener per process, for every role, opened before the database wait.
+	telemetry, err := startWorkerTelemetry(ctx, stop, cfg, log)
+	if err != nil {
+		log.Error("worker metrics listener failed", "err", err)
+		os.Exit(1)
+	}
+	defer telemetry.close()
+
 	if !cfg.DBAutoMigrate {
 		log.Info("db auto-migration disabled; readiness requires current migrations")
 	}
@@ -316,7 +323,7 @@ func main() {
 			os.Exit(1)
 		}
 		notificationRuntime, notificationErr := configureNotificationWorkerRuntime(
-			ctx, stop, cfg, pool, vaultCipher, notificationSender, disabledNotificationTypes, auditLog, clock, ids, log,
+			telemetry.registry, cfg, pool, vaultCipher, notificationSender, disabledNotificationTypes, auditLog, clock, ids, log,
 		)
 		if notificationErr != nil {
 			log.Error("notification worker init failed", "err", notificationErr)
@@ -325,7 +332,7 @@ func main() {
 		defer notificationRuntime.close()
 		log.Info("durable notification delivery ENABLED", "profile", cfg.WorkerProfile)
 		markDataOnlyRoleReady()
-		runWorkerRuntime(shutdown, cfg, queue, notificationRuntime.handlers, notificationRuntime.maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, notificationRuntime.handlers, notificationRuntime.maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, telemetry, log)
 		return
 	}
 	var ownershipRepo *postgres.OwnershipRepository
@@ -405,7 +412,7 @@ func main() {
 			log.Info("durable finding ownership routing enabled", "mode", cfg.OwnershipMode, "profile", cfg.WorkerProfile)
 		}
 		markDataOnlyRoleReady()
-		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, telemetry, log)
 		return
 	}
 	vulnerabilitySources := postgres.NewVulnerabilitySourceStore(pool)
@@ -805,7 +812,7 @@ func main() {
 	var scheduleRuntime documentScheduleRuntime
 	if cfg.NotificationEnabled && ownsControlWork {
 		scheduleRuntime, err = configureDocumentScheduleRuntime(documentScheduleRuntimeDependencies{
-			ctx: ctx, stop: stop, cfg: cfg, pool: pool, vaultCipher: vaultCipher, sender: notificationSender,
+			registry: telemetry.registry, cfg: cfg, pool: pool, vaultCipher: vaultCipher, sender: notificationSender,
 			disabledNotificationTypes: disabledNotificationTypes, audit: auditLog, clock: clock, ids: ids, log: log, tenants: repo,
 			schedule: docpublishuc.ScheduleDependencies{
 				Store: documentStore, Authority: documentAuthority, ReportPolicy: documentSourcePolicy,
@@ -828,7 +835,7 @@ func main() {
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenance = append(maintenance, scheduleRuntime.maintenance...)
 		markDataOnlyRoleReady()
-		runWorkerRuntime(shutdown, cfg, queue, integrationsProfileHandlers(integrationJobHandler{svc: integrationService}, scheduleRuntime.handlers), maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, integrationsProfileHandlers(integrationJobHandler{svc: integrationService}, scheduleRuntime.handlers), maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, telemetry, log)
 		return
 	}
 	vulnerabilityRegistry := vulnerabilitymonitor.NewRegistry()
@@ -1070,22 +1077,16 @@ func main() {
 		maintenance = append(maintenance, staleSweepTask("sca stale-scan", cfg.ScanTimeout+5*time.Minute, scaService.SweepStaleScans, log))
 		// topology: id=loop:recon-stale-run-sweeper
 		maintenance = append(maintenance, staleSweepTask("recon stale-run", cfg.ReconTimeout+5*time.Minute, reconSweeper.SweepStaleRuns, log))
-		var controlMetrics *prometheus.Registry
-		if cfg.NotificationEnabled {
-			controlMetrics = scheduleRuntime.metricsRegistry
-		}
-		closeSIEMMetrics, siemErr := startSIEMExport(ctx, stop, cfg, pool, vaultCipher, auditLog, clock, ids, controlMetrics, log)
-		if siemErr != nil {
-			log.Error("worker metrics listener failed", "err", siemErr)
+		if siemErr := startSIEMExport(ctx, cfg, pool, vaultCipher, auditLog, clock, ids, telemetry.registry, log); siemErr != nil {
+			log.Error("siem export init failed", "err", siemErr)
 			os.Exit(1)
 		}
-		defer closeSIEMMetrics()
 		if err := assertClaimSet(cfg, handlers, maintenance); err != nil {
 			log.Error("control worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
 		markDataOnlyRoleReady()
-		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, telemetry, log)
 		return
 	}
 	guard, err := execution.NewGuard(repo, clock, auditLog)
@@ -1223,14 +1224,12 @@ func main() {
 			log.Info("durable finding ownership routing enabled", "mode", cfg.OwnershipMode, "profile", cfg.WorkerProfile)
 		}
 	}
-	var workerMetricsRegistry *prometheus.Registry
 	if cfg.NotificationEnabled && ownsControlWork {
 		for kind, handler := range scheduleRuntime.handlers {
 			handlers[kind] = handler
 		}
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenanceTasks = append(maintenanceTasks, scheduleRuntime.maintenance...)
-		workerMetricsRegistry = scheduleRuntime.metricsRegistry
 	}
 	if ownsControlWork {
 		for kind, handler := range vulnerabilityHandlers {
@@ -1533,7 +1532,7 @@ func main() {
 
 	// The launch gate (#1559 section 5, AC14) runs after composition and before any claim loop for both
 	// roles that reach this point, execution and all. Data-only roles returned above and never reach it.
-	gateErr := runLaunchGate(ctx, cfg, broker, launchReady, log)
+	gateErr := runLaunchGate(ctx, cfg, broker, launchReady, telemetry, log)
 	if ctx.Err() != nil {
 		// SIGTERM arrived while the gate ran; its checks failed because they were cancelled.
 		log.Info("worker stopped during its launch gate; claimed nothing")
@@ -1552,22 +1551,20 @@ func main() {
 			log.Error("execution worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
-		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
+		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 		return
 	}
 
-	closeSIEMMetrics, siemErr := startSIEMExport(ctx, stop, cfg, pool, vaultCipher, auditLog, clock, ids, workerMetricsRegistry, log)
-	if siemErr != nil {
-		log.Error("worker metrics listener failed", "err", siemErr)
+	if siemErr := startSIEMExport(ctx, cfg, pool, vaultCipher, auditLog, clock, ids, telemetry.registry, log); siemErr != nil {
+		log.Error("siem export init failed", "err", siemErr)
 		os.Exit(1)
 	}
-	defer closeSIEMMetrics()
 
 	if err := assertClaimSet(cfg, handlers, maintenanceTasks); err != nil {
 		log.Error("worker claim set is wrong", "err", err)
 		os.Exit(1)
 	}
-	runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, log)
+	runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 }
 
 // configureWorkerJudgmentScanners is the worker's production configuration gate.
@@ -1624,6 +1621,7 @@ func runWorkerRuntime(
 	clock ports.Clock,
 	ids ports.IDGenerator,
 	visibility time.Duration,
+	telemetry workerTelemetry,
 	log *slog.Logger,
 ) {
 	if !campaign && len(maintenanceTasks) > 0 {
@@ -1661,6 +1659,7 @@ func runWorkerRuntime(
 			log.Error("worker singleton supervisor configuration invalid", "err", err)
 			os.Exit(1)
 		}
+		supervisor.SetObserver(telemetry.singletonObserver())
 		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), func(ctx context.Context) error {
 			return waitForLegacyOwners(ctx, cfg, leaderStore, clock, log)
 		})
@@ -1674,8 +1673,12 @@ func runWorkerRuntime(
 
 	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
 	// run drains for up to SYNAPSE_WORKER_DRAIN_TIMEOUT before it is cancelled (#1559 section 5).
+	loopConfig := workerLoopConfig(cfg, visibility)
+	// One observer for every claim loop: its series are resolved once for this role's handler set.
+	loopConfig.Observer = telemetry.claimObserver(handlers)
+	telemetry.setReady()
 	stopped := runClaimLoops(shutdown, cfg.WorkerConcurrency, func(ctx context.Context, loop int) error {
-		return worker.New(queue, handlers, workerLoopConfig(cfg, visibility), log.With("loop", loop+1)).Run(ctx)
+		return worker.New(queue, handlers, loopConfig, log.With("loop", loop+1)).Run(ctx)
 	}, log)
 	if !stopped {
 		log.Error("claim loops did not stop before the shutdown deadline; exiting")
