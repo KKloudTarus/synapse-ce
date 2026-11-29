@@ -47,6 +47,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   made before a switch stay readable; the API, Project deletion, retention and CSPM drift expectations
   cover both backends. Captures are written create-if-absent with the manifest last, under the same
   retention policy as the local store.
+- **Benchmark core: oracle-isolation control and closure manifest revision 2 (#1640).** A third
+  control suite keeps the observations fixed and swaps only the oracle's labels: the normalized
+  observations stay byte-identical and every cell moves exactly as the swap implies. Through the CLI,
+  the adapter step produces the same output with the oracle at its corpus path rewritten, unreadable
+  or absent, a static guard keeps the observe path from naming, opening or embedding the oracle,
+  `observe-scabench` refuses an `-oracle` flag, and `score` refuses a truth the manifest did not
+  freeze. Revision 2 supersedes revision
+  1 by digest, adds this suite and moves the scorer identity to version 2; a later revision may not
+  drop a control suite without disclosing it.
 
 - **Worker roles `control` and `execution` (#1559).** `SYNAPSE_WORKER_PROFILE=control` claims every
   data-only queue kind (integrations, assessment lifecycle, ownership routing, notifications,

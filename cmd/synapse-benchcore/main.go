@@ -78,11 +78,16 @@ type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
 
+// optionalFlags are the flags a command accepts beyond its required ones.
+var optionalFlags = map[string][]string{"receipt": {"source-tree", "recorded-at"}}
+
+// parse accepts exactly the command's required and optional flags, so a command refuses a flag it does
+// not use: observe-scabench cannot be handed an oracle.
 func parse(name string, args []string, required ...string) (*flag.FlagSet, map[string]*string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	values := map[string]*string{}
-	for _, f := range []string{"manifest", "profile", "oracle", "catalog", "observations", "engine", "version", "receipt", "truth", "card", "run-key", "commit", "runner", "source-tree", "recorded-at", "kind", "file"} {
+	for _, f := range append(append([]string{}, required...), optionalFlags[name]...) {
 		values[f] = fs.String(f, "", f)
 	}
 	if err := fs.Parse(args); err != nil {
