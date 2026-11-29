@@ -53,6 +53,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A late approval decision can no longer approve an expired action.** The fail-closed approval
+  timeout was enforced only by the periodic sweeper, so a human who decided after the window but
+  before the next sweep could still approve the action. A decision now checks the window first: an
+  expired action is denied on timeout, its session is re-driven, and the decision is refused with a
+  conflict. A proposal without a time starts its window when it is requested.
+
 - **Cloud posture drift reads the Terraform of the engagement's linked Project.** IaC-to-live drift
   looked up the Project through the hidden analysis-context field, which a visible engagement never
   carries since the Assessment Project link moved to its own column, so no run produced a

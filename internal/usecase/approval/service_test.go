@@ -273,3 +273,64 @@ func TestDecideWithoutATransactionRunnerStillWorks(t *testing.T) {
 		t.Errorf("decision = %s, want approved", dec.State)
 	}
 }
+
+// TestALateDecisionCannotApproveAnExpiredAction: the timeout fails closed on its own, without the
+// sweeper. A human deciding after the window gets a conflict, the action is denied on timeout, and its
+// session is re-driven once.
+func TestALateDecisionCannotApproveAnExpiredAction(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		svc, store := newSvc(t, agent.ModeManual)
+		ctx := context.Background()
+		var resumed int
+		svc.SetResumeEnqueuer(func(context.Context, shared.ID, shared.ID) error { resumed++; return nil })
+		p := proposal("a1", agent.RiskIntrusive, now.Add(-2*time.Minute)) // past the 1-minute window
+		if _, err := svc.Request(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Decide(ctx, "alice", p.ID, approve, "late"); !errors.Is(err, shared.ErrConflict) {
+			t.Fatalf("approve=%v: late decision = %v, want ErrConflict", approve, err)
+		}
+		_, dec, err := store.Get(ctx, p.ID)
+		if err != nil || dec.State != agent.ApprovalTimeout || resumed != 1 {
+			t.Fatalf("approve=%v: state=%s resumed=%d err=%v, want a timeout-deny re-driven once", approve, dec.State, resumed, err)
+		}
+		// A second late attempt changes nothing and re-drives nothing.
+		if _, err := svc.Decide(ctx, "bob", p.ID, true, "again"); !errors.Is(err, shared.ErrConflict) || resumed != 1 {
+			t.Fatalf("approve=%v: second late decision = %v resumed=%d", approve, err, resumed)
+		}
+	}
+}
+
+// TestADecisionInsideTheWindowStillWorks: the expiry check does not touch a fresh action.
+func TestADecisionInsideTheWindowStillWorks(t *testing.T) {
+	svc, store := newSvc(t, agent.ModeManual)
+	ctx := context.Background()
+	p := proposal("a1", agent.RiskActive, now.Add(-59*time.Second))
+	if _, err := svc.Request(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Decide(ctx, "alice", p.ID, true, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, dec, _ := store.Get(ctx, p.ID); dec.State != agent.ApprovalApproved {
+		t.Fatalf("state = %s, want approved", dec.State)
+	}
+}
+
+// TestAProposalWithoutATimeStartsItsWindowNow: the window is measured from the request, so a caller that
+// leaves ProposedAt empty does not get an action that is expired on arrival.
+func TestAProposalWithoutATimeStartsItsWindowNow(t *testing.T) {
+	svc, store := newSvc(t, agent.ModeManual)
+	ctx := context.Background()
+	p := proposal("a1", agent.RiskActive, time.Time{})
+	if _, err := svc.Request(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Decide(ctx, "alice", p.ID, true, "ok"); err != nil {
+		t.Fatalf("decision on a fresh proposal without a time = %v", err)
+	}
+	stored, _, err := store.Get(ctx, p.ID)
+	if err != nil || !stored.ProposedAt.Equal(now) {
+		t.Fatalf("stored ProposedAt = %v, %v; want the request time", stored.ProposedAt, err)
+	}
+}

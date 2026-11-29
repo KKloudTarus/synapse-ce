@@ -636,7 +636,7 @@ Set the issuer variables on `synapse-api` and the client variables on `synapse-w
 | `SYNAPSE_LLM_MODEL` | (none) | Required when the agent is enabled. |
 | `SYNAPSE_LLM_TIMEOUT` | `60s` | Per-request timeout. |
 | `SYNAPSE_AGENT_APPROVAL_MODE` | `manual` | Human-in-the-loop approval: manual, filter, or auto. |
-| `SYNAPSE_AGENT_APPROVAL_TIMEOUT` | `30m` | Fail-closed approval timeout. |
+| `SYNAPSE_AGENT_APPROVAL_TIMEOUT` | `30m` | Fail-closed approval timeout. A decision made after the window is refused with a conflict and the action is denied on timeout, whether or not the sweeper has run. |
 | `SYNAPSE_AGENT_MAX_STEPS` | `16` | Per-run step bound. |
 | `SYNAPSE_AGENT_TOKEN_BUDGET` | `0` | 0 means unbounded. |
 | `SYNAPSE_AGENT_MAX_DURATION` | `10m` | Per-run duration bound. |
