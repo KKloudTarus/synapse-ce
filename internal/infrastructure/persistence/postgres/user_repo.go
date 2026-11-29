@@ -90,6 +90,13 @@ func (r *UserRepository) Upsert(ctx context.Context, u *user.User) error {
 	})
 }
 
+// bootstrapLockKey names the transaction lock that serializes bootstraps of one user. The insert's
+// ON CONFLICT (id) arbitrates only the id index, so two bootstraps racing past the id check would
+// otherwise collide on the api_key_hash unique index.
+func bootstrapLockKey(id shared.ID) string {
+	return "synapse:bootstrap-user:" + id.String()
+}
+
 // Bootstrap atomically seeds or refreshes the bootstrap administrator. The audit row
 // is appended in the same transaction only when the user is first inserted, so
 // concurrent API startups cannot create duplicate bootstrap audit events.
@@ -103,6 +110,9 @@ func (r *UserRepository) Bootstrap(ctx context.Context, u *user.User, auditEntry
 	// bootstrap keeps working once users carries a tenant policy (#1697).
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant', $1, true)", shared.TenantOrDefault(shared.ID(u.TenantID)).String()); err != nil {
 		return fmt.Errorf("bootstrap user: bind tenant: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, bootstrapLockKey(u.ID)); err != nil {
+		return fmt.Errorf("bootstrap user: lock: %w", err)
 	}
 
 	var inserted bool

@@ -90,6 +90,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   refresh stored that key, then find the refresh cooldown running and be refused. The key set now
   checks its cache again before reporting the cooldown; it still verifies only against fetched keys.
 
+- **Concurrent API startups no longer fail the bootstrap administrator seed.** The seed inserted
+  with `ON CONFLICT (id) DO NOTHING`, which does not arbitrate the `api_key_hash` unique index, so
+  two replicas seeding the same administrator at once could fail with `23505` on
+  `idx_users_api_key_hash`. The seed now takes a per-user transaction lock first.
+
 - **A late approval decision can no longer approve an expired action.** The fail-closed approval
   timeout was enforced only by the periodic sweeper, so a human who decided after the window but
   before the next sweep could still approve the action. A decision now checks the window first: an
