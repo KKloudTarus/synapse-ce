@@ -9,6 +9,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Worker singletons stop as a group within a bound (#1559).** A worker that leads its maintenance
+  lease now supervises its singletons together. Losing the lease or shutting down cancels the whole
+  group and waits for it within `SYNAPSE_LEADER_STOP_BOUND` (default `5s`); a group that does not stop
+  in time exits the process. Leadership ends a poll, that bound and a 2s clock-skew allowance before
+  the last renewal expires, so a hung renewal stops the group before another worker can take the
+  lease while host clocks agree within 2s, and shutdown resigns the lease only after the group has
+  stopped. A singleton that returns or panics is restarted alone with a backoff; after three failures
+  in ten minutes the worker relinquishes the lease once, with a hold-off that grows on repeats, and a
+  task that escalates again is quarantined, and retried every 30s, while the others keep running. A
+  failed renewal is retried after a fifth of the renew interval, and `SYNAPSE_LEADER_RENEW` now
+  defaults to `3s` (was `5s`) so two slow renewals in a row still fit. The worker refuses a bound
+  that, with renew, one retry, poll and skew, does not fit inside the lease term.
+
 - **`synapse-source-backfill` moves retained Project source to the object store (#1559).** It copies
   each analysis's head and base captures from the local volume, verifies every blob against the
   analysis record and again after the copy, and switches the analysis to the object backend under
