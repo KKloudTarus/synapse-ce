@@ -63,8 +63,8 @@ if grep -Fq 'SYNAPSE_EGRESS_GRANT_SIGNING_SEED' packaging/scripts/render-worker-
     printf '%s\n' 'worker renderer must not accept the private egress grant signing seed' >&2
     exit 1
 fi
-grep -Fq 'systemctl stop synapse-worker synapse-egress-broker' packaging/scripts/worker-preremove.sh
-grep -Fq 'systemctl disable synapse-worker synapse-egress-broker' packaging/scripts/worker-preremove.sh
+grep -Fq 'systemctl stop synapse-asg-lifecycle synapse-worker-drain.path synapse-worker synapse-egress-broker' packaging/scripts/worker-preremove.sh
+grep -Fq 'systemctl disable synapse-asg-lifecycle synapse-worker synapse-egress-broker' packaging/scripts/worker-preremove.sh
 if grep -Eq '(^|[[:space:]])(sudo|NOPASSWD|ALL=\(ALL\))([[:space:]]|$)' packaging/systemd/synapse-egress-broker.service; then
     printf '%s\n' 'egress broker unit contains unrestricted privilege delegation' >&2
     exit 1
@@ -249,5 +249,196 @@ expect_not_marked sshd "$final" exit-code 3 4 asg "$ident"
 expect_not_marked '--help' "$final" exit-code 3 4 asg "$ident"
 expect_not_marked synapse-worker "$final" exit-code 3 4 asg 'i-0123;id us-east-1'
 expect_not_marked synapse-worker "$final" exit-code 3 4 asg 'i-0123456789abcdef0 us-east-1;id'
+
+# Auto Scaling lifecycle hooks (#1559 section 5, AC13, AC14). The agent runs unprivileged; its only path
+# to stopping the worker is a file in its own runtime directory that a root-managed path unit turns into
+# the fixed drain unit, which conflicts with the worker.
+lifecycle_unit='packaging/systemd/synapse-asg-lifecycle.service'
+drain_path='packaging/systemd/synapse-worker-drain.path'
+drain_unit='packaging/systemd/synapse-worker-drain.service'
+lifecycle_script='packaging/scripts/asg-lifecycle.sh'
+bash -n "$lifecycle_script"
+for line in 'ExecStart=/usr/libexec/synapse/asg-lifecycle' 'User=synapse-lifecycle' 'Group=synapse-lifecycle' \
+    'CapabilityBoundingSet=' 'AmbientCapabilities=' 'NoNewPrivileges=true' 'ProtectSystem=strict' 'ProtectHome=true' \
+    'PrivateDevices=true' 'RestrictSUIDSGID=true' 'RestrictNamespaces=true' 'SystemCallFilter=@system-service' \
+    'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' 'RuntimeDirectory=synapse-lifecycle' 'RuntimeDirectoryMode=0700' \
+    'EnvironmentFile=-/etc/synapse-worker/bootstrap.env' 'Environment=AWS_MAX_ATTEMPTS=1' 'RestartPreventExitStatus=2' \
+    'ProtectProc=invisible' 'PrivateIPC=true' 'RemoveIPC=true'; do
+    grep -Fqx "$line" "$lifecycle_unit" || { printf '%s is missing %s\n' "$lifecycle_unit" "$line" >&2; exit 1; }
+done
+unit_section "$lifecycle_unit" | grep -Fqx 'Wants=network-online.target synapse-worker-drain.path' ||
+    { printf '%s must pull in the drain path unit\n' "$lifecycle_unit" >&2; exit 1; }
+grep -Fqx 'PathExists=/run/synapse-lifecycle/drain-requested' "$drain_path"
+grep -Fqx 'Unit=synapse-worker-drain.service' "$drain_path"
+grep -Fqx 'readonly drain_request=/run/synapse-lifecycle/drain-requested' "$lifecycle_script"
+grep -Fqx 'Conflicts=synapse-worker.service' "$drain_unit"
+grep -Fqx 'After=synapse-worker.service' "$drain_unit"
+grep -Fqx 'ExecStart=/usr/bin/true' "$drain_unit"
+grep -Fqx 'RemainAfterExit=yes' "$drain_unit"
+grep -Fqx 'CapabilityBoundingSet=' "$drain_unit"
+grep -Fqx 'PrivateNetwork=true' "$drain_unit"
+[[ $(grep -c '^Exec' "$drain_unit") == 1 ]] || { printf '%s must run nothing but /usr/bin/true\n' "$drain_unit" >&2; exit 1; }
+for unit in "$lifecycle_unit" "$drain_path" "$drain_unit"; do
+    if grep -Ev '^[[:space:]]*#' "$unit" | grep -Eq '(^|[[:space:]=])(sudo|pkexec|User=root|CAP_[A-Z_]+|PermissionsStartOnly)'; then
+        printf '%s grants a forbidden privilege\n' "$unit" >&2
+        exit 1
+    fi
+done
+if grep -Fq 'polkit' packaging/nfpm-worker.yaml; then
+    printf '%s\n' 'the lifecycle agent must not rely on a polkit rule' >&2
+    exit 1
+fi
+if grep -Ev '^[[:space:]]*#' "$lifecycle_script" | grep -Eq 'record-lifecycle-action-heartbeat|systemctl +(stop|start|kill|restart)'; then
+    printf '%s\n' 'the lifecycle agent must not heartbeat a hook or drive units itself' >&2
+    exit 1
+fi
+grep -Fq 'useradd --system --gid synapse-lifecycle' packaging/scripts/worker-preinstall.sh
+for path in /usr/lib/systemd/system/synapse-asg-lifecycle.service /usr/lib/systemd/system/synapse-worker-drain.path \
+    /usr/lib/systemd/system/synapse-worker-drain.service /usr/libexec/synapse/asg-lifecycle; do
+    grep -Fqx "    dst: $path" packaging/nfpm-worker.yaml || { printf 'the package does not install %s\n' "$path" >&2; exit 1; }
+done
+grep -Fqx 'SYNAPSE_ASG_LIFECYCLE=off' packaging/worker-bootstrap.env.example
+# The agent and the worker agree on the launch ready file, and it lives in the worker's RuntimeDirectory,
+# so a stopped worker leaves none behind.
+grep -Fqx 'SYNAPSE_WORKER_LAUNCH_READY_FILE=/run/synapse/launch-ready' packaging/worker.env.example
+grep -Fqx 'readonly launch_ready_file=/run/synapse/launch-ready' "$lifecycle_script"
+grep -Fqx 'RuntimeDirectory=synapse' packaging/systemd/synapse-worker.service
+if grep -Eq '^RuntimeDirectoryPreserve=(yes|restart)' packaging/systemd/synapse-worker.service; then
+    printf '%s\n' 'a preserved worker runtime directory would keep a stale launch ready file' >&2
+    exit 1
+fi
+# The termination wait must outlast the worker's stop timeout.
+stop_seconds=$(sed -n 's/^TimeoutStopSec=\([0-9]*\)s$/\1/p' packaging/systemd/synapse-worker.service)
+drain_wait=$(sed -n 's/^readonly drain_wait_seconds=\([0-9]*\)$/\1/p' "$lifecycle_script")
+if [[ -z "$stop_seconds" || -z "$drain_wait" ]] || ((drain_wait <= stop_seconds)); then
+    printf 'drain wait %ss must exceed TimeoutStopSec=%ss\n' "$drain_wait" "$stop_seconds" >&2
+    exit 1
+fi
+
+# Drive the agent with fake python3 (instance metadata), systemctl, aws and sleep. A copy of the script
+# writes its drain request and reads its ready file in a temporary directory.
+life_tmp=$(mktemp -d)
+trap 'rm -rf "$render_tmp" "$hook_tmp" "$life_tmp"' EXIT
+mkdir "$life_tmp/bin" "$life_tmp/run"
+sed -e "s|^readonly drain_request=.*|readonly drain_request=$life_tmp/run/drain-requested|" \
+    -e 's|^readonly complete_attempt_seconds=.*|readonly complete_attempt_seconds=1|' \
+    -e "s|^readonly launch_ready_file=.*|readonly launch_ready_file=$life_tmp/run/launch-ready|" \
+    "$lifecycle_script" >"$life_tmp/asg-lifecycle.sh"
+# python3 prints the identity for the identity call, then one target state per call from FAKE_STATES,
+# repeating the last one. ERR fails the call.
+cat >"$life_tmp/bin/python3" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+[[ "$1" == -I && "$2" == - && "$3" == 2 ]] || exit 1
+if [[ "$4" == instance-id && "$5" == placement/region ]]; then
+    printf '%s\n' "$FAKE_IDENTITY"
+    exit 0
+fi
+[[ "$4" == autoscaling/target-lifecycle-state ]] || exit 1
+n=$(cat "$FAKE_DIR/polls" 2>/dev/null || echo 0)
+printf '%s\n' $((n + 1)) >"$FAKE_DIR/polls"
+read -r -a states <<<"$FAKE_STATES"
+((n < ${#states[@]})) || n=$((${#states[@]} - 1))
+[[ "${states[n]}" == ERR ]] && exit 1
+printf '%s\n' "${states[n]}"
+SH
+# systemctl: the worker is active until the drain request exists, then FAKE_WORKER_AFTER; the drain unit
+# is active once the request exists, unless FAKE_DRAIN says otherwise.
+cat >"$life_tmp/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == show && "$2" == --property=ActiveState && "$3" == --value && "$4" == -- ]] || exit 1
+requested=0
+[[ -e "$FAKE_DIR/run/drain-requested" ]] && requested=1
+case "$5" in
+    synapse-worker.service) if ((requested)); then printf '%s\n' "${FAKE_WORKER_AFTER:-inactive}"; else printf 'active\n'; fi ;;
+    synapse-worker-drain.service) if ((requested)); then printf '%s\n' "${FAKE_DRAIN:-active}"; else printf 'inactive\n'; fi ;;
+    *) exit 1 ;;
+esac
+SH
+# aws appends one argv line per call and answers with the next word of FAKE_AWS (ok, gone, err).
+cat >"$life_tmp/bin/aws" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_DIR/aws"
+n=$(cat "$FAKE_DIR/aws-calls" 2>/dev/null || echo 0)
+printf '%s\n' $((n + 1)) >"$FAKE_DIR/aws-calls"
+read -r -a answers <<<"${FAKE_AWS:-ok}"
+((n < ${#answers[@]})) || n=$((${#answers[@]} - 1))
+case "${answers[n]}" in
+    ok) exit 0 ;;
+    # Outlives the 1s attempt bound of the test copy; without the bound it would count as a success.
+    slow) /bin/sleep 4; exit 0 ;;
+    gone) printf 'An error occurred (ValidationError) when calling the CompleteLifecycleAction operation: No active Lifecycle Action found\n' >&2; exit 254 ;;
+    *) printf 'An error occurred (Throttling) when calling the CompleteLifecycleAction operation\n' >&2; exit 254 ;;
+esac
+SH
+printf '#!/usr/bin/env bash\nexit 0\n' >"$life_tmp/bin/sleep"
+chmod 0755 "$life_tmp/bin/python3" "$life_tmp/bin/systemctl" "$life_tmp/bin/aws" "$life_tmp/bin/sleep"
+# run_agent STATES [ready]: runs the agent to its exit; aws argv lines land in $life_tmp/aws.
+run_agent() {
+    rm -f "$life_tmp/aws" "$life_tmp/aws-calls" "$life_tmp/polls" "$life_tmp/run/drain-requested" "$life_tmp/run/launch-ready"
+    if [[ "${2:-}" == ready ]]; then : >"$life_tmp/run/launch-ready"; fi
+    PATH="$life_tmp/bin:$PATH" FAKE_DIR="$life_tmp" FAKE_STATES=$1 \
+        FAKE_IDENTITY="${FAKE_IDENTITY_OVERRIDE:-$'i-0123456789abcdef0\nus-east-1'}" \
+        SYNAPSE_ASG_LIFECYCLE="${LIFECYCLE-asg}" SYNAPSE_ASG_NAME="${GROUP-syn-staging-execution-worker}" \
+        SYNAPSE_ASG_LAUNCH_HOOK=syn-staging-worker-launch-gate SYNAPSE_ASG_TERMINATE_HOOK=syn-staging-worker-drain \
+        timeout 20 bash "$life_tmp/asg-lifecycle.sh" 2>"$life_tmp/log"
+}
+aws_calls() { if [[ -f "$life_tmp/aws" ]]; then wc -l <"$life_tmp/aws"; else echo 0; fi; }
+life_fail() { printf 'lifecycle agent: %s\n' "$1" >&2; cat "$life_tmp/log" >&2; exit 1; }
+complete_argv() {
+    printf 'autoscaling complete-lifecycle-action --region us-east-1 --auto-scaling-group-name syn-staging-execution-worker --lifecycle-hook-name %s --instance-id i-0123456789abcdef0 --lifecycle-action-result CONTINUE --cli-connect-timeout 5 --cli-read-timeout 10' "$1"
+}
+
+# Launch gate passed in Pending:Wait, then a scale-in: one launch acknowledgement, the drain request, and
+# one termination acknowledgement after the worker stopped.
+run_agent 'InService InService Terminated' ready || life_fail 'launch then terminate exited non-zero'
+[[ "$(sed -n 1p "$life_tmp/aws")" == "$(complete_argv syn-staging-worker-launch-gate)" ]] || life_fail 'launch acknowledgement argv'
+[[ "$(sed -n 2p "$life_tmp/aws")" == "$(complete_argv syn-staging-worker-drain)" ]] || life_fail 'termination acknowledgement argv'
+[[ $(aws_calls) == 2 ]] || life_fail 'the launch hook must be acknowledged once'
+[[ -e "$life_tmp/run/drain-requested" ]] || life_fail 'no drain request'
+# No ready file: the launch hook is never acknowledged.
+run_agent 'InService InService InService Terminated' || life_fail 'no ready file exited non-zero'
+[[ "$(cat "$life_tmp/aws")" == "$(complete_argv syn-staging-worker-drain)" ]] || life_fail 'launch acknowledged without a passed gate'
+# The worker never stops: no acknowledgement; the hook timeout decides.
+FAKE_WORKER_AFTER=deactivating run_agent 'Terminated' || life_fail 'stuck worker exited non-zero'
+[[ $(aws_calls) == 0 ]] || life_fail 'acknowledged termination while the worker was still stopping'
+grep -Fq 'acknowledging nothing' "$life_tmp/log" || life_fail 'stuck worker not logged'
+# The worker unit reads inactive but the drain unit has not started: no acknowledgement.
+FAKE_DRAIN=activating run_agent 'Terminated' || life_fail 'pending drain exited non-zero'
+[[ $(aws_calls) == 0 ]] || life_fail 'acknowledged termination before the drain unit started'
+# A worker killed at TimeoutStopSec ends failed; it has stopped all the same.
+FAKE_WORKER_AFTER=failed run_agent 'Terminated' || life_fail 'failed worker exited non-zero'
+[[ $(aws_calls) == 1 ]] || life_fail 'a worker stopped by SIGKILL must be acknowledged'
+# Throttled acknowledgements retry a bounded number of times.
+FAKE_AWS='err err err err' run_agent 'Terminated' || life_fail 'throttled acknowledgement exited non-zero'
+[[ $(aws_calls) == 3 ]] || life_fail "termination acknowledgement must try 3 times, tried $(aws_calls)"
+FAKE_AWS='slow ok' run_agent 'Terminated' || life_fail 'slow acknowledgement exited non-zero'
+[[ $(aws_calls) == 2 ]] || life_fail 'an acknowledgement attempt must be cut off at complete_attempt_seconds'
+FAKE_AWS='err ok' run_agent 'Terminated' || life_fail 'retried acknowledgement exited non-zero'
+[[ $(aws_calls) == 2 ]] || life_fail 'a retried acknowledgement must stop at the first success'
+# A launch action that is no longer waiting (ValidationError) ends the launch path; a throttled one retries.
+FAKE_AWS='gone ok' run_agent 'InService InService InService Terminated' ready || life_fail 'gone launch exited non-zero'
+[[ $(aws_calls) == 2 ]] || life_fail 'a launch action that is gone must not be retried'
+grep -Fq '(ValidationError)' "$life_tmp/log" || life_fail 'the ValidationError text must reach the journal'
+FAKE_AWS='err ok ok' run_agent 'InService InService InService Terminated' ready || life_fail 'throttled launch exited non-zero'
+[[ $(aws_calls) == 3 ]] || life_fail 'a throttled launch acknowledgement must retry once and stop'
+# Metadata errors and garbage states are ignored until a valid Terminated arrives.
+run_agent 'ERR In;Service Terminated' ready || life_fail 'metadata errors exited non-zero'
+[[ "$(cat "$life_tmp/aws")" == "$(complete_argv syn-staging-worker-drain)" ]] || life_fail 'a garbage state was acted on'
+# Off by default; bad configuration and bad metadata are refused before any call.
+for lifecycle in off ''; do
+    LIFECYCLE=$lifecycle run_agent 'Terminated' || life_fail 'disabled agent exited non-zero'
+    [[ $(aws_calls) == 0 && ! -e "$life_tmp/run/drain-requested" ]] || life_fail "agent acted with SYNAPSE_ASG_LIFECYCLE='$lifecycle'"
+done
+for group in 'grp;id' '--help' ''; do
+    rc=0
+    GROUP=$group run_agent 'Terminated' || rc=$?
+    [[ $rc == 2 ]] || life_fail "group name '$group' exited $rc, want 2"
+    [[ $(aws_calls) == 0 && ! -e "$life_tmp/run/drain-requested" ]] || life_fail "acted on group name '$group'"
+done
+for identity in $'i-0123;id\nus-east-1' $'i-0123456789abcdef0\nus-east-1;id' 'i-0123456789abcdef0'; do
+    if FAKE_IDENTITY_OVERRIDE=$identity run_agent 'Terminated'; then life_fail "accepted identity '$identity'"; fi
+    [[ $(aws_calls) == 0 && ! -e "$life_tmp/run/drain-requested" ]] || life_fail "acted on identity '$identity'"
+done
 
 printf '%s\n' 'native worker packaging static checks passed'

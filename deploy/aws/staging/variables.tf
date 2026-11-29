@@ -342,8 +342,8 @@ variable "worker_desired_size" {
   default     = 1
 
   validation {
-    condition     = var.worker_desired_size >= 1 && var.worker_desired_size <= 8
-    error_message = "worker_desired_size must be between 1 and 8."
+    condition     = var.worker_desired_size >= 1 && var.worker_desired_size <= 7
+    error_message = "worker_desired_size must be between 1 and 7, leaving replacement headroom under the cap of 8."
   }
 }
 
@@ -359,7 +359,9 @@ variable "worker_max_size" {
   default     = 4
 
   validation {
-    condition     = var.worker_min_size >= 1 && var.worker_min_size <= var.worker_desired_size && var.worker_desired_size <= var.worker_max_size && var.worker_max_size <= 8
-    error_message = "Require 1 <= worker_min_size <= worker_desired_size <= worker_max_size <= 8."
+    # Launch-before-terminate replacement (min healthy 100%) adds instances before it removes any, so the
+    # group needs at least one instance of headroom above its desired capacity.
+    condition     = var.worker_min_size >= 1 && var.worker_min_size <= var.worker_desired_size && var.worker_desired_size < var.worker_max_size && var.worker_max_size <= 8
+    error_message = "Require 1 <= worker_min_size <= worker_desired_size < worker_max_size <= 8; replacement needs headroom above the desired capacity."
   }
 }

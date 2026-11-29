@@ -81,6 +81,29 @@ resource "aws_iam_role_policy" "worker_health" {
   policy = data.aws_iam_policy_document.worker_health.json
 }
 
+# synapse-asg-lifecycle completes the group's launch and termination hooks for its own instance
+# (#1559 section 5, AC13, AC14). Only CompleteLifecycleAction, on the worker group alone: no
+# RecordLifecycleActionHeartbeat, so the host cannot hold a termination past the hook timeout. As with
+# SetInstanceHealth, IAM has no condition key for the instance id, hook name or result, so a process
+# holding the role can complete a peer's pending action with either result: ABANDON terminates a peer
+# still in Pending:Wait, CONTINUE puts a peer whose gate failed in service (its worker still claims
+# nothing) or cuts a terminating peer's drain short (lease expiry recovers its runs). Every effect is on
+# worker availability; the role already reads the runtime secret.
+data "aws_iam_policy_document" "worker_lifecycle" {
+  statement {
+    sid       = "CompleteOwnLifecycleActions"
+    effect    = "Allow"
+    actions   = ["autoscaling:CompleteLifecycleAction"]
+    resources = [aws_autoscaling_group.worker.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "worker_lifecycle" {
+  name   = "${local.prefix}-execution-lifecycle"
+  role   = aws_iam_role.worker.id
+  policy = data.aws_iam_policy_document.worker_lifecycle.json
+}
+
 resource "aws_iam_instance_profile" "worker" {
   name = "${local.prefix}-execution-worker"
   role = aws_iam_role.worker.name
