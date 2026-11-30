@@ -98,34 +98,3 @@ func (r *mapReader) LeaseHeld(_ context.Context, resource string, _ time.Time) (
 	defer r.mu.Unlock()
 	return r.held[resource], nil
 }
-
-// TestWaitLeasesFreeWaitsForEveryLegacyOwner: the new owner starts only once all old leases are gone.
-func TestWaitLeasesFreeWaitsForEveryLegacyOwner(t *testing.T) {
-	reader := &mapReader{held: map[string]bool{"old-a": true, "old-b": true}}
-	var reports atomic.Int32
-	done := make(chan error, 1)
-	go func() {
-		done <- WaitLeasesFree(context.Background(), reader, realTime{}, []string{"old-a", "old-b"}, 2*time.Millisecond, func([]string) { reports.Add(1) })
-	}()
-	waitFor(t, "a report", func() bool { return reports.Load() > 0 })
-	reader.mu.Lock()
-	reader.held["old-a"] = false
-	reader.mu.Unlock()
-	select {
-	case <-done:
-		t.Fatal("returned while old-b was still held")
-	case <-time.After(20 * time.Millisecond):
-	}
-	reader.mu.Lock()
-	reader.held["old-b"] = false
-	reader.mu.Unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	reader.held["old-a"] = true
-	if err := WaitLeasesFree(ctx, reader, realTime{}, []string{"old-a"}, time.Millisecond, func([]string) {}); err == nil {
-		t.Fatal("a cancelled wait returned nil")
-	}
-}

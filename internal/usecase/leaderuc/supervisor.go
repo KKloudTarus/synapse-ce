@@ -2,6 +2,7 @@ package leaderuc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -238,7 +239,13 @@ func (s *Supervisor) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-			halt("shutdown")
+			// A LeaseGate cancels with ErrGateClosed when another owner took its lease; anything else is
+			// a shutdown.
+			reason := "shutdown"
+			if errors.Is(context.Cause(ctx), ErrGateClosed) {
+				reason = ErrGateClosed.Error()
+			}
+			halt(reason)
 			// The elector resigns the lease once Run returns; this instance leads no more.
 			s.observer.ObserveSingletonLeader(false)
 			return

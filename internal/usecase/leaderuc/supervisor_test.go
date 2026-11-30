@@ -599,3 +599,36 @@ func TestAnEscalationIsForgottenAfterAnHour(t *testing.T) {
 		})
 	}
 }
+
+// TestAYieldIsNotLoggedAsAShutdown: a group stopped because a LeaseGate closed names that reason, and a
+// plain cancellation still reads as a shutdown.
+func TestAYieldIsNotLoggedAsAShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{cause: ErrGateClosed, want: `reason="` + ErrGateClosed.Error() + `"`},
+		{cause: nil, want: "reason=shutdown"},
+	} {
+		leadership := &fakeLeadership{}
+		leadership.leader.Store(true)
+		var out syncBuffer
+		var p probe
+		s, err := NewSupervisor(leadership, []Task{p.task("a", untilCancelled)}, 200*time.Millisecond, 5*time.Millisecond, func(err error) { t.Errorf("stuck: %v", err) }, slog.New(slog.NewTextHandler(&out, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancelCause(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.Run(ctx)
+		}()
+		eventually(t, "the group to start", func() bool { return p.running.Load() == 1 })
+		cancel(tc.cause)
+		<-done
+		if !strings.Contains(out.String(), "singleton group stopped") || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("cause %v: log %q does not contain %q", tc.cause, out.String(), tc.want)
+		}
+	}
+}

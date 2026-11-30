@@ -45,26 +45,3 @@ func sleep(ctx context.Context, d time.Duration) bool {
 		return true
 	}
 }
-
-// WaitLeasesFree blocks until none of resources is held, checking every interval, and calls report with
-// the ones still held after each check that finds any. It returns ctx's error if ctx ends first. A new
-// owner calls it before it campaigns, so it starts only after every legacy owner of the same work has
-// stopped. A read error counts as held.
-func WaitLeasesFree(ctx context.Context, reader ports.LeaderLeaseReader, clock ports.Clock, resources []string, interval time.Duration, report func(held []string)) error {
-	for {
-		var held []string
-		for _, resource := range resources {
-			ok, err := reader.LeaseHeld(ctx, resource, clock.Now())
-			if err != nil || ok {
-				held = append(held, resource)
-			}
-		}
-		if len(held) == 0 {
-			return nil
-		}
-		report(held)
-		if !sleep(ctx, interval) {
-			return ctx.Err()
-		}
-	}
-}

@@ -444,6 +444,8 @@ func TestCutoverRunbookGapsListOnlyOpenWork(t *testing.T) {
 		{"No command retires an analysis whose local capture is lost", "synapse-source-backfill retire-lost"},
 		{"has no Terraform or secret input", "worker_project_source_store"},
 		{"does not wait for the control lease", "waiting for the control singleton owner to stop before campaigning"},
+		{"do not\n  watch it afterwards", "the control singleton owner took its lease; stopping the API singletons until it stops"},
+		{"lets both owners run", "opens only after two consecutive checks find it free"},
 	} {
 		if strings.Contains(open, closed.stale) {
 			t.Errorf("Not covered yet still lists a closed gap: %q", closed.stale)
@@ -452,7 +454,7 @@ func TestCutoverRunbookGapsListOnlyOpenWork(t *testing.T) {
 			t.Errorf("the runbook does not name %q, which closed %q", closed.closedBy, closed.stale)
 		}
 	}
-	for _, stale := range []string{"No command marks such an analysis as lost", "A worker under `legacy` does not wait"} {
+	for _, stale := range []string{"No command marks such an analysis as lost", "A worker under `legacy` does not wait", "opens for\ngood on the first check"} {
 		if strings.Contains(doc, stale) {
 			t.Errorf("the runbook still describes a closed gap as open: %q", stale)
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 type gateTestClock struct{ ns atomic.Int64 }
@@ -24,13 +25,22 @@ func (c *gateTestClock) Now() time.Time { return time.Unix(0, c.ns.Load()) }
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-func gateOpen(g ownerGate) bool {
-	select {
-	case <-g.released:
-		return true
-	default:
-		return false
+func gateOpen(g ownerGate) bool { return g.gate == nil || g.gate.IsOpen() }
+
+func mustOwnerGate(t *testing.T, ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock) ownerGate {
+	t.Helper()
+	gate, err := newOwnerGate(ctx, cfg, store, clock, quietLog())
+	if err != nil {
+		t.Fatal(err)
 	}
+	return gate
+}
+
+// waitOpen blocks until a gated loop would run, and reports whether it did before ctx ended.
+func (g ownerGate) waitOpen(ctx context.Context) bool {
+	opened := false
+	g.then(func(context.Context) { opened = true })(ctx)
+	return opened
 }
 
 // TestTheLegacyAPIWaitsForTheControlOwnerLease: under the legacy owner the gate stays shut while a control
@@ -45,7 +55,7 @@ func TestTheLegacyAPIWaitsForTheControlOwnerLease(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	gate := newOwnerGate(ctx, cfg, store, clock, quietLog())
+	gate := mustOwnerGate(t, ctx, cfg, store, clock)
 	var ran atomic.Bool
 	started := make(chan struct{})
 	go gate.then(func(context.Context) { ran.Store(true); close(started) })(ctx)
@@ -75,13 +85,13 @@ func TestTheLegacyAPIGateOpensWhenTheControlLeaseExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	gate := newOwnerGate(ctx, cfg, store, clock, quietLog())
+	gate := mustOwnerGate(t, ctx, cfg, store, clock)
 	time.Sleep(30 * time.Millisecond)
 	if gateOpen(gate) {
 		t.Fatal("the gate opened inside the control lease term")
 	}
 	clock.ns.Add(int64(16 * time.Second))
-	if !gate.wait(withTimeout(t, 5*time.Second)) {
+	if !gate.waitOpen(withTimeout(t, 5*time.Second)) {
 		t.Fatal("the gate stayed shut after the control lease term expired")
 	}
 }
@@ -99,21 +109,83 @@ func TestTheOwnerGateIsOpenWhereNoControlLeaseApplies(t *testing.T) {
 	}
 	control := held
 	control.SingletonOwner = config.SingletonOwnerControl
-	if !gateOpen(newOwnerGate(context.Background(), control, store, clock, quietLog())) {
+	if mustOwnerGate(t, context.Background(), control, store, clock).gate != nil {
 		t.Fatal("the gate is shut under the control owner")
 	}
 	legacy := held
 	legacy.SingletonOwner = config.SingletonOwnerLegacy
-	if !gateOpen(newOwnerGate(context.Background(), legacy, nil, clock, quietLog())) {
+	if mustOwnerGate(t, context.Background(), legacy, nil, clock).gate != nil {
 		t.Fatal("the gate is shut without a lease reader")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	gate := newOwnerGate(ctx, legacy, store, clock, quietLog())
+	gate := mustOwnerGate(t, ctx, legacy, store, clock)
 	cancel()
 	var ran atomic.Bool
 	gate.then(func(context.Context) { ran.Store(true) })(ctx)
 	if ran.Load() {
 		t.Fatal("a cancelled gate ran its loop")
+	}
+}
+
+// TestTheLegacyAPIStopsItsSingletonsWhenAControlLeaderReturns: once the gate opened, a control worker that
+// takes the control owner's lease cancels every gated loop, and the loops start again only after the lease
+// is free on two more checks. One lease read per check serves every loop.
+func TestTheLegacyAPIStopsItsSingletonsWhenAControlLeaderReturns(t *testing.T) {
+	store := &countingLeaseReader{LeaderStore: memory.NewLeaderStore()}
+	clock := &gateTestClock{}
+	clock.ns.Store(time.Unix(1000, 0).UnixNano())
+	cfg := config.Config{LeaderResource: "scheduler", LeaderTerm: 5 * time.Millisecond, SingletonOwner: config.SingletonOwnerLegacy}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gate := mustOwnerGate(t, ctx, cfg, store, clock)
+	const loops = 3
+	var starts, running atomic.Int32
+	for range loops {
+		go gate.then(func(ctx context.Context) {
+			starts.Add(1)
+			running.Add(1)
+			<-ctx.Done()
+			running.Add(-1)
+		})(ctx)
+	}
+	eventually(t, "every loop to start", func() bool { return running.Load() == loops })
+	if _, _, err := store.Acquire(context.Background(), cfg.ControlOwnerResource(), "control-pod", time.Hour, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "every loop to stop", func() bool { return running.Load() == 0 })
+	reads := store.reads.Load()
+	time.Sleep(30 * time.Millisecond)
+	if starts.Load() != loops {
+		t.Fatalf("loops started %d times while the control owner held its lease, want %d", starts.Load(), loops)
+	}
+	// About six checks fit in 30ms at a 5ms term; one read each, not one per loop.
+	if got := store.reads.Load() - reads; got > 12 {
+		t.Fatalf("%d lease reads in 30ms at a 5ms interval: the loops read the lease on their own", got)
+	}
+	if err := store.Resign(context.Background(), cfg.ControlOwnerResource(), "control-pod", clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "every loop to run again", func() bool { return running.Load() == loops && starts.Load() == 2*loops })
+}
+
+type countingLeaseReader struct {
+	*memory.LeaderStore
+	reads atomic.Int64
+}
+
+func (r *countingLeaseReader) LeaseHeld(ctx context.Context, resource string, now time.Time) (bool, error) {
+	r.reads.Add(1)
+	return r.LeaderStore.LeaseHeld(ctx, resource, now)
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -175,4 +247,31 @@ func withTimeout(t *testing.T, d time.Duration) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// TestTheLegacyAPIExitsWhenALoopOutlivesTheStopBound: a gated loop that keeps running after the control
+// owner took its lease would run beside the control leader, so the API exits once the stop bound passes.
+func TestTheLegacyAPIExitsWhenALoopOutlivesTheStopBound(t *testing.T) {
+	var exits atomic.Int32
+	exitProcess = func(int) { exits.Add(1) }
+	t.Cleanup(func() { exitProcess = os.Exit })
+	store := memory.NewLeaderStore()
+	clock := &gateTestClock{}
+	clock.ns.Store(time.Unix(1000, 0).UnixNano())
+	cfg := config.Config{LeaderResource: "scheduler", LeaderTerm: 5 * time.Millisecond, LeaderStopBound: 20 * time.Millisecond, SingletonOwner: config.SingletonOwnerLegacy}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gate := mustOwnerGate(t, ctx, cfg, store, clock)
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	go gate.then(func(context.Context) {
+		close(started)
+		<-release
+	})(ctx)
+	<-started
+	if _, _, err := store.Acquire(context.Background(), cfg.ControlOwnerResource(), "control-pod", time.Hour, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the API to exit", func() bool { return exits.Load() == 1 })
 }

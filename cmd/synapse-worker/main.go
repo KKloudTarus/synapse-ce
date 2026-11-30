@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -1660,24 +1661,32 @@ func runWorkerRuntime(
 			os.Exit(1)
 		}
 		supervisor.SetObserver(telemetry.singletonObserver())
-		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), func(ctx context.Context) error {
-			return waitForOtherOwners(ctx, cfg, leaderStore, clock, log)
-		})
+		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), otherOwnerGate(cfg, leaderStore, clock, log))
 		log.Info("worker maintenance leader election ENABLED", "resource", resource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew, "stop_bound", cfg.LeaderStopBound)
 	} else if len(maintenanceTasks) > 0 {
-		// Without election every replica runs the tasks; it still waits, as a campaigning worker does, until
-		// the other owner's lease has ended, so a legacy rollback without election cannot overlap a control
-		// leader either.
-		// topology: exempt=startup wait for the other owner's lease; it launches the tasks below and runs none itself
-		go func() {
-			if waitForOtherOwners(ctx, cfg, leaderStore, clock, log) != nil {
-				return
+		// Without election every replica runs the tasks; it still runs them only while the other owner's
+		// lease is free, as a campaigning worker does, so a legacy rollback without election cannot overlap a
+		// control leader either.
+		gate := otherOwnerGate(cfg, leaderStore, clock, log)
+		if gate != nil {
+			stopBound := cfg.LeaderStopBound
+			if stopBound <= 0 {
+				stopBound = 5 * time.Second
 			}
-			for _, task := range maintenanceTasks {
-				// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
-				go task(ctx)
+			// A task still running after the bound would run beside the other owner, as a supervised group
+			// that outlives its bound would.
+			if err := gate.SetStopBound(stopBound, func() {
+				log.Error("worker singleton tasks did not stop after the other owner took over; exiting", "bound", stopBound)
+				os.Exit(1)
+			}); err != nil {
+				log.Error("worker owner gate configuration invalid", "err", err)
+				os.Exit(1)
 			}
-		}()
+		}
+		// topology: exempt=owner gate for the unelected singleton tasks; it launches them and runs none itself
+		go runAsOwner(ctx, gate, func(owned context.Context) {
+			runUnelectedSingletons(owned, ctx, maintenanceTasks)
+		})
 	}
 
 	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
@@ -1929,30 +1938,65 @@ func newNotificationRepository(pool *pgxpool.Pool) *postgres.NotificationReposit
 // after the supervisor has returned: it resigns on cancel, and a lease resigned while a slow task is still
 // stopping would let the next leader run beside it.
 //
-// beforeCampaign, when set, runs first and the elector campaigns only if it returns nil: a control worker
-// under the control owner waits there until every legacy owner's lease has ended, and a legacy owner
-// waits until the control owner's lease has ended.
-func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration, beforeCampaign func(context.Context) error) <-chan struct{} {
+// gate, when set, holds both back while another singleton owner's lease is held (see otherOwnerGate). The
+// elector campaigns only once the gate opens. When the gate closes, the supervisor stops the group within
+// its stop bound, the elector then resigns, and both wait for the gate to open again, so the two owners
+// do not keep running side by side.
+func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration, gate *leaderuc.LeaseGate) <-chan struct{} {
 	elector.SetSafetyMargin(margin)
-	electorCtx, stopElector := context.WithCancel(context.WithoutCancel(ctx))
-	electorStopped := make(chan struct{})
-	// topology: exempt=leader elector; the lease, not an owner
-	go func() {
-		defer close(electorStopped)
-		if beforeCampaign != nil && beforeCampaign(ctx) != nil {
-			return
-		}
-		elector.Run(electorCtx)
-	}()
 	stopped := make(chan struct{})
 	// topology: exempt=singleton supervisor; starts and stops the group the leader owns
 	go func() {
 		defer close(stopped)
-		supervisor.Run(ctx)
-		stopElector()
-		<-electorStopped // the lease is resigned only now
+		runAsOwner(ctx, gate, func(ctx context.Context) {
+			electorCtx, stopElector := context.WithCancel(context.WithoutCancel(ctx))
+			electorStopped := make(chan struct{})
+			// topology: exempt=leader elector; the lease, not an owner
+			go func() {
+				defer close(electorStopped)
+				elector.Run(electorCtx)
+			}()
+			supervisor.Run(ctx)
+			stopElector()
+			<-electorStopped // the lease is resigned only now
+		})
 	}()
 	return stopped
+}
+
+// runAsOwner runs run while gate is open, as leaderuc.LeaseGate.Hold does, with the gate's checks running
+// beside it until run is done for good. Without a gate it runs run once.
+func runAsOwner(ctx context.Context, gate *leaderuc.LeaseGate, run func(context.Context)) {
+	if gate == nil {
+		run(ctx)
+		return
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	// topology: exempt=reads the other owner's leases for the gate; it runs no work itself
+	go gate.Run(watchCtx)
+	gate.Hold(ctx, run)
+}
+
+// runUnelectedSingletons starts every task on ctx and returns once ctx ends. When ctx ends because the
+// owner gate closed while the process keeps running, it returns only after every task has, so the gate
+// neither restarts them beside their previous copies nor lets them run past its stop bound (the gate exits
+// the process then). On shutdown it does not wait, as before.
+func runUnelectedSingletons(ctx, shutdown context.Context, singletons []func(context.Context)) {
+	var wait sync.WaitGroup
+	for _, task := range singletons {
+		wait.Add(1)
+		// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
+		go func() {
+			defer wait.Done()
+			task(ctx)
+		}()
+	}
+	<-ctx.Done()
+	if shutdown.Err() != nil {
+		return
+	}
+	wait.Wait()
 }
 
 // legacyOwnerLeases are the leases of every owner the control owner replaces: the API's elector, the
@@ -1970,39 +2014,51 @@ func legacyOwnerLeases(cfg config.Config) []string {
 	}
 }
 
-// waitForOtherOwners holds a campaigning worker back until no lease of the other singleton owner is held
-// (#1559 section 4: verify old tasks and leases have ended before enabling the new owner). A control worker
-// under SYNAPSE_SINGLETON_OWNER=control waits for every legacy owner's lease. A worker under the legacy
-// owner waits for the control owner's lease, so a rollback from control to legacy is safe in either
-// rollout order too. Without it a rolling owner change would run the same singletons under two leaders at
-// once. Any other worker returns at once.
-func waitForOtherOwners(ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) error {
+// otherOwnerGate returns the gate that keeps a worker's singletons exclusive of the other singleton
+// owner's for as long as they run (#1559 section 4: verify old tasks and leases have ended before enabling
+// the new owner). A control worker under SYNAPSE_SINGLETON_OWNER=control watches every legacy owner's
+// lease. A worker under the legacy owner watches the control owner's lease, so a rollback from control to
+// legacy is safe in either rollout order too. The gate opens after two consecutive checks one lease term
+// apart find the leases free, which a standby's takeover gap of one renew interval cannot satisfy, and
+// closes when one is held again. Any other worker, or a store without a lease reader, gets nil and runs
+// without a gate.
+func otherOwnerGate(cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) *leaderuc.LeaseGate {
 	reader, ok := store.(ports.LeaderLeaseReader)
 	if !ok {
 		return nil
 	}
-	interval := leaseWaitInterval(cfg)
+	var (
+		leases           []string
+		waiting, yielded func(held []string)
+	)
 	switch {
 	case cfg.SingletonOwner == config.SingletonOwnerControl && cfg.WorkerProfile == config.WorkerProfileControl:
-		return leaderuc.WaitLeasesFree(ctx, reader, clock, legacyOwnerLeases(cfg), interval, func(held []string) {
+		leases = legacyOwnerLeases(cfg)
+		waiting = func(held []string) {
 			log.Warn("waiting for legacy singleton owners to stop before campaigning", "held", held)
-		})
+		}
+		yielded = func(held []string) {
+			log.Error("a legacy singleton owner took its lease; stopping the worker singletons until it stops", "held", held)
+		}
 	case cfg.SingletonOwner == config.SingletonOwnerLegacy:
-		return leaderuc.WaitLeasesFree(ctx, reader, clock, []string{cfg.ControlOwnerResource()}, interval, func(held []string) {
+		leases = []string{cfg.ControlOwnerResource()}
+		waiting = func(held []string) {
 			log.Warn("waiting for the control singleton owner to stop before campaigning", "held", held)
-		})
+		}
+		yielded = func(held []string) {
+			log.Error("the control singleton owner took its lease; stopping the worker singletons until it stops", "held", held)
+		}
 	default:
 		return nil
 	}
-}
-
-// leaseWaitInterval is one lease term: a lease still held is checked again, and the wait logged again,
-// once per term. A term the configuration left unset falls back to the default term.
-func leaseWaitInterval(cfg config.Config) time.Duration {
-	if cfg.LeaderTerm <= 0 {
-		return 15 * time.Second
+	gate, err := leaderuc.NewLeaseGate(reader, clock, leases, cfg.OwnerWaitInterval(), waiting, yielded)
+	if err != nil {
+		// The leases are fixed names and the interval is positive, so this does not fail; a worker without
+		// its gate must not run its singletons.
+		log.Error("worker owner gate configuration invalid", "err", err)
+		os.Exit(1)
 	}
-	return cfg.LeaderTerm
+	return gate
 }
 
 // setupDatabase is one attempt at the worker's database startup: migrations when auto-migrate is on,
