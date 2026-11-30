@@ -201,15 +201,19 @@ capable node. `make helm-render-test` validates the chart renders and lints acro
 
 ## Production EKS control plane and EC2 execution tier
 
-The production reference topology keeps `synapse-api`, web, and the ordered migration Job on Amazon EKS.
-Run at least two ready API replicas behind a TLS-terminating ingress. PostgreSQL and S3-compatible evidence
+The production reference topology keeps `synapse-api`, web, the control-background worker
+(`worker.profile: control`) and the ordered migration Job on Amazon EKS. Run at least two ready API replicas
+behind a TLS-terminating ingress. PostgreSQL and S3-compatible evidence
 storage are private, externally operated dependencies rather than Helm-managed StatefulSets.
 
 Production untrusted-tool execution does **not** run in an EKS Pod. Set `execution.mode=externalNative`
-(the API becomes `dispatch-only` and no worker renders in-cluster) and run native non-root
+(the API becomes `dispatch-only`, and the only worker that renders in-cluster is a data-only one, `control` in
+the final topology)
+and run native non-root
 `synapse-worker` + root `synapse-egress-broker` services in dedicated private EC2 worker subnets. [ADR 0008](https://github.com/KKloudTarus/synapse-ce/blob/main/docs/adr/0008-native-ec2-execution-tier.md)
 supersedes only ADR 0005's worker-placement decision; ADR 0005 still governs the control plane and migration
-order.
+order. Both carry a 2026-11-29 amendment for the control and execution split, and the move itself follows
+[topology cutover](topology-cutover.md).
 
 Set `SYNAPSE_DB_AUTO_MIGRATE=false`. The Helm pre-install/pre-upgrade migration Job uses the owner identity
 and must complete before API rollout. Back up PostgreSQL and the evidence object store as a quiesced pair and
@@ -306,33 +310,12 @@ worker replicas with their budgets, and `singletonOwner: control`. Apply it befo
 
 ### Cutover order
 
-Run it in this order. Each step is safe to stop after, and each has a rollback.
-
-1. **Upgrade to this release with your current values.** Pin `image.digest` of this release. The API and worker
-   pods lose the owner DSN they never used, the migration Job loses every runtime secret, and the NetworkPolicies
-   split per role. With `responseExecution.enabled`, the API must be this release or later: an older API compared
-   the owner and runtime users from the owner DSN and refuses to start without it.
-2. **Switch the control workloads to the control image.** Set `controlImage.digest` to the `synapse-control`
-   digest of the same release and upgrade; if you mirror images, set `controlImage.repository` too, since it
-   defaults to `ghcr.io/kkloudtarus/synapse-control`. The migration Job, the API and any data-only worker now run without
-   broker, sandbox or scanner binaries. Check `/readyz` on every API pod.
-3. **Move the native hosts to the execution role.** With the staging Terraform, set `worker_profile = "execution"`
-   (the default) and roll the Auto Scaling group with an instance refresh. Elsewhere, write
-   `SYNAPSE_WORKER_PROFILE=execution` into `/etc/synapse-worker/bootstrap.env` from the launch template user data.
-   The runtime renderer copies the role, with `SYNAPSE_SINGLETON_OWNER=control`, into `runtime.env`, which
-   systemd reads after `worker.env`, so it wins over whatever `worker.env` an upgrade kept. It accepts only
-   `execution` and `all` and stops the boot on any other value. From here until step 4, data-only jobs
-   (integrations, notifications, Assessment lifecycle, ownership routing, vulnerability sync) wait in the durable
-   queue, and the `all` profile's maintenance stops; the API still runs its own periodic work.
-4. **Start the control worker and move the owner.** Upgrade with `-f values-production.yaml` before the site
-   values. The API stops its global periodic work and the control worker starts claiming data-only jobs. The control
-   worker campaigns for `<resource>-worker-control-owner` only after every legacy lease has ended and logs which
-   ones it waits for; the API logs an error until a control worker holds that lease. Verify the lease holder,
-   the data-only queue age falling, and the control worker logs naming its reconcilers.
-
-Rollback runs the steps backwards. Upgrade without the overlay (`singletonOwner: legacy`, no control worker)
-first, then roll the native hosts back to `all` with `worker_profile = "all"` (or `SYNAPSE_WORKER_PROFILE=all` in
-`bootstrap.env`); the renderer pairs it with the legacy owner.
+[Topology cutover](topology-cutover.md) is the runbook: preconditions, the canary order, the operator
+commands, the signals to watch, abort thresholds, the rollback floor and recovery. In short: upgrade the
+release with current values (the migration Job runs first), roll the native package with the `all` role,
+switch the control workloads to `controlImage`, move the native hosts to `execution`, canary one control
+worker under `singletonOwner: legacy`, then apply `values-production.yaml` to move the owner to `control`.
+Rollback runs backwards and never enables the legacy and control owners together.
 
 ### Native package role on install and upgrade
 

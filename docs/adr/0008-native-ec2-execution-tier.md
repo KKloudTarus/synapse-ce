@@ -1,6 +1,6 @@
-# ADR 0008 — Native EC2 execution tier
+# ADR 0008: Native EC2 execution tier
 
-**Status:** Accepted · **Date:** 2026-08-22 · **Deciders:** Issues #589 and #591
+**Status:** Accepted, amended 2026-11-29 · **Date:** 2026-08-22 · **Deciders:** Issues #589 and #591; amendment Issue #1559
 
 ## Context
 
@@ -64,3 +64,38 @@ ADR supersedes only its execution-worker placement decision:
   ASG replacement, broker recovery, replay refusal, and a subsequent healthy run.
 - This topology adds an EC2 and systemd operational surface, but keeps privileged namespace administration out of
   the worker and keeps untrusted execution out of the API and Kubernetes Pods.
+
+## Amendment, 2026-11-29: execution role and host lifecycle contract (#1559)
+
+The trust boundary above stands: capless worker, root-owned broker, signed grants, private authority
+NLB. Issue #1559 narrows what a native host runs and adds a lifecycle contract. The text above is kept
+as recorded; where it disagrees, this section wins.
+
+- **Execution role only.** Native hosts run `SYNAPSE_WORKER_PROFILE=execution`. They claim only the
+  tool-running kinds (`sca`, `recon`, `dast_run`, `cspm`, `agent`), run no singleton and campaign for no
+  lease. The package's `worker.env` ships `execution` with `SYNAPSE_SINGLETON_OWNER=control`. The role
+  in `bootstrap.env` (Terraform `worker_profile`) overrides it on every boot through `runtime.env`. `all`
+  remains only for a staging stack without a control worker. Data-only work runs on the control worker
+  on EKS (see the ADR 0005 amendment).
+- **Launch gate.** Before its first claim the worker checks the required units, a broker probe (the
+  broker answers only after replay recovery), the binary of every enabled engine against its pin, and
+  `synapse-sandbox-check -mode=full -strict`. Production enforces the gate: a failed check exits with
+  status 3 and the host never claims.
+- **Drain.** SIGTERM stops claims at once. Runs keep their heartbeat for `D` = 60s, are then cancelled and
+  released through their fence without spending an attempt, and get `C` = 20s to stop. The process exits
+  by 85s; `TimeoutStopSec=90s` with `KillMode=mixed` backs that up.
+- **Bounded restarts.** The worker unit allows 4 starts in 30 minutes and the broker 5 in 10 minutes. A
+  persistent local failure marks the instance `Unhealthy` through `SetInstanceHealth`. A shared database or
+  object-store outage holds claims with a jittered wait and exits with status 75, which cannot exhaust
+  the start limit.
+- **Auto Scaling lifecycle.** A launch hook (1920s, `ABANDON`) keeps a new instance in `Pending:Wait` until
+  its launch gate passed. A termination hook (240s, `CONTINUE`) is completed only after the worker
+  drained. Instance refresh and the maintenance policy run at 100% minimum and 200% maximum healthy, so a
+  one-host group keeps its old claim-ready host until the replacement passed its gate.
+  `T_hook > T_stop > D + C` holds as 240s > 90s > 80s; `deploy/aws/staging/tests/static.sh` checks it.
+
+The Consequences entry "Production Helm values disable the in-cluster worker" now reads: production
+Helm values render no tool-running worker, and they render the data-only control worker. The
+acceptance drill named above (terminate a worker mid-run, then prove fencing, cleanup, replacement,
+broker recovery and replay refusal) has not run on real AWS yet. The cutover runbook is
+[Topology cutover](../guide/topology-cutover.md).

@@ -80,6 +80,7 @@ nav:
       - Identity recovery: identity-recovery.md
       - Deployment: deployment.md
       - Background ownership inventory: background-ownership.md
+      - Topology cutover: topology-cutover.md
       - Capacity and service objectives: capacity-slos.md
       - Backup, restore, and upgrade: backup-restore-upgrade.md
       - Fleet agent packaging: fleet-agent-packaging.md

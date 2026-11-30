@@ -36,8 +36,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   criteria. A profile with no recall or precision floor now grades `no_criteria_published`.
   Closure manifest revision 3 moves the SCA profile's scorer to version 3 and preregisters no
   comparison plan, so comparisons on it stay descriptive. See `docs/guide/benchmark-core.md`.
-
-
+- **Topology cutover runbook and amended ADRs (#1559).** `docs/guide/topology-cutover.md` gives the
+  preconditions, canary order, operator commands, signals, abort thresholds, rollback floor and recovery
+  for moving to the dispatch-only API, the control worker and native execution hosts.
+  `docs/docs_topology_cutover_drift_test.go` fails when a variable, metric, Helm value, Terraform name,
+  unit, command flag, lease or log line the runbook names no longer exists. ADRs 0005, 0007 and 0008 carry
+  a dated amendment for the control-background tier, the control image, the migration-only owner
+  credential, captured source in the object store, the rollback floor and the native host lifecycle.
 - **Role-labelled worker telemetry (#1559).** Every `synapse-worker` role now opens the metrics
   listener when `SYNAPSE_METRICS_ENABLED=true`, before its database wait. Before, a worker opened it
   only when its notification or SIEM composition did, so `execution` and `lifecycle` workers exported
