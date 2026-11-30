@@ -143,7 +143,7 @@ keeps its own default rather than being handed a blank value:
 ```yaml
 extraEnv:
   - name: SYNAPSE_DETECTION_SOURCES
-    value: owned,grype
+    value: osv,grype,advisory-store
 ```
 
 It exists so a setting this chart does not model yet is still reachable, rather than waiting on a chart release.
