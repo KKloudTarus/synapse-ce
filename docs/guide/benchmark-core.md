@@ -6,10 +6,12 @@ The benchmark core (`internal/usecase/benchcore`, #1640) scores any engine that 
 
 | Document | Schema | Who writes it |
 | --- | --- | --- |
-| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; current revision `docs/benchmarks/closure-manifest-v3.json`, earlier ones kept unchanged |
+| Closure manifest | `synapse-benchmark-closure-manifest-v1` | maintainers, before any run; current revision `docs/benchmarks/closure-manifest-v4.json`, earlier ones kept unchanged |
 | Truth set | `synapse-benchmark-truth-v1` | the oracle owner; subjects with digests, labels, provenance, alternate identities |
 | Observation | `synapse-benchmark-observation-v1` | an adapter, per engine and subject; no label, count or verdict field |
 | Run-start receipt | `synapse-benchmark-run-start-receipt-v1` | the runner, before scoring |
+| Run measurement | `synapse-benchmark-run-measurement-v1` | the operator's runner, one file per scheduled run |
+| Measurement set | `synapse-benchmark-measurement-set-v1` | the core only, through `measure` |
 | Scorecard | `synapse-benchmark-scorecard-v1` | the core only |
 | Standalone report | `synapse-benchmark-standalone-report-v1` | the core only, through `scorecard` |
 | Comparison | `synapse-benchmark-comparison-v1` | the core only, through `compare` |
@@ -60,7 +62,7 @@ From revision 3 a scorecard also carries `truth_support`, each unit kind's label
 - coverage in separate states: `assessed`, `unsupported`, `unknown`, `not_executed` (no observation), `incomplete` and `execution_failed`, plus `positives_not_assessed`, the labelled positives the engine never judged. A profile that could not run because an authorization was not obtained is `blocked` in `status`; it has no report.
 - the assessment: each kind's support against the minimum and each criterion with its threshold, observed value and whether it applied and was met. The grade is derived from these checks, so the explanation cannot disagree with it.
 - the per-subject cells, which sum to the scorecard's cells and are what a comparison resamples.
-- performance as `not_measured`: observations carry no duration, resource or cost fields yet (work package F).
+- the performance section (see [Operational measurement](#operational-measurement)). Without `-measurements` it is `not_measured`, and its reason says whether the profile publishes an operational protocol.
 
 Evidence validity (the scorecard's validity, its control suites, and the manifest, receipt, truth and observation digests) is a separate section from the engine grade. A complete, correctly scored run stays valid when the engine misses positives, reports false ones or fails a threshold.
 
@@ -90,7 +92,82 @@ The decision rules are symmetric, and `favors` names the side a claim is about:
 | `descriptive_only` | the profile has no plan or no published criteria, a participant's truth support is below the minimum, a multi-engine track is undeclared, or fewer subjects carry the kind than the plan's minimum clusters |
 | `withheld` | the comparison is not complete, or the claim would favor a side that does not grade `pass` |
 
-A claim never substitutes for the absolute criteria: superiority or noninferiority is withheld unless the favored side passes, and equivalence unless both do. No overall winner is named. A plan needs at least 20 clusters, between 1000 and 20000 resamples, a noninferiority margin in (0, 1) and margins of at most six decimals, because bounds are rounded to six decimals before the decision. Duration, resource, data and cost budgets are not recorded by observations, so the comparison does not check that they were comparable.
+A claim never substitutes for the absolute criteria: superiority or noninferiority is withheld unless the favored side passes, and equivalence unless both do. No overall winner is named. A plan needs at least 20 clusters, between 1000 and 20000 resamples, a noninferiority margin in (0, 1) and margins of at most six decimals, because bounds are rounded to six decimals before the decision. When any participant's report carries a measurement set, the comparison also checks operational comparability: every included participant must be measured, on one runner class (host class, CPU model, cores, memory, OS and kernel; the tool digest may differ, so a regression stays possible) and under one protocol and budget. Otherwise the comparison is `incomparable` and every difference is withheld. Performance values are listed per participant and never differenced.
+
+## Operational measurement
+
+Work package F adds performance to the standalone report without relabelling local timings as service levels. Nothing here runs an engine: an operator's runner executes the scheduled runs and writes one file per run, and the core checks and summarizes them.
+
+### Protocol
+
+A profile may publish an `operational` protocol in the manifest. It is frozen with the manifest digest, so it is published before any run. A profile without one is never measured, and `measure` refuses run files for it.
+
+| Field | Meaning |
+| --- | --- |
+| `workload` | id, version and digest of what every run executes (subjects, data, configuration) |
+| `assets` | inputs every run must report loading, by id and digest |
+| `runner_class` | optional constraints on `host_class`, `cpu_model`, `cores`, `memory_bytes`, `os`; an empty field is unconstrained |
+| `conditions` | up to 8, each an id, a `cache` state (`cold` or `warm`), a `concurrency` (1 to 64) and the operator's `definition` of how the runner establishes it |
+| `repetitions` | runs per condition, 3 to 100 |
+| `order` | `design` (`fixed`, `crossover` or `randomized`) and `seed` |
+| `setup` | `excluded` (not timed), `separate` (each run records `setup_ms`) or `included` (inside the timed run) |
+| `metrics` | what every completed run records: `wall_ms`, `cpu_ms`, `peak_rss_bytes`, `read_bytes`, `written_bytes`, `storage_bytes`, `setup_ms` |
+| `budget` | optional per-run ceiling per metric |
+| `criteria` | optional ceilings on a statistic (`median`, `p90`, `p95`, `p99`, `maximum`) of a metric under a condition |
+| `analysis` | confidence, resamples (1000 to 20000) and seed of the median interval |
+| `order_effect_tolerance` | optional ratio bound on the first run against the later median, in both directions; zero publishes none |
+| `rationale` | why these conditions, repetitions, budget and criteria |
+
+A protocol with no criteria and no budget is measured and graded `no_criteria_published`: the core invents no number. `ValidateSuccession` refuses a later revision that removes or changes a published protocol unless one change line names both the profile and its `operational protocol`; a line about the scorer does not disclose it.
+
+### Schedule
+
+`synapse-benchcore schedule -manifest M -profile P` prints the runs the protocol requires, in execution order, with the protocol digest. Slots are listed repetition by repetition, each running the conditions in declared order. `crossover` reverses that order on every even repetition (AB, BA, AB, BA); it needs exactly two conditions and an even number of repetitions, the only case where alternation balances position. `randomized` then shuffles the whole list with Fisher-Yates driven by SplitMix64 from the order seed: for i from n-1 down to 1, swap slot i with slot `below(i+1)`, where `below` is the rejection-sampled draw the comparison bootstrap uses. A runner that follows another order fails the measurement set.
+
+### Run measurement file
+
+The runner writes one JSON file per scheduled run. Unknown fields are refused.
+
+```json
+{
+  "schema_version": "synapse-benchmark-run-measurement-v1",
+  "run_start_receipt_digest": "sha256:<digest of the run-start receipt>",
+  "profile_id": "sca.component-advisory.v1",
+  "engine": {"engine_id": "owned", "adapter_id": "scabench-owned", "scored_component_id": "owned"},
+  "tool_version_digest": "sha256:<digest of the executed binary>",
+  "workload_digest": "sha256:<protocol workload digest>",
+  "assets": [{"id": "image:debian-12-13-slim-amd64", "digest": "sha256:2749..."}],
+  "condition": "cold",
+  "repetition": 1,
+  "order_position": 3,
+  "concurrency": 1,
+  "runner": {"host_class": "lab-a", "cpu_model": "...", "cores": 4, "memory_bytes": 8589934592, "os": "linux", "kernel": "6.8.0"},
+  "outcome": "completed",
+  "metrics": {"wall_ms": 41230, "cpu_ms": 39870, "peak_rss_bytes": 612368384, "read_bytes": 0, "written_bytes": 0, "storage_bytes": 0, "setup_ms": 0}
+}
+```
+
+`outcome` is `completed`, `failed` or `timed_out`; a run that did not complete names its `failure` and may omit metrics. Metric values lie in [0, 2^52], so every value and the mean of any two is exact in a float64. A report with measurements requires the observations to name the engine's `binary_digest`, and the measured `tool_version_digest` must equal it.
+
+`synapse-benchcore measure -manifest M -receipt R run-*.json` builds the measurement set. It fails closed (exit 1, nothing written) and lists every problem when:
+
+- a scheduled run or repetition is missing, duplicated, outside the schedule, or at another order position or concurrency than the schedule gives;
+- a run is bound to another receipt, profile, engine, tool or workload, or the engine is not enrolled;
+- a declared asset is missing or has another digest, or a run lists an undeclared asset;
+- a runner identity is incomplete, outside the protocol's runner class, or differs between runs of one set;
+- a completed run lacks a declared metric, or any run records an undeclared or negative one.
+
+The set sorts runs by order position, so its bytes do not depend on file order. `scorecard -measurements set.json` embeds it in the report; `ValidateReport` rebuilds the set from its runs and recomputes the performance section, so an edited run or section is refused.
+
+### Performance section
+
+Per condition: runs, completed, failed and timed out, and per metric over completed runs the minimum, Tukey hinges (medians of the lower and upper halves, each including the median when the count is odd), median and maximum. The median carries a percentile bootstrap interval over runs with the protocol's seed, resamples and confidence; it is withheld with one completed run or when fewer than 10 resamples fall in each tail. Medians of an even count are the mean of the two middle values, criterion percentiles are nearest-rank, and every statistic is a recorded value or the mean of two, so the bytes are the same on every platform.
+
+- **Budget compliance**: per budgeted metric, runs within, over and not completed. Every breach is listed with its order position, condition, repetition, observed value and ceiling. A run that did not complete breaches every budget.
+- **Order effects**: per condition and metric, the first completed run in execution order against the median of the later completed runs, as a difference and a relative difference. When the first run did not complete, the next completed one is compared and a note says so. They are always reported. Only a published tolerance decides on them, as a ratio bound in both directions: a first run outside [median / (1 + tolerance), median x (1 + tolerance)] makes the performance measurement `invalid`, because the cache or warm-up definition was not enforced. Each condition and metric is checked once with no multiplicity adjustment, so a noisy workload needs a wider tolerance; the limitations say so.
+- **Validity and grade**: validity is the order-effect check only, and it is separate from the accuracy validity. A run that did not complete or a breached budget is a fact about one run that no order effect explains, so either grades `fail` whatever the validity and whether or not criteria are published. Otherwise the grade is `ungraded` when the measurement is invalid, `no_criteria_published` without criteria or budget, `fail` when a criterion is unmet, and `pass`. Criteria hold the point statistic; the interval is reported beside it.
+
+Every value is observed on the recorded runner for the declared workload. The section assumes no price, capacity or other deployment, and its limitations say so, together with thin conditions (fewer than 10 completed runs) and a missing tolerance. Measurement sets are content-addressed, not signed: an operator could measure twice under one receipt and publish the faster set, and the limitations say that too. Residual confounders it does not control: host noise between runs, thermal state, and carryover between conditions in a crossover beyond the first-run check.
 
 ## Control suites
 
@@ -105,6 +182,8 @@ The access-denial half runs through the CLI (`TestTheAdapterStepCannotReachTheOr
 The manifest freezes the fixture digest and the expected-outcome digest. A suite run against any other fixture fails. A caller cannot supply control results: `BindScorecard` runs the suites.
 
 ## Closure manifest revisions
+
+Revision 4 (`docs/benchmarks/closure-manifest-v4.json`) supersedes revision 3 by digest. Its one profile moves its scorer identity to version 4, because the scorer digest covers the operational protocol, the measurement set and the performance section, and publishes an operational protocol: the catalog as workload, its three images as assets by digest, `cold` and `warm` conditions at concurrency 1, 5 repetitions in a randomized order (seed 1640), setup timed separately, all seven metrics, and a 95% median interval over 10000 resamples. It publishes no criteria, no budget, no runner constraint and no order-effect tolerance, because no deployment owner has published service levels or resource ceilings for this profile, so its performance grades `no_criteria_published`. Corpus, truth, population, accuracy thresholds, enrollment and control suites are unchanged. Work package F stays `not_entered`: no required profile names it yet, and `status` does not require a measurement set.
 
 Revision 3 (`docs/benchmarks/closure-manifest-v3.json`) supersedes revision 2 by digest. Its one profile changes only its scorer identity, to version 3, because the scorer digest covers the standalone report, the comparison and the grade's new `no_criteria_published` outcome. Corpus, truth, population, thresholds, enrollment and control suites are unchanged. The profile preregisters no comparison plan and declares no track, so comparisons on it stay `descriptive_only`: the revision publishes no margin it could not justify, and three images are too few clusters for one anyway.
 
@@ -125,7 +204,7 @@ Work packages B, E, F and G have no required profile in revision 1, so `status` 
 `synapse-benchcore` executes no scanner. It turns captured outputs into a scorecard:
 
 ```bash
-M=docs/benchmarks/closure-manifest-v3.json
+M=docs/benchmarks/closure-manifest-v4.json
 P=sca.component-advisory.v1
 synapse-benchcore controls -manifest $M
 synapse-benchcore truth-from-scabench -oracle internal/usecase/scabench/corpus/oracle.json \
@@ -137,10 +216,14 @@ synapse-benchcore verify -manifest $M -receipt receipt.json -truth truth.json -o
 synapse-benchcore status -manifest $M owned-card.json grype-card.json trivy-card.json osv-scanner-card.json
 synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json > owned-report.json
 synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json -format markdown
+synapse-benchcore schedule -manifest $M -profile $P > schedule.json
+# the operator's runner executes schedule.json and writes one run measurement file per run
+synapse-benchcore measure -manifest $M -receipt receipt.json owned-runs/*.json > owned-set.json
+synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json -measurements owned-set.json > owned-report.json
 synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode multi-engine -engines owned,grype owned-report.json grype-report.json
 synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode regression -baseline owned-previous-report.json -candidate owned-report.json
 ```
 
-`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed; `compare` takes its flags before the report paths and exits 3 while the comparison is not complete. Exit 2 is a usage error and exit 1 any other failure.
+`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed; `compare` takes its flags before the report paths and exits 3 while the comparison is not complete; `measure` takes its flags before the run files. Exit 2 is a usage error and exit 1 any other failure.
 
 The legacy reduction in `internal/usecase/scabench` keeps running unchanged. `TestBridgeReproducesLegacyCells` scores the same observations through both, for all four engines, over a scenario with an aliased relation, a duplicated finding, an invalid purl, an incomplete run, declared-unsupported targets and a missing engine, and requires equal counts. The legacy reduction folds three core states into its own: a covered relation with no observation is legacy `incomplete` and core `abstained`, and an unmatched or unnormalizable finding is legacy `unknown` and core `unadjudicated_findings` or `unmapped`. The legacy reduction counts unnormalizable findings once per advisory; the core counts each one.

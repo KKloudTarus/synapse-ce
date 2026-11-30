@@ -185,6 +185,9 @@ type Profile struct {
 	ExecutionAuthorization Authorization   `json:"execution_authorization"`
 	LegacyEvidence         *LegacyEvidence `json:"legacy_evidence,omitempty"`
 	Comparison             *ComparisonPlan `json:"comparison,omitempty"`
+	// Operational is the profile's published measurement protocol (work package F). Without one the
+	// profile's performance is not measured, and a measurement set for it is refused.
+	Operational *OperationalProtocol `json:"operational,omitempty"`
 }
 
 // ControlSuite is a benchmark self-test with a known expected outcome.
@@ -357,6 +360,11 @@ func (p Profile) validate(packages map[string]WorkPackage) []string {
 			problems = append(problems, prefix+"comparison "+problem)
 		}
 	}
+	if p.Operational != nil {
+		for _, problem := range p.Operational.validate() {
+			problems = append(problems, prefix+"operational protocol "+problem)
+		}
+	}
 	return problems
 }
 
@@ -436,6 +444,10 @@ func (p Profile) canonical() Profile {
 		plan := *p.Comparison
 		plan.Endpoints = sortedStrings(plan.Endpoints)
 		out.Comparison = &plan
+	}
+	if p.Operational != nil {
+		protocol := p.Operational.canonical()
+		out.Operational = &protocol
 	}
 	out.RequiredEnrollment = append([]Enrollment(nil), p.RequiredEnrollment...)
 	for i := range out.RequiredEnrollment {

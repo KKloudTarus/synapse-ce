@@ -9,6 +9,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Operational measurement in the benchmark core (#1640, work package F).** A manifest profile can
+  publish an operational protocol before any run: workload and assets by digest, runner class, cold
+  and warm conditions with concurrency, repetitions, a fixed, crossover or randomized order with a
+  seed, setup treatment, metrics, per-run budgets and criteria. `synapse-benchcore schedule` prints
+  the preregistered run order. `synapse-benchcore measure` runs nothing: it ingests the run
+  measurement files an operator's runner wrote and fails closed when a scheduled run, repetition or
+  asset is missing or a run disagrees with the protocol, receipt, engine, tool or runner.
+  `scorecard -measurements` adds a performance section with medians, Tukey hinges and a seeded
+  bootstrap interval, budget compliance with every breach listed, first-run order effects, and its
+  own validity and grade; without criteria or budget it grades `no_criteria_published`. `compare`
+  marks measured participants on different runner classes or budgets incomparable. Closure manifest
+  revision 4 publishes a protocol for the SCA profile with no criteria and no budget. Reports without
+  measurements stay valid and report `not_measured`. See `docs/guide/benchmark-core.md`.
 - **Standalone benchmark scorecards and optional comparisons (#1640, work package C).**
   `synapse-benchcore scorecard` builds one engine's standalone report from its receipt, truth and
   observations: per-kind recall and precision with Wilson intervals, coverage states kept apart

@@ -77,12 +77,6 @@ type IntervalMethod struct {
 	Assumption string  `json:"assumption"`
 }
 
-// Performance is a measurement the observation schema does not carry yet.
-type Performance struct {
-	Status string `json:"status"`
-	Reason string `json:"reason"`
-}
-
 // Report is the standalone evaluation of one engine on one profile. It embeds the bound scorecard and
 // the run-start receipt it came from, so it can be checked against the manifest without other files, and
 // it never names or needs another engine. Evidence validity (the scorecard's validity, its control suites
@@ -102,7 +96,10 @@ type Report struct {
 	Subjects       []SubjectCells `json:"subjects"`
 	IntervalMethod IntervalMethod `json:"interval_method"`
 	Performance    Performance    `json:"performance"`
-	Limitations    []string       `json:"limitations"`
+	// Measurements is the measurement set the performance section was derived from, embedded so the
+	// section can be recomputed from the report alone. It is absent when performance was not measured.
+	Measurements *MeasurementSet `json:"measurements,omitempty"`
+	Limitations  []string        `json:"limitations"`
 }
 
 // ErrInvalidReport is wrapped by every report failure.
@@ -126,17 +123,22 @@ func BuildReport(m ClosureManifest, receipt RunStartReceipt, b Binding) (Report,
 	if track == "" {
 		track = TrackUndeclared
 	}
+	perf, err := measuredPerformance(m, receipt, profile, card.Engine, b.Measurements)
+	if err != nil {
+		return Report{}, err
+	}
 	r := Report{
-		SchemaVersion: ReportSchemaVersion,
-		Scorecard:     card,
-		Receipt:       receipt,
-		Track:         track,
-		Thresholds:    profile.Thresholds,
-		Support:       profile.MinimumTruthSupport,
-		Assessment:    Assess(profile, b.Truth, card),
-		Subjects:      subjects,
+		SchemaVersion:  ReportSchemaVersion,
+		Scorecard:      card,
+		Receipt:        receipt,
+		Track:          track,
+		Thresholds:     profile.Thresholds,
+		Support:        profile.MinimumTruthSupport,
+		Assessment:     Assess(profile, b.Truth, card),
+		Subjects:       subjects,
 		IntervalMethod: reportIntervalMethod,
-		Performance:    reportPerformance,
+		Performance:    perf,
+		Measurements:   b.Measurements,
 	}
 	for _, c := range card.Cells {
 		r.Kinds = append(r.Kinds, KindReport{UnitKind: c.UnitKind, EndToEnd: metrics(c.EndToEnd), AssessedOnly: metrics(c.AssessedOnly)})
@@ -156,7 +158,6 @@ func BuildReport(m ClosureManifest, receipt RunStartReceipt, b Binding) (Report,
 var (
 	reportIntervalMethod = IntervalMethod{Method: "wilson-score", Confidence: 0.95,
 		Assumption: "units are independent samples; units that share a subject are not, so the interval is narrower than the subject-level uncertainty"}
-	reportPerformance = Performance{Status: "not_measured", Reason: "observations carry no duration, resource or cost fields; operational measurement is work package F"}
 )
 
 func reportLimitations(profile Profile, card Scorecard, subjects int) []string {
@@ -249,8 +250,17 @@ func ValidateReport(m ClosureManifest, r Report) error {
 			}
 		}
 	}
-	if r.IntervalMethod != reportIntervalMethod || r.Performance != reportPerformance {
-		problems = append(problems, "interval method or performance section is not the core's")
+	if r.IntervalMethod != reportIntervalMethod {
+		problems = append(problems, "interval method is not the core's")
+	}
+	if ok {
+		perf, err := measuredPerformance(m, r.Receipt, profile, r.Scorecard.Engine, r.Measurements)
+		switch {
+		case err != nil:
+			problems = append(problems, err.Error())
+		case !reflect.DeepEqual(perf, r.Performance):
+			problems = append(problems, "performance section is not what the embedded measurement set gives under the profile's protocol")
+		}
 	}
 	seenSubjects := map[string]bool{}
 	for _, s := range r.Subjects {
@@ -281,6 +291,26 @@ func ValidateReport(m ClosureManifest, r Report) error {
 		return fmt.Errorf("%w: %s", ErrInvalidReport, strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// measuredPerformance checks a measurement set against the manifest, the receipt and the scored engine,
+// and derives the performance section from it. A nil set is not measured.
+func measuredPerformance(m ClosureManifest, receipt RunStartReceipt, profile Profile, engine EngineIdentity, set *MeasurementSet) (Performance, error) {
+	if set == nil {
+		return performance(profile, nil)
+	}
+	if err := ValidateMeasurementSet(m, receipt, *set); err != nil {
+		return Performance{}, err
+	}
+	if set.Engine != (MeasuredEngine{EngineID: engine.EngineID, AdapterID: engine.AdapterID, ScoredComponentID: engine.ScoredComponent.ID}) {
+		return Performance{}, fmt.Errorf("%w: the measurement set measured engine %s, not the scored engine %s", ErrInvalidMeasurement, set.Engine.EngineID, engine.EngineID)
+	}
+	// The measured tool must be the scored one. A set never carries an empty tool digest, so observations
+	// that name no binary fail this too.
+	if set.ToolVersionDigest != engine.BinaryDigest {
+		return Performance{}, fmt.Errorf("%w: the measured tool %s is not the binary %q the observations name; a measured engine's observations must name their binary digest", ErrInvalidMeasurement, set.ToolVersionDigest, engine.BinaryDigest)
+	}
+	return performance(profile, set)
 }
 
 // normalizedCells returns cells with an empty slice in place of nil, so a comparison with SumSubjects

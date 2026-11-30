@@ -25,11 +25,14 @@ func ValidateSuccession(prev, next ClosureManifest) error {
 	if strings.TrimSpace(next.Supersedes.ScopeChangeRationale) == "" {
 		return fmt.Errorf("%w: a new revision needs a scope change rationale", ErrInvalidManifest)
 	}
-	disclosed := map[string]bool{}
+	disclosed, protocolDisclosed := map[string]bool{}, map[string]bool{}
 	for _, change := range next.Supersedes.Changes {
 		for _, p := range prev.Profiles {
 			if strings.Contains(change, p.ID) {
 				disclosed[p.ID] = true
+				// A protocol change needs its own line: a line about the scorer or the truth names the
+				// profile too, and must not disclose a loosened protocol in passing.
+				protocolDisclosed[p.ID] = protocolDisclosed[p.ID] || strings.Contains(change, "operational protocol")
 			}
 		}
 	}
@@ -63,7 +66,25 @@ func ValidateSuccession(prev, next ClosureManifest) error {
 			if !disclosed[before.ID] {
 				return fmt.Errorf("%w: profile %s was downgraded from %s to %s without being listed in changes", ErrInvalidManifest, before.ID, before.Disposition, after.Disposition)
 			}
+		case operationalChanged(before, after) && !protocolDisclosed[before.ID]:
+			// A protocol published before evaluation binds its criteria, budget and order; removing or
+			// changing it after results is a scope change like any other.
+			return fmt.Errorf("%w: profile %s changed or removed its operational protocol without a change line naming the profile and its operational protocol", ErrInvalidManifest, before.ID)
 		}
 	}
 	return nil
+}
+
+// operationalChanged reports whether a profile's published operational protocol was removed or changed.
+// Adding one where there was none narrows nothing.
+func operationalChanged(before, after Profile) bool {
+	if before.Operational == nil {
+		return false
+	}
+	if after.Operational == nil {
+		return true
+	}
+	b, errB := DigestProtocol(*before.Operational)
+	a, errA := DigestProtocol(*after.Operational)
+	return errB != nil || errA != nil || a != b
 }
