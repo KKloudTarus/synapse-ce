@@ -9,6 +9,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Automated closure and reproducible publication in the benchmark core (#1640, work package G).**
+  `synapse-benchcore closure` evaluates a manifest against a directory of artefacts: it runs the
+  control suites itself, verifies the succession chain back to revision 1 (including undisclosed
+  work package, lane and profile narrowing), validates one report per enrolled engine against the
+  manifest and the frozen truth, and recomputes every comparison over those closure runs. Each
+  required profile is `passed`, `failed_quality`, `descriptive`, `not_executed`, `blocked` or
+  `invalid`; a missing, blocked or invalid profile, a required lane that did not execute, a failed
+  control, an unverified chain or an unentered work package blocks closure (exit 3), while an
+  engine that fails its criteria stays a valid result.
+  `synapse-benchcore publish` writes a byte-deterministic bundle (directory or ustar archive,
+  `SOURCE_DATE_EPOCH` member times) with the manifest, the closure report, every validated report
+  and comparison, a methodology generated from the manifest, a validity document kept apart from
+  engine grades, results with failures and gaps, claims and reproduction commands with digests. It
+  publishes no truth set or observation, names engines in Markdown only by neutral labels, and states
+  a comparative claim only for a decision `compare` made under a preregistered plan in a reproduced,
+  complete comparison. `digest` also takes `-kind observations` and `-kind receipt`. See
+  `docs/guide/benchmark-core.md`.
 - **Operational measurement in the benchmark core (#1640, work package F).** A manifest profile can
   publish an operational protocol before any run: workload and assets by digest, runner class, cold
   and warm conditions with concurrency, repetitions, a fixed, crossover or randomized order with a

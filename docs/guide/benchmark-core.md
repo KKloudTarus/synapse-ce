@@ -15,6 +15,7 @@ The benchmark core (`internal/usecase/benchcore`, #1640) scores any engine that 
 | Scorecard | `synapse-benchmark-scorecard-v1` | the core only |
 | Standalone report | `synapse-benchmark-standalone-report-v1` | the core only, through `scorecard` |
 | Comparison | `synapse-benchmark-comparison-v1` | the core only, through `compare` |
+| Closure report | `synapse-benchmark-closure-report-v1` | the core only, through `closure` and `publish` |
 
 Every document decodes strictly: an unknown field is refused, so an adapter cannot slip a label or a verdict into an observation.
 
@@ -181,6 +182,96 @@ The access-denial half runs through the CLI (`TestTheAdapterStepCannotReachTheOr
 
 The manifest freezes the fixture digest and the expected-outcome digest. A suite run against any other fixture fails. A caller cannot supply control results: `BindScorecard` runs the suites.
 
+## Closure and publication
+
+Work package G turns the artefacts above into an automated closure decision and a reproducible publication. The code is in `internal/usecase/benchcore/publication`, outside the core package: the scorer digest covers every source file of the core, and closure and publication change no score, so they change no scorer identity. Neither command runs an engine.
+
+### Single-engine evaluation
+
+Each adapter evaluates one engine at a time. For the SCA adapter, with `E` one engine id the profile enrolls:
+
+```bash
+synapse-benchcore observe-scabench -observations observation-set.json -manifest $M -profile $P -engine E > E.json
+synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations E.json > artefacts/reports/E.json
+```
+
+Nothing in this path launches the owned engine or any other engine: `observe-scabench` converts the captured observations of the named engine only, and `scorecard` reads only that engine's observations. `compare` is the only command that reads more than one engine's report, and only the reports it is given.
+
+### Artefact directory
+
+`closure` and `publish` read one directory. Every file in it is a JSON document in one of five subdirectories; any other file or a document that does not decode is an artefact problem, and a symbolic link is refused.
+
+| Directory | Holds |
+| --- | --- |
+| `manifests/` | every earlier revision of the manifest, back to revision 1 |
+| `truth/` | the frozen truth set of each profile that has reports or comparisons |
+| `reports/` | the closure evidence: exactly one standalone report per enrolled engine and profile |
+| `comparison-inputs/` | further reports only a comparison uses, such as a regression baseline |
+| `comparisons/` | comparison documents written by `compare` |
+
+### Closure evaluation
+
+`synapse-benchcore closure -manifest M -artefacts DIR` writes the closure report (`-format markdown` for a reader). It accepts no control result, scorecard or claim from the directory; it computes or recomputes each one:
+
+- **Control suites.** It runs every suite the manifest names. A suite that fails, or a manifest that names none, blocks closure.
+- **Succession.** It walks `supersedes` back to revision 1 through `manifests/` and runs `ValidateSuccession` on every step. It also requires a change line naming a required work package that a revision makes not required (`work package X`), a lane that a revision removes or downgrades (`lane X`), and a kept profile that loses an enrolled engine, a declared capability or a work package (the profile id). A predecessor that is not supplied, an invalid step or a manifest outside the chain leaves the chain `unverified`, which blocks closure. Disclosed removals and downgrades are listed as `scope_reductions`: closing a reduced revision is not closing the scope an earlier revision declared.
+- **Work packages.** A required work package that no required profile and no control suite names is `not_entered` and blocks closure.
+- **Reports.** Each report in `reports/` must pass `ValidateReport` against the manifest, be held to the profile's truth set in `truth/` (its truth support and the units and positives on every subject), carry a valid measurement, and, when the profile enters work package F with an operational protocol, a valid measurement set. A report for a profile whose own or lane authorization is `not_obtained` is refused. Two reports for one engine and profile are refused, so a run cannot be chosen after its result is known.
+- **Comparisons.** Each comparison is recomputed with `Compare` from the reports it names and the truth set, and accepted only when the result is byte-identical. Every multi-engine participant and every regression candidate must be its engine's report in `reports/`; only a regression baseline may come from `comparison-inputs/`, so a comparison cannot use a run chosen after its result is known. A comparison input that no verified comparison uses is an artefact problem.
+- **Lanes.** A required lane that names no profile, or holds a profile that is not executed, blocks closure, whatever that profile's own disposition.
+- **Names.** An enrolled engine, adapter or scored component id shorter than three characters, or one the neutral labels would contain (`engine`, `engine-2`), is refused before anything is evaluated (exit 1).
+
+Each enrolled engine gets an evidence state, and each profile a status:
+
+| Engine evidence | When |
+| --- | --- |
+| `valid` | its one report passes every check; it then carries its grade and a quality of `passed`, `failed_quality` or `descriptive` |
+| `invalid` | its report fails a check, it has more than one report, or a report exists for a profile that may not execute |
+| `not_executed` | no report was supplied |
+| `blocked` | no report was supplied and the profile's or a lane's authorization is `not_obtained` |
+
+| Profile status | When |
+| --- | --- |
+| `passed` | every engine is valid, every accuracy grade passes, and every measured performance grade passes |
+| `failed_quality` | every engine is valid and an accuracy or measured performance grade fails |
+| `descriptive` | every engine is valid, none fails, and some grade is `descriptive` or `no_criteria_published` |
+| `not_executed`, `blocked`, `invalid` | the worst engine evidence, in the order invalid, blocked, not executed |
+
+Closure is `closed` only when every control suite passes, the succession chain is verified, every required work package is entered, every required profile is `passed`, `failed_quality` or `descriptive` (and the core's `ClosureStatus` agrees), and no artefact has a problem. Otherwise it is `blocked` and `reasons` lists every cause. An engine that fails its criteria is a valid result and never blocks closure. The report is content-addressed: the same manifest and artefacts give the same id whatever the file order and names, except that an artefact problem names its path. Each engine appears under a neutral label (`engine-1`, `engine-2`, ... in engine id order) beside its enrollment identity.
+
+### Claims guard
+
+A comparative sentence is generated only for a difference that `compare` decided `superior`, `noninferior` or `equivalent`, with its interval and favored side, in a comparison that the closure evaluation reproduced, whose status is `complete` and whose profile preregisters a comparison plan. Every other comparison yields one statement that begins "No comparative claim:" and gives the reason. No overall winner is named, and the publication states that it makes no market-readiness claim, because the manifest defines no market-readiness criterion.
+
+### Publication bundle
+
+`synapse-benchcore publish -manifest M -artefacts DIR -out NEW_DIR` writes the bundle to a directory that must not exist; `-tar FILE` writes a POSIX ustar archive to a file that must not exist. The bundle is built whether or not closure is blocked, and says which.
+
+| Path | Content |
+| --- | --- |
+| `README.md` | closure status, closure report id, manifest digest and an index |
+| `closure-manifest.json` | the manifest as supplied |
+| `closure-report.json`, `closure-report.md` | the closure evaluation |
+| `methodology.md` | claim and population, scope and coverage, every profile's corpus, truth, scorer and matching identities, thresholds and their rationale, minimum support, enrollment, comparison plan and operational protocol, the scoring rules, uncertainty methods, control suites, revisions and scope reductions, and the method's limitations |
+| `validity.md` | control suites, succession, identity and evidence checks and artefact problems; it carries no engine grade |
+| `results.md` | each engine's grade per profile, every unmet criterion, and the gaps (unentered work packages and unexecuted profiles) |
+| `claims.md` | the claims guard's output |
+| `reproduction.md` | the commands that rebuild each report, the closure report and the bundle, with the digest each must produce |
+| `control-receipts.json` | the control suite receipts |
+| `artefacts/` | the validated reports, comparison inputs, comparisons and predecessor manifests, laid out as an artefact directory |
+| `receipts/` | each report's run-start receipt |
+| `rendered/` | each report and comparison as Markdown |
+| `SHA256SUMS` | the SHA-256 of every other member |
+
+Members are sorted by path. Each tar member has mode 0644, owner and group 0 with no names, and the modification time `SOURCE_DATE_EPOCH` gives (0 when unset); no document carries any other timestamp, so two builds from the same inputs are byte-identical. Adding the truth sets to the bundle's `artefacts/truth/` and running `closure` over `artefacts/` reproduces the published closure report when the original artefacts had no problem and no report was invalid; otherwise the refused files are not published, the rebuilt report differs, and `reproduction.md` says so. `-tar` encodes the whole archive before it creates the file, so a failure leaves no partial file.
+
+The bundle publishes no truth set and no observation, because the manifest marks neither publishable; reproduction names each by the digest `digest -kind truth` and `digest -kind observations` print. Generated Markdown names engines only by their neutral labels: every enrolled engine id, adapter id and scored component id is replaced, and `publish` refuses a bundle whose Markdown still contains one. The JSON documents keep the enrollment identities, because their ids are digests over them.
+
+| Command | Exit 0 | Exit 3 | Exit 1 | Exit 2 |
+| --- | --- | --- | --- | --- |
+| `closure` | closed | blocked; the report is written | the manifest or the directory cannot be read | usage |
+| `publish` | closed | blocked; the bundle is written | the manifest or the directory cannot be read, or the output exists | usage, both or neither of `-out` and `-tar`, or a `SOURCE_DATE_EPOCH` that is not an integer from 0 to 8589934591 (the ustar limit) |
+
 ## Closure manifest revisions
 
 Revision 4 (`docs/benchmarks/closure-manifest-v4.json`) supersedes revision 3 by digest. Its one profile moves its scorer identity to version 4, because the scorer digest covers the operational protocol, the measurement set and the performance section, and publishes an operational protocol: the catalog as workload, its three images as assets by digest, `cold` and `warm` conditions at concurrency 1, 5 repetitions in a randomized order (seed 1640), setup timed separately, all seven metrics, and a 95% median interval over 10000 resamples. It publishes no criteria, no budget, no runner constraint and no order-effect tolerance, because no deployment owner has published service levels or resource ceilings for this profile, so its performance grades `no_criteria_published`. Corpus, truth, population, accuracy thresholds, enrollment and control suites are unchanged. Work package F stays `not_entered`: no required profile names it yet, and `status` does not require a measurement set.
@@ -222,8 +313,11 @@ synapse-benchcore measure -manifest $M -receipt receipt.json owned-runs/*.json >
 synapse-benchcore scorecard -manifest $M -receipt receipt.json -truth truth.json -observations owned.json -measurements owned-set.json > owned-report.json
 synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode multi-engine -engines owned,grype owned-report.json grype-report.json
 synapse-benchcore compare -manifest $M -truth truth.json -profile $P -mode regression -baseline owned-previous-report.json -candidate owned-report.json
+synapse-benchcore closure -manifest $M -artefacts artefacts
+SOURCE_DATE_EPOCH=1700000000 synapse-benchcore publish -manifest $M -artefacts artefacts -tar bundle.tar
+synapse-benchcore digest -kind observations -file owned.json
 ```
 
-`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed; `compare` takes its flags before the report paths and exits 3 while the comparison is not complete; `measure` takes its flags before the run files. Exit 2 is a usage error and exit 1 any other failure.
+`observe-scabench` takes the engine's capabilities from the manifest enrollment, reads no oracle, and refuses an observation set of another catalog than the profile froze. `controls` prints the control results for inspection; `score` runs them itself. `status` takes its flags before the scorecard paths and exits 3 while the manifest is not closed; `compare` takes its flags before the report paths and exits 3 while the comparison is not complete; `measure` takes its flags before the run files; `closure` and `publish` exit 3 while closure is blocked. `digest -kind` takes `manifest`, `truth`, `observations` or `receipt`. Exit 2 is a usage error and exit 1 any other failure.
 
 The legacy reduction in `internal/usecase/scabench` keeps running unchanged. `TestBridgeReproducesLegacyCells` scores the same observations through both, for all four engines, over a scenario with an aliased relation, a duplicated finding, an invalid purl, an incomplete run, declared-unsupported targets and a missing engine, and requires equal counts. The legacy reduction folds three core states into its own: a covered relation with no observation is legacy `incomplete` and core `abstained`, and an unmatched or unnormalizable finding is legacy `unknown` and core `unadjudicated_findings` or `unmapped`. The legacy reduction counts unnormalizable findings once per advisory; the core counts each one.

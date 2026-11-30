@@ -1,6 +1,7 @@
 // Command synapse-benchcore runs the engine-neutral benchmark core (#1640): it runs the scorer's control
 // suites, converts the legacy SCA benchmark into neutral truth and observations, issues run-start
-// receipts, binds scorecards and reports closure status. It executes no scanner.
+// receipts, binds scorecards, evaluates closure and builds the publication bundle. It executes no
+// scanner.
 package main
 
 import (
@@ -26,6 +27,9 @@ const (
 	// exitIncomplete is compare's exit when a requested participant is missing, rejected or invalid, or
 	// the participants are not comparable. The comparison document is still written.
 	exitIncomplete = 3
+	// exitBlocked is closure's and publish's exit when the manifest does not close. The closure report,
+	// or the bundle, is still written.
+	exitBlocked = 3
 )
 
 const usage = `usage: synapse-benchcore <command> [flags]
@@ -42,7 +46,9 @@ commands:
   compare             compare standalone reports: multi-engine or regression; exit 3 when incomplete
   verify              recompute a scorecard from its inputs; exit 1 unless it matches
   status              report closure status from scorecards; exit 3 while not closed
-  digest              print the digest of a manifest or a truth set
+  closure             evaluate closure from an artefact directory (json or markdown); exit 3 when blocked
+  publish             build the publication bundle from an artefact directory; exit 3 when blocked
+  digest              print the digest of a manifest, truth set, observations or receipt
 `
 
 func main() {
@@ -66,6 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"compare":             cmdCompare,
 		"verify":              cmdVerify,
 		"status":              cmdStatus,
+		"closure":             cmdClosure,
+		"publish":             cmdPublish,
 		"digest":              cmdDigest,
 	}
 	command, ok := commands[args[0]]
@@ -94,6 +102,8 @@ var optionalFlags = map[string][]string{
 	"receipt":   {"source-tree", "recorded-at"},
 	"scorecard": {"format", "measurements"},
 	"compare":   {"engines", "baseline", "candidate", "format"},
+	"closure":   {"format"},
+	"publish":   {"out", "tar"},
 }
 
 // parse accepts exactly the command's required and optional flags, so a command refuses a flag it does
@@ -542,8 +552,26 @@ func cmdDigest(args []string, out io.Writer) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+	case "observations":
+		o, err := open(*v["file"], benchcore.DecodeObservations)
+		if err != nil {
+			return 0, err
+		}
+		digest, err = benchcore.DigestObservations(o)
+		if err != nil {
+			return 0, err
+		}
+	case "receipt":
+		r, err := open(*v["file"], benchcore.DecodeReceipt)
+		if err != nil {
+			return 0, err
+		}
+		digest, err = benchcore.DigestReceipt(r)
+		if err != nil {
+			return 0, err
+		}
 	default:
-		return 0, usageError{"-kind must be manifest or truth"}
+		return 0, usageError{"-kind must be manifest, truth, observations or receipt"}
 	}
 	_, err = fmt.Fprintln(out, digest)
 	return exitOK, err
