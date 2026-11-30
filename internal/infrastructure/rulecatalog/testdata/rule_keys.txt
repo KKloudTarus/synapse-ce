@@ -3125,6 +3125,8 @@ terraform-ecr-no-cmk
 terraform-ecr-no-scan
 terraform-efs-unencrypted
 terraform-eks-no-logging
+terraform-eks-partial-logging
+terraform-eks-public-cidr-open
 terraform-eks-public-endpoint
 terraform-elasticache-unencrypted
 terraform-encryption-disabled
@@ -3135,6 +3137,7 @@ terraform-iam-wildcard
 terraform-iam-wildcard-resource
 terraform-imdsv2-not-required
 terraform-instance-public-ip
+terraform-instance-volume-unencrypted
 terraform-kinesis-unencrypted
 terraform-kms-no-rotation
 terraform-lambda-no-dlq
@@ -3159,6 +3162,7 @@ terraform-remote-exec-provisioner
 terraform-s3-no-logging
 terraform-s3-no-versioning
 terraform-sg-no-description
+terraform-sg-rule-no-description
 terraform-sns-unencrypted
 terraform-sqs-no-dlq
 terraform-sqs-unencrypted

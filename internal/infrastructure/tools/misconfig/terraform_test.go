@@ -103,9 +103,11 @@ resource "aws_ebs_volume" "v" {
 resource "aws_security_group" "sg" {
   description = "App tier ingress from the load balancer"
   ingress {
+    description = "HTTPS from the internal network"
     cidr_blocks = ["10.0.0.0/8"]
   }
   egress {
+    description = "Responses to the internal network"
     cidr_blocks = ["10.0.0.0/8"]
   }
 }

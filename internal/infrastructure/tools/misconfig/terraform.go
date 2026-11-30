@@ -487,6 +487,12 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 				"The EKS cluster sets no enabled_cluster_log_types, so control-plane logs (api, audit, authenticator, ...) are not exported to CloudWatch. Enable the relevant log types.")
 		}
 		out = append(out, tfEKSDefaultPublicEndpoint(rel, line, body)...)
+		out = append(out, tfEKSLoggingRules(rel, line, body)...)
+		out = append(out, tfEKSPublicCIDRRules(rel, line, body)...)
+	case "aws_security_group_rule", "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule":
+		if !tfHasDescription(body) {
+			out = append(out, tfSGRuleNoDescription(rel, line, resType, "The "+resType+" sets no description"))
+		}
 	case "aws_lambda_function":
 		if !has("dead_letter_config") {
 			add("terraform-lambda-no-dlq", "Lambda function has no dead-letter queue", shared.SeverityLow,
@@ -512,6 +518,16 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 			add("terraform-sg-no-description", "Security group has no description", shared.SeverityInfo,
 				"The security group sets no description, making its intent unclear and audits harder. Add a description explaining what the group is for.")
 		}
+		for _, kind := range []string{"ingress", "egress"} {
+			for _, sb := range tfBodySubBlocks(body, kind) {
+				if sb.dynamic && !tfDynamicForEachResolved(sb.text) {
+					continue // an unresolved collection may generate no rule at all
+				}
+				if !strings.Contains(sb.text, "description") {
+					out = append(out, tfSGRuleNoDescription(rel, line+sb.offset, resType, "An inline "+kind+" rule of the security group sets no description"))
+				}
+			}
+		}
 	case "aws_default_vpc", "aws_default_security_group", "aws_default_subnet", "aws_default_route_table":
 		add("terraform-default-resource-managed", "Default AWS resource managed by Terraform", shared.SeverityLow,
 			"Terraform manages a default AWS resource ("+clip(resType)+"), which adopts a pre-existing, shared default rather than creating a purpose-built resource. Create explicit resources instead of adopting account defaults.")
@@ -526,6 +542,9 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 		if tfIMDSv1Reachable(body) {
 			add("terraform-imdsv2-not-required", "IMDSv2 not enforced", shared.SeverityMedium,
 				"The instance does not require IMDSv2 (metadata_options { http_tokens = \"required\" }), leaving the metadata service reachable via the SSRF-prone IMDSv1. Require IMDSv2.")
+		}
+		if resType == "aws_instance" {
+			out = append(out, tfInstanceBlockDeviceRules(rel, line, body)...)
 		}
 	}
 	return out
