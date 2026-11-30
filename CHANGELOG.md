@@ -327,6 +327,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **SAST stops walking a huge tree and reports the scan as partial (#59).** The SAST walk capped
+  retained source at 100,000 files but kept visiting every entry after that, so a Rust `target/`
+  tree with millions of entries scanned as the root was walked to the end. The walk now stops after
+  1,000,000 entries, the same cap the misconfig scanner uses. A capped scan reports SAST coverage
+  as partial with a warning that names the cap and states that the unscanned-file count is a lower
+  bound, so it never reads as a clean result.
 - **A directory name above the scan root no longer exempts findings from the gate (#59).** Scope
   classification read every segment of the absolute manifest path, so a project checked out at
   `/home/runner/work/demo/app` or `/builds/team/test/app` had every dependency classified as example

@@ -4406,6 +4406,14 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 							"Raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES to cover the tree (it trades memory for coverage)",
 						report.UnscannedFiles, report.SourceBudget>>20))
 				}
+				// The walk stops at a fixed entry cap so a ten-million-entry build tree cannot pin the stage.
+				// Files past the cap were neither scanned nor counted, so the unscanned count above is a
+				// lower bound and the warning says so.
+				if report.EntryCapReached {
+					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf(
+						"static analysis stopped walking the tree after %d entries, so files past that point were neither scanned nor counted "+
+							"and the unscanned-file count is a lower bound", report.EntryCap))
+				}
 			} else {
 				sastRaws, err = s.sastAnalyzer.AnalyzeSource(ctx, ws.Dir)
 				switch {

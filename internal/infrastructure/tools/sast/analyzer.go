@@ -39,6 +39,12 @@ const (
 	maxFindings        = 500
 	maxFindingsPerFile = 50 // per-file share of the budget so one huge file can't consume it all
 
+	// maxWalkEntries bounds the tree entries the walk visits, matching the misconfig scanner's maxEntries.
+	// The retained-source caps stop holding files, but without this the walk kept visiting and counting
+	// every entry after them, so a build tree with ten million entries scanned as the root was walked to
+	// the end. Reaching it stops the walk and marks the report truncated.
+	maxWalkEntries = 1_000_000
+
 	// Minified/bundled-content probe. A generated bundle is not hand-written source: every hit in it
 	// is noise, and a single 200 KB line burns the whole finding budget.
 	maxMinifiedLineBytes = 50 << 10 // one line this long ⇒ bundled/minified, skip the file
@@ -326,15 +332,15 @@ func (a *Analyzer) Name() string { return "synapse-pattern-sast" }
 // cancellation and never aborts the whole scan on a single unreadable file. Callers that need to
 // know whether a safety cap cut the scan short use AnalyzeSourceReport.
 func (a *Analyzer) AnalyzeSource(ctx context.Context, root string) ([]ports.SASTRawFinding, error) {
-	report, err := a.analyzeSource(ctx, root, maxSourceFiles, a.budget())
+	report, err := a.analyzeSource(ctx, root, maxSourceFiles, maxWalkEntries, a.budget())
 	return report.Findings, err
 }
 
 // AnalyzeSourceReport is AnalyzeSource plus the honest completeness flag: Truncated is true when a
-// safety cap (per-file finding budget, whole-tree finding budget, retained-source budget, or an
-// oversized line) stopped the scan, so Findings is a lower bound and must not back a clean result.
+// safety cap (per-file finding budget, whole-tree finding budget, retained-source budget, walked-entry
+// cap, or an oversized line) stopped the scan, so Findings is a lower bound and must not back a clean result.
 func (a *Analyzer) AnalyzeSourceReport(ctx context.Context, root string) (ports.SASTSourceReport, error) {
-	return a.analyzeSource(ctx, root, maxSourceFiles, a.budget())
+	return a.analyzeSource(ctx, root, maxSourceFiles, maxWalkEntries, a.budget())
 }
 
 // budget is the retained-source budget, falling back to the derived default for a zero-valued Analyzer.
@@ -345,7 +351,7 @@ func (a *Analyzer) budget() int64 {
 	return defaultSourceBudget()
 }
 
-func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int, maxBytes int64) (ports.SASTSourceReport, error) {
+func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, maxEntries int, maxBytes int64) (ports.SASTSourceReport, error) {
 	if root == "" {
 		return ports.SASTSourceReport{}, nil
 	}
@@ -360,6 +366,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int,
 	// already full. They differ from skippedFiles, which are files deliberately excluded as vendored,
 	// minified or generated.
 	unscannedFiles := 0
+	// walked counts every entry the walk visits. Past maxEntries the walk stops, so unscannedFiles
+	// becomes a lower bound: the files beyond the cap were neither scanned nor counted.
+	walked := 0
+	entryCapReached := false
 	runtimeSourcesComplete := true
 	appendFile := func(file sourceFile, bytes int64) bool {
 		if len(files) >= maxFiles || bytes > maxBytes-retainedBytes {
@@ -382,6 +392,12 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int,
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		walked++
+		if walked > maxEntries {
+			entryCapReached = true
+			truncated = true
+			return filepath.SkipAll
 		}
 		if d.IsDir() {
 			if path != root && skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
@@ -473,7 +489,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int,
 	// Both maps come from the same traversal, so an incomplete one makes both unsafe. Leaving
 	// jsServerFiles populated meant a file dropped for being unreadable could remove the server cue
 	// from a file that WAS scanned, and the fail-open branch that reads a nil map was unreachable.
-	if !runtimeSourcesComplete || unscannedFiles > 0 {
+	if !runtimeSourcesComplete || unscannedFiles > 0 || entryCapReached {
 		project.jsBrowserFiles = nil
 		project.jsServerFiles = nil
 	}
@@ -535,11 +551,13 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int,
 		droppedQuality = true
 	}
 	return ports.SASTSourceReport{
-		Findings:       dedupeFindings(out),
-		Truncated:      truncated || droppedQuality,
-		SkippedFiles:   skippedFiles,
-		UnscannedFiles: unscannedFiles,
-		SourceBudget:   maxBytes,
+		Findings:        dedupeFindings(out),
+		Truncated:       truncated || droppedQuality,
+		SkippedFiles:    skippedFiles,
+		UnscannedFiles:  unscannedFiles,
+		SourceBudget:    maxBytes,
+		EntryCapReached: entryCapReached,
+		EntryCap:        maxEntries,
 	}, nil
 }
 

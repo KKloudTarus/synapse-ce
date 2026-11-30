@@ -582,11 +582,11 @@ func TestAnalyzerRespectsAggregateLimits(t *testing.T) {
 	writeFile(t, root, "a.go", "import \"crypto/md5\"\n")
 	writeFile(t, root, "b.go", "import \"crypto/sha1\"\n")
 
-	report, err := New().analyzeSource(context.Background(), root, 1, minSourceBudget)
+	report, err := New().analyzeSource(context.Background(), root, 1, maxWalkEntries, minSourceBudget)
 	if err != nil || len(report.Findings) != 1 || !report.Truncated {
 		t.Fatalf("file-limited scan = %+v, err=%v", report, err)
 	}
-	report, err = New().analyzeSource(context.Background(), root, maxSourceFiles, 24)
+	report, err = New().analyzeSource(context.Background(), root, maxSourceFiles, maxWalkEntries, 24)
 	if err != nil || len(report.Findings) != 1 || !report.Truncated {
 		t.Fatalf("byte-limited scan = %+v, err=%v", report, err)
 	}
@@ -1182,7 +1182,7 @@ func TestAnalyzeSourceCountsFilesTheBudgetCouldNotHold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report, err := New().analyzeSource(context.Background(), root, 100, int64(len(body))+16)
+	report, err := New().analyzeSource(context.Background(), root, 100, maxWalkEntries, int64(len(body))+16)
 	if err != nil {
 		t.Fatalf("analyzeSource: %v", err)
 	}
@@ -1207,7 +1207,7 @@ func TestAnalyzeSourceReportsNothingUnscannedWhenItFits(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "a.py"), []byte("import hashlib\nh = hashlib.md5(data)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	report, err := New().analyzeSource(context.Background(), root, 100, 1<<20)
+	report, err := New().analyzeSource(context.Background(), root, 100, maxWalkEntries, 1<<20)
 	if err != nil {
 		t.Fatalf("analyzeSource: %v", err)
 	}

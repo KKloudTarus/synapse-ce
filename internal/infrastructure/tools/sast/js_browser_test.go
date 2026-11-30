@@ -74,7 +74,7 @@ func TestBrowserHTTPWrapperRetainsFindingsOnSourceLimit(t *testing.T) {
 	writeFile(t, root, "a.ts", "import './helper';\n")
 	writeFile(t, root, "helper.ts", "export const get = (url) => fetch(url);\n")
 	writeFile(t, root, "zzz.ts", "import { get } from './helper';\nexport const proxy = (req) => get(req.query.url);\n")
-	report, err := New().analyzeSource(context.Background(), root, 3, 1<<20)
+	report, err := New().analyzeSource(context.Background(), root, 3, maxWalkEntries, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
