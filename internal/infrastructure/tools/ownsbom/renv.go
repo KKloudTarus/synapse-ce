@@ -45,7 +45,7 @@ func (Renv) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse renv.lock: %w", err)
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	// Index each resolved package NAME to its PURL first: Requirements name other packages that may appear
 	// anywhere in the (unordered) Packages object, and a name absent from Packages (a base R package) is left
 	// unresolved so it never becomes a fabricated endpoint.

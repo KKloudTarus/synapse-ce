@@ -1090,7 +1090,7 @@ func resolveMavenFromLocalRepository(ctx context.Context, in ParseInput, direct 
 	if eff == nil {
 		return nil, nil, false
 	}
-	comps, edges := resolveMavenTree(repo, eff, in.Path, sbom.ClassifyScope(in.Path, ""))
+	comps, edges := resolveMavenTree(repo, eff, in.Path, in.PathScope())
 	if len(comps) <= direct {
 		return nil, nil, false
 	}

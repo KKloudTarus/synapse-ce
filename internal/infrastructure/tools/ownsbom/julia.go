@@ -34,7 +34,7 @@ func (Julia) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 
 	// Pass 1: accumulate each package block's name, version, and deps. The version and deps lines can appear
 	// in either order within a block, so a block is only flushed at the next table header or EOF.

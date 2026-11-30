@@ -308,7 +308,7 @@ func cdxComponentToDomain(c cdxComponent) (sbom.Component, bool) {
 	comp.Supplier, comp.SupplierSource = sbom.SupplierWithSource(c.Supplier.Name, c.PURL)
 	// No on-disk location for an imported component; the CycloneDX scope still
 	// classifies dev/excluded (excluded -> development).
-	comp.Scope = sbom.ClassifyScope("", c.Scope)
+	comp.Scope = sbom.ClassifyScope("", "", c.Scope)
 	for _, lc := range c.Licenses {
 		switch {
 		case lc.License.ID != "":

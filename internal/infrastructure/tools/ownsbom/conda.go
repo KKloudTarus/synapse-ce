@@ -29,7 +29,7 @@ func (Conda) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	seen := map[string]bool{}
 	var comps []sbom.Component
 	add := func(c sbom.Component) {

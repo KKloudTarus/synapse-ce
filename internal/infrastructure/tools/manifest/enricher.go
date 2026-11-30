@@ -86,7 +86,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		// digests by the PURL-aware ComponentID so they can be attached to the generator's components below.
 		if p, ok := checksumLockParsers[name]; ok {
 			if data := read(path); data != nil {
-				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data})
+				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data, Root: dir})
 				if perr == nil {
 					for _, c := range comps {
 						if len(c.Checksums) == 0 {

@@ -69,7 +69,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	if err := json.Unmarshal(relaxJSON(in.Content), &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse bun.lock: %w", err)
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 	purlByName := map[string]string{} // package name → PURL: the emitted-component index for edge resolution
 	type rawEdge struct {

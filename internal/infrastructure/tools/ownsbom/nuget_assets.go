@@ -47,7 +47,7 @@ func (NuGetAssets) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, 
 	if err := json.Unmarshal(in.Content, &assets); err != nil {
 		return nil, nil, fmt.Errorf("parse project.assets.json: %w", err)
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	set := newComponentSet()
 
 	frameworks := make([]string, 0, len(assets.Targets))

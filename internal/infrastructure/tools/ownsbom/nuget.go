@@ -57,7 +57,7 @@ func (NuGet) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse packages.lock.json: %w", err)
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	set := newComponentSet()
 	// Iterate frameworks in name order so the accumulation (and thus the merged target order) is deterministic
 	// across runs, regardless of the JSON map's iteration order.

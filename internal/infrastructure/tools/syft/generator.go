@@ -402,7 +402,7 @@ func parseCycloneDX(data []byte) ([]sbom.Component, []sbom.Dependency, string, e
 		comp := sbom.Component{
 			Name: c.Name, Version: c.Version, PURL: c.PURL, CPE: c.CPE,
 			Location:       loc,
-			Scope:          sbom.ClassifyScope(loc, c.Scope),
+			Scope:          sbom.ClassifyScope("/", loc, c.Scope), // Syft locations are rooted at the scanned source
 			Supplier:       supplier,
 			SupplierSource: supplierSrc,
 			LayerID:        layerID,

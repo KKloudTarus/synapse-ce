@@ -50,7 +50,7 @@ func (Poetry) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	if err := ctx.Err(); err != nil { // honor cancellation before parsing (parity with the sibling parsers)
 		return nil, nil, err
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 
 	// Pass 1: collect the [[package]] blocks (identity + the direct dep names from [package.dependencies];
 	// a dep can reference a package defined later in the file, so edges are resolved in pass 2).

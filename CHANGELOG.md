@@ -327,6 +327,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A directory name above the scan root no longer exempts findings from the gate (#59).** Scope
+  classification read every segment of the absolute manifest path, so a project checked out at
+  `/home/runner/work/demo/app` or `/builds/team/test/app` had every dependency classified as example
+  or test scope, and `synapse-cli scan --fail-on high` exited 0 on high findings. Scope now comes
+  from the path below the scan root only, for SCA components on the CLI and the server workspace
+  path alike; a `demo/` or `test/` directory inside the project still classifies as before. SAST
+  and misconfig scans also no longer skip the whole tree when the scan root itself is named
+  `vendor`, `build`, `dist` or `target`.
 - **Terraform module calls into the repository root were never bound (#59).** An example calling
   the root module with `source = "../.."` resolved to a key the root module is not stored under, so
   the root module was scanned at its own defaults only. The call now binds like any other, and a

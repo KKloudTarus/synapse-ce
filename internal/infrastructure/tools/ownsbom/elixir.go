@@ -56,7 +56,7 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	// Pass 1: collect each Hex entry with its name, version, and the deps tuples on its line. Two passes are
 	// needed because a dep can name a package defined later in the (unordered) lockfile.
 	type hexReq struct {

@@ -81,7 +81,7 @@ func literalMavenComponents(ctx context.Context, in ParseInput, sel profileSelec
 	notes.add(profileNotes(pomLabel(&raw, self), verdicts, true)...)
 
 	ranges := newRangeResolver(ctx, fetcher, projectRepositories(applied), notes)
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 	add := func(d mavenDepXML) {
 		group := strings.TrimSpace(d.GroupID)
@@ -140,7 +140,7 @@ func minimalMavenComponents(in ParseInput) ([]sbom.Component, error) {
 	if err := xml.Unmarshal(in.Content, &pom); err != nil {
 		return nil, fmt.Errorf("parse pom.xml: %w", err)
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 	for _, d := range pom.Dependencies.Dependency {
 		group := strings.TrimSpace(d.GroupID)

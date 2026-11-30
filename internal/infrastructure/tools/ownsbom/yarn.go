@@ -52,7 +52,7 @@ func (Yarn) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 		return nil, nil, err
 	}
 	devNames := npmDevDeps(in.Dir) // [devDependencies] from the companion package.json (best-effort)
-	prodScope := sbom.ClassifyScope(in.Path, "")
+	prodScope := in.PathScope()
 
 	// Pass 1: collect entries (identity + descriptors + dependency block).
 	var entries []*yarnEntry

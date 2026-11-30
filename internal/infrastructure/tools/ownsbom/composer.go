@@ -52,7 +52,7 @@ func (Composer) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []s
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse composer.lock: %w", err)
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	purlOf := func(name string) string { return "pkg:composer/" + name + "@" }
 	// Index every declared package name to its resolved PURL, so a "require" key resolves to the exact
 	// component identity used as an edge endpoint. Built across both arrays before edges are emitted, since a
