@@ -2395,6 +2395,10 @@ type SASTSourceReport struct {
 	UnscannedFiles int
 	// SourceBudget is the retained-source budget in bytes that UnscannedFiles was measured against.
 	SourceBudget int64
+	// EntryCapReached is true when the walk stopped after visiting EntryCap tree entries. Truncated is
+	// then also true, and UnscannedFiles is a lower bound because files past the cap were not counted.
+	EntryCapReached bool
+	EntryCap        int
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the
