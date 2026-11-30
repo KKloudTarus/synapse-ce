@@ -217,6 +217,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Grype opt-in example in `Dockerfile.cli` and the Helm chart README named a source that does not
+  exist.** `SYNAPSE_DETECTION_SOURCES=owned,grype` stops a scan at startup with "unknown
+  SYNAPSE_DETECTION_SOURCES entry \"owned\"". Both now give `osv,grype,advisory-store`, and a docs test runs
+  every documented value through the resolver the binaries use.
+
 - **A Bun project's scan says what it read.**
   - **`bun.lock` now counts as a committed lockfile** for completeness and for `synapse-cli doctor`. Before, a
     fully locked Bun project fell into one of two wrong messages. Without the npm resolver it read "Only 1 of
