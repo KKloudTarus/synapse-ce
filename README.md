@@ -36,6 +36,14 @@ execution, tamper-evident evidence, and deterministic reports.
 <img src="assets/engagements-overview-part1.png" alt="Synapse engagements overview" width="900">
 </div>
 
+<div align="center">
+<img src="docs/assets/demo/scan.gif" alt="Terminal recording of synapse-cli scan shop-api --fail-on high: one npm component, lodash 4.17.20, four advisories found, two at high severity, and exit code 1" width="900">
+</div>
+
+The recording above is a real `synapse-cli scan --fail-on high` run against a project whose
+`package-lock.json` pins lodash 4.17.20. The asciinema source is
+[`docs/assets/demo/scan.cast`](docs/assets/demo/scan.cast).
+
 ## Why Synapse
 
 - ✅ **Deterministic first.** Scanning, matching, and reporting are pure, reproducible Go. No model sits in the report path.
