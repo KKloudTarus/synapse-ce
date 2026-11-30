@@ -1561,9 +1561,16 @@ const (
 // for legacy cannot satisfy the watch.
 func (c Config) ControlMaintenanceResource() string {
 	if c.SingletonOwner == SingletonOwnerControl {
-		return c.LeaderResource + "-worker-control-owner"
+		return c.ControlOwnerResource()
 	}
 	return c.LeaderResource + "-worker-control-maintenance"
+}
+
+// ControlOwnerResource is the lease a control worker holds under SYNAPSE_SINGLETON_OWNER=control, whatever
+// this process's own owner is. A legacy owner waits until it is free before it starts its singletons, so a
+// rollback from control to legacy never runs them under two owners at once.
+func (c Config) ControlOwnerResource() string {
+	return c.LeaderResource + "-worker-control-owner"
 }
 
 // SingletonOwner names the owner of the global periodic work that predates the control tier.
