@@ -118,6 +118,33 @@ analysis is left to move, `2` when some are (a dry run's `pending` ones, or a ru
 any rerun (an undecodable payload, or one written before tenants were recorded in it) and does not
 affect the exit status.
 
+`synapse-source-backfill verify-objects` reads every analysis whose source is in the object store back
+through the reader the API uses, after a restore. It takes `--tenants`, `--resume-after`, `--batch-size`,
+`--concurrency` (objects read at once) and `--timeout` as above, writes nothing, and needs no local
+volume. Each item has an `outcome` of `verified`, `expired`, or `failed` with a `reason` of `missing`,
+`mismatched`, `invalid`, `tenant_mismatch`, or a read failure such as `transient`, and `checked`,
+`missing` and `mismatched` object counts. It exits `0` when every analysis verified or expired, `2` when
+any failed, and `1` on any other error.
+
+`synapse-source-backfill retire-lost` retires the source of one analysis whose local capture is lost, so
+the backfill can exit `0`. It is a dry run unless `--apply` is given.
+
+| Flag | Behavior |
+| --- | --- |
+| `--tenant` | Required tenant ID of the analysis, as a backfill item prints it. |
+| `--analysis` | Required analysis ID. |
+| `--actor` | Required audit actor, one line of at most 128 characters. |
+| `--reason` | Required one-line reason, at most 500 characters, recorded in the audit entry. |
+| `--apply` | Retire the source; without it the command only checks and reports. |
+| `--timeout` | Positive duration, default `10m`. |
+
+It prints one `{"item": ...}` line. The outcome is `would_retire` (dry run) or `retired` with the loss it
+found (`local_missing` or `integrity`), `retired` with `already_unavailable` on a rerun, or `refused` with
+`intact`, `transient`, `not_local`, `changed`, `deleted` or `invalid`. It exits `0` for `would_retire` and
+`retired`, and `1` for `refused` or any other error. An `uncertain` outcome means the commit's result is
+unknown; it exits `1`, and a rerun settles it (`retired` with `already_unavailable`, or a new retirement). See
+[Moving retained source to the object store](configuration.md#moving-retained-source-to-the-object-store).
+
 ## RulePack release commands
 
 The `rulepack` command group verifies signed detection-content artifacts, replays their deterministic

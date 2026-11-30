@@ -78,7 +78,7 @@ Engagement lifecycle and window events retain authorization boundaries and lead 
 | `synapse-assessment-backfill` | Resumable tenant-scoped historical singleton-Cycle backfill. |
 | `synapse-assessment-snapshot-backfill` | Append-only projection of historical scan evidence into legacy Snapshots with explicit unknown coverage. |
 | `synapse-finding-lineage-backfill` | Resumable conversion of legacy Findings into versioned Identities, immutable Observations, review Candidates, or explicit redacted Skip records. |
-| `synapse-source-backfill` | Resumable, audited move of retained Project source from the local capture volume to the object store; never deletes the local copy. |
+| `synapse-source-backfill` | Resumable, audited move of retained Project source from the local capture volume to the object store; never deletes the local copy. `verify-objects` reads object-backed captures back after a restore; `retire-lost` retires, with an audit entry, the source of an analysis whose local capture is lost. |
 | `synapse-identity-backfill` | Fenced, resumable projection of legacy users into the identity model, plus shadow parity, rollback drill and person-audit delivery. `users` stays the writer of record. |
 | `synapse-assessment-comparison-backfill` | Tenant-scoped shadow Comparison generation and deterministic failed-item repair. |
 | `synapse-assessment-integrity` | Read-only Cycle integrity verification and deterministic repair-plan output. |

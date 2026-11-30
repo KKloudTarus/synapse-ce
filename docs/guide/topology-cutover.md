@@ -56,9 +56,10 @@ WORKER_SEL="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=work
 Two settings still have no single input and must be set in two places:
 
 - `SYNAPSE_PROJECT_SOURCE_STORE`. The chart has no value for it, so the API takes it through `extraEnv`.
-  The native worker secret refuses keys outside its allowlist, so an execution host takes it from
-  `/etc/synapse-worker/worker.env`, which the AMI build owns. A host left at the default `local`
-  records worker-scan source as not retained.
+  An execution host takes it from the Terraform variable `worker_project_source_store`, which the user
+  data writes into `bootstrap.env` and the runtime renderer accepts only as `object` or `local`. Empty
+  (the default) leaves it to `worker.env` in the AMI. A host left at `local` records worker-scan source
+  as not retained.
 - Settings the control worker reads beside the API (judgment, fleet, response, evidence signing). The
   chart renders them for both from the same values. A site that passes them through `extraEnv` must
   keep them equal; [background ownership](background-ownership.md#reading-the-gap) lists them.
@@ -89,7 +90,8 @@ Check every line before step 1, except the backfill, which runs after it. Each l
 Run it after step 1: v0.4.0 has no `synapse-source-backfill`, and an API below the rollback floor
 cannot read an analysis the backfill moved. First set `SYNAPSE_PROJECT_SOURCE_STORE=object` on the API
 (`extraEnv`) and on every host (`worker.env`), so no new capture lands on the local volume after the
-inventory. Then run the backfill from an API pod, which already has the database, object store and
+inventory. On the hosts, `worker_project_source_store = "object"` changes the launch template, so apply it
+with the package inputs of step 2 to share that instance refresh. Then run the backfill from an API pod, which already has the database, object store and
 capture volume settings it needs. The image ships `/opt/synapse/synapse-source-backfill`.
 
 ```bash
@@ -105,9 +107,18 @@ no file: it lists every analysis still on the local backend as `pending`, with n
 `skipped` items stay where they are and do not block. Use `-tenants` and `-resume-after` to resume one
 tenant, and `-timeout` (default 6h) for a large inventory.
 
-An analysis whose local capture is gone fails every real pass with `local_missing` and stays `pending`
-in every dry run, so the dry run never exits `0` while one exists. Restore its capture from the paired
-backup and rerun. No command marks such an analysis as lost. Finish the backfill before step 7.
+An analysis whose local capture is gone fails every real pass with `local_missing` (or `integrity` when
+only some blobs are gone) and stays `pending` in every dry run, so the dry run never exits `0` while one
+exists. Restore its capture from the paired backup and rerun. When no backup holds it, retire its source
+with the tenant and analysis IDs the item line printed: the first command reads the local capture and
+reports `would_retire`, the second marks the source `not_retained` with a `project.source.retire_lost`
+audit entry that keeps the reason. It refuses a capture that reads back intact. Finish the backfill
+before step 7.
+
+```bash
+kubectl exec -n "$NS" "$API_POD" -- /opt/synapse/synapse-source-backfill retire-lost -tenant "<tenant>" -analysis "<analysis>" -actor "<operator>" -reason "<why>"
+kubectl exec -n "$NS" "$API_POD" -- /opt/synapse/synapse-source-backfill retire-lost -tenant "<tenant>" -analysis "<analysis>" -actor "<operator>" -reason "<why>" -apply
+```
 
 ## Canary order
 
@@ -267,6 +278,8 @@ Worker series carry a constant `role` label. Configuration lists them all under
 | `with CONTINUE` | `synapse-asg-lifecycle` | a hook was completed |
 | `draining in-flight job` | any worker | SIGTERM stopped claims; a run drains for up to `D` |
 | `waiting for legacy singleton owners to stop before campaigning` | control worker | a legacy lease is still held; the line names it |
+| `waiting for the control singleton owner to stop before campaigning` | worker under `legacy` | the control owner lease is still held |
+| `waiting for the control singleton owner to stop before starting the API singletons` | API under `legacy` | the control owner lease is still held; the periodic loops and the elector have not started |
 | `singleton group started` | control worker | this replica leads |
 | `control owns the API singletons` | control worker | the moved singletons are composed |
 | `control worker holds the singleton lease` | API | the control lease has a holder |
@@ -310,12 +323,24 @@ Migrations are forward-only either way.
 
 Never enable a legacy owner and the control owner at the same time.
 
-A. **Owner back to legacy.** Stop the control worker first. A worker under `legacy` does not wait for
-the control lease, so a rolling change from `control` to `legacy` would run the control singletons under
-two leaders until the last old pod drained. Upgrade with the worker off, wait until no worker pod is
-left, then upgrade again with it on. The API takes back its periodic work, and the control worker
-campaigns for `<resource>-worker-control-maintenance`. Data-only jobs wait in the queue between the two
-upgrades. The execution hosts need no change: they run no singleton under either owner.
+A. **Owner back to legacy.** Stop the control worker first. Upgrade with the worker off, wait until no
+worker pod is left, then upgrade again with it on. The API takes back its periodic work, and the control
+worker campaigns for `<resource>-worker-control-maintenance`. Data-only jobs wait in the queue between
+the two upgrades. The execution hosts need no change: they run no singleton under either owner.
+
+Under `legacy`, a worker that runs singletons and the API's periodic loops and elector wait until no pod holds
+`<resource>-worker-control-owner`, as the control worker waits for the legacy leases in step 6. An API
+or worker pod that rolls to `legacy` while an old control leader still runs therefore starts its
+singletons only after that leader resigned or its term lapsed, whichever of the two rolls first. The
+two upgrades stay the recommended order. The wait checks the lease once per lease term and opens for
+good on the first check that finds it free. With two control replicas, the standby takes the lease
+within one `SYNAPSE_LEADER_RENEW` after the leader resigns; a check that lands in that gap lets the new
+owner start beside the standby until the standby drains.
+
+```bash
+kubectl logs -n "$NS" -l "$API_SEL" --tail=-1 | grep 'waiting for the control singleton owner to stop before starting the API singletons'
+kubectl logs -n "$NS" -l "$WORKER_SEL" --tail=-1 | grep 'waiting for the control singleton owner to stop before campaigning'
+```
 
 ```bash
 helm upgrade "$RELEASE" deploy/helm/synapse -n "$NS" -f deploy/helm/synapse/values-production.yaml \
@@ -375,23 +400,26 @@ plus the local capture volume while analyses still use it. Before traffic:
 
 ```bash
 /opt/synapse/synapse-verify-restore --expected-state <manifest>
+/opt/synapse/synapse-source-backfill verify-objects
 /opt/synapse/synapse-source-backfill -dry-run
 ```
 
 The first checks the evidence and audit chains against an independently captured manifest. It needs a
 database role that reads past row-level security (`BYPASSRLS` or a superuser), which the runtime role is
-not. The second lists the analyses still on the local backend; it reads no file, so a real pass is what
-reports a missing capture (`local_missing`). Start the API and
+not. The second reads every object-backed capture back through the API's reader with the runtime role,
+tenant by tenant, and exits `2` when any manifest or blob is missing (`missing`) or differs from what the
+analysis records (`mismatched`); each item line names the analysis. The third lists the analyses still on
+the local backend; it reads no file, so a real pass is what reports a missing capture (`local_missing`).
+Start the API and
 the control worker before the execution hosts, and start the control worker with
 `SYNAPSE_SINGLETON_OWNER` equal to the restored deployment's value.
 
 ## Not covered yet
 
-- No command reads back captured source held in the object store after a restore. `synapse-verify-restore`
-  covers evidence and audit only, and the backfill dry run lists only local-backend analyses.
-- No command retires an analysis whose local capture is lost; it keeps the backfill from exiting `0`.
-- `SYNAPSE_PROJECT_SOURCE_STORE` on a native host has no Terraform or secret input; it comes from
-  `worker.env` in the AMI build.
+- The owner waits of [rollback](#steps) step A check the other owner's lease before starting and do not
+  watch it afterwards. A check that lands in the gap of one `SYNAPSE_LEADER_RENEW` between an old control
+  leader resigning and its standby taking over lets both owners run, so step A keeps the worker off
+  between its two upgrades.
 - The canary, abort and rollback sequence above has not been exercised on real AWS. The drill of
   ADR 0008, the instance metadata state during `Pending:Wait`, and the IAM-scoped lifecycle calls remain
   unverified there.
