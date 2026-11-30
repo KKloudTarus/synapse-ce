@@ -37,6 +37,8 @@ commands:
   receipt             issue a run-start receipt for a profile
   score               score one engine's observations and bind the scorecard
   scorecard           build one engine's standalone report from its inputs (json or markdown)
+  schedule            print the run schedule a profile's operational protocol preregisters
+  measure             build a measurement set from an operator's run measurement files; runs nothing
   compare             compare standalone reports: multi-engine or regression; exit 3 when incomplete
   verify              recompute a scorecard from its inputs; exit 1 unless it matches
   status              report closure status from scorecards; exit 3 while not closed
@@ -59,6 +61,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"receipt":             cmdReceipt,
 		"score":               cmdScore,
 		"scorecard":           cmdScorecard,
+		"schedule":            cmdSchedule,
+		"measure":             cmdMeasure,
 		"compare":             cmdCompare,
 		"verify":              cmdVerify,
 		"status":              cmdStatus,
@@ -88,7 +92,7 @@ func (e usageError) Error() string { return e.msg }
 // optionalFlags are the flags a command accepts beyond its required ones.
 var optionalFlags = map[string][]string{
 	"receipt":   {"source-tree", "recorded-at"},
-	"scorecard": {"format"},
+	"scorecard": {"format", "measurements"},
 	"compare":   {"engines", "baseline", "candidate", "format"},
 }
 
@@ -284,6 +288,13 @@ func cmdScorecard(args []string, out io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if path := *v["measurements"]; path != "" {
+		set, err := open(path, benchcore.DecodeMeasurementSet)
+		if err != nil {
+			return 0, err
+		}
+		b.Measurements = &set
+	}
 	report, err := benchcore.BuildReport(m, receipt, b)
 	if err != nil {
 		return 0, err
@@ -292,6 +303,72 @@ func cmdScorecard(args []string, out io.Writer) (int, error) {
 		return exitOK, renderReport(out, report)
 	}
 	return exitOK, write(out, report)
+}
+
+type scheduleReport struct {
+	ProfileID      string                   `json:"profile_id"`
+	ProtocolDigest string                   `json:"protocol_digest"`
+	Runs           []benchcore.ScheduledRun `json:"runs"`
+}
+
+// cmdSchedule prints the runs a profile's operational protocol preregisters, in execution order, so an
+// operator's runner can follow it. It runs nothing.
+func cmdSchedule(args []string, out io.Writer) (int, error) {
+	_, v, err := parse("schedule", args, "manifest", "profile")
+	if err != nil {
+		return 0, err
+	}
+	m, err := open(*v["manifest"], benchcore.DecodeManifest)
+	if err != nil {
+		return 0, err
+	}
+	profile, ok := m.Profile(*v["profile"])
+	if !ok {
+		return 0, fmt.Errorf("profile %q is not in the manifest", *v["profile"])
+	}
+	if profile.Operational == nil {
+		return 0, fmt.Errorf("profile %s publishes no operational protocol", profile.ID)
+	}
+	digest, err := benchcore.DigestProtocol(*profile.Operational)
+	if err != nil {
+		return 0, err
+	}
+	return exitOK, write(out, scheduleReport{ProfileID: profile.ID, ProtocolDigest: digest, Runs: profile.Operational.Schedule()})
+}
+
+// cmdMeasure ingests the run measurement files an operator's runner wrote, one per scheduled run, and
+// writes the measurement set. It executes nothing. It fails closed: a scheduled run, repetition or asset
+// that is missing, or any run that does not match the protocol and the receipt, is an error and no set
+// is written.
+func cmdMeasure(args []string, out io.Writer) (int, error) {
+	fs, v, err := parse("measure", args, "manifest", "receipt")
+	if err != nil {
+		return 0, err
+	}
+	m, err := open(*v["manifest"], benchcore.DecodeManifest)
+	if err != nil {
+		return 0, err
+	}
+	receipt, err := open(*v["receipt"], benchcore.DecodeReceipt)
+	if err != nil {
+		return 0, err
+	}
+	if fs.NArg() == 0 {
+		return 0, usageError{"measure takes the run measurement files after its flags"}
+	}
+	var runs []benchcore.RunMeasurement
+	for _, path := range fs.Args() {
+		r, err := open(path, benchcore.DecodeRunMeasurement)
+		if err != nil {
+			return 0, err
+		}
+		runs = append(runs, r)
+	}
+	set, err := benchcore.NewMeasurementSet(m, receipt, runs)
+	if err != nil {
+		return 0, err
+	}
+	return exitOK, write(out, set)
 }
 
 // cmdCompare compares standalone reports. In multi-engine mode -engines lists the requested engines and

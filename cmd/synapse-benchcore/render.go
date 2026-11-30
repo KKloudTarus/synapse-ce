@@ -113,13 +113,86 @@ func renderReport(w io.Writer, r benchcore.Report) error {
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %d | %d |\n", k.UnitKind, v.Units, v.Assessed, v.Unsupported, v.Unknown, v.NotExecuted, v.Incomplete, v.ExecutionFailed, v.PositivesNotAssessed)
 	}
 	fmt.Fprintf(&b, "\nUnmapped raw detections: %d. Out-of-scope findings: %d.\n", c.UnmappedCount, c.OutOfScopeFindings)
-	fmt.Fprintf(&b, "\n## Performance\n\n%s: %s.\n", r.Performance.Status, r.Performance.Reason)
+	renderPerformance(&b, r.Performance)
 	b.WriteString("\n## Limitations\n\n")
 	for _, l := range r.Limitations {
 		fmt.Fprintf(&b, "- %s\n", l)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func optionalNumber(v *float64) string {
+	if v == nil {
+		return "n/a"
+	}
+	return strconv.FormatFloat(*v, 'f', -1, 64)
+}
+
+// renderPerformance writes the operational section. Every value comes from the report.
+func renderPerformance(b *strings.Builder, p benchcore.Performance) {
+	b.WriteString("\n## Performance\n\n")
+	if p.Status != benchcore.PerformanceMeasured {
+		fmt.Fprintf(b, "%s: %s.\n", p.Status, p.Reason)
+		return
+	}
+	fmt.Fprintf(b, "Grade: **%s**\n\n", p.Grade)
+	if p.Validity != nil {
+		fmt.Fprintf(b, "Measurement validity: **%s**\n\n", p.Validity.Status)
+		for _, reason := range p.Validity.Reasons {
+			fmt.Fprintf(b, "- %s\n", reason)
+		}
+	}
+	if p.Runner != nil {
+		fmt.Fprintf(b, "- runner `%s`, `%s`, %d cores, %d bytes, `%s` `%s`\n", p.Runner.HostClass, p.Runner.CPUModel, p.Runner.Cores, p.Runner.MemoryBytes, p.Runner.OS, p.Runner.Kernel)
+	}
+	fmt.Fprintf(b, "- tool `%s`; protocol `%s`; measurement set `%s`\n", p.ToolVersionDigest, p.ProtocolDigest, p.MeasurementSetDigest)
+	fmt.Fprintf(b, "- order design `%s`, setup `%s`\n", p.OrderDesign, p.Setup)
+	if p.Method != nil {
+		fmt.Fprintf(b, "- %s; %s, %s seed %d, %d resamples, confidence %s\n", p.Method.Quantiles, p.Method.Interval, p.Method.Generator, p.Method.Seed, p.Method.Resamples, strconv.FormatFloat(p.Method.Confidence, 'f', -1, 64))
+	}
+	b.WriteString("\n| Condition | Cache | Concurrency | Runs | Completed | Failed | Timed out |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, c := range p.Conditions {
+		fmt.Fprintf(b, "| %s | %s | %d | %d | %d | %d | %d |\n", c.Condition, c.Cache, c.Concurrency, c.Runs, c.Completed, c.Failed, c.TimedOut)
+	}
+	b.WriteString("\n| Condition | Metric | n | Min | Lower hinge | Median | Upper hinge | Max | Median interval |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, c := range p.Conditions {
+		for _, m := range c.Metrics {
+			interval := "n/a"
+			if m.MedianLower != nil && m.MedianUpper != nil {
+				interval = "[" + optionalNumber(m.MedianLower) + ", " + optionalNumber(m.MedianUpper) + "]"
+			}
+			fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s | %s | %s | %s |\n", c.Condition, m.Metric, m.N, optionalNumber(m.Minimum), optionalNumber(m.LowerHinge),
+				optionalNumber(m.Median), optionalNumber(m.UpperHinge), optionalNumber(m.Maximum), interval)
+		}
+	}
+	if len(p.Criteria) > 0 {
+		b.WriteString("\n| Condition | Metric | Statistic | Maximum | Observed | Met |\n| --- | --- | --- | --- | --- | --- |\n")
+		for _, c := range p.Criteria {
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %t |\n", c.Condition, c.Metric, c.Statistic, strconv.FormatFloat(c.Maximum, 'f', -1, 64), optionalNumber(c.Observed), c.Met)
+		}
+	}
+	if len(p.Budget) > 0 {
+		b.WriteString("\n| Budget metric | Ceiling per run | Within | Over | Not completed | Met |\n| --- | --- | --- | --- | --- | --- |\n")
+		for _, c := range p.Budget {
+			fmt.Fprintf(b, "| %s | %d | %d | %d | %d | %t |\n", c.Metric, c.Ceiling, c.Within, c.Over, c.NotCompleted, c.Met)
+		}
+		for _, br := range p.BudgetBreaches {
+			observed := "n/a"
+			if br.Observed != nil {
+				observed = strconv.FormatInt(*br.Observed, 10)
+			}
+			fmt.Fprintf(b, "- breach: position %d (%s repetition %d, %s) %s %s over ceiling %d\n", br.OrderPosition, br.Condition, br.Repetition, br.Outcome, br.Metric, observed, br.Ceiling)
+		}
+	}
+	b.WriteString("\n| Condition | Metric | First position | First | Later median | Later runs | Difference | Relative | Exceeds tolerance |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, e := range p.OrderEffects {
+		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %d | %s | %s | %t |\n", e.Condition, e.Metric, e.FirstPosition, optionalNumber(e.First), optionalNumber(e.LaterMedian), e.LaterRuns,
+			optionalNumber(e.Difference), optionalNumber(e.Relative), e.Exceeds)
+	}
+	for _, l := range p.Limitations {
+		fmt.Fprintf(b, "- %s\n", l)
+	}
 }
 
 // renderComparison writes a comparison for a reader.
@@ -131,13 +204,17 @@ func renderComparison(w io.Writer, c benchcore.Comparison) error {
 	for _, reason := range c.Reasons {
 		fmt.Fprintf(&b, "- %s\n", reason)
 	}
-	b.WriteString("\n## Participants\n\n| Participant | Status | Engine | Track | Commit | Validity | Grade | Report |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Participants\n\n| Participant | Status | Engine | Track | Commit | Validity | Grade | Performance | Report |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, p := range c.Participants {
 		engine := ""
 		if p.Engine != nil {
 			engine = p.Engine.EngineID
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", p.Label, p.Status, engine, p.Track, p.ImplementationCommit, p.Validity, p.Grade, p.ReportID)
+		perf := p.Performance
+		if p.PerformanceGrade != "" {
+			perf += " (" + p.PerformanceGrade + ")"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", p.Label, p.Status, engine, p.Track, p.ImplementationCommit, p.Validity, p.Grade, perf, p.ReportID)
 	}
 	for _, p := range c.Participants {
 		for _, reason := range p.Reasons {

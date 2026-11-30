@@ -90,6 +90,9 @@ type ComparisonParticipant struct {
 	ImplementationCommit string          `json:"implementation_commit,omitempty"`
 	Validity             string          `json:"validity,omitempty"`
 	Grade                string          `json:"grade,omitempty"`
+	// Performance is the report's performance status and PerformanceGrade its grade when measured.
+	Performance      string `json:"performance,omitempty"`
+	PerformanceGrade string `json:"performance_grade,omitempty"`
 }
 
 // ResamplingMethod records how intervals were computed, with everything needed to reproduce them.
@@ -230,6 +233,11 @@ func Compare(m ClosureManifest, req ComparisonRequest) (Comparison, error) {
 		incomparable = true
 		out.Reasons = append(out.Reasons, "participants are measured on different tracks: "+joinSorted(tracks))
 	}
+	measured, operational := operationalComparability(labels, reports)
+	if len(operational) > 0 {
+		incomparable = true
+		out.Reasons = append(out.Reasons, operational...)
+	}
 	switch {
 	case incomplete:
 		out.Status = ComparisonIncomplete
@@ -288,7 +296,7 @@ func Compare(m ClosureManifest, req ComparisonRequest) (Comparison, error) {
 	sort.Strings(out.Reasons)
 	out.Limitations = []string{
 		"subjects are the resampling clusters; units that share a repository, package family or template across subjects are treated as independent",
-		"duration, resource, data and cost budgets are not recorded by observations, so their comparability is not checked",
+		operationalLimitation(measured),
 		"a claim on one difference says nothing about the other kinds or endpoints, and no overall winner is named",
 	}
 	id, err := digestComparison(out)
@@ -297,6 +305,65 @@ func Compare(m ClosureManifest, req ComparisonRequest) (Comparison, error) {
 	}
 	out.ID = id
 	return out, nil
+}
+
+// operationalComparability checks that the supplied reports were measured under one protocol and budget
+// on one runner class. When no report carries a measurement set there is nothing to check; when some do,
+// a report without one cannot be shown comparable and makes the comparison incomparable. It returns
+// whether any report was measured and every reason the reports are not comparable.
+func operationalComparability(labels []string, reports map[string]*Report) (bool, []string) {
+	measured := false
+	for _, label := range labels {
+		if r := reports[label]; r != nil && r.Performance.Status == PerformanceMeasured {
+			measured = true
+		}
+	}
+	if !measured {
+		return false, nil
+	}
+	var reasons []string
+	runners, budgets := map[string]bool{}, map[string]bool{}
+	for _, label := range labels {
+		r := reports[label]
+		if r == nil {
+			continue // missing, which already makes the comparison incomplete
+		}
+		if r.Performance.Status != PerformanceMeasured || r.Performance.Runner == nil {
+			reasons = append(reasons, "participant "+label+" carries no measurement set, so its runner class and budget cannot be checked against the others")
+			continue
+		}
+		runners[runnerClassKey(*r.Performance.Runner)] = true
+		budgets[budgetKey(r.Performance)] = true
+	}
+	if len(runners) > 1 {
+		reasons = append(reasons, "participants were measured on different runner classes: "+joinSorted(runners))
+	}
+	if len(budgets) > 1 {
+		reasons = append(reasons, "participants were measured under different protocols or budgets: "+joinSorted(budgets))
+	}
+	return true, reasons
+}
+
+// runnerClassKey is the part of a runner identity two measurements must share to be compared. The tool
+// digest is not part of it: a regression compares two tools on one runner class.
+func runnerClassKey(r RunnerIdentity) string {
+	return fmt.Sprintf("%q/%q/%d cores/%d bytes/%q/%q", r.HostClass, r.CPUModel, r.Cores, r.MemoryBytes, r.OS, r.Kernel)
+}
+
+// budgetKey names the protocol and the per-run budget a measurement was held to.
+func budgetKey(p Performance) string {
+	key := "protocol " + p.ProtocolDigest
+	for _, b := range p.Budget {
+		key += " " + b.Metric + "<=" + strconv.FormatInt(b.Ceiling, 10)
+	}
+	return key
+}
+
+func operationalLimitation(measured bool) string {
+	if !measured {
+		return "no participant carries a measurement set, so runner class and resource budget comparability is not checked"
+	}
+	return "runner class, protocol and budget comparability is checked; performance values are reported per participant and not differenced"
 }
 
 // requestedParticipants returns the requested labels in order and the report for each, nil when missing.
@@ -354,6 +421,7 @@ func participant(m ClosureManifest, profile Profile, layout truthLayout, label s
 	engine := r.Scorecard.Engine
 	p.ReportID, p.ScorecardID, p.Engine, p.Track = r.ID, r.Scorecard.ID, &engine, r.Track
 	p.ImplementationCommit, p.Validity, p.Grade = r.Receipt.ImplementationCommit, r.Scorecard.Validity.Status, r.Scorecard.EngineGrade
+	p.Performance, p.PerformanceGrade = r.Performance.Status, r.Performance.Grade
 	if err := ValidateReport(m, *r); err != nil {
 		p.Status = ParticipantRejected
 		p.Reasons = append(p.Reasons, err.Error())
@@ -580,7 +648,9 @@ func difference(cmp Comparison, mode string, pair [2]string, a, b Report, subjec
 
 // tailCut is how many resamples a two-sided percentile interval at confidence cuts from each tail.
 func tailCut(resamples int, confidence float64) int {
-	return int(math.Floor((1-confidence)/2*float64(resamples) + 1e-9))
+	// The explicit conversion stops a platform from fusing the product and the sum into one rounding,
+	// which would cut a different number of resamples than amd64 for some confidences.
+	return int(math.Floor(float64((1-confidence)/2*float64(resamples)) + 1e-9))
 }
 
 func joinSorted(set map[string]bool) string {

@@ -155,6 +155,9 @@ type Binding struct {
 	Engine       EngineIdentity
 	Truth        TruthSet
 	Observations []Observation
+	// Measurements is the engine's measurement set under the profile's operational protocol. Only
+	// BuildReport reads it; the scorecard is accuracy only. Nil means performance was not measured.
+	Measurements *MeasurementSet
 }
 
 // BindScorecard scores an engine's observations and binds the result to its inputs. The engine must be
