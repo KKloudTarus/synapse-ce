@@ -9,6 +9,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Maven profiles, version ranges and mirrors are resolved by the owned parser (#59).** Profiles are
+  evaluated as Maven 3 evaluates them: `activeByDefault` per POM, `<property>` activation against the
+  build's `-D` properties, `<file>` activation against the checked-out tree, and explicit `-P` from
+  `.mvn/maven.config`, the new `SYNAPSE_MAVEN_PROFILES` and settings.xml `<activeProfiles>`; active
+  profiles merge their properties, dependencies and dependencyManagement into the model before
+  inheritance. `<jdk>`, `<os>` and machine-property activation cannot be decided statically, so those
+  profiles' dependencies are reported as possibly active and named in the scan's warnings rather than
+  dropped. Version ranges resolve to the highest release in range from repository
+  `maven-metadata.xml`, with the declared range kept on the dependency edge; offline or without
+  metadata, or when a repository could not be asked, the component is reported unresolved, never
+  resolved to its lower bound. A child POM's dependency now replaces the parent's entry for the same
+  artifact instead of losing to it under nearest-wins. Mirrors from the
+  operator's settings.xml (`SYNAPSE_MAVEN_SETTINGS`) route POM and metadata fetches, matching
+  `mirrorOf` patterns as Maven does; no repository credential is read or sent. `SYNAPSE_MAVEN_PROPERTIES`
+  supplies `-D` properties for activation. The fetcher's request budget, negative cache, blocked hosts
+  and warnings are now per scan, so a long-running server no longer carries one tenant's repository
+  refusals or host names into another tenant's scan; a coordinate with path, query or escape characters
+  is refused before any request or file read, and only POMs from Central or an operator mirror are
+  written to the on-disk cache. See `docs/guide/scan-coverage.md`.
 - **Automated closure and reproducible publication in the benchmark core (#1640, work package G).**
   `synapse-benchcore closure` evaluates a manifest against a directory of artefacts: it runs the
   control suites itself, verifies the succession chain back to revision 1 (including undisclosed

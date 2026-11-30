@@ -73,6 +73,12 @@ type SBOM struct {
 	// lossy reconstruction. Not persisted or serialized (json:"-").
 	Raw []byte `json:"-"`
 
+	// Warnings are what the producer could not resolve, or resolved only conditionally, in THIS generation:
+	// a Maven version range with no repository metadata, a profile whose activation depends on the build
+	// machine. They belong to the scan that generated the document, so they are never persisted or cached
+	// with it (json:"-"); the scan copies them into its source warnings.
+	Warnings []string `json:"-"`
+
 	Audit shared.Audit
 }
 

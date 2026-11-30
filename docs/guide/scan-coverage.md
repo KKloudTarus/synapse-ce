@@ -49,6 +49,53 @@ inputs bypass both cache lookup and storage; generation still runs. With a sandb
 runner, use an absolute Syft path to identify its executable rather than assuming
 the host and sandbox resolve a bare PATH name identically.
 
+## Maven profiles, version ranges and mirrors
+
+The owned Maven parser evaluates `<profiles>` as Maven 3 does for a build. Active
+profiles are injected into each POM before inheritance, in declaration order, so their
+properties, dependencies, managed dependencies and repositories shape the effective
+model the same way. The build-side inputs come from the project's `.mvn/maven.config`
+(`-P`, `-D`), searched from the module up to the scan root, then
+`SYNAPSE_MAVEN_PROFILES`, `SYNAPSE_MAVEN_PROPERTIES` and the `<activeProfiles>` of the
+operator's settings.xml.
+
+| Activation | Static decision |
+| --- | --- |
+| `activeByDefault` | Active when no other profile of the same POM is active. Possibly active when another profile of that POM is only possibly active. |
+| `<property>` | Decided against the known `-D` properties, with `!name` and `!value` negation. POM `<properties>` never activate a profile. A JVM or environment property (`java.*`, `os.*`, `user.*`, `env.*`, ...) is undecidable. |
+| `<file>` | Decided against the checked-out tree, relative to the project directory, with `${basedir}` expanded. An absolute path, another property, or a path outside the scan root is undecidable. |
+| `<jdk>`, `<os>` | Undecidable: they describe the machine that runs the build. |
+| `-P id`, `!id` | Explicit activation and deactivation, applied to the project and its parent POMs only, never to a dependency's POM. |
+
+Conditions inside one `<activation>` are combined with AND. A profile whose activation
+is undecidable is reported as possibly active. The determined tree is resolved first,
+without any possibly active profile, so a conditional declaration never displaces the
+version the build ships when the profile is off. The profile's dependencies are then
+walked on their own and added; one that names an artifact the determined tree holds at
+another version, at the same depth or nearer the root, is reported beside it. Its
+property and dependencyManagement overrides are not applied to the other dependencies.
+Each possibly active profile, including one in a dependency's POM, and each inactive
+profile of the project that declares dependencies, is stated in the source warnings.
+
+A child POM's dependency, or one its active profile declares, replaces the parent's
+entry for the same artifact, type and classifier.
+
+A version range (`[1.0,2.0)`, `(,1.0]`, `[1.5,)`, `(1.0,1.2),(1.2,2.0]`) resolves to
+the highest release version it contains, read from `maven-metadata.xml` of the
+project's repositories and Central through the same fetcher, mirrors and address
+policy as POM fetches. SNAPSHOT versions are never selected. A hard pin `[1.2]` needs
+no metadata. Advisories match the resolved version; the edge into the component keeps
+the declared range in `RequestedRanges`. A range on a `<parent>` or a BOM import
+resolves the same way. Offline, without metadata, when any repository could not be
+asked for its metadata, or with no version in range, the component is unresolved: it
+is left out of the inventory, never replaced by its lower bound or by the highest
+version a partial answer lists, and the range is named in the source warnings.
+
+Mirrors come from the operator's settings.xml (`SYNAPSE_MAVEN_SETTINGS`, otherwise
+`~/.m2/settings.xml`). A mirrored repository is fetched from the mirror only. No
+repository credential is read or sent. A repository or mirror that answers 401 is
+stated and not asked again.
+
 ## Passive DAST evidence
 
 A source-map finding requires captured source-map content from a served, nonempty

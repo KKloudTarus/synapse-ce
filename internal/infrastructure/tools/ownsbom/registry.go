@@ -52,6 +52,9 @@ type ParseInput struct {
 	Dir     string // directory containing the manifest (for a parser's companion-file reads)
 	Path    string // full path of the matched manifest (scope/glob decisions + Component.Location)
 	Content []byte // the matched manifest's bytes
+	// Root is the scan target directory. A parser that looks above Dir for build configuration (Maven's
+	// .mvn/maven.config) stops here. Empty means "do not look above Dir".
+	Root string
 }
 
 // EcosystemParser owns one package ecosystem: it claims a set of manifest filenames (markers) and parses
@@ -81,6 +84,9 @@ type Registry struct {
 	// mavenFetcher is kept so the registry can report what POM fetching could not do. It is the same instance
 	// the Maven parser holds, so its per-scan state is the state being reported.
 	mavenFetcher POMFetcher
+	// mavenBuildWarning is a fixed account of the Maven build configuration, such as an explicitly configured
+	// settings.xml that could not be read. It is restated on every generation.
+	mavenBuildWarning string
 }
 
 var (
@@ -147,6 +153,9 @@ type RegistryOptions struct {
 	// project's tree. It makes outbound https requests, so it belongs to an online scan only and an --offline
 	// scan must leave it nil.
 	MavenPOMFetcher POMFetcher
+	// MavenBuild is the Maven build configuration profiles are evaluated against. Nil reads it from
+	// SYNAPSE_MAVEN_PROFILES, SYNAPSE_MAVEN_PROPERTIES and the operator's settings.xml <activeProfiles>.
+	MavenBuild *MavenBuildConfig
 }
 
 // SBOMWarnings reports what the producer could not resolve, so a truncated dependency tree is never mistaken
@@ -155,18 +164,29 @@ func (r *Registry) SBOMWarnings() []string {
 	if r == nil || r.mavenFetcher == nil {
 		return nil
 	}
+	if _, scoped := r.mavenFetcher.(scanScopedFetcher); scoped {
+		return nil // a scan-scoped fetcher's warnings travel on the generated document instead
+	}
 	return r.mavenFetcher.Warnings()
 }
 
 // DefaultRegistryWith assembles the owned parsers with the granted capabilities.
 func DefaultRegistryWith(opts RegistryOptions) (*Registry, error) {
+	var build MavenBuildConfig
+	var buildWarning string
+	if opts.MavenBuild != nil {
+		build = *opts.MavenBuild
+	} else {
+		build, buildWarning = MavenBuildConfigFromEnv()
+	}
 	reg, err := New(GoMod{}, NPM{}, Yarn{}, Pnpm{}, Bun{}, PyPI{}, Poetry{}, Pipfile{}, UV{}, Cargo{},
-		Maven{Fetcher: opts.MavenPOMFetcher}, Gradle{}, GradleLockfile{}, BuildGradle{}, Gem{}, Composer{}, NuGet{},
+		Maven{Fetcher: opts.MavenPOMFetcher, Build: build}, Gradle{}, GradleLockfile{}, BuildGradle{}, Gem{}, Composer{}, NuGet{},
 		NuGetAssets{}, Swift{}, Dart{}, Elixir{}, Conda{}, Renv{}, Julia{}, Conan{}, GitHubActions{})
 	if err != nil {
 		return nil, err
 	}
 	reg.mavenFetcher = opts.MavenPOMFetcher
+	reg.mavenBuildWarning = buildWarning
 	return reg, nil
 }
 
@@ -192,12 +212,25 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var comps []sbom.Component
 	var deps []sbom.Dependency
 	index := map[string]int{} // component identity -> position in comps
+	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
+	notes := &producerNotes{}
+	if r.mavenBuildWarning != "" {
+		notes.add(r.mavenBuildWarning)
+	}
+	parseCtx := withProducerNotes(ctx, notes)
+	// The configured fetcher outlives this scan; its per-scan state is split off so nothing one scan learned or
+	// was refused is applied to another tenant's scan.
+	scanFetcher := r.mavenFetcher
+	if scoped, ok := scanFetcher.(scanScopedFetcher); ok {
+		scanFetcher = scoped.ForScan()
+		parseCtx = withScanPOMFetcher(parseCtx, scanFetcher)
+	}
 	walkErr := r.walkManifests(ctx, targetRef, func(path string, parser EcosystemParser) error {
 		content, err := os.ReadFile(path) // #nosec G304 -- WalkDir entry under the target root, re-verified regular (non-symlink) via Lstat immediately above
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
-		pcomps, pdeps, perr := parser.Parse(ctx, ParseInput{Dir: filepath.Dir(path), Path: path, Content: decodeManifestText(content)})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: filepath.Dir(path), Path: path, Content: decodeManifestText(content), Root: targetRef})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", path, perr)
 		}
@@ -228,6 +261,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		GeneratorVersion: ownsbomVersion,
 		Components:       comps,
 		Dependencies:     deps,
+		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
 	}, nil
 }
 

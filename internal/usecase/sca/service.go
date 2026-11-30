@@ -3623,6 +3623,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if reporter, ok := s.sbomGen.(ports.SBOMWarningReporter); ok {
 		producerWarnings = reporter.SBOMWarnings()
 	}
+	// Warnings carried on the document belong to this generation only; a cached document has none to replay.
+	if doc != nil && !cacheHit {
+		producerWarnings = append(producerWarnings, doc.Warnings...)
+	}
 	if sbomGenErr == nil {
 		trace.succeed(step, "SBOM generated", map[string]int{"components": countComponents(doc), "dependencies": len(doc.Dependencies), "cache_hit": boolToInt(cacheHit)})
 	}
