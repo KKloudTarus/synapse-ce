@@ -510,8 +510,8 @@ The exit code is the scan's own (see [Exit codes](#exit-codes)).
 - **No shell.** The image is distroless and runs as a non-root user, so the mounted tree must be readable
   by others. Run it with `docker run`, not as a CI job image that executes a script. The GitLab and Jenkins
   recipes below show both ways.
-- **Grype is included but not used by default.** Set `-e SYNAPSE_DETECTION_SOURCES=owned,grype` to add it
-  as a vulnerability source.
+- **Grype is included but not used by default.** Set `-e SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store`
+  to add it to the default sources (see [Configuration](configuration.md)).
 - **What it covers.** It runs the pure-Go scan path: SBOM, vulnerabilities, licenses, SAST, secrets and IaC
   misconfiguration. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
   a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
@@ -714,7 +714,8 @@ The archive is unpacked under `/tmp`, outside the project. Unpacked into the che
 archive are scanned along with the project, and the secret scan reports itself truncated, which makes
 `--require-complete` fail. On an arm64 runner, use the `linux_arm64` archive.
 
-Keep the SARIF report as a downloadable build artifact (works on every GitLab tier):
+Keep the SARIF report as a downloadable build artifact (works on every GitLab tier). This job extends the
+hidden `.synapse-cli` job from the block above, so include both:
 
 ```yaml
 synapse-sarif:
@@ -748,15 +749,20 @@ pipeline {
   stages {
     stage('Synapse scan') {
       steps {
-        sh 'docker run --rm -v "$WORKSPACE:/scan:ro" "$SYNAPSE_IMAGE" scan /scan --fail-on high'
+        sh 'docker run --rm --mount type=bind,src="$WORKSPACE",dst=/scan,readonly "$SYNAPSE_IMAGE" scan /scan --fail-on high'
       }
     }
   }
 }
 ```
 
-`$WORKSPACE` must be a path the Docker daemon can mount. On an agent without Docker, or one that is
-itself a container without access to the daemon, download the release archive as the GitLab recipe does.
+`$WORKSPACE` must be a path the Docker daemon can see. That is often not the case for an agent container
+that reaches the host's daemon through its socket, or for a Docker-in-Docker sidecar, unless the workspace
+is mounted at the same path there. When the daemon cannot see it, `--mount` stops the stage with exit 125
+and `bind source path does not exist`. The shorter `-v "$WORKSPACE:/scan:ro"` would
+instead create an empty directory on the daemon's host, and the scan of it reports no components and exits
+`0`, even with `--require-complete`. The gate would pass without reading the project. On such an agent, or
+one without Docker, download the release archive as the GitLab recipe does.
 
 To keep the SARIF report as a build artifact (for a platform or plugin that ingests SARIF), let the
 scan step record its exit code, archive the report, then fail the build explicitly. The exit code
@@ -766,7 +772,7 @@ tells a gate result from a scan that did not finish (see [Exit codes](#exit-code
 stage('Synapse scan') {
   steps {
     script {
-      def rc = sh(returnStatus: true, script: 'docker run --rm -v "$WORKSPACE:/scan:ro" "$SYNAPSE_IMAGE" scan /scan --sarif --fail-on high > synapse.sarif')
+      def rc = sh(returnStatus: true, script: 'docker run --rm --mount type=bind,src="$WORKSPACE",dst=/scan,readonly "$SYNAPSE_IMAGE" scan /scan --sarif --fail-on high > synapse.sarif')
       archiveArtifacts artifacts: 'synapse.sarif', allowEmptyArchive: true
       if (rc == 1) { error('Synapse found a finding at or above the fail-on threshold') }
       if (rc != 0) { error("Synapse did not finish the scan (exit ${rc})") }
