@@ -185,6 +185,16 @@ func (r *Relocator) unverified(ctx context.Context, objectBase string, manifest 
 // eachAvailable runs fn for every available file of manifest on at most r.concurrency goroutines and
 // returns the first error; after an error no new file starts.
 func (r *Relocator) eachAvailable(ctx context.Context, manifest projectanalysis.SourceManifest, fn func(projectanalysis.SourceFile) error) error {
+	return eachAvailableFile(ctx, r.concurrency, manifest, fn)
+}
+
+// eachAvailableFile runs fn for every available file of manifest on at most concurrency goroutines and
+// returns the first error; after an error no new file starts. A file whose digest is malformed stops the
+// walk with projectanalysis.ErrSourceIntegrity.
+func eachAvailableFile(ctx context.Context, concurrency int, manifest projectanalysis.SourceManifest, fn func(projectanalysis.SourceFile) error) error {
+	if concurrency <= 0 {
+		concurrency = DefaultRelocationConcurrency
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	files := make(chan projectanalysis.SourceFile)
@@ -193,7 +203,7 @@ func (r *Relocator) eachAvailable(ctx context.Context, manifest projectanalysis.
 		once     sync.Once
 		firstErr error
 	)
-	for range r.concurrency {
+	for range concurrency {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()

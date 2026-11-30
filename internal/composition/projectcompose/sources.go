@@ -88,3 +88,24 @@ func NewSourceRelocator(ctx context.Context, cfg config.Config, objects ports.Ob
 	}
 	return sourceartifact.NewRelocator(local, store, concurrency)
 }
+
+// NewSourceObjectVerifier builds the read-back the restore check uses: the object store the API reads,
+// under the same prefix and limits, reading at most concurrency blobs at once. It writes nothing, so it
+// needs no create-if-absent probe.
+func NewSourceObjectVerifier(cfg config.Config, objects ports.ObjectStore, concurrency int) (*sourceartifact.ObjectVerifier, error) {
+	if objects == nil {
+		return nil, fmt.Errorf("source verification needs an object store")
+	}
+	store, err := sourceartifact.NewObjects(objects, SourceObjectPrefix, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	return sourceartifact.NewObjectVerifier(store, concurrency)
+}
+
+// NewSourceLocalChecker builds the read-only check of the local capture directory that a retirement runs
+// before it declares a capture lost.
+func NewSourceLocalChecker(cfg config.Config, concurrency int) (*sourceartifact.LocalChecker, error) {
+	local := sourceartifact.New(cfg.ProjectSourceArtifactDir, cfg.ProjectSourceMaxFileBytes, cfg.ProjectSourceMaxFiles, cfg.ProjectSourceMaxBytes)
+	return sourceartifact.NewLocalChecker(local, concurrency)
+}
