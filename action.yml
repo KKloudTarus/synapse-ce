@@ -51,9 +51,9 @@ inputs:
     required: false
     default: ""
   install-grype:
-    description: "When true (the default), install Grype and point `SYNAPSE_GRYPE_BIN` at it. Set to false to skip the install when no scan selects Grype: it joins a scan only when `SYNAPSE_DETECTION_SOURCES` lists `grype`, which the default does not. If a scan lists it and it is not installed, Grype contributes nothing and the scan continues with the other sources, unless `SYNAPSE_GRYPE_BIN` already points at a Grype you provide."
+    description: "`auto` (the default) installs Grype and points `SYNAPSE_GRYPE_BIN` at it only when `SYNAPSE_DETECTION_SOURCES` in the job or workflow environment lists `grype`; the default detection sources do not, so a default scan downloads nothing extra. `true` always installs it and `false` never does. Any other value fails the step. A scan that lists `grype` with `install-grype: false` and no `SYNAPSE_GRYPE_BIN` of your own gets nothing from Grype and continues with the other sources."
     required: false
-    default: "true"
+    default: "auto"
 
 outputs:
   sarif-file:
@@ -145,11 +145,19 @@ runs:
         # `curl | sh` in every consumer's CI for a tool nothing on the default path calls.
         echo "${BIN_DIR}" >> "${GITHUB_PATH}"
 
+    - name: Check install-grype
+      if: inputs.install-grype != 'auto' && inputs.install-grype != 'true' && inputs.install-grype != 'false'
+      shell: bash
+      run: |
+        echo "::error::install-grype must be auto, true or false" >&2
+        exit 1
+
     - name: Install grype
-      # Skipped only by an explicit `install-grype: false`, so a workflow that does not set the input
-      # installs it as before. A step of its own, rather than a branch inside the one above, so the
-      # run log shows it skipped instead of saying nothing.
-      if: inputs.install-grype != 'false'
+      # `auto` installs only when the scan selects Grype through SYNAPSE_DETECTION_SOURCES, so the default
+      # path downloads no third-party scanner, and a workflow that lists grype still gets it installed.
+      # A step of its own, rather than a branch inside the one above, so the run log shows it skipped
+      # instead of saying nothing.
+      if: inputs.install-grype == 'true' || (inputs.install-grype == 'auto' && contains(env.SYNAPSE_DETECTION_SOURCES, 'grype'))
       shell: bash
       # No env block: this step runs a `curl | sh` installer, so nothing from the workflow is passed in.
       run: |

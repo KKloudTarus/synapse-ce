@@ -664,21 +664,21 @@ The value is read as plain text, never as shell, so these rules are all there is
 `args` cannot run a command, but its words still choose scan flags, so do not build it from text an outsider
 controls, such as a pull request title or a dispatch input.
 
-### Skipping the Grype install
+### Installing Grype
 
-The action installs Grype after `synapse-cli` and sets `SYNAPSE_GRYPE_BIN` to it. Grype takes part in a scan
-only when `SYNAPSE_DETECTION_SOURCES` lists `grype`, and the default does not, so a workflow that never
-selects it can skip the download:
+Grype takes part in a scan only when `SYNAPSE_DETECTION_SOURCES` lists `grype`, and the default does not. The
+action's `install-grype` input defaults to `auto`: it installs Grype and sets `SYNAPSE_GRYPE_BIN` only when
+the job or workflow environment selects it, so a default scan downloads no extra scanner.
 
 ```yaml
 - uses: KKloudTarus/synapse-ce@v1
-  with:
-    install-grype: false
+  env:
+    SYNAPSE_DETECTION_SOURCES: osv,grype,advisory-store
 ```
 
-The default is `true`, so existing workflows install it as before; only the value `false` skips the step. If a scan lists `grype` and it is not installed, Grype contributes nothing and the scan carries on with
-its other sources, unless `SYNAPSE_GRYPE_BIN` already points at a Grype you provide. See
-[Configuration](configuration.md) for `SYNAPSE_DETECTION_SOURCES`.
+`true` always installs it and `false` never does; any other value fails the job. With `false`, a scan that
+lists `grype` gets nothing from it and carries on with its other sources, unless `SYNAPSE_GRYPE_BIN` already
+points at a Grype you provide. See [Configuration](configuration.md) for `SYNAPSE_DETECTION_SOURCES`.
 
 ### From source
 
