@@ -173,7 +173,7 @@ jobs:
           print("sha256=" + envelope["sha256"])
           PY
       - name: Assume constrained AWS SSM role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5
         with:
           role-to-assume: arn:aws:iam::116378167742:role/synapse-epic1034-ci-oidc-20260925
           role-session-name: sca-accuracy-${{ github.run_id }}-${{ github.run_attempt }}
