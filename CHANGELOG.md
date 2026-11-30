@@ -412,6 +412,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Changed
 
+- **The GitHub Action installs Grype only when a scan selects it (#59).** `install-grype` now defaults
+  to `auto`, which installs Grype and sets `SYNAPSE_GRYPE_BIN` only when `SYNAPSE_DETECTION_SOURCES` in
+  the job or workflow environment lists `grype`. The default sources do not, so a default scan no longer
+  runs a `curl | sh` installer for a scanner it never calls. `true` and `false` force either way, and any
+  other value fails the job instead of skipping a source the scan asked for.
+
 - **BREAKING CHANGE: the native worker package defaults to the execution role, and the staging
   Terraform chooses the host role (#1559).** `worker.env` now ships `SYNAPSE_WORKER_PROFILE=execution` and
   `SYNAPSE_SINGLETON_OWNER=control` instead of `all`. A new install claims only tool-running kinds and
