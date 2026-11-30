@@ -248,8 +248,9 @@ resource "aws_ebs_volume" "v" {
 	}
 }
 
-// Two call sites that bind the same input differently leave the child's value without a single effective
-// answer, so the module is reported as unresolved rather than evaluated against one instance's value.
+// Two call sites that bind the same input differently leave the child's value without a single merged
+// answer, so the attribute is reported as unresolved. The caller that binds the open range is still a
+// configuration an operator applies, so its per-site pass reports the open rule.
 func TestTerraformConflictingModuleInputsStayUnresolved(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
@@ -278,8 +279,8 @@ module "b" {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := ruleIDs(report.Findings)["terraform-open-cidr"]; ok {
-		t.Fatalf("a module bound differently by two call sites must not resolve to one instance's value")
+	if _, ok := ruleIDs(report.Findings)["terraform-open-cidr"]; !ok {
+		t.Fatalf("the call site binding 0.0.0.0/0 must report the open rule")
 	}
 	if !hasUnresolved(report.UnresolvedInputs, "modules/sg/main.tf", "cidr_blocks") {
 		t.Fatalf("the unresolved attribute must be reported, got %v", report.UnresolvedInputs)

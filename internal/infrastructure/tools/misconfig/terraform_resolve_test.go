@@ -137,6 +137,9 @@ resource "aws_db_instance" "db" {
 	}
 }
 
+// Each call site is evaluated on its own as well as merged. A disagreement keeps the merged attribute
+// unresolved, and the site whose own binding is unsafe still reports the finding; a site that binds a
+// safe value never produces one.
 func TestTerraformModuleOmittedInputsUseTheirOwnEffectiveBinding(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -147,14 +150,15 @@ func TestTerraformModuleOmittedInputsUseTheirOwnEffectiveBinding(t *testing.T) {
 		wantFinding    bool
 		wantUnresolved bool
 	}{
-		{name: "safe override versus unsafe default", defaultVar: "default = false", first: "enc = true", wantUnresolved: true},
-		{name: "unsafe override versus safe default", defaultVar: "default = true", first: "enc = false", wantUnresolved: true},
-		{name: "omitted required input", first: "enc = false", wantUnresolved: true},
+		{name: "safe override versus unsafe default", defaultVar: "default = false", first: "enc = true", wantFinding: true, wantUnresolved: true},
+		{name: "unsafe override versus safe default", defaultVar: "default = true", first: "enc = false", wantFinding: true, wantUnresolved: true},
+		{name: "omitted required input", first: "enc = false", wantFinding: true, wantUnresolved: true},
 		{name: "matching unsafe default", defaultVar: "default = false", first: "enc = false", wantFinding: true},
 		{name: "matching safe default", defaultVar: "default = true", first: "enc = true"},
-		{name: "explicit disagreement", defaultVar: "default = true", first: "enc = true", second: "enc = false", wantUnresolved: true},
+		{name: "explicit disagreement", defaultVar: "default = true", first: "enc = true", second: "enc = false", wantFinding: true, wantUnresolved: true},
 		{name: "automatic file overrides default", defaultVar: "default = true", first: "enc = false", fileVars: "enc = false\n", wantFinding: true},
-		{name: "automatic file disagrees with override", defaultVar: "default = false", first: "enc = false", fileVars: "enc = true\n", wantUnresolved: true},
+		{name: "automatic file disagrees with override", defaultVar: "default = false", first: "enc = false", fileVars: "enc = true\n", wantFinding: true, wantUnresolved: true},
+		{name: "safe disagreement", defaultVar: "default = true", first: "enc = true", second: "enc = null", wantUnresolved: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,7 +209,7 @@ func TestTerraformModuleChainedInputsPreserveUnknownAndRefinement(t *testing.T) 
 				wantFinding    bool
 				wantUnresolved bool
 			}{
-				{name: "conflicting", second: "false", wantUnresolved: true},
+				{name: "conflicting", second: "false", wantFinding: true, wantUnresolved: true},
 				{name: "resolved safe", second: "true"},
 				{name: "resolved unsafe", second: "false", wantFinding: true},
 			} {
