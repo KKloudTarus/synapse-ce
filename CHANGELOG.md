@@ -23,6 +23,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   criteria. A profile with no recall or precision floor now grades `no_criteria_published`.
   Closure manifest revision 3 moves the SCA profile's scorer to version 3 and preregisters no
   comparison plan, so comparisons on it stay descriptive. See `docs/guide/benchmark-core.md`.
+
+- **A control image, a migration-only DDL credential and a production topology overlay (#1559).**
+  `deploy/Dockerfile --target control` builds `synapse-control`: `synapse-api`, `synapse-worker`,
+  `synapse-migrate`, the backfills, the rollout gate, the integrity check and
+  `synapse-verify-restore`, with no egress broker, sandbox helper, bubblewrap, git or scanner.
+  `deploy/control_image_test.go` fails when the target copies a binary outside that allowlist, and the
+  release workflow publishes the image. In the Helm chart, `controlImage.digest` moves the API, a
+  data-only worker and the migration Job onto it; left empty, every workload keeps `image`.
+  `execution.mode=externalNative` now renders the worker Deployment for a data-only profile, so the
+  control-background tier runs on Kubernetes beside the API while execution stays on native hosts.
+  `singletonOwner` sets `SYNAPSE_SINGLETON_OWNER` on the API and the worker, and the render refuses
+  `control` outside `externalNative` or without a control worker. The worker now receives
+  `SYNAPSE_TOOL_EXECUTION_MODE=worker` instead of the API's `dispatch-only`, which it refuses, and
+  `TestRenderedRolesPassStartupValidation` runs every rendered API and worker environment through the
+  binaries' startup checks. `api.database.maxConns` and `worker.database.maxConns` set a
+  connection budget per role, a control worker with more than one replica gets a
+  PodDisruptionBudget, and its startupProbe waits for the ready file the worker now writes once a
+  data-only role is composed. `values-production.yaml` states the final topology as an overlay. The
+  cutover order is in [deployment](docs/guide/deployment.md#control-image-and-role-cutover).
+
 - **Native execution hosts answer Auto Scaling lifecycle hooks and refresh launch before terminate
   (#1559).** The worker package adds `synapse-asg-lifecycle.service`, which runs as the new
   `synapse-lifecycle` user with no capabilities. It completes the group's launch hook only after the
@@ -197,6 +217,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Grype opt-in example in `Dockerfile.cli` and the Helm chart README named a source that does not
+  exist.** `SYNAPSE_DETECTION_SOURCES=owned,grype` stops a scan at startup with "unknown
+  SYNAPSE_DETECTION_SOURCES entry \"owned\"". Both now give `osv,grype,advisory-store`, and a docs test runs
+  every documented value through the resolver the binaries use.
+
 - **A Bun project's scan says what it read.**
   - **`bun.lock` now counts as a committed lockfile** for completeness and for `synapse-cli doctor`. Before, a
     fully locked Bun project fell into one of two wrong messages. Without the npm resolver it read "Only 1 of
@@ -303,6 +328,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Changed
 
+- **BREAKING CHANGE: only the Helm migration Job receives the owner DSN, and the chart's role
+  boundaries are stricter (#1559).** `SYNAPSE_DB_MIGRATION_DSN` is no longer set on the API or worker
+  pods. With `responseExecution.enabled`, deploy this chart with the API image of the same release: an
+  older API compared the owner and runtime users from that variable and refuses to start without it;
+  this API compares the runtime and halt-writer users when it holds no owner DSN. The migration Job's
+  environment is now only the runtime and owner DSNs, the halt-writer DSN when live response is on
+  (so the Job now grants the halt writer its privileges), and the new `migration.extraEnv`; move any
+  setting the Job read from the chart-wide `extraEnv` there; the render now fails when `extraEnv`
+  names `SYNAPSE_DB_MIGRATION_DSN`. NetworkPolicies split per role: ingress from the ingress
+  controller reaches only the API and web pods, and from the second release on the Job may reach only
+  DNS and PostgreSQL. `allowInternetEgress` no longer applies to a data-only worker; list its provider
+  CIDRs in the new `networkPolicy.controlWorkerEgress`. A data-only worker (`control`, `integrations`, `lifecycle`, `notifications`) inherits
+  `api.nodeSelector` and `api.tolerations` when its own are empty, must sit in the API's governed
+  region or the render fails, and gets a startupProbe that needs a worker of this release.
 - **The import-marker backfill runs again (#1734).** Migration 0284 repeats the 0280 backfill, so
   engagements that a v0.3.0 binary imported after 0280 had run get their evidence links marked as
   imported. The block is idempotent; engagements 0280 already marked gain nothing. Deploy this release

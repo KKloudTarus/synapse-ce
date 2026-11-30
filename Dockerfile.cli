@@ -11,7 +11,7 @@
 # SBOM generation is the OWNED engine (pure Go, in-process), so no third-party SBOM scanner is installed.
 # Grype ships as an OPT-IN vulnerability source and nothing selects it by default: without a synced advisory
 # store it is the only way this image can match OS-package CVEs, and a scan that has neither says so rather
-# than reporting a clean image. Turn it on with SYNAPSE_DETECTION_SOURCES=owned,grype.
+# than reporting a clean image. Turn it on with SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store.
 #
 # This targets the pure-Go SCA/SAST/secret/misconfig path. Sandboxed execution and JVM-from-source resolution
 # need a Linux host with bubblewrap and a JDK/Maven/Gradle, which a distroless image does not provide (that is

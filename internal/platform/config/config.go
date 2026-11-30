@@ -1774,6 +1774,13 @@ func (c Config) ValidateResponseExecutionPosture() error {
 	if c.DBDSN == "" || c.DBHaltWriterDSN == "" {
 		return errors.New("SYNAPSE_DB_DSN and SYNAPSE_DB_HALT_WRITER_DSN are required when live response execution is enabled")
 	}
+	// A production API holds no DDL credential: only the one-shot migration Job receives
+	// SYNAPSE_DB_MIGRATION_DSN (#1559 section 6). MigrationDSN would then fall back to the runtime DSN
+	// and the check would compare the runtime role with itself, so without an owner DSN the API checks
+	// the two identities it does hold. synapse-migrate checks all three.
+	if strings.TrimSpace(c.DBMigrationDSN) == "" {
+		return validateRuntimeHaltWriterSeparation(c.DBDSN, c.DBHaltWriterDSN)
+	}
 	return validateResponseDatabaseRoleSeparation(c.MigrationDSN(), c.DBDSN, c.DBHaltWriterDSN)
 }
 
@@ -2179,6 +2186,23 @@ func validateResponseDatabaseRoleSeparation(migrationDSN, runtimeDSN, haltWriter
 	}
 	if migrationUser == runtimeUser || migrationUser == haltUser || runtimeUser == haltUser {
 		return errors.New("migration, runtime, and halt-writer DSNs must use distinct database users")
+	}
+	return nil
+}
+
+// validateRuntimeHaltWriterSeparation is the check for a process given no migration DSN: the runtime and
+// halt-writer identities must still be distinct users.
+func validateRuntimeHaltWriterSeparation(runtimeDSN, haltWriterDSN string) error {
+	runtimeUser, err := postgresDSNUser(runtimeDSN)
+	if err != nil {
+		return fmt.Errorf("parse runtime database DSN: %w", err)
+	}
+	haltUser, err := postgresDSNUser(haltWriterDSN)
+	if err != nil {
+		return fmt.Errorf("parse halt-writer database DSN: %w", err)
+	}
+	if runtimeUser == haltUser {
+		return errors.New("runtime and halt-writer DSNs must use distinct database users")
 	}
 	return nil
 }

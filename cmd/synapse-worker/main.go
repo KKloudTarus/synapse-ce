@@ -254,6 +254,14 @@ func main() {
 		log.Error("launch ready marker could not be reset", "err", err)
 		os.Exit(exitLocalFailure)
 	}
+	// A data-only role runs no launch gate. It writes the marker once composed, right before its claim
+	// loops start, so the control worker's startupProbe has a readiness signal of its own.
+	markDataOnlyRoleReady := func() {
+		if err := markDataOnlyReady(cfg.WorkerProfile, launchReady); err != nil {
+			log.Error("launch ready marker could not be written", "err", err)
+			os.Exit(exitLocalFailure)
+		}
+	}
 	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// shutdown is the process-wide stop: SIGTERM, or a claim loop whose cancelled run outlived the
@@ -316,6 +324,7 @@ func main() {
 		}
 		defer notificationRuntime.close()
 		log.Info("durable notification delivery ENABLED", "profile", cfg.WorkerProfile)
+		markDataOnlyRoleReady()
 		runWorkerRuntime(shutdown, cfg, queue, notificationRuntime.handlers, notificationRuntime.maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
@@ -395,6 +404,7 @@ func main() {
 			maintenance = append(maintenance, ownershipWorker.Run)
 			log.Info("durable finding ownership routing enabled", "mode", cfg.OwnershipMode, "profile", cfg.WorkerProfile)
 		}
+		markDataOnlyRoleReady()
 		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), postgres.NewLeaderStore(pool), auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
@@ -817,6 +827,7 @@ func main() {
 		maintenance := append([]func(context.Context){}, integrationMaintenanceTasks...)
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenance = append(maintenance, scheduleRuntime.maintenance...)
+		markDataOnlyRoleReady()
 		runWorkerRuntime(shutdown, cfg, queue, integrationsProfileHandlers(integrationJobHandler{svc: integrationService}, scheduleRuntime.handlers), maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}
@@ -1073,6 +1084,7 @@ func main() {
 			log.Error("control worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
+		markDataOnlyRoleReady()
 		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenance, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, 6*time.Minute, log)
 		return
 	}

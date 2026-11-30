@@ -1,4 +1,5 @@
 {{- include "synapse.validate" . -}}
+{{- include "synapse.validateTopology" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,8 +34,9 @@ spec:
         {{- toYaml .Values.api.affinity | nindent 8 }}
       containers:
         - name: api
-          image: {{ include "synapse.image" .Values.image | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The dispatch-only API runs from the control image: no broker, sandbox helper or scanner.
+          image: {{ include "synapse.controlImage" . | quote }}
+          imagePullPolicy: {{ include "synapse.controlImagePullPolicy" . }}
           securityContext:
             {{- include "synapse.containerSecurityContext" . | nindent 12 }}
           ports:
@@ -50,15 +52,31 @@ spec:
             {{- end }}
           env:
             {{- include "synapse.runtimeEnv" . | nindent 12 }}
+            {{- if ne (include "synapse.executionMode" .) "controlPlaneOnly" }}
+            # Every untrusted tool runs on a worker; the API only enqueues.
+            - name: SYNAPSE_TOOL_EXECUTION_MODE
+              value: dispatch-only
+            {{- end }}
             {{- $maintenance := .Values.vulnerabilityIntelligence.maintenance.interval | toString | trim -}}
             {{- $syncScheduler := .Values.vulnerabilityIntelligence.syncSchedulerInterval | toString | trim -}}
-            {{- if or (and $maintenance (ne $maintenance "0")) (and $syncScheduler (ne $syncScheduler "0")) }}
+            {{- if gt (int .Values.api.database.maxConns) 0 }}
+            {{- include "synapse.dbBudgetEnv" .Values.api.database | nindent 12 }}
+            {{- end }}
+            {{- if eq .Values.singletonOwner "control" }}
+            # Identical on the API and the workers (#1559 section 4): under control the API stops its
+            # global periodic work and watches the control worker's lease. legacy is the binary default
+            # and is not rendered, so an older install that set the owner through extraEnv keeps it.
+            - name: SYNAPSE_SINGLETON_OWNER
+              value: "control"
+            {{- end }}
+            {{- if or (and $maintenance (ne $maintenance "0")) (and $syncScheduler (ne $syncScheduler "0")) (eq .Values.singletonOwner "control") }}
             # A non-zero vulnerability-intelligence interval is refused without this flag, in two
             # places: config validation for the maintenance interval, and cmd/synapse-api for the sync
             # scheduler ("requires SYNAPSE_LEADER_ENABLED with Postgres"). The chart modelled neither,
             # so setting either interval produced a CrashLoopBackOff whose only workaround was
             # extraEnv. Derive the flag from the intervals instead: an install that leaves both at "0",
             # which is the default, is unchanged, and the worker sets its own copy unconditionally.
+            # singletonOwner=control requires it too: the API's lease watch reads the control lease.
             - name: SYNAPSE_LEADER_ENABLED
               value: "true"
             {{- end }}
@@ -76,48 +94,11 @@ spec:
             - name: SYNAPSE_METRICS_ADDR
               value: {{ printf "0.0.0.0:%d" (.Values.api.metrics.port | int) | quote }}
             {{- end }}
-            - name: SYNAPSE_FLEET_ENABLED
-              value: {{ .Values.fleet.enabled | quote }}
+            {{- include "synapse.fleetResponseEnv" . | nindent 12 }}
             {{- if .Values.fleet.enabled }}
             - name: SYNAPSE_FLEET_SIGNER_KEY
               valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.cryptography.fleetSignerKey.name is required when fleet.enabled" .Values.existingSecrets.cryptography.fleetSignerKey.name }}, key: {{ required "existingSecrets.cryptography.fleetSignerKey.key is required when fleet.enabled" .Values.existingSecrets.cryptography.fleetSignerKey.key }}}}
             {{- end }}
-            - name: SYNAPSE_FLEET_ASSETS_ENABLED
-              value: {{ .Values.fleet.assetsEnabled | quote }}
-            - name: SYNAPSE_FLEET_HOST_INGEST_ENABLED
-              value: {{ .Values.fleet.hostIngestEnabled | quote }}
-            - name: SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED
-              value: {{ .Values.fleet.telemetryIngestEnabled | quote }}
-            - name: SYNAPSE_FLEET_DETECTION_INGEST_ENABLED
-              value: {{ .Values.fleet.detectionIngestEnabled | quote }}
-            - name: SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED
-              value: {{ .Values.fleet.keyRegistrationEnabled | quote }}
-            - name: SYNAPSE_FLEET_CLIENT_CERT_HEADER
-              value: {{ .Values.fleet.clientCertHeader | quote }}
-            - name: SYNAPSE_FLEET_CLIENT_CERT_HOST
-              value: {{ .Values.fleet.clientCertHost | quote }}
-            - name: SYNAPSE_FLEET_ENROLLMENT_HOST
-              value: {{ .Values.fleet.enrollmentHost | quote }}
-            - name: SYNAPSE_FLEET_STALE_AFTER
-              value: {{ .Values.fleet.staleAfter | quote }}
-            - name: SYNAPSE_FLEET_CORRELATION_ENABLED
-              value: {{ .Values.fleet.correlation.enabled | quote }}
-            - name: SYNAPSE_FLEET_CORRELATION_WINDOW
-              value: {{ .Values.fleet.correlation.window | quote }}
-            - name: SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS
-              value: {{ .Values.fleet.correlation.allowedLateness | quote }}
-            - name: SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT
-              value: {{ .Values.fleet.correlation.maxPerIncident | quote }}
-            - name: SYNAPSE_RESPONSE_EXECUTION_ENABLED
-              value: {{ .Values.responseExecution.enabled | quote }}
-            {{- if .Values.responseExecution.enabled }}
-            - name: SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE
-              value: /etc/synapse/response-command-signing/key
-            {{- end }}
-            - name: SYNAPSE_RESPONSE_COMMAND_TTL
-              value: {{ .Values.responseExecution.commandTTL | quote }}
-            - name: SYNAPSE_RESPONSE_EXECUTION_POLL_INTERVAL
-              value: {{ .Values.responseExecution.pollInterval | quote }}
             {{- if .Values.api.grantAuthority.enabled }}
             - name: SYNAPSE_EGRESS_GRANT_AUTHORITY_ADDR
               value: {{ printf "0.0.0.0:%d" (.Values.api.grantAuthority.port | int) | quote }}

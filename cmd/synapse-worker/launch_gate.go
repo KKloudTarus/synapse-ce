@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -63,4 +64,16 @@ func enforceLaunchGate(ctx context.Context, profile config.WorkerProfile, gate l
 	}
 	log.Info("launch gate passed; the worker may claim", "mode", result.Mode)
 	return true, nil
+}
+
+// markDataOnlyReady writes the launch ready marker for a role the launch gate does not apply to (control
+// and the data-only legacy roles), once its composition succeeded and before its first claim. The Helm
+// startupProbe of a control worker tests the same file an execution worker writes after its gate, so a
+// control pod turns ready only after its database setup and composition passed (#1559 section 6). A role
+// that runs the gate is refused here: its marker must mean the gate passed.
+func markDataOnlyReady(profile config.WorkerProfile, marker launchReadyMarker) error {
+	if launchgate.Applies(profile) {
+		return fmt.Errorf("worker profile %q runs the launch gate; its ready marker is written only after the gate passed", profile)
+	}
+	return marker.markWithoutGate()
 }

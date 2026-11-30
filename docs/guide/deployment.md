@@ -82,11 +82,21 @@ export them in your shell.
 
 ## Image targets
 
-`deploy/Dockerfile` has three buildable targets. `build` and `ast-build` are internal compile stages
+`deploy/Dockerfile` has four buildable targets. `build` and `ast-build` are internal compile stages
 and are not meant to be built directly.
 
-- **production**: the hardened runtime the Helm chart deploys. Debian trixie with bubblewrap, tini,
-  git, every server-side binary, and pinned Syft and Grype. Use this one for a real deployment.
+- **control**: the control-plane image, published as `synapse-control`. Debian trixie with tini and
+  CA certificates, `synapse-api`, `synapse-worker` (for its `control` role), `synapse-migrate`, and the
+  trusted operator utilities that run against the same database: the assessment, snapshot,
+  comparison, finding-lineage, identity and source backfills, the rollout gate, the integrity check
+  and `synapse-verify-restore`. It carries no egress broker, sandbox helper, conformance check,
+  bubblewrap, git or scanner, because no control process runs a tool. The Helm chart runs the API,
+  the control worker and the migration Job from it once `controlImage.digest` is set.
+  `deploy/control_image_test.go` fails when the target copies a binary outside that allowlist.
+- **production**: the all-in-one runtime. Debian trixie with bubblewrap, tini, git, every server-side
+  binary, and pinned Syft and Grype. The in-cluster execution worker (`execution.mode=inClusterBroker`)
+  runs from it, and so does every chart workload while `controlImage` is unset. It stays the last
+  stage, so a build without `--target` produces it.
 - **api**: a distroless image carrying `synapse-api`, `synapse-cli`, `synapse-dast-helper`, Syft, and
   Grype. Smallest and most locked-down; it has no shell and no bubblewrap, so sandboxed execution
   fails closed there.
@@ -97,6 +107,7 @@ and are not meant to be built directly.
 ```bash
 docker build -t synapse-api:latest --target api -f deploy/Dockerfile .
 docker build -t synapse:full --target full -f deploy/Dockerfile .
+docker build -t synapse-control:local --target control -f deploy/Dockerfile .
 docker build -t synapse:production --target production -f deploy/Dockerfile .
 ```
 
@@ -208,9 +219,11 @@ use forward-only schema migration as specified by [ADR 0007](https://github.com/
 
 The chart is at [`deploy/helm/synapse`](https://github.com/KKloudTarus/synapse-ce/blob/main/deploy/helm/synapse/README.md).
 It renders two or more APIs, web, and a migration hook while referring only to pre-existing Secrets. Production
-values must disable the in-cluster worker, use digest-qualified images, set `SYNAPSE_SANDBOX_ENABLED=true` as a
-fail-closed configuration invariant, and expose neither metrics nor the machine grant listener through browser
-Ingress.
+values must keep the execution worker off the cluster, use digest-qualified images, set
+`SYNAPSE_SANDBOX_ENABLED=true` as a fail-closed configuration invariant, and expose neither metrics nor the
+machine grant listener through browser Ingress. In `externalNative` the chart renders a worker Deployment only for
+a data-only profile (`control`), which is the control-background tier; see
+[control image and role cutover](#control-image-and-role-cutover).
 
 The grant authority is a separate machine-only API listener behind a private TLS-terminating NLB. Configure its
 dedicated frontend security group, dedicated NLB subnets and fixed private addresses, ACM certificate, and
@@ -251,6 +264,79 @@ helm lint --strict deploy/helm/synapse -f deploy/helm/synapse/tests/production-v
 helm template synapse deploy/helm/synapse -f deploy/helm/synapse/tests/production-values.yaml --kube-version 1.29.0
 (cd deploy/helm/synapse && sh testdata/render_test.sh)
 ```
+
+## Control image and role cutover
+
+The final topology (#1559 section 6) has two artifact families. The control image runs on Kubernetes: the
+dispatch-only API, the control-background worker (`SYNAPSE_WORKER_PROFILE=control`) and the one-shot
+migration Job. The native worker package runs the execution tier on EC2: `synapse-worker` with the
+`execution` profile, the egress broker, the sandbox check and the pinned tools.
+
+What the chart renders for each role:
+
+| Workload | Image | Database credentials | Signing keys | Readiness | NetworkPolicy |
+| --- | --- | --- | --- | --- | --- |
+| API | `controlImage` (else `image`) | runtime, halt writer | evidence seed; fleet signer with fleet on; response-command key with live response; egress-grant seed with the grant authority | `/readyz` | ingress controller on 8080, grant-authority NLB subnets, monitoring namespace; egress to DNS, PostgreSQL, object store, OIDC |
+| Control worker | `controlImage` (else `image`) | runtime | evidence seed; fleet signer and response-command key under `singletonOwner: control` with live response | startupProbe on the ready file it writes once composed | no ingress except optional metrics; the API's egress plus `networkPolicy.controlWorkerEgress` on 443 and 587, never `allowInternetEgress` |
+| Migration Job | `controlImage` (else `image`) | runtime, owner (DDL), halt writer when live response is on | none | Job completion | egress to DNS and PostgreSQL only, once the policies exist (see below) |
+| In-cluster execution worker (`inClusterBroker`) | `image` | runtime | evidence seed | startupProbe on the launch-gate ready file | the runtime egress, plus 80 and 443 anywhere with `allowInternetEgress` |
+
+NetworkPolicies are ordinary release resources and the migration Job is a hook, so the Job's policy
+applies from the second release on. On a first install the Job runs before any policy exists, and on the
+first upgrade to this chart it runs under the previous release's broader runtime policy. Create a
+namespace-wide default-deny policy before the first `helm install` if the owner credential must never
+run with open egress.
+
+Only the migration Job receives the owner DSN (`existingSecrets.database.migration`). It runs as a
+`pre-install,pre-upgrade` hook, so Helm changes no Deployment before the schema is migrated, which keeps the
+migrate-first order. The Job's environment is limited to what `synapse-migrate` reads: the runtime DSN (to grant
+the runtime role), the owner DSN, the halt-writer DSN when `responseExecution.enabled` (to check the three roles
+apart and grant the halt writer), and `migration.extraEnv`. The chart-wide `extraEnv` does not reach it. Migrations
+stay append-only and backward-compatible; see [migration rollout](#migration-rollout).
+
+Each role has its own replicas, resources and connection budget. `api.database.maxConns` and
+`worker.database.maxConns` set `SYNAPSE_DB_MAX_CONNS` per pod; `0` keeps the binary default of 32. PostgreSQL
+must admit `api.replicaCount x api.database.maxConns + 2 x api.replicaCount` (the halt-writer pool) `+
+worker.replicaCount x worker.database.maxConns` plus every native host's pool. `values-production.yaml` starts at
+64 connections for the control plane (2 x 20 + 2 x 2 + 2 x 10); these are starting budgets, not measured ones.
+
+`values.yaml` keeps the defaults an existing install was rendered with. `deploy/helm/synapse/values-production.yaml`
+states the final topology as an overlay: `execution.mode=externalNative`, `controlImage`, two API and two control
+worker replicas with their budgets, and `singletonOwner: control`. Apply it before the site values file.
+
+### Cutover order
+
+Run it in this order. Each step is safe to stop after, and each has a rollback.
+
+1. **Upgrade to this release with your current values.** Pin `image.digest` of this release. The API and worker
+   pods lose the owner DSN they never used, the migration Job loses every runtime secret, and the NetworkPolicies
+   split per role. With `responseExecution.enabled`, the API must be this release or later: an older API compared
+   the owner and runtime users from the owner DSN and refuses to start without it.
+2. **Switch the control workloads to the control image.** Set `controlImage.digest` to the `synapse-control`
+   digest of the same release and upgrade; if you mirror images, set `controlImage.repository` too, since it
+   defaults to `ghcr.io/kkloudtarus/synapse-control`. The migration Job, the API and any data-only worker now run without
+   broker, sandbox or scanner binaries. Check `/readyz` on every API pod.
+3. **Move the native hosts to the execution role.** Set `SYNAPSE_WORKER_PROFILE=execution` and add
+   `SYNAPSE_SINGLETON_OWNER=control` in `/etc/synapse-worker/worker.env`, from the launch template user data before
+   it starts `synapse-worker.service`, then roll the Auto Scaling group with an instance refresh. The package
+   installs that file as `config|noreplace` with `all`, and `bootstrap.env` and the runtime secret do not carry the
+   role, so a host whose user data does not change it keeps the legacy role. From here until step 4, data-only jobs (integrations, notifications, Assessment lifecycle,
+   ownership routing, vulnerability sync) wait in the durable queue, and the `all` profile's maintenance stops;
+   the API still runs its own periodic work.
+4. **Start the control worker and move the owner.** Upgrade with `-f values-production.yaml` before the site
+   values. The API stops its global periodic work and the control worker starts claiming data-only jobs. The control
+   worker campaigns for `<resource>-worker-control-owner` only after every legacy lease has ended and logs which
+   ones it waits for; the API logs an error until a control worker holds that lease. Verify the lease holder,
+   the data-only queue age falling, and the control worker logs naming its reconcilers.
+
+Rollback runs the steps backwards. Upgrade without the overlay (`singletonOwner: legacy`, no control worker)
+first, then roll the native hosts back to `all`. Never run a control worker beside `all` workers with different
+owners; [background ownership](background-ownership.md) has the lease rules.
+
+The chart refuses the render when `singletonOwner=control` has no control worker or a mode other than
+`externalNative` (one release renders one worker, so `inClusterBroker` would lose either the control worker
+or every tool-running worker), when `extraEnv` names `SYNAPSE_DB_MIGRATION_DSN`, when a data-only worker is placed
+outside the API's governed region, and when `controlImage.digest` is malformed.
 
 ## Native worker image and rollout
 
@@ -644,7 +730,8 @@ for migrations `0159`/`0160` and missing legacy data.
 ## Migration rollout
 
 In production, set `SYNAPSE_DB_AUTO_MIGRATE=false` and run `synapse-migrate` with the owner
-credential before deploying API, worker, or MCP binaries. Design migrations as backward-compatible,
+credential before deploying API, worker, or MCP binaries. The Helm chart does this with its migration Job,
+the only workload it gives the owner credential. Design migrations as backward-compatible,
 phased changes: expand first, deploy consumers second, then remove obsolete schema only after all
 older consumers are gone. This migrate-first sequence permits an older API to remain serving a
 forward schema only when every additional database migration is applied and has a version strictly

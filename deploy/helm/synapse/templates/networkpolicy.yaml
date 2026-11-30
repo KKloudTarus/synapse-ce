@@ -16,9 +16,13 @@ metadata:
   labels:
     {{- include "synapse.labels" . | nindent 4 }}
 spec:
+  # Only the two workloads that serve HTTP accept the ingress controller. The workers and the
+  # migration Job listen on nothing the ingress may reach.
   podSelector:
     matchLabels:
       {{- include "synapse.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [api, web]}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -68,7 +72,7 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.api.metrics.monitoringNamespace | quote }}
       ports: [{protocol: TCP, port: {{ .Values.api.metrics.port }}}]
 {{- end }}
-{{- if and .Values.worker.metrics.enabled (eq (include "synapse.executionMode" .) "inClusterBroker") }}
+{{- if and .Values.worker.metrics.enabled (include "synapse.workerRendered" .) }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -97,9 +101,12 @@ metadata:
   labels:
     {{- include "synapse.labels" . | nindent 4 }}
 spec:
+  # Every long-lived workload. The migration Job has its own, narrower policy below.
   podSelector:
     matchLabels:
       {{- include "synapse.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: NotIn, values: [migrate]}
   policyTypes: [Egress]
   egress:
     - to:
@@ -135,7 +142,59 @@ spec:
         {{- end }}
       ports: [{protocol: TCP, port: 443}]
     {{- end }}
-{{- if and .Values.worker.enabled .Values.networkPolicy.allowInternetEgress }}
+---
+# The migration Job holds the DDL credential, so it reaches DNS and PostgreSQL and nothing else: no
+# object store, no OIDC provider, no worker egress. On an upgrade the Job runs under the policies of
+# the release it replaces, which already admit it to the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "synapse.fullname" . }}-migrate-egress
+  labels:
+    {{- include "synapse.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "synapse.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: migrate
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        {{- range .Values.networkPolicy.runtimeEgress.database }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports: [{protocol: TCP, port: 5432}]
+{{- $dataOnlyWorker := and (include "synapse.workerRendered" .) (include "synapse.workerDataOnly" .) }}
+{{- if and $dataOnlyWorker .Values.networkPolicy.controlWorkerEgress }}
+---
+# A data-only worker reaches its providers (ticketing, chat, SMTP relay, vulnerability feeds) only at
+# the CIDRs listed here. It holds the vault key and, under the control owner with live response, the
+# command signing keys, so it never gets the recon rule below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "synapse.fullname" . }}-worker-control-egress
+  labels:
+    {{- include "synapse.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "synapse.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  policyTypes: [Egress]
+  egress:
+    - to:
+        {{- range .Values.networkPolicy.controlWorkerEgress }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 587}]
+{{- end }}
+{{- if and .Values.worker.enabled .Values.networkPolicy.allowInternetEgress (not $dataOnlyWorker) }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

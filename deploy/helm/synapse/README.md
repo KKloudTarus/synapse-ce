@@ -93,7 +93,24 @@ helm upgrade --install synapse deploy/helm/synapse \
   --values deploy/helm/synapse/tests/production-values.yaml
 ```
 
-The migration hook uses the separate owner DSN Secret. API and worker set `SYNAPSE_DB_AUTO_MIGRATE=false`; the application verifies migration readiness before serving work. The API exposes aggregate Prometheus metrics on a dedicated ClusterIP port. That listener is unauthenticated by design, never appears on the public ingress, and its NetworkPolicy accepts traffic only from `api.metrics.monitoringNamespace`.
+The migration hook uses the separate owner DSN Secret, and it is the only workload that does: the API and the workers receive only the runtime DSN and set `SYNAPSE_DB_AUTO_MIGRATE=false`, and the application verifies migration readiness before serving work. The Job's environment holds the runtime and owner DSNs, plus the halt-writer DSN when `responseExecution.enabled`, and `migration.extraEnv`; the chart-wide `extraEnv` does not reach it, and the render fails if `extraEnv` names `SYNAPSE_DB_MIGRATION_DSN`. Its NetworkPolicy admits DNS and the PostgreSQL CIDRs only. Policies are release resources and the Job is a hook, so that policy applies from the second release on; create a namespace default-deny policy before the first install if the Job must never run with open egress.
+
+## Control image and production topology
+
+`controlImage` names the control image (`deploy/Dockerfile --target control`, published as `synapse-control`): API, worker, migrator and the backfill and restore utilities, without the egress broker, sandbox helpers, bubblewrap or scanners. With `controlImage.digest` set, the API, a data-only worker and the migration Job run from it; an in-cluster execution worker keeps `image`. Left empty, every workload keeps `image`, so upgrading the chart changes no image.
+
+`values-production.yaml` is the final topology as an overlay: `execution.mode=externalNative`, the control image, two API and two control-worker replicas with their own connection budgets (`api.database.maxConns`, `worker.database.maxConns`), and `singletonOwner: control`. In `externalNative` the chart renders the worker Deployment only for a data-only profile, so this is the control-background tier on Kubernetes while execution runs on native hosts. The control worker's startupProbe waits for the ready file the worker writes once it is composed. Apply the overlay before your site values, and only after the native hosts run the `execution` profile; the order is in `docs/guide/deployment.md`.
+
+```bash
+helm upgrade --install synapse deploy/helm/synapse \
+  -f deploy/helm/synapse/values-production.yaml -f my-site-values.yaml
+```
+
+When you mirror images, set `controlImage.repository` as well as `controlImage.digest`; its default points at `ghcr.io/kkloudtarus/synapse-control`.
+
+## Metrics
+
+The API exposes aggregate Prometheus metrics on a dedicated ClusterIP port. That listener is unauthenticated by design, never appears on the public ingress, and its NetworkPolicy accepts traffic only from `api.metrics.monitoringNamespace`.
 
 To expose notification delivery health in `inClusterBroker` mode, set `worker.metrics.enabled=true` and explicitly enable `SYNAPSE_NOTIFICATIONS_ENABLED=true` through the shared `extraEnv` configuration. The chart then binds the worker's separate listener to `0.0.0.0:9091` by default, creates a worker-only **ClusterIP** metrics Service, and admits inbound scrapes only from `worker.metrics.monitoringNamespace`. The listener is unauthenticated, must never be added to the public ingress, and is disabled by default. Native EC2 workers are configured and scraped outside this chart.
 
@@ -126,7 +143,7 @@ keeps its own default rather than being handed a blank value:
 ```yaml
 extraEnv:
   - name: SYNAPSE_DETECTION_SOURCES
-    value: owned,grype
+    value: osv,grype,advisory-store
 ```
 
 It exists so a setting this chart does not model yet is still reachable, rather than waiting on a chart release.

@@ -1,0 +1,8 @@
+# Site values for the final control topology render: tests/production-values.yaml, then
+# values-production.yaml, then this file. It pins the control image and drops the execution-tier
+# selector production-values.yaml gives the worker, so the control worker inherits the API placement.
+controlImage:
+  repository: registry.example.invalid/synapse-control
+  digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+worker:
+  nodeSelector: null
