@@ -63,5 +63,8 @@ a quiesced window stops.
   restore a pair taken before the cutover, as above.
 
 `synapse-verify-restore` checks the evidence and audit chains of a restored pair. It does not read
-captured source objects. The [topology cutover](../guide/topology-cutover.md#recovery) runbook lists
-the commands a restore drill runs and the checks no command covers yet.
+captured source objects; `synapse-source-backfill verify-objects` does, through the API's reader, and
+fails the drill when a manifest or blob an analysis references is missing or differs. An analysis whose
+local capture no backup holds is retired with `synapse-source-backfill retire-lost`, which records the
+loss in the audit chain and deletes nothing. The [topology cutover](../guide/topology-cutover.md#recovery)
+runbook lists the commands a restore drill runs and the checks no command covers yet.

@@ -37,7 +37,8 @@ var (
 	unitRef        = regexp.MustCompile(`\bsynapse-[a-z-]+@?\.(?:service|path)\b`)
 	journalUnit    = regexp.MustCompile(`-u\s+(synapse-[a-z-]+)`)
 	grepPattern    = regexp.MustCompile(`grep\s+'([^']+)'`)
-	binaryCall     = regexp.MustCompile(`(?:^|[\s/])(synapse-[a-z-]+)((?:\s+-{1,2}[a-z][a-z-]*(?:\s+(?:"[^"]*"|<[^>]*>|[^\s-][^\s]*))?)+)`)
+	binaryCall     = regexp.MustCompile(`(?:^|[\s/])(synapse-[a-z-]+)(?:\s+([a-z][a-z-]*))?((?:\s+-{1,2}[a-z][a-z-]*(?:\s+(?:"[^"]*"|<[^>]*>|[^\s-][^\s]*))?)+)`)
+	subcommandCall = regexp.MustCompile(`(?:^|[\s/])(synapse-[a-z-]+)\s+([a-z][a-z-]*)(?:\s|$)`)
 	proseFlag      = regexp.MustCompile(`^-([a-z][a-z-]*)$`)
 	flagName       = regexp.MustCompile(`\s-{1,2}([a-z][a-z-]*)`)
 	leaseRef       = regexp.MustCompile("`<resource>(-[a-z-]+)`")
@@ -371,7 +372,7 @@ func TestCutoverRunbookCommandFlagsExist(t *testing.T) {
 					continue // a unit or package name, not a command
 				}
 				defined := definedFlags(t, dir)
-				for _, f := range flagName.FindAllStringSubmatch(m[2], -1) {
+				for _, f := range flagName.FindAllStringSubmatch(m[3], -1) {
 					checked++
 					if !defined[f[1]] {
 						missing[m[1]+" -"+f[1]] = true
@@ -396,6 +397,70 @@ func TestCutoverRunbookCommandFlagsExist(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("%s passes flags the commands do not define: %v", cutoverDoc, sortedKeys(missing))
 	}
+}
+
+// TestCutoverRunbookSubcommandsExist: a word after a command in a code block, such as verify-objects, must be
+// a string literal of that command's code, so a renamed subcommand fails here.
+func TestCutoverRunbookSubcommandsExist(t *testing.T) {
+	root := repoRoot(t)
+	checked := 0
+	missing := map[string]bool{}
+	for _, block := range codeBlocks(cutoverText(t)) {
+		for _, line := range strings.Split(block, "\n") {
+			for _, m := range subcommandCall.FindAllStringSubmatch(line, -1) {
+				dir := filepath.Join(root, "cmd", m[1])
+				if _, err := os.Stat(dir); err != nil {
+					continue
+				}
+				checked++
+				if !strings.Contains(readTree(t, dir, isProductionGo), `"`+m[2]+`"`) {
+					missing[m[1]+" "+m[2]] = true
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no subcommands extracted; fix the extractor")
+	}
+	if len(missing) > 0 {
+		t.Fatalf("%s runs subcommands the commands do not define: %v", cutoverDoc, sortedKeys(missing))
+	}
+}
+
+// TestCutoverRunbookGapsListOnlyOpenWork: a gap closed in code leaves the "Not covered yet" section, and the
+// runbook names what closed it, which the other tests check against the code.
+func TestCutoverRunbookGapsListOnlyOpenWork(t *testing.T) {
+	doc := cutoverText(t)
+	start := strings.Index(doc, "## Not covered yet")
+	if start < 0 {
+		t.Fatal("the runbook has no Not covered yet section")
+	}
+	open := doc[start:]
+	if next := strings.Index(open[len("## "):], "\n## "); next >= 0 {
+		open = open[:next+len("## ")]
+	}
+	for _, closed := range []struct{ stale, closedBy string }{
+		{"No command reads back captured source", "synapse-source-backfill verify-objects"},
+		{"No command retires an analysis whose local capture is lost", "synapse-source-backfill retire-lost"},
+		{"has no Terraform or secret input", "worker_project_source_store"},
+		{"does not wait for the control lease", "waiting for the control singleton owner to stop before campaigning"},
+	} {
+		if strings.Contains(open, closed.stale) {
+			t.Errorf("Not covered yet still lists a closed gap: %q", closed.stale)
+		}
+		if !strings.Contains(doc, closed.closedBy) {
+			t.Errorf("the runbook does not name %q, which closed %q", closed.closedBy, closed.stale)
+		}
+	}
+	for _, stale := range []string{"No command marks such an analysis as lost", "A worker under `legacy` does not wait"} {
+		if strings.Contains(doc, stale) {
+			t.Errorf("the runbook still describes a closed gap as open: %q", stale)
+		}
+	}
+}
+
+func isProductionGo(path string) bool {
+	return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")
 }
 
 func TestCutoverRunbookLogLinesExist(t *testing.T) {

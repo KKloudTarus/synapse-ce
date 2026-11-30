@@ -43,6 +43,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unit, command flag, lease or log line the runbook names no longer exists. ADRs 0005, 0007 and 0008 carry
   a dated amendment for the control-background tier, the control image, the migration-only owner
   credential, captured source in the object store, the rollback floor and the native host lifecycle.
+- **Captured source read-back and lost-capture retirement (#1559).** `synapse-source-backfill
+  verify-objects` reads every analysis whose source is in the object store back through the API's reader
+  after a restore: the stored manifest must hold each recorded entry and every blob must match its digest
+  and size. It reports missing and mismatched objects per analysis, reads at most `-concurrency` objects
+  at once, and exits `2` on any. `synapse-source-backfill retire-lost -tenant <id> -analysis <id> -actor
+  <operator> -reason <text>` checks an analysis's local capture and, with `-apply`, marks its source
+  `not_retained` under compare-and-set with a `project.source.retire_lost` audit entry that keeps the
+  reason. It refuses a capture that reads back intact and deletes nothing, and the backfill then exits
+  `0`. No migration: both change only the analysis payload.
+- **Source store input for native hosts (#1559).** `SYNAPSE_PROJECT_SOURCE_STORE` in
+  `/etc/synapse-worker/bootstrap.env`, set by the staging Terraform variable `worker_project_source_store`,
+  is written into `runtime.env` when it is `object` or `local`; any other value stops the renderer.
+  Empty, the default, leaves `worker.env` in charge. The worker secret still refuses the key.
 - **Role-labelled worker telemetry (#1559).** Every `synapse-worker` role now opens the metrics
   listener when `SYNAPSE_METRICS_ENABLED=true`, before its database wait. Before, a worker opened it
   only when its notification or SIEM composition did, so `execution` and `lifecycle` workers exported
@@ -253,6 +266,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   exist.** `SYNAPSE_DETECTION_SOURCES=owned,grype` stops a scan at startup with "unknown
   SYNAPSE_DETECTION_SOURCES entry \"owned\"". Both now give `osv,grype,advisory-store`, and a docs test runs
   every documented value through the resolver the binaries use.
+
+- **A rollback to the legacy singleton owner waits for the control leader (#1559).** Under
+  `SYNAPSE_SINGLETON_OWNER=legacy`, a worker that runs singletons and the API's legacy periodic loops and
+  elector now start only once no pod holds `<resource>-worker-control-owner`, as a control worker already
+  waits for the legacy leases. Before, a rolling change from `control` to `legacy` ran the moved
+  singletons under both owners while the control leader still ran. The wait checks once per lease term
+  and opens for good, so with two control replicas a check that lands in the standby's takeover gap
+  (one `SYNAPSE_LEADER_RENEW`) can still overlap; the runbook keeps the worker off between the two
+  rollback upgrades. The API keeps serving and runs its startup barriers during the wait.
 
 - **A Bun project's scan says what it read.**
   - **`bun.lock` now counts as a committed lockfile** for completeness and for `synapse-cli doctor`. Before, a

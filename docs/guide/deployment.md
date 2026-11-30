@@ -329,6 +329,9 @@ A host upgraded from a release that shipped `all` therefore either keeps `all` (
   every boot, so the package default and the kept file stop mattering.
 - `all` is the legacy single-tier role for a staging stack that runs no control worker. The staging variable
   accepts it and nothing else besides `execution`.
+- Set `SYNAPSE_PROJECT_SOURCE_STORE` the same way: `bootstrap.env` (`worker_project_source_store` in the
+  staging Terraform) accepts `object` or the legacy `local`, and the renderer writes it into `runtime.env`.
+  Empty, the default, leaves it to `worker.env`. The worker secret refuses the key.
 - When an upgrade keeps an edited `worker.env`, merge the role lines from the new `worker.env.example` with the
   launch gate lines listed under [worker launch gate](#worker-launch-gate), or leave the role to `bootstrap.env`. Never run a control worker beside `all` workers with different
 owners; [background ownership](background-ownership.md) has the lease rules.
