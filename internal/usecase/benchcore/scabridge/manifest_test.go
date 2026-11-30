@@ -19,8 +19,8 @@ import (
 // closureManifestPath is the current revision, rebuilt from committed inputs by TestClosureManifestIsFrozen.
 // Earlier revisions stay committed unchanged; each later one supersedes its predecessor.
 const (
-	closureManifestPath  = "../../../../docs/benchmarks/closure-manifest-v2.json"
-	previousManifestPath = "../../../../docs/benchmarks/closure-manifest-v1.json"
+	closureManifestPath  = "../../../../docs/benchmarks/closure-manifest-v3.json"
+	previousManifestPath = "../../../../docs/benchmarks/closure-manifest-v2.json"
 )
 
 // scorerDigest identifies the scoring pipeline by every non-test source file of the core, its control
@@ -131,12 +131,11 @@ func buildClosureManifest(t *testing.T) benchcore.ClosureManifest {
 	return benchcore.ClosureManifest{
 		SchemaVersion:       benchcore.ManifestSchemaVersion,
 		ManifestID:          "synapse-benchmark-closure",
-		Revision:            2,
-		Supersedes: &benchcore.Succession{Revision: 1, Digest: previousDigest(t),
-			ScopeChangeRationale: "Adds the oracle-isolation control suite (work package D): observations stay byte-identical while only the oracle changes, and the cells follow the new truth version. The profile's scorer identity moves to version 2 because its digest covers the control code; its corpus, truth, population, thresholds and enrollment are unchanged. Revision 1 stays committed unchanged.",
+		Revision:            3,
+		Supersedes: &benchcore.Succession{Revision: 2, Digest: previousDigest(t),
+			ScopeChangeRationale: "Adds the work package C standalone report and the optional comparison to the core. The profile's scorer identity moves to version 3 because its digest covers that code and the grade's new no_criteria_published outcome; its corpus, truth, population, thresholds, enrollment and control suites are unchanged. The profile preregisters no comparison plan and its enrollment declares no track, so a comparison on it stays descriptive: this revision publishes no margin it could not justify. Revision 2 stays committed unchanged.",
 			Changes: []string{
-				"control suite benchcore-oracle-isolation@1 added over the known-outcome fixture",
-				"profile sca.component-advisory.v1 scorer benchcore 1 -> 2: the scorer digest covers the changed control code",
+				"profile sca.component-advisory.v1 scorer benchcore 2 -> 3: the scorer digest covers the standalone report, the comparison and the refactored grade",
 			}},
 		Claim:               "Each enrolled engine receives a standalone absolute scorecard per profile, scored by one engine-neutral core that never sees engine identity.",
 		PopulationStatement: "This revision enters the one profile whose truth, corpus and enrollment are frozen in the repository today: SCA component-advisory relations on three pinned container images. Every other task family enters by a later revision, disclosed through succession.",
@@ -159,7 +158,7 @@ func buildClosureManifest(t *testing.T) benchcore.ClosureManifest {
 			SupportedScope: "OS packages (deb, rpm) of the three images in internal/usecase/scabench/corpus/catalog.json",
 			Corpus:         benchcore.Identity{ID: "scabench-catalog", Version: catalog.Revision, Digest: catalogDigest},
 			Truth:          benchcore.Identity{ID: "scabench-oracle", Version: truth.Version, Digest: truthDigest},
-			Scorer:         benchcore.Identity{ID: "benchcore", Version: "2", Digest: scorerDigest(t)},
+			Scorer:         benchcore.Identity{ID: "benchcore", Version: "3", Digest: scorerDigest(t)},
 			MatchingPolicy: benchcore.Identity{ID: NormalizationID, Version: "1", Digest: NormalizationDigest},
 			Thresholds: benchcore.Thresholds{MinimumRecall: 1, MinimumPrecision: 1, MaximumUnknown: 0,
 				MarginRationale: "Every labelled relation is a published advisory fix or affected status; a pinned engine with current data has no tolerated miss or false report. The unknown ceiling does not apply to this open-world profile."},

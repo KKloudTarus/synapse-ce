@@ -3,6 +3,7 @@ package benchcore
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -94,6 +95,49 @@ type Enrollment struct {
 	AdapterID            string          `json:"adapter_id"`
 	ScoredComponent      ScoredComponent `json:"scored_component"`
 	DeclaredCapabilities []string        `json:"declared_capabilities"`
+	// Track names the configuration the engine is measured in (default, enhanced, tuned, or an edition's
+	// own name). A comparison never mixes tracks; a tuned variant is enrolled under its own engine id.
+	// Empty means the manifest does not declare one.
+	Track string `json:"track,omitempty"`
+}
+
+// Comparison endpoints a plan may name. Each is a difference of end-to-end proportions per unit kind.
+const (
+	EndpointRecall    = "recall"
+	EndpointPrecision = "precision"
+)
+
+// MultiplicityBonferroni divides the plan's error rate evenly over every test the comparison could make.
+const MultiplicityBonferroni = "bonferroni"
+
+// Bounds on a comparison plan's resampling, so a plan cannot ask for an interval too coarse to read or a
+// run too long to finish.
+const (
+	MinimumResamples = 1000
+	MaximumResamples = 20000
+	// MinimumClusterFloor is the fewest clusters a plan may test on. A percentile bootstrap over fewer
+	// clusters undercovers, and with clusters that agree it returns an interval of zero width.
+	MinimumClusterFloor = 20
+)
+
+// ComparisonPlan is the preregistered analysis for optional comparisons on a profile. A profile without
+// one supports standalone scorecards only; a comparison on it is descriptive.
+type ComparisonPlan struct {
+	Endpoints []string `json:"endpoints"`
+	// NoninferiorityMargin is how far below the reference a participant may be, as a difference of
+	// proportions, and still be called noninferior. It must be above zero.
+	NoninferiorityMargin float64 `json:"noninferiority_margin"`
+	// SuperiorityMargin is how far above the reference the whole interval must lie to call a participant
+	// superior. Zero means any interval strictly above zero.
+	SuperiorityMargin float64 `json:"superiority_margin"`
+	// Confidence is the family-wise two-sided confidence before the multiplicity adjustment.
+	Confidence float64 `json:"confidence"`
+	Resamples  int     `json:"resamples"`
+	Seed       uint64  `json:"seed"`
+	// MinimumClusters is the fewest subjects carrying a unit kind before its differences are tested.
+	MinimumClusters int    `json:"minimum_clusters"`
+	Multiplicity    string `json:"multiplicity"`
+	Rationale       string `json:"rationale"`
 }
 
 // ScoredComponent names the part of an engine a profile scores and where it comes from.
@@ -140,6 +184,7 @@ type Profile struct {
 	Rationale              string          `json:"rationale,omitempty"`
 	ExecutionAuthorization Authorization   `json:"execution_authorization"`
 	LegacyEvidence         *LegacyEvidence `json:"legacy_evidence,omitempty"`
+	Comparison             *ComparisonPlan `json:"comparison,omitempty"`
 }
 
 // ControlSuite is a benchmark self-test with a known expected outcome.
@@ -280,6 +325,9 @@ func (p Profile) validate(packages map[string]WorkPackage) []string {
 		if engines[e.EngineID] {
 			problems = append(problems, prefix+"engine "+e.EngineID+" is enrolled twice")
 		}
+		if e.Track != "" && !canonicalKind(e.Track) {
+			problems = append(problems, prefix+"engine "+e.EngineID+" track "+e.Track+" is not lower-case and trimmed")
+		}
 		for _, c := range e.DeclaredCapabilities {
 			if !kinds[c] {
 				problems = append(problems, prefix+"engine "+e.EngineID+" declares capability "+c+", which is not a unit kind of the profile")
@@ -303,6 +351,55 @@ func (p Profile) validate(packages map[string]WorkPackage) []string {
 	}
 	if p.LegacyEvidence != nil && p.LegacyEvidence.Label != "migration/regression" {
 		problems = append(problems, prefix+"legacy evidence must be labelled migration/regression")
+	}
+	if p.Comparison != nil {
+		for _, problem := range p.Comparison.validate() {
+			problems = append(problems, prefix+"comparison "+problem)
+		}
+	}
+	return problems
+}
+
+func (c ComparisonPlan) validate() []string {
+	var problems []string
+	if len(c.Endpoints) == 0 {
+		problems = append(problems, "names no endpoint")
+	}
+	seen := map[string]bool{}
+	for _, e := range c.Endpoints {
+		if e != EndpointRecall && e != EndpointPrecision {
+			problems = append(problems, "endpoint "+e+" is not recall or precision")
+		}
+		if seen[e] {
+			problems = append(problems, "endpoint "+e+" is listed twice")
+		}
+		seen[e] = true
+	}
+	if !(c.NoninferiorityMargin > 0 && c.NoninferiorityMargin < 1) {
+		problems = append(problems, "noninferiority_margin must lie in (0, 1)")
+	}
+	if !(c.SuperiorityMargin >= 0 && c.SuperiorityMargin < 1) {
+		problems = append(problems, "superiority_margin must lie in [0, 1)")
+	}
+	if !(c.Confidence >= 0.8 && c.Confidence < 1) {
+		problems = append(problems, "confidence must lie in [0.8, 1)")
+	}
+	if c.Resamples < MinimumResamples || c.Resamples > MaximumResamples {
+		problems = append(problems, fmt.Sprintf("resamples must lie in [%d, %d]", MinimumResamples, MaximumResamples))
+	}
+	if c.MinimumClusters < MinimumClusterFloor {
+		problems = append(problems, fmt.Sprintf("minimum_clusters must be at least %d", MinimumClusterFloor))
+	}
+	for name, v := range map[string]float64{"noninferiority_margin": c.NoninferiorityMargin, "superiority_margin": c.SuperiorityMargin} {
+		if math.Round(v*1e6)/1e6 != v {
+			problems = append(problems, name+" has more than six decimals; bounds are decided at six")
+		}
+	}
+	if c.Multiplicity != MultiplicityBonferroni {
+		problems = append(problems, "multiplicity must be "+MultiplicityBonferroni)
+	}
+	if strings.TrimSpace(c.Rationale) == "" {
+		problems = append(problems, "needs a rationale for its margins and minimum clusters")
 	}
 	return problems
 }
@@ -335,6 +432,11 @@ func (p Profile) canonical() Profile {
 	out := p
 	out.WorkPackages = sortedStrings(p.WorkPackages)
 	out.UnitKinds = sortedStrings(p.UnitKinds)
+	if p.Comparison != nil {
+		plan := *p.Comparison
+		plan.Endpoints = sortedStrings(plan.Endpoints)
+		out.Comparison = &plan
+	}
 	out.RequiredEnrollment = append([]Enrollment(nil), p.RequiredEnrollment...)
 	for i := range out.RequiredEnrollment {
 		out.RequiredEnrollment[i].DeclaredCapabilities = sortedStrings(out.RequiredEnrollment[i].DeclaredCapabilities)
@@ -360,6 +462,16 @@ func DigestEnrollment(p Profile) (string, error) {
 		return "", err
 	}
 	return benchmark.SHA256Digest(encoded), nil
+}
+
+// Enrollment returns the profile's enrollment of an engine.
+func (p Profile) Enrollment(engineID string) (Enrollment, bool) {
+	for _, e := range p.RequiredEnrollment {
+		if e.EngineID == engineID {
+			return e, true
+		}
+	}
+	return Enrollment{}, false
 }
 
 // Profile returns the profile with the given id.

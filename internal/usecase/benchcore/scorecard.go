@@ -30,7 +30,54 @@ const (
 	GradeFail        = "fail"
 	GradeDescriptive = "descriptive"
 	GradeUngraded    = "ungraded"
+	// GradeNoCriteria marks a profile that publishes no absolute criteria: there is nothing to grade
+	// against, and the core does not invent a threshold.
+	GradeNoCriteria = "no_criteria_published"
 )
+
+// Absolute criteria a kind's end-to-end cell is held to.
+const (
+	CriterionMinimumRecall    = "minimum_recall"
+	CriterionMinimumPrecision = "minimum_precision"
+	CriterionMaximumUnknown   = "maximum_unknown"
+)
+
+// CriterionCheck is one absolute criterion applied to one unit kind's end-to-end cell. A criterion that
+// does not apply (the unknown ceiling in an open world) is met.
+type CriterionCheck struct {
+	Criterion string   `json:"criterion"`
+	Threshold float64  `json:"threshold"`
+	Observed  *float64 `json:"observed"`
+	Applies   bool     `json:"applies"`
+	Met       bool     `json:"met"`
+}
+
+// KindAssessment is one unit kind's truth support and criteria.
+type KindAssessment struct {
+	UnitKind   string           `json:"unit_kind"`
+	Positives  int              `json:"positives"`
+	Negatives  int              `json:"negatives"`
+	SupportMet bool             `json:"support_met"`
+	Checks     []CriterionCheck `json:"checks"`
+}
+
+// Assessment is the engine grade with every check that produced it. The grade is derived from the checks,
+// so the explanation cannot disagree with it.
+type Assessment struct {
+	Grade             string           `json:"grade"`
+	CriteriaPublished bool             `json:"criteria_published"`
+	Kinds             []KindAssessment `json:"kinds"`
+	// OutOfScopeFails is true in a closed world, where any out-of-scope finding fails the grade.
+	OutOfScopeFails    bool `json:"out_of_scope_fails"`
+	OutOfScopeFindings int  `json:"out_of_scope_findings"`
+}
+
+// CriteriaPublished reports whether the profile states an accuracy criterion: a recall or precision
+// floor above zero. A rationale alone, zero floors or an unknown ceiling alone pass an engine that
+// reports nothing, so they are not criteria the core grades against.
+func (p Profile) CriteriaPublished() bool {
+	return p.Thresholds.MinimumRecall > 0 || p.Thresholds.MinimumPrecision > 0
+}
 
 // Validity says whether a scorecard is a valid measurement. Validity and grade are separate: a complete,
 // correctly scored run of an engine that missed every positive is valid and fails.
@@ -67,6 +114,36 @@ type Scorecard struct {
 	OutOfScopeFindings    int                  `json:"out_of_scope_findings"`
 	EngineGrade           string               `json:"engine_grade"`
 	ControlSuiteResults   []ControlSuiteResult `json:"control_suite_results"`
+	// TruthSupport is each profile unit kind's labelled positives and negatives, which the grade's
+	// support minimum was applied to. It is absent from scorecards bound before revision 3.
+	TruthSupport []KindSupport `json:"truth_support,omitempty"`
+}
+
+// KindSupport is one unit kind's labelled positives and negatives in the truth set.
+type KindSupport struct {
+	UnitKind  string `json:"unit_kind"`
+	Positives int    `json:"positives"`
+	Negatives int    `json:"negatives"`
+}
+
+// truthSupport counts each of the profile's unit kinds' labelled positives and negatives, sorted by kind.
+func truthSupport(profile Profile, truth TruthSet) []KindSupport {
+	counts := map[string][2]int{}
+	for _, u := range truth.Units {
+		s := counts[u.UnitKind]
+		switch u.Label {
+		case LabelPositive:
+			s[0]++
+		case LabelNegative:
+			s[1]++
+		}
+		counts[u.UnitKind] = s
+	}
+	out := []KindSupport{}
+	for _, kind := range sortedStrings(profile.UnitKinds) {
+		out = append(out, KindSupport{UnitKind: kind, Positives: counts[kind][0], Negatives: counts[kind][1]})
+	}
+	return out
 }
 
 // ErrInvalidScorecard is wrapped by every scorecard failure.
@@ -186,6 +263,7 @@ func BindScorecard(m ClosureManifest, receipt RunStartReceipt, b Binding) (Score
 	sort.Slice(card.Cells, func(i, j int) bool { return card.Cells[i].UnitKind < card.Cells[j].UnitKind })
 	sort.Slice(card.ControlSuiteResults, func(i, j int) bool { return card.ControlSuiteResults[i].ID < card.ControlSuiteResults[j].ID })
 	card.Validity = validity(m, controls)
+	card.TruthSupport = truthSupport(profile, b.Truth)
 	card.EngineGrade = grade(profile, b.Truth, card)
 	id, err := digestScorecard(card)
 	if err != nil {
@@ -217,56 +295,85 @@ func validity(m ClosureManifest, controls []ControlSuiteResult) Validity {
 	return Validity{Status: "valid"}
 }
 
-// grade applies the profile's absolute thresholds to the end-to-end cell of each of its unit kinds. An
-// invalid measurement grades nothing. A kind whose labelled positives or negatives fall below the
-// profile's minimum truth support makes the whole profile descriptive: a pass on thin support is not a
-// pass. Kinds are never pooled, and the engine passes only when every kind meets the thresholds. The
-// unknown ceiling applies to closed-world profiles only; in an open world an unmatched finding is an
-// adjudication backlog item, reported but not held against the engine.
+// grade is the engine grade of a bound scorecard.
 func grade(profile Profile, truth TruthSet, card Scorecard) string {
-	if card.Validity.Status != "valid" {
-		return GradeUngraded
+	return Assess(profile, truth, card).Grade
+}
+
+// Assess applies the profile's absolute thresholds to the end-to-end cell of each of its unit kinds. An
+// invalid measurement grades nothing, and a profile that publishes no criteria is not graded against
+// invented ones. A kind whose labelled positives or negatives fall below the profile's minimum truth
+// support makes the whole profile descriptive: a pass on thin support is not a pass. Kinds are never
+// pooled, and the engine passes only when every kind meets the thresholds. The unknown ceiling applies to
+// closed-world profiles only; in an open world an unmatched finding is an adjudication backlog item,
+// reported but not held against the engine.
+func Assess(profile Profile, truth TruthSet, card Scorecard) Assessment {
+	return assess(profile, supportMap(truthSupport(profile, truth)), card)
+}
+
+func supportMap(support []KindSupport) map[string][2]int {
+	out := map[string][2]int{}
+	for _, s := range support {
+		out[s.UnitKind] = [2]int{s.Positives, s.Negatives}
 	}
-	support := map[string][2]int{}
-	for _, u := range truth.Units {
-		s := support[u.UnitKind]
-		switch u.Label {
-		case LabelPositive:
-			s[0]++
-		case LabelNegative:
-			s[1]++
-		}
-		support[u.UnitKind] = s
-	}
-	for _, kind := range profile.UnitKinds {
-		if s := support[kind]; s[0] < profile.MinimumTruthSupport.Positives || s[1] < profile.MinimumTruthSupport.Negatives {
-			return GradeDescriptive
-		}
-	}
-	if profile.ClosedWorld && card.OutOfScopeFindings > 0 {
-		return GradeFail // a closed world judges every report; one outside its kinds or subjects is false
-	}
+	return out
+}
+
+// assess grades a scorecard given each unit kind's labelled positives and negatives.
+func assess(profile Profile, support map[string][2]int, card Scorecard) Assessment {
 	byKind := map[string]CellMetrics{}
 	for _, c := range card.Cells {
 		byKind[c.UnitKind] = c
 	}
-	for _, kind := range profile.UnitKinds {
-		c, ok := byKind[kind]
-		if !ok {
-			return GradeFail
-		}
-		recall, precision := c.EndToEnd.Recall(), c.EndToEnd.Precision()
-		if recall == nil || *recall < profile.Thresholds.MinimumRecall {
-			return GradeFail
-		}
-		if (precision == nil && profile.Thresholds.MinimumPrecision > 0) || (precision != nil && *precision < profile.Thresholds.MinimumPrecision) {
-			return GradeFail
-		}
-		if profile.ClosedWorld && c.EndToEnd.Denominator > 0 && float64(c.EndToEnd.Unknown)/float64(c.EndToEnd.Denominator) > profile.Thresholds.MaximumUnknown {
-			return GradeFail
-		}
+	a := Assessment{
+		CriteriaPublished:  profile.CriteriaPublished(),
+		OutOfScopeFails:    profile.ClosedWorld,
+		OutOfScopeFindings: card.OutOfScopeFindings,
 	}
-	return GradePass
+	supported, met, cellsPresent := true, true, true
+	for _, kind := range sortedStrings(profile.UnitKinds) {
+		s := support[kind]
+		k := KindAssessment{UnitKind: kind, Positives: s[0], Negatives: s[1],
+			SupportMet: s[0] >= profile.MinimumTruthSupport.Positives && s[1] >= profile.MinimumTruthSupport.Negatives}
+		supported = supported && k.SupportMet
+		c, ok := byKind[kind]
+		cellsPresent = cellsPresent && ok
+		recall, precision := c.EndToEnd.Recall(), c.EndToEnd.Precision()
+		minRecall, minPrecision := profile.Thresholds.MinimumRecall, profile.Thresholds.MinimumPrecision
+		k.Checks = append(k.Checks,
+			CriterionCheck{Criterion: CriterionMinimumRecall, Threshold: minRecall, Observed: recall, Applies: true,
+				Met: recall != nil && *recall >= minRecall},
+			CriterionCheck{Criterion: CriterionMinimumPrecision, Threshold: minPrecision, Observed: precision, Applies: true,
+				Met: (precision == nil && minPrecision <= 0) || (precision != nil && *precision >= minPrecision)})
+		unknown := CriterionCheck{Criterion: CriterionMaximumUnknown, Threshold: profile.Thresholds.MaximumUnknown, Applies: profile.ClosedWorld, Met: true}
+		if c.EndToEnd.Denominator > 0 {
+			ratio := float64(c.EndToEnd.Unknown) / float64(c.EndToEnd.Denominator)
+			unknown.Observed = &ratio
+			if profile.ClosedWorld && ratio > profile.Thresholds.MaximumUnknown {
+				unknown.Met = false
+			}
+		}
+		k.Checks = append(k.Checks, unknown)
+		for _, check := range k.Checks {
+			met = met && check.Met
+		}
+		a.Kinds = append(a.Kinds, k)
+	}
+	switch {
+	case card.Validity.Status != "valid":
+		a.Grade = GradeUngraded
+	case !a.CriteriaPublished:
+		a.Grade = GradeNoCriteria
+	case !supported:
+		a.Grade = GradeDescriptive
+	case profile.ClosedWorld && card.OutOfScopeFindings > 0:
+		a.Grade = GradeFail // a closed world judges every report; one outside its kinds or subjects is false
+	case !cellsPresent || !met:
+		a.Grade = GradeFail
+	default:
+		a.Grade = GradePass
+	}
+	return a
 }
 
 func digestScorecard(card Scorecard) (string, error) {

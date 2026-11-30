@@ -80,12 +80,76 @@ type ScoringInput struct {
 // ErrScoring is wrapped by every scoring failure.
 var ErrScoring = errors.New("scoring")
 
-// Score produces one CellMetrics per unit kind in the truth set. Observations are matched to units by
+// SubjectCells are one subject's cells. Every unit belongs to one subject and every unmatched finding to
+// the subject it was reported on, so the subjects' cells summed per kind are exactly the profile's cells.
+// A comparison resamples subjects as clusters from them.
+type SubjectCells struct {
+	SubjectID string        `json:"subject_id"`
+	Cells     []CellMetrics `json:"cells"`
+}
+
+func (c *Counts) add(o Counts) {
+	c.Denominator += o.Denominator
+	c.Positives += o.Positives
+	c.TruePositives += o.TruePositives
+	c.FalseNegatives += o.FalseNegatives
+	c.FalsePositives += o.FalsePositives
+	c.TrueNegatives += o.TrueNegatives
+	c.Unknown += o.Unknown
+	c.Unsupported += o.Unsupported
+	c.Incomplete += o.Incomplete
+	c.Abstained += o.Abstained
+	c.ExecutionFailed += o.ExecutionFailed
+	c.UnmatchedFindings += o.UnmatchedFindings
+	c.UnadjudicatedFindings += o.UnadjudicatedFindings
+}
+
+// SumSubjects adds subjects' cells per unit kind, sorted by kind.
+func SumSubjects(subjects []SubjectCells) []CellMetrics {
+	byKind := map[string]*CellMetrics{}
+	for _, s := range subjects {
+		for _, c := range s.Cells {
+			sum, ok := byKind[c.UnitKind]
+			if !ok {
+				sum = &CellMetrics{UnitKind: c.UnitKind}
+				byKind[c.UnitKind] = sum
+			}
+			sum.EndToEnd.add(c.EndToEnd)
+			sum.AssessedOnly.add(c.AssessedOnly)
+		}
+	}
+	out := make([]CellMetrics, 0, len(byKind))
+	for _, c := range byKind {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UnitKind < out[j].UnitKind })
+	return out
+}
+
+// Score produces one CellMetrics per unit kind in the truth set. It is the per-kind sum of ScoreSubjects.
+func Score(in ScoringInput) ([]CellMetrics, error) {
+	subjects, err := ScoreSubjects(in)
+	if err != nil {
+		return nil, err
+	}
+	out := SumSubjects(subjects)
+	for _, c := range out {
+		for _, counts := range []Counts{c.EndToEnd, c.AssessedOnly} {
+			if counts.unitSum() != counts.Denominator {
+				return nil, fmt.Errorf("%w: cell %s counts %d units in states but has denominator %d", ErrScoring, c.UnitKind, counts.unitSum(), counts.Denominator)
+			}
+		}
+	}
+	return out, nil
+}
+
+// ScoreSubjects scores the truth set and returns one SubjectCells per subject that holds a unit or an
+// unmatched finding, sorted by subject id. Observations are matched to units by
 // subject, unit kind and identity, or any alternate identity the unit declares, compared exactly. A
 // subject may have one observation. Only a complete, untruncated observation's findings are evidence; a
 // truncated one counts as incomplete. A finding on a subject or a unit kind the truth does not contain is
 // out of scope and lands in no cell; OutOfScopeFindings counts it.
-func Score(in ScoringInput) ([]CellMetrics, error) {
+func ScoreSubjects(in ScoringInput) ([]SubjectCells, error) {
 	if err := in.Truth.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrScoring, err)
 	}
@@ -132,18 +196,21 @@ func Score(in ScoringInput) ([]CellMetrics, error) {
 			view.findings[unitKey(f.UnitKind, f.Identity)] = f.UnitKind
 		}
 	}
-	cells := map[string]*CellMetrics{}
-	cell := func(kind string) *CellMetrics {
-		c, ok := cells[kind]
+	cells := map[string]map[string]*CellMetrics{} // subject -> unit kind -> cell
+	cell := func(subject, kind string) *CellMetrics {
+		if cells[subject] == nil {
+			cells[subject] = map[string]*CellMetrics{}
+		}
+		c, ok := cells[subject][kind]
 		if !ok {
 			c = &CellMetrics{UnitKind: kind}
-			cells[kind] = c
+			cells[subject][kind] = c
 		}
 		return c
 	}
 	matched := map[string]map[string]bool{} // subject -> unit key -> matched a unit
 	for _, u := range in.Truth.Units {
-		c := cell(u.UnitKind)
+		c := cell(u.SubjectID, u.UnitKind)
 		view := subjects[u.SubjectID]
 		if matched[u.SubjectID] == nil {
 			matched[u.SubjectID] = map[string]bool{}
@@ -201,7 +268,7 @@ func Score(in ScoringInput) ([]CellMetrics, error) {
 			if matched[subjectID][key] {
 				continue
 			}
-			c := cell(kind)
+			c := cell(subjectID, kind)
 			add := func(counts *Counts) {
 				if in.Truth.ClosedWorld {
 					counts.UnmatchedFindings++
@@ -215,16 +282,21 @@ func Score(in ScoringInput) ([]CellMetrics, error) {
 			}
 		}
 	}
-	out := make([]CellMetrics, 0, len(cells))
-	for _, c := range cells {
-		for _, counts := range []Counts{c.EndToEnd, c.AssessedOnly} {
-			if counts.unitSum() != counts.Denominator {
-				return nil, fmt.Errorf("%w: cell %s counts %d units in states but has denominator %d", ErrScoring, c.UnitKind, counts.unitSum(), counts.Denominator)
+	out := make([]SubjectCells, 0, len(cells))
+	for subjectID, byKind := range cells {
+		sc := SubjectCells{SubjectID: subjectID, Cells: make([]CellMetrics, 0, len(byKind))}
+		for _, c := range byKind {
+			for _, counts := range []Counts{c.EndToEnd, c.AssessedOnly} {
+				if counts.unitSum() != counts.Denominator {
+					return nil, fmt.Errorf("%w: subject %s cell %s counts %d units in states but has denominator %d", ErrScoring, subjectID, c.UnitKind, counts.unitSum(), counts.Denominator)
+				}
 			}
+			sc.Cells = append(sc.Cells, *c)
 		}
-		out = append(out, *c)
+		sort.Slice(sc.Cells, func(i, j int) bool { return sc.Cells[i].UnitKind < sc.Cells[j].UnitKind })
+		out = append(out, sc)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UnitKind < out[j].UnitKind })
+	sort.Slice(out, func(i, j int) bool { return out[i].SubjectID < out[j].SubjectID })
 	return out, nil
 }
 

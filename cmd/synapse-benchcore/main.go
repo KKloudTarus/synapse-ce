@@ -23,6 +23,9 @@ const (
 	exitError     = 1
 	exitUsage     = 2
 	exitNotClosed = 3
+	// exitIncomplete is compare's exit when a requested participant is missing, rejected or invalid, or
+	// the participants are not comparable. The comparison document is still written.
+	exitIncomplete = 3
 )
 
 const usage = `usage: synapse-benchcore <command> [flags]
@@ -33,6 +36,8 @@ commands:
   observe-scabench    convert one engine's legacy SCA observations into neutral observations
   receipt             issue a run-start receipt for a profile
   score               score one engine's observations and bind the scorecard
+  scorecard           build one engine's standalone report from its inputs (json or markdown)
+  compare             compare standalone reports: multi-engine or regression; exit 3 when incomplete
   verify              recompute a scorecard from its inputs; exit 1 unless it matches
   status              report closure status from scorecards; exit 3 while not closed
   digest              print the digest of a manifest or a truth set
@@ -53,6 +58,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"observe-scabench":    cmdObserveSCABench,
 		"receipt":             cmdReceipt,
 		"score":               cmdScore,
+		"scorecard":           cmdScorecard,
+		"compare":             cmdCompare,
 		"verify":              cmdVerify,
 		"status":              cmdStatus,
 		"digest":              cmdDigest,
@@ -79,7 +86,11 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 
 // optionalFlags are the flags a command accepts beyond its required ones.
-var optionalFlags = map[string][]string{"receipt": {"source-tree", "recorded-at"}}
+var optionalFlags = map[string][]string{
+	"receipt":   {"source-tree", "recorded-at"},
+	"scorecard": {"format"},
+	"compare":   {"engines", "baseline", "candidate", "format"},
+}
 
 // parse accepts exactly the command's required and optional flags, so a command refuses a flag it does
 // not use: observe-scabench cannot be handed an oracle.
@@ -226,27 +237,138 @@ func cmdReceipt(args []string, out io.Writer) (int, error) {
 	return exitOK, write(out, receipt)
 }
 
-func bind(v map[string]*string) (benchcore.Scorecard, error) {
+// bindInputs reads the manifest, receipt, truth and observations a scorecard is bound from.
+func bindInputs(v map[string]*string) (benchcore.ClosureManifest, benchcore.RunStartReceipt, benchcore.Binding, error) {
 	m, err := open(*v["manifest"], benchcore.DecodeManifest)
 	if err != nil {
-		return benchcore.Scorecard{}, err
+		return benchcore.ClosureManifest{}, benchcore.RunStartReceipt{}, benchcore.Binding{}, err
 	}
 	receipt, err := open(*v["receipt"], benchcore.DecodeReceipt)
 	if err != nil {
-		return benchcore.Scorecard{}, err
+		return benchcore.ClosureManifest{}, benchcore.RunStartReceipt{}, benchcore.Binding{}, err
 	}
 	truth, err := open(*v["truth"], benchcore.DecodeTruth)
 	if err != nil {
-		return benchcore.Scorecard{}, err
+		return benchcore.ClosureManifest{}, benchcore.RunStartReceipt{}, benchcore.Binding{}, err
 	}
 	observations, err := open(*v["observations"], benchcore.DecodeObservations)
 	if err != nil {
-		return benchcore.Scorecard{}, err
+		return benchcore.ClosureManifest{}, benchcore.RunStartReceipt{}, benchcore.Binding{}, err
 	}
 	if len(observations) == 0 {
-		return benchcore.Scorecard{}, errors.New("no observations: an engine that ran nothing has no scorecard to bind")
+		return benchcore.ClosureManifest{}, benchcore.RunStartReceipt{}, benchcore.Binding{}, errors.New("no observations: an engine that ran nothing has no scorecard to bind")
 	}
-	return benchcore.BindScorecard(m, receipt, benchcore.Binding{Engine: observations[0].Engine, Truth: truth, Observations: observations})
+	return m, receipt, benchcore.Binding{Engine: observations[0].Engine, Truth: truth, Observations: observations}, nil
+}
+
+func bind(v map[string]*string) (benchcore.Scorecard, error) {
+	m, receipt, b, err := bindInputs(v)
+	if err != nil {
+		return benchcore.Scorecard{}, err
+	}
+	return benchcore.BindScorecard(m, receipt, b)
+}
+
+// cmdScorecard builds the standalone report from the same inputs as score. It never takes a scorecard,
+// so every number it prints was computed by the core here, and it reads no other engine's output.
+func cmdScorecard(args []string, out io.Writer) (int, error) {
+	_, v, err := parse("scorecard", args, "manifest", "receipt", "truth", "observations")
+	if err != nil {
+		return 0, err
+	}
+	format, err := outputFormat(v["format"])
+	if err != nil {
+		return 0, err
+	}
+	m, receipt, b, err := bindInputs(v)
+	if err != nil {
+		return 0, err
+	}
+	report, err := benchcore.BuildReport(m, receipt, b)
+	if err != nil {
+		return 0, err
+	}
+	if format == formatMarkdown {
+		return exitOK, renderReport(out, report)
+	}
+	return exitOK, write(out, report)
+}
+
+// cmdCompare compares standalone reports. In multi-engine mode -engines lists the requested engines and
+// the reports follow the flags; in regression mode -baseline and -candidate name one report each. -truth
+// is the profile's frozen truth set, which every report is held to. A requested participant without a
+// report is listed as missing and the comparison is incomplete. A malformed request is a usage error.
+func cmdCompare(args []string, out io.Writer) (int, error) {
+	fs, v, err := parse("compare", args, "manifest", "profile", "mode", "truth")
+	if err != nil {
+		return 0, err
+	}
+	format, err := outputFormat(v["format"])
+	if err != nil {
+		return 0, err
+	}
+	m, err := open(*v["manifest"], benchcore.DecodeManifest)
+	if err != nil {
+		return 0, err
+	}
+	truth, err := open(*v["truth"], benchcore.DecodeTruth)
+	if err != nil {
+		return 0, err
+	}
+	req := benchcore.ComparisonRequest{Mode: *v["mode"], ProfileID: *v["profile"], Truth: truth}
+	switch req.Mode {
+	case benchcore.ModeMultiEngine:
+		if *v["baseline"] != "" || *v["candidate"] != "" {
+			return 0, usageError{"multi-engine takes -engines and report paths, not -baseline or -candidate"}
+		}
+		for _, e := range strings.Split(*v["engines"], ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				req.Engines = append(req.Engines, e)
+			}
+		}
+		for _, path := range fs.Args() {
+			r, err := open(path, benchcore.DecodeReport)
+			if err != nil {
+				return 0, err
+			}
+			req.Reports = append(req.Reports, r)
+		}
+	case benchcore.ModeRegression:
+		if *v["engines"] != "" || fs.NArg() > 0 {
+			return 0, usageError{"regression takes -baseline and -candidate, not -engines or report paths"}
+		}
+		for flagName, target := range map[string]**benchcore.Report{"baseline": &req.Baseline, "candidate": &req.Candidate} {
+			if *v[flagName] == "" {
+				continue // a missing participant is a result, recorded by Compare
+			}
+			r, err := open(*v[flagName], benchcore.DecodeReport)
+			if err != nil {
+				return 0, err
+			}
+			*target = &r
+		}
+	default:
+		return 0, usageError{"-mode must be " + benchcore.ModeMultiEngine + " or " + benchcore.ModeRegression}
+	}
+	comparison, err := benchcore.Compare(m, req)
+	if errors.Is(err, benchcore.ErrInvalidComparison) {
+		return 0, usageError{err.Error()}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if format == formatMarkdown {
+		err = renderComparison(out, comparison)
+	} else {
+		err = write(out, comparison)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if comparison.Status != benchcore.ComparisonComplete {
+		return exitIncomplete, nil
+	}
+	return exitOK, nil
 }
 
 func cmdScore(args []string, out io.Writer) (int, error) {
