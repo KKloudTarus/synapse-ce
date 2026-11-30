@@ -28,6 +28,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   refusals or host names into another tenant's scan; a coordinate with path, query or escape characters
   is refused before any request or file read, and only POMs from Central or an operator mirror are
   written to the on-disk cache. See `docs/guide/scan-coverage.md`.
+
+- **Four Terraform rules from the `terraform-aws-eks` coverage gap (#59).**
+  `terraform-eks-partial-logging` (low) reports an EKS cluster whose `enabled_cluster_log_types`
+  resolves to a literal list that omits any of `api`, `audit`, `authenticator`, `controllerManager`
+  and `scheduler`, and names the missing types; an empty list now reports
+  `terraform-eks-no-logging`. `terraform-eks-public-cidr-open` (high) reports a public API endpoint
+  whose `public_access_cidrs` allows `0.0.0.0/0` or `::/0`, or is left at that AWS default; an unset
+  `endpoint_public_access` counts as public.
+  `terraform-sg-rule-no-description` (info) covers `aws_security_group_rule`, the
+  `aws_vpc_security_group_*_rule` resources and inline or dynamic `ingress`/`egress` blocks.
+  `terraform-instance-volume-unencrypted` (medium) reports an `aws_instance` root or EBS block device
+  without `encrypted`, unless it is restored from a snapshot or default EBS encryption is enabled. A value that did not resolve is not judged by any of them. The benchmark
+  disposition is in `docs/guide/source-repository-benchmark.md`.
 - **Automated closure and reproducible publication in the benchmark core (#1640, work package G).**
   `synapse-benchcore closure` evaluates a manifest against a directory of artefacts: it runs the
   control suites itself, verifies the succession chain back to revision 1 (including undisclosed
