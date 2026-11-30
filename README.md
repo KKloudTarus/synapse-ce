@@ -184,8 +184,12 @@ tar -xzf synapse.tar.gz synapse-cli
 
 Or scan with zero install using the container image (bundles `synapse-cli`, plus grype for the opt-in OS-package cross-check):
 
-Container images are not published by the current release workflow. Use a release archive or build
-`deploy/Dockerfile` locally when a containerized CLI is required.
+```bash
+docker run --rm -v "$PWD:/scan:ro" ghcr.io/kkloudtarus/synapse-cli:v0.4.0 scan /scan --fail-on high
+```
+
+Each release publishes it for linux/amd64 and linux/arm64. See
+[`docs/guide/cli.md`](docs/guide/cli.md#container-image-docker) for what it covers and how to use it in CI.
 
 Gate a repository in CI with the reusable action (see [`docs/guide/cli.md`](docs/guide/cli.md#github-action)):
 

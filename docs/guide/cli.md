@@ -497,18 +497,32 @@ contract returned `1` for a runtime failure as well.
 
 ## Container image (Docker)
 
-The current release workflow does **not** publish a container image. Build one locally when a
-containerized CLI is needed:
+Each release publishes `ghcr.io/kkloudtarus/synapse-cli` for `linux/amd64` and `linux/arm64`, tagged
+with the release (`v0.4.0`) and `latest`. Its entrypoint is `synapse-cli`, so the arguments are the
+command and its flags. Pin a release tag rather than `latest`, as with the GitHub Action:
+
+```bash
+docker run --rm -v "$PWD:/scan:ro" ghcr.io/kkloudtarus/synapse-cli:v0.4.0 scan /scan --fail-on high
+```
+
+The exit code is the scan's own (see [Exit codes](#exit-codes)).
+
+- **No shell.** The image is distroless and runs as a non-root user, so the mounted tree must be readable
+  by others. Run it with `docker run`, not as a CI job image that executes a script. The GitLab and Jenkins
+  recipes below show both ways.
+- **Grype is included but not used by default.** Set `-e SYNAPSE_DETECTION_SOURCES=owned,grype` to add it
+  as a vulnerability source.
+- **What it covers.** It runs the pure-Go scan path: SBOM, vulnerabilities, licenses, SAST, secrets and IaC
+  misconfiguration. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
+  a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
+
+The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft and Grype, and is built
+locally. Its entrypoint is the API server, so name the CLI with `--entrypoint`:
 
 ```bash
 docker build -t synapse:full --target full -f deploy/Dockerfile .
-docker run --rm -v "$PWD:/scan:ro" synapse:full synapse-cli scan /scan --fail-on high
+docker run --rm -v "$PWD:/scan:ro" --entrypoint /usr/local/bin/synapse-cli synapse:full scan /scan --fail-on high
 ```
-
-The `full` target bundles pinned Syft and Grype and covers the pure-Go scan path: SBOM, OSV/Grype
-vulnerabilities, licenses, SAST, secrets, and IaC misconfiguration. Sandboxed execution and
-JVM-from-source resolution need a Linux host with bubblewrap and a JDK/Maven/Gradle, so run those on a
-host install or the full Compose stack.
 
 ## Advisory sync (optional owned store)
 
@@ -669,29 +683,45 @@ finding annotated on its exact source line.
 
 ## GitLab CI
 
-The same gate as a GitLab job. `make tools` installs syft and grype, `make build` produces
-`./bin/synapse-cli`, and a non-zero exit from the scan fails the pipeline:
+The same gate as a GitLab job. The released image has no shell for a job script to run in, so the job uses a
+small image that has one, downloads the release's `synapse-cli` archive, and checks it against the
+release's `checksums.txt` before unpacking it. A non-zero exit from the scan fails the pipeline:
 
 ```yaml
+.synapse-cli:
+  image: alpine:3.20
+  variables:
+    SYNAPSE_VERSION: v0.4.0
+  before_script:
+    - apk add --no-cache curl
+    - asset="synapse-cli_${SYNAPSE_VERSION#v}_linux_amd64.tar.gz"
+    - base="https://github.com/KKloudTarus/synapse-ce/releases/download/${SYNAPSE_VERSION}"
+    - mkdir -p /tmp/synapse && cd /tmp/synapse
+    - curl -fsSLO "${base}/${asset}"
+    - curl -fsSLO "${base}/checksums.txt"
+    - grep " ${asset}$" checksums.txt | sha256sum -c -
+    - tar -xzf "${asset}" synapse-cli
+    - cd "$CI_PROJECT_DIR"
+
 synapse-scan:
+  extends: .synapse-cli
   stage: test
-  image: golang:1.26
   script:
-    - make tools
-    - make build
-    - ./bin/synapse-cli scan . --fail-on high
+    - /tmp/synapse/synapse-cli scan . --fail-on high
 ```
+
+The archive is unpacked under `/tmp`, outside the project. Unpacked into the checkout, the binary and the
+archive are scanned along with the project, and the secret scan reports itself truncated, which makes
+`--require-complete` fail. On an arm64 runner, use the `linux_arm64` archive.
 
 Keep the SARIF report as a downloadable build artifact (works on every GitLab tier):
 
 ```yaml
-synapse-scan:
+synapse-sarif:
+  extends: .synapse-cli
   stage: test
-  image: golang:1.26
   script:
-    - make tools
-    - make build
-    - ./bin/synapse-cli scan . --sarif --fail-on high > synapse.sarif
+    - /tmp/synapse/synapse-cli scan . --sarif --fail-on high > synapse.sarif
   artifacts:
     when: always
     paths:
@@ -706,35 +736,40 @@ synapse-scan:
 
 ## Jenkins
 
-A declarative pipeline stage. The scan's exit code fails the stage on a finding at or above the
-threshold:
+A declarative pipeline stage on an agent that can run Docker. It runs the released image over the
+workspace, and the scan's exit code fails the stage on a finding at or above the threshold:
 
 ```groovy
 pipeline {
-  agent { docker { image 'golang:1.26' } }
+  agent any
+  environment {
+    SYNAPSE_IMAGE = 'ghcr.io/kkloudtarus/synapse-cli:v0.4.0'
+  }
   stages {
     stage('Synapse scan') {
       steps {
-        sh 'make tools'
-        sh 'make build'
-        sh './bin/synapse-cli scan . --fail-on high'
+        sh 'docker run --rm -v "$WORKSPACE:/scan:ro" "$SYNAPSE_IMAGE" scan /scan --fail-on high'
       }
     }
   }
 }
 ```
 
+`$WORKSPACE` must be a path the Docker daemon can mount. On an agent without Docker, or one that is
+itself a container without access to the daemon, download the release archive as the GitLab recipe does.
+
 To keep the SARIF report as a build artifact (for a platform or plugin that ingests SARIF), let the
-scan step record its exit code, archive the report, then fail the build explicitly:
+scan step record its exit code, archive the report, then fail the build explicitly. The exit code
+tells a gate result from a scan that did not finish (see [Exit codes](#exit-codes)):
 
 ```groovy
 stage('Synapse scan') {
   steps {
-    sh 'make tools && make build'
     script {
-      def rc = sh(returnStatus: true, script: './bin/synapse-cli scan . --sarif --fail-on high > synapse.sarif')
+      def rc = sh(returnStatus: true, script: 'docker run --rm -v "$WORKSPACE:/scan:ro" "$SYNAPSE_IMAGE" scan /scan --sarif --fail-on high > synapse.sarif')
       archiveArtifacts artifacts: 'synapse.sarif', allowEmptyArchive: true
-      if (rc != 0) { error("Synapse found a finding at or above the fail-on threshold") }
+      if (rc == 1) { error('Synapse found a finding at or above the fail-on threshold') }
+      if (rc != 0) { error("Synapse did not finish the scan (exit ${rc})") }
     }
   }
 }
