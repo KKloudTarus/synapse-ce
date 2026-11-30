@@ -57,6 +57,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityreconcile"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/acquire"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastengine"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/ebpf"
@@ -2709,6 +2710,17 @@ func main() {
 					if err := dastWorkflowSvc.SetScan(sessionSvc, cfg.DASTHelperBin, evidenceService, dastchecks.NewEvaluator(), dastchecks.NewEvaluator(), judgmentSvc, runtimeVerifierSvc, ceilings); err != nil {
 						log.Error("authenticated DAST scan workflow init failed", "err", err)
 						os.Exit(1)
+					}
+					// Active checks send payloads. ADR 0008 keeps DAST execution out of production until it
+					// has an authoritative issuer branch, so production composition never enables them.
+					if cfg.DASTActiveChecksAllowed() {
+						if err := dastWorkflowSvc.SetActiveChecks(sessionSvc, dastactive.Verifier{}); err != nil {
+							log.Error("active DAST check suite init failed", "err", err)
+							os.Exit(1)
+						}
+						log.Info("active DAST checks ENABLED (non-production; every scan needs human approval)")
+					} else {
+						log.Info("active DAST checks DISABLED: they need SYNAPSE_DAST_ACTIVE_ENABLED=true outside production (ADR 0008)")
 					}
 					router.SetDASTScan(dastWorkflowSvc)
 					log.Info("DAST verifier and authenticated scan workflows ENABLED (sandbox egress-enforced)")

@@ -33,8 +33,9 @@ When a required capability is missing, Synapse refuses rather than degrading sil
 - Host networking is rejected. A requested egress policy without an authoritative execution kind and ID is
   rejected before secret resolution, binary lookup, cgroup setup, or process creation.
 - Production networked SCA/acquisition and CSPM fail at startup until they have trusted issuer branches. DAST
-  execution workflows are omitted from production API composition. A worker-provided execution-kind string is
-  never treated as authorization.
+  execution workflows are omitted from production API composition, and the active DAST check suite needs an
+  explicit opt-in in a non-production environment ([DAST scanning](dast.md)). A worker-provided
+  execution-kind string is never treated as authorization.
 - A verification error on the evidence chain blocks the report.
 
 ## Native worker and signed-egress boundary

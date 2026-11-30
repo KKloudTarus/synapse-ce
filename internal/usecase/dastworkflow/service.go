@@ -40,6 +40,10 @@ type Service struct {
 	judgments     scanJudgmentProposer
 	verifier      scanProofVerifier
 	tx            ports.IndependentTenantTransactionRunner
+	// activeSession and activeVerifier are nil unless SetActiveChecks ran. Production composition
+	// never calls it.
+	activeSession  activeScanSession
+	activeVerifier ports.DASTActiveProofVerifier
 }
 
 func NewService(gate *safety.Gate, approvals *approval.Service, store ports.ApprovalStore, runner *dastrunner.Service, ev *evidence.Service, clock ports.Clock, ids ports.IDGenerator) (*Service, error) {
@@ -109,6 +113,11 @@ func (s *Service) Decide(ctx context.Context, human string, engagementID, action
 	}
 	if p.EngagementID != engagementID || !isDASTAction(p) {
 		return agent.ApprovalDecision{}, fmt.Errorf("%w: DAST approval not found for this engagement", shared.ErrNotFound)
+	}
+	if approve && p.Tool == ToolActiveScan {
+		if proposer, ok := activeProposer(p.SessionID); !ok || proposer == human {
+			return agent.ApprovalDecision{}, fmt.Errorf("%w: an active DAST scan must be approved by someone other than its proposer", shared.ErrForbidden)
+		}
 	}
 	return s.approvals.Decide(ctx, human, actionID, approve, reason)
 }
@@ -185,7 +194,7 @@ func (s *Service) consume(ctx context.Context, engagementID, actionID shared.ID,
 }
 
 func isDASTAction(p agent.ProposedAction) bool {
-	return (p.Tool == dastrunner.ToolRunDASTVerifier && p.Action == dastrunner.ActionSafeHTTPProbe) || (p.Tool == ToolAuthenticatedScan && p.Action == ActionAuthenticatedScan)
+	return (p.Tool == dastrunner.ToolRunDASTVerifier && p.Action == dastrunner.ActionSafeHTTPProbe) || (p.Tool == ToolAuthenticatedScan && p.Action == ActionAuthenticatedScan) || (p.Tool == ToolActiveScan && p.Action == ActionActiveScan)
 }
 
 func probeDigest(probe dastrunner.Probe, method string) string {

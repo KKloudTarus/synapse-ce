@@ -170,7 +170,8 @@ func (c Config) DeniesPath(p string) bool {
 		}
 	}
 	for segment := range strings.SplitSeq(strings.Trim(path.Clean(p), "/"), "/") {
-		s := strings.ToLower(segment)
+		// A path parameter (";jsessionid=...") must not hide a denied segment.
+		s, _, _ := strings.Cut(strings.ToLower(segment), ";")
 		if s == "logout" || s == "signout" || s == "sign-out" || s == "delete" || s == "purge" || s == "destroy" || s == "remove" {
 			return true
 		}

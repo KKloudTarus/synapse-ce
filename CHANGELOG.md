@@ -9,6 +9,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Active DAST checks (#59).** An authenticated DAST scan can now carry an `active` suite that
+  sends benign payloads into the parameters the crawler discovered: reflected XSS with a
+  non-executing marker element and an HTML-tokenizer context check, error-based and
+  boolean-differential SQL injection, path traversal confirmed by the `os-release` or `win.ini`
+  signature lines only, open redirect to a reserved `.invalid` host, and server-side template
+  injection with an arithmetic marker. No time-based, stacked, or extracting payload is sent, and
+  redirects are never followed. Each scan is bounded per parameter and in total, rate-limited, timed
+  out per request and overall, capped per response, and stops each check at its first confirmation
+  per request. An active scan is its own `RiskIntrusive` approval, which its proposer cannot grant through any route;
+  scope and the authorization window are checked at admission, again before the helper starts, and
+  for every helper request, and the helper refuses any host outside the crawl origin. Each proof is
+  redacted in the helper, sealed into the hash-chained evidence, proposed as a judgment, and
+  confirmed only when a distinct verifier re-derives the predicate from the sealed record. Crawled
+  values never reach evidence. The suite needs the new `SYNAPSE_DAST_ACTIVE_ENABLED` opt-in, runs
+  under its own `dast_active` rules-of-engagement class, and production composition never enables
+  it (ADR 0008). See `docs/guide/dast.md`.
 - **Maven profiles, version ranges and mirrors are resolved by the owned parser (#59).** Profiles are
   evaluated as Maven 3 evaluates them: `activeByDefault` per POM, `<property>` activation against the
   build's `-D` properties, `<file>` activation against the checked-out tree, and explicit `-P` from

@@ -326,4 +326,13 @@ records only a structured, closed-token result (a proof class plus a rationale),
 lives in sealed, hash-chained evidence, never in the model transcript. The agent can only *propose*
 the hypothesis; a **distinct** verifier confirms it, so a claim can never confirm itself.
 
+### Authenticated and active DAST scans
+
+The authenticated scanner crawls a target with a vault-backed session and runs four passive checks
+over what it fetched. In non-production deployments that set `SYNAPSE_DAST_ACTIVE_ENABLED`, a scan
+can also carry the active suite:
+reflected XSS, error-based and boolean-differential SQL injection, path traversal, open redirect,
+and server-side template injection, each with fixed benign payloads and per-parameter and per-scan
+request budgets. [DAST scanning](dast.md) lists every payload, bound, and governance guard.
+
 Next: [Configuration](configuration.md)

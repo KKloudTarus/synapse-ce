@@ -80,6 +80,16 @@ func (e *authorizingEngine) Run(ctx context.Context, plan ports.DASTPlan, _ []st
 
 func sessionFixture(t *testing.T, engine ports.DASTEngine) (*Service, safety.AdmittedAction, *testClock, *testAudit) {
 	t.Helper()
+	return sessionFixtureFor(t, engine, ToolAuthenticatedDAST, ActionAuthenticatedDAST)
+}
+
+func sessionFixtureFor(t *testing.T, engine ports.DASTEngine, tool, actionName string) (*Service, safety.AdmittedAction, *testClock, *testAudit) {
+	t.Helper()
+	return sessionFixtureWith(t, engine, tool, actionName, agent.ModeManual, agent.RiskIntrusive)
+}
+
+func sessionFixtureWith(t *testing.T, engine ports.DASTEngine, tool, actionName string, mode agent.ApprovalMode, risk agent.RiskClass) (*Service, safety.AdmittedAction, *testClock, *testAudit) {
+	t.Helper()
 	ctx := context.Background()
 	now := time.Unix(1_700_100_000, 0).UTC()
 	clock := &testClock{now: now}
@@ -103,7 +113,7 @@ func sessionFixture(t *testing.T, engine ports.DASTEngine) (*Service, safety.Adm
 		t.Fatal(err)
 	}
 	store := memory.NewApprovalStore()
-	approvals, err := approval.NewService(store, audit, clock, agent.ModeManual, time.Minute)
+	approvals, err := approval.NewService(store, audit, clock, mode, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,14 +127,16 @@ func sessionFixture(t *testing.T, engine ports.DASTEngine) (*Service, safety.Adm
 	}
 	action := agent.ProposedAction{
 		ID: "action-1", SessionID: "session-1", EngagementID: "eng-1",
-		Tool: ToolAuthenticatedDAST, Action: ActionAuthenticatedDAST,
-		Target: engagement.Target{Kind: engagement.TargetURL, Value: "https://203.0.113.10/"}, Risk: agent.RiskIntrusive,
+		Tool: tool, Action: actionName,
+		Target: engagement.Target{Kind: engagement.TargetURL, Value: "https://203.0.113.10/"}, Risk: risk,
 	}
-	if _, err := gate.Admit(ctx, action, "alice"); !errors.Is(err, safety.ErrPendingApproval) {
-		t.Fatalf("initial admission err=%v", err)
-	}
-	if _, err := approvals.Decide(ctx, "bob", action.ID, true, "approved test scan"); err != nil {
-		t.Fatal(err)
+	if mode == agent.ModeManual {
+		if _, err := gate.Admit(ctx, action, "alice"); !errors.Is(err, safety.ErrPendingApproval) {
+			t.Fatalf("initial admission err=%v", err)
+		}
+		if _, err := approvals.Decide(ctx, "bob", action.ID, true, "approved test scan"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	admitted, err := gate.Admit(ctx, action, "alice")
 	if err != nil {

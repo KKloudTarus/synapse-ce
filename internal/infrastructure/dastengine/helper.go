@@ -23,6 +23,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastcrawl"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -30,6 +31,14 @@ import (
 const maxProofBodyBytes = 4096
 
 var bodySecret = regexp.MustCompile(`(?i)(authorization|cookie|set-cookie|token|secret|password|session)[[:space:]]*[:=][[:space:]]*[^[:space:]"'&<,;]+`)
+
+// encodeOutcome writes the result without HTML escaping, which would grow every '<', '>', and '&'
+// in an excerpt to six bytes against the parent's output cap.
+func encodeOutcome(out io.Writer, outcome ports.DASTOutcome) error {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(outcome)
+}
 
 // RunHelper accepts the public plan on stdin. Its request authorization protocol is
 // intentionally separate from stdin so credentials cannot cross the control channel.
@@ -54,6 +63,17 @@ func RunHelper(ctx context.Context, in io.Reader, out io.Writer) error {
 	if plan.RatePerSec > ports.DefaultDASTRatePerSec || plan.Concurrency > ports.DefaultDASTConcurrency {
 		return errors.New("invalid DAST limits")
 	}
+	// An active plan is validated before login, so a malformed one sends no request at all.
+	if plan.Active != nil {
+		if plan.Crawl == nil {
+			return errors.New("active DAST requires a crawl plan")
+		}
+		active, err := dastactive.NormalizePlan(*plan.Active)
+		if err != nil {
+			return fmt.Errorf("validate active DAST plan: %w", err)
+		}
+		plan.Active = &active
+	}
 	authorize, err := helperAuthorizer()
 	if err != nil {
 		return err
@@ -72,11 +92,18 @@ func RunHelper(ctx context.Context, in io.Reader, out io.Writer) error {
 		return json.NewEncoder(out).Encode(ports.DASTOutcome{Incomplete: true, Reason: "authentication_failed"})
 	}
 	if plan.Crawl != nil {
-		outcome, err := runCrawl(ctx, &runner, *plan.Crawl)
+		outcome, crawl, err := runCrawlResult(ctx, &runner, *plan.Crawl)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(outcome)
+		if plan.Active != nil {
+			active, err := runActive(ctx, &runner, *plan.Active, crawl)
+			if err != nil {
+				return err
+			}
+			outcome.Active = &active
+		}
+		return encodeOutcome(out, outcome)
 	}
 	outcome := ports.DASTOutcome{}
 	for _, candidate := range plan.Requests {
@@ -92,7 +119,7 @@ func RunHelper(ctx context.Context, in io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(outcome)
 }
 
-func runCrawl(ctx context.Context, r *helperRunner, plan ports.DASTCrawlPlan) (ports.DASTOutcome, error) {
+func runCrawlResult(ctx context.Context, r *helperRunner, plan ports.DASTCrawlPlan) (ports.DASTOutcome, dastcrawl.Result, error) {
 	if plan.WallClock > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, plan.WallClock)
@@ -125,13 +152,14 @@ func runCrawl(ctx context.Context, r *helperRunner, plan ports.DASTCrawlPlan) (p
 		return outcome, nil
 	})
 	if err != nil {
-		return ports.DASTOutcome{}, err
+		return ports.DASTOutcome{}, dastcrawl.Result{}, err
 	}
 	reason := result.Reason
 	if reason == "context_cancelled" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		reason = "wall_clock"
 	}
-	return ports.DASTOutcome{Observations: result.Observations, Surface: result.Surface, Coverage: result.Coverage, Incomplete: result.Incomplete, Reason: reason}, nil
+	result.Reason = reason
+	return ports.DASTOutcome{Observations: result.Observations, Surface: result.Surface, Coverage: result.Coverage, Incomplete: result.Incomplete, Reason: reason}, result, nil
 }
 
 var errAuthorizationDenied = errors.New("DAST request authorization denied")
@@ -254,6 +282,13 @@ func (r *helperRunner) do(ctx context.Context, method, rawURL string, login bool
 		req.Body = io.NopCloser(strings.NewReader(encoded))
 		req.ContentLength = int64(len(encoded))
 	}
+	return r.send(ctx, req, true)
+}
+
+// send authorizes, rate-limits, and issues one request. authorizeRedirect asks the parent to
+// authorize a Location target too; the active phase passes false because its open-redirect probe
+// expects an out-of-scope Location and the client never follows redirects.
+func (r *helperRunner) send(ctx context.Context, req *http.Request, authorizeRedirect bool) (*http.Response, error) {
 	r.applyAuth(req)
 	if err := r.authorize(ctx, canonicalRequest(req)); err != nil {
 		return nil, errAuthorizationDenied
@@ -275,7 +310,7 @@ func (r *helperRunner) do(ctx context.Context, method, rawURL string, login bool
 		}
 		return nil, errors.New("send DAST request")
 	}
-	if response.StatusCode >= 300 && response.StatusCode < 400 && response.Header.Get("Location") != "" {
+	if authorizeRedirect && response.StatusCode >= 300 && response.StatusCode < 400 && response.Header.Get("Location") != "" {
 		redirect, err := response.Location()
 		if err != nil {
 			_ = response.Body.Close()

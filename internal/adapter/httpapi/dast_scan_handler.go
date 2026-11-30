@@ -12,6 +12,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastcrawl"
 	dastworkflowuc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // dastScanBody accepts only secret-free configuration. Credential values must already
@@ -21,6 +22,41 @@ type dastScanBody struct {
 	Session          sessionBody `json:"session"`
 	Crawler          crawlerBody `json:"crawler"`
 	SelectedCheckIDs []string    `json:"selected_check_ids"`
+	Active           *activeBody `json:"active"`
+}
+
+// activeBody selects the active check suite. Its presence turns the proposal into an active
+// scan with its own approval; durations use Go syntax ("30s", "10m").
+type activeBody struct {
+	CheckIDs                []string `json:"check_ids"`
+	MaxRequestsPerParameter int      `json:"max_requests_per_parameter"`
+	MaxRequests             int      `json:"max_requests"`
+	MaxResponseBytes        int      `json:"max_response_bytes"`
+	RequestTimeout          string   `json:"request_timeout"`
+	WallClock               string   `json:"wall_clock"`
+	SubmitPostForms         bool     `json:"submit_post_forms"`
+}
+
+func (b *activeBody) plan() (*ports.DASTActivePlan, error) {
+	if b == nil {
+		return nil, nil
+	}
+	plan := &ports.DASTActivePlan{CheckIDs: b.CheckIDs, MaxRequestsPerParameter: b.MaxRequestsPerParameter, MaxRequests: b.MaxRequests,
+		MaxResponseBytes: b.MaxResponseBytes, SubmitPostForms: b.SubmitPostForms}
+	for _, field := range []struct {
+		raw string
+		out *time.Duration
+	}{{b.RequestTimeout, &plan.RequestTimeout}, {b.WallClock, &plan.WallClock}} {
+		if field.raw == "" {
+			continue
+		}
+		d, err := time.ParseDuration(field.raw)
+		if err != nil {
+			return nil, err
+		}
+		*field.out = d
+	}
+	return plan, nil
 }
 
 type sessionBody struct {
@@ -74,6 +110,10 @@ func (b dastScanBody) config() (dastworkflowuc.ScanConfig, error) {
 			return dastworkflowuc.ScanConfig{}, err
 		}
 	}
+	active, err := b.Active.plan()
+	if err != nil {
+		return dastworkflowuc.ScanConfig{}, err
+	}
 	credentials := make([]dastsession.CredentialBinding, len(b.Session.Credentials))
 	for i, c := range b.Session.Credentials {
 		credentials[i] = dastsession.CredentialBinding{Name: c.Name, Reference: c.Reference, Field: c.Field}
@@ -88,6 +128,7 @@ func (b dastScanBody) config() (dastworkflowuc.ScanConfig, error) {
 		Crawler:    dastcrawl.Input{Target: b.Target, Seeds: b.Crawler.Seeds, Robots: b.Crawler.Robots, Sitemaps: b.Crawler.Sitemaps, OpenAPI: b.Crawler.OpenAPI, GraphQL: b.Crawler.GraphQL},
 		Limits:     dastcrawl.Limits{Depth: b.Crawler.MaxDepth, Pages: b.Crawler.MaxPages, Requests: b.Crawler.MaxRequests, WallClock: wallClock},
 		RatePerSec: b.Crawler.RatePerSec, Concurrency: b.Crawler.Concurrency, SelectedCheckIDs: b.SelectedCheckIDs,
+		Active: active,
 	}, nil
 }
 

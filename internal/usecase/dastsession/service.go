@@ -25,7 +25,11 @@ import (
 const (
 	ToolAuthenticatedDAST   = "run_authenticated_dast"
 	ActionAuthenticatedDAST = "dast.authenticated_scan"
-	evidenceKindSession     = "dast_authenticated_session"
+	// ToolActiveDAST and ActionActiveDAST name the approval for a scan that also sends active
+	// payloads. A passive-scan approval never authorizes one.
+	ToolActiveDAST      = "run_active_dast"
+	ActionActiveDAST    = "dast_active.scan"
+	evidenceKindSession = "dast_authenticated_session"
 )
 
 // Service delegates all HTTP to the sandboxed helper and authorizes every request
@@ -186,15 +190,53 @@ func (s *Service) CrawlWithRate(ctx context.Context, admitted safety.AdmittedAct
 	if action.Tool != ToolAuthenticatedDAST || action.Action != ActionAuthenticatedDAST || action.Target.Kind != engagement.TargetURL {
 		return dastcrawl.Result{}, fmt.Errorf("%w: admitted action is not an authenticated DAST scan", shared.ErrValidation)
 	}
+	result, _, err := s.crawl(ctx, admitted, helperBin, configDigest, config, input, limits, ratePerSec, concurrency, nil)
+	return result, err
+}
+
+// CrawlAndProbe crawls and then runs the approved active checks in the same helper process. It
+// requires an admitted active-scan action approved by a named human, re-authorizes the target
+// against engagement scope and the authorization window before the helper starts, and then
+// authorizes every helper request the same way.
+func (s *Service) CrawlAndProbe(ctx context.Context, admitted safety.AdmittedAction, helperBin, configDigest string, config dastsession.Config, input dastcrawl.Input, limits dastcrawl.Limits, ratePerSec, concurrency int, active ports.DASTActivePlan) (dastcrawl.Result, ports.DASTActiveOutcome, error) {
+	action := admitted.Action()
+	if action.Tool != ToolActiveDAST || action.Action != ActionActiveDAST || action.Target.Kind != engagement.TargetURL {
+		return dastcrawl.Result{}, ports.DASTActiveOutcome{}, fmt.Errorf("%w: admitted action is not an active DAST scan", shared.ErrValidation)
+	}
+	if len(active.CheckIDs) == 0 {
+		return dastcrawl.Result{}, ports.DASTActiveOutcome{}, fmt.Errorf("%w: active DAST plan selects no check", shared.ErrValidation)
+	}
+	result, outcome, err := s.crawl(ctx, admitted, helperBin, configDigest, config, input, limits, ratePerSec, concurrency, &active)
+	if err != nil {
+		return dastcrawl.Result{}, ports.DASTActiveOutcome{}, err
+	}
+	if outcome == nil {
+		return result, ports.DASTActiveOutcome{Proofs: []ports.DASTActiveProof{}, Incomplete: true, Reason: "active_phase_missing"}, nil
+	}
+	return result, *outcome, nil
+}
+
+func (s *Service) crawl(ctx context.Context, admitted safety.AdmittedAction, helperBin, configDigest string, config dastsession.Config, input dastcrawl.Input, limits dastcrawl.Limits, ratePerSec, concurrency int, active *ports.DASTActivePlan) (dastcrawl.Result, *ports.DASTActiveOutcome, error) {
+	action := admitted.Action()
 	if admitted.DecidedBy() == "" || admitted.DecidedBy() == "auto" {
-		return dastcrawl.Result{}, fmt.Errorf("%w: authenticated DAST requires explicit human approval", shared.ErrForbidden)
+		return dastcrawl.Result{}, nil, fmt.Errorf("%w: authenticated DAST requires explicit human approval", shared.ErrForbidden)
 	}
 	if err := config.Validate(); err != nil {
-		return dastcrawl.Result{}, err
+		return dastcrawl.Result{}, nil, err
 	}
 	base, err := url.Parse(action.Target.Value)
 	if err != nil || base.User != nil || base.Scheme == "" || base.Host == "" {
-		return dastcrawl.Result{}, fmt.Errorf("%w: DAST action target must be an absolute HTTP URL", shared.ErrValidation)
+		return dastcrawl.Result{}, nil, fmt.Errorf("%w: DAST action target must be an absolute HTTP URL", shared.ErrValidation)
+	}
+	if active != nil {
+		// The approval may be minutes old. Scope and the window are checked again here, in the
+		// execution layer, before the helper process exists.
+		if _, err := s.guard.Authorize(ctx, execution.Request{
+			Actor: admitted.DecidedBy(), EngagementID: action.EngagementID, Action: action.Action,
+			Target: action.Target, Metadata: map[string]string{"phase": "active_preflight", "session": action.SessionID.String()},
+		}); err != nil {
+			return dastcrawl.Result{}, nil, err
+		}
 	}
 	secretEnv := make([]string, 0, len(config.Credentials))
 	for _, binding := range config.Credentials {
@@ -202,7 +244,7 @@ func (s *Service) CrawlWithRate(ctx context.Context, admitted safety.AdmittedAct
 	}
 	egressPolicy, err := sessionEgressPolicy(ctx, base)
 	if err != nil {
-		return dastcrawl.Result{}, err
+		return dastcrawl.Result{}, nil, err
 	}
 	outcome, runErr := s.engine.Run(ctx, ports.DASTPlan{
 		HelperBin: helperBin, ConfigDigest: configDigest,
@@ -212,6 +254,7 @@ func (s *Service) CrawlWithRate(ctx context.Context, admitted safety.AdmittedAct
 			OpenAPI: input.OpenAPI, GraphQL: input.GraphQL, Depth: limits.Depth, Pages: limits.Pages,
 			Requests: limits.Requests, WallClock: limits.WallClock,
 		},
+		Active:     active,
 		RatePerSec: ratePerSec, Concurrency: concurrency,
 		EngagementID: action.EngagementID, EgressPolicy: egressPolicy,
 		EgressExecutionKind: "dast-session", EgressExecutionID: action.SessionID.String(),
@@ -221,20 +264,28 @@ func (s *Service) CrawlWithRate(ctx context.Context, admitted safety.AdmittedAct
 			return err
 		}
 		_, err = s.guard.Authorize(ctx, execution.Request{
-			Actor: admitted.DecidedBy(), EngagementID: action.EngagementID, Action: ActionAuthenticatedDAST,
+			Actor: admitted.DecidedBy(), EngagementID: action.EngagementID, Action: action.Action,
 			Target: target, Metadata: map[string]string{"method": strings.ToUpper(request.Method), "session": action.SessionID.String()},
 		})
 		return err
 	})
-	payload, err := json.Marshal(outcome)
+	// Active proofs are sealed one by one by the workflow, after its origin, redaction, and shape
+	// checks. The session record keeps only the active phase's counts.
+	record := outcome
+	if outcome.Active != nil {
+		summary := *outcome.Active
+		summary.Proofs = nil
+		record.Active = &summary
+	}
+	payload, err := json.Marshal(record)
 	if err != nil {
-		return dastcrawl.Result{}, fmt.Errorf("marshal DAST evidence: %w", err)
+		return dastcrawl.Result{}, nil, fmt.Errorf("marshal DAST evidence: %w", err)
 	}
 	if _, err := s.evidence.Seal(ctx, action.EngagementID, evidenceKindSession, payload, admitted.DecidedBy()); err != nil {
-		return dastcrawl.Result{}, fmt.Errorf("seal DAST evidence: %w", err)
+		return dastcrawl.Result{}, nil, fmt.Errorf("seal DAST evidence: %w", err)
 	}
 	if runErr != nil {
-		return dastcrawl.Result{}, fmt.Errorf("run authenticated DAST crawl: %w", runErr)
+		return dastcrawl.Result{}, nil, fmt.Errorf("run authenticated DAST crawl: %w", runErr)
 	}
-	return dastcrawl.Result{Surface: outcome.Surface, Coverage: outcome.Coverage, Observations: outcome.Observations, Incomplete: outcome.Incomplete, Reason: outcome.Reason}, nil
+	return dastcrawl.Result{Surface: outcome.Surface, Coverage: outcome.Coverage, Observations: outcome.Observations, Incomplete: outcome.Incomplete, Reason: outcome.Reason}, outcome.Active, nil
 }
