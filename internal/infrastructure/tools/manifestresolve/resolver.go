@@ -171,7 +171,7 @@ func (r *Resolver) ResolveGraph(ctx context.Context, dir string) ([]sbom.Compone
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s resolve: no %s produced: %w", r.spec.ecosystem, r.spec.produced, err)
 	}
-	comps, deps, err := r.spec.parse(ctx, ownsbom.ParseInput{Dir: dir, Path: manifest, Content: lock})
+	comps, deps, err := r.spec.parse(ctx, ownsbom.ParseInput{Dir: dir, Path: manifest, Content: lock, Root: dir})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s resolve: parse generated lock: %w", r.spec.ecosystem, err)
 	}

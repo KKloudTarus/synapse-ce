@@ -38,7 +38,7 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 
 	inPackages := false

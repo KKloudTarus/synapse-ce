@@ -77,7 +77,7 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse package-lock.json: %w", err)
 	}
-	prodScope := sbom.ClassifyScope(in.Path, "") // production, unless the lock sits under examples/test/etc.
+	prodScope := in.PathScope() // production, unless the lock sits under examples/test/etc.
 	set := newComponentSet()
 	npmPURL := func(name, version string) string {
 		// PURL spec: a scoped package @scope/name carries the leading @ percent-encoded as %40 (matches the

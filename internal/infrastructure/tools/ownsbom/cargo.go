@@ -42,7 +42,7 @@ func (Cargo) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 		return nil, nil, err
 	}
 	devNames := cargoDevDeps(in.Dir) // direct [dev-dependencies] from the companion Cargo.toml (best-effort)
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 
 	// Pass 1: collect the [[package]] blocks (identity + dependency entries).
 	var pkgs []cargoPkg

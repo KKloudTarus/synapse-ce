@@ -24,7 +24,7 @@ func parseConanTxt(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 
-	dirScope := sbom.ClassifyScope(in.Path, "") // path scope is invariant across sections
+	dirScope := in.PathScope() // path scope is invariant across sections
 	var currentScope string
 
 	for sc.Scan() {

@@ -32,7 +32,7 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		return nil, nil, err
 	}
 	dev := gemDevGems(in.Dir) // gems in a Gemfile:development/:test group (companion, best-effort)
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 
 	set := newComponentSet()
 	inGEM, inSpecs := false, false

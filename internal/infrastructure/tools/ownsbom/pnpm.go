@@ -53,7 +53,7 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 	purlByKey := map[string]string{} // "name@version" → PURL: the emitted-component index for edge resolution
 

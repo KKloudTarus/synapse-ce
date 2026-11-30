@@ -37,7 +37,7 @@ func normalizePyPI(name string) string {
 
 // Parse extracts pinned requirements from a pip requirements file as pypi components.
 func (PyPI) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
-	scope := sbom.ClassifyScope(in.Path, "") // requirements-dev.txt -> development; others -> production/path-derived
+	scope := in.PathScope() // requirements-dev.txt -> development; others -> production/path-derived
 	set := newComponentSet()
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)

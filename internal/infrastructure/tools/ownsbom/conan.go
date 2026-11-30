@@ -89,7 +89,7 @@ func (Conan) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 
 	// Scope build, Python, and configuration requirements as development-time
 	// inputs. A path-derived background scope takes precedence.
-	prod := sbom.ClassifyScope(in.Path, "")
+	prod := in.PathScope()
 	dev := prod
 	if !sbom.IsBackgroundScope(prod) {
 		dev = sbom.ScopeDevelopment

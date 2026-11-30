@@ -29,7 +29,7 @@ func (GoMod) Markers() []string { return []string{"go.mod"} }
 func (GoMod) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	// All modules declared in one go.mod share its on-disk location and derived scope (e.g. a go.mod under
 	// examples/ or testdata/ is background); ClassifyScope handles the directory heuristics.
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	set := newComponentSet()
 	inBlock := false
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))

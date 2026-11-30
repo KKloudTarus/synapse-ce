@@ -209,7 +209,7 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		return nil, nil, err
 	}
 
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 
 	// Pass 1: collect every [[package]] block (name, version, source, resolved dependency names).
 	var pkgs []uvPackage

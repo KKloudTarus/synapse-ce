@@ -70,7 +70,7 @@ func (Pipfile) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sb
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse Pipfile.lock: %w", err)
 	}
-	baseScope := sbom.ClassifyScope(in.Path, "")
+	baseScope := in.PathScope()
 	set := newComponentSet()
 	add := func(pkgs map[string]pipfilePkg, scope string) {
 		for rawName, p := range pkgs {

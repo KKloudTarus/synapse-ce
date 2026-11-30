@@ -128,7 +128,7 @@ func (r *Resolver) ResolveGraph(ctx context.Context, dir string) ([]sbom.Compone
 	if err != nil {
 		return nil, nil, fmt.Errorf("npm resolve: no package-lock.json produced: %w", err)
 	}
-	comps, deps, err := ownsbom.NPM{}.Parse(ctx, ownsbom.ParseInput{Dir: dir, Path: pkgJSON, Content: lock})
+	comps, deps, err := ownsbom.NPM{}.Parse(ctx, ownsbom.ParseInput{Dir: dir, Path: pkgJSON, Content: lock, Root: dir})
 	if err != nil {
 		return nil, nil, fmt.Errorf("npm resolve: parse generated lock: %w", err)
 	}

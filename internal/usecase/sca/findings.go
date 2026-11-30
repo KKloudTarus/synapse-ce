@@ -202,7 +202,7 @@ func buildFindings(engagementID shared.ID, res *ScanResult, now time.Time, minSe
 		// Dedup on rule+file+line so a re-scan updates in place (1:1). The same helper keys
 		// deterministic AI-triage evidence, preventing context/finding identity drift.
 		dedup := sastFindingDedupKey(sr)
-		scope := sbom.ClassifyScope(sr.File, "")
+		scope := rootRelativeFileScope(sr.File)
 		confidence := sr.Confidence
 		if confidence == "" {
 			confidence = vulnerability.ConfidenceForSources(1)
@@ -303,7 +303,7 @@ func buildSecretFindings(engagementID shared.ID, raws []ports.SecretRawFinding, 
 				dedup += ":" + sr.Commit
 			}
 		}
-		scope := sbom.ClassifyScope(sr.File, "")
+		scope := rootRelativeFileScope(sr.File)
 		out = append(out, finding.Finding{
 			ID:           findingID(engagementID, dedup),
 			EngagementID: engagementID,
@@ -553,7 +553,7 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 		}
 		// Dedup on rule+file+line so a re-scan updates in place (1:1).
 		dedup := "misconfig:" + mr.RuleID + ":" + mr.File + ":" + strconv.Itoa(mr.Line)
-		scope := sbom.ClassifyScope(mr.File, "")
+		scope := rootRelativeFileScope(mr.File)
 		out = append(out, finding.Finding{
 			ID:           findingID(engagementID, dedup),
 			EngagementID: engagementID,
@@ -703,7 +703,7 @@ func sastPriority(sev shared.Severity) int {
 func buildCodeQualityFindings(engagementID shared.ID, items []finding.Finding, now time.Time) []finding.Finding {
 	out := make([]finding.Finding, 0, len(items))
 	for _, item := range items {
-		scope := sbom.ClassifyScope(codeQualityFile(item.DedupKey), "")
+		scope := rootRelativeFileScope(codeQualityFile(item.DedupKey))
 		item.ID = findingID(engagementID, item.DedupKey)
 		item.EngagementID = engagementID
 		item.Scope = scope
@@ -714,6 +714,15 @@ func buildCodeQualityFindings(engagementID shared.ID, items []finding.Finding, n
 		out = append(out, item)
 	}
 	return out
+}
+
+// rootRelativeFileScope classifies a SAST, secret, misconfig or code-quality finding by its file. The ports
+// contract makes that file relative to the scanned source root, so the directory heuristics see only the
+// project's own directories. A producer that breaks the contract with an absolute path gets the file name
+// alone classified (sbom.ClassifyScope with no root), so a demo/ or test/ above the checkout never demotes
+// the finding out of the gate.
+func rootRelativeFileScope(file string) string {
+	return sbom.ClassifyScope("", file, "")
 }
 
 func codeQualityFile(dedupKey string) string {

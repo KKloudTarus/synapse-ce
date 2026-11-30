@@ -384,7 +384,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles int,
 			return err
 		}
 		if d.IsDir() {
-			if skipDirs[d.Name()] {
+			if path != root && skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
 				return fs.SkipDir
 			}
 			return nil

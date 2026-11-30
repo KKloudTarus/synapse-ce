@@ -202,7 +202,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			return filepath.SkipAll // a pathologically large tree: stop walking regardless of file type
 		}
 		if d.IsDir() {
-			if s.skipDirs[d.Name()] {
+			if path != root && s.skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
 				return filepath.SkipDir
 			}
 			return nil

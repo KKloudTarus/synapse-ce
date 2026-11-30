@@ -48,7 +48,7 @@ func TestClassifyScope(t *testing.T) {
 		{"src/thirdpartyintegration/client.ts", "", ScopeProduction},
 	}
 	for _, c := range cases {
-		if got := ClassifyScope(c.loc, c.cdx); got != c.want {
+		if got := ClassifyScope("", c.loc, c.cdx); got != c.want {
 			t.Errorf("ClassifyScope(%q,%q) = %q, want %q", c.loc, c.cdx, got, c.want)
 		}
 	}

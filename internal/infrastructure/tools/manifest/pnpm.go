@@ -49,7 +49,7 @@ func parsePnpmScopes(data []byte) map[string]string {
 		}
 	}
 	apply := func(dir string, imp pnpmImporter) {
-		base := sbom.ClassifyScope(dir+"/package.json", "")
+		base := sbom.ClassifyScope("", dir+"/package.json", "") // importer keys are relative to the lock
 		prodScope := base
 		devScope := base
 		if base == sbom.ScopeProduction {

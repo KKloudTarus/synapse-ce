@@ -2,6 +2,7 @@
 package sbom
 
 import (
+	"path"
 	"sort"
 	"strings"
 
@@ -193,12 +194,21 @@ func IsBackgroundScope(s string) bool {
 	return false
 }
 
-// ClassifyScope derives a component's scope from its manifest location path +
-// CycloneDX scope (npm dev deps -> "excluded"). Directory heuristics win, since a
-// vulnerable package under examples/ is background regardless of how it's declared.
-func ClassifyScope(location, cdxScope string) string {
-	l := strings.ToLower(location)
-	segs := strings.FieldsFunc(l, func(r rune) bool { return r == '/' || r == '\\' })
+// ClassifyScope derives a component's or finding's scope from its location path + CycloneDX scope (npm dev
+// deps -> "excluded"). Directory heuristics win, since a vulnerable package under examples/ is background
+// regardless of how it's declared.
+//
+// root is the scan root location is measured from. Only the part of location below root is classified (see
+// RootRelative): a scan of /home/runner/work/demo/app is a production project, and its root package.json must
+// not read as an example because a directory above the checkout is called demo. A location outside root, or
+// an absolute location with no root, keeps only its file name, so the directory heuristics never see a
+// segment from outside the project. Pass root = "" only for a location that is already project-relative.
+func ClassifyScope(root, location, cdxScope string) string {
+	rel, inside := RootRelative(root, location)
+	if !inside {
+		rel = path.Base(cleanSlashPath(location))
+	}
+	segs := strings.FieldsFunc(strings.ToLower(rel), func(r rune) bool { return r == '/' })
 	for _, s := range segs {
 		switch s {
 		// Vendored third-party code copied into the tree. A weakness there is somebody else's

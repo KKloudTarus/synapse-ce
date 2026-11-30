@@ -53,9 +53,16 @@ type ParseInput struct {
 	Path    string // full path of the matched manifest (scope/glob decisions + Component.Location)
 	Content []byte // the matched manifest's bytes
 	// Root is the scan target directory. A parser that looks above Dir for build configuration (Maven's
-	// .mvn/maven.config) stops here. Empty means "do not look above Dir".
+	// .mvn/maven.config) stops here. Empty means "do not look above Dir". Scope classification measures Path
+	// from here too (PathScope).
 	Root string
 }
+
+// PathScope classifies the manifest's scope from the part of Path below Root. Parsers classify through it
+// and never hand Path to sbom.ClassifyScope directly: Path is absolute, and the directories above Root (a
+// CI checkout at /builds/team/test/app, a server workspace under a temp dir) are not part of the project.
+// Without a Root, an absolute Path keeps only its file name, which can demote nothing on a directory name.
+func (in ParseInput) PathScope() string { return sbom.ClassifyScope(in.Root, in.Path, "") }
 
 // EcosystemParser owns one package ecosystem: it claims a set of manifest filenames (markers) and parses
 // one (with its directory context) into normalized SBOM fragments (components + dependency edges).

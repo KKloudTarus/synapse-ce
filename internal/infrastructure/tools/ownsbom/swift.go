@@ -54,7 +54,7 @@ func (Swift) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	if len(pins) == 0 {
 		pins = doc.Object.Pins // v1 layout
 	}
-	scope := sbom.ClassifyScope(in.Path, "")
+	scope := in.PathScope()
 	set := newComponentSet()
 	for _, p := range pins {
 		name := strings.TrimSpace(p.Identity)
