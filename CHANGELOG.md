@@ -335,6 +335,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   path alike; a `demo/` or `test/` directory inside the project still classifies as before. SAST
   and misconfig scans also no longer skip the whole tree when the scan root itself is named
   `vendor`, `build`, `dist` or `target`.
+- **A cached SBOM reports the directory that was scanned (#59).** The SBOM cache is keyed by
+  content, so scanning the same tree at another path reused the entry together with the first
+  directory's `TargetRef` and manifest locations. Cached paths are now stored relative to the
+  scan root and rebased onto the current one on load, and entries written by earlier builds are
+  ignored.
 - **Terraform module calls into the repository root were never bound (#59).** An example calling
   the root module with `source = "../.."` resolved to a key the root module is not stored under, so
   the root module was scanned at its own defaults only. The call now binds like any other, and a

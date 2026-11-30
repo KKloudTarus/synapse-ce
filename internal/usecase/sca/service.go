@@ -448,7 +448,7 @@ func (s *Service) sbomProducerIdentity(ctx context.Context, dir string) (string,
 	if err != nil || !cacheable || strings.TrimSpace(id) == "" {
 		return "", false
 	}
-	return id + "\x00" + s.prov.ToolVersions["go-enry"] + "\x00" + s.prov.ToolVersions["synapse"], true
+	return id + "\x00" + s.prov.ToolVersions["go-enry"] + "\x00" + s.prov.ToolVersions["synapse"] + "\x00" + cacheLayoutVersion, true
 }
 
 // loadOrGenerateSBOM serves the inventory for dir from the cache when, and only when, the selected
@@ -467,7 +467,11 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	}
 	if cacheEligible {
 		if cached, ok, _ := s.sbomCache.Load(ctx, dir, producerVer); ok && cached != nil {
-			return cached, true, nil
+			// Paths name this scan's root, not the storing scan's. An entry whose paths would leave the root
+			// was altered on disk and is regenerated instead of served.
+			if rebased, ok := rebaseCachedSBOM(cached, dir); ok {
+				return rebased, true, nil
+			}
 		}
 	}
 	doc, err := s.sbomGen.Generate(ctx, dir)
@@ -477,7 +481,7 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	if cacheEligible {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
-		_ = s.sbomCache.Store(ctx, dir, producerVer, doc) // best-effort; a store error never fails the scan
+		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
 	}
 	return doc, false, nil
 }
