@@ -68,6 +68,16 @@ if role:
     value["SYNAPSE_WORKER_PROFILE"] = role
     value["SYNAPSE_SINGLETON_OWNER"] = role_owners[role]
 
+# Where worker-scan source captures go is not secret either, so it also comes from bootstrap.env. object
+# writes them to the object store the API reads; local is the legacy value, which records them as not
+# retained on a host. Empty leaves the setting to worker.env.
+source_stores = {"local", "object"}
+source_store = os.environ.get("SYNAPSE_PROJECT_SOURCE_STORE", "").strip()
+if source_store:
+    if source_store not in source_stores:
+        raise SystemExit(f"SYNAPSE_PROJECT_SOURCE_STORE in bootstrap.env must be one of {sorted(source_stores)}")
+    value["SYNAPSE_PROJECT_SOURCE_STORE"] = source_store
+
 # Merge the package's build-time pins into SYNAPSE_TOOL_HASHES. The secret may add pins; it may not
 # contradict a packaged binary's digest, and a package without its pin file is refused.
 pins = {}

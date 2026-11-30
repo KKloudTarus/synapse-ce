@@ -325,6 +325,17 @@ variable "worker_profile" {
   }
 }
 
+variable "worker_project_source_store" {
+  description = "Where the native worker hosts write worker-scan source captures: object (the object store the API reads) or local (the legacy value, recorded as not retained on a host). Empty leaves the setting to worker.env in the AMI."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = contains(["", "object", "local"], var.worker_project_source_store)
+    error_message = "worker_project_source_store must be object, local, or empty to keep worker.env."
+  }
+}
+
 variable "worker_instance_type" {
   description = "EC2 instance type for native execution workers."
   type        = string

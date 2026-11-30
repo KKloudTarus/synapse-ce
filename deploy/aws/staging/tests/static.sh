@@ -163,4 +163,16 @@ fi
 grep -Fq 'role_owners = {"execution": "control", "all": "legacy"}' "$repo/packaging/scripts/render-worker-runtime-env.sh" ||
   fail "the runtime renderer must accept the same roles as worker_profile"
 
+# Captured source store (#1559 section 3): one validated variable, empty by default so worker.env keeps
+# charge, handed to the renderer through bootstrap.env, which accepts the same values.
+perl -0777 -ne 'exit !(/variable\s+"worker_project_source_store"\s*\{(?:(?!\n\}).)*?default\s*=\s*""(?:(?!\n\}).)*?condition\s*=\s*contains\(\["",\s*"object",\s*"local"\],\s*var\.worker_project_source_store\)/s)' variables.tf ||
+  fail "worker_project_source_store must default to empty and accept only object, local or empty"
+grep -Fq 'SYNAPSE_PROJECT_SOURCE_STORE=${var.worker_project_source_store}' worker.tf ||
+  fail "worker user data must carry worker_project_source_store"
+if grep -En 'SYNAPSE_PROJECT_SOURCE_STORE=[A-Za-z]' ./*.tf; then
+  fail "the host source store must come from var.worker_project_source_store, never a literal"
+fi
+grep -Fq 'source_stores = {"local", "object"}' "$repo/packaging/scripts/render-worker-runtime-env.sh" ||
+  fail "the runtime renderer must accept the same source stores as worker_project_source_store"
+
 printf '%s\n' 'static security and data-governance checks passed'
