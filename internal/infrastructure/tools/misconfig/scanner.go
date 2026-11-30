@@ -335,6 +335,12 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	if tfSkippedScenarios > 0 {
 		noteUnassessed(tfSkippedScenarios, "the Terraform variable-file scenario budget was reached, so those configurations were not evaluated")
 	}
+	if n := len(tfWorkspace.skippedInstances); n > 0 {
+		noteUnassessed(n, "a Terraform for_each collection exceeded the instance budget, so those instances were read only as written")
+	}
+	if n := len(tfWorkspace.skippedCallSites); n > 0 {
+		noteUnassessed(n, "the Terraform module call-site budget was reached, so those callers' configurations were not evaluated: "+tfNameSites(tfWorkspace.skippedCallSites))
+	}
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)
 	out = append(out, secretReaderFindings(kubernetes)...)

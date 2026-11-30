@@ -298,6 +298,30 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Terraform module calls into the repository root were never bound (#59).** An example calling
+  the root module with `source = "../.."` resolved to a key the root module is not stored under, so
+  the root module was scanned at its own defaults only. The call now binds like any other, and a
+  module whose callers disagree on an input is also evaluated once per call site, with the findings
+  unioned and the merged value still reported as unresolved. A caller whose `count` is 0 or whose
+  `for_each` is empty is skipped, and the root keeps a pass at its own defaults, because a module
+  repository's root is also applied directly. Modules below the pinned one take their inputs from
+  callers inside the pass. Callers with identical inputs share one pass, the passes are bounded by
+  the work they do and run cheapest first, and every site past the bound is named in the coverage
+  gap.
+- **A resource's `for_each` instances were never evaluated (#59).** An attribute reading
+  `each.value` stayed unknown, so a rule map entry with `cidr_ipv4 = "0.0.0.0/0"` never reached the
+  open-network rules. A resource or data block whose `for_each` resolves to a known map or set is now
+  evaluated per instance, with the resource's own direction, and `each` stays unknown everywhere else.
+  Declared variable types are applied before evaluation, and `toset` and `tomap` are available, so a
+  `set(string)` variable or `toset(var.names)` iterates.
+- **`terraform-ebs-unencrypted` ignored `aws_ebs_encryption_by_default` (#59).** A module's volumes
+  are no longer reported when every root that may instantiate it certainly enables default EBS
+  encryption, under the base resolution and every variable-file scenario.
+- **`terraform-eks-public-endpoint` skipped a `vpc_config` that leaves `endpoint_public_access` unset
+  (#59),** which the provider defaults to `true`.
+- **`terraform-imdsv2-not-required` reported instances with the metadata service disabled (#59).**
+  `http_endpoint = "disabled"` now satisfies it, and a `http_tokens` or `http_endpoint` value that
+  did not resolve, such as a dynamic block reading an iterator, is not judged.
 - **The Grype opt-in example in `Dockerfile.cli` and the Helm chart README named a source that does not
   exist.** `SYNAPSE_DETECTION_SOURCES=owned,grype` stops a scan at startup with "unknown
   SYNAPSE_DETECTION_SOURCES entry \"owned\"". Both now give `osv,grype,advisory-store`, and a docs test runs

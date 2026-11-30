@@ -299,10 +299,26 @@ resource "aws_ebs_volume" "v" {
 	}
 }
 
-// Two DIFFERENT call sites that disagree still leave the input without one effective value.
-func TestDistinctCallSitesStillConflict(t *testing.T) {
-	got := ruleIDs(scan(t, map[string]string{
-		"main.tf": `module "a" {
+// Two DIFFERENT call sites that disagree leave the input without one merged value, and each site is
+// still evaluated as the configuration it is: the unsafe caller reports, the safe one does not, and a
+// caller whose count creates no instance configures nothing.
+func TestDistinctCallSitesAreEvaluatedPerSite(t *testing.T) {
+	leaf := `variable "enc" {}
+variable "name" {
+  default = "v"
+}
+resource "aws_ebs_volume" "v" {
+  availability_zone = "us-east-1a"
+  size              = 1
+  encrypted         = var.enc
+}
+`
+	tests := []struct {
+		name string
+		root string
+		want bool
+	}{
+		{name: "one unsafe caller", want: true, root: `module "a" {
   source = "./modules/vol"
   enc    = false
 }
@@ -310,17 +326,60 @@ module "b" {
   source = "./modules/vol"
   enc    = true
 }
-`,
-		"modules/vol/main.tf": `variable "enc" {}
+`},
+		{name: "callers agree on enc and disagree elsewhere", root: `module "a" {
+  source = "./modules/vol"
+  enc    = true
+  name   = "a"
+}
+module "b" {
+  source = "./modules/vol"
+  enc    = true
+  name   = "b"
+}
+`},
+		{name: "unsafe caller creates no instance", root: `module "a" {
+  source = "./modules/vol"
+  count  = 0
+  enc    = false
+}
+module "b" {
+  source = "./modules/vol"
+  enc    = true
+}
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ruleIDs(scan(t, map[string]string{"main.tf": tt.root, "modules/vol/main.tf": leaf}))
+			if _, ok := got["terraform-encryption-disabled"]; ok != tt.want {
+				t.Fatalf("encryption finding = %v, want %v; got %v", ok, tt.want, keys(got))
+			}
+		})
+	}
+}
+
+// A module repository's examples call the root module with "../..". The root directory is stored under
+// ".", so the call must bind there, and a caller's unsafe input reaches the module's resource.
+func TestRootModuleReceivesCallerInputs(t *testing.T) {
+	got := ruleIDs(scan(t, map[string]string{
+		"main.tf": `variable "enc" {
+  default = true
+}
 resource "aws_ebs_volume" "v" {
   availability_zone = "us-east-1a"
   size              = 1
   encrypted         = var.enc
 }
 `,
+		"examples/basic/main.tf": `module "vol" {
+  source = "../.."
+  enc    = false
+}
+`,
 	}))
-	if _, ok := got["terraform-encryption-disabled"]; ok {
-		t.Fatalf("disagreeing call sites must not resolve to one instance's value, got %v", keys(got))
+	if _, ok := got["terraform-encryption-disabled"]; !ok {
+		t.Fatalf("a caller of the root module must bind its inputs, got %v", keys(got))
 	}
 }
 

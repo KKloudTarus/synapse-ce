@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -55,6 +56,13 @@ const (
 	// the whole workspace. Each one re-resolves every module, so the bound is on the workspace, not a
 	// per-directory count that would multiply.
 	tfMaxScenarios = 8
+	// tfCallSiteWorkPerModule bounds the call-site passes by the work they do rather than by their
+	// number: each pass costs the size of the subtree it re-resolves and rescans, and the workspace may
+	// spend tfCallSiteWorkPerModule module evaluations per module it holds (at least
+	// tfMinCallSiteWork). Callers that bind identical inputs share one pass. A pass past the budget is
+	// reported as a configuration that was not evaluated.
+	tfCallSiteWorkPerModule = 32
+	tfMinCallSiteWork       = 256
 	// tfMaxScenarioFiles bounds how many variable files one directory retains for evaluation. A file past
 	// this bound is counted as skipped rather than discarded silently.
 	tfMaxScenarioFiles = 64
@@ -211,6 +219,14 @@ func tfEval(expr hcl.Expression, ctx *hcl.EvalContext) (cty.Value, hcl.Diagnosti
 		switch reference.RootName() {
 		case "var", "local":
 			continue
+		case "each":
+			// Bound only while one for_each instance is evaluated, and then wholly known. Anywhere else
+			// it stays unknown, so try() cannot take a fallback for it.
+			if ctx != nil && ctx.Variables != nil {
+				if _, bound := ctx.Variables["each"]; bound {
+					continue
+				}
+			}
 		}
 		value, diags := reference.TraverseAbs(ctx)
 		// The external context models policy-document strings, not full provider objects. Do not infer
@@ -427,11 +443,21 @@ type tfModule struct {
 	// variable with no value is UNKNOWN rather than absent, so an expression that reads it propagates
 	// uncertainty instead of behaving as though the variable did not exist.
 	declaredVars map[string]bool
-	vars         map[string]cty.Value
-	locals       map[string]cty.Value
-	localAttrs   []*hclsyntax.Attribute
-	calls        []*hclsyntax.Block
-	ctx          *hcl.EvalContext
+	// varTypes holds each declared variable's type constraint; resolved values are converted to it.
+	varTypes   map[string]cty.Type
+	vars       map[string]cty.Value
+	locals     map[string]cty.Value
+	localAttrs []*hclsyntax.Attribute
+	calls      []*hclsyntax.Block
+	ctx        *hcl.EvalContext
+	// pinnedSite, when set, restricts the module's inputs to that one call site's contribution. Each call
+	// site is a configuration an operator applies, so a module whose callers disagree is also evaluated
+	// once per caller and the findings are unioned (see scanCallSites).
+	pinnedSite string
+	// insidePins, when set during a call-site pass, restricts a descendant of the pinned module to the
+	// contributions of callers inside the pinned subtree, so it is evaluated as part of that caller's
+	// configuration rather than merged with callers that reach it another way.
+	insidePins map[string]bool
 }
 
 // tfScenario is one manually selected variable file.
@@ -530,6 +556,8 @@ func rawTFFunctions() map[string]function.Function {
 		"strcontains":  strContainsFunc,
 		"title":        stdlib.TitleFunc,
 		"tolist":       toListFunc,
+		"tomap":        toMapFunc,
+		"toset":        toSetFunc,
 		"trimspace":    stdlib.TrimSpaceFunc,
 		"try":          tryfunc.TryFunc,
 		"upper":        stdlib.UpperFunc,
@@ -589,6 +617,7 @@ func tfObject(m map[string]cty.Value) cty.Value {
 func (m *tfModule) collectDeclarations(ctx context.Context) error {
 	m.defaults = map[string]cty.Value{}
 	m.declaredVars = map[string]bool{}
+	m.varTypes = map[string]cty.Type{}
 	empty := tfEvalContextFor(nil, nil)
 	for _, src := range m.sources {
 		if err := ctx.Err(); err != nil {
@@ -609,6 +638,9 @@ func (m *tfModule) collectDeclarations(ctx context.Context) error {
 			switch {
 			case blk.Type == "variable" && len(blk.Labels) == 1:
 				m.declaredVars[blk.Labels[0]] = true
+				if ty, ok := tfDeclaredType(blk); ok {
+					m.varTypes[blk.Labels[0]] = ty
+				}
 				if attr, ok := blk.Body.Attributes["default"]; ok {
 					v, d := tfEval(attr.Expr, empty)
 					tfBindOrUnknown(m.defaults, blk.Labels[0], v, d)
@@ -695,8 +727,12 @@ func (m *tfModule) resolveVars(ctx context.Context, extra map[string]cty.Value) 
 	for k, v := range m.defaults {
 		out[k] = v
 	}
-	for k, v := range m.fileVars {
-		out[k] = v
+	// Terraform loads automatic variable files for the root module only. A pass pinned to one caller
+	// evaluates the module as that caller's child, so its own terraform.tfvars does not apply there.
+	if (m.pinnedSite == "" && m.insidePins == nil) || m.pinnedSite == tfRootSite {
+		for k, v := range m.fileVars {
+			out[k] = v
+		}
 	}
 	for k, v := range extra {
 		out[k] = v
@@ -731,7 +767,23 @@ func (m *tfModule) effectiveInputs(ctx context.Context, fallback map[string]cty.
 		}
 		out[k] = v
 	}
-	for _, inputs := range m.contributions {
+	contributions := m.contributions
+	switch {
+	case m.pinnedSite == tfRootSite:
+		contributions = nil // the root applied directly: its defaults and variable files only
+	case m.pinnedSite != "":
+		if pinned, ok := m.contributions[m.pinnedSite]; ok {
+			contributions = map[string]map[string]cty.Value{m.pinnedSite: pinned}
+		}
+	case m.insidePins != nil:
+		contributions = map[string]map[string]cty.Value{}
+		for site, inputs := range m.contributions {
+			if m.insidePins[site] {
+				contributions[site] = inputs
+			}
+		}
+	}
+	for _, inputs := range contributions {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
@@ -745,12 +797,12 @@ func (m *tfModule) effectiveInputs(ctx context.Context, fallback map[string]cty.
 			record(k, v)
 		}
 	}
-	if len(m.contributions) > 0 {
+	if len(contributions) > 0 {
 		for k := range m.declaredVars {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			if present[k] == len(m.contributions) || conflict[k] {
+			if present[k] == len(contributions) || conflict[k] {
 				continue
 			}
 			v, ok := fallback[k]
@@ -813,6 +865,7 @@ func (m *tfModule) evaluate(ctx context.Context, extra map[string]cty.Value) err
 	if err != nil {
 		return err
 	}
+	tfConvertDeclared(m.vars, m.varTypes)
 	// Locals are resolved against the SAME unknown-aware variable view the final attributes use. Handing
 	// local resolution the raw map let a declared variable with no value look absent, so try() resolved
 	// to its fallback and that answer was then stored; a later unknown-aware context cannot undo it.
@@ -867,10 +920,10 @@ func (m *tfModule) moduleCallInputs(ctx context.Context, blk *hclsyntax.Block, i
 	if !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") {
 		return "", nil, false, nil // a registry or VCS module: not a directory in this workspace
 	}
+	// path.Clean yields "." for the repository root, which is also the key the root module is stored
+	// under (path.Dir of a top-level file). Mapping it to anything else left every call into the root
+	// module unbound, so a module repository's examples never reached the module they instantiate.
 	child := path.Clean(path.Join(m.dir, rel))
-	if child == "." {
-		child = ""
-	}
 	inputs = map[string]cty.Value{}
 	for name, attr := range blk.Body.Attributes {
 		if err := ctx.Err(); err != nil {
@@ -1000,6 +1053,11 @@ func tfIsIdentifier(s string) bool {
 // lowerTFSource rewrites one parsed file so every attribute whose value is known carries that value. It
 // returns the normalized source with the original line numbering, and the attributes it could not resolve.
 func lowerTFSource(src *tfSource, ctx *hcl.EvalContext) (string, []string) {
+	return lowerTFSourceInstance(src, ctx, nil, nil)
+}
+
+// lowerTFSourceInstance is lowerTFSource with one top-level block, target, evaluated in instCtx.
+func lowerTFSourceInstance(src *tfSource, ctx *hcl.EvalContext, target *hclsyntax.Block, instCtx *hcl.EvalContext) (string, []string) {
 	if src.json {
 		return renderTFJSON(src, ctx)
 	}
@@ -1017,8 +1075,11 @@ func lowerTFSource(src *tfSource, ctx *hcl.EvalContext) (string, []string) {
 	// Only an attribute of a resource, data or module block carries a configuration VALUE. A variable's
 	// `type = list(string)`, a validation's condition and a lifecycle's ignore_changes are grammar, not
 	// values, so leaving them unevaluated is not a gap and reporting them would bury the ones that are.
-	var walk func(b *hclsyntax.Body, carriesValues bool)
-	walk = func(b *hclsyntax.Body, carriesValues bool) {
+	//
+	// When target is set, that one top-level block is evaluated in instCtx instead, the context of one of
+	// its for_each instances (tfForEachInstances).
+	var walk func(b *hclsyntax.Body, carriesValues bool, ctx *hcl.EvalContext)
+	walk = func(b *hclsyntax.Body, carriesValues bool, ctx *hcl.EvalContext) {
 		for _, attr := range b.Attributes {
 			rng := attr.Expr.Range()
 			if rng.Start.Byte < 0 || rng.End.Byte > len(src.data) || rng.End.Byte < rng.Start.Byte {
@@ -1056,10 +1117,17 @@ func lowerTFSource(src *tfSource, ctx *hcl.EvalContext) (string, []string) {
 			case "variable", "output", "terraform", "provider", "locals", "lifecycle", "validation", "moved", "import", "check":
 				nested = false
 			}
-			walk(blk.Body, nested)
+			blkCtx := ctx
+			if target != nil && b == body {
+				if blk != target {
+					continue // an instance pass reads its own block only; the rest of the file is masked
+				}
+				blkCtx = instCtx
+			}
+			walk(blk.Body, nested, blkCtx)
 		}
 	}
-	walk(body, false)
+	walk(body, false, ctx)
 	if len(reps) == 0 {
 		return string(src.data), unresolved
 	}
@@ -1219,6 +1287,421 @@ type tfWorkspace struct {
 	modules map[string]*tfModule
 	// raw holds the files that did not parse; they are scanned as plain text, exactly as before.
 	raw []tfInputFile
+	// skippedCallSites counts call-site passes the call-site work budget refused. Each is a
+	// configuration that was not evaluated, so the scanner reports it as a coverage gap.
+	skippedCallSites []string
+	// instancePasses counts for_each instance scans against tfMaxInstancePasses; skippedInstances names
+	// the blocks ("file:line") whose instances were not all evaluated.
+	instancePasses   int
+	skippedInstances map[string]bool
+}
+
+// tfRootSite pins the repository root to the configuration in which it is applied directly, with no
+// caller. A module repository's root is both: its examples call it, and it is published and applied
+// with its own defaults, so binding the examples must not retire the defaults' findings.
+const tfRootSite = "<root>"
+
+// tfSameInputs reports whether two call sites bind the same inputs to the same values.
+func tfSameInputs(a, b map[string]cty.Value) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		bv, ok := b[k]
+		if !ok || !av.RawEquals(bv) {
+			return false
+		}
+	}
+	return true
+}
+
+// tfCallSite is one module call whose inputs differ from another caller's.
+type tfCallSite struct {
+	dir  string // the called module's directory
+	site string // the contribution key, "<parent dir>#<call index>"
+}
+
+// conflictingCallSites lists, in a stable order, every call site of a module whose callers disagree on at
+// least one input. A module with one caller, or whose callers agree, is fully described by the merged
+// pass and needs no per-site pass. A call whose own count or for_each is known to create no instance
+// configures nothing and is left out. A repository root that has callers is also listed once as
+// tfRootSite, the configuration in which it is applied directly.
+func (ws *tfWorkspace) conflictingCallSites(ctx context.Context) ([]tfCallSite, error) {
+	var out []tfCallSite
+	if root, ok := ws.modules["."]; ok && len(root.contributions) > 0 {
+		out = append(out, tfCallSite{dir: ".", site: tfRootSite})
+	}
+	for _, dir := range ws.sortedDirs() {
+		m := ws.modules[dir]
+		if len(m.contributions) < 2 {
+			continue
+		}
+		fallback := make(map[string]cty.Value, len(m.defaults)+len(m.fileVars))
+		for k, v := range m.defaults {
+			fallback[k] = v
+		}
+		for k, v := range m.fileVars {
+			fallback[k] = v
+		}
+		_, conflict, err := m.effectiveInputs(ctx, fallback)
+		if err != nil {
+			return nil, err
+		}
+		if len(conflict) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(m.contributions))
+		for k := range m.contributions {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var kept []string
+		for _, k := range keys {
+			if ws.callCreatesNothing(k) {
+				continue
+			}
+			// A caller that binds exactly what an earlier caller binds is the same configuration.
+			duplicate := false
+			for _, prev := range kept {
+				if tfSameInputs(m.contributions[prev], m.contributions[k]) {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+			kept = append(kept, k)
+			out = append(out, tfCallSite{dir: dir, site: k})
+		}
+	}
+	return out, ctx.Err()
+}
+
+// callCreatesNothing reports whether the module call a contribution key names declares a count of 0 or an
+// empty for_each in its parent's resolved context. Anything not known to be empty creates something.
+func (ws *tfWorkspace) callCreatesNothing(site string) bool {
+	i := strings.LastIndexByte(site, '#')
+	if i < 0 {
+		return false
+	}
+	parent, ok := ws.modules[site[:i]]
+	if !ok || parent.ctx == nil {
+		return false
+	}
+	var idx int
+	if _, err := fmt.Sscanf(site[i+1:], "%d", &idx); err != nil || idx < 0 || idx >= len(parent.calls) {
+		return false
+	}
+	return tfBlockCreatesNothing(parent.calls[idx].Body, parent.ctx)
+}
+
+// tfBlockCreatesNothing reports whether a resource or module body's count is a known 0 or its for_each a
+// known empty collection.
+func tfBlockCreatesNothing(body *hclsyntax.Body, ctx *hcl.EvalContext) bool {
+	if body == nil {
+		return false
+	}
+	var count, forEach hcl.Expression
+	if attr, ok := body.Attributes["count"]; ok {
+		count = attr.Expr
+	}
+	if attr, ok := body.Attributes["for_each"]; ok {
+		forEach = attr.Expr
+	}
+	return tfCreatesNothing(count, forEach, ctx)
+}
+
+// tfCreatesNothing is tfBlockCreatesNothing over the count and for_each expressions of either syntax.
+func tfCreatesNothing(count, forEach hcl.Expression, ctx *hcl.EvalContext) bool {
+	if count != nil {
+		v, d := tfEval(count, ctx)
+		if !d.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.Number {
+			return v.Equals(cty.Zero).True()
+		}
+		return false
+	}
+	if forEach != nil {
+		v, d := tfEval(forEach, ctx)
+		if !d.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.CanIterateElements() {
+			return v.LengthInt() == 0
+		}
+	}
+	return false
+}
+
+// subtree is dir plus every workspace module reachable from it through local module calls.
+func (ws *tfWorkspace) subtree(dir string) map[string]bool {
+	out := map[string]bool{dir: true}
+	queue := []string{dir}
+	for len(queue) > 0 {
+		m, ok := ws.modules[queue[0]]
+		queue = queue[1:]
+		if !ok {
+			continue
+		}
+		for _, blk := range m.calls {
+			srcAttr, has := blk.Body.Attributes["source"]
+			if !has {
+				continue
+			}
+			sv, d := tfEval(srcAttr.Expr, m.ctx)
+			if d.HasErrors() || !sv.IsWhollyKnown() || sv.Type() != cty.String {
+				continue
+			}
+			rel := sv.AsString()
+			if !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") {
+				continue
+			}
+			child := path.Clean(path.Join(m.dir, rel))
+			if _, exists := ws.modules[child]; exists && !out[child] {
+				out[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return out
+}
+
+// snapshotContributions copies the call-site bindings of every module in sub. bindInputsFrom replaces a
+// site's map rather than mutating it, so a shallow copy is a faithful snapshot.
+func (ws *tfWorkspace) snapshotContributions(sub map[string]bool) map[string]map[string]map[string]cty.Value {
+	out := make(map[string]map[string]map[string]cty.Value, len(sub))
+	for dir := range sub {
+		m := ws.modules[dir]
+		c := make(map[string]map[string]cty.Value, len(m.contributions))
+		for k, v := range m.contributions {
+			c[k] = v
+		}
+		out[dir] = c
+	}
+	return out
+}
+
+// restoreContributions puts a snapshot back and re-evaluates those modules, returning the subtree to the
+// merged resolution the next call-site pass starts from.
+func (ws *tfWorkspace) restoreContributions(ctx context.Context, sub map[string]bool, saved map[string]map[string]map[string]cty.Value) error {
+	for _, dir := range ws.sortedDirs() {
+		if !sub[dir] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m := ws.modules[dir]
+		m.contributions = saved[dir]
+		m.insidePins = nil
+		if err := m.evaluate(ctx, nil); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// resolveSubtree re-resolves only the modules in sub, propagating inputs along the calls between them
+// within the same round bound resolveAll uses. Modules outside sub keep their resolution, and the
+// bindings they contribute into sub are left as they are, so a call-site pass costs the subtree rather
+// than the workspace.
+func (ws *tfWorkspace) resolveSubtree(ctx context.Context, sub map[string]bool) error {
+	var dirs []string
+	for _, dir := range ws.sortedDirs() {
+		if sub[dir] {
+			dirs = append(dirs, dir)
+		}
+	}
+	for round := 0; round < tfMaxEvalRounds; round++ {
+		for _, dir := range dirs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			m := ws.modules[dir]
+			if err := m.evaluate(ctx, nil); err != nil {
+				return err
+			}
+			for i, blk := range m.calls {
+				child, inputs, ok, err := m.moduleCallInputs(ctx, blk, false)
+				if err != nil {
+					return err
+				}
+				if !ok || !sub[child] {
+					continue
+				}
+				cm, exists := ws.modules[child]
+				if !exists {
+					continue
+				}
+				site := fmt.Sprintf("%s#%d", m.dir, i)
+				if tfBlockCreatesNothing(blk.Body, m.ctx) {
+					// Under the pinned configuration this call creates no instance, so it configures
+					// nothing in the child. The snapshot restores the merged binding afterwards.
+					delete(cm.contributions, site)
+					continue
+				}
+				cm.bindInputsFrom(site, inputs)
+			}
+		}
+	}
+	for _, dir := range dirs {
+		if err := ws.modules[dir].evaluate(ctx, nil); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// usesBucketFacts reports whether any file of the module declares an S3 bucket resource, whose versioning
+// findings are reconciled across the module's files by tfBucketFacts.
+func (m *tfModule) usesBucketFacts() bool {
+	for _, src := range m.sources {
+		if strings.Contains(string(src.data), "aws_s3_bucket") {
+			return true
+		}
+	}
+	return false
+}
+
+// pinInside restricts every module of sub below root to the callers inside sub. The site keys are read
+// from the calls themselves, so a binding that resolveSubtree later removes simply drops out.
+func (ws *tfWorkspace) pinInside(root string, sub map[string]bool) {
+	for dir := range sub {
+		if dir != root {
+			ws.modules[dir].insidePins = map[string]bool{}
+		}
+	}
+	for dir := range sub {
+		m := ws.modules[dir]
+		for i, blk := range m.calls {
+			child, ok := ws.localCallTarget(m, blk)
+			if !ok || child == root || !sub[child] {
+				continue
+			}
+			ws.modules[child].insidePins[fmt.Sprintf("%s#%d", m.dir, i)] = true
+		}
+	}
+}
+
+// localCallTarget returns the workspace module a call's literal local source names.
+func (ws *tfWorkspace) localCallTarget(m *tfModule, blk *hclsyntax.Block) (string, bool) {
+	srcAttr, has := blk.Body.Attributes["source"]
+	if !has {
+		return "", false
+	}
+	sv, d := tfEval(srcAttr.Expr, m.ctx)
+	if d.HasErrors() || !sv.IsWhollyKnown() || sv.Type() != cty.String {
+		return "", false
+	}
+	rel := sv.AsString()
+	if !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	child := path.Clean(path.Join(m.dir, rel))
+	_, exists := ws.modules[child]
+	return child, exists
+}
+
+// liveSubtree is the part of sub the pinned caller actually instantiates: root, and every module reached
+// from it through calls that are not known to create nothing under the pass's resolution.
+func (ws *tfWorkspace) liveSubtree(root string, sub map[string]bool) map[string]bool {
+	out := map[string]bool{root: true}
+	queue := []string{root}
+	for len(queue) > 0 {
+		m := ws.modules[queue[0]]
+		queue = queue[1:]
+		for _, blk := range m.calls {
+			child, ok := ws.localCallTarget(m, blk)
+			if !ok || !sub[child] || out[child] || tfBlockCreatesNothing(blk.Body, m.ctx) {
+				continue
+			}
+			out[child] = true
+			queue = append(queue, child)
+		}
+	}
+	return out
+}
+
+// tfLineSpan is an inclusive range of source lines.
+type tfLineSpan struct{ start, end int }
+
+// tfDisabledSpans returns the line spans of the resource, data and module blocks in src whose count or
+// for_each is known to create no instance under ctx. It is applied only in a call-site pass, where the
+// pinned caller's inputs are the whole configuration: there a resource that caller does not create has no
+// misconfiguration to report. The merged pass never drops anything this way.
+func tfDisabledSpans(src *tfSource, ctx *hcl.EvalContext) []tfLineSpan {
+	if src == nil || src.file == nil {
+		return nil
+	}
+	if src.json {
+		return tfDisabledJSONSpans(src, ctx)
+	}
+	body, ok := src.file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+	var out []tfLineSpan
+	for _, blk := range body.Blocks {
+		switch blk.Type {
+		case "resource", "data", "module":
+		default:
+			continue
+		}
+		if tfBlockCreatesNothing(blk.Body, ctx) {
+			r := blk.Range()
+			out = append(out, tfLineSpan{start: r.Start.Line, end: r.End.Line})
+		}
+	}
+	return out
+}
+
+// tfDisabledJSONSpans is tfDisabledSpans for a .tf.json file. renderTFJSON places a block's header on
+// the line its JSON definition starts and each attribute on its own JSON line, closing the block on the
+// line after the last attribute, so that range covers every finding the block can produce.
+func tfDisabledJSONSpans(src *tfSource, ctx *hcl.EvalContext) []tfLineSpan {
+	content, _, _ := src.file.Body.PartialContent(tfRootSchema)
+	var out []tfLineSpan
+	for _, blk := range content.Blocks {
+		if blk.Type != "resource" && blk.Type != "module" && blk.Type != "data" {
+			continue
+		}
+		attrs, _ := blk.Body.JustAttributes()
+		var count, forEach hcl.Expression
+		end := blk.DefRange.End.Line
+		for name, attr := range attrs {
+			switch name {
+			case "count":
+				count = attr.Expr
+			case "for_each":
+				forEach = attr.Expr
+			}
+			if attr.Range.End.Line > end {
+				end = attr.Range.End.Line
+			}
+		}
+		if tfCreatesNothing(count, forEach, ctx) {
+			out = append(out, tfLineSpan{start: blk.DefRange.Start.Line, end: end + 1})
+		}
+	}
+	return out
+}
+
+// tfDropDisabledIn removes the findings in file rel that sit inside one of the disabled spans.
+func tfDropDisabledIn(in []ports.MisconfigRawFinding, rel string, spans []tfLineSpan) []ports.MisconfigRawFinding {
+	if len(spans) == 0 {
+		return in
+	}
+	out := in[:0]
+	for _, f := range in {
+		drop := false
+		for _, s := range spans {
+			if f.File == rel && f.Line >= s.start && f.Line <= s.end {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // buildTFWorkspace parses every Terraform file, applies variable-file precedence per module, and
@@ -1421,16 +1904,24 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	var out []ports.MisconfigRawFinding
 	var unresolved []string
 	seen := map[string]bool{}
+	baseText := map[string]string{}
+	baseSpans := map[string]tfPolicySpans{}
+	baseRecorded := map[string]bool{}
 	dirs := ws.sortedDirs()
 	for _, dir := range dirs {
 		m := ws.modules[dir]
 		sort.Slice(m.sources, func(i, j int) bool { return m.sources[i].rel < m.sources[j].rel })
 	}
 	// scanPass scans every module under the configuration already resolved into each module's context.
-	scanPass := func() error {
+	// only, when non-nil, limits the pass to those directories; a call-site pass sets it, and it also
+	// drops findings on resources the pinned configuration does not create.
+	scanPass := func(only map[string]bool) error {
 		for _, dir := range dirs {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if only != nil && !only[dir] {
+				continue
 			}
 			m := ws.modules[dir]
 			var facts tfBucketFacts
@@ -1445,16 +1936,58 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 				spans.add(site.file, site.line, site.endLine)
 				batch = append(batch, site.assess()...)
 			}
-			unresolved = append(unresolved, policyUnresolved...)
-			for _, src := range m.sources {
+			if only == nil {
+				unresolved = append(unresolved, policyUnresolved...)
+			}
+			texts := make([]string, len(m.sources))
+			unchanged := only != nil && reflect.DeepEqual(spans, baseSpans[dir])
+			for i, src := range m.sources {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				text, un := lowerTFSource(src, m.ctx)
-				unresolved = append(unresolved, un...)
-				batch = append(batch, scanTerraformText(src.rel, text, &facts, spans)...)
+				texts[i] = text
+				if only == nil {
+					unresolved = append(unresolved, un...)
+				}
+				if base, ok := baseText[src.rel]; !ok || base != text {
+					unchanged = false
+				}
 			}
-			for _, f := range facts.apply(batch) {
+			if only == nil && !baseRecorded[dir] {
+				// The first merged pass is the baseline a call-site pass is compared against.
+				baseRecorded[dir] = true
+				baseSpans[dir] = spans
+				for i, src := range m.sources {
+					baseText[src.rel] = texts[i]
+				}
+			}
+			// A module whose normalized source and policy spans match the baseline yields exactly the
+			// baseline's line findings, which are already recorded, so the line rules are not run again.
+			// Without S3 bucket resources no finding depends on another file of the module, so the same
+			// holds file by file once the spans match.
+			perFile := only != nil && !unchanged && reflect.DeepEqual(spans, baseSpans[dir]) && !m.usesBucketFacts()
+			if !unchanged {
+				for i, src := range m.sources {
+					if perFile && baseText[src.rel] == texts[i] {
+						continue
+					}
+					batch = append(batch, scanTerraformText(src.rel, texts[i], &facts, spans)...)
+				}
+			}
+			batch = facts.apply(batch)
+			// Instances are scanned in every pass. The normalized text says nothing about an instance's
+			// context: an attribute mixing each with a caller's variable stays unresolved in the text
+			// while its instances resolve differently per caller.
+			for _, src := range m.sources {
+				batch = append(batch, ws.scanInstances(src, m.ctx, spans)...)
+			}
+			if only != nil {
+				for _, src := range m.sources {
+					batch = tfDropDisabledIn(batch, src.rel, tfDisabledSpans(src, m.ctx))
+				}
+			}
+			for _, f := range batch {
 				key := fmt.Sprintf("%s|%s|%d", f.RuleID, f.File, f.Line)
 				if seen[key] {
 					continue
@@ -1465,7 +1998,15 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 		}
 		return ctx.Err()
 	}
-	if err := scanPass(); err != nil {
+	if err := scanPass(nil); err != nil {
+		return nil, nil, 0, err
+	}
+	// Default EBS encryption has to hold in every evaluated configuration, so it is read under the base
+	// resolution and again under each variable-file scenario, and only what all of them cover is kept.
+	ebsCovered := ws.ebsDefaultCovered()
+	// The call sites are read from the base resolution, before any variable-file scenario rebinds them.
+	callSites, err := ws.conflictingCallSites(ctx)
+	if err != nil {
 		return nil, nil, 0, err
 	}
 	// Every manually selected variable file is a configuration an operator applies, so each is resolved as
@@ -1488,9 +2029,55 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			if err := ws.resolveAll(ctx, map[string]map[string]cty.Value{dir: sc.vars}); err != nil {
 				return nil, nil, 0, err
 			}
-			if err := scanPass(); err != nil {
+			ebsCovered = tfIntersect(ebsCovered, ws.ebsDefaultCovered(), false)
+			if err := scanPass(nil); err != nil {
 				return nil, nil, 0, err
 			}
+		}
+	}
+	// A module whose callers bind different inputs has no single effective value for those inputs, so the
+	// merged pass above leaves them unknown. Each call site is still a configuration an operator applies:
+	// the module (and the modules it calls) is resolved once per site, pinned to that site's inputs, and
+	// the findings are unioned. A site whose own count or for_each creates no instance is skipped.
+	siteBudget := max(tfMinCallSiteWork, tfCallSiteWorkPerModule*len(ws.modules))
+	if len(callSites) > 0 && budget < tfMaxScenarios {
+		// A variable-file scenario left its own bindings in place; the call-site passes start from the base.
+		if err := ws.resolveAll(ctx, nil); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	// Cheapest first, so the budget evaluates as many configurations as it can and the ones it skips are
+	// the most expensive, not whichever sort last.
+	cost := map[string]int{}
+	for _, cs := range callSites {
+		if _, ok := cost[cs.dir]; !ok {
+			cost[cs.dir] = len(ws.subtree(cs.dir))
+		}
+	}
+	sort.SliceStable(callSites, func(i, j int) bool { return cost[callSites[i].dir] < cost[callSites[j].dir] })
+	for _, cs := range callSites {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, 0, err
+		}
+		sub := ws.subtree(cs.dir)
+		if siteBudget < len(sub) {
+			ws.skippedCallSites = append(ws.skippedCallSites, cs.site+" -> "+cs.dir)
+			continue
+		}
+		siteBudget -= len(sub)
+		saved := ws.snapshotContributions(sub)
+		ws.modules[cs.dir].pinnedSite = cs.site
+		ws.pinInside(cs.dir, sub)
+		err := ws.resolveSubtree(ctx, sub)
+		if err == nil {
+			err = scanPass(ws.liveSubtree(cs.dir, sub))
+		}
+		ws.modules[cs.dir].pinnedSite = ""
+		if err == nil {
+			err = ws.restoreContributions(ctx, sub, saved)
+		}
+		if err != nil {
+			return nil, nil, 0, err
 		}
 	}
 	for _, f := range ws.raw {
@@ -1500,6 +2087,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 		var facts tfBucketFacts
 		out = append(out, facts.apply(scanTerraformText(f.rel, string(f.data), &facts, nil))...)
 	}
+	out = dropEBSDefaultEncrypted(out, ebsCovered)
 	sort.Strings(unresolved)
 	return out, slices.Compact(unresolved), skipped, ctx.Err()
 }

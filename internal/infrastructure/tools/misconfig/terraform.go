@@ -486,6 +486,7 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 			add("terraform-eks-no-logging", "EKS control-plane logging disabled", shared.SeverityLow,
 				"The EKS cluster sets no enabled_cluster_log_types, so control-plane logs (api, audit, authenticator, ...) are not exported to CloudWatch. Enable the relevant log types.")
 		}
+		out = append(out, tfEKSDefaultPublicEndpoint(rel, line, body)...)
 	case "aws_lambda_function":
 		if !has("dead_letter_config") {
 			add("terraform-lambda-no-dlq", "Lambda function has no dead-letter queue", shared.SeverityLow,
@@ -522,7 +523,7 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 				"The aws_s3_bucket_versioning resource does not set status = \"Enabled\" (it is Suspended, Disabled, or unset), so object versions are not retained. Set versioning_configuration { status = \"Enabled\" }.")
 		}
 	case "aws_instance", "aws_launch_template":
-		if !has("metadata_options") || (has("metadata_options") && !strings.Contains(body, "required")) {
+		if tfIMDSv1Reachable(body) {
 			add("terraform-imdsv2-not-required", "IMDSv2 not enforced", shared.SeverityMedium,
 				"The instance does not require IMDSv2 (metadata_options { http_tokens = \"required\" }), leaving the metadata service reachable via the SSRF-prone IMDSv1. Require IMDSv2.")
 		}
@@ -854,4 +855,43 @@ func stripHCLBlockComments(body string) string {
 		out.WriteByte(c)
 	}
 	return out.String()
+}
+
+var (
+	tfHTTPTokens   = regexp.MustCompile(`^http_tokens\s*=\s*(.+)$`)
+	tfHTTPEndpoint = regexp.MustCompile(`^http_endpoint\s*=\s*(.+)$`)
+)
+
+// tfIMDSv1Reachable reports whether an instance or launch template leaves IMDSv1 reachable. No
+// metadata_options block leaves the provider default, which accepts IMDSv1. Inside the block, a
+// disabled endpoint turns the metadata service off, and http_tokens = "required" enforces IMDSv2. A
+// setting that did not resolve to a literal is not judged.
+func tfIMDSv1Reachable(body string) bool {
+	blocks := tfBodySubBlocks(body, "metadata_options")
+	if len(blocks) == 0 {
+		return true
+	}
+	for _, b := range blocks {
+		endpoint, tokens := "", ""
+		for _, l := range tfBlockLines(b.text) {
+			if m := tfHTTPEndpoint.FindStringSubmatch(l); m != nil {
+				endpoint = strings.TrimSpace(m[1])
+			}
+			if m := tfHTTPTokens.FindStringSubmatch(l); m != nil {
+				tokens = strings.TrimSpace(m[1])
+			}
+		}
+		switch {
+		case endpoint == `"disabled"`:
+			continue
+		case endpoint != "" && !tfQuotedValue.MatchString(endpoint):
+			continue // the endpoint did not resolve
+		case tokens == `"required"`:
+			continue
+		case tokens != "" && !tfQuotedValue.MatchString(tokens):
+			continue // the token requirement did not resolve
+		}
+		return true
+	}
+	return false
 }

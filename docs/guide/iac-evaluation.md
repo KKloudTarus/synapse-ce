@@ -44,19 +44,67 @@ taking a `try` fallback that Terraform would not take. Module inputs propagate d
 tree, recorded per call site: one site refining its value across rounds is the same binding
 becoming accurate. Calls compare their effective bindings, including defaults and variable
 files for omitted inputs. An omitted required input is unknown; it never inherits another
-call's override. Different bindings leave the shared module input unresolved rather than
-choosing one instance's value. Before propagation, every explicit input at a known call
-site starts UNKNOWN, so a child's default cannot become a provisional concrete value
-while an overriding input is still travelling down the tree. Omitted inputs still use
-their effective defaults or variable files. Both locals and module propagation are
-bounded at eight rounds: a configuration that needs more is left unresolved rather than
-iterated to a fixpoint. An unresolved declared input stays unknown when forwarded to
-another module, including through `try`: uncertainty is not an evaluation error that
-permits a concrete fallback.
+call's override. Different bindings leave the shared module input unresolved in the merged
+pass rather than choosing one instance's value. A call into the repository root (`source =
+"../.."` from an example) binds the root module like any other child. Before propagation,
+every explicit input at a known call site starts UNKNOWN, so a child's default cannot become
+a provisional concrete value while an overriding input is still travelling down the tree.
+Omitted inputs still use their effective defaults or variable files. Both locals and module
+propagation are bounded at eight rounds: a configuration that needs more is left unresolved
+rather than iterated to a fixpoint. An unresolved declared input stays unknown when
+forwarded to another module, including through `try`: uncertainty is not an evaluation
+error that permits a concrete fallback.
 Resource and other external references the evaluation context cannot resolve also stay
 UNKNOWN before expression evaluation, including inside `try`; a scanner limitation
 must not activate a Terraform fallback or a child default.
 Caller cancellation stops resolution and the remaining variable-file scenarios.
+
+A module whose callers disagree on at least one input is then evaluated once per call site:
+the module and the local modules it calls are resolved with only that caller's inputs, and
+the findings are unioned with the merged pass, because each caller is a configuration an
+operator applies. A call whose own `count` is 0 or `for_each` is empty is skipped, and in a
+call-site pass a resource whose `count` or `for_each` creates nothing reports nothing. The
+merged pass never drops a finding this way. A nested call that creates nothing under the pinned
+caller binds nothing into its child. A pinned caller does not apply the child's own
+`terraform.tfvars`, which Terraform loads for the root module only. The repository root, when
+something calls it, gets one more pass at its own defaults and variable files, because a module
+repository's root is also applied directly. A file or `.tf.json` resource whose own `count`
+or `for_each` creates nothing under the pinned caller reports nothing in that pass. Every module
+below the pinned one takes its inputs only from callers inside that pass, so a module that is
+also reached directly from another root is still evaluated as part of the pinned caller's
+configuration, and a module the pinned caller does not instantiate is not scanned in its pass.
+
+Callers that bind identical inputs share one pass. The passes are bounded by work rather than
+by number: each costs the size of the subtree it re-resolves, and the workspace may spend 32
+module evaluations per module it holds, at least 256. Three environments calling 25 modules
+each fit comfortably. Passes run cheapest first, and every site past the bound is named in the
+coverage note. A pass skips the line rules for any file whose normalized text matches the
+merged pass; `for_each` instances are evaluated in every pass regardless, because an instance
+can read a caller's input that the normalized text leaves unresolved.
+
+A variable's resolved value is converted to its declared `type` before anything reads it, so a
+`set(string)` written as a list default is a set, and `toset` and `tomap` are available. A value
+that does not convert is left as written. `optional()` attribute defaults are not applied.
+
+A resource or data block whose `for_each` resolves to a known map or set is also evaluated per
+instance: the block is lowered with `each.key` and `each.value` bound to that instance, so an
+attribute such as `cidr_ipv4 = try(each.value.cidr_ipv4, null)` reads the entry's value with
+the resource's own type and direction, and an entry the resource never reads produces
+nothing. `each` is bound only there; anywhere else it stays unknown, including inside `try`.
+An instance finding names its key. At most 256 instances are read for one block and 4096
+instance evaluations run across the workspace, every pass counted; a block past either bound
+keeps its merged reading and is reported as a coverage gap. A `module` block's own `for_each`
+is not evaluated per instance.
+
+`aws_ebs_encryption_by_default` is recorded per configuration, a root module together with
+the local modules it instantiates. A directory's `terraform-ebs-unencrypted` and
+`terraform-instance-volume-unencrypted` findings are dropped only when every root that may
+instantiate it certainly enables the setting, and only when that holds under the base
+resolution and under every variable-file scenario. "Certainly" means the resource and every
+module call on the path to it are known to create an instance, and `enabled` is true or unset
+(the provider default). An explicit `false`, an unresolved value, or a `count` or `for_each`
+that is unknown or empty enables nothing, and a shared module also called from a root without
+the setting keeps its findings.
 
 Functions are a fixed, pure allowlist (`concat`, `slice`, `merge`, `jsonencode`,
 `lookup`, and the other value transformations). None reads a file, a provider, the
@@ -117,8 +165,10 @@ than about an expression nobody evaluated.
 ## Terraform: what stays unknown
 
 Everything else is unknown: a `data` source other than `aws_iam_policy_document`, another
-resource's attribute, `count`/`each`/`path`, an undeclared variable, a module whose source
-is not a local directory, and a variable a parent binds differently at two call sites.
+resource's attribute, `count`/`path`, an undeclared variable, a module whose source
+is not a local directory, and, in the merged pass, a variable a parent binds differently at
+two call sites (each of those sites is evaluated in its own pass, above), and `each` outside
+a resolved `for_each` instance.
 
 An unknown attribute keeps its source text, so a rule can match only what was literally
 written. Unknown values are never guessed, so evaluation can turn a missed finding into a
