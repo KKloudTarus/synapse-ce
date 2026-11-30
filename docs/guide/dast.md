@@ -1,0 +1,187 @@
+# DAST scanning
+
+Synapse runs two first-party DAST suites against a web target inside an engagement. The passive
+suite reads responses the crawler already fetched. The active suite sends a fixed set of benign
+payloads into the parameters the crawler discovered. Both run in `synapse-dast-helper`, never in the
+API process, and both start only after a human approves the exact scan configuration.
+
+## Passive checks
+
+The passive suite evaluates crawl observations and sends no extra request.
+
+| Check | CWE | Fires when |
+| --- | --- | --- |
+| `security-headers` | CWE-693 | A response with captured headers has no `Strict-Transport-Security`. |
+| `cookie-security-flags` | CWE-614 | A `Set-Cookie` lacks `Secure`, `HttpOnly`, or `SameSite`. |
+| `sensitive-public-artifact` | CWE-200 | A served, nonempty source map or `/.well-known/` artifact matches its signature. |
+| `auth-configured-weakness` | CWE-287 | The configured `synapse-auth-weakness` marker appears in a body or header. |
+
+Select a subset with `selected_check_ids`. An empty list runs all four.
+
+## Active checks
+
+The active suite is selected with the `active` object of the scan request. Each check replaces one
+parameter at a time and leaves every other field at its crawled value.
+
+| Check | CWE | Payloads | Confirmed when | Probes per parameter |
+| --- | --- | --- | --- | --- |
+| `xss-reflected` | CWE-79 | `'"><sx<marker>>`, an element named after a unique marker, with no attribute and no script | The response is `text/html` or `application/xhtml+xml` and the HTML tokenizer emits `sx<marker>` as an element. A reflection inside a comment, `textarea`, `title`, or an attribute value does not count. | 1 |
+| `sqli-error` | CWE-89 | The crawled value followed by `'`, then by `"` | A MySQL, PostgreSQL, SQL Server, Oracle, SQLite, or `SQLSTATE[...]` error signature appears that the baseline response does not contain. | 2 |
+| `sqli-boolean` | CWE-89 | `' AND '7'='7` / `' AND '7'='8`, then `' AND 'x'='x` / `' AND 'x'='y`. A numeric value first tries ` AND 7=7` / ` AND 7=8` and ` AND 3=3` / ` AND 3=4`. | Two identical baselines, both true conditions reproduce the baseline, and both false conditions change it. Reflections of the injected value are removed before comparing. | up to 8 |
+| `path-traversal` | CWE-22 | `../` repeated to `/etc/os-release`, `/etc/os-release`, and `..\` repeated to `windows\win.ini` | The response carries the `ID=` and `NAME=` lines of `os-release`, or the `[fonts]` and `[extensions]` sections of `win.ini`, and the baseline does not. | up to 3 |
+| `open-redirect` | CWE-601 | `https://<marker>.invalid/` and `//<marker>.invalid/` | A 3xx response has a `Location` whose host is `<marker>.invalid`. | up to 2 |
+| `ssti-arithmetic` | CWE-1336 | `<marker>{{A*B}}<marker>`, then `${A*B}`, `<%= A*B %>`, and `#{A*B}` forms, with two random three-digit factors | The response contains `<marker><A*B><marker>` and the baseline does not. | up to 4 |
+
+`path-traversal` runs only on parameters whose name or value looks like a file reference.
+`open-redirect` runs only on parameters whose name or value looks like a URL or path. The marker is
+`syn` followed by 12 hex characters. Each check run on a parameter draws a new marker, so a
+reflection is attributed to the parameter and check that caused it.
+
+The suite never sends a time-based payload, a stacked query, a `UNION`, or a data-extraction
+query. It reads no file beyond the two release-metadata signatures, and the evidence keeps only the
+matched signature lines. `.invalid` is reserved by RFC 6761 and never resolves. The helper never
+follows a redirect.
+
+### Insertion points
+
+The helper derives insertion points from the crawl it just ran:
+
+- query parameters of every same-origin `GET` URL in the crawl surface;
+- fields of every same-origin `GET` form in a crawled page;
+- fields of every same-origin `POST` form, only when `submit_post_forms` is `true`.
+
+A field is sent unchanged and never probed when it is a password input, or when its name contains
+`csrf`, `xsrf`, `token`, `secret`, `passw`, `session`, `auth`, `signature`, `apikey`, `api_key`,
+`nonce`, `otp`, `reset`, or `verification`, ends in `key`, or is `sid`, `sig`, `code`, or `state`.
+A path in the session `deny_paths` is skipped, as is a path with a `logout`, `signout`, `delete`,
+`purge`, `destroy`, or `remove` segment (a `;jsessionid=` path parameter does not hide one). The
+active phase also skips segments that commonly change state: `deactivate`, `disable`,
+`unsubscribe`, `cancel`, `close`, `clear`, `reset`, `revoke`, `transfer`, `pay`, `payment`,
+`checkout`, `order`, `invite`, `send`, `email`, `password`, `approve`, `reject`, `archive`, `import`,
+and `upload`. A request shape whose encoded fields exceed 2048 bytes is skipped. At most 256
+insertion points are tested. Forms are read from the first 4 KiB of each crawled page, which is what
+the crawl keeps.
+
+`submit_post_forms` replays each discovered POST form with its crawled field values, including a
+valid anti-forgery token, once per probe. Enable it only against a test account and data you can
+restore.
+
+### Bounds
+
+A scan configuration may lower each bound. A value above the ceiling is rejected at proposal time.
+
+| Field | Default | Ceiling |
+| --- | --- | --- |
+| `max_requests` (whole active phase) | 400 | 2000 |
+| `max_requests_per_parameter` | 24 | 32 |
+| `max_response_bytes` (read per response) | 65536 | 262144 |
+| `request_timeout` | `10s` | `30s` |
+| `wall_clock` | `10m`, or a third of `SYNAPSE_DAST_MAX_WALL_CLOCK` when lower | crawl plus active plus a margin of `min(1m, SYNAPSE_DAST_MAX_WALL_CLOCK/10)` must fit in `SYNAPSE_DAST_MAX_WALL_CLOCK` |
+
+The request rate is the scan's `rate_per_sec`, capped by `SYNAPSE_DAST_RATE_PER_SEC`. The baseline
+request of each request shape, and the repeated baseline of `sqli-boolean`, count against
+`max_requests` only. Each check stops on its first
+confirmation for a request shape, so a page with three vulnerable parameters yields one finding per
+check. The phase stops at 64 findings. A phase that stops early reports `incomplete` with a reason
+(`request_budget`, `request_not_authorized`, `request_failed`, `wall_clock`, `crawl_incomplete`) and
+keeps the proofs it already has. A crawl that stops at its page, request, or wall-clock budget is
+still probed, over the requests it reached. A crawl that lost its session or was refused is not, and
+the phase reports `crawl_incomplete`.
+
+## Running a scan
+
+```http
+POST /api/v1/engagements/{id}/dast/proposals
+{
+  "target": "https://app.example",
+  "session": {
+    "scheme": "bearer",
+    "credentials": [{"name": "token", "reference": "app-token"}],
+    "login_request": {"method": "GET", "path": "/"},
+    "check_request": {"method": "GET", "path": "/account"},
+    "success": {"status_code": 200},
+    "deny_paths": ["/admin"]
+  },
+  "crawler": {"seeds": [{"Method": "GET", "URL": "https://app.example/"}], "max_depth": 3},
+  "active": {
+    "check_ids": ["xss-reflected", "sqli-error", "sqli-boolean", "path-traversal", "open-redirect", "ssti-arithmetic"],
+    "max_requests": 300,
+    "max_requests_per_parameter": 16,
+    "submit_post_forms": false
+  }
+}
+```
+
+The response is the pending approval. A different user decides it with
+`POST /api/v1/engagements/{id}/dast/approvals/{aid}/decide`. The operator then sends the same body to
+`POST /api/v1/engagements/{id}/dast/proposals/{aid}/run`. A body that differs in any field produces a
+different configuration digest and is refused. Credentials are vault references; a request carrying a
+`{{secret:...}}` placeholder or a plaintext value is rejected.
+
+The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
+proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
+
+## Governance
+
+Each guard below is enforced in code and covered by a test.
+
+- **Approval.** A configuration with `active` becomes a `run_active_dast` / `dast_active.scan` action
+  with `RiskIntrusive`. Intrusive actions are never auto-approved, in any approval mode. The proposer
+  is recorded in the persisted approval's session ID. The DAST decide route refuses a self-approval,
+  and the run refuses an approval its proposer decided, whichever route recorded it. The approval
+  rationale lists the selected checks, the request budgets, and whether POST forms are submitted. The
+  approval argv binds the SHA-256 of the canonical configuration, and the run refuses an approval
+  whose tool, action, risk, or digest differs. A passive-scan approval cannot run an active scan. The
+  approval is single-use, and its consumption is sealed as `agent_approval_consumed`.
+- **Scope and authorization window.** The safety gate authorizes the target against engagement
+  scope, the authorization window, and the rules of engagement when the run is admitted. Active
+  scans have their own rules-of-engagement tool class, `dast_active`, so an engagement whose
+  `allowed_tool_classes` lists only `dast` permits passive scans and refuses active ones. The session
+  service authorizes it again immediately before the helper starts (`phase=active_preflight`). The
+  helper then asks the parent to authorize every request, including each active probe, over a pipe
+  separate from its input; the parent runs the same execution guard. A refusal stops the phase. Every
+  decision, allowed or denied, is written to the audit log.
+- **Origin.** The helper probes only the crawl origin. It refuses any probe whose host differs, or
+  whose path is denied, before the request exists. Cross-origin forms are never insertion points.
+- **Execution.** The helper runs as an argv-only tool through the sandbox runner with the
+  engagement's egress policy. Credentials reach it only as `SYNAPSE_DAST_SECRET_*` placeholders that
+  the sandbox vault resolves.
+- **Redaction.** Before any excerpt is cut, the helper redacts the whole response: `key=value`
+  secrets (`authorization`, `cookie`, `token`, `secret`, `password`, `session`), its own credential
+  values in raw, base64, and hex forms (`internal/platform/redact`), and URL userinfo. Any crawled
+  field value of eight bytes or more that the page echoes is replaced with `[ORIGINAL]`. In the
+  recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
+  `[ORIGINAL]`, so a payload built from it reads `[ORIGINAL]'`. The workflow refuses to seal a proof
+  that still carries URL credentials or a malformed endpoint or parameter name. The session evidence
+  record keeps only the active phase's counts; proofs are sealed one by one after those checks.
+- **Evidence.** Each proof is sealed as `dast_active_proof` by `system:dast-engine`, and the active
+  summary as `dast_active_proofs` by the approver. Both enter the engagement's hash-chained evidence.
+- **Judgments.** Each sealed proof becomes a proposed `CapDAST` judgment from `system:dast-engine`.
+  The verifier, `system:dast-verifier`, reloads the sealed record and re-derives the check's
+  predicate from it: the hash, the closed payload template, the parameter the payload was sent in,
+  the redaction of sibling values, and the check-specific condition. Only a proof that passes is
+  confirmed through `dastverifier`. A proof that fails stays a proposed judgment and never projects to
+  a finding. The proposer never confirms its own claim. The verifier checks the sealed record for
+  consistency; it does not replay the request, so a compromised helper could still forge a
+  self-consistent proof.
+- **Production.** ADR 0008 refuses DAST execution in production until it has an authoritative
+  aggregate and an independent egress-policy branch. The suite needs `SYNAPSE_DAST_ACTIVE_ENABLED=true`
+  and an explicitly non-production `SYNAPSE_ENV`; production composition refuses it even with the
+  opt-in (`Config.DASTActiveChecksAllowed`). Production APIs are also dispatch-only, so the scan routes
+  are not registered there. The helper's egress execution kind, `dast-session`, has no branch in the
+  egress grant issuer, so a native worker cannot obtain a grant for it either. With the opt-in, a
+  `SYNAPSE_ENV` of `development`, `dev`, `local`, `test`, or `ci` enables the suite when the sandbox
+  can enforce egress.
+
+## Limits
+
+- The verifier re-evaluates the sealed evidence. It does not replay the request against the target.
+- The helper does not re-check session liveness during the active phase. An expired session turns
+  probes into unauthenticated requests, which can hide findings and cannot create them.
+- Stored and DOM-based XSS, blind or time-based SQL injection, and out-of-band checks are out of scope.
+- A form deeper than the first 4 KiB of its page is not discovered.
+- The dashboard has no control for the active suite yet. Use the API.
+- Production execution needs an issuer branch for DAST sessions in the egress grant authority. Until
+  that ships, the suite runs only in non-production.
+
+Next: [Security model](security.md)

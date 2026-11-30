@@ -104,6 +104,7 @@ nav:
       - CLI: cli.md
       - Scan coverage: scan-coverage.md
       - Infrastructure-as-code evaluation: iac-evaluation.md
+      - DAST scanning: dast.md
       - MCP integration: mcp-integration.md
       - CI/CD integrations: integrations.md
       - Ticketing foundation: ticketing-foundation.md

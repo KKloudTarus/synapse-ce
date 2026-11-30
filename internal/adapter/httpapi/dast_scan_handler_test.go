@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -37,6 +38,35 @@ func TestDASTScanHandlerRejectsSecretsAndUnknownFields(t *testing.T) {
 		rt.proposeDASTScan(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestDASTScanHandlerMapsActiveChecks(t *testing.T) {
+	scan := &recordingDASTScan{}
+	rt := &Router{log: discardLog()}
+	rt.SetDASTScan(scan)
+	body := `{"target":"https://app.test","crawler":{},"active":{"check_ids":["xss-reflected","sqli-error"],"max_requests":50,"max_requests_per_parameter":8,"max_response_bytes":4096,"request_timeout":"5s","wall_clock":"2m","submit_post_forms":true}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/engagements/e/dast/proposals", strings.NewReader(body))
+	req.SetPathValue("id", "e")
+	req = req.WithContext(context.WithValue(req.Context(), principalKey, Principal{ID: "alice"}))
+	rec := httptest.NewRecorder()
+	rt.proposeDASTScan(rec, req)
+	active := scan.proposed.Active
+	if rec.Code != http.StatusAccepted || active == nil || len(active.CheckIDs) != 2 || active.MaxRequests != 50 || active.MaxRequestsPerParameter != 8 ||
+		active.MaxResponseBytes != 4096 || active.RequestTimeout != 5*time.Second || active.WallClock != 2*time.Minute || !active.SubmitPostForms {
+		t.Fatalf("status=%d active=%+v", rec.Code, active)
+	}
+	for _, bad := range []string{
+		`{"target":"https://app.test","active":{"check_ids":["xss-reflected"],"request_timeout":"soon"}}`,
+		`{"target":"https://app.test","active":{"check_ids":["xss-reflected"],"payloads":["<script>"]}}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/engagements/e/dast/proposals", strings.NewReader(bad))
+		req.SetPathValue("id", "e")
+		rec := httptest.NewRecorder()
+		rt.proposeDASTScan(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s status=%d", bad, rec.Code)
 		}
 	}
 }

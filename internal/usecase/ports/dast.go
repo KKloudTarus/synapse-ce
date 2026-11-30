@@ -45,6 +45,7 @@ type DASTPlan struct {
 	Session             dastsession.Config    `json:"session"`
 	Requests            []dastsurface.Request `json:"requests"`
 	Crawl               *DASTCrawlPlan        `json:"crawl,omitempty"`
+	Active              *DASTActivePlan       `json:"active,omitempty"`
 	RatePerSec          int                   `json:"rate_per_sec"`
 	Concurrency         int                   `json:"concurrency"`
 	EngagementID        shared.ID             `json:"-"`
@@ -77,6 +78,7 @@ type DASTOutcome struct {
 	Coverage     dastsurface.Coverage `json:"coverage"`
 	Incomplete   bool                 `json:"incomplete"`
 	Reason       string               `json:"reason,omitempty"`
+	Active       *DASTActiveOutcome   `json:"active,omitempty"`
 }
 
 // DASTFinding is a deterministic passive-check finding, kept at the use-case boundary.

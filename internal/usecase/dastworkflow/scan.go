@@ -69,6 +69,9 @@ type ScanConfig struct {
 	RatePerSec       int                `json:"rate_per_sec"`
 	Concurrency      int                `json:"concurrency"`
 	SelectedCheckIDs []string           `json:"selected_check_ids,omitempty"`
+	// Active selects the active check suite. It is omitted from the canonical form when nil, so
+	// passive configurations keep the digests their approvals already bind.
+	Active *ports.DASTActivePlan `json:"active,omitempty"`
 }
 
 type ScanResult struct {
@@ -78,6 +81,7 @@ type ScanResult struct {
 	Incomplete bool                 `json:"incomplete"`
 	Reason     string               `json:"reason,omitempty"`
 	Proofs     []ports.DASTProof    `json:"proofs"`
+	Active     *ActiveScanResult    `json:"active,omitempty"`
 }
 
 func (c ScanConfig) canonical(ceilings ScanCeilings) ([]byte, error) {
@@ -130,6 +134,13 @@ func (c ScanConfig) canonical(ceilings ScanCeilings) ([]byte, error) {
 		seen[id] = struct{}{}
 	}
 	sort.Strings(c.SelectedCheckIDs)
+	if c.Active != nil {
+		active, err := canonicalActive(*c.Active, c.Limits.WallClock, ceilings)
+		if err != nil {
+			return nil, err
+		}
+		c.Active = &active
+	}
 	return json.Marshal(c)
 }
 
@@ -162,6 +173,19 @@ func (s *Service) normalizeScanConfig(config ScanConfig) ScanConfig {
 	if config.Limits.Requests == 0 {
 		config.Limits.Requests = s.ceilings.Limits.Requests
 	}
+	if config.Active != nil {
+		active := *config.Active
+		if active.WallClock == 0 {
+			active.WallClock = min(ports.DefaultDASTActiveWallClock, s.ceilings.Limits.WallClock/3)
+		}
+		active = activeDefaults(active)
+		// The helper runs the crawl and the active phase under one process timeout, so a defaulted
+		// crawl budget leaves room for the active phase and for login and result encoding.
+		if config.Limits.WallClock == 0 {
+			config.Limits.WallClock = s.ceilings.Limits.WallClock - active.WallClock - activeMargin(s.ceilings.Limits.WallClock)
+		}
+		config.Active = &active
+	}
 	if config.Limits.WallClock == 0 {
 		config.Limits.WallClock = s.ceilings.Limits.WallClock
 	}
@@ -177,11 +201,19 @@ func (s *Service) ProposeScan(ctx context.Context, actor string, engagementID sh
 	if err != nil {
 		return Proposal{}, err
 	}
+	if config.Active != nil && s.activeSession == nil {
+		return Proposal{}, ErrActiveUnavailable
+	}
 	digest := sha256.Sum256(canonical)
 	encoded := hex.EncodeToString(digest[:])
-	p := agent.ProposedAction{ID: s.ids.NewID(), SessionID: shared.ID("dast-scan:" + encoded), EngagementID: engagementID,
-		Tool: ToolAuthenticatedScan, Action: ActionAuthenticatedScan, Target: engagement.Target{Kind: engagement.TargetURL, Value: config.Target},
-		Argv: []string{s.helperBin, "run", "--config-sha256=" + encoded}, Risk: agent.RiskIntrusive, Rationale: "authenticated DAST scan", ProposedAt: s.clock.Now()}
+	tool, action, rationale := scanApproval(config)
+	session := shared.ID("dast-scan:" + encoded)
+	if config.Active != nil {
+		session = activeSessionID(encoded, actor)
+	}
+	p := agent.ProposedAction{ID: s.ids.NewID(), SessionID: session, EngagementID: engagementID,
+		Tool: tool, Action: action, Target: engagement.Target{Kind: engagement.TargetURL, Value: config.Target},
+		Argv: []string{s.helperBin, "run", "--config-sha256=" + encoded}, Risk: agent.RiskIntrusive, Rationale: rationale, ProposedAt: s.clock.Now()}
 	_, err = s.gate.Admit(ctx, p, actor)
 	if err != nil && !errors.Is(err, safety.ErrPendingApproval) {
 		return Proposal{}, err
@@ -197,6 +229,9 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if s.session == nil {
 		return ScanResult{}, fmt.Errorf("%w: DAST scan workflow is unavailable", shared.ErrNotFound)
 	}
+	if config.Active != nil && s.activeSession == nil {
+		return ScanResult{}, ErrActiveUnavailable
+	}
 	config = s.normalizeScanConfig(config)
 	canonical, err := config.canonical(s.ceilings)
 	if err != nil {
@@ -204,11 +239,23 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	}
 	digest := sha256.Sum256(canonical)
 	encoded := hex.EncodeToString(digest[:])
-	p, _, err := s.store.Get(ctx, actionID)
+	p, decision, err := s.store.Get(ctx, actionID)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	if p.EngagementID != engagementID || p.Tool != ToolAuthenticatedScan || p.Action != ActionAuthenticatedScan || len(p.Argv) != 3 || p.Argv[0] != s.helperBin || p.Argv[1] != "run" || subtle.ConstantTimeCompare([]byte(p.Argv[2]), []byte("--config-sha256="+encoded)) != 1 {
+	tool, action, _ := scanApproval(config)
+	if config.Active != nil {
+		// The approval may have been decided through any route that reaches the shared approval
+		// service, so separation of duties is enforced here, where the scan executes.
+		proposer, ok := activeProposer(p.SessionID)
+		if !ok || p.SessionID != activeSessionID(encoded, proposer) {
+			return ScanResult{}, fmt.Errorf("%w: approval was not proposed as this active DAST scan", shared.ErrValidation)
+		}
+		if decision.State == agent.ApprovalApproved && decision.DecidedBy == proposer {
+			return ScanResult{}, fmt.Errorf("%w: an active DAST scan must be approved by someone other than its proposer", shared.ErrForbidden)
+		}
+	}
+	if p.EngagementID != engagementID || p.Tool != tool || p.Action != action || p.Risk != agent.RiskIntrusive || len(p.Argv) != 3 || p.Argv[0] != s.helperBin || p.Argv[1] != "run" || subtle.ConstantTimeCompare([]byte(p.Argv[2]), []byte("--config-sha256="+encoded)) != 1 {
 		return ScanResult{}, fmt.Errorf("%w: DAST approval does not bind this scan configuration", shared.ErrValidation)
 	}
 	admitted, err := s.gate.Admit(ctx, p, actor)
@@ -218,12 +265,28 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if err := s.consume(ctx, engagementID, actionID, actor); err != nil {
 		return ScanResult{}, err
 	}
-	result, err := s.session.CrawlWithRate(ctx, admitted, p.Argv[0], encoded, config.Session, config.Crawler, config.Limits, config.RatePerSec, config.Concurrency)
+	var result dastcrawl.Result
+	var active ports.DASTActiveOutcome
+	if config.Active != nil {
+		result, active, err = s.activeSession.CrawlAndProbe(ctx, admitted, p.Argv[0], encoded, config.Session, config.Crawler, config.Limits, config.RatePerSec, config.Concurrency, *config.Active)
+	} else {
+		result, err = s.session.CrawlWithRate(ctx, admitted, p.Argv[0], encoded, config.Session, config.Crawler, config.Limits, config.RatePerSec, config.Concurrency)
+	}
 	if err != nil {
 		return ScanResult{}, err
 	}
 	if result.Incomplete {
-		return ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Incomplete: true, Reason: result.Reason}, nil
+		out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Incomplete: true, Reason: result.Reason}
+		if config.Active != nil {
+			// Active proofs from a budget-limited crawl are still confirmations on approved,
+			// authorized requests. Passive checks keep their rule: no claim from a partial crawl.
+			activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
+			if err != nil {
+				return ScanResult{}, err
+			}
+			out.Active = &activeResult
+		}
+		return out, nil
 	}
 	findings, err := s.evaluator.Evaluate(result.Observations, config.SelectedCheckIDs)
 	if err != nil {
@@ -239,9 +302,12 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		if err != nil {
 			return ScanResult{}, fmt.Errorf("seal DAST proof: %w", err)
 		}
-		sealedProof, err := s.evidence.Get(ctx, engagementID, proofEvidence.ID)
+		sealedProof, found, err := s.evidence.LookupSealedByID(ctx, engagementID, proofEvidence.ID)
 		if err != nil {
 			return ScanResult{}, fmt.Errorf("load sealed DAST proof: %w", err)
+		}
+		if !found {
+			return ScanResult{}, fmt.Errorf("%w: sealed DAST proof %s", shared.ErrNotFound, proofEvidence.ID)
 		}
 		var verifierProof ports.DASTProof
 		if err := json.Unmarshal(sealedProof.Content, &verifierProof); err != nil {
@@ -274,5 +340,13 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy()); err != nil {
 		return ScanResult{}, fmt.Errorf("seal DAST proofs: %w", err)
 	}
-	return ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs}, nil
+	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs}
+	if config.Active != nil {
+		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
+		if err != nil {
+			return ScanResult{}, err
+		}
+		out.Active = &activeResult
+	}
+	return out, nil
 }

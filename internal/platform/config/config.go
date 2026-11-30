@@ -248,6 +248,9 @@ type Config struct {
 	DASTMaxPages     int
 	DASTMaxRequests  int
 	DASTMaxWallClock time.Duration
+	// DASTActiveEnabled opts a non-production process into the active DAST check suite
+	// (SYNAPSE_DAST_ACTIVE_ENABLED). Production ignores it.
+	DASTActiveEnabled bool
 	// VaultMasterKey is the AES-256 master key for the credential vault: 64 hex
 	// chars or base64 of 32 bytes. Empty = an ephemeral key (dev only; stored secrets do
 	// not survive restart). Required in production. Never logged.
@@ -1015,6 +1018,7 @@ func Load() Config {
 		SandboxMemMax:                int64(getint("SYNAPSE_SANDBOX_MEM_MAX", 512<<20)),
 		SandboxPidsMax:               getint("SYNAPSE_SANDBOX_PIDS_MAX", 256),
 		DASTHelperBin:                getenv("SYNAPSE_DAST_HELPER_BIN", "synapse-dast-helper"),
+		DASTActiveEnabled:            getbool("SYNAPSE_DAST_ACTIVE_ENABLED", false),
 		DASTMaxReauth:                maxReauth,
 		DASTRatePerSec:               ratePerSec,
 		DASTConcurrency:              concurrency,
@@ -1399,6 +1403,12 @@ func boundedNonNegative(value, max int) int {
 	}
 	return value
 }
+
+// DASTActiveChecksAllowed reports whether a process may compose the active DAST check suite.
+// It needs the explicit SYNAPSE_DAST_ACTIVE_ENABLED opt-in. ADR 0008 refuses DAST execution in
+// production until it has an authoritative aggregate and an independent egress-policy branch, so a
+// production environment refuses the suite even when the opt-in is set.
+func (c Config) DASTActiveChecksAllowed() bool { return c.DASTActiveEnabled && !c.IsProduction() }
 
 // IsProduction reports whether this is a production-grade deployment, in which the
 // security gates (credential-vault master key, evidence/audit chain-head signing,

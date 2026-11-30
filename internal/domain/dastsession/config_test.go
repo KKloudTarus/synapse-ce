@@ -74,3 +74,15 @@ func TestConfigDeniesPath(t *testing.T) {
 		}
 	}
 }
+
+func TestDeniesPathSeesThroughPathParameters(t *testing.T) {
+	c := Config{}
+	for _, p := range []string{"/account/delete;jsessionid=ABC", "/logout;x=1", "/a/Delete;v=2/b"} {
+		if !c.DeniesPath(p) {
+			t.Errorf("%s not denied", p)
+		}
+	}
+	if c.DeniesPath("/account/settings;jsessionid=ABC") {
+		t.Error("benign path parameter denied")
+	}
+}

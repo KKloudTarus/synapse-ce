@@ -634,6 +634,7 @@ split deployments cannot suppress another profile's maintenance. See
 | `SYNAPSE_DAST_MAX_PAGES` | `2000` | Maximum pages crawled. |
 | `SYNAPSE_DAST_MAX_WALL_CLOCK` | `30m` | Maximum crawl wall-clock. |
 | `SYNAPSE_DAST_HELPER_BIN` | `synapse-dast-helper` | Sandboxed DAST helper binary. |
+| `SYNAPSE_DAST_ACTIVE_ENABLED` | `false` | Opts a non-production API into the active DAST check suite. Production refuses the suite even when set (ADR 0008). See [DAST scanning](dast.md). |
 
 Engagement authorization-window notices use each rule's `lead_time_seconds`.
 Only draft or active standalone engagements with the selected future authorization

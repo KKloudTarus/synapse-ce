@@ -12,6 +12,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/approval"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
+	dastworkflowuc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/orchestrator"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -261,6 +263,14 @@ func (rt *Router) listAgentApprovals(w http.ResponseWriter, r *http.Request) {
 // by the route's PermReview gate: a machine role (mcp/agent) is granted nothing in the RBAC matrix,
 // so it can never approve agent actions – the invariant holds the moment such a service principal
 // is introduced.
+func isDASTApproval(p agent.ProposedAction) bool {
+	switch p.Tool {
+	case dastrunner.ToolRunDASTVerifier, dastworkflowuc.ToolAuthenticatedScan, dastworkflowuc.ToolActiveScan:
+		return true
+	}
+	return false
+}
+
 func (rt *Router) decideAgentApproval(w http.ResponseWriter, r *http.Request) {
 	engID := r.PathValue("id")
 	actionID := shared.ID(r.PathValue("aid"))
@@ -277,7 +287,9 @@ func (rt *Router) decideAgentApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	if prop.EngagementID.String() != engID {
+	if prop.EngagementID.String() != engID || isDASTApproval(prop) {
+		// DAST approvals share the approval store but are decided on the DAST route, which owns
+		// their separation-of-duties rule and has no agent session to resume.
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "approval not found for this engagement"})
 		return
 	}
