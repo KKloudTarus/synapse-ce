@@ -144,9 +144,31 @@ start with their runtime credential. A shipped migration is never edited. A new 
 
 Production rollouts are migrate-first and migrations must be backward-compatible and phased: apply the
 schema expansion before deploying binaries that use it, and defer destructive changes until every older
-binary is gone. The API remains live but reports stale schema through `/readyz`; workers and the MCP
-server refuse startup on stale schema because they have no readiness endpoint to withdraw. Readiness
+binary is gone. The API remains live but reports stale schema through `/readyz`. A worker claims nothing
+on stale schema: it waits up to `SYNAPSE_WORKER_DB_WAIT_TIMEOUT` and then exits with status 75. The MCP
+server refuses startup, because it has no readiness endpoint to withdraw. Readiness
 accepts only an applied database migration newer than the binary's embedded maximum, which permits
 that migrate-first overlap while rejecting a missing, down, or divergent required migration.
+
+With `SYNAPSE_PROJECT_SOURCE_STORE=object`, a worker scan uploads its captured source to the object store
+first. It then commits the analysis, projections, audit entry, scan terminal state and queue terminal state in one tenant transaction that
+requires the current claim fence and an unexpired lease. A worker whose claim was reclaimed cannot
+finalize. Each analysis records the backend that holds its source, and readers never fall back from the
+object store to the filesystem.
+
+## Production topology
+
+Production runs three process groups on two planes (#1559):
+
+| Group | Plane | Artifact | Owns |
+| --- | --- | --- | --- |
+| API | Kubernetes | control image | admission, queries, dispatch, the grant authority, startup barriers and per-replica loops |
+| Control worker (`SYNAPSE_WORKER_PROFILE=control`) | Kubernetes | control image | every data-only queue kind; its leader runs every singleton under `SYNAPSE_SINGLETON_OWNER=control` |
+| Execution worker (`SYNAPSE_WORKER_PROFILE=execution`) | native EC2 hosts | worker package | the tool-running kinds, behind the launch gate, the drain contract and the Auto Scaling lifecycle hooks |
+
+The migration Job runs from the control image and is the only workload with the owner credential. An API
+with live response execution keeps its periodic response loop. [Background ownership](background-ownership.md)
+lists every owner, [deployment](deployment.md) the packaging and host lifecycle, and
+[topology cutover](topology-cutover.md) the move from the legacy layout.
 
 Next: [Deployment](deployment.md)
