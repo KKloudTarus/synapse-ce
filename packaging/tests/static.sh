@@ -111,8 +111,8 @@ grep -Fq 'src: ./dist/worker-tool-hashes' packaging/nfpm-worker.yaml
 grep -Fq 'dst: /usr/share/synapse/worker-tool-hashes' packaging/nfpm-worker.yaml
 render_tmp=$(mktemp -d)
 trap 'rm -rf "$render_tmp"' EXIT
-# The renderer reads the host role from its environment; start from none.
-unset SYNAPSE_WORKER_PROFILE
+# The renderer reads the host role and source store from its environment; start from none.
+unset SYNAPSE_WORKER_PROFILE SYNAPSE_PROJECT_SOURCE_STORE
 sed -n "/<<'PY'$/,/^PY$/p" packaging/scripts/render-worker-runtime-env.sh | sed '1d;$d' >"$render_tmp/render.py"
 printf '/opt/synapse/synapse-sandbox-check=aa\n/opt/synapse/naabu=bb\n' >"$render_tmp/pins"
 render_secret() {
@@ -154,6 +154,29 @@ done
 printf '{"SYNAPSE_API_TOKEN":"t","SYNAPSE_BLOB_BUCKET":"b","SYNAPSE_BLOB_ENDPOINT":"e","SYNAPSE_DB_DSN":"d","SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN":"g","SYNAPSE_EGRESS_GRANT_AUTHORITY_URL":"u","SYNAPSE_EGRESS_GRANT_PUBLIC_KEY":"k","SYNAPSE_EVIDENCE_SIGNING_SEED":"s","SYNAPSE_MEASURE_CURSOR_SECRET":"c","SYNAPSE_TOOL_HASHES":"","SYNAPSE_VAULT_MASTER_KEY":"v","SYNAPSE_WORKER_PROFILE":"all"}' >"$render_tmp/secret.json"
 if python3 -I "$render_tmp/render.py" "$render_tmp/secret.json" "$render_tmp/worker.env" "$render_tmp/broker.env" "$render_tmp/pins" 2>/dev/null; then
     printf '%s\n' 'renderer accepted a role from the secret payload' >&2
+    exit 1
+fi
+# Captured source store (#1559 section 3): bootstrap.env may set object or the legacy local, written into
+# runtime.env; empty leaves worker.env in charge; anything else is refused, and so is the secret payload.
+grep -Fqx 'SYNAPSE_PROJECT_SOURCE_STORE=' packaging/worker-bootstrap.env.example
+render_secret 'naabu=cc'
+if grep -Eq '^SYNAPSE_PROJECT_SOURCE_STORE=' "$render_tmp/worker.env"; then
+    printf '%s\n' 'renderer wrote a source store without one in bootstrap.env' >&2
+    exit 1
+fi
+for store in object local; do
+    SYNAPSE_PROJECT_SOURCE_STORE=$store render_secret 'naabu=cc'
+    grep -Fqx "SYNAPSE_PROJECT_SOURCE_STORE='$store'" "$render_tmp/worker.env"
+done
+for store in s3 OBJECT 'object;id' 'object local'; do
+    if SYNAPSE_PROJECT_SOURCE_STORE=$store render_secret 'naabu=cc' 2>/dev/null; then
+        printf 'renderer accepted source store %s\n' "$store" >&2
+        exit 1
+    fi
+done
+printf '{"SYNAPSE_API_TOKEN":"t","SYNAPSE_BLOB_BUCKET":"b","SYNAPSE_BLOB_ENDPOINT":"e","SYNAPSE_DB_DSN":"d","SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN":"g","SYNAPSE_EGRESS_GRANT_AUTHORITY_URL":"u","SYNAPSE_EGRESS_GRANT_PUBLIC_KEY":"k","SYNAPSE_EVIDENCE_SIGNING_SEED":"s","SYNAPSE_MEASURE_CURSOR_SECRET":"c","SYNAPSE_TOOL_HASHES":"","SYNAPSE_VAULT_MASTER_KEY":"v","SYNAPSE_PROJECT_SOURCE_STORE":"object"}' >"$render_tmp/secret.json"
+if python3 -I "$render_tmp/render.py" "$render_tmp/secret.json" "$render_tmp/worker.env" "$render_tmp/broker.env" "$render_tmp/pins" 2>/dev/null; then
+    printf '%s\n' 'renderer accepted a source store from the secret payload' >&2
     exit 1
 fi
 printf '/opt/synapse/naabu=bb\n' >"$render_tmp/pins"
