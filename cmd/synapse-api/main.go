@@ -3830,9 +3830,13 @@ func main() {
 	// The API stops owning global periodic work once SYNAPSE_SINGLETON_OWNER=control moves it to the control
 	// worker's leader (#1559 section 4); barriers and per-replica loops stay here either way.
 	apiLoops := apiSingletonLoops(cfg)
-	// Under legacy every loop that apiLoops grants, and the elector, start only once no control worker
-	// holds the control owner's lease, so a rollback to legacy never runs them beside a control leader.
-	ownerGate := newOwnerGate(ctx, cfg, leaderStore, clock, log)
+	// Under legacy every loop that apiLoops grants, and the elector, run only while no control worker holds
+	// the control owner's lease, so a rollback to legacy never keeps them running beside a control leader.
+	ownerGate, ownerGateErr := newOwnerGate(ctx, cfg, leaderStore, clock, log)
+	if ownerGateErr != nil {
+		log.Error("singleton owner gate configuration invalid", "err", ownerGateErr)
+		os.Exit(1)
+	}
 	if databasePool != nil {
 		identityMaintenance, identityErr := identitycompose.New(cfg, databasePool, notificationSender, clock, ids, log)
 		if identityErr != nil {
@@ -4026,10 +4030,7 @@ func main() {
 	// control worker's leader sweeps instead. Both sweepers share one gate.
 	if reconRunLock != nil && apiLoops["loop:sca-stale-scan-sweeper"] {
 		// topology: id=loop:sca-stale-scan-sweeper
-		go func() {
-			if !ownerGate.wait(ctx) {
-				return
-			}
+		go ownerGate.then(func(ctx context.Context) {
 			staleFor := cfg.ScanTimeout + 5*time.Minute
 			t := time.NewTicker(5 * time.Minute)
 			defer t.Stop()
@@ -4045,14 +4046,11 @@ func main() {
 				case <-t.C:
 				}
 			}
-		}()
+		})(ctx)
 		// Same reclaim for recon: without it a run the API was executing when it restarted
 		// stays `running` in the dashboard forever.
 		// topology: id=loop:recon-stale-run-sweeper
-		go func() {
-			if !ownerGate.wait(ctx) {
-				return
-			}
+		go ownerGate.then(func(ctx context.Context) {
 			staleFor := cfg.ReconTimeout + 5*time.Minute
 			t := time.NewTicker(5 * time.Minute)
 			defer t.Stop()
@@ -4068,7 +4066,7 @@ func main() {
 				case <-t.C:
 				}
 			}
-		}()
+		})(ctx)
 	}
 	if vulnerabilityWorker != nil {
 		// topology: id=consumer:vulnerability-inline

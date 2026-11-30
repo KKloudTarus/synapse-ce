@@ -1428,6 +1428,26 @@ const LeaderPoll = time.Second
 // earlier than its own clock alone would require.
 const LeaderClockSkew = 2 * time.Second
 
+// OwnerWaitInterval is how often a singleton owner checks the other owner's leases (#1559 section 4). A
+// standby takes a resigned or expired lease within the clock skew, one renew interval and two acquires,
+// each bounded by the renew interval: at most LeaderClockSkew plus three renew intervals. The wait opens
+// only after two consecutive free checks, so the interval is one lease term, raised to exceed that gap
+// when the renew interval is long. A term left unset counts as the 15s default; a renew interval left unset
+// (no elector to take a lease over) leaves the term.
+func (c Config) OwnerWaitInterval() time.Duration {
+	term := c.LeaderTerm
+	if term <= 0 {
+		term = 15 * time.Second
+	}
+	if c.LeaderRenew <= 0 {
+		return term
+	}
+	if gap := LeaderClockSkew + 3*c.LeaderRenew; gap >= term {
+		return gap + LeaderPoll
+	}
+	return term
+}
+
 // LeaderSafetyMargin is how long before its lease, as last renewed, expires that a leader stops
 // reporting leadership: one poll, the stop bound, and the tolerated clock skew.
 func (c Config) LeaderSafetyMargin() time.Duration {

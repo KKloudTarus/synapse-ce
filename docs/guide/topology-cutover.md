@@ -280,6 +280,9 @@ Worker series carry a constant `role` label. Configuration lists them all under
 | `waiting for legacy singleton owners to stop before campaigning` | control worker | a legacy lease is still held; the line names it |
 | `waiting for the control singleton owner to stop before campaigning` | worker under `legacy` | the control owner lease is still held |
 | `waiting for the control singleton owner to stop before starting the API singletons` | API under `legacy` | the control owner lease is still held; the periodic loops and the elector have not started |
+| `a legacy singleton owner took its lease; stopping the worker singletons until it stops` | control worker | a legacy lease became held, or unreadable twice, while this replica's wait was open; its group stops and it waits again |
+| `the control singleton owner took its lease; stopping the worker singletons until it stops` | worker under `legacy` | the control owner lease became held, or unreadable twice, while this replica's wait was open; its group stops and it waits again |
+| `the control singleton owner took its lease; stopping the API singletons until it stops` | API under `legacy` | the control owner lease became held, or unreadable twice; the periodic loops and the elector stop and wait again |
 | `singleton group started` | control worker | this replica leads |
 | `control owns the API singletons` | control worker | the moved singletons are composed |
 | `control worker holds the singleton lease` | API | the control lease has a holder |
@@ -332,14 +335,22 @@ Under `legacy`, a worker that runs singletons and the API's periodic loops and e
 `<resource>-worker-control-owner`, as the control worker waits for the legacy leases in step 6. An API
 or worker pod that rolls to `legacy` while an old control leader still runs therefore starts its
 singletons only after that leader resigned or its term lapsed, whichever of the two rolls first. The
-two upgrades stay the recommended order. The wait checks the lease once per lease term and opens for
-good on the first check that finds it free. With two control replicas, the standby takes the lease
-within one `SYNAPSE_LEADER_RENEW` after the leader resigns; a check that lands in that gap lets the new
-owner start beside the standby until the standby drains.
+wait checks the lease once per lease term and opens only after two consecutive checks find it free.
+With two control replicas, the standby takes the lease within one `SYNAPSE_LEADER_RENEW` (plus its
+lease queries) after the leader resigns; a check that lands in that gap is followed, one term later,
+by a check that sees the standby's lease, so the wait stays shut. The wait keeps checking after it
+opens. A control leader that takes the lease later stops the legacy singletons again: the worker's
+supervisor stops its group within `SYNAPSE_LEADER_STOP_BOUND` and then resigns its lease, the API
+cancels its periodic loops and its elector, and each logs the yield once. A worker without election
+or an API whose cancelled work outlives `SYNAPSE_LEADER_STOP_BOUND` exits. The overlap is then at most
+one lease term plus that stop. The protection needs this release on both sides of the change. The two
+upgrades stay the recommended order, because they avoid that churn.
 
 ```bash
 kubectl logs -n "$NS" -l "$API_SEL" --tail=-1 | grep 'waiting for the control singleton owner to stop before starting the API singletons'
 kubectl logs -n "$NS" -l "$WORKER_SEL" --tail=-1 | grep 'waiting for the control singleton owner to stop before campaigning'
+kubectl logs -n "$NS" -l "$API_SEL" --tail=-1 | grep 'the control singleton owner took its lease; stopping the API singletons until it stops'
+kubectl logs -n "$NS" -l "$WORKER_SEL" --tail=-1 | grep 'the control singleton owner took its lease; stopping the worker singletons until it stops'
 ```
 
 ```bash
@@ -416,10 +427,6 @@ the control worker before the execution hosts, and start the control worker with
 
 ## Not covered yet
 
-- The owner waits of [rollback](#steps) step A check the other owner's lease before starting and do not
-  watch it afterwards. A check that lands in the gap of one `SYNAPSE_LEADER_RENEW` between an old control
-  leader resigning and its standby taking over lets both owners run, so step A keeps the worker off
-  between its two upgrades.
 - The canary, abort and rollback sequence above has not been exercised on real AWS. The drill of
   ADR 0008, the instance metadata state during `Pending:Wait`, and the IAM-scoped lifecycle calls remain
   unverified there.

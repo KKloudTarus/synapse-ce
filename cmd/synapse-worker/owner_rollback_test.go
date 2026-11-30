@@ -11,9 +11,25 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// waitForOtherOwners blocks until the worker's owner gate for cfg opens and reports nil, or returns ctx's
+// error. A worker that gets no gate returns at once.
+func waitForOtherOwners(ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) error {
+	gate := otherOwnerGate(cfg, store, clock, log)
+	if gate == nil {
+		return nil
+	}
+	opened := false
+	runAsOwner(ctx, gate, func(context.Context) { opened = true })
+	if !opened {
+		return ctx.Err()
+	}
+	return nil
+}
 
 func withDeadline(t *testing.T, d time.Duration) context.Context {
 	t.Helper()
@@ -98,8 +114,8 @@ func TestALegacyOwnerWaitsOutADeadControlLeader(t *testing.T) {
 	}
 }
 
-// TestEveryWorkerSingletonPathWaitsForTheOtherOwner: runWorkerRuntime waits on the other owner's lease both
-// before the elector campaigns and, without election, before it starts the tasks on every replica.
+// TestEveryWorkerSingletonPathWaitsForTheOtherOwner: runWorkerRuntime runs its singletons behind the other
+// owner's gate both on the elector path and, without election, on every replica.
 func TestEveryWorkerSingletonPathWaitsForTheOtherOwner(t *testing.T) {
 	source, err := os.ReadFile("main.go")
 	if err != nil {
@@ -113,8 +129,14 @@ func TestEveryWorkerSingletonPathWaitsForTheOtherOwner(t *testing.T) {
 	if next := strings.Index(body[1:], "\nfunc "); next >= 0 {
 		body = body[:next+1]
 	}
-	if got := strings.Count(body, "waitForOtherOwners(ctx, cfg, leaderStore, clock, log)"); got != 2 {
-		t.Fatalf("runWorkerRuntime waits for the other owner on %d paths, want 2 (campaign and no election)", got)
+	if got := strings.Count(body, "otherOwnerGate(cfg, leaderStore, clock, log)"); got != 2 {
+		t.Fatalf("runWorkerRuntime gates %d singleton paths on the other owner, want 2 (campaign and no election)", got)
+	}
+	if !strings.Contains(body, "superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), otherOwnerGate(") {
+		t.Fatal("the elector path does not pass the owner gate to superviseSingletons")
+	}
+	if !strings.Contains(body, "go runAsOwner(ctx, gate, ") {
+		t.Fatal("the path without election does not start its tasks through runAsOwner")
 	}
 }
 

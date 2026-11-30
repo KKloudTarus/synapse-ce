@@ -288,10 +288,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_SINGLETON_OWNER=legacy`, a worker that runs singletons and the API's legacy periodic loops and
   elector now start only once no pod holds `<resource>-worker-control-owner`, as a control worker already
   waits for the legacy leases. Before, a rolling change from `control` to `legacy` ran the moved
-  singletons under both owners while the control leader still ran. The wait checks once per lease term
-  and opens for good, so with two control replicas a check that lands in the standby's takeover gap
-  (one `SYNAPSE_LEADER_RENEW`) can still overlap; the runbook keeps the worker off between the two
-  rollback upgrades. The API keeps serving and runs its startup barriers during the wait.
+  singletons under both owners while the control leader still ran. The API keeps serving and runs its
+  startup barriers during the wait.
+
+- **The singleton owner waits no longer open in a standby's takeover gap, and keep watching (#1559).**
+  The waits of the worker and the API opened on the first check that found the other owner's lease free
+  and then stopped watching. With two control replicas, a check that landed in the gap of up to one
+  `SYNAPSE_LEADER_RENEW` between a leader resigning and its standby taking over let the legacy and
+  control owners run their singletons side by side; legacy replicas handing over did the same to a
+  waiting control worker. A wait now opens only after two consecutive checks find every lease free.
+  The checks run once per lease term, raised above the takeover gap (2s clock skew plus three
+  `SYNAPSE_LEADER_RENEW`) when the renew interval is long, so a legacy owner with no control worker now
+  starts its singletons one term after startup. The wait keeps checking while the singletons run. When
+  the other owner's lease is held again, or cannot be read on two checks in a row, the worker stops its
+  singleton group within `SYNAPSE_LEADER_STOP_BOUND` before it resigns its lease, the API cancels its
+  legacy loops and its elector, and each logs the yield once and waits again; a worker without election
+  or an API whose cancelled work outlives that bound exits. The checks add no query on the request path:
+  one lease read per lease per check, bounded by the interval and shared by every gated loop.
 
 - **A Bun project's scan says what it read.**
   - **`bun.lock` now counts as a committed lockfile** for completeness and for `synapse-cli doctor`. Before, a
