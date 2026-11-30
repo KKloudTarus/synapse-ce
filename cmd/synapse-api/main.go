@@ -3830,6 +3830,9 @@ func main() {
 	// The API stops owning global periodic work once SYNAPSE_SINGLETON_OWNER=control moves it to the control
 	// worker's leader (#1559 section 4); barriers and per-replica loops stay here either way.
 	apiLoops := apiSingletonLoops(cfg)
+	// Under legacy every loop that apiLoops grants, and the elector, start only once no control worker
+	// holds the control owner's lease, so a rollback to legacy never runs them beside a control leader.
+	ownerGate := newOwnerGate(ctx, cfg, leaderStore, clock, log)
 	if databasePool != nil {
 		identityMaintenance, identityErr := identitycompose.New(cfg, databasePool, notificationSender, clock, ids, log)
 		if identityErr != nil {
@@ -3839,12 +3842,12 @@ func main() {
 			go identityMaintenance.HeartbeatTask()(ctx)
 			if apiLoops["loop:identity-maintenance"] {
 				// topology: id=loop:identity-maintenance
-				go identityMaintenance.CleanupTask()(ctx)
+				go ownerGate.then(identityMaintenance.CleanupTask())(ctx)
 			}
 			if apiLoops["loop:identity-alert-delivery"] {
 				if alerts := identityMaintenance.AlertTask(); alerts != nil {
 					// topology: id=loop:identity-alert-delivery
-					go alerts(ctx)
+					go ownerGate.then(alerts)(ctx)
 				}
 			}
 		}
@@ -3862,7 +3865,7 @@ func main() {
 		cancelPromotionStartup()
 		if apiLoops["loop:promotion-reconcile"] {
 			// topology: id=loop:promotion-reconcile
-			go promotionRunner.RunPeriodic(ctx, cfg.PromotionReconcileInterval)
+			go ownerGate.then(func(ctx context.Context) { promotionRunner.RunPeriodic(ctx, cfg.PromotionReconcileInterval) })(ctx)
 		}
 	}
 	if detectionRunner != nil {
@@ -3878,7 +3881,7 @@ func main() {
 		cancelDetectionStartup()
 		if apiLoops["loop:detection-reconcile"] {
 			// topology: id=loop:detection-reconcile
-			go detectionRunner.RunPeriodic(ctx, cfg.FleetDetectionReconcileInterval)
+			go ownerGate.then(func(ctx context.Context) { detectionRunner.RunPeriodic(ctx, cfg.FleetDetectionReconcileInterval) })(ctx)
 		}
 	}
 	if fleetAuditRunner != nil {
@@ -3892,7 +3895,7 @@ func main() {
 		cancelFleetAuditStartup()
 		if apiLoops["loop:fleet-audit-reconcile"] {
 			// topology: id=loop:fleet-audit-reconcile
-			go fleetAuditRunner.RunPeriodic(ctx, fleetaudit.DefaultInterval)
+			go ownerGate.then(func(ctx context.Context) { fleetAuditRunner.RunPeriodic(ctx, fleetaudit.DefaultInterval) })(ctx)
 		}
 	}
 	if responseRunner != nil {
@@ -3912,12 +3915,12 @@ func main() {
 		}
 		if apiLoops["loop:response-reconcile"] {
 			// topology: id=loop:response-reconcile
-			go responseRunner.RunPeriodic(ctx, responseuc.DefaultReconciliationInterval)
+			go ownerGate.then(func(ctx context.Context) { responseRunner.RunPeriodic(ctx, responseuc.DefaultReconciliationInterval) })(ctx)
 		}
 	}
 	if apiLoops["loop:approval-sweeper"] {
 		// topology: id=loop:approval-sweeper
-		go approvalSvc.RunSweeper(ctx, cfg.ApprovalSweepInterval) // fail-closed HITL approval timeouts for agent + DAST
+		go ownerGate.then(func(ctx context.Context) { approvalSvc.RunSweeper(ctx, cfg.ApprovalSweepInterval) })(ctx) // fail-closed HITL approval timeouts for agent + DAST
 	}
 
 	// AI agent orchestration. Off unless SYNAPSE_AGENT_ENABLED.
@@ -4024,6 +4027,9 @@ func main() {
 	if reconRunLock != nil && apiLoops["loop:sca-stale-scan-sweeper"] {
 		// topology: id=loop:sca-stale-scan-sweeper
 		go func() {
+			if !ownerGate.wait(ctx) {
+				return
+			}
 			staleFor := cfg.ScanTimeout + 5*time.Minute
 			t := time.NewTicker(5 * time.Minute)
 			defer t.Stop()
@@ -4044,6 +4050,9 @@ func main() {
 		// stays `running` in the dashboard forever.
 		// topology: id=loop:recon-stale-run-sweeper
 		go func() {
+			if !ownerGate.wait(ctx) {
+				return
+			}
 			staleFor := cfg.ReconTimeout + 5*time.Minute
 			t := time.NewTicker(5 * time.Minute)
 			defer t.Stop()
@@ -4096,7 +4105,7 @@ func main() {
 		}
 		vulnerabilityLeadership = elector
 		// topology: id=lease:api-elector
-		go elector.Run(ctx)
+		go ownerGate.then(elector.Run)(ctx)
 		log.Info("leader election ENABLED", "resource", cfg.LeaderResource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew)
 	}
 	if cfg.VulnerabilitySchedulerEnabled && leaderStore != nil && !cfg.LeaderElectionEnabled {

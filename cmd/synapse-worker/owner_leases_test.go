@@ -65,7 +65,9 @@ func TestAControlOwnerWorkerWaitsForTheLegacyLeaseToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- waitForLegacyOwners(context.Background(), cfg, store, clock, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	go func() {
+		done <- waitForOtherOwners(context.Background(), cfg, store, clock, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
 	select {
 	case err := <-done:
 		t.Fatalf("returned while the legacy control lease was held: %v", err)
@@ -82,8 +84,8 @@ func TestAControlOwnerWorkerWaitsForTheLegacyLeaseToEnd(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("never started after the legacy lease ended")
 	}
-	// Any other worker starts at once.
-	if err := waitForLegacyOwners(context.Background(), legacy, store, clock, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	// A legacy worker starts at once while no control owner lease is held.
+	if err := waitForOtherOwners(context.Background(), legacy, store, clock, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
 }

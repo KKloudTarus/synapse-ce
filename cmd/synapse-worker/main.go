@@ -1661,14 +1661,23 @@ func runWorkerRuntime(
 		}
 		supervisor.SetObserver(telemetry.singletonObserver())
 		singletonsStopped = superviseSingletons(ctx, elector, supervisor, cfg.LeaderSafetyMargin(), func(ctx context.Context) error {
-			return waitForLegacyOwners(ctx, cfg, leaderStore, clock, log)
+			return waitForOtherOwners(ctx, cfg, leaderStore, clock, log)
 		})
 		log.Info("worker maintenance leader election ENABLED", "resource", resource, "term", cfg.LeaderTerm, "renew", cfg.LeaderRenew, "stop_bound", cfg.LeaderStopBound)
-	} else {
-		for _, task := range maintenanceTasks {
-			// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
-			go task(ctx)
-		}
+	} else if len(maintenanceTasks) > 0 {
+		// Without election every replica runs the tasks; it still waits, as a campaigning worker does, until
+		// the other owner's lease has ended, so a legacy rollback without election cannot overlap a control
+		// leader either.
+		// topology: exempt=startup wait for the other owner's lease; it launches the tasks below and runs none itself
+		go func() {
+			if waitForOtherOwners(ctx, cfg, leaderStore, clock, log) != nil {
+				return
+			}
+			for _, task := range maintenanceTasks {
+				// topology: exempt=launches the singleton tasks the leader owns; each task carries its own marker
+				go task(ctx)
+			}
+		}()
 	}
 
 	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
@@ -1921,7 +1930,8 @@ func newNotificationRepository(pool *pgxpool.Pool) *postgres.NotificationReposit
 // stopping would let the next leader run beside it.
 //
 // beforeCampaign, when set, runs first and the elector campaigns only if it returns nil: a control worker
-// under the control owner waits there until every legacy owner's lease has ended.
+// under the control owner waits there until every legacy owner's lease has ended, and a legacy owner
+// waits until the control owner's lease has ended.
 func superviseSingletons(ctx context.Context, elector *leaderuc.Elector, supervisor *leaderuc.Supervisor, margin time.Duration, beforeCampaign func(context.Context) error) <-chan struct{} {
 	elector.SetSafetyMargin(margin)
 	electorCtx, stopElector := context.WithCancel(context.WithoutCancel(ctx))
@@ -1960,21 +1970,39 @@ func legacyOwnerLeases(cfg config.Config) []string {
 	}
 }
 
-// waitForLegacyOwners holds a control worker under SYNAPSE_SINGLETON_OWNER=control back from campaigning
-// until every legacy owner's lease has ended (#1559 section 4: verify old tasks and leases have ended
-// before enabling the new owner). Without it a rolling owner change would run every control singleton
-// under two leaders at once. It returns at once for any other worker.
-func waitForLegacyOwners(ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) error {
-	if cfg.SingletonOwner != config.SingletonOwnerControl || cfg.WorkerProfile != config.WorkerProfileControl {
-		return nil
-	}
+// waitForOtherOwners holds a campaigning worker back until no lease of the other singleton owner is held
+// (#1559 section 4: verify old tasks and leases have ended before enabling the new owner). A control worker
+// under SYNAPSE_SINGLETON_OWNER=control waits for every legacy owner's lease. A worker under the legacy
+// owner waits for the control owner's lease, so a rollback from control to legacy is safe in either
+// rollout order too. Without it a rolling owner change would run the same singletons under two leaders at
+// once. Any other worker returns at once.
+func waitForOtherOwners(ctx context.Context, cfg config.Config, store ports.LeaderStore, clock ports.Clock, log *slog.Logger) error {
 	reader, ok := store.(ports.LeaderLeaseReader)
 	if !ok {
 		return nil
 	}
-	return leaderuc.WaitLeasesFree(ctx, reader, clock, legacyOwnerLeases(cfg), cfg.LeaderTerm, func(held []string) {
-		log.Warn("waiting for legacy singleton owners to stop before campaigning", "held", held)
-	})
+	interval := leaseWaitInterval(cfg)
+	switch {
+	case cfg.SingletonOwner == config.SingletonOwnerControl && cfg.WorkerProfile == config.WorkerProfileControl:
+		return leaderuc.WaitLeasesFree(ctx, reader, clock, legacyOwnerLeases(cfg), interval, func(held []string) {
+			log.Warn("waiting for legacy singleton owners to stop before campaigning", "held", held)
+		})
+	case cfg.SingletonOwner == config.SingletonOwnerLegacy:
+		return leaderuc.WaitLeasesFree(ctx, reader, clock, []string{cfg.ControlOwnerResource()}, interval, func(held []string) {
+			log.Warn("waiting for the control singleton owner to stop before campaigning", "held", held)
+		})
+	default:
+		return nil
+	}
+}
+
+// leaseWaitInterval is one lease term: a lease still held is checked again, and the wait logged again,
+// once per term. A term the configuration left unset falls back to the default term.
+func leaseWaitInterval(cfg config.Config) time.Duration {
+	if cfg.LeaderTerm <= 0 {
+		return 15 * time.Second
+	}
+	return cfg.LeaderTerm
 }
 
 // setupDatabase is one attempt at the worker's database startup: migrations when auto-migrate is on,
