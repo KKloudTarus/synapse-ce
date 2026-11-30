@@ -6,6 +6,15 @@
 // It writes one JSON line per analysis to stdout as it goes, then one summary line per tenant. Exit status:
 // 0 when no listed analysis is left to move; 2 when some are (a dry run's pending ones, or a real run's
 // failed, changed, or uncertain ones), so a rerun is needed; 1 on any other error.
+//
+// Two subcommands serve the cutover runbook (#1559 section 7):
+//
+//	synapse-source-backfill verify-objects [-tenants ...]
+//	synapse-source-backfill retire-lost -tenant <id> -analysis <id> -reason <text> -actor <operator> [-apply]
+//
+// verify-objects reads every object-backed capture back after a restore and exits 2 when any object is
+// missing or differs. retire-lost marks one analysis whose local capture is lost as not retained, with an
+// audit entry, so the backfill can finish; it is a dry run unless -apply is given.
 package main
 
 import (
@@ -49,7 +58,7 @@ func main() {
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	switch {
 	case err == nil:
-	case errors.Is(err, errIncomplete):
+	case errors.Is(err, errIncomplete), errors.Is(err, errVerificationFailed):
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	default:
@@ -59,6 +68,14 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case verifyObjectsCommand:
+			return runVerifyObjects(args[1:], stdout, stderr)
+		case retireLostCommand:
+			return runRetireLost(args[1:], stdout, stderr)
+		}
+	}
 	opts, err := parseOptions(args, stderr)
 	if err != nil {
 		return err

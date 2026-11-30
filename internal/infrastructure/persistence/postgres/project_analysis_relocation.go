@@ -22,8 +22,23 @@ var _ ports.ProjectSourceRelocationStore = (*ProjectAnalysisStore)(nil)
 // source is available. A row whose payload names no backend predates the field and is local. Only the
 // fields a relocation reads are projected, so a page never decodes snapshots or issue lists.
 func (r *ProjectAnalysisStore) ListSourceRelocationCandidates(ctx context.Context, tenantID shared.ID, afterID string, limit int) (ports.SourceRelocationPage, error) {
+	return r.listSourceAnalyses(ctx, tenantID, projectanalysis.SourceBackendLocal, afterID, limit)
+}
+
+// ListSourceObjectAnalyses is the same keyset walk as ListSourceRelocationCandidates, matching analyses
+// whose available source is stored in the object backend.
+func (r *ProjectAnalysisStore) ListSourceObjectAnalyses(ctx context.Context, tenantID shared.ID, afterID string, limit int) (ports.SourceRelocationPage, error) {
+	return r.listSourceAnalyses(ctx, tenantID, projectanalysis.SourceBackendObject, afterID, limit)
+}
+
+// listSourceAnalyses walks one tenant's analyses and returns those with available, stored source in
+// backend. A payload that names no backend predates the field and counts as local.
+func (r *ProjectAnalysisStore) listSourceAnalyses(ctx context.Context, tenantID shared.ID, backend, afterID string, limit int) (ports.SourceRelocationPage, error) {
 	if tenantID.IsZero() || limit <= 0 {
-		return ports.SourceRelocationPage{}, fmt.Errorf("%w: relocation listing needs a tenant and a positive limit", shared.ErrValidation)
+		return ports.SourceRelocationPage{}, fmt.Errorf("%w: source listing needs a tenant and a positive limit", shared.ErrValidation)
+	}
+	if backend != projectanalysis.SourceBackendLocal && backend != projectanalysis.SourceBackendObject {
+		return ports.SourceRelocationPage{}, fmt.Errorf("%w: source listing needs a known backend", shared.ErrValidation)
 	}
 	var page ports.SourceRelocationPage
 	err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
@@ -38,7 +53,7 @@ func (r *ProjectAnalysisStore) ListSourceRelocationCandidates(ctx context.Contex
     'capabilities', jsonb_build_object('source', scanned.p->'capabilities'->'source')) END
 FROM (
   SELECT page.id, page.p,
-    COALESCE(page.p->>'source_backend','') IN ('', 'local')
+    (CASE WHEN COALESCE(page.p->>'source_backend','') = '' THEN 'local' ELSE page.p->>'source_backend' END) = $4
     AND COALESCE(page.p->'capabilities'->'source'->>'available','') = 'true'
     AND (COALESCE(page.p->'source_manifest'->>'digest','') <> ''
          OR (jsonb_typeof(page.p->'source_manifest'->'files') = 'array' AND page.p->'source_manifest'->'files' <> '[]'::jsonb)
@@ -51,7 +66,7 @@ FROM (
     LIMIT $3
   ) page
 ) scanned
-ORDER BY scanned.id`, tenantID.String(), afterID, limit)
+ORDER BY scanned.id`, tenantID.String(), afterID, limit, backend)
 		if err != nil {
 			return fmt.Errorf("list source relocation candidates: %w", err)
 		}
