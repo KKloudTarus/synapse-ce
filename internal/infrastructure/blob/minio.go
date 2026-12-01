@@ -170,6 +170,11 @@ func (m *MinIO) WalkObjects(ctx context.Context, prefix, startAfter string, fn f
 		if object.Err != nil {
 			return fmt.Errorf("list objects: %w", object.Err)
 		}
+		// The listing goroutine may already hold the next object when the context is canceled, so a
+		// canceled walk stops here rather than calling fn once more.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := fn(ports.ObjectInfo{Key: object.Key, Size: object.Size, Modified: object.LastModified.UTC()}); err != nil {
 			return err
 		}

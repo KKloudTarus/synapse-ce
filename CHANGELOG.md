@@ -362,6 +362,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   directory's `TargetRef` and manifest locations. Cached paths are now stored relative to the
   scan root and rebased onto the current one on load, and entries written by earlier builds are
   ignored.
+- **A canceled walk of an S3-compatible object store makes no more callbacks (#1559).** The listing
+  goroutine could already hold the next object when the walk's context was canceled, so the callback
+  ran once or twice more: 90 of 200 runs against an S3 gateway. The walk now checks the context
+  before each callback. A contract test now runs the same order, prefix, cursor, error and
+  cancellation cases against the filesystem store, and against an S3-compatible server when
+  `SYNAPSE_TEST_MINIO_ENDPOINT` is set.
 - **Terraform module calls into the repository root were never bound (#59).** An example calling
   the root module with `source = "../.."` resolved to a key the root module is not stored under, so
   the root module was scanned at its own defaults only. The call now binds like any other, and a
