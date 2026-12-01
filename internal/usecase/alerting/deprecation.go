@@ -4,7 +4,7 @@ import "log/slog"
 
 // LegacyWebhookRemovalRelease is the release that removes the deployment-wide legacy incident alert
 // webhook (SYNAPSE_ALERT_WEBHOOK_*) in favour of tenant notification rules for incident.created (#1347).
-const LegacyWebhookRemovalRelease = "0.4.0"
+const LegacyWebhookRemovalRelease = "0.6.0"
 
 // LegacyWebhookDeprecation is the operator-facing startup warning. It names the removal release and the
 // replacement, and deliberately carries no configured value: the webhook URL may embed a credential.

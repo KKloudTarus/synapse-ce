@@ -304,7 +304,7 @@ function LegacyAlertTest({ canAdmin }: { canAdmin: boolean }) {
     <Card title="Legacy incident webhook">
       <p className="text-sm text-secondary">
         Compatibility path configured with SYNAPSE_ALERT_WEBHOOK_*. It is
-        deprecated and will be removed in 0.4.0. Use an Incident created rule
+        deprecated and will be removed in 0.6.0. Use an Incident created rule
         below, which is delivered through the durable worker pipeline.
       </p>
       {!available && (
@@ -1089,7 +1089,7 @@ function LegacyIncidentWebhookWarning({
         This deployment sets SYNAPSE_ALERT_WEBHOOK_URL. Every incident is sent
         to that webhook and to the channels this rule selects. The two paths
         are not deduplicated, so a receiver on both gets each incident twice.
-        The legacy webhook is deprecated and will be removed in 0.4.0. Ask your
+        The legacy webhook is deprecated and will be removed in 0.6.0. Ask your
         deployment administrator to remove it once this rule is tested.
       </p>
       <label className="flex gap-2 font-medium text-primary">

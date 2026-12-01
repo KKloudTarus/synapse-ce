@@ -544,6 +544,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   On 50,000 objects in 200 directories it allocates half as much as the listing did. A sweep resuming
   near the end reads only what is left.
 
+- **The legacy alert webhook removal moves to 0.6.0 (#1347).** 0.4.0 shipped with
+  `SYNAPSE_ALERT_WEBHOOK_*` still working while the startup warning, the console and the docs said 0.4.0
+  removed it. The warning, the Settings > Alerting notice, the OpenAPI description and the guides now name
+  0.6.0. Move incident alerts to an `incident.created` notification rule before then. A docs test fails
+  when the stated release is not after the newest release in this changelog.
 - **The GitHub Action installs Grype only when a scan selects it (#59).** `install-grype` now defaults
   to `auto`, which installs Grype and sets `SYNAPSE_GRYPE_BIN` only when `SYNAPSE_DETECTION_SOURCES` in
   the job or workflow environment lists `grype`. The default sources do not, so a default scan no longer

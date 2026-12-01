@@ -970,7 +970,7 @@ hub shows a paused channel as **Paused** on its Messaging card.
 
 ### Legacy incident webhook (deprecated)
 
-`SYNAPSE_ALERT_WEBHOOK_URL` is deprecated and will be removed in **0.4.0**. It is a
+`SYNAPSE_ALERT_WEBHOOK_URL` is deprecated and will be removed in **0.6.0**. It is a
 single deployment-wide, best-effort webhook that the API calls in-process when
 correlation opens an incident. Tenant `incident.created` rules replace it: they are
 durable, retried, per tenant, and recorded in delivery history.
