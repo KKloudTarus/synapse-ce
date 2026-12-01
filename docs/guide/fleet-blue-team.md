@@ -224,7 +224,7 @@ by default and has no authentication. Exported series have bounded labels (prior
 
 ## Alerting
 
-**Deprecated.** `SYNAPSE_ALERT_WEBHOOK_*` is deprecated and will be removed in 0.4.0. Use an
+**Deprecated.** `SYNAPSE_ALERT_WEBHOOK_*` is deprecated and will be removed in 0.6.0. Use an
 `incident.created` notification rule instead; see
 [Legacy incident webhook](notifications.md#legacy-incident-webhook-deprecated). While both are
 configured, each incident is delivered through both paths.

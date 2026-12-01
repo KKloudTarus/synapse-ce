@@ -117,7 +117,7 @@ describe('Alerting rule form with the legacy incident webhook', () => {
       .find((el) => el.textContent?.includes('The legacy incident webhook is also configured'))
     if (!warning) throw new Error('legacy webhook warning not shown')
     expect(warning).toHaveTextContent('The legacy incident webhook is also configured')
-    expect(warning).toHaveTextContent('deprecated and will be removed in 0.4.0')
+    expect(warning).toHaveTextContent('deprecated and will be removed in 0.6.0')
     expect(warning).not.toHaveTextContent('https://')
     expect(save).toBeDisabled()
 

@@ -3599,7 +3599,7 @@ paths:
         Sends a synthetic `alert.test` alert through the configured sinks (the webhook set by
         SYNAPSE_ALERT_WEBHOOK_URL) so an operator can prove the alert path works before relying on it.
         The test alert bypasses the severity floor. Registered only when alerting is configured.
-        Deprecated with SYNAPSE_ALERT_WEBHOOK_URL and removed in 0.4.0; incident.created notification
+        Deprecated with SYNAPSE_ALERT_WEBHOOK_URL and removed in 0.6.0; incident.created notification
         rules replace the legacy webhook. Requires the manage_integrations permission.
       responses:
         '200': {description: At least one sink acknowledged, content: {application/json: {schema: {$ref: '#/components/schemas/AlertTestResult'}}}}
