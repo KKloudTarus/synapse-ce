@@ -211,14 +211,12 @@ func dsnForMigrate(dsn string) string {
 	return u.String()
 }
 
-// Migrate applies all pending goose migrations (idempotent; tracked in goose_db_version).
+// Migrate applies all pending goose migrations (idempotent; tracked in goose_db_version) under the
+// migration lock, as MigrateLocked does. Test packages migrate one shared database in parallel; an
+// unlocked run kept transactions open beside a locked run's CREATE INDEX CONCURRENTLY, which then failed
+// with a lock timeout (SQLSTATE 55P03).
 func Migrate(ctx context.Context, dsn string) error {
-	db, err := sql.Open("pgx", dsnForMigrate(dsn))
-	if err != nil {
-		return fmt.Errorf("migrate open: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-	return migrate(ctx, db)
+	return MigrateLocked(ctx, dsn)
 }
 
 // MigrateLocked applies the embedded migration set while holding a database-wide advisory lock.
