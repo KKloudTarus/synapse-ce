@@ -13,6 +13,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/user"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -59,7 +60,7 @@ func TestIdentityCutoverSnapshotRestoreAndForwardFixDrill(t *testing.T) {
 	f.runtime.Close()
 	f.owner.Close()
 	f.admin.Close()
-	control, err := pgx.Connect(ctx, controlDSN)
+	control, err := pgx.Connect(ctx, pgtestdb.MaintenanceDSN(t, controlDSN))
 	if err != nil {
 		t.Fatal(err)
 	}

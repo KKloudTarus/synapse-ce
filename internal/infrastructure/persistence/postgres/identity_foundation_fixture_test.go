@@ -16,6 +16,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/user"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -43,7 +44,7 @@ func newIdentityFixture(t *testing.T) *identityFixture {
 		t.Skip("set SYNAPSE_TEST_DB_DSN to run the identity foundation PostgreSQL tests")
 	}
 	ctx := context.Background()
-	super, err := pgx.Connect(ctx, dsn)
+	super, err := pgx.Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

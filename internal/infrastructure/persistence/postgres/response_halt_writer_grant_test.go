@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 )
 
 // TestResponseHaltWriterGrantFollowsTheHaltDSN provisions the three roles the deployment guide
@@ -28,7 +29,7 @@ func TestResponseHaltWriterGrantFollowsTheHaltDSN(t *testing.T) {
 		t.Skip("set SYNAPSE_TEST_DB_DSN to run the halt-writer grant PostgreSQL test")
 	}
 	ctx := context.Background()
-	super, err := pgx.Connect(ctx, dsn)
+	super, err := pgx.Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

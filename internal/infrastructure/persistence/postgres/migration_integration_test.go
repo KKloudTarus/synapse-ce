@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
 
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/migrations"
 )
 
@@ -57,7 +58,7 @@ func newIsolatedMigrationDB(t *testing.T, migration int, baseVersion int64) isol
 	}
 
 	ctx := context.Background()
-	admin, err := Connect(ctx, dsn)
+	admin, err := Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatalf("connect test database administrator: %v", err)
 	}

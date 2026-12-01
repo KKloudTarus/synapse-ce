@@ -15,6 +15,7 @@ import (
 
 	rdom "github.com/KKloudTarus/synapse-ce/internal/domain/response"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/migrations"
 )
 
@@ -32,7 +33,7 @@ func TestMigration0138ResponseAttemptInvariants(t *testing.T) {
 	role := "rsp_migrator_" + id
 	database := "rsp_migration_0138_" + id
 	password := "migration-test-password"
-	admin, err := Connect(ctx, dsn)
+	admin, err := Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatalf("connect test database administrator: %v", err)
 	}

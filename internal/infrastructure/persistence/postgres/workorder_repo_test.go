@@ -24,6 +24,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/workorder"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/worksign"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/migrations"
 )
@@ -434,7 +435,7 @@ func isolatedMigrationDSN(t *testing.T, sharedDSN, label string) string {
 	isolated.RawPath = ""
 
 	ctx := context.Background()
-	admin, err := Connect(ctx, sharedDSN)
+	admin, err := Connect(ctx, pgtestdb.MaintenanceDSN(t, sharedDSN))
 	if err != nil {
 		t.Fatalf("connect shared PostgreSQL database for isolated migration test: %v", err)
 	}
