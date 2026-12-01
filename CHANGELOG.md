@@ -346,6 +346,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the tree, so a large one cannot use up the traversal limit before the source tree is read. Render inputs
   and source languages are still counted only outside them. A build output tree past the limit now makes
   `doctor` report the inventory as truncated.
+- **A worker crash loop near a manual restart now marks the host unhealthy (#1559).** The health hook
+  required `NRestarts` to reach `StartLimitBurst`, but the start limit also counts the boot start and
+  manual starts. On AL2023 (systemd 252) a launch-gate loop that began after `systemctl restart` hit
+  the limit with `NRestarts=3` of 4, and the host stayed in service with a failed worker. The hook now
+  requires at least one automatic restart together with the existing `failed/failed` state and 1s
+  exit-to-inactive gap; status 75 still never marks a host.
 - **SAST stops walking a huge tree and reports the scan as partial (#59).** The SAST walk capped
   retained source at 100,000 files but kept visiting every entry after that, so a Rust `target/`
   tree with millions of entries scanned as the root was walked to the end. The walk now stops after
