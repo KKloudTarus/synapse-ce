@@ -633,7 +633,7 @@ func scaTruncationNote(inv Inventory) string {
 	if inv.sourceTruncated {
 		return "target inventory was truncated and other dependency manifests may be undiscovered"
 	}
-	return "build output past the traversal limit was not searched for lockfiles"
+	return "build output past the traversal limit was not searched for dependency markers"
 }
 
 func firstSCAGap(inv Inventory, tools []ToolProbe) *DimensionReadiness {

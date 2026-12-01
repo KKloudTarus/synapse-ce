@@ -198,9 +198,10 @@ target tree, and whether SCA, SAST, secret, misconfig, and code-quality coverage
 partial, or unavailable.
 
 Misconfig readiness checks for Helm charts and Kustomize inputs where the misconfig scanner
-reads them. It skips the same directories: `.venv`, `venv`, `bin` and the build output it
-skips (`dist`, `build`, `target`, `.gradle`, `__pycache__`). It still looks in `coverage` and
-`.next`. A missing or unusable CLI-host renderer is reported as partial. Discovery alone
+reads them. It skips the same directories: `.git`, `node_modules`, `vendor`, `.idea`, `.venv`,
+`venv`, `bin` and the build output the scanner skips (`dist`, `build`, `target`, `.gradle`,
+`__pycache__`). It still looks in `coverage` and `.next`. It does not look in `.vscode`, `.hg`
+or `.svn`, where the scanner still renders a Helm chart. A missing or unusable CLI-host renderer is reported as partial. Discovery alone
 does not imply readiness: a required renderer's bounded version command must succeed.
 An inventory truncated before it reached every directory the scanner reads is also partial,
 because it may omit render inputs. Truncation inside build output the scanner skips leaves
@@ -208,9 +209,13 @@ misconfig readiness as reported.
 
 Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gradle`,
 `__pycache__`) after the rest of the tree, for the lockfiles the scan reads there.
+
 - If the inventory is truncated in the source tree, SCA readiness is partial, because a
   dependency manifest may be undiscovered.
-- If only build output was cut off, SCA readiness keeps its status and its reason says so.
+- If only build output was cut off and doctor found a dependency marker, SCA readiness keeps
+  its status and its reason says build output was not searched for dependency markers. Doctor
+  can then report full while a manifest in the unsearched build output has a gap the scan
+  reports. With no marker found, any truncation makes SCA readiness partial.
 - An unreadable directory under build output makes doctor fail, as one in the source tree
   already did. A scan of the same tree completes and reports partial engine coverage.
 
