@@ -10,7 +10,14 @@ The wrappers in `deploy/operations/recovery/` are deliberately conservative:
 - They do not use object deletion, object overwrite, `pg_restore --clean`, or `pg_restore --create`.
 - They never run down migrations, destroy a source database, delete a source bucket, or stop services. Quiescing and lifecycle changes remain deliberate operator actions outside the wrappers.
 
-Run commands from the repository root with a Bash implementation that provides `sha256sum`, `pg_dump`, `pg_restore`, `psql`, and the MinIO `mc` client. Use a PostgreSQL client compatible with the server version. `mc` is used because its default mirror behavior does not delete target-only objects; the wrappers also omit `--remove` and `--overwrite`.
+Run commands from the repository root with a Bash implementation that provides `sha256sum`, `pg_dump`, `pg_restore`, `psql`, and the [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) (`aws`). Use a PostgreSQL client compatible with the server version. The wrappers copy objects with `aws s3 sync`, which never deletes target-only objects unless asked with `--delete`; the wrappers never pass it. They replaced the MinIO `mc` client, which is archived upstream. Any S3-compatible store works, including AWS S3 and the versitygw development server.
+
+The AWS CLI reads its credentials, region, and endpoint from the operator's environment or profile, never from the wrapper's arguments. For a store other than AWS S3, set `AWS_ENDPOINT_URL_S3` (or `AWS_ENDPOINT_URL`, or `endpoint_url` in the profile). Against the development stack, for example:
+
+```bash
+export AWS_ACCESS_KEY_ID=synapse AWS_SECRET_ACCESS_KEY='set-this-outside-command-history'
+export AWS_REGION=us-east-1 AWS_ENDPOINT_URL_S3=http://127.0.0.1:9000
+```
 
 ## Safety model and supported consistency boundary
 
@@ -28,7 +35,7 @@ Obtain approved v0.1.8 release artifacts and separately approved current-branch 
 
 1. Select a new, empty, absolute backup directory on protected storage. Its parent must already exist. A failed attempt can leave a partial directory; do not treat it as a backup and do not overwrite it.
 2. Export the database DSN in the operator's environment. The following uses a placeholder name only; it does not show a credential.
-3. Configure an authenticated `mc` alias outside these commands. Pass the source bucket or prefix as an `mc` source reference.
+3. Configure AWS CLI credentials and, for a non-AWS store, the endpoint outside these commands. Pass the source bucket or prefix as an `s3://bucket[/prefix]` URI.
 4. Quiesce all writers and record the authorization and start time.
 5. First inspect the dry run, then execute with the exact confirmation token.
 
@@ -38,13 +45,13 @@ export SYNAPSE_BASELINE_DB_DSN='set-this-outside-command-history'
 deploy/operations/recovery/backup.sh \
   --backup-dir /secure/backups/synapse/v0.1.8-baseline-YYYYMMDDTHHMMSSZ \
   --pg-dsn-env SYNAPSE_BASELINE_DB_DSN \
-  --object-source baseline-evidence-alias/synapse-evidence
+  --object-source s3://synapse-evidence
 
 # Only after all v0.1.8 baseline writers are quiesced:
 deploy/operations/recovery/backup.sh \
   --backup-dir /secure/backups/synapse/v0.1.8-baseline-YYYYMMDDTHHMMSSZ \
   --pg-dsn-env SYNAPSE_BASELINE_DB_DSN \
-  --object-source baseline-evidence-alias/synapse-evidence \
+  --object-source s3://synapse-evidence \
   --quiesced-confirmation BACKUP-QUIESCED \
   --execute
 ```
@@ -52,7 +59,7 @@ deploy/operations/recovery/backup.sh \
 The backup contains:
 
 - `database.dump`: a PostgreSQL custom-format archive from `pg_dump`.
-- `objects/`: evidence objects copied with `mc mirror`, without deletion or overwrite options.
+- `objects/`: evidence objects copied with `aws s3 sync` into the new, empty directory, without `--delete`. Object keys become relative paths.
 - `BACKUP-METADATA.txt`: format, timestamp, and client version evidence.
 - `MANIFEST.sha256`: SHA-256 hashes for `database.dump` and every copied object.
 
@@ -62,7 +69,7 @@ A manifest matches only the files captured in that backup directory. Record the 
 
 Restore is a recovery rehearsal or investigation step, not an in-place repair procedure. Create a separate non-production environment with network isolation, distinct credentials, and an application configuration that cannot contact production. Create the destination database and empty destination object-store bucket or prefix before running the wrapper.
 
-The restore wrapper verifies `MANIFEST.sha256` before it writes anything, rejects a database containing user tables, and rejects a non-empty object target. It restores with `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`; it neither cleans nor creates a database. It mirrors objects without deletion or overwrite options. If an object appears in the target during execution, stop and investigate rather than retrying over it.
+The restore wrapper verifies `MANIFEST.sha256` before it writes anything, rejects a database containing user tables, and rejects a non-empty object target. It restores with `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`; it neither cleans nor creates a database. It checks emptiness with `aws s3api list-objects-v2` (a prefix target is checked as `prefix/`), then copies objects with `aws s3 sync` without `--delete`. If an object appears in the target during execution, stop and investigate rather than retrying over it.
 
 ```bash
 export SYNAPSE_RESTORE_DB_DSN='set-this-outside-command-history'
@@ -70,13 +77,13 @@ export SYNAPSE_RESTORE_DB_DSN='set-this-outside-command-history'
 deploy/operations/recovery/restore.sh \
   --backup-dir /secure/backups/synapse/v0.1.8-baseline-YYYYMMDDTHHMMSSZ \
   --target-pg-dsn-env SYNAPSE_RESTORE_DB_DSN \
-  --object-target isolated-baseline-evidence-alias/synapse-evidence-restore
+  --object-target s3://synapse-evidence-restore
 
 # Only for the new, isolated, empty targets:
 deploy/operations/recovery/restore.sh \
   --backup-dir /secure/backups/synapse/v0.1.8-baseline-YYYYMMDDTHHMMSSZ \
   --target-pg-dsn-env SYNAPSE_RESTORE_DB_DSN \
-  --object-target isolated-baseline-evidence-alias/synapse-evidence-restore \
+  --object-target s3://synapse-evidence-restore \
   --fresh-target-confirmation RESTORE-TO-FRESH-ISOLATED-TARGET \
   --execute
 ```

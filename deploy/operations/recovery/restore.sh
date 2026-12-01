@@ -9,12 +9,14 @@ source "$SCRIPT_DIR/lib.sh"
 usage() {
   cat <<'USAGE'
 Usage:
-  restore.sh --backup-dir ABSOLUTE_PATH --target-pg-dsn-env NAME --object-target MC_TARGET \
+  restore.sh --backup-dir ABSOLUTE_PATH --target-pg-dsn-env NAME --object-target s3://BUCKET[/PREFIX] \
     --verifier ABSOLUTE_PATH --expected-state ABSOLUTE_PATH \
     --fresh-target-confirmation RESTORE-TO-FRESH-ISOLATED-TARGET [--execute]
 
 The target database must already exist, be isolated from production, and have no
 user tables. The target object-store location must already exist and be empty.
+Objects are copied with the AWS CLI v2 (`aws s3 sync`), which reads credentials and
+the endpoint (AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, or a profile) from the environment.
 
 A restore is only reported successful when synapse-verify-restore confirms the
 evidence chains, object identities, global audit chain, and migration state against
@@ -50,6 +52,7 @@ require_value "--target-pg-dsn-env" "$target_pg_dsn_env"
 require_environment_name "$target_pg_dsn_env"
 require_value "--object-target" "$object_target"
 require_safe_operand "--object-target" "$object_target"
+require_s3_uri "--object-target" "$object_target"
 require_value "--verifier" "$verifier"
 require_absolute_path "--verifier" "$verifier"
 require_value "--expected-state" "$expected_state"
@@ -67,19 +70,26 @@ fi
 require_command sha256sum
 require_command psql
 require_command pg_restore
-require_command mc
+require_command aws
 verify_manifest "$backup_dir"
 
 user_table_count="$(psql --dbname="${!target_pg_dsn_env}" --tuples-only --no-align --quiet --command="SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_type = 'BASE TABLE';")"
 [[ "$user_table_count" == "0" ]] || fail "target database is not fresh: it has $user_table_count user table(s)"
-object_listing="$(mc ls "$object_target")"
-[[ -z "${object_listing//[[:space:]]/}" ]] || fail 'target object-store location is not empty'
+# `aws s3 ls` exits 1 for an empty listing, so count keys with list-objects-v2 instead: a missing
+# bucket or a credential error still fails the command, and an empty target prints 0.
+target_path="${object_target#s3://}"
+target_bucket="${target_path%%/*}"
+target_prefix=""
+[[ "$target_path" != */* ]] || target_prefix="${target_path#*/}"
+[[ -z "$target_prefix" || "$target_prefix" == */ ]] || target_prefix="$target_prefix/"
+object_count="$(aws s3api list-objects-v2 --bucket "$target_bucket" --prefix "$target_prefix" --max-keys 1 --no-paginate --query KeyCount --output text)"
+[[ "$object_count" == "0" ]] || fail 'target object-store location is not empty'
 
 [[ -x "$verifier" ]] || fail "restore verifier is not executable: $verifier"
 [[ -f "$expected_state" ]] || fail "expected-state manifest does not exist: $expected_state"
 
 pg_restore --dbname="${!target_pg_dsn_env}" --exit-on-error --single-transaction --no-owner --no-privileges "$backup_dir/database.dump"
-mc mirror "$backup_dir/objects" "$object_target"
+aws s3 sync --no-progress --only-show-errors "$backup_dir/objects" "$object_target"
 
 # Matching files are not a restored system. Evidence chains, content-addressed object
 # identities, the global audit chain, and migration state must all verify against an
