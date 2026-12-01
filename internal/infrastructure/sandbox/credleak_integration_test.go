@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sandbox"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/vault"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -31,13 +32,14 @@ func TestCredentialLeakChannels(t *testing.T) {
 	c, _ := vault.NewCipher(make([]byte, 32))
 	mv := vault.NewMemoryVault(c, nil)
 	const secret = "S3CR3T_TOKEN_DEADBEEF"
-	_ = mv.Put(context.Background(), "eng1", "TOK", []byte(secret))
+	tenantCtx := shared.WithTenant(context.Background(), "t1") // the vault is tenant-scoped
+	_ = mv.Put(tenantCtx, "eng1", "TOK", []byte(secret))
 	sb.SetVault(mv)
 
 	dir := t.TempDir()
 	// The tool echoes the secret three ways: raw, base64, hex.
 	script := `printf 'RAW=%s\n' "$TOK"; printf 'B64=%s\n' "$(printf %s "$TOK" | base64)"; printf 'HEX=%s\n' "$(printf %s "$TOK" | xxd -p)"`
-	res, err := sb.Run(context.Background(), ports.ToolSpec{
+	res, err := sb.Run(tenantCtx, ports.ToolSpec{
 		Name: "sh", Args: []string{"-c", script}, Workdir: dir,
 		EngagementID: "eng1", Env: []string{"TOK={{secret:TOK}}"},
 	})

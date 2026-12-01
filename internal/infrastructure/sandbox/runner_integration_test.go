@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/egress"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/vault"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
@@ -119,7 +120,8 @@ func TestSandboxSecretInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	mv := vault.NewMemoryVault(c, nil)
-	if err := mv.Put(context.Background(), "eng1", "TOK", []byte("INJECTED_SECRET")); err != nil {
+	tenantCtx := shared.WithTenant(context.Background(), "t1") // the vault is tenant-scoped
+	if err := mv.Put(tenantCtx, "eng1", "TOK", []byte("INJECTED_SECRET")); err != nil {
 		t.Fatal(err)
 	}
 	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
@@ -137,7 +139,7 @@ echo "LEAK=${SYNAPSE_VAULT_MASTER_KEY:-none}"
 printf '%s' "$TOK" > "` + work + `/tok.out"
 printf 'CMDLINE='; tr '\0' ' ' < /proc/self/cmdline; echo
 `
-	res, err := r.Run(context.Background(), ports.ToolSpec{
+	res, err := r.Run(tenantCtx, ports.ToolSpec{
 		Name:         "bash",
 		Args:         []string{"-c", probe},
 		Env:          []string{"TOK={{secret:TOK}}"},

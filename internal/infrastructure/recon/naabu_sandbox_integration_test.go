@@ -63,6 +63,9 @@ func TestNaabuSandboxedEgressContainment(t *testing.T) {
 		spec.Timeout = 60 * time.Second
 		policy := egresspolicy.Compile(engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetIP, Value: allowIP}}})
 		spec.EgressPolicy = &policy
+		// The runner refuses an egress run without an authoritative execution identity (#589).
+		spec.EgressExecutionKind = "recon"
+		spec.EgressExecutionID = "integration-naabu-" + allowIP
 		res, err := sb.Run(ctx, spec)
 		if err != nil {
 			// A timeout/error on the OUT-OF-SCOPE run is itself consistent with the drop
