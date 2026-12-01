@@ -349,6 +349,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   external dependencies do in production, and the smoke probe calls the API from there. `KIND_CLUSTER`
   and the new `KIND_IMAGE_TAG` select the cluster and the image tag. The Helm render test now renders
   the kind overlay and refuses `useSSL: false` on it.
+- **The Compose stacks create the halt-writer role the API requires (#1805).** `synapse-api` opens a pool
+  as the response halt writer whenever `SYNAPSE_DB_DSN` is set, but neither Compose file created that role
+  and the full profile set no `SYNAPSE_DB_HALT_WRITER_DSN`, so it exited with
+  `halt-writer database connect failed`. The native `make dev` setup in README and the quickstart failed the
+  same way. `postgres-init` now creates `synapse_halt` in both stacks. The full profile requires
+  `DB_HALT_PASSWORD` and `SYNAPSE_DB_HALT_WRITER_DSN` in its env file: add both lines to an existing
+  `deploy/.env.local` and rerun `postgres-init`. The dev stack defaults the password to `synapse-halt`.
+  `docs/guide/configuration.md` no longer says the DSN is needed only with live response execution.
 
 - **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
   `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer

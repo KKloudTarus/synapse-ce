@@ -19,8 +19,8 @@
 # recon + the API-server Maven/Gradle resolvers require a Linux host with bubblewrap (+ CAP_NET_ADMIN for
 # egress scoping) and a privileged/user-ns container; that's a separate hardened deployment.
 #
-# Credentials below use local-dev defaults where safe. DB_ADMIN_PASSWORD, DB_APP_PASSWORD, and both
-# DSNs have no default and must be supplied: this stack serves the API, and a predictable database
+# Credentials below use local-dev defaults where safe. DB_ADMIN_PASSWORD, DB_APP_PASSWORD,
+# DB_HALT_PASSWORD, and the three DSNs have no default and must be supplied: this stack serves the API, and a predictable database
 # password in a committed file is the kind of default that survives into something exposed. Put them
 # in an env file and pass it explicitly, because Compose does not read deploy/.env.local merely
 # because this file lives in deploy/ (see README.md, or docs/guide/deployment.md):
@@ -28,7 +28,10 @@
 #   docker compose --env-file deploy/.env.local -f deploy/docker-compose.full.yml up -d --build --wait
 #
 # The admin role owns migrations; the API connects as a non-superuser app role, because the API
-# refuses to serve under a role that bypasses row level security.
+# refuses to serve under a role that bypasses row level security. The API also opens a small pool
+# as a third role, the response halt writer, whenever it has a database, and exits with
+# `halt-writer database connect failed` without one. postgres-init creates both login roles; the
+# API grants them their privileges after migrating, because the migration DSN names another user.
 #
 # PROJECT NAME. Compose otherwise derives the project name from the directory holding this file, so
 # this stack and deploy/docker-compose.yml would both be project "deploy", sharing the volume
@@ -62,17 +65,23 @@ services:
     environment:
       PGPASSWORD: "${DB_ADMIN_PASSWORD:?DB_ADMIN_PASSWORD must be set (for example, in .env)}"
       DB_APP_PASSWORD: "${DB_APP_PASSWORD:?DB_APP_PASSWORD must be set (for example, in .env)}"
+      DB_HALT_PASSWORD: "${DB_HALT_PASSWORD:?DB_HALT_PASSWORD must be set (for example, in .env)}"
     entrypoint:
       - sh
       - -ec
       - |
         psql -h postgres -U "${DB_ADMIN_USER:-synapse_admin}" -d "${DB_NAME:-synapse}" -v ON_ERROR_STOP=1 \
-          -v app_role="${DB_APP_USER:-synapse_app}" <<'SQL'
+          -v app_role="${DB_APP_USER:-synapse_app}" -v halt_role="${DB_HALT_USER:-synapse_halt}" <<'SQL'
         \getenv app_password DB_APP_PASSWORD
+        \getenv halt_password DB_HALT_PASSWORD
         SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'app_role', :'app_password')
         WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_role')
         \gexec
         ALTER ROLE :"app_role" NOSUPERUSER NOBYPASSRLS;
+        SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'halt_role', :'halt_password')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'halt_role')
+        \gexec
+        ALTER ROLE :"halt_role" NOSUPERUSER NOBYPASSRLS;
         SQL
 
   # S3-compatible object store: versitygw with its POSIX backend (Apache-2.0). It replaces
@@ -141,6 +150,8 @@ services:
       # The API uses the runtime role; migrations use the distinct DDL-owner role.
       SYNAPSE_DB_DSN: "${SYNAPSE_DB_DSN:?SYNAPSE_DB_DSN must be set (for example, in .env)}"
       SYNAPSE_DB_MIGRATION_DSN: "${SYNAPSE_DB_MIGRATION_DSN:?SYNAPSE_DB_MIGRATION_DSN must be set (for example, in .env)}"
+      # A third, distinct user: the response halt writer. The API connects it at startup.
+      SYNAPSE_DB_HALT_WRITER_DSN: "${SYNAPSE_DB_HALT_WRITER_DSN:?SYNAPSE_DB_HALT_WRITER_DSN must be set (for example, in .env)}"
       SYNAPSE_BLOB_ENDPOINT: "s3:9000"
       SYNAPSE_BLOB_ACCESS_KEY: "${BLOB_USER:-synapse}"
       SYNAPSE_BLOB_SECRET_KEY: "${BLOB_PASSWORD:-synapse-secret}"
