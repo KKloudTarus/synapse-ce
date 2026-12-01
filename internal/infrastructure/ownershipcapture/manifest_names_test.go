@@ -60,7 +60,7 @@ func TestApplicationManifestAcceptsGitHubActionsFiles(t *testing.T) {
 func TestOwnershipPathResolvesNewlyAcceptedManifests(t *testing.T) {
 	dir := t.TempDir()
 	reader := New(nil)
-	for _, path := range []string{"web/bun.lock", "app/pubspec.lock", ".github/workflows/ci.yml"} {
+	for _, path := range []string{"web/bun.lock", "web/deno.lock", "app/pubspec.lock", ".github/workflows/ci.yml"} {
 		writeCaptureFile(t, dir, path, "fixture")
 		for _, raw := range []string{path, filepath.Join(dir, filepath.FromSlash(path))} {
 			got, err := reader.OwnershipPath(dir, raw, true)

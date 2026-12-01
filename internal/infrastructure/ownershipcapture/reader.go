@@ -225,7 +225,7 @@ func applicationManifest(path string) bool {
 	}
 	base := strings.ToLower(filepath.Base(path))
 	switch base {
-	case "go.mod", "go.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+	case "go.mod", "go.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "deno.lock",
 		"cargo.toml", "cargo.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile", "libs.versions.toml",
 		"gemfile", "gemfile.lock", "pyproject.toml", "poetry.lock", "pipfile", "pipfile.lock", "uv.lock",
 		"composer.json", "composer.lock", "packages.lock.json", "packages.config", "project.assets.json",
