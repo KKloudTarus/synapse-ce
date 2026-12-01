@@ -109,7 +109,6 @@ type Router struct {
 	findingSummaries         ports.FindingSummaryReader // optional; nil ⇒ engagement list rows carry no finding counts
 	scanJobs                 ports.ScanJobStore         // optional; nil ⇒ engagement list rows carry no last scan
 	scanRunHistory           scanRunHistoryReader       // optional; normalized provenance read side for the existing scan-runs route
-	alerts                   alertService               // optional; nil ⇒ operator alerting routes are not registered
 	offensivePolicy          *offensivepolicy.Register  // optional; nil ⇒ the policy register route is not registered
 	responses                responseService            // optional; nil ⇒ governed defensive-response routes are not registered (#425)
 	responseIDs              ports.IDGenerator          // set with responses; mints the server-authoritative action id
@@ -608,9 +607,6 @@ func (rt *Router) routes() *http.ServeMux {
 		mux.HandleFunc("GET /api/v1/assets/hosts", rt.authz(userdom.PermView, rt.listHostVulnerabilities))
 		mux.HandleFunc("GET /api/v1/assets/{assetID}/vulnerabilities", rt.authz(userdom.PermView, rt.getHostVulnerabilities))
 		mux.HandleFunc("GET /api/v1/assets/{assetID}/packages", rt.authz(userdom.PermView, rt.getHostPackages))
-	}
-	if rt.alerts != nil {
-		mux.HandleFunc("POST /api/v1/alerts/test", rt.authz(userdom.PermManageIntegrations, rt.testAlert))
 	}
 	if rt.notifications != nil {
 		mux.HandleFunc("GET /api/v1/notifications/email-settings", rt.authz(userdom.PermAdminister, rt.getNotificationEmailSettings))

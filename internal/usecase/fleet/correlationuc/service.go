@@ -24,9 +24,6 @@ type IncidentRecorder interface {
 type RiskReassessor interface {
 	Reassess(context.Context, string, shared.ID) (incident.Incident, error)
 }
-type IncidentNotifier interface {
-	IncidentsCreated(context.Context, string, shared.ID, []incident.Incident)
-}
 type Result struct {
 	Created        []incident.Incident
 	Updated        []incident.Incident
@@ -44,14 +41,12 @@ type Service struct {
 	state        ports.CorrelationStateStore
 	incidents    IncidentRecorder
 	reassessor   RiskReassessor
-	notifier     IncidentNotifier
 	transactions ports.TenantTransactionRunner
 	cfg          correlation.Config
 	audit        ports.AuditLogger
 	now          func() time.Time
 }
 
-func (s *Service) SetNotifier(n IncidentNotifier)                       { s.notifier = n }
 func (s *Service) SetTransactionRunner(t ports.TenantTransactionRunner) { s.transactions = t }
 func NewService(source ports.CorrelationDetectionSource, provenance ports.CorrelationProvenanceSource, timeline ports.EndpointTimelineStore, state ports.CorrelationStateStore, incidents IncidentRecorder, reassessor RiskReassessor, cfg correlation.Config, audit ports.AuditLogger, now func() time.Time) (*Service, error) {
 	if source == nil || provenance == nil || timeline == nil || state == nil || incidents == nil || audit == nil || now == nil {
@@ -296,9 +291,6 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 			replaceIncident(result.Updated, scored)
 		}
 		result.Reassessed++
-	}
-	if s.notifier != nil && len(result.Created) > 0 {
-		s.notifier.IncidentsCreated(ctx, actor, engagementID, result.Created)
 	}
 	return s.auditResult(ctx, actor, engagementID, result, plan.TooLate, plan.Suppressed, plan.Evicted)
 }

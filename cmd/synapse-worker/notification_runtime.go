@@ -22,7 +22,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/teamsbot"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/vault"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
-	alertinguc "github.com/KKloudTarus/synapse-ce/internal/usecase/alerting"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/inbox"
 	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -189,7 +188,6 @@ func configureNotificationWorkerRuntime(
 		return notificationWorkerRuntime{}, fmt.Errorf("notification worker handler set has %d kinds, want %d", len(runtime.handlers), len(notificationWorkerKinds()))
 	}
 
-	alertinguc.WarnLegacyWebhookDeprecated(log, cfg.AlertWebhookURL != "")
 	source := postgres.NewNotificationSource(pool, newNotificationRepository(pool), cfg.FleetAgentStaleAfter)
 	if err := source.SetSLABreachMaxReminders(cfg.NotificationSLABreachMaxReminders); err != nil {
 		runtime.close()

@@ -10,7 +10,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/accuracy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/aitriagereview"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/alerting"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/audit"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/aup"
@@ -1197,14 +1196,6 @@ type FindingSummaryReader interface {
 	// DAST, quality) per engagement with the same exclusions. It backs the engagement list's
 	// Findings column.
 	SummarizeOpenFindingsByEngagements(ctx context.Context, engagementIDs []shared.ID) (map[shared.ID]VulnerabilitySummary, error)
-}
-
-// AlertSink delivers one operator alert to a destination (a webhook, a chat integration). Deliver
-// returns an error when the destination did not acknowledge the alert; the caller decides whether that
-// is retried or only audited. Name identifies the sink in audit entries.
-type AlertSink interface {
-	Name() string
-	Deliver(ctx context.Context, alert alerting.Alert) error
 }
 
 // EvidenceStore appends to and reads the per-engagement hash-chained evidence

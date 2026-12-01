@@ -5,7 +5,6 @@ import { QuarantinedSources } from './Alerting'
 
 vi.mock('../../lib/api', () => ({
   api: { notificationSourceFailurePage: vi.fn() },
-  AlertNotEnabledError: class AlertNotEnabledError extends Error {},
   ApiError: class ApiError extends Error {},
 }))
 

@@ -28,8 +28,8 @@ type NotificationSource struct {
 	tenantCursor          atomic.Uint64
 }
 
-// NewNotificationSource builds the projector. incident.created is projected unconditionally (#1347): the
-// deprecated SYNAPSE_ALERT_WEBHOOK_URL no longer suppresses it, so tenant rules for it always deliver.
+// NewNotificationSource builds the projector. incident.created is projected unconditionally (#1347), so
+// tenant rules for it always deliver; they are the only incident alert path since 0.6.0 (#1792).
 func NewNotificationSource(pool *pgxpool.Pool, repo *NotificationRepository, fleetStaleAfter time.Duration) *NotificationSource {
 	if fleetStaleAfter <= 0 {
 		fleetStaleAfter = 10 * time.Minute

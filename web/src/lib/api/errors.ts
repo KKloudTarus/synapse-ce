@@ -27,7 +27,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     // The parsed JSON error body, when the server sent one. Some endpoints attach structured detail
-    // alongside the message (e.g. /alerts/test returns { error, outcome } on 502); callers that need it
+    // alongside the message (e.g. a notification template validation error); callers that need it
     // read err.body, while the common `err.status === 404` checks are unaffected.
     public body?: unknown,
     headerRequestId?: string,

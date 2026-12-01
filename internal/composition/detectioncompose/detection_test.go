@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KKloudTarus/synapse-ce/internal/domain/alerting"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
@@ -18,7 +17,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
-	alertinguc "github.com/KKloudTarus/synapse-ce/internal/usecase/alerting"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	correlationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 	incidentuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
@@ -166,45 +164,6 @@ func TestLedgerHonoursALegalHold(t *testing.T) {
 	}
 }
 
-// TestAlertsFollowsTheWebhookSetting: no webhook means no notifier, and an invalid one fails composition.
-func TestAlertsFollowsTheWebhookSetting(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cases := []struct {
-		name    string
-		url     string
-		wantSvc bool
-		wantErr bool
-	}{
-		{name: "unset", url: ""},
-		{name: "valid", url: "https://alerts.example.com/hook", wantSvc: true},
-		{name: "plain http to a remote host", url: "http://alerts.example.com/hook", wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{AlertWebhookURL: tc.url, AlertWebhookSecret: "0123456789abcdef0123456789abcdef", AlertMinSeverity: "high"}
-			svc, err := Alerts(cfg, audit{}, idgen.SystemClock{}, idgen.RandomID{}, log)
-			if (err != nil) != tc.wantErr || (svc != nil) != tc.wantSvc {
-				t.Fatalf("Alerts(%q) = %v, %v; want service=%v error=%v", tc.url, svc, err, tc.wantSvc, tc.wantErr)
-			}
-		})
-	}
-}
-
-type sink struct{ delivered int }
-
-func (*sink) Name() string { return "test" }
-func (s *sink) Deliver(context.Context, alerting.Alert) error {
-	s.delivered++
-	return nil
-}
-
-type alertAudit struct{ actions []string }
-
-func (a *alertAudit) Record(_ context.Context, e ports.AuditEntry) error {
-	a.actions = append(a.actions, e.Action)
-	return nil
-}
-
 type transactions struct{ runs int }
 
 func (t *transactions) Run(ctx context.Context, _ shared.ID, fn func(context.Context) error) error {
@@ -212,14 +171,14 @@ func (t *transactions) Run(ctx context.Context, _ shared.ID, fn func(context.Con
 	return fn(ctx)
 }
 
-// TestNewCorrelatorAttachesTheNotifierAndTransactions: a created incident reaches the alert service and
-// each consume page commits through the transaction runner, when the API or the worker passes them.
-func TestNewCorrelatorAttachesTheNotifierAndTransactions(t *testing.T) {
+// TestNewCorrelatorAttachesTheTransactions: each consume page commits through the transaction runner when
+// the API or the worker passes one, and correlation still creates the incident without it.
+func TestNewCorrelatorAttachesTheTransactions(t *testing.T) {
 	cases := []struct {
 		name     string
 		optional bool
 	}{
-		{name: "with notifier and transactions", optional: true},
+		{name: "with transactions", optional: true},
 		{name: "without them"},
 	}
 	for _, tc := range cases {
@@ -244,18 +203,13 @@ func TestNewCorrelatorAttachesTheNotifierAndTransactions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			deliveries, audits, tx := &sink{}, &alertAudit{}, &transactions{}
+			tx := &transactions{}
 			d := CorrelatorDeps{
 				Detections: records, Provenance: memory.NewDetectionProvenanceStore(), Timeline: memory.NewEndpointTimelineStore(),
 				State: memory.NewCorrelationStateStore(), Incidents: incidents, Audit: audit{}, Clock: idgen.SystemClock{},
 			}
-			var notifier *alertinguc.Service
 			if tc.optional {
-				notifier, err = alertinguc.NewService([]ports.AlertSink{deliveries}, alerting.Rule{MinSeverity: shared.SeverityLow}, audits, idgen.SystemClock{}, idgen.RandomID{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				d.Notifier, d.Transactions = notifier, tx
+				d.Transactions = tx
 			}
 			cfg := config.Config{FleetCorrelationWindow: time.Hour, FleetCorrelationAllowedLateness: time.Minute, FleetCorrelationMaxPerIncident: 50}
 			corr, err := NewCorrelator(cfg, d)
@@ -279,12 +233,8 @@ func TestNewCorrelatorAttachesTheNotifierAndTransactions(t *testing.T) {
 			if !tc.optional {
 				return
 			}
-			notifier.Flush() // delivery is asynchronous
 			if tx.runs == 0 {
 				t.Fatal("correlation never committed through the transaction runner")
-			}
-			if deliveries.delivered == 0 {
-				t.Fatalf("the created incident never reached the alert sink; alert audit: %v", audits.actions)
 			}
 		})
 	}

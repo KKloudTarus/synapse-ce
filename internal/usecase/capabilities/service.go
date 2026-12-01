@@ -50,10 +50,6 @@ type Flags struct {
 	// NotificationProvidersDisabled is SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED: types the operator
 	// switched off. They are left out of notifications.channel_types.
 	NotificationProvidersDisabled []string
-	// LegacyAlertWebhook reports only whether SYNAPSE_ALERT_WEBHOOK_URL is set, never its value (the
-	// URL may embed a credential). The console uses it to warn that incident.created rules and the
-	// deprecated deployment-wide webhook both deliver (#1347).
-	LegacyAlertWebhook bool
 }
 
 // Capability describes one optional subsystem to a client. Key is stable API: a dashboard keys its
@@ -222,12 +218,5 @@ func build(f Flags) []Capability {
 		// durable PostgreSQL wiring below exists, so it has no boolean environment switch.
 		{Key: "ticketing", Name: "Ticketing", Enabled: f.Ticketing, Switch: "SYNAPSE_TICKETING_ENABLED"},
 		{Key: "docpublish", Name: "Documentation publishing", Enabled: f.DocumentPublishing, Derived: true},
-		{
-			// Deprecated compatibility path, removed in alerting.LegacyWebhookRemovalRelease. Enabled
-			// means the API posts every incident to the deployment-wide webhook in addition to any
-			// tenant incident.created rule.
-			Key: "legacy_alert_webhook", Name: "Legacy incident alert webhook (deprecated)",
-			Enabled: f.LegacyAlertWebhook, Switch: "SYNAPSE_ALERT_WEBHOOK_URL",
-		},
 	}
 }

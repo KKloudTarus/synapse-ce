@@ -224,46 +224,18 @@ by default and has no authentication. Exported series have bounded labels (prior
 
 ## Alerting
 
-**Deprecated.** `SYNAPSE_ALERT_WEBHOOK_*` is deprecated and will be removed in 0.6.0. Use an
-`incident.created` notification rule instead; see
-[Legacy incident webhook](notifications.md#legacy-incident-webhook-deprecated). While both are
-configured, each incident is delivered through both paths.
+Incident alerts are tenant `incident.created` notification rules. Correlation runs after every
+detection batch that seals new detections, off the agent's request, one run per engagement at a time
+(batches that arrive during a run are folded into a single rerun), and on demand through
+`POST /api/v1/fleet/engagements/{id}/correlate`; detections completed later by provenance
+reconciliation are correlated the same way. With `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`,
+`SYNAPSE_FLEET_CORRELATION_ENABLED` and an `incident.created` rule under **Settings > Alerting**, a
+detection on an agent becomes an incident and a notification without anyone calling an endpoint. The
+worker delivers the rule through the durable notification pipeline; see [Notifications](notifications.md).
 
-Set `SYNAPSE_ALERT_WEBHOOK_URL` and the control plane posts a signed JSON alert to that URL every time
-correlation opens an incident. Correlation itself runs after every detection batch that seals new
-detections, off the agent's request, one run per engagement at a time (batches that arrive during a run
-are folded into a single rerun), and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`;
-detections completed later by provenance reconciliation are correlated the same way. So with
-`SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`, `SYNAPSE_FLEET_CORRELATION_ENABLED` and a webhook set, a
-detection on an agent becomes an incident and a notification without anyone calling an endpoint.
-
-```bash
-SYNAPSE_ALERT_WEBHOOK_URL=https://hooks.example.com/synapse
-SYNAPSE_ALERT_WEBHOOK_SECRET=$(openssl rand -hex 24)     # required; >= 16 bytes
-SYNAPSE_ALERT_MIN_SEVERITY=medium                        # critical | high | medium | low | info
-```
-
-When `SYNAPSE_ALERT_WEBHOOK_URL` is configured, the signing secret is required by default:
-startup refuses a webhook without one. Set `SYNAPSE_ALERT_WEBHOOK_ALLOW_UNSIGNED=true` only for
-a development receiver that cannot verify signatures; this explicitly permits delivery without
-a secret, so the receiver cannot authenticate those alerts. Leave unsigned delivery disabled in
-production.
-
-The body is `{"type": "incident.created", "sent_at": ..., "alert": {...}}` with the incident id, asset,
-engagement, severity, title, a short summary and a console link (`/fleet/incidents/{id}`). It carries no
-raw telemetry. For signed delivery, `X-Synapse-Signature` is `sha256=<hex HMAC-SHA256>` over
-`<X-Synapse-Timestamp>.<body>`; verify it and reject stale timestamps. Transient failures (network, 429,
-5xx) are retried three times; a 4xx is final. Every attempt is audited as `alert.delivered` or
-`alert.failed` with the sink and the error (the error never carries the webhook URL, whose path is the
-credential for many chat hooks), so a missed page is in the audit log. Delivery runs on a bounded
-worker set off the ingest path, so a slow receiver never holds an agent's request. A tenant is limited
-to 60 delivered alerts per minute; the excess is audited as `alert.suppressed`, and a full queue as
-`alert.dropped`. Delivery never blocks or rolls back the incident it reports.
-
-`POST /api/v1/alerts/test` (administer) sends an `alert.test` alert that bypasses the severity floor and
-returns how many sinks acknowledged it; use it after configuring the receiver. The webhook client refuses
-private and link-local destinations unless `SYNAPSE_ALERT_WEBHOOK_ALLOW_PRIVATE=true`; `http` is accepted
-only for a loopback receiver in development.
+The deployment-wide `SYNAPSE_ALERT_WEBHOOK_URL` webhook was removed in 0.6.0. The API and the worker
+refuse to start while it is set; see
+[Removed legacy incident webhook](notifications.md#removed-legacy-incident-webhook).
 
 ## Coverage
 

@@ -355,6 +355,10 @@ func main() {
 		os.Exit(1)
 	}
 	log := logging.New(cfg.LogLevel)
+	if err := cfg.ValidateRemovedSettings(); err != nil {
+		log.Error("removed setting is still configured", "err", err)
+		os.Exit(1)
+	}
 	toolExecution, err := cfg.ResolveToolExecution(config.ProcessRoleAPI)
 	if err != nil {
 		log.Error("tool execution posture invalid", "err", err)
@@ -2017,7 +2021,6 @@ func main() {
 		// catalog edit; the kill switch then removes the types the operator turned off.
 		NotificationChannelTypes:      channelTypeNames(notificationSender.ChannelTypes()),
 		NotificationProvidersDisabled: cfg.NotificationProvidersDisabled,
-		LegacyAlertWebhook:            cfg.AlertWebhookURL != "",
 	})
 	if err != nil {
 		log.Error("capability catalog init failed", "err", err)
@@ -2785,20 +2788,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Operator alerting (#822): a signed webhook that receives every incident correlation opens, plus the
-	// correlator handle detection ingest uses so an incident exists as soon as its detections are sealed.
-	// Deprecated (#1347): tenant notification rules for incident.created are delivered by the worker's
-	// notification framework whether or not this webhook is set, so both paths deliver while it is
-	// configured. It stays as a compatibility path until alertinguc.LegacyWebhookRemovalRelease.
-	alertSvc, alertErr := detectioncompose.Alerts(cfg, auditLog, clock, ids, log)
-	if alertErr != nil {
-		log.Error("operator alerting init failed", "err", alertErr)
-		os.Exit(1)
-	}
-	if alertSvc != nil {
-		router.SetAlerts(alertSvc)
-		log.Info("operator alerting ENABLED (signed webhook; POST /api/v1/alerts/test sends a test alert)", "min_severity", strings.ToLower(strings.TrimSpace(cfg.AlertMinSeverity)))
-	}
+	// The correlator handle detection ingest uses so an incident exists as soon as its detections are
+	// sealed. Incident alerts reach tenants through incident.created notification rules (#1347, #1792).
 	var incidentCorrelator *correlationuc.Service
 	if cfg.FleetAssetsEnabled {
 		svc, derr := assetuc.NewService(assetStore, auditLog, clock, ids)
@@ -3135,7 +3126,7 @@ func main() {
 			// that turns detection ingest → incident → risk into a running pipeline.
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
-				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore, Notifier: alertSvc,
+				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
 				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock,
 			})
 			if cerr != nil {
@@ -3144,7 +3135,7 @@ func main() {
 			}
 			incidentCorrelator = corr
 			router.SetIncidentCorrelator(corr)
-			log.Warn("fleet correlation ENABLED (detections -> incidents on every sealed batch; auto-reassess=" + strconv.FormatBool(triScore != nil) + "; alerting=" + strconv.FormatBool(alertSvc != nil) + ") - POST /api/v1/fleet/engagements/{id}/correlate")
+			log.Warn("fleet correlation ENABLED (detections -> incidents on every sealed batch; auto-reassess=" + strconv.FormatBool(triScore != nil) + ") - POST /api/v1/fleet/engagements/{id}/correlate")
 		}
 	}
 
