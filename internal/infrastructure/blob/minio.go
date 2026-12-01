@@ -165,10 +165,23 @@ var _ ports.ObjectWalker = (*MinIO)(nil)
 // WalkObjects streams the bucket listing, which S3 returns in key order, one object at a time.
 func (m *MinIO) WalkObjects(ctx context.Context, prefix, startAfter string, fn func(ports.ObjectInfo) error) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // stops the listing goroutine when fn ends the walk early
-	for object := range m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, StartAfter: startAfter, Recursive: true}) {
+	objects := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, StartAfter: startAfter, Recursive: true})
+	defer func() {
+		// The listing goroutine sends its final error on a full channel without a select, so a walk that
+		// ends early must cancel and then read the channel until it closes, or the goroutine leaks. The
+		// cancel stops the request in flight, so the drain reads at most a buffered object and that error.
+		cancel()
+		for range objects {
+		}
+	}()
+	for object := range objects {
 		if object.Err != nil {
 			return fmt.Errorf("list objects: %w", object.Err)
+		}
+		// The listing goroutine may already hold the next object when the context is canceled, so a
+		// canceled walk stops here rather than calling fn once more.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := fn(ports.ObjectInfo{Key: object.Key, Size: object.Size, Modified: object.LastModified.UTC()}); err != nil {
 			return err
