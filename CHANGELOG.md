@@ -357,6 +357,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `DB_HALT_PASSWORD` and `SYNAPSE_DB_HALT_WRITER_DSN` in its env file: add both lines to an existing
   `deploy/.env.local` and rerun `postgres-init`. The dev stack defaults the password to `synapse-halt`.
   `docs/guide/configuration.md` no longer says the DSN is needed only with live response execution.
+- **The backup and restore wrappers use the AWS CLI instead of the archived MinIO client (#1805).**
+  `deploy/operations/recovery/backup.sh` and `restore.sh` called `mc mirror`, and `mc` is archived upstream.
+  They now copy objects with `aws s3 sync` (AWS CLI v2) and never pass `--delete`, check that a restore
+  target is empty with `aws s3api list-objects-v2`, and take `--object-source` and `--object-target` as
+  `s3://bucket[/prefix]` URIs instead of `mc` aliases. Credentials and a non-AWS endpoint
+  (`AWS_ENDPOINT_URL_S3`) come from the environment. The wrappers were also committed without the
+  executable bit, so the runbook's `deploy/operations/recovery/backup.sh` failed with `Permission denied`.
+  `go test ./deploy/` now runs their checks and asserts the mode.
 
 - **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
   `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer

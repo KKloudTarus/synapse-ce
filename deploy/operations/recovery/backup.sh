@@ -9,11 +9,13 @@ source "$SCRIPT_DIR/lib.sh"
 usage() {
   cat <<'USAGE'
 Usage:
-  backup.sh --backup-dir ABSOLUTE_PATH --pg-dsn-env NAME --object-source MC_SOURCE \
+  backup.sh --backup-dir ABSOLUTE_PATH --pg-dsn-env NAME --object-source s3://BUCKET[/PREFIX] \
     --quiesced-confirmation BACKUP-QUIESCED [--execute]
 
 The caller must first quiesce every Synapse writer. Without --execute this command
-only validates its arguments and prints the planned operations.
+only validates its arguments and prints the planned operations. Objects are copied
+with the AWS CLI v2 (`aws s3 sync`), which reads credentials and the endpoint
+(AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, or a profile) from the environment.
 USAGE
 }
 
@@ -41,18 +43,19 @@ require_value "--pg-dsn-env" "$pg_dsn_env"
 require_environment_name "$pg_dsn_env"
 require_value "--object-source" "$object_source"
 require_safe_operand "--object-source" "$object_source"
+require_s3_uri "--object-source" "$object_source"
 [[ ! -e "$backup_dir" ]] || fail "backup directory already exists: $backup_dir"
 
 if ! "$execute"; then
   printf '%s\n' "dry run: would create a paired backup at $backup_dir"
-  printf '%s\n' 'dry run: would run pg_dump in custom archive format and mc mirror without --remove or --overwrite'
+  printf '%s\n' 'dry run: would run pg_dump in custom archive format and aws s3 sync into an empty directory, never deleting objects'
   printf '%s\n' 'dry run: add --execute and --quiesced-confirmation BACKUP-QUIESCED after stopping all writers'
   exit 0
 fi
 
 [[ "$quiesced_confirmation" == "BACKUP-QUIESCED" ]] || fail "--quiesced-confirmation must be BACKUP-QUIESCED"
 require_command pg_dump
-require_command mc
+require_command aws
 require_command sha256sum
 
 parent_dir="$(dirname -- "$backup_dir")"
@@ -62,13 +65,13 @@ mkdir -- "$backup_dir"
 mkdir -- "$backup_dir/objects"
 
 pg_dump --dbname="${!pg_dsn_env}" --format=custom --file="$backup_dir/database.dump"
-mc mirror "$object_source" "$backup_dir/objects"
+aws s3 sync --no-progress --only-show-errors "$object_source" "$backup_dir/objects"
 
 {
   printf 'backup-format=postgres-custom-plus-object-mirror\n'
   printf 'created-at-utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   pg_dump --version
-  mc --version | sed -n '1p'
+  aws --version
 } >"$backup_dir/BACKUP-METADATA.txt"
 
 (
