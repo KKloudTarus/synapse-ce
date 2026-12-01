@@ -51,6 +51,12 @@ contents:
       mode: 0644
       owner: root
       group: root
+  - src: ./packaging/sysctl/90-synapse-worker.conf
+    dst: /usr/lib/sysctl.d/90-synapse-worker.conf
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
   - src: ./packaging/systemd/synapse-worker.service
     dst: /usr/lib/systemd/system/synapse-worker.service
     file_info:

@@ -7,6 +7,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Fixed
+
+- **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
+  the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
+  its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook
+  marked the host `Unhealthy`. The package ships `/usr/lib/sysctl.d/90-synapse-worker.conf`, and the staging AMI
+  build checks that it applies.
+
 ### Removed
 
 - **BREAKING CHANGE: the deployment-wide legacy incident alert webhook is removed (#1792).** Tenant
