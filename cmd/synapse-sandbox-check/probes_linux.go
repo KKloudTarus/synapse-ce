@@ -129,7 +129,7 @@ func probeFilesystem(out io.Writer, workdir, hidden string) int {
 }
 
 func probeSeccomp(out io.Writer) int {
-	// ptrace (x86_64 syscall 101) is intentionally absent from seccompAllow and must return EPERM.
+	// ptrace is intentionally absent from seccompAllow on every architecture and must return EPERM.
 	_, _, errno := syscallPtrace()
 	if errno == 1 {
 		_, _ = fmt.Fprintln(out, "PASS")

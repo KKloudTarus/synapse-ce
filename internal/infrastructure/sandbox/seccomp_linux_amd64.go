@@ -11,37 +11,14 @@
 //
 // AF_PACKET raw sockets are blocked structurally (CAP_NET_RAW is no longer granted – F6),
 // so this filter need not arg-inspect socket(2); socket() stays allowed for normal
-// TCP/UDP. The program is emitted as raw `struct sock_filter` bytes (native-endian), the
-// format bwrap's --seccomp fd expects (cf. seccomp_export_bpf).
+// TCP/UDP. seccomp_bpf.go compiles this list; seccomp_linux_arm64.go is the arm64 twin and
+// seccomp_policy_test.go keeps the two in step.
 package sandbox
 
-import (
-	"bytes"
-	"encoding/binary"
-	"os"
+import "golang.org/x/sys/unix"
 
-	"golang.org/x/sys/unix"
-)
-
-// seccomp BPF return actions + classic-BPF opcodes (no extra dep; we control jump offsets).
-const (
-	seccompRetAllow       = 0x7FFF0000
-	seccompRetErrnoEPERM  = 0x00050000 | 1  // SECCOMP_RET_ERRNO | EPERM
-	seccompRetErrnoENOSYS = 0x00050000 | 38 // SECCOMP_RET_ERRNO | ENOSYS (forces glibc clone3→clone fallback)
-	seccompRetKillProcess = 0x80000000
-
-	auditArchX8664 = 0xC000003E // AUDIT_ARCH_X86_64
-
-	bpfLdWAbs = 0x20 // BPF_LD | BPF_W | BPF_ABS
-	bpfJeqK   = 0x15 // BPF_JMP | BPF_JEQ | BPF_K
-	bpfAndK   = 0x54 // BPF_ALU | BPF_AND | BPF_K
-	bpfRetK   = 0x06 // BPF_RET | BPF_K
-
-	seccompDataNROff   = 0          // offset of seccomp_data.nr
-	seccompDataArchOff = 4          // offset of seccomp_data.arch
-	seccompDataArg0Off = 16         // offset of seccomp_data.args[0] (low 32 bits, x86-64 LE)
-	cloneNewNamespaces = 0x7E020000 // CLONE_NEW{NS,CGROUP,UTS,IPC,USER,PID,NET} OR-mask
-)
+// nativeSeccompArch is the audit arch and the clone numbers the amd64 filter checks.
+var nativeSeccompArch = seccompArch{auditArch: auditArchX8664, clone: unix.SYS_CLONE, clone3: unix.SYS_CLONE3}
 
 // seccompAllow is the syscall allowlist (amd64). Curated to run the pinned tools (Go
 // runtime + git/C) while omitting privilege/escape/observe syscalls. Erring toward
@@ -123,65 +100,3 @@ var seccompAllow = []int{
 	unix.SYS_INOTIFY_INIT, unix.SYS_INOTIFY_INIT1, unix.SYS_INOTIFY_ADD_WATCH,
 	unix.SYS_INOTIFY_RM_WATCH, unix.SYS_IOCTL,
 }
-
-// buildSeccompProgram emits the raw cBPF program bytes for the filter above.
-func buildSeccompProgram() []byte {
-	var b bytes.Buffer
-	emit := func(code uint16, jt, jf uint8, k uint32) {
-		_ = binary.Write(&b, binary.LittleEndian, code)
-		b.WriteByte(jt)
-		b.WriteByte(jf)
-		_ = binary.Write(&b, binary.LittleEndian, k)
-	}
-	// Validate architecture: a foreign-arch syscall (e.g. x32) is KILLED, not just denied.
-	emit(bpfLdWAbs, 0, 0, seccompDataArchOff)
-	emit(bpfJeqK, 1, 0, auditArchX8664) // arch == x86_64 ? skip the kill: fall through
-	emit(bpfRetK, 0, 0, seccompRetKillProcess)
-	emit(bpfLdWAbs, 0, 0, seccompDataNROff) // accumulator = syscall nr
-
-	// clone3 (struct-arg → un-filterable in cBPF): return ENOSYS so glibc falls back to the
-	// legacy clone, which IS flag-filtered below. (Go's runtime uses clone directly.)
-	emit(bpfJeqK, 0, 1, uint32(unix.SYS_CLONE3)) // nr==clone3 ? fall to ENOSYS: skip
-	emit(bpfRetK, 0, 0, seccompRetErrnoENOSYS)
-
-	// clone: ALLOW only when no CLONE_NEW* namespace flag is set – blocks a tool from
-	// creating a nested user/mount/net/etc. namespace (the demonstrated nested-userns
-	// escape-surface). Go/glibc thread creation sets none of these flags, so it is allowed.
-	emit(bpfJeqK, 0, 5, uint32(unix.SYS_CLONE)) // nr==clone ? fall into the 5-instr check: skip past it
-	emit(bpfLdWAbs, 0, 0, seccompDataArg0Off)   // accumulator = clone flags (args[0] low word)
-	emit(bpfAndK, 0, 0, cloneNewNamespaces)     // mask the CLONE_NEW* bits
-	emit(bpfJeqK, 0, 1, 0)                      // (flags & NEW*)==0 ? fall to ALLOW: skip to DENY
-	emit(bpfRetK, 0, 0, seccompRetAllow)        // no namespace flag → allow (normal thread clone)
-	emit(bpfRetK, 0, 0, seccompRetErrnoEPERM)   // CLONE_NEW* requested → deny
-
-	// Flat allowlist (2 instrs each, jumps of 0/1 so offsets never overflow u8 jt/jf).
-	for _, nr := range seccompAllow {
-		emit(bpfJeqK, 0, 1, uint32(nr)) // nr == X ? fall to ALLOW: skip it
-		emit(bpfRetK, 0, 0, seccompRetAllow)
-	}
-	emit(bpfRetK, 0, 0, seccompRetErrnoEPERM) // default: deny with EPERM
-	return b.Bytes()
-}
-
-// seccompFile writes the compiled filter to an unlinked temp file and returns it open at
-// offset 0, ready to pass to bwrap as an inherited fd (--seccomp). The caller closes it
-// after the run. Unlinking immediately means the bytes live only as long as the open fd.
-func seccompFile() (*os.File, error) {
-	f, err := os.CreateTemp("", "synapse-seccomp-*.bpf")
-	if err != nil {
-		return nil, err
-	}
-	_ = os.Remove(f.Name()) // unlink; the open fd keeps it readable
-	if _, err := f.Write(buildSeccompProgram()); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if _, err := f.Seek(0, 0); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-// seccompSupported reports that seccomp filtering can be built on this platform.
-const seccompSupported = true

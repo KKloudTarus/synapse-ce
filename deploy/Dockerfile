@@ -15,9 +15,11 @@
 # The execution tier on native hosts ships as the packaging/ worker package, not as an image.
 # deploy/control_image_test.go fails when the control target copies a binary outside its allowlist.
 #
-# The production target is Linux/amd64 because Synapse's seccomp filter is built for
-# linux/amd64. Its Kubernetes workload must also permit unprivileged user namespaces
-# for bubblewrap; it does not require privileged mode, SYS_ADMIN, or added capabilities.
+# The production target is published for Linux/amd64. The seccomp filter itself builds for
+# linux/amd64 and linux/arm64 (internal/infrastructure/sandbox/seccomp_linux_*.go); the release
+# does not publish an arm64 production image yet. Its Kubernetes workload must also permit
+# unprivileged user namespaces for bubblewrap; it does not require privileged mode, SYS_ADMIN, or
+# added capabilities.
 
 FROM golang:1.27.3-alpine AS build
 WORKDIR /src

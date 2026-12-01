@@ -24,7 +24,7 @@ development. Several capabilities depend on Linux kernel features with no Window
 
 | Capability | Requirement | Behavior elsewhere |
 | --- | --- | --- |
-| Execution sandbox | Linux with bubblewrap, seccomp, cgroups | Fails closed when requested; never runs unsandboxed |
+| Execution sandbox | Linux on amd64 or arm64 with bubblewrap, seccomp, cgroups | Fails closed when requested, including on Linux for any other CPU architecture; never runs unsandboxed |
 | Live recon | Linux sandbox | Stays disabled |
 | Egress scoping | Linux network namespaces | A run needing enforced egress is refused, not downgraded |
 | Governed DAST probes | Linux, kernel-enforced egress allowlist | Probe refused |
