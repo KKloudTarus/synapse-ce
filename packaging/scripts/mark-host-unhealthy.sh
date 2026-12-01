@@ -44,16 +44,20 @@ fi
 
 case "$policy" in
     start-limit)
-        # A failed unit that did not restart StartLimitBurst times failed outside a restart loop, for
-        # example a stop that timed out; only an exhausted start limit is a persistent local failure.
-        if [[ ! "$restarts" =~ ^[0-9]+$ || ! "$burst" =~ ^[1-9][0-9]*$ ]] || ((restarts < burst)); then
-            log "${restarts} restarts is below the start limit of ${burst}; the host stays in service"
+        # A failed unit that never restarted failed outside a restart loop, for example a stop that timed
+        # out. NRestarts is not compared with StartLimitBurst: the start limit counts every start in its
+        # interval, the boot start and a manual start or restart included, while NRestarts counts only the
+        # automatic restarts since the last manual start. A loop that begins within 30 minutes of such a
+        # start hits the limit with fewer restarts than the burst; the AWS drill on systemd 252 refused the
+        # fourth start after a manual restart with NRestarts=3 (#1559).
+        if [[ ! "$restarts" =~ ^[0-9]+$ ]] || ((restarts < 1)); then
+            log "${restarts} restarts is not a restart loop; the host stays in service"
             exit 0
         fi
-        # NRestarts counts every restart since the last manual start, across start-limit windows, so a
-        # stop that failed (a stuck run, a stop timeout) after old restarts also leaves failed/failed with
-        # enough restarts. A refused start enters inactive RestartSec (5s) after the last run exited; a
-        # stop enters it at once. Require at least 1s between the two.
+        # NRestarts also counts across start-limit windows, so a stop that failed (a stuck run, a stop
+        # timeout) after old restarts leaves failed/failed with restarts as well. A refused start enters
+        # inactive RestartSec (5s) after the last run exited; a stop enters it at once. Require at least
+        # 1s between the two. A stop during the RestartSec wait leaves inactive/dead, not failed.
         exited=$(prop ExecMainExitTimestampMonotonic)
         inactive=$(prop InactiveEnterTimestampMonotonic)
         if [[ ! "$exited" =~ ^[0-9]+$ || ! "$inactive" =~ ^[0-9]+$ ]] || ((inactive - exited < 1000000)); then

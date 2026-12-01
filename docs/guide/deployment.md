@@ -453,23 +453,25 @@ parse error is logged as `SYNAPSE_DB_DSN could not be parsed` without its text.
 `synapse-worker.service` sets `StartLimitIntervalSec=30min` and `StartLimitBurst=4` in `[Unit]`. A local
 failure takes at most one database attempt (2 minutes) plus the gate (3 minutes) plus `RestartSec=5s`,
 so the fifth start falls inside 30 minutes and systemd refuses it: the unit ends `failed/failed` with
-`NRestarts=4`. systemd keeps the last run's `Result` (`exit-code`, `signal`), so `Result` alone does not
+`NRestarts=4`, or fewer when the boot start or a manual start or restart falls inside the same 30
+minutes, since the limit counts those starts and `NRestarts` does not. systemd keeps the last run's `Result` (`exit-code`, `signal`), so `Result` alone does not
 show the start limit. A database outage spaces starts by at least 10 minutes, so five starts span more
 than 30 minutes and the limit is never reached, on any host. `synapse-egress-broker.service` allows 5
 starts in 10 minutes. `cmd/synapse-worker/restart_contract_test.go` checks the worker's numbers against
 the database wait, the attempt bound and the gate timeout.
 
-The worker, broker and sandbox-check units name `OnFailure=synapse-host-unhealthy@%N.service`. systemd
-starts it after every failed run, the runs `Restart=on-failure` retries included. That oneshot runs
+The worker, broker and sandbox-check units name `OnFailure=synapse-host-unhealthy@%N.service`. systemd 257
+starts it after every failed run, the runs `Restart=on-failure` retries included; systemd 252 on AL2023
+starts it once, when the unit enters `failed`. That oneshot runs
 `/usr/libexec/synapse/mark-host-unhealthy` as the `synapse-health` system user, which the package
 creates, with no capabilities. It reads the failed unit's `ActiveState`, `SubState`, `NRestarts`,
 `StartLimitBurst`, `Result`, `ExecMainStatus` and the exit and inactive timestamps through `systemctl show` and reports the host only when
 the failure is local and persistent:
 
-- the worker or broker is `failed/failed` after at least `StartLimitBurst` restarts, it went inactive at
+- the worker or broker is `failed/failed` after at least one automatic restart, it went inactive at
   least 1s after its last run exited (a start refused `RestartSec=5s` later; a failed stop goes inactive
-  at once, and `NRestarts` keeps counting across start-limit windows), and the worker's last exit was
-  not 75;
+  at once, and `NRestarts` keeps counting across start-limit windows; a stop during the `RestartSec`
+  wait leaves `inactive/dead`), and the worker's last exit was not 75;
 - or the sandbox-check unit is `failed/failed`.
 
 A run being retried (`activating/auto-restart`), a stop that failed outside a restart loop, and a shared

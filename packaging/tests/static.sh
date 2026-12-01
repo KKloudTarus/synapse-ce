@@ -285,7 +285,15 @@ done
 # A shared outage at the start limit, a stop that failed outside a restart loop, and garbage keep it too.
 expect_not_marked synapse-worker "$final" exit-code 75 4 asg "$ident"
 expect_not_marked synapse-worker "$final" timeout 0 0 asg "$ident"
-expect_not_marked synapse-worker "$final" exit-code 1 3 asg "$ident"
+# The start limit also counts the boot start and manual starts, so a loop that begins within 30 minutes
+# of one hits the limit with fewer restarts than the burst. On AWS (AL2023, systemd 252) a loop after a
+# manual restart left failed/failed, NRestarts=3, 5.2s from the last exit to inactive.
+expect_marked synapse-worker "$final" exit-code 3 3 asg "$ident"
+expect_marked synapse-worker "$final" exit-code 3 1 asg "$ident"
+expect_marked synapse-egress-broker "$final" exit-code 1 2 asg "$ident"
+expect_not_marked synapse-worker "$final" exit-code 75 3 asg "$ident"
+# A failed unit that never restarted is outside a restart loop.
+expect_not_marked synapse-worker "$final" exit-code 1 0 asg "$ident"
 expect_not_marked synapse-worker "$final" exit-code 1 '' asg "$ident"
 # NRestarts counts every automatic restart since the last manual start, across start-limit windows, so a
 # host that crashed now and then over days can exceed the burst while it is still restarting.
