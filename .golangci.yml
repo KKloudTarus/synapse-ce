@@ -73,3 +73,8 @@ linters:
         linters:
           - staticcheck
         text: "SA1019"
+
+# gofmt runs as a formatter check: `golangci-lint run` reports a file that `make format` would change.
+formatters:
+  enable:
+    - gofmt
