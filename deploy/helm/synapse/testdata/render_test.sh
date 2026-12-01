@@ -78,6 +78,17 @@ refute grep -q 'app.kubernetes.io/component: worker' "$cpo"
 refute grep -q 'app.kubernetes.io/component: egress-broker' "$cpo"
 refute grep -q 'SYNAPSE_EGRESS_GRANT_AUTHORITY_ADDR' "$cpo"
 
+# The kind smoke overlay must satisfy the schema as shipped (#1805): it once set objectStore.useSSL=false,
+# which the schema pins to true, so `make kind-smoke` failed at helm install. The overlay keeps TLS on and
+# trusts its throwaway CA through SSL_CERT_DIR; plaintext stays refused in controlPlaneOnly too.
+kind_values="$chart_dir/../../kind/values-kind.yaml"
+kind_out=$(mktemp); trap 'rm -f "$out" "$in_cluster" "$cpo" "$worker_metrics" "$kind_out"' EXIT
+helm template synapse "$chart_dir" -f "$chart_dir/values-dev.yaml" -f "$kind_values" --kube-version 1.29.0 >"$kind_out"
+awk '/name: SYNAPSE_BLOB_USE_SSL/{getline; if ($0 ~ /value: "true"/) ok=1} END{exit ok?0:1}' "$kind_out"
+awk '/name: SSL_CERT_DIR/{getline; if ($0 ~ /value: \/etc\/synapse\/database-ca$/) ok=1} END{exit ok?0:1}' "$kind_out"
+refute helm template synapse "$chart_dir" -f "$chart_dir/values-dev.yaml" -f "$kind_values" --kube-version 1.29.0 \
+  --set objectStore.useSSL=false
+
 # Production policy: only digest-qualified images, no privileged containers/capability additions,
 # a private metrics listener, and migrations as an ordered Helm hook.
 refute grep -E 'image: .+:(latest|[[:alnum:]._-]+)$' "$out"

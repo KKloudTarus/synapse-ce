@@ -204,7 +204,24 @@ migrator names these grants in that error.
 `make kind-smoke` (or `deploy/kind/kind-smoke.sh`) installs `execution.mode=controlPlaneOnly` into a local
 `kind` cluster with in-cluster Postgres + versitygw (S3) and asserts the control plane serves `/readyz`. It proves the
 chart deploys and the offline product runs; it does not exercise the sandbox/egress tier, which needs a
-capable node. `make helm-render-test` validates the chart renders and lints across all three modes.
+capable node. `make helm-render-test` validates the chart renders and lints across all three modes, including
+the kind overlay.
+
+The smoke mirrors the production network and TLS posture instead of relaxing it:
+
+- Postgres and S3 run in the `synapse-deps` namespace. The chart installs a namespace-wide default-deny
+  NetworkPolicy, and kind's CNI enforces it; with the dependencies in the release namespace the API could not
+  reach Postgres, hung in its database connect, and was restarted by its liveness probe before it listened.
+  The API reaches them through `networkPolicy.runtimeEgress` (the kind pod CIDR) on 5432 and 443.
+- S3 serves TLS on 443, because the schema pins `objectStore.useSSL` to `true` in every mode. The script signs
+  its certificate with a throwaway CA, stores the CA in `synapse-database-ca` (unused for the database, whose
+  kind DSN is `sslmode=disable`), and `deploy/kind/values-kind.yaml` sets `SSL_CERT_DIR` to that mount.
+- The script creates the `synapse-db-halt-writer` Secret for the `synapse_halt` role, which the API connects
+  as at startup.
+
+`KIND_CLUSTER` names the cluster (default `synapse-local`) and `KIND_IMAGE_TAG` the tag of the `synapse` and
+`synapse-web` images to load (default `local`). A cluster built by an earlier version of the script keeps
+its Postgres and S3 in the release namespace; delete the cluster, or those two Deployments, before rerunning.
 
 ## Production EKS control plane and EC2 execution tier
 
