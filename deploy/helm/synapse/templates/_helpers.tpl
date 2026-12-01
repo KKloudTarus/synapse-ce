@@ -420,8 +420,10 @@ broker DaemonSet enabled and an execution node selector.
        that receives the DDL (owner) credential, and it receives nothing it does not use: no object-store,
        vault, signing, OIDC or API token secret, and not the chart-wide extraEnv, which may carry runtime
        secrets. synapse-migrate needs the owner DSN to migrate, the runtime DSN to grant that role its
-       privileges, and with live response the halt-writer DSN to check the three roles apart and grant
-       the halt writer. migration.extraEnv is its own escape hatch. */ -}}
+       privileges, and the halt-writer DSN to check the three roles apart and grant the halt writer. The
+       API opens the halt-writer pool in every posture and the kill switch writes through it with live
+       response off too, so the Job grants that role unconditionally. migration.extraEnv is its own
+       escape hatch. */ -}}
 {{- define "synapse.migrateEnv" -}}
 - name: SYNAPSE_ENV
   value: {{ if eq (include "synapse.executionMode" .) "controlPlaneOnly" }}development{{ else }}production{{ end }}
@@ -429,11 +431,11 @@ broker DaemonSet enabled and an execution node selector.
   valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.runtime.name is required" .Values.existingSecrets.database.runtime.name }}, key: {{ required "existingSecrets.database.runtime.key is required" .Values.existingSecrets.database.runtime.key }}}}
 - name: SYNAPSE_DB_MIGRATION_DSN
   valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.migration.name is required" .Values.existingSecrets.database.migration.name }}, key: {{ required "existingSecrets.database.migration.key is required" .Values.existingSecrets.database.migration.key }}}}
+- name: SYNAPSE_DB_HALT_WRITER_DSN
+  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.haltWriter.name is required" .Values.existingSecrets.database.haltWriter.name }}, key: {{ required "existingSecrets.database.haltWriter.key is required" .Values.existingSecrets.database.haltWriter.key }}}}
 {{- if .Values.responseExecution.enabled }}
 - name: SYNAPSE_RESPONSE_EXECUTION_ENABLED
   value: "true"
-- name: SYNAPSE_DB_HALT_WRITER_DSN
-  valueFrom: {secretKeyRef: {name: {{ required "existingSecrets.database.haltWriter.name is required" .Values.existingSecrets.database.haltWriter.name }}, key: {{ required "existingSecrets.database.haltWriter.key is required" .Values.existingSecrets.database.haltWriter.key }}}}
 {{- end }}
 {{- with .Values.migration.extraEnv }}
 {{- toYaml . | nindent 0 }}

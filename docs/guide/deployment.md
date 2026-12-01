@@ -194,7 +194,7 @@ with the migration role. Grant them once, as the superuser:
 ```sql
 ALTER ROLE synapse_migration CREATEROLE;
 GRANT synapse_runtime TO synapse_migration WITH ADMIN OPTION;
--- Only when response execution is enabled, which adds a second least-privilege role:
+-- The halt writer, which the API always uses for the kill switch:
 GRANT synapse_halt_writer TO synapse_migration WITH ADMIN OPTION;
 ```
 
@@ -309,7 +309,7 @@ What the chart renders for each role:
 | --- | --- | --- | --- | --- | --- |
 | API | `controlImage` (else `image`) | runtime, halt writer | evidence seed; fleet signer with fleet on; response-command key with live response; egress-grant seed with the grant authority | `/readyz` | ingress controller on 8080, grant-authority NLB subnets, monitoring namespace; egress to DNS, PostgreSQL, object store, OIDC |
 | Control worker | `controlImage` (else `image`) | runtime | evidence seed; fleet signer and response-command key under `singletonOwner: control` with live response | startupProbe on the ready file it writes once composed | no ingress except optional metrics; the API's egress plus `networkPolicy.controlWorkerEgress` on 443 and 587, never `allowInternetEgress` |
-| Migration Job | `controlImage` (else `image`) | runtime, owner (DDL), halt writer when live response is on | none | Job completion | egress to DNS and PostgreSQL only, once the policies exist (see below) |
+| Migration Job | `controlImage` (else `image`) | runtime, owner (DDL), halt writer | none | Job completion | egress to DNS and PostgreSQL only, once the policies exist (see below) |
 | In-cluster execution worker (`inClusterBroker`) | `image` | runtime | evidence seed | startupProbe on the launch-gate ready file | the runtime egress, plus 80 and 443 anywhere with `allowInternetEgress` |
 
 NetworkPolicies are ordinary release resources and the migration Job is a hook, so the Job's policy
@@ -321,8 +321,8 @@ run with open egress.
 Only the migration Job receives the owner DSN (`existingSecrets.database.migration`). It runs as a
 `pre-install,pre-upgrade` hook, so Helm changes no Deployment before the schema is migrated, which keeps the
 migrate-first order. The Job's environment is limited to what `synapse-migrate` reads: the runtime DSN (to grant
-the runtime role), the owner DSN, the halt-writer DSN when `responseExecution.enabled` (to check the three roles
-apart and grant the halt writer), and `migration.extraEnv`. The chart-wide `extraEnv` does not reach it. Migrations
+the runtime role), the owner DSN, the halt-writer DSN (to check the three roles
+apart and grant the halt writer, which the API's kill switch uses with live response off too), and `migration.extraEnv`. The chart-wide `extraEnv` does not reach it. Migrations
 stay append-only and backward-compatible; see [migration rollout](#migration-rollout).
 
 Each role has its own replicas, resources and connection budget. `api.database.maxConns` and
