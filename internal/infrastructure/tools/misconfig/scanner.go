@@ -52,12 +52,20 @@ var _ ports.MisconfigReporter = (*Scanner)(nil)
 // (sandboxed, for the API) or WithHelmDirect (direct exec, for the trusted-local CLI).
 func New() *Scanner {
 	return &Scanner{
-		skipDirs: set(".git", "node_modules", "vendor", "dist", "build", "target", ".idea",
-			".gradle", ".venv", "venv", "__pycache__", "bin"),
+		skipDirs:     defaultSkipDirs,
 		helmBin:      "helm",
 		kustomizeBin: "kustomize",
 	}
 }
+
+// defaultSkipDirs are the directories the scanner never descends into below the scan root: VCS metadata,
+// dependency and virtualenv trees, and build output. It is never modified.
+var defaultSkipDirs = set(".git", "node_modules", "vendor", "dist", "build", "target", ".idea",
+	".gradle", ".venv", "venv", "__pycache__", "bin")
+
+// SkipDir reports whether the scanner skips a directory with this name below the scan root, so a
+// readiness check can look for render inputs exactly where the scanner reads them.
+func SkipDir(name string) bool { return defaultSkipDirs[name] }
 
 // WithHelmRunner enables Helm chart rendering confined by the given ToolRunner (the SCA sandbox), so
 // `helm template` never runs unprotected on the host. Use this in the API path.

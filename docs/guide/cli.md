@@ -197,13 +197,24 @@ call the network. It reports optional toolchain availability, dependency markers
 target tree, and whether SCA, SAST, secret, misconfig, and code-quality coverage is full,
 partial, or unavailable.
 
-Misconfig readiness checks for Helm charts and Kustomize inputs in the bounded target
-inventory and reports missing or unusable CLI-host renderers as partial. Discovery alone
+Misconfig readiness checks for Helm charts and Kustomize inputs where the misconfig scanner
+reads them. It skips the same directories: `.venv`, `venv`, `bin` and the build output it
+skips (`dist`, `build`, `target`, `.gradle`, `__pycache__`). It still looks in `coverage` and
+`.next`. A missing or unusable CLI-host renderer is reported as partial. Discovery alone
 does not imply readiness: a required renderer's bounded version command must succeed.
-A truncated source inventory is also partial because it may omit render inputs; truncation
-inside build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gradle`, `__pycache__`)
-affects only dependency markers and leaves misconfig readiness as reported. Plain manifests
-and native Terraform do not require those renderers. This is a local prerequisite check,
+An inventory truncated before it reached every directory the scanner reads is also partial,
+because it may omit render inputs. Truncation inside build output the scanner skips leaves
+misconfig readiness as reported.
+
+Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gradle`,
+`__pycache__`) after the rest of the tree, for the lockfiles the scan reads there.
+- If the inventory is truncated in the source tree, SCA readiness is partial, because a
+  dependency manifest may be undiscovered.
+- If only build output was cut off, SCA readiness keeps its status and its reason says so.
+- An unreadable directory under build output makes doctor fail, as one in the source tree
+  already did. A scan of the same tree completes and reports partial engine coverage.
+
+Plain manifests and native Terraform do not require those renderers. This is a local prerequisite check,
 not proof that a chart or overlay will render successfully, or that an API or worker host
 is ready. Doctor does not render charts or fetch dependencies.
 
