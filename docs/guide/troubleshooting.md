@@ -216,7 +216,9 @@ confusing enough to send you looking elsewhere.
   command, which vforks), so every tool that shells out failed with "Cannot fork".
 
 If you see either on a build of your own, compare `internal/infrastructure/sandbox/seccomp_linux_amd64.go`
-against the syscalls your libc uses.
+(or `seccomp_linux_arm64.go` on arm64) against the syscalls your libc uses. On arm64, glibc's
+`vfork()` is a `clone` with `CLONE_VM|CLONE_VFORK`, which the clone flag check admits, so arm64 has no
+separate `vfork` entry.
 
 ### Sandbox resource limits are not applied
 

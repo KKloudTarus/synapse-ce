@@ -9,6 +9,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The execution sandbox runs on linux/arm64 (#59).** The seccomp filter existed only for
+  linux/amd64, so on arm64 `sandbox.NewRunner` failed closed and the sandbox, live recon, and every
+  sandboxed helper stayed off. `seccomp_linux_arm64.go` adds the arm64 allowlist: the amd64 list
+  minus the 34 legacy syscalls the arm64 table never had (`open`, `stat`, `vfork`, `pipe`, `poll`
+  and the rest), each of whose `*at` or newer replacement both lists already allow, and nothing
+  added. The program checks `AUDIT_ARCH_AARCH64` and kills AArch32 compat calls, answers `clone3`
+  with ENOSYS, and denies `clone` with any `CLONE_NEW*` flag, as on amd64. The amd64 filter is
+  byte-identical to before. `synapse-sandbox-check` now probes ptrace by its native number, so its
+  seccomp check passes on arm64 instead of reporting ENOSYS. On a Graviton t4g.small running
+  Ubuntu 24.04, `synapse-sandbox-check -mode=full -strict` passed all 12 checks, and the sandbox,
+  recon (naabu), syft, grype and git-acquire integration suites passed with no skips.
 - **Active DAST checks (#59).** An authenticated DAST scan can now carry an `active` suite that
   sends benign payloads into the parameters the crawler discovered: reflected XSS with a
   non-executing marker element and an HTML-tokenizer context check, error-based and

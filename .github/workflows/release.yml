@@ -113,8 +113,8 @@ jobs:
             target: ""
             platforms: linux/amd64,linux/arm64
           # The all-in-one image: api, worker, migrate, the egress broker and the sandbox helpers, at the
-          # /opt/synapse paths the chart's commands name. amd64 only, because the production target builds
-          # Synapse's seccomp filter for linux/amd64 and bubblewrap needs that runtime.
+          # /opt/synapse paths the chart's commands name. amd64 only for now: the seccomp filter also builds
+          # for linux/arm64, but no arm64 production image has been through the release gate yet.
           - image: synapse
             file: deploy/Dockerfile
             target: production
