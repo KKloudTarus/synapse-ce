@@ -371,6 +371,14 @@ Synapse is built by its founding team and contributors.
 | <img src="https://github.com/H1eu232.png?size=80" width="46" height="46" alt="H1eu232"> | [**H1eu232**](https://github.com/H1eu232) | AI engineer (contributor) |
 | <img src="https://github.com/XUanhoa04.png?size=80" width="46" height="46" alt="XUanhoa04"> | [**XUanhoa04**](https://github.com/XUanhoa04) | AI engineer (contributor) |
 | <img src="https://github.com/thx2an.png?size=80" width="46" height="46" alt="thx2an"> | [**thx2an**](https://github.com/thx2an) | AI engineer (contributor) |
+| <img src="https://github.com/Juan182312.png?size=80" width="46" height="46" alt="Juan182312"> | [**Juan182312**](https://github.com/Juan182312) | Contributor |
+| <img src="https://github.com/tmcmanhcuong.png?size=80" width="46" height="46" alt="tmcmanhcuong"> | [**tmcmanhcuong**](https://github.com/tmcmanhcuong) | Contributor |
+| <img src="https://github.com/kai-techx.png?size=80" width="46" height="46" alt="kai-techx"> | [**kai-techx**](https://github.com/kai-techx) | Contributor |
+| <img src="https://github.com/huyjaky.png?size=80" width="46" height="46" alt="huyjaky"> | [**huyjaky**](https://github.com/huyjaky) | Contributor |
+| <img src="https://github.com/benakaben10.png?size=80" width="46" height="46" alt="benakaben10"> | [**benakaben10**](https://github.com/benakaben10) | Contributor |
+| <img src="https://github.com/leemeo3.png?size=80" width="46" height="46" alt="leemeo3"> | [**leemeo3**](https://github.com/leemeo3) | Contributor |
+| <img src="https://github.com/dragoncoil2609.png?size=80" width="46" height="46" alt="dragoncoil2609"> | [**dragoncoil2609**](https://github.com/dragoncoil2609) | Contributor |
+| <img src="https://github.com/molloyzak13.png?size=80" width="46" height="46" alt="molloyzak13"> | [**molloyzak13**](https://github.com/molloyzak13) | Contributor |
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), the
 [Code of Conduct](CODE_OF_CONDUCT.md), and report vulnerabilities per the
