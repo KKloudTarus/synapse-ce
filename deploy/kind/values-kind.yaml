@@ -15,6 +15,20 @@ web:
     repository: synapse-web
     tag: local
     pullPolicy: Never
+# Postgres and S3 run in the synapse-deps namespace (deploy/kind/deps.yaml), outside the chart's
+# default-deny NetworkPolicy. The runtime egress CIDRs in values-dev.yaml (10.244.0.0/16, the kind pod
+# network) admit them on 5432 and 443. kind has no ingress controller, so the smoke probe runs from
+# synapse-deps, which therefore stands in as the ingress-controller namespace the API admits on 8080.
+networkPolicy:
+  ingressControllerNamespace: synapse-deps
+# The chart schema pins objectStore.useSSL to true for every mode, so the in-cluster S3 serves TLS.
+# kind-smoke.sh signs its certificate with a throwaway CA (SAN s3.synapse-deps.svc) and stores that CA in the
+# synapse-database-ca Secret. The chart mounts that Secret at /etc/synapse/database-ca, and the kind
+# DSNs use sslmode=disable, so the mount is otherwise unused here. SSL_CERT_DIR adds it to the Go
+# trust store of the API; the system bundle in /etc/ssl/certs/ca-certificates.crt stays trusted.
 objectStore:
-  endpoint: s3:9000
-  useSSL: false
+  endpoint: s3.synapse-deps.svc:443
+  useSSL: true
+extraEnv:
+  - name: SSL_CERT_DIR
+    value: /etc/synapse/database-ca

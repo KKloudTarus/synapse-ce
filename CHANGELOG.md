@@ -338,6 +338,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`make kind-smoke` reaches a ready API again (#1805).** `deploy/kind/values-kind.yaml` set
+  `objectStore.useSSL: false`, which the chart schema pins to `true`, so `helm install` failed validation.
+  The in-cluster S3 now serves TLS on 443 with a certificate from a throwaway CA, which the API trusts
+  through `SSL_CERT_DIR`; the schema and its production posture are unchanged. The script now creates
+  the `synapse-db-halt-writer` Secret and the `synapse_halt` role it names. With both fixed, the API still
+  never listened: the chart's namespace-wide default-deny NetworkPolicy, which kindnet enforces, also
+  covered the Postgres and S3 pods in the release namespace, so the API hung in its database connect
+  until the liveness probe restarted it. Postgres and S3 now run in the `synapse-deps` namespace, as
+  external dependencies do in production, and the smoke probe calls the API from there. `KIND_CLUSTER`
+  and the new `KIND_IMAGE_TAG` select the cluster and the image tag. The Helm render test now renders
+  the kind overlay and refuses `useSSL: false` on it.
+
 - **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
   `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer
   reads lockfiles there. A `dist/bun.lockb` marked the scan incomplete while `doctor` said SCA was ready, and
