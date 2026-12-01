@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type composeFile struct {
+type jenkinsComposeFile struct {
 	Services map[string]struct {
 		Environment map[string]string `yaml:"environment"`
 		Entrypoint  []string          `yaml:"entrypoint"`
@@ -39,7 +39,7 @@ func TestJenkinsIntegrationStackGivesTheAPIAHaltWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compose composeFile
+	var compose jenkinsComposeFile
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatalf("parse compose.yml: %v", err)
 	}
