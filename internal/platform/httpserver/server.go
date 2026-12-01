@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -100,9 +101,15 @@ func RunListeners(ctx context.Context, listeners []Listener, log *slog.Logger) e
 	}
 
 	errCh := make(chan error, len(servers))
+	// serving counts the ListenAndServe goroutines. A Shutdown that lands between a goroutine's bind and
+	// its Serve makes Serve close that listener itself, after Shutdown returned; waiting for every
+	// goroutine keeps any port from accepting once RunListeners has returned.
+	var serving sync.WaitGroup
 	for _, ns := range servers {
 		ns := ns
+		serving.Add(1)
 		go func() {
+			defer serving.Done()
 			log.Info(ns.name+" listening", "addr", ns.srv.Addr)
 			if err := ns.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- fmt.Errorf("%s: %w", ns.name, err)
@@ -125,5 +132,6 @@ func RunListeners(ctx context.Context, listeners []Listener, log *slog.Logger) e
 			runErr = fmt.Errorf("%s shutdown: %w", ns.name, err)
 		}
 	}
+	serving.Wait()
 	return runErr
 }
