@@ -211,14 +211,12 @@ func dsnForMigrate(dsn string) string {
 	return u.String()
 }
 
-// Migrate applies all pending goose migrations (idempotent; tracked in goose_db_version).
+// Migrate applies all pending goose migrations (idempotent; tracked in goose_db_version) under the
+// migration lock, as MigrateLocked does. Test packages migrate one shared database in parallel; an
+// unlocked run kept transactions open beside a locked run's CREATE INDEX CONCURRENTLY, which then failed
+// with a lock timeout (SQLSTATE 55P03).
 func Migrate(ctx context.Context, dsn string) error {
-	db, err := sql.Open("pgx", dsnForMigrate(dsn))
-	if err != nil {
-		return fmt.Errorf("migrate open: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-	return migrate(ctx, db)
+	return MigrateLocked(ctx, dsn)
 }
 
 // MigrateLocked applies the embedded migration set while holding a database-wide advisory lock.
@@ -534,6 +532,16 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 		if haltRole == "" {
 			return fmt.Errorf("halt-writer dsn has no user")
 		}
+		// The halt-writer branch revokes every table privilege from its role before granting the three
+		// halt tables back. Run against the runtime user it would undo the runtime grant above, and run
+		// against the migration user it would strip the schema owner, so refuse before any statement.
+		adminConfig, err := pgxpool.ParseConfig(adminDSN)
+		if err != nil {
+			return fmt.Errorf("parse admin dsn: %w", err)
+		}
+		if haltRole == role || haltRole == adminConfig.ConnConfig.User {
+			return fmt.Errorf("halt-writer dsn must use a database user distinct from the runtime and migration users")
+		}
 		quotedHaltRole := quoteIdentifier(haltRole)
 		statements = append(statements,
 			"ALTER ROLE "+quotedHaltRole+" NOINHERIT",
@@ -756,7 +764,7 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 				return fmt.Errorf("grant runtime privileges: %w: the migration role must hold CREATEROLE and "+
 					"ADMIN OPTION on the runtime role. Run, as the database superuser: "+
 					"ALTER ROLE <migration_role> CREATEROLE; GRANT <runtime_role> TO <migration_role> WITH ADMIN OPTION; "+
-					"and the same GRANT for the halt-writer role when response execution is enabled. "+
+					"and the same GRANT for the halt-writer role whenever SYNAPSE_DB_HALT_WRITER_DSN is set. "+
 					"The schema is already applied at this point; only the role grants are missing", err)
 			}
 			return fmt.Errorf("grant runtime privileges: %w", err)

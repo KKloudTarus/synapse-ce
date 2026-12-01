@@ -218,14 +218,17 @@ values once into `deploy/.env.local`, which `.gitignore` already covers:
 umask 077
 DB_ADMIN_PASSWORD="$(openssl rand -hex 16)"
 DB_APP_PASSWORD="$(openssl rand -hex 16)"
+DB_HALT_PASSWORD="$(openssl rand -hex 16)"
 BLOB_PASSWORD="$(openssl rand -hex 16)"
 cat > deploy/.env.local <<EOF
 DB_ADMIN_PASSWORD=$DB_ADMIN_PASSWORD
 DB_APP_PASSWORD=$DB_APP_PASSWORD
+DB_HALT_PASSWORD=$DB_HALT_PASSWORD
 BLOB_PASSWORD=$BLOB_PASSWORD
 SYNAPSE_API_TOKEN=$(openssl rand -hex 32)
 SYNAPSE_DB_DSN=postgres://synapse_app:$DB_APP_PASSWORD@postgres:5432/synapse?sslmode=disable
 SYNAPSE_DB_MIGRATION_DSN=postgres://synapse_admin:$DB_ADMIN_PASSWORD@postgres:5432/synapse?sslmode=disable
+SYNAPSE_DB_HALT_WRITER_DSN=postgres://synapse_halt:$DB_HALT_PASSWORD@postgres:5432/synapse?sslmode=disable
 EOF
 
 docker compose --env-file deploy/.env.local \
@@ -241,8 +244,9 @@ open http://localhost:5173                       # dashboard
 ```
 
 Paste the `SYNAPSE_API_TOKEN` from `deploy/.env.local` into the dashboard and accept the
-Acceptable Use Policy. Two roles exist on purpose: `synapse_admin` owns the schema and runs
-migrations, `synapse_app` serves traffic and cannot bypass row level security. PostgreSQL writes
+Acceptable Use Policy. Three roles exist on purpose: `synapse_admin` owns the schema and runs
+migrations, `synapse_app` serves traffic and cannot bypass row level security, and `synapse_halt` is
+the response halt writer the API connects as at startup. PostgreSQL writes
 its initial credentials into the volume, so rotating the env file afterwards does not change the
 stored password; for throwaway local data, reset with
 `docker compose --env-file deploy/.env.local -f deploy/docker-compose.full.yml down -v`.
@@ -269,17 +273,20 @@ For a durable local database, start the dependency stack and point the API at it
 `postgres-init` container creates the application role the API connects as.
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d   # Postgres + MinIO; same as `make docker-up`
+docker compose -f deploy/docker-compose.yml up -d   # Postgres + S3 (versitygw); same as `make docker-up`
 # The stack's own defaults; set these in deploy/.env to use anything else.
 export DB_PASSWORD="${DB_PASSWORD:-synapse}" DB_APP_PASSWORD="${DB_APP_PASSWORD:-synapse-app}"
+export DB_HALT_PASSWORD="${DB_HALT_PASSWORD:-synapse-halt}"
 export SYNAPSE_DB_DSN="postgres://synapse_app:${DB_APP_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 export SYNAPSE_DB_MIGRATION_DSN="postgres://synapse:${DB_PASSWORD}@localhost:5432/synapse?sslmode=disable"
+export SYNAPSE_DB_HALT_WRITER_DSN="postgres://synapse_halt:${DB_HALT_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 make dev
 ```
 
-Both DSNs are needed. `synapse` owns the schema, migrates it, and grants the runtime role its
-table privileges; `synapse_app` is `NOSUPERUSER NOBYPASSRLS` and is the only role the API will
-serve under. Connecting as the superuser stops the API at startup with
+All three DSNs are needed. `synapse` owns the schema, migrates it, and grants the runtime and
+halt-writer roles their table privileges; `synapse_app` is `NOSUPERUSER NOBYPASSRLS` and is the only
+role the API will serve under; `synapse_halt` writes response halt fences, and without its DSN the
+API exits with `halt-writer database connect failed`. Connecting as the superuser stops the API at startup with
 `rls: runtime DB role cannot enforce isolation: role is SUPERUSER`, because row level security is
 silently a no-op for such a role. These credentials are throwaway local defaults.
 

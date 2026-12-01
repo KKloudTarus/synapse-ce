@@ -338,6 +338,46 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`make kind-smoke` reaches a ready API again (#1805).** `deploy/kind/values-kind.yaml` set
+  `objectStore.useSSL: false`, which the chart schema pins to `true`, so `helm install` failed validation.
+  The in-cluster S3 now serves TLS on 443 with a certificate from a throwaway CA, which the API trusts
+  through `SSL_CERT_DIR`; the schema and its production posture are unchanged. The script now creates
+  the `synapse-db-halt-writer` Secret and the `synapse_halt` role it names. With both fixed, the API still
+  never listened: the chart's namespace-wide default-deny NetworkPolicy, which kindnet enforces, also
+  covered the Postgres and S3 pods in the release namespace, so the API hung in its database connect
+  until the liveness probe restarted it. Postgres and S3 now run in the `synapse-deps` namespace, as
+  external dependencies do in production, and the smoke probe calls the API from there. `KIND_CLUSTER`
+  and the new `KIND_IMAGE_TAG` select the cluster and the image tag. The Helm render test now renders
+  the kind overlay and refuses `useSSL: false` on it.
+- **The Compose stacks create the halt-writer role the API requires (#1805).** `synapse-api` opens a pool
+  as the response halt writer whenever `SYNAPSE_DB_DSN` is set, but neither Compose file created that role
+  and the full profile set no `SYNAPSE_DB_HALT_WRITER_DSN`, so it exited with
+  `halt-writer database connect failed`. The native `make dev` setup in README and the quickstart failed the
+  same way. `postgres-init` now creates `synapse_halt` in both stacks. The full profile requires
+  `DB_HALT_PASSWORD` and `SYNAPSE_DB_HALT_WRITER_DSN` in its env file: add both lines to an existing
+  `deploy/.env.local` and rerun `postgres-init`. The dev stack defaults the password to `synapse-halt`.
+  `docs/guide/configuration.md` no longer says the DSN is needed only with live response execution.
+- **The backup and restore wrappers use the AWS CLI instead of the archived MinIO client (#1805).**
+  `deploy/operations/recovery/backup.sh` and `restore.sh` called `mc mirror`, and `mc` is archived upstream.
+  They now copy objects with `aws s3 sync` (AWS CLI v2) and never pass `--delete`, check that a restore
+  target is empty with `aws s3api list-objects-v2`, and take `--object-source` and `--object-target` as
+  `s3://bucket[/prefix]` URIs instead of `mc` aliases. Credentials and a non-AWS endpoint
+  (`AWS_ENDPOINT_URL_S3`) come from the environment. The wrappers were also committed without the
+  executable bit, so the runbook's `deploy/operations/recovery/backup.sh` failed with `Permission denied`.
+  `go test ./deploy/` now runs their checks and asserts the mode.
+
+- **BREAKING CHANGE: the kill switch works on a Helm install without live response, and the migration
+  role needs ADMIN OPTION on the halt-writer role in every posture (#1805).** `synapse-api` always
+  opens the halt-writer pool, and with `fleet.enabled` the kill switch (`POST /api/v1/redteam/halt`)
+  writes response halt fences through it with `responseExecution.enabled=false` too. The migration Job
+  received `SYNAPSE_DB_HALT_WRITER_DSN`, and so granted that role, only with live response on. With it
+  off, every halt answered 500 with `halted: false`, and the API logged
+  `permission denied for table response_halt_fences`, after cancelling the work orders. The Job now always
+  receives the halt-writer DSN, `synapse-migrate` checks the three database users apart whenever it is
+  given one, and `GrantRuntimePrivileges` refuses a halt-writer user equal to the runtime or migration
+  user, which used to revoke the runtime role's table privileges. Upgrade note: the migration role now
+  needs `GRANT <halt_writer_role> TO <migration_role> WITH ADMIN OPTION` in every posture, not only with
+  live response; without it the Job applies the schema and then exits naming that grant.
 - **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
   `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer
   reads lockfiles there. A `dist/bun.lockb` marked the scan incomplete while `doctor` said SCA was ready, and
@@ -352,6 +392,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the limit with `NRestarts=3` of 4, and the host stayed in service with a failed worker. The hook now
   requires at least one automatic restart together with the existing `failed/failed` state and 1s
   exit-to-inactive gap; status 75 still never marks a host.
+  the tree, so a large one cannot use up the traversal limit before the source tree is read. Source
+  languages are still counted only outside them. A build output tree past the limit now makes `doctor`
+  report the inventory as truncated. An unreadable directory under build output now makes `doctor` fail,
+  as one in the source tree already did; a scan of the same tree completes with partial engine coverage.
+- **`synapse-cli doctor` looks for render inputs where the misconfig scanner reads them, and SCA readiness
+  says when the inventory was truncated.**
+  - Doctor counted a Helm chart or kustomization under `.venv`, `venv` or `bin`, which the scanner skips, so
+    a virtualenv shipping a `kustomization.yaml` made it ask for kustomize. It also never looked in
+    `coverage` or `.next`, which the scanner reads. It now uses the scanner's own skip list
+    (`misconfig.SkipDir`). Misconfig readiness turns partial only when truncation stopped the walk before a
+    directory the scanner reads.
+  - The misconfig scanner rendered a kustomization in any directory, including the ones its raw scan skips
+    (`node_modules`, `vendor`, `.git`, `.venv`, `dist` and the rest of that list). It now skips them for
+    rendering too, so it renders the kustomizations the raw scan would read, and doctor's count matches
+    what the scan renders.
+  - SCA readiness ignored truncation: a source tree cut off after its first lockfile reported full, and one
+    cut off before any manifest reported unavailable. Truncation in the source tree now makes SCA partial.
+    Truncation inside build output only is noted in the reason, so a large `target/` or `.next/` does not
+    make every such project partial; doctor can then report full while a manifest in the unsearched build
+    output has a gap the scan reports.
 - **SAST stops walking a huge tree and reports the scan as partial (#59).** The SAST walk capped
   retained source at 100,000 files but kept visiting every entry after that, so a Rust `target/`
   tree with millions of entries scanned as the root was walked to the end. The walk now stops after
@@ -388,6 +448,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   directory's `TargetRef` and manifest locations. Cached paths are now stored relative to the
   scan root and rebased onto the current one on load, and entries written by earlier builds are
   ignored.
+- **A canceled walk of an S3-compatible object store makes no more callbacks (#1559).** The listing
+  goroutine could already hold the next object when the walk's context was canceled, so the callback
+  ran once or twice more: 90 of 200 runs against an S3 gateway. The walk now checks the context
+  before each callback. A contract test now runs the same order, prefix, cursor, error and
+  cancellation cases against the filesystem store, and against an S3-compatible server when
+  `SYNAPSE_TEST_MINIO_ENDPOINT` is set.
 - **Terraform module calls into the repository root were never bound (#59).** An example calling
   the root module with `source = "../.."` resolved to a key the root module is not stored under, so
   the root module was scanned at its own defaults only. The call now binds like any other, and a
@@ -544,6 +610,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   comments, evidence and audit entry now commit together or not at all.
 
 ### Changed
+
+- **The dev and kind object store runs versitygw instead of MinIO (#1799).** The `minio/minio` and
+  `minio/mc` images were archived upstream and no longer pull, so `make docker-up`, the full Compose
+  profile and `make kind-smoke` could not start an object store. All three now run
+  `versity/versitygw:v1.11.0` (Apache-2.0) with its POSIX backend and bucket versioning, pinned by
+  digest, as the service `s3` on port 9000. The `minio-init` container and the `minio-mkbucket` Job
+  are gone because the API creates its evidence bucket on startup. The S3 console on port 9001 is
+  gone too. The dev credentials stay `synapse`/`synapse-secret`, and the kind profile now uses them as
+  well. Synapse still uses the minio-go client, so production S3 configuration is unchanged. The old
+  `miniodata` volume is not mounted any more; remove it and the orphaned `minio` container by hand.
 
 - **The project source retention sweep streams a filesystem object store too (#1559).** The filesystem
   store had no streaming walk, so the sweep fell back to listing every captured object into memory and

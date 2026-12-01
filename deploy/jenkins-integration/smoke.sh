@@ -12,6 +12,7 @@ done
 cat >"$env_file" <<EOF
 DB_ADMIN_PASSWORD=$(openssl rand -hex 24)
 DB_APP_PASSWORD=$(openssl rand -hex 24)
+DB_HALT_PASSWORD=$(openssl rand -hex 24)
 SYNAPSE_API_TOKEN=$(openssl rand -hex 32)
 SYNAPSE_VAULT_MASTER_KEY=$(openssl rand -hex 32)
 JENKINS_TEST_PASSWORD=$(openssl rand -hex 24)

@@ -164,3 +164,26 @@ func waitForListener(t *testing.T, addr string) {
 	}
 	t.Fatalf("listener at %s did not come up in time", addr)
 }
+
+// TestRunPairReturnsOnlyAfterTheAPIListenerIsClosed: the metrics bind fails at once, often before the
+// API goroutine has bound. Shutdown then lands between that bind and Serve, and Serve closes the
+// listener on its own; RunPair must not return before it has. The race is narrow, so the case runs
+// 300 times and dials the API port right after each return.
+func TestRunPairReturnsOnlyAfterTheAPIListenerIsClosed(t *testing.T) {
+	blocked, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve blocking port: %v", err)
+	}
+	defer blocked.Close()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for run := range 300 {
+		apiAddr := freePort(t)
+		if err := RunPair(context.Background(), apiAddr, handler, blocked.Addr().String(), handler, discardLog()); err == nil {
+			t.Fatal("want a bind error from the metrics listener, got nil")
+		}
+		if conn, err := net.DialTimeout("tcp", apiAddr, 200*time.Millisecond); err == nil {
+			conn.Close()
+			t.Fatalf("run %d: the api listener still accepted after RunPair returned", run)
+		}
+	}
+}

@@ -62,10 +62,13 @@ type Inventory struct {
 	Truncated      bool        `json:"truncated"`
 	helmInput      bool
 	kustomizeInput bool
-	// sourceTruncated is Truncated for the source tree alone, which is where render inputs are looked for.
-	// Running out of budget in build output, which is searched for dependency markers only, cannot hide a
-	// renderer requirement.
+	// sourceTruncated is Truncated for the source tree alone, walked before build output: manifests and
+	// languages there may be missing.
 	sourceTruncated bool
+	// renderTruncated reports that the walk stopped before reaching every directory the misconfig scanner
+	// reads, so a render input may be missing. Running out of budget in build output the scanner skips,
+	// such as target/, cannot hide a renderer requirement.
+	renderTruncated bool
 	// unreadBunLockfiles are the bun.lockb files no bun.lock covers, beside them or at a workspace root. They are not
 	// markers: a marker is something the scan reads, and nothing but Bun reads this binary lockfile.
 	unreadBunLockfiles []string
@@ -305,8 +308,10 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	bunText := map[string]bool{}     // directory -> has bun.lock
 	var deferred []string            // build output directories, walked after the source tree
 	exhausted := false               // the entry or file budget ran out
+	walkTruncated := false           // the current WalkDir call truncated
 	// visit walks the source tree when buildOutput is false, deferring every build output directory it meets,
-	// and one deferred directory when it is true, recording there only the dependency markers.
+	// and one deferred directory when it is true. Languages are counted in the source tree only, render inputs
+	// wherever the misconfig scanner reads them, and dependency markers everywhere.
 	visit := func(start string, buildOutput bool) fs.WalkDirFunc {
 		return func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -320,7 +325,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			}
 			entries++
 			if entries > opts.MaxEntries {
-				truncated, exhausted = true, true
+				truncated, walkTruncated, exhausted = true, true, true
 				return filepath.SkipAll
 			}
 			rel, relErr := filepath.Rel(root, path)
@@ -328,7 +333,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				rel = path
 			}
 			if path != root && depth(rel) > opts.MaxDepth {
-				truncated = true
+				truncated, walkTruncated = true, true
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -352,18 +357,20 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			}
 			files++
 			if files > opts.MaxFiles {
-				truncated, exhausted = true, true
+				truncated, walkTruncated, exhausted = true, true, true
 				return filepath.SkipAll
 			}
 			name := d.Name()
 			lower := strings.ToLower(name)
-			if !buildOutput {
+			if misconfigReads(filepath.Dir(rel)) {
 				if misconfig.IsHelmChartRoot(rel) && !misconfig.IsHelmLibraryChart(path) {
 					helmInput = true
 				}
 				if misconfig.IsKustomizationName(name) {
 					kustomizeInput = true
 				}
+			}
+			if !buildOutput {
 				if lang := languageFor(name); lang != "" {
 					langs[lang]++
 				}
@@ -391,11 +398,20 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	}
 	err = filepath.WalkDir(root, visit(root, false))
 	sourceTruncated := truncated
-	for _, dir := range deferred {
+	renderTruncated := truncated
+	for i, dir := range deferred {
 		if err != nil || exhausted {
+			// The budget ran out before these were walked.
+			for _, rest := range deferred[i:] {
+				renderTruncated = renderTruncated || misconfigReadsRel(root, rest)
+			}
 			break
 		}
+		walkTruncated = false
 		err = filepath.WalkDir(dir, visit(dir, true))
+		if walkTruncated && misconfigReadsRel(root, dir) {
+			renderTruncated = true
+		}
 	}
 	if err != nil && !errors.Is(err, filepath.SkipAll) {
 		return Inventory{}, fmt.Errorf("doctor inventory: %w", err)
@@ -424,7 +440,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		}
 	}
 	sort.Strings(unreadBun)
-	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
+	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, renderTruncated: renderTruncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
 }
 
 func depth(rel string) int {
@@ -464,14 +480,35 @@ func markerKind(name string) string {
 // buildOutputDir names build output and caches. The owned SBOM producer prunes only ownsbom.SkipDir, so the
 // scan reads the lockfiles in these directories and doctor must see them too. They can be large, so they are
 // walked after the source tree, where they cannot use up the entry and file budget before the source tree's
-// markers are seen. They are searched for dependency markers only: render inputs and source languages are
-// still counted outside them, and the misconfig scanner skips dist, build, target, .gradle and __pycache__.
+// markers are seen. Source languages are counted outside them only; render inputs are counted in the ones the
+// misconfig scanner reads (coverage, .next), see misconfigReads.
 func buildOutputDir(name string) bool {
 	switch name {
 	case ".gradle", "__pycache__", "dist", "build", "target", "coverage", ".next":
 		return true
 	}
 	return false
+}
+
+// misconfigReads reports whether the misconfig scanner reads files in dir, a directory relative to the scan
+// root: it skips a directory by name at any depth below the root. Doctor prunes ownsbom.SkipDir before
+// this applies, so .vscode, .hg and .svn, which the scanner reads, are never searched; they hold no charts.
+func misconfigReads(dir string) bool {
+	if dir == "." || dir == "" {
+		return true
+	}
+	for _, segment := range strings.Split(filepath.ToSlash(dir), "/") {
+		if misconfig.SkipDir(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// misconfigReadsRel is misconfigReads for an absolute directory below root.
+func misconfigReadsRel(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && misconfigReads(rel)
 }
 
 func languageFor(name string) string {
@@ -529,7 +566,7 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	if len(missing) > 0 {
 		reason := "render inputs were found but required renderers are missing or unusable: " + strings.Join(missing, ", ")
 		next := "Install or repair " + strings.Join(missing, " and ") + " on the CLI host and rerun doctor."
-		if inv.sourceTruncated {
+		if inv.renderTruncated {
 			reason += "; target inventory was truncated and other requirements may be undiscovered"
 			next += " Also run doctor on a smaller target tree."
 		}
@@ -538,7 +575,7 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 			Reason: reason, NextStep: next,
 		}
 	}
-	if inv.sourceTruncated {
+	if inv.renderTruncated {
 		return DimensionReadiness{
 			Dimension: "misconfig", Status: StatusPartial,
 			Reason:   "target inventory was truncated; renderer requirements may be undiscovered",
@@ -548,8 +585,19 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	return DimensionReadiness{Dimension: "misconfig", Status: StatusFull, Reason: "local prerequisites for discovered misconfiguration inputs are available"}
 }
 
+// scaReadiness says what the scan can resolve from the markers doctor found. A truncated inventory may have
+// missed some: in the source tree that leaves SCA partial, as a missed manifest changes what the scan needs;
+// in build output it is only said, so a large target/ or .next/ does not make every such project partial.
 func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	if len(inv.Markers) == 0 {
+		if inv.Truncated {
+			return DimensionReadiness{
+				Dimension: "sca",
+				Status:    StatusPartial,
+				Reason:    "no supported dependency manifests or lockfiles were found before the target inventory was truncated",
+				NextStep:  "Run doctor on a smaller target tree.",
+			}
+		}
 		return DimensionReadiness{
 			Dimension: "sca",
 			Status:    StatusUnavailable,
@@ -558,13 +606,34 @@ func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 		}
 	}
 	if gap := firstSCAGap(inv, tools); gap != nil {
+		if inv.Truncated {
+			gap.Reason += "; " + scaTruncationNote(inv)
+		}
+		if inv.sourceTruncated {
+			gap.NextStep += " Also run doctor on a smaller target tree."
+		}
 		return *gap
 	}
-	return DimensionReadiness{
-		Dimension: "sca",
-		Status:    StatusFull,
-		Reason:    "committed lockfiles or directly parsed dependency markers were found",
+	if inv.sourceTruncated {
+		return DimensionReadiness{
+			Dimension: "sca",
+			Status:    StatusPartial,
+			Reason:    "committed lockfiles or directly parsed dependency markers were found; " + scaTruncationNote(inv),
+			NextStep:  "Run doctor on a smaller target tree.",
+		}
 	}
+	reason := "committed lockfiles or directly parsed dependency markers were found"
+	if inv.Truncated {
+		reason += "; " + scaTruncationNote(inv)
+	}
+	return DimensionReadiness{Dimension: "sca", Status: StatusFull, Reason: reason}
+}
+
+func scaTruncationNote(inv Inventory) string {
+	if inv.sourceTruncated {
+		return "target inventory was truncated and other dependency manifests may be undiscovered"
+	}
+	return "build output past the traversal limit was not searched for dependency markers"
 }
 
 func firstSCAGap(inv Inventory, tools []ToolProbe) *DimensionReadiness {

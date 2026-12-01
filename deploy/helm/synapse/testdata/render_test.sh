@@ -78,6 +78,17 @@ refute grep -q 'app.kubernetes.io/component: worker' "$cpo"
 refute grep -q 'app.kubernetes.io/component: egress-broker' "$cpo"
 refute grep -q 'SYNAPSE_EGRESS_GRANT_AUTHORITY_ADDR' "$cpo"
 
+# The kind smoke overlay must satisfy the schema as shipped (#1805): it once set objectStore.useSSL=false,
+# which the schema pins to true, so `make kind-smoke` failed at helm install. The overlay keeps TLS on and
+# trusts its throwaway CA through SSL_CERT_DIR; plaintext stays refused in controlPlaneOnly too.
+kind_values="$chart_dir/../../kind/values-kind.yaml"
+kind_out=$(mktemp); trap 'rm -f "$out" "$in_cluster" "$cpo" "$worker_metrics" "$kind_out"' EXIT
+helm template synapse "$chart_dir" -f "$chart_dir/values-dev.yaml" -f "$kind_values" --kube-version 1.29.0 >"$kind_out"
+awk '/name: SYNAPSE_BLOB_USE_SSL/{getline; if ($0 ~ /value: "true"/) ok=1} END{exit ok?0:1}' "$kind_out"
+awk '/name: SSL_CERT_DIR/{getline; if ($0 ~ /value: \/etc\/synapse\/database-ca$/) ok=1} END{exit ok?0:1}' "$kind_out"
+refute helm template synapse "$chart_dir" -f "$chart_dir/values-dev.yaml" -f "$kind_values" --kube-version 1.29.0 \
+  --set objectStore.useSSL=false
+
 # Production policy: only digest-qualified images, no privileged containers/capability additions,
 # a private metrics listener, and migrations as an ordered Helm hook.
 refute grep -E 'image: .+:(latest|[[:alnum:]._-]+)$' "$out"
@@ -433,11 +444,28 @@ case "$migrate_job" in
   *'name: SYNAPSE_DB_DSN'*) ;;
   *) printf '%s\n' 'the migration Job needs the runtime DSN to grant the runtime role' >&2; exit 1 ;;
 esac
-# With live response on, the Job also grants the halt writer and checks the three roles apart.
+# The Job also grants the halt writer and checks the three roles apart.
 case "$migrate_job" in
   *'name: SYNAPSE_DB_HALT_WRITER_DSN'*) ;;
-  *) printf '%s\n' 'the migration Job must grant the halt writer when live response is enabled' >&2; exit 1 ;;
+  *) printf '%s\n' 'the migration Job must grant the halt writer' >&2; exit 1 ;;
 esac
+# The API opens the halt-writer pool in every posture and the kill switch writes through it whether or
+# not live response is on, so the Job must grant that role in every render where the API has the DSN.
+# The response execution switch itself still reaches the Job only with live response.
+noexec=$(mktemp)
+trap 'rm -f "$out" "$in_cluster" "$cpo" "$worker_metrics" "$ephemeral" "$control_worker" "$final" "$noexec"' EXIT
+helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
+  --set responseExecution.enabled=false >"$noexec"
+for render in "$out" "$cpo" "$final" "$noexec"; do
+  expect_objects 'the API and the migration Job both carry the halt-writer DSN' \
+    'name: SYNAPSE_DB_HALT_WRITER_DSN' "$render" "$(printf 'Deployment:api\nJob:migrate')"
+done
+for render in "$cpo" "$noexec"; do
+  case "$(awk '/^# Source: synapse\/templates\/migration.yaml$/{on=1} on && /^---$/{on=0} on' "$render")" in
+    *'name: SYNAPSE_RESPONSE_EXECUTION_ENABLED'*)
+      printf '%s\n' 'the migration Job must not enable response execution without live response' >&2; exit 1 ;;
+  esac
+done
 # chart-wide extraEnv reaches the runtime workloads, never the Job.
 extra=$(helm template synapse "$chart_dir" -f "$values" --kube-version 1.29.0 \
   --set 'extraEnv[0].name=SYNAPSE_RUNTIME_ONLY' --set 'extraEnv[0].value=x' \

@@ -16,6 +16,11 @@ x-synapse-runtime-db: &synapse-runtime-db
   SYNAPSE_DB_DSN: postgres://synapse_app:${DB_APP_PASSWORD:?DB_APP_PASSWORD is required}@postgres:5432/synapse?sslmode=disable
   SYNAPSE_DB_AUTO_MIGRATE: "false"
 
+# synapse-api opens the response halt-writer pool whenever it has a database and exits with
+# `halt-writer database connect failed` without this DSN. It is a third, distinct user; the migrator
+# grants it the halt-fence tables, and the worker never receives it.
+x-synapse-halt-writer-dsn: &synapse-halt-writer-dsn postgres://synapse_halt:${DB_HALT_PASSWORD:?DB_HALT_PASSWORD is required}@postgres:5432/synapse?sslmode=disable
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -39,16 +44,22 @@ services:
     environment:
       PGPASSWORD: ${DB_ADMIN_PASSWORD:?DB_ADMIN_PASSWORD is required}
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?DB_APP_PASSWORD is required}
+      DB_HALT_PASSWORD: ${DB_HALT_PASSWORD:?DB_HALT_PASSWORD is required}
     entrypoint:
       - sh
       - -ec
       - |
-        psql -h postgres -U synapse_admin -d synapse -v ON_ERROR_STOP=1 -v app_role=synapse_app <<'SQL'
+        psql -h postgres -U synapse_admin -d synapse -v ON_ERROR_STOP=1 -v app_role=synapse_app -v halt_role=synapse_halt <<'SQL'
         \getenv app_password DB_APP_PASSWORD
+        \getenv halt_password DB_HALT_PASSWORD
         SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'app_role', :'app_password')
         WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_role')
         \gexec
         ALTER ROLE :"app_role" NOSUPERUSER NOBYPASSRLS PASSWORD :'app_password';
+        SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'halt_role', :'halt_password')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'halt_role')
+        \gexec
+        ALTER ROLE :"halt_role" NOSUPERUSER NOBYPASSRLS PASSWORD :'halt_password';
         SQL
 
   migrate:
@@ -60,6 +71,7 @@ services:
     environment:
       <<: *synapse-runtime-db
       SYNAPSE_DB_MIGRATION_DSN: postgres://synapse_admin:${DB_ADMIN_PASSWORD:?DB_ADMIN_PASSWORD is required}@postgres:5432/synapse?sslmode=disable
+      SYNAPSE_DB_HALT_WRITER_DSN: *synapse-halt-writer-dsn
 
   jenkins:
     image: jenkins/jenkins:2.568.2-lts-jdk21
@@ -93,6 +105,7 @@ services:
       - jenkins-home:/jenkins:ro
     environment:
       <<: *synapse-runtime-db
+      SYNAPSE_DB_HALT_WRITER_DSN: *synapse-halt-writer-dsn
       SYNAPSE_API_TOKEN: ${SYNAPSE_API_TOKEN:?SYNAPSE_API_TOKEN is required}
       SYNAPSE_HTTP_ADDR: :8080
       SYNAPSE_SINGLE_TENANT: "true"

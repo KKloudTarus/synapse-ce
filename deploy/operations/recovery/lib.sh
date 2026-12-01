@@ -24,6 +24,13 @@ require_safe_operand() {
   [[ "$2" != -* ]] || fail "$1 must not begin with a dash"
 }
 
+# require_s3_uri accepts s3://bucket or s3://bucket/prefix. The AWS CLI takes its credentials,
+# region and endpoint (AWS_ENDPOINT_URL_S3 or a profile) from the operator's environment, so the
+# operand names only the location and never a credential.
+require_s3_uri() {
+  [[ "$2" =~ ^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/.*)?$ ]] || fail "$1 must be an s3://bucket[/prefix] URI"
+}
+
 require_environment_name() {
   [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "invalid environment-variable name: $1"
   [[ -n "${!1:-}" ]] || fail "environment variable $1 is unset or empty"

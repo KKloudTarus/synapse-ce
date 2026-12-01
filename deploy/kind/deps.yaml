@@ -1,30 +1,48 @@
-# Local-only Postgres + MinIO for the kind control-plane smoke. NOT for production: single replica, no TLS,
-# dev credentials. Production uses externally-operated PostgreSQL and S3-compatible storage.
+# Local-only Postgres + an S3 server (versitygw) for the kind control-plane smoke. NOT for production: single replica,
+# Postgres without TLS, dev credentials. Production uses externally-operated PostgreSQL and S3-compatible storage.
+# Apply it through kind-smoke.sh, which first creates the s3-tls Secret the S3 Deployment mounts.
+#
+# NAMESPACE. These run in synapse-deps, outside the release namespace. The chart installs a namespace-wide
+# default-deny NetworkPolicy and admits only its own paths, and kind's CNI (kindnet) enforces it. In the release
+# namespace that policy also covered Postgres and S3, so the API's connections were dropped, its startup hung in
+# the database connect, and the liveness probe restarted it before it ever listened (#1805). A separate namespace
+# matches production, where both are externally operated and the chart reaches them through
+# networkPolicy.runtimeEgress CIDRs on 5432 and 443.
 #
 # IMPORTANT: the RUNTIME DB role must be NON-SUPERUSER. Synapse enforces tenant isolation with Postgres RLS
 # and refuses to serve if its runtime role is a SUPERUSER (superusers bypass RLS). This init script creates a
 # non-superuser role `synapse_rt` for the runtime DSN; migrations run as the owner `synapse`. Real deployments
 # must do the same: migrate with an owner role, serve with a non-superuser role.
+#
+# synapse-api also opens a pool as the response halt writer whenever it has a database, and exits with
+# `halt-writer database connect failed` when that role cannot log in. `synapse_halt` is that third, distinct
+# identity (synapse-db-halt-writer Secret). It needs no grants here: the halt writer only writes halt fences,
+# and synapse-migrate grants it exactly those tables when responseExecution.enabled.
+apiVersion: v1
+kind: Namespace
+metadata: {name: synapse-deps}
+---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: pg-init, namespace: synapse}
+metadata: {name: pg-init, namespace: synapse-deps}
 data:
   init.sql: |
     CREATE ROLE synapse_rt LOGIN NOSUPERUSER PASSWORD 'synapse';
+    CREATE ROLE synapse_halt LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'synapse';
     GRANT USAGE ON SCHEMA public TO synapse_rt;
     ALTER DEFAULT PRIVILEGES FOR ROLE synapse IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO synapse_rt;
     ALTER DEFAULT PRIVILEGES FOR ROLE synapse IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO synapse_rt;
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: synapse-postgres, namespace: synapse}
+metadata: {name: synapse-postgres, namespace: synapse-deps}
 spec:
   selector: {app: synapse-postgres}
   ports: [{port: 5432, targetPort: 5432}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: synapse-postgres, namespace: synapse}
+metadata: {name: synapse-postgres, namespace: synapse-deps}
 spec:
   replicas: 1
   selector: {matchLabels: {app: synapse-postgres}}
@@ -50,51 +68,44 @@ spec:
         - {name: data, emptyDir: {}}
         - {name: pginit, configMap: {name: pg-init}}
 ---
+# S3-compatible object store: versitygw with its POSIX backend (Apache-2.0). It replaces minio/minio and
+# minio/mc, whose images were archived upstream and no longer pull (#1799). No bucket Job: synapse-api
+# creates its evidence bucket on startup (blob.NewMinIO) with the root credentials below. It serves TLS because the
+# chart schema pins objectStore.useSSL to true: kind-smoke.sh signs the s3-tls certificate with a throwaway CA. It
+# listens on 443 because the chart's runtime egress policy admits the object store on 443 only.
 apiVersion: v1
 kind: Service
-metadata: {name: minio, namespace: synapse}
+metadata: {name: s3, namespace: synapse-deps}
 spec:
-  selector: {app: minio}
-  ports: [{name: api, port: 9000, targetPort: 9000}]
+  selector: {app: s3}
+  ports: [{name: https, port: 443, targetPort: 443}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: minio, namespace: synapse}
+metadata: {name: s3, namespace: synapse-deps}
 spec:
   replicas: 1
-  selector: {matchLabels: {app: minio}}
+  selector: {matchLabels: {app: s3}}
   template:
-    metadata: {labels: {app: minio}}
+    metadata: {labels: {app: s3}}
     spec:
       containers:
-        - name: minio
-          image: minio/minio:RELEASE.2024-09-13T20-26-02Z
-          args: ["server", "/data", "--address", ":9000"]
+        - name: versitygw
+          image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+          args: ["--port", ":443", "--cert", "/tls/tls.crt", "--key", "/tls/tls.key", "--health", "/health", "--quiet",
+                 "posix", "--versioning-dir", "/versions", "/data"]
           env:
-            - {name: MINIO_ROOT_USER, value: minio}
-            - {name: MINIO_ROOT_PASSWORD, value: minio12345}
-          ports: [{containerPort: 9000}]
+            - {name: ROOT_ACCESS_KEY, value: synapse}
+            - {name: ROOT_SECRET_KEY, value: synapse-secret}
+          ports: [{containerPort: 443}]
           readinessProbe:
-            httpGet: {path: /minio/health/ready, port: 9000}
+            httpGet: {path: /health, port: 443, scheme: HTTPS}
             periodSeconds: 5
-          volumeMounts: [{name: data, mountPath: /data}]
-      volumes: [{name: data, emptyDir: {}}]
----
-# Create the evidence bucket once MinIO is up (the control plane expects it to exist).
-apiVersion: batch/v1
-kind: Job
-metadata: {name: minio-mkbucket, namespace: synapse}
-spec:
-  backoffLimit: 10
-  template:
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: mc
-          image: minio/mc:RELEASE.2024-09-16T17-43-14Z
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              until mc alias set local http://minio:9000 minio minio12345; do sleep 2; done
-              mc mb --ignore-existing local/synapse-evidence
-              echo "bucket ready"
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: versions, mountPath: /versions}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: versions, emptyDir: {}}
+        - {name: tls, secret: {secretName: s3-tls}}
