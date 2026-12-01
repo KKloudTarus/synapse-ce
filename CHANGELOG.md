@@ -9,6 +9,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Deletes that a foreign key blocks return a conflict on PostgreSQL 18.** PostgreSQL 18 reports an
+  `ON DELETE RESTRICT` foreign key as SQLSTATE `23001` instead of `23503`, and the persistence layer
+  mapped only `23503`. On a PostgreSQL 18 database, such as the staging RDS, deleting a project that an
+  assessment engagement, an assessment cycle or a document link still references, deleting an
+  engagement with retained scan runs or ticket intents, and deleting a source package that a later
+  version reuses or that a scan job or scan run is bound to answered 500 instead of 409. Both codes
+  now map to the conflict, and an insert that names a missing parent keeps its own mapping.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook

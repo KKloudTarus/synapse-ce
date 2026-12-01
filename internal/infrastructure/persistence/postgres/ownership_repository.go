@@ -41,7 +41,7 @@ func (r *OwnershipRepository) within(ctx context.Context, fn func(pgx.Tx, shared
 		switch pgErr.Code {
 		case "23505":
 			return fmt.Errorf("ownership uniqueness conflict: %w", shared.ErrConflict)
-		case "23503":
+		case sqlStateForeignKeyViolation:
 			return fmt.Errorf("ownership reference: %w", shared.ErrNotFound)
 		case "23514", "23502", "22001":
 			return fmt.Errorf("ownership constraint: %w", shared.ErrValidation)

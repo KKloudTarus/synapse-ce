@@ -263,7 +263,7 @@ func insertBinding(ctx context.Context, tx pgx.Tx, tenantID shared.ID, binding o
 				// Two adopters got past the lock on different connections, which the partial unique index
 				// is the final arbiter of.
 				return observationbinding.Binding{}, fmt.Errorf("%w: a binding for this observation is already in force", shared.ErrConflict)
-			case pgErr.Code == "23503":
+			case pgErr.Code == sqlStateForeignKeyViolation:
 				// The composite foreign keys carry the tenant and the engagement, so this is also what a
 				// cross-tenant or cross-engagement reference looks like.
 				return observationbinding.Binding{}, fmt.Errorf("%w: the finding or the observation does not exist in this tenant engagement", shared.ErrValidation)

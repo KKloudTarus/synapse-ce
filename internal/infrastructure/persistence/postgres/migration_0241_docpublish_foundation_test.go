@@ -104,7 +104,7 @@ func TestMigration0241DocpublishFoundationUpgradeRollbackAndReapply(t *testing.T
 			t.Fatalf("another container is another link: %v", err)
 		}
 		rejectStatement(`DELETE FROM engagements WHERE tenant_id=$1 AND id=$2`,
-			"23503", "document_links_engagement_fk", tenant, engagement)
+			restrictSQLStateFor(serverVersionNum(t, tx)), "document_links_engagement_fk", tenant, engagement)
 		if _, err := tx.Exec(`INSERT INTO document_links
             (id,tenant_id,integration_id,source_kind,source_ref,project_id,container,remote_page_id,remote_version,remote_url,content_hash,revision,created_at,updated_at)
             VALUES ('doc-migration-project-link',$1,$2,'assessment_closure_report','cycle-1',$3,'SEC','4',1,'https://wiki.example/c',repeat('c',64),1,now(),now())`,
@@ -112,7 +112,7 @@ func TestMigration0241DocpublishFoundationUpgradeRollbackAndReapply(t *testing.T
 			t.Fatalf("insert project scoped link: %v", err)
 		}
 		rejectStatement(`DELETE FROM projects WHERE tenant_id=$1 AND id=$2`,
-			"23503", "document_links_project_fk", tenant, project)
+			restrictSQLStateFor(serverVersionNum(t, tx)), "document_links_project_fk", tenant, project)
 
 		const intentInsert = `INSERT INTO document_intents
             (id,tenant_id,integration_id,source_kind,source_ref,engagement_id,container,link_id,action,request_key,payload_digest,content_hash,correlation_marker,state,remote_id,remote_url,remote_version,created_at,updated_at)

@@ -45,7 +45,7 @@ func (s *IdentityStore) CreateExternalIdentity(ctx context.Context, external ide
 			switch pgErr.Code {
 			case "23505":
 				return fmt.Errorf("OIDC issuer/subject already linked: %w", shared.ErrConflict)
-			case "23503":
+			case sqlStateForeignKeyViolation:
 				return fmt.Errorf("OIDC identity user tenant link is invalid: %w", shared.ErrForbidden)
 			}
 		}
@@ -201,7 +201,7 @@ func insertSession(ctx context.Context, tx pgx.Tx, session identity.Session) err
 		switch pgErr.Code {
 		case "23505":
 			return fmt.Errorf("OIDC session already exists: %w", shared.ErrConflict)
-		case "23503":
+		case sqlStateForeignKeyViolation:
 			return fmt.Errorf("OIDC session user tenant link is invalid: %w", shared.ErrForbidden)
 		}
 	}

@@ -37,10 +37,10 @@ func scanSourcePackage(row pgx.Row) (sourcepackage.Package, error) {
 func sourcePackageError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23503", "23505":
+		switch {
+		case isForeignKeyBlock(pgErr.Code), pgErr.Code == "23505":
 			return fmt.Errorf("%w: uploaded source package is already bound or referenced", shared.ErrConflict)
-		case "23514":
+		case pgErr.Code == "23514":
 			return fmt.Errorf("%w: uploaded source package metadata is invalid or immutable", shared.ErrValidation)
 		}
 	}

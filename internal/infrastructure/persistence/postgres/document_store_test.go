@@ -303,16 +303,22 @@ func TestDocumentStoreConformanceAndRLS(t *testing.T) {
 	})
 
 	t.Run("a linked scope parent cannot be deleted from under its documents", func(t *testing.T) {
+		// Both foreign keys are ON DELETE RESTRICT, which PostgreSQL 18 reports as 23001.
+		var version int
+		if err := pool.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		restrictCode := restrictSQLStateFor(version)
 		err := WithTenant(ctx, pool, "doc-a", func(tx pgx.Tx) error {
 			_, e := tx.Exec(ctx, `DELETE FROM engagements WHERE tenant_id='doc-a' AND id='doc-engagement-a'`)
 			return e
 		})
-		requireDocumentConstraint(t, err, "23503")
+		requireDocumentConstraint(t, err, restrictCode)
 		err = WithTenant(ctx, pool, "doc-a", func(tx pgx.Tx) error {
 			_, e := tx.Exec(ctx, `DELETE FROM projects WHERE tenant_id='doc-a' AND id='doc-project-a'`)
 			return e
 		})
-		requireDocumentConstraint(t, err, "23503")
+		requireDocumentConstraint(t, err, restrictCode)
 	})
 
 	t.Run("one link per target is a database guarantee", func(t *testing.T) {

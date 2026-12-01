@@ -156,7 +156,7 @@ func (r *EngagementRepository) Delete(ctx context.Context, id shared.ID) error {
 	return WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM engagements WHERE id=$1`, id.String()); err != nil {
 			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			if errors.As(err, &pgErr) && isForeignKeyBlock(pgErr.Code) {
 				switch pgErr.ConstraintName {
 				case "fk_scan_runs_engagement", "fk_scan_runs_engagement_tenant", "fk_scan_run_lanes_engagement":
 					return fmt.Errorf("%w: engagement has retained scan-run provenance", shared.ErrConflict)

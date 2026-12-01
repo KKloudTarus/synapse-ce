@@ -352,7 +352,7 @@ func ticketWriteError(err error) error {
 		if pgErr.Code == "23505" {
 			return shared.ErrConflict
 		}
-		if pgErr.Code == "23503" {
+		if pgErr.Code == sqlStateForeignKeyViolation {
 			return shared.ErrNotFound
 		}
 	}

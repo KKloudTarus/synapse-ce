@@ -200,7 +200,7 @@ func (r *ProjectRepository) DeleteByKey(ctx context.Context, tenantID shared.ID,
 		// The asset link is current state, not history: putBusinessAssetProjects replaces the whole set
 		// on every save and the row carries no version. It is the project's side of the link, so the
 		// delete takes it and the business asset itself survives. Left in place its ON DELETE RESTRICT
-		// turned an ordinary delete into SQLSTATE 23503, which the handler could only report as a 500.
+		// turned an ordinary delete into SQLSTATE 23503 (23001 on PostgreSQL 18), which the handler could only report as a 500.
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM business_asset_projects WHERE tenant_id=$1 AND project_id IN (SELECT id FROM projects WHERE tenant_id=$1 AND key=$2)`,
 			tenantID.String(), key); err != nil {
@@ -209,7 +209,7 @@ func (r *ProjectRepository) DeleteByKey(ctx context.Context, tenantID shared.ID,
 		ct, err := tx.Exec(ctx, `DELETE FROM projects WHERE tenant_id=$1 AND key=$2`, tenantID.String(), key)
 		if err != nil {
 			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			if errors.As(err, &pgErr) && isForeignKeyBlock(pgErr.Code) {
 				if reason, ok := projectDeleteBlockers[pgErr.ConstraintName]; ok {
 					return fmt.Errorf("%w: %s", shared.ErrConflict, reason)
 				}

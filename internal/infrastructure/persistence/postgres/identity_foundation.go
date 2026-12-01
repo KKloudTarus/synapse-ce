@@ -71,7 +71,7 @@ func identityPersistenceError(err error) error {
 		return fmt.Errorf("%w: %s", shared.ErrNotFound, pgErr.Message)
 	case "22023", "23514":
 		return fmt.Errorf("%w: %s", shared.ErrValidation, pgErr.Message)
-	case "23503":
+	case sqlStateForeignKeyViolation:
 		return fmt.Errorf("%w: identity reference does not belong to this tenant or person", shared.ErrValidation)
 	}
 	return err
