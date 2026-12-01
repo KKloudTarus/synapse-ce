@@ -192,7 +192,7 @@ func TestValidateReportRefusesEditedSections(t *testing.T) {
 			r.Subjects[0].Cells = cells
 			return reid(r)
 		},
-		"track":      func(r Report) Report { r.Track = "tuned"; return reid(r) },
+		"track":       func(r Report) Report { r.Track = "tuned"; return reid(r) },
 		"limitations": func(r Report) Report { r.Limitations = nil; return reid(r) },
 		"interval method": func(r Report) Report {
 			r.IntervalMethod.Confidence = 0.99
@@ -292,21 +292,21 @@ func TestScoreSubjectsKeepsUnmatchedFindingsOnTheirSubject(t *testing.T) {
 
 func TestManifestValidatesComparisonPlanAndTrack(t *testing.T) {
 	cases := map[string]func(*ComparisonPlan, *Enrollment){
-		"no endpoint":           func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = nil },
-		"unknown endpoint":      func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = []string{"f1"} },
-		"duplicate endpoint":    func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = []string{EndpointRecall, EndpointRecall} },
-		"zero margin":           func(p *ComparisonPlan, _ *Enrollment) { p.NoninferiorityMargin = 0 },
-		"negative superiority":  func(p *ComparisonPlan, _ *Enrollment) { p.SuperiorityMargin = -0.1 },
-		"confidence too low":    func(p *ComparisonPlan, _ *Enrollment) { p.Confidence = 0.5 },
-		"confidence one":        func(p *ComparisonPlan, _ *Enrollment) { p.Confidence = 1 },
-		"too few resamples":     func(p *ComparisonPlan, _ *Enrollment) { p.Resamples = 999 },
-		"too many resamples":    func(p *ComparisonPlan, _ *Enrollment) { p.Resamples = MaximumResamples + 1 },
-		"too few clusters":      func(p *ComparisonPlan, _ *Enrollment) { p.MinimumClusters = MinimumClusterFloor - 1 },
+		"no endpoint":            func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = nil },
+		"unknown endpoint":       func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = []string{"f1"} },
+		"duplicate endpoint":     func(p *ComparisonPlan, _ *Enrollment) { p.Endpoints = []string{EndpointRecall, EndpointRecall} },
+		"zero margin":            func(p *ComparisonPlan, _ *Enrollment) { p.NoninferiorityMargin = 0 },
+		"negative superiority":   func(p *ComparisonPlan, _ *Enrollment) { p.SuperiorityMargin = -0.1 },
+		"confidence too low":     func(p *ComparisonPlan, _ *Enrollment) { p.Confidence = 0.5 },
+		"confidence one":         func(p *ComparisonPlan, _ *Enrollment) { p.Confidence = 1 },
+		"too few resamples":      func(p *ComparisonPlan, _ *Enrollment) { p.Resamples = 999 },
+		"too many resamples":     func(p *ComparisonPlan, _ *Enrollment) { p.Resamples = MaximumResamples + 1 },
+		"too few clusters":       func(p *ComparisonPlan, _ *Enrollment) { p.MinimumClusters = MinimumClusterFloor - 1 },
 		"margin past 6 decimals": func(p *ComparisonPlan, _ *Enrollment) { p.NoninferiorityMargin = 0.0500004 },
-		"no multiplicity":       func(p *ComparisonPlan, _ *Enrollment) { p.Multiplicity = "" },
-		"no rationale":          func(p *ComparisonPlan, _ *Enrollment) { p.Rationale = " " },
-		"track not canonical":   func(_ *ComparisonPlan, e *Enrollment) { e.Track = "Tuned" },
-		"track with whitespace": func(_ *ComparisonPlan, e *Enrollment) { e.Track = " default" },
+		"no multiplicity":        func(p *ComparisonPlan, _ *Enrollment) { p.Multiplicity = "" },
+		"no rationale":           func(p *ComparisonPlan, _ *Enrollment) { p.Rationale = " " },
+		"track not canonical":    func(_ *ComparisonPlan, e *Enrollment) { e.Track = "Tuned" },
+		"track with whitespace":  func(_ *ComparisonPlan, e *Enrollment) { e.Track = " default" },
 	}
 	if err := evalManifest(t, "alpha").Validate(); err != nil {
 		t.Fatal(err)

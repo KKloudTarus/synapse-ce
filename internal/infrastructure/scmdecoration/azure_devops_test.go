@@ -395,8 +395,8 @@ func NewStaticCredentialResolverMust(t *testing.T, host string) ports.GitCredent
 func TestAzureRenderedSummaryIncludesNewCodeDelta(t *testing.T) {
 	newIssues, newCoverage := 3, 91.2
 	got := azureRenderedSummary(ports.PRDecoration{
-		Summary: "Azure summary",
-		NewIssues: &newIssues,
+		Summary:     "Azure summary",
+		NewIssues:   &newIssues,
 		NewCoverage: &newCoverage,
 	})
 	for _, want := range []string{"Azure summary", "New issues: 3", "New coverage: 91.2%"} {

@@ -11,12 +11,14 @@ import (
 const Provider integration.Provider = "github"
 
 var descriptor = integration.ProviderDescriptor{
-	Provider: Provider,
-	Name: "GitHub",
+	Provider:    Provider,
+	Name:        "GitHub",
 	Description: "Inbound GitHub push and pull-request webhooks for existing Synapse projects.",
 }
 
-type Adapter struct{ descriptor integration.ProviderDescriptor }
+type Adapter struct {
+	descriptor integration.ProviderDescriptor
+}
 
 func Register(registry *integration.Registry) error { return registry.Register(descriptor, New) }
 

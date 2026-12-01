@@ -29,7 +29,9 @@ func personalCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenant
 	var count int
 	if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, query, args...).Scan(&count)
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 	return count
 }
 

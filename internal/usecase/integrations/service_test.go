@@ -156,7 +156,7 @@ func TestCredentiallessInboundProviderEnablesWithoutConnectionTest(t *testing.T)
 	registry := integration.NewRegistry()
 	descriptor := integration.ProviderDescriptor{
 		Provider: "gitlab", Name: "GitLab",
-		Description: "Inbound-only webhooks.",
+		Description:  "Inbound-only webhooks.",
 		Capabilities: []integration.Capability{},
 		SecretFields: []integration.FieldDescriptor{},
 	}

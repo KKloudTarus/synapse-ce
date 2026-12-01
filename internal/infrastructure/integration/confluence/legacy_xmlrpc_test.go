@@ -239,7 +239,7 @@ func TestLegacyXMLRPCRequestClassifiesFaultsAndRefusalsWithoutLeakingBody(t *tes
 			adapter := newLegacyXMLRPCAdapter(t, transport(func(*http.Request) (*http.Response, error) {
 				return response(test.status, test.body), nil
 			}))
-			_, err := adapter.legacyXMLRPCRequest(context.Background(), "confluence2.setContentPermissions", []xmlRPCValue{xmlRPCString(""), xmlRPCInteger(1), xmlRPCString("View"), xmlRPCValue{kind: xmlRPCArrayKind}}, true)
+			_, err := adapter.legacyXMLRPCRequest(context.Background(), "confluence2.setContentPermissions", []xmlRPCValue{xmlRPCString(""), xmlRPCInteger(1), xmlRPCString("View"), {kind: xmlRPCArrayKind}}, true)
 			got := providerCode(t, err)
 			if got.Code != test.code || got.Ambiguous != test.ambiguous || strings.Contains(got.Error(), "provider-secret") {
 				t.Fatalf("%+v", got)

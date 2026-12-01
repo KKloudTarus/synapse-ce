@@ -7,16 +7,16 @@ import (
 
 func TestScorePerCategory(t *testing.T) {
 	cases := []Case{
-		{Name: "T1", Category: "cmdi", Real: true},  // detected -> TP
-		{Name: "T2", Category: "cmdi", Real: true},  // not detected -> FN
-		{Name: "T3", Category: "cmdi", Real: false}, // detected -> FP (sanitized-safe flagged)
-		{Name: "T4", Category: "cmdi", Real: false}, // not detected -> TN
+		{Name: "T1", Category: "cmdi", Real: true},   // detected -> TP
+		{Name: "T2", Category: "cmdi", Real: true},   // not detected -> FN
+		{Name: "T3", Category: "cmdi", Real: false},  // detected -> FP (sanitized-safe flagged)
+		{Name: "T4", Category: "cmdi", Real: false},  // not detected -> TN
 		{Name: "T5", Category: "sqli", Real: true},   // detected -> TP
 		{Name: "L1", Category: "ldapi", Real: true},  // detected -> TP (CWE-90)
 		{Name: "L2", Category: "ldapi", Real: false}, // detected -> FP (sanitized-safe flagged)
-		{Name: "P1", Category: "xpathi", Real: true},  // not detected -> FN (CWE-643)
-		{Name: "X1", Category: "xss", Real: true},     // detected -> TP (CWE-79, reflected XSS)
-		{Name: "C1", Category: "crypto", Real: true},  // unscored category -> ignored
+		{Name: "P1", Category: "xpathi", Real: true}, // not detected -> FN (CWE-643)
+		{Name: "X1", Category: "xss", Real: true},    // detected -> TP (CWE-79, reflected XSS)
+		{Name: "C1", Category: "crypto", Real: true}, // unscored category -> ignored
 	}
 	detected := map[string]map[string]bool{
 		"T1": {"CWE-78": true},

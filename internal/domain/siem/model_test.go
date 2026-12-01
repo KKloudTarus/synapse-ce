@@ -88,8 +88,8 @@ func TestIndexerAckIsNotImplied(t *testing.T) {
 	}
 	sink := Sink{
 		ID: "sink-sentinel", TenantID: "tenant-a", Name: "Sentinel", Provider: ProviderMicrosoftSentinel,
-		Origin: "https://example.eastus-1.ingest.monitor.azure.com:8443",
-		Target: "dcr-0123456789abcdef0123456789abcdef/Custom-SynapseSIEM",
+		Origin:    "https://example.eastus-1.ingest.monitor.azure.com:8443",
+		Target:    "dcr-0123456789abcdef0123456789abcdef/Custom-SynapseSIEM",
 		DataClass: ClassSignal, AckMode: AckIngestionAcceptance, Enabled: true,
 		Generation: 1, SecretVersion: 1, Version: 1, Channel: "channel-1",
 	}

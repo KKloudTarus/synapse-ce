@@ -56,7 +56,7 @@ func TestInboundWebhookEventDedupeHostileTenant(t *testing.T) {
 		_, _ = fixture.owner.Exec(context.Background(), "DELETE FROM integrations WHERE id IN ($1,$2)", ownerA, ownerB)
 	})
 	for _, row := range []struct {
-		tenant shared.ID
+		tenant                  shared.ID
 		public, owner, endpoint string
 	}{
 		{rls817TenantA, publicA, ownerA, "https://github.com/tenant-a"},

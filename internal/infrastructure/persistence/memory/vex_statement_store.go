@@ -16,7 +16,7 @@ import (
 type VEXStatementStore struct {
 	mu       sync.RWMutex
 	byTenant map[shared.ID]map[string]map[string]storedRow // tenant -> engagement -> digest -> row
-	seq      int64                                          // monotonic insertion counter, mirroring the Postgres identity column
+	seq      int64                                         // monotonic insertion counter, mirroring the Postgres identity column
 }
 
 // storedRow pairs a statement with its monotonic insertion order, so re-apply replays in import order

@@ -7,20 +7,20 @@ import (
 
 func secrets() DimensionResult {
 	return DimensionResult{
-		Semantics:      MetricSemantics{Dimension: "secrets", Positive: "a live-format credential", Unit: "finding"},
-		TP:             7, FP: 1, FN: 0, TN: 3, RecallFloor: 1.0, PrecisionFloor: 0.8,
+		Semantics: MetricSemantics{Dimension: "secrets", Positive: "a live-format credential", Unit: "finding"},
+		TP:        7, FP: 1, FN: 0, TN: 3, RecallFloor: 1.0, PrecisionFloor: 0.8,
 	}
 }
 func iac() DimensionResult {
 	return DimensionResult{
-		Semantics:      MetricSemantics{Dimension: "iac-misconfig", Positive: "a misconfigured resource", Unit: "resource"},
-		TP:             6, FP: 0, FN: 0, TN: 6, RecallFloor: 1.0, PrecisionFloor: 1.0,
+		Semantics: MetricSemantics{Dimension: "iac-misconfig", Positive: "a misconfigured resource", Unit: "resource"},
+		TP:        6, FP: 0, FN: 0, TN: 6, RecallFloor: 1.0, PrecisionFloor: 1.0,
 	}
 }
 func cspm() DimensionResult {
 	return DimensionResult{
-		Semantics:      MetricSemantics{Dimension: "cspm", Positive: "a posture violation", Unit: "resource"},
-		TP:             8, FP: 0, FN: 0, TN: 2, RecallFloor: 1.0, PrecisionFloor: 1.0,
+		Semantics: MetricSemantics{Dimension: "cspm", Positive: "a posture violation", Unit: "resource"},
+		TP:        8, FP: 0, FN: 0, TN: 2, RecallFloor: 1.0, PrecisionFloor: 1.0,
 	}
 }
 

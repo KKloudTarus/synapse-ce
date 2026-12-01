@@ -19,14 +19,14 @@ const queueStatsTimeout = time.Second
 // Collectors owns a private Prometheus registry. It contains no global
 // collectors, so only Synapse's documented metrics are exposed by /metrics.
 type Collectors struct {
-	registry              *prometheus.Registry
-	httpRequests          *prometheus.CounterVec
-	httpDuration          *prometheus.HistogramVec
-	scaDuration           *prometheus.HistogramVec
-	scaOutcomes           *prometheus.CounterVec
-	integrationOperations *prometheus.CounterVec
-	queueReader           ports.AggregateJobQueueStatsReader
-	now                   func() time.Time
+	registry                         *prometheus.Registry
+	httpRequests                     *prometheus.CounterVec
+	httpDuration                     *prometheus.HistogramVec
+	scaDuration                      *prometheus.HistogramVec
+	scaOutcomes                      *prometheus.CounterVec
+	integrationOperations            *prometheus.CounterVec
+	queueReader                      ports.AggregateJobQueueStatsReader
+	now                              func() time.Time
 	findingLineage                   *prometheus.CounterVec
 	findingLineageBackfillItems      *prometheus.CounterVec
 	findingLineageBackfillRuns       *prometheus.CounterVec
@@ -262,7 +262,6 @@ func (c *Collectors) ObserveIntegrationOperation(provider, operation, outcome st
 	c.integrationOperations.WithLabelValues(provider, operation, outcome).Inc()
 }
 
-
 func (c *Collectors) ObserveFindingLineage(outcome, method, reason string) {
 	c.findingLineage.WithLabelValues(boundedLineageOutcome(outcome), boundedLineageMethod(method), boundedLineageReason(reason)).Inc()
 }
@@ -449,6 +448,7 @@ func boundedLineageReason(value string) string {
 		return "unknown"
 	}
 }
+
 // Handler returns the private-registry Prometheus metrics endpoint.
 func (c *Collectors) Handler() http.Handler {
 	return promhttp.HandlerFor(c.registry, promhttp.HandlerOpts{})

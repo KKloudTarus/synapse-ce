@@ -682,8 +682,8 @@ func insertAdvisoryRevisionSyncRunLinks(ctx context.Context, tx pgx.Tx, tenantID
 
 // snapshotPrepared carries everything a single snapshot record needs once its bulk reads are done.
 type snapshotPrepared struct {
-	record       advisory.ObservationRecord
-	canonicalIDs []string
+	record        advisory.ObservationRecord
+	canonicalIDs  []string
 	observationID string
 	contentHash   string
 	payload       []byte

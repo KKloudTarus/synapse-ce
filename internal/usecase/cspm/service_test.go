@@ -558,7 +558,9 @@ func TestCSPMRunWithALostClaimWritesNothing(t *testing.T) {
 
 type heldCloudLock struct{}
 
-func (heldCloudLock) TryLock(context.Context, string) (func(), bool, error) { return func() {}, false, nil }
+func (heldCloudLock) TryLock(context.Context, string) (func(), bool, error) {
+	return func() {}, false, nil
+}
 
 // TestCSPMRunHeldByAnotherDeliveryIsReleased: a delivery that cannot take the run lock releases the job.
 func TestCSPMRunHeldByAnotherDeliveryIsReleased(t *testing.T) {

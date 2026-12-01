@@ -755,7 +755,7 @@ func TestNormalizeChangedEntriesRejectsDeletionRenameCopyAndMalformedRecords(t *
 		"deletion":        []byte("D\x00internal/infrastructure/reachbench/runner.go\x00"),
 		"rename":          []byte("R100\x00old.go\x00new.go\x00"),
 		"copy":            []byte("C100\x00old.go\x00new.go\x00"),
-		"invalid utf8":    []byte{'M', 0, 0xff, 0},
+		"invalid utf8":    {'M', 0, 0xff, 0},
 		"control in path": []byte("M\x00docs/guide/unsafe\x01.md\x00"),
 		"unterminated":    []byte("M\x00Makefile"),
 	} {

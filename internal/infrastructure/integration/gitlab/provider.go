@@ -14,8 +14,8 @@ import (
 const Provider integration.Provider = "gitlab"
 
 var descriptor = integration.ProviderDescriptor{
-	Provider: Provider,
-	Name: "GitLab",
+	Provider:    Provider,
+	Name:        "GitLab",
 	Description: "Inbound GitLab push and merge-request webhooks for existing projects.",
 	// Intentionally no polling/discovery/test capabilities. The integration
 	// scheduler filters on read_runs, so an inbound-only row never consumes a

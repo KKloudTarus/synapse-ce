@@ -133,7 +133,9 @@ func TestLeaderStoreLeaseHeld(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	const resource = "lease-held-test"
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM leader_leases WHERE resource=$1`, resource) })
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM leader_leases WHERE resource=$1`, resource)
+	})
 	s := NewLeaderStore(pool)
 	now := time.Now().UTC()
 	check := func(at time.Time, want bool, what string) {

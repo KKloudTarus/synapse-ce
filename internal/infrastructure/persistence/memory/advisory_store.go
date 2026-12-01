@@ -30,8 +30,8 @@ func NewAdvisoryStore() *AdvisoryStore {
 }
 
 var (
-	_ ports.AdvisoryStore           = (*AdvisoryStore)(nil)
-	_ ports.AdvisoryWriter          = (*AdvisoryStore)(nil) // the ingester loads via the narrow writer port
+	_ ports.AdvisoryStore             = (*AdvisoryStore)(nil)
+	_ ports.AdvisoryWriter            = (*AdvisoryStore)(nil) // the ingester loads via the narrow writer port
 	_ ports.AdvisoryAliasStore        = (*AdvisoryStore)(nil)
 	_ ports.AdvisoryCorpusFreshness   = (*AdvisoryStore)(nil) // so the owned source's readiness/provenance marker is non-empty when populated
 	_ ports.AdvisoryEcosystemCoverage = (*AdvisoryStore)(nil) // so the readiness guard can tell a covered distro from a gap

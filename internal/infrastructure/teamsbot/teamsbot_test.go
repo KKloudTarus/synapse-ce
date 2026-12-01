@@ -57,7 +57,9 @@ func newFakeMicrosoft(t *testing.T) *fakeMicrosoft {
 	t.Helper()
 	f := &fakeMicrosoft{}
 	f.connector = func(w http.ResponseWriter) { w.WriteHeader(201); _, _ = io.WriteString(w, `{"id":"activity-1"}`) }
-	f.tokenReply = func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"access_token":"connector-token","expires_in":3600}`) }
+	f.tokenReply = func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"access_token":"connector-token","expires_in":3600}`)
+	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -144,7 +146,10 @@ func TestSendClassifiesConnectorReplies(t *testing.T) {
 
 func TestTokenFailuresNeverLeakThePassword(t *testing.T) {
 	f := newFakeMicrosoft(t)
-	f.tokenReply = func(w http.ResponseWriter) { w.WriteHeader(401); _, _ = io.WriteString(w, `{"error":"invalid_client","error_description":"`+testPassword+`"}`) }
+	f.tokenReply = func(w http.ResponseWriter) {
+		w.WriteHeader(401)
+		_, _ = io.WriteString(w, `{"error":"invalid_client","error_description":"`+testPassword+`"}`)
+	}
 	_, err := f.client(Config{AppID: testAppID, AppPassword: testPassword}).Send(context.Background(), ref(f), []byte(`{}`))
 	if got := AsError(err); got.Code != "teams_token_401" || got.Retryable || strings.Contains(err.Error(), testPassword) {
 		t.Fatalf("error = %+v (%v)", got, err)

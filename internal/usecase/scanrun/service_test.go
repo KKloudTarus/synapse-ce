@@ -348,7 +348,6 @@ func TestService_PostgresAuditFailureRollsBackCreate(t *testing.T) {
 	}
 }
 
-
 // isolatedScanRunServiceDSN keeps sealed provenance test data out of the
 // shared integration database. This preserves migration rollback tests when
 // packages run concurrently under go test ./....

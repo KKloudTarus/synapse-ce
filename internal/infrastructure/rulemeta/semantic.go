@@ -28,17 +28,17 @@ var canonicalByAlias = func() map[string]string {
 // a historical display name. The semantic-duplicate guard remains strict: no
 // pair is exempted merely because its keys are related.
 var displayNameOverrides = map[string]string{
-	"cpp:empty-catch-clause":               "Structurally empty catch clause",
-	"csharp-ast-empty-catch":               "Structurally empty catch clause",
-	"js-ast-ternary-boolean":               "Redundant boolean-literal ternary expression",
-	"js-node-domain-module":                "Deprecated domain module import",
-	"js-node-punycode-module":              "Deprecated built-in punycode module import",
-	"js-node-sys-module":                   "Removed sys module import",
-	"js-no-process-exit":                   "Abrupt process.exit() termination",
-	"php:get-magic-quotes":                 "Removed get_magic_quotes_gpc API",
-	"php:set-magic-quotes":                 "Removed set_magic_quotes_runtime API",
-	"rust:swallowed-error-let-underscore":  "Result discarded by wildcard assignment",
-	"vb:process-start-variable":            "Process.Start first argument is a variable",
+	"cpp:empty-catch-clause":              "Structurally empty catch clause",
+	"csharp-ast-empty-catch":              "Structurally empty catch clause",
+	"js-ast-ternary-boolean":              "Redundant boolean-literal ternary expression",
+	"js-node-domain-module":               "Deprecated domain module import",
+	"js-node-punycode-module":             "Deprecated built-in punycode module import",
+	"js-node-sys-module":                  "Removed sys module import",
+	"js-no-process-exit":                  "Abrupt process.exit() termination",
+	"php:get-magic-quotes":                "Removed get_magic_quotes_gpc API",
+	"php:set-magic-quotes":                "Removed set_magic_quotes_runtime API",
+	"rust:swallowed-error-let-underscore": "Result discarded by wildcard assignment",
+	"vb:process-start-variable":           "Process.Start first argument is a variable",
 }
 
 // CanonicalKey maps a compatibility alias to the detector key that owns the
