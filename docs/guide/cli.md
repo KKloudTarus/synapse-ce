@@ -543,11 +543,11 @@ contract returned `1` for a runtime failure as well.
 ## Container image (Docker)
 
 Each release publishes `ghcr.io/kkloudtarus/synapse-cli` for `linux/amd64` and `linux/arm64`, tagged
-with the release (`v0.4.0`) and `latest`. Its entrypoint is `synapse-cli`, so the arguments are the
+with the release (`v0.5.0`) and `latest`. Its entrypoint is `synapse-cli`, so the arguments are the
 command and its flags. Pin a release tag rather than `latest`, as with the GitHub Action:
 
 ```bash
-docker run --rm -v "$PWD:/scan:ro" ghcr.io/kkloudtarus/synapse-cli:v0.4.0 scan /scan --fail-on high
+docker run --rm -v "$PWD:/scan:ro" ghcr.io/kkloudtarus/synapse-cli:v0.5.0 scan /scan --fail-on high
 ```
 
 The exit code is the scan's own (see [Exit codes](#exit-codes)).
@@ -612,7 +612,7 @@ live and offline sources.
 
 The reusable action installs the released `synapse-cli` and runs the gate, so a whole scan step is three
 lines. `v1` is the action's INTERFACE version and moves with every release; pin a release tag such as
-`@v0.4.0` instead when you want the action itself frozen.
+`@v0.5.0` instead when you want the action itself frozen.
 
 ```yaml
 - uses: KKloudTarus/synapse-ce@v1
@@ -736,7 +736,7 @@ release's `checksums.txt` before unpacking it. A non-zero exit from the scan fai
 .synapse-cli:
   image: alpine:3.20
   variables:
-    SYNAPSE_VERSION: v0.4.0
+    SYNAPSE_VERSION: v0.5.0
   before_script:
     - apk add --no-cache curl
     - asset="synapse-cli_${SYNAPSE_VERSION#v}_linux_amd64.tar.gz"
@@ -789,7 +789,7 @@ workspace, and the scan's exit code fails the stage on a finding at or above the
 pipeline {
   agent any
   environment {
-    SYNAPSE_IMAGE = 'ghcr.io/kkloudtarus/synapse-cli:v0.4.0'
+    SYNAPSE_IMAGE = 'ghcr.io/kkloudtarus/synapse-cli:v0.5.0'
   }
   stages {
     stage('Synapse scan') {
