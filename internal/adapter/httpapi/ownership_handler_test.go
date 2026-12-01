@@ -17,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/ownership"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	enguc "github.com/KKloudTarus/synapse-ce/internal/usecase/engagement"
 	findingsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/findings"
 	ownershipuc "github.com/KKloudTarus/synapse-ce/internal/usecase/ownership"
@@ -44,7 +45,7 @@ func ownershipHTTPPool(t *testing.T) *pgxpool.Pool {
 		t.Skip("SYNAPSE_TEST_DB_DSN required")
 	}
 	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, dsn)
+	admin, err := pgx.Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

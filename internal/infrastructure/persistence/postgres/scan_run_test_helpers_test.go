@@ -12,6 +12,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 )
 
 // setupScanRunTestDB creates a database per test. Scan-run tests intentionally
@@ -44,7 +45,7 @@ func isolatedScanRunTestDSN(t *testing.T) string {
 	databaseName := "synapse_scanrun_" + randHex(t)[:12]
 	databaseIdent := pgx.Identifier{databaseName}.Sanitize()
 	ctx := context.Background()
-	admin, err := Connect(ctx, sharedDSN)
+	admin, err := Connect(ctx, pgtestdb.MaintenanceDSN(t, sharedDSN))
 	if err != nil {
 		t.Fatalf("connect scan-run database admin: %v", err)
 	}

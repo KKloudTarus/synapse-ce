@@ -23,6 +23,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -222,7 +223,7 @@ func offlineScanDSN(t *testing.T) string {
 	databaseName := fmt.Sprintf("synapse_cli_json_scan_%d", time.Now().UnixNano())
 	databaseIdent := pgx.Identifier{databaseName}.Sanitize()
 	ctx := context.Background()
-	admin, err := postgres.Connect(ctx, sharedDSN)
+	admin, err := postgres.Connect(ctx, pgtestdb.MaintenanceDSN(t, sharedDSN))
 	if err != nil {
 		t.Fatalf("connect database admin: %v", err)
 	}

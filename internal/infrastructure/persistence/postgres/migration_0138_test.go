@@ -13,6 +13,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/migrations"
 )
 
@@ -231,7 +232,7 @@ func isolatedMigrationOwnerDSN(t *testing.T) string {
 	databaseIdent := pgx.Identifier{databaseName}.Sanitize()
 
 	ctx := context.Background()
-	admin, err := Connect(ctx, sharedDSN)
+	admin, err := Connect(ctx, pgtestdb.MaintenanceDSN(t, sharedDSN))
 	if err != nil {
 		t.Fatalf("connect migration admin: %v", err)
 	}

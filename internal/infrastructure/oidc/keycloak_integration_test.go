@@ -25,6 +25,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/user"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/vault"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/identityenterprise"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -396,7 +397,7 @@ func newKeycloakPostgresFixture(t *testing.T) *keycloakPostgresFixture {
 		t.Fatal("keycloak integration requires SYNAPSE_TEST_DB_DSN")
 	}
 	ctx := t.Context()
-	super, err := pgx.Connect(ctx, dsn)
+	super, err := pgx.Connect(ctx, pgtestdb.MaintenanceDSN(t, dsn))
 	if err != nil {
 		t.Fatal("connect disposable PostgreSQL")
 	}

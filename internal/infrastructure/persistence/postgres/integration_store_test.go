@@ -16,6 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/vault"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
+	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/migrations"
 )
@@ -33,7 +34,7 @@ func integrationMutationAudit(action string, target shared.ID, at time.Time) por
 
 func isolatedIntegrationDatabase(t *testing.T, ctx context.Context, sharedDSN string) string {
 	t.Helper()
-	adminConfig, err := pgx.ParseConfig(sharedDSN)
+	adminConfig, err := pgx.ParseConfig(pgtestdb.MaintenanceDSN(t, sharedDSN))
 	if err != nil {
 		t.Fatal(err)
 	}
