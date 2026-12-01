@@ -96,6 +96,57 @@ jobs:
       - name: Build (CGO disabled – distroless parity)
         run: CGO_ENABLED=0 go build ./cmd/...
 
+  backend-postgres18:
+    name: Backend (Go, PostgreSQL 18 persistence)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    # The backend job runs PostgreSQL 17. PostgreSQL 18 reports ON DELETE RESTRICT foreign keys as
+    # SQLSTATE 23001 instead of 23503, and the staging RDS runs 18, so the persistence package runs
+    # against both. It runs twice on one database, like the backend job.
+    env:
+      GO_TEST_TIMEOUT: 90m
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${{ github.run_id }}
+      POSTGRES_DB: synapse
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+          POSTGRES_DB: synapse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d synapse"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Configure Postgres integration database
+        run: echo "SYNAPSE_TEST_DB_DSN=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB}?sslmode=disable" >> "$GITHUB_ENV"
+
+      - name: Require Postgres integration database
+        run: |
+          if [ -z "${SYNAPSE_TEST_DB_DSN:-}" ]; then
+            echo "SYNAPSE_TEST_DB_DSN is required in CI; refusing to silently skip Postgres integration tests"
+            exit 1
+          fi
+
+      - name: Test Postgres suite
+        run: go test -timeout "$GO_TEST_TIMEOUT" -count=1 ./internal/infrastructure/persistence/postgres
+
+      - name: Test Postgres suite again on the same database
+        run: go test -timeout "$GO_TEST_TIMEOUT" -count=1 ./internal/infrastructure/persistence/postgres
+
   keycloak-integration:
     name: Keycloak enterprise conformance
     permissions:
