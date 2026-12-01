@@ -12,14 +12,17 @@ The fastest path is Docker, which runs PostgreSQL, an S3-compatible object store
 umask 077
 DB_ADMIN_PASSWORD="$(openssl rand -hex 16)"
 DB_APP_PASSWORD="$(openssl rand -hex 16)"
+DB_HALT_PASSWORD="$(openssl rand -hex 16)"
 BLOB_PASSWORD="$(openssl rand -hex 16)"
 cat > deploy/.env.local <<EOF
 DB_ADMIN_PASSWORD=$DB_ADMIN_PASSWORD
 DB_APP_PASSWORD=$DB_APP_PASSWORD
+DB_HALT_PASSWORD=$DB_HALT_PASSWORD
 BLOB_PASSWORD=$BLOB_PASSWORD
 SYNAPSE_API_TOKEN=$(openssl rand -hex 32)
 SYNAPSE_DB_DSN=postgres://synapse_app:$DB_APP_PASSWORD@postgres:5432/synapse?sslmode=disable
 SYNAPSE_DB_MIGRATION_DSN=postgres://synapse_admin:$DB_ADMIN_PASSWORD@postgres:5432/synapse?sslmode=disable
+SYNAPSE_DB_HALT_WRITER_DSN=postgres://synapse_halt:$DB_HALT_PASSWORD@postgres:5432/synapse?sslmode=disable
 EOF
 
 docker compose --env-file deploy/.env.local \
@@ -35,7 +38,7 @@ curl localhost:8080/readyz                                  # {"status":"ready",
 curl -s -o /dev/null -w '%{http_code}\n' localhost:5173/    # 200
 ```
 
-`SYNAPSE_DB_DSN` names `synapse_app`, a `NOSUPERUSER NOBYPASSRLS` role, and `SYNAPSE_DB_MIGRATION_DSN` names the schema owner. Both are required and must differ: the API refuses to serve under a role that can bypass row level security, and it grants the runtime role its table privileges after migrating as the owner.
+`SYNAPSE_DB_DSN` names `synapse_app`, a `NOSUPERUSER NOBYPASSRLS` role, and `SYNAPSE_DB_MIGRATION_DSN` names the schema owner. Both are required and must differ: the API refuses to serve under a role that can bypass row level security, and it grants the runtime role its table privileges after migrating as the owner. `SYNAPSE_DB_HALT_WRITER_DSN` names `synapse_halt`, a third user for response halt fences; the API connects it at startup and exits with `halt-writer database connect failed` without it.
 
 Keep `deploy/.env.local` out of version control; `.gitignore` already covers `.env.local`. Hex passwords are URL-safe; percent-encode reserved characters in any DSN you write by hand. Reusing an existing PostgreSQL volume with different credentials causes authentication failures; preserve the original credentials or, for disposable local data only, reset with `docker compose --env-file deploy/.env.local -f deploy/docker-compose.full.yml down -v` before starting again.
 
@@ -56,14 +59,16 @@ store. Run `make tools` only to add Syft and Grype as an opt-in cross-check, and
 to add the recon tools, which do shell out. See [installation](installation.md#install-the-external-tools)
 for where the recon binaries have to live for the sandbox to reach them.
 
-To back the native API with PostgreSQL instead of the in-memory stores, start the dependency stack and export both DSNs. Its one-shot `postgres-init` container creates the `synapse_app` role that the API connects as.
+To back the native API with PostgreSQL instead of the in-memory stores, start the dependency stack and export the three DSNs. Its one-shot `postgres-init` container creates the `synapse_app` and `synapse_halt` roles that the API connects as.
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d   # Postgres + S3 (versitygw), project synapse-dev
 # The stack's own defaults; set these in deploy/.env to use anything else.
 export DB_PASSWORD="${DB_PASSWORD:-synapse}" DB_APP_PASSWORD="${DB_APP_PASSWORD:-synapse-app}"
+export DB_HALT_PASSWORD="${DB_HALT_PASSWORD:-synapse-halt}"
 export SYNAPSE_DB_DSN="postgres://synapse_app:${DB_APP_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 export SYNAPSE_DB_MIGRATION_DSN="postgres://synapse:${DB_PASSWORD}@localhost:5432/synapse?sslmode=disable"
+export SYNAPSE_DB_HALT_WRITER_DSN="postgres://synapse_halt:${DB_HALT_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 make dev
 ```
 

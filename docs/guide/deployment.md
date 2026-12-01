@@ -10,20 +10,23 @@ The `deploy/docker-compose.full.yml` stack runs everything: PostgreSQL, an S3-co
 store, the API server, and the web dashboard. The image also carries Syft and Grype for the opt-in
 cross-check; neither is used by a default scan.
 
-The stack requires explicit database credentials and complete runtime/migration DSNs. There are no defaults for them, and that is the point: a database password committed to a public repository is a password every reader of the repository has. Generate them once. From the repository root:
+The stack requires explicit database credentials and complete runtime, migration, and halt-writer DSNs. There are no defaults for them, and that is the point: a database password committed to a public repository is a password every reader of the repository has. Generate them once. From the repository root:
 
 ```bash
 umask 077
 DB_ADMIN_PASSWORD="$(openssl rand -hex 16)"
 DB_APP_PASSWORD="$(openssl rand -hex 16)"
+DB_HALT_PASSWORD="$(openssl rand -hex 16)"
 BLOB_PASSWORD="$(openssl rand -hex 16)"
 cat > deploy/.env.local <<EOF
 DB_ADMIN_PASSWORD=$DB_ADMIN_PASSWORD
 DB_APP_PASSWORD=$DB_APP_PASSWORD
+DB_HALT_PASSWORD=$DB_HALT_PASSWORD
 BLOB_PASSWORD=$BLOB_PASSWORD
 SYNAPSE_API_TOKEN=$(openssl rand -hex 32)
 SYNAPSE_DB_DSN=postgres://synapse_app:$DB_APP_PASSWORD@postgres:5432/synapse?sslmode=disable
 SYNAPSE_DB_MIGRATION_DSN=postgres://synapse_admin:$DB_ADMIN_PASSWORD@postgres:5432/synapse?sslmode=disable
+SYNAPSE_DB_HALT_WRITER_DSN=postgres://synapse_halt:$DB_HALT_PASSWORD@postgres:5432/synapse?sslmode=disable
 EOF
 
 docker compose --env-file deploy/.env.local \
@@ -39,7 +42,7 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:5173/    # 200
 
 `--env-file` is intentional: Compose does not infer `deploy/.env.local` merely because the Compose file lives in `deploy/`. Keep the file out of version control; `.gitignore` already covers `.env.local`. Hex passwords are URL-safe; percent-encode reserved characters in any complete DSN you write by hand. PostgreSQL stores its initial credentials in the `pgdata` volume; changing the env file does not rewrite an existing role password. Keep the original credentials, rotate them in PostgreSQL, or reset disposable local state with `down -v`.
 
-The two database roles are not interchangeable. `synapse_admin` owns the schema, runs migrations, and grants the runtime role its table privileges. `synapse_app` is `NOSUPERUSER NOBYPASSRLS` and is the only role the API will serve under: `SYNAPSE_DB_DSN` pointed at a superuser stops startup with `rls: runtime DB role cannot enforce isolation: role is SUPERUSER`, because row level security is silently a no-op for a role that bypasses it.
+The three database roles are not interchangeable. `synapse_admin` owns the schema, runs migrations, and grants the other two roles their table privileges. `synapse_app` is `NOSUPERUSER NOBYPASSRLS` and is the only role the API will serve under: `SYNAPSE_DB_DSN` pointed at a superuser stops startup with `rls: runtime DB role cannot enforce isolation: role is SUPERUSER`, because row level security is silently a no-op for a role that bypasses it. `synapse_halt` is the response halt writer. The API opens a pool as that user whenever `SYNAPSE_DB_DSN` is set, so a stack without `SYNAPSE_DB_HALT_WRITER_DSN` exits with `halt-writer database connect failed`. `postgres-init` creates both login roles from `DB_APP_PASSWORD` and `DB_HALT_PASSWORD`. An env file written before this role existed needs those two lines added; over an existing `pgdata` volume, rerun `postgres-init`, which creates only what is missing.
 
 The two Compose files declare distinct project names, `synapse-dev` for `deploy/docker-compose.yml` and `synapse-full` for `deploy/docker-compose.full.yml`. Without them Compose derives the project name from the `deploy/` directory, both stacks share the volume `deploy_pgdata`, and the second one to run inherits the first one's superuser and fails with `password authentication failed`. Each stack now owns `synapse-dev_pgdata` or `synapse-full_pgdata`, so they can be started and stopped independently. They still both publish 5432, so run one at a time.
 

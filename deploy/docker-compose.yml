@@ -16,18 +16,22 @@
 # DATABASE ROLES. The API refuses to serve when its runtime role can bypass row level security, so
 # connecting as the superuser fails startup with
 # `rls: runtime DB role cannot enforce isolation: role is SUPERUSER`. postgres-init below creates a
-# NOSUPERUSER NOBYPASSRLS application role, mirroring what the full stack does. Point the API at
-# both roles: the owner runs migrations and grants, the app role serves traffic.
+# NOSUPERUSER NOBYPASSRLS application role and a response halt-writer role, mirroring what the full
+# stack does. The API connects the halt writer whenever it has a database and exits with
+# `halt-writer database connect failed` without it. Point the API at all three roles: the owner runs
+# migrations and grants, the app role serves traffic, the halt writer writes response halt fences.
 #
 #   export DB_PASSWORD="${DB_PASSWORD:-synapse}" DB_APP_PASSWORD="${DB_APP_PASSWORD:-synapse-app}"
+#   export DB_HALT_PASSWORD="${DB_HALT_PASSWORD:-synapse-halt}"
 #   export SYNAPSE_DB_DSN="postgres://synapse_app:${DB_APP_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 #   export SYNAPSE_DB_MIGRATION_DSN="postgres://synapse:${DB_PASSWORD}@localhost:5432/synapse?sslmode=disable"
+#   export SYNAPSE_DB_HALT_WRITER_DSN="postgres://synapse_halt:${DB_HALT_PASSWORD}@localhost:5432/synapse?sslmode=disable"
 #
 # Credentials are LOCAL DEV ONLY and are read from the environment with defaults. This stack keeps
 # well-known defaults because it holds nothing but throwaway local state; the full stack, which
 # serves the API, deliberately has none. Override them for anything but a throwaway local stack,
 # for example in a .env file next to this one (DB_USER, DB_PASSWORD, DB_APP_USER, DB_APP_PASSWORD,
-# BLOB_USER, BLOB_PASSWORD).
+# DB_HALT_USER, DB_HALT_PASSWORD, BLOB_USER, BLOB_PASSWORD).
 name: synapse-dev
 
 services:
@@ -47,7 +51,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # One-shot: create the non-superuser runtime role the API connects as. Idempotent, so a rerun
+  # One-shot: create the non-superuser runtime and halt-writer roles the API connects as. Idempotent, so a rerun
   # over an existing pgdata volume is a no-op. Table and sequence grants are deliberately absent:
   # the API applies them itself after migrating, whenever SYNAPSE_DB_MIGRATION_DSN names a
   # different user than SYNAPSE_DB_DSN.
@@ -59,17 +63,23 @@ services:
     environment:
       PGPASSWORD: "${DB_PASSWORD:-synapse}"
       DB_APP_PASSWORD: "${DB_APP_PASSWORD:-synapse-app}"
+      DB_HALT_PASSWORD: "${DB_HALT_PASSWORD:-synapse-halt}"
     entrypoint:
       - sh
       - -ec
       - |
         psql -h postgres -U "${DB_USER:-synapse}" -d "${DB_NAME:-synapse}" -v ON_ERROR_STOP=1 \
-          -v app_role="${DB_APP_USER:-synapse_app}" <<'SQL'
+          -v app_role="${DB_APP_USER:-synapse_app}" -v halt_role="${DB_HALT_USER:-synapse_halt}" <<'SQL'
         \getenv app_password DB_APP_PASSWORD
+        \getenv halt_password DB_HALT_PASSWORD
         SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'app_role', :'app_password')
         WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_role')
         \gexec
         ALTER ROLE :"app_role" NOSUPERUSER NOBYPASSRLS;
+        SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD %L', :'halt_role', :'halt_password')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'halt_role')
+        \gexec
+        ALTER ROLE :"halt_role" NOSUPERUSER NOBYPASSRLS;
         SQL
 
   # S3-compatible object store: versitygw with its POSIX backend, an Apache-2.0 S3 gateway that
