@@ -327,6 +327,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
+  `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer
+  reads lockfiles there. A `dist/bun.lockb` marked the scan incomplete while `doctor` said SCA was ready, and
+  a `build/package-lock.json` beside a lockfile-less root `package.json` was read by the scan while `doctor`
+  asked for a lockfile. `doctor` now searches those directories for dependency markers, after the rest of
+  the tree, so a large one cannot use up the traversal limit before the source tree is read. Render inputs
+  and source languages are still counted only outside them. A build output tree past the limit now makes
+  `doctor` report the inventory as truncated.
 - **SAST stops walking a huge tree and reports the scan as partial (#59).** The SAST walk capped
   retained source at 100,000 files but kept visiting every entry after that, so a Rust `target/`
   tree with millions of entries scanned as the root was walked to the end. The walk now stops after

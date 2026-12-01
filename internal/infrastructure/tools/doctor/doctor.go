@@ -62,6 +62,10 @@ type Inventory struct {
 	Truncated      bool        `json:"truncated"`
 	helmInput      bool
 	kustomizeInput bool
+	// sourceTruncated is Truncated for the source tree alone, which is where render inputs are looked for.
+	// Running out of budget in build output, which is searched for dependency markers only, cannot hide a
+	// renderer requirement.
+	sourceTruncated bool
 	// unreadBunLockfiles are the bun.lockb files no bun.lock covers, beside them or at a workspace root. They are not
 	// markers: a marker is something the scan reads, and nothing but Bun reads this binary lockfile.
 	unreadBunLockfiles []string
@@ -299,74 +303,100 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	helmInput, kustomizeInput := false, false
 	bunBinary := map[string]string{} // directory -> its bun.lockb, relative to root
 	bunText := map[string]bool{}     // directory -> has bun.lock
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		entries++
-		if entries > opts.MaxEntries {
-			truncated = true
-			return filepath.SkipAll
-		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			rel = path
-		}
-		if path != root && depth(rel) > opts.MaxDepth {
-			truncated = true
+	var deferred []string            // build output directories, walked after the source tree
+	exhausted := false               // the entry or file budget ran out
+	// visit walks the source tree when buildOutput is false, deferring every build output directory it meets,
+	// and one deferred directory when it is true, recording there only the dependency markers.
+	visit := func(start string, buildOutput bool) fs.WalkDirFunc {
+		return func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			if buildOutput && path == start {
+				return nil // counted when the source walk deferred it
+			}
+			entries++
+			if entries > opts.MaxEntries {
+				truncated, exhausted = true, true
+				return filepath.SkipAll
+			}
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				rel = path
+			}
+			if path != root && depth(rel) > opts.MaxDepth {
+				truncated = true
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
-				return filepath.SkipDir
+				if path == root {
+					return nil
+				}
+				if ownsbom.SkipDir(d.Name()) {
+					return filepath.SkipDir
+				}
+				if !buildOutput && buildOutputDir(d.Name()) {
+					deferred = append(deferred, path)
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			files++
+			if files > opts.MaxFiles {
+				truncated, exhausted = true, true
+				return filepath.SkipAll
+			}
+			name := d.Name()
+			lower := strings.ToLower(name)
+			if !buildOutput {
+				if misconfig.IsHelmChartRoot(rel) && !misconfig.IsHelmLibraryChart(path) {
+					helmInput = true
+				}
+				if misconfig.IsKustomizationName(name) {
+					kustomizeInput = true
+				}
+				if lang := languageFor(name); lang != "" {
+					langs[lang]++
+				}
+			}
+			switch lower {
+			case "bun.lockb":
+				bunBinary[filepath.Dir(rel)] = filepath.ToSlash(rel)
+			case "bun.lock":
+				bunText[filepath.Dir(rel)] = true
+			}
+			if ecosystem, ok := markers[lower]; ok {
+				key := rel + "\x00" + lower
+				if !seenHits[key] {
+					seenHits[key] = true
+					hits = append(hits, MarkerHit{
+						Path:      filepath.ToSlash(rel),
+						Name:      name,
+						Ecosystem: ecosystem,
+						Kind:      markerKind(lower),
+					})
+				}
 			}
 			return nil
 		}
-		if d.IsDir() {
-			if path != root && skipDir(d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
+	}
+	err = filepath.WalkDir(root, visit(root, false))
+	sourceTruncated := truncated
+	for _, dir := range deferred {
+		if err != nil || exhausted {
+			break
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		files++
-		if files > opts.MaxFiles {
-			truncated = true
-			return filepath.SkipAll
-		}
-		name := d.Name()
-		lower := strings.ToLower(name)
-		if misconfig.IsHelmChartRoot(rel) && !misconfig.IsHelmLibraryChart(path) {
-			helmInput = true
-		}
-		if misconfig.IsKustomizationName(name) {
-			kustomizeInput = true
-		}
-		switch lower {
-		case "bun.lockb":
-			bunBinary[filepath.Dir(rel)] = filepath.ToSlash(rel)
-		case "bun.lock":
-			bunText[filepath.Dir(rel)] = true
-		}
-		if ecosystem, ok := markers[lower]; ok {
-			key := rel + "\x00" + lower
-			if !seenHits[key] {
-				seenHits[key] = true
-				hits = append(hits, MarkerHit{
-					Path:      filepath.ToSlash(rel),
-					Name:      name,
-					Ecosystem: ecosystem,
-					Kind:      markerKind(lower),
-				})
-			}
-		}
-		if lang := languageFor(name); lang != "" {
-			langs[lang]++
-		}
-		return nil
-	})
+		err = filepath.WalkDir(dir, visit(dir, true))
+	}
 	if err != nil && !errors.Is(err, filepath.SkipAll) {
 		return Inventory{}, fmt.Errorf("doctor inventory: %w", err)
 	}
@@ -394,7 +424,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		}
 	}
 	sort.Strings(unreadBun)
-	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
+	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
 }
 
 func depth(rel string) int {
@@ -431,12 +461,12 @@ func markerKind(name string) string {
 	return "manifest"
 }
 
-// skipDir prunes every directory the owned SBOM producer skips, so doctor and the scan read the same
-// lockfiles, plus build output and caches that only slow the readiness walk down.
-func skipDir(name string) bool {
-	if ownsbom.SkipDir(name) {
-		return true
-	}
+// buildOutputDir names build output and caches. The owned SBOM producer prunes only ownsbom.SkipDir, so the
+// scan reads the lockfiles in these directories and doctor must see them too. They can be large, so they are
+// walked after the source tree, where they cannot use up the entry and file budget before the source tree's
+// markers are seen. They are searched for dependency markers only: render inputs and source languages are
+// still counted outside them, and the misconfig scanner skips dist, build, target, .gradle and __pycache__.
+func buildOutputDir(name string) bool {
 	switch name {
 	case ".gradle", "__pycache__", "dist", "build", "target", "coverage", ".next":
 		return true
@@ -499,7 +529,7 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	if len(missing) > 0 {
 		reason := "render inputs were found but required renderers are missing or unusable: " + strings.Join(missing, ", ")
 		next := "Install or repair " + strings.Join(missing, " and ") + " on the CLI host and rerun doctor."
-		if inv.Truncated {
+		if inv.sourceTruncated {
 			reason += "; target inventory was truncated and other requirements may be undiscovered"
 			next += " Also run doctor on a smaller target tree."
 		}
@@ -508,7 +538,7 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 			Reason: reason, NextStep: next,
 		}
 	}
-	if inv.Truncated {
+	if inv.sourceTruncated {
 		return DimensionReadiness{
 			Dimension: "misconfig", Status: StatusPartial,
 			Reason:   "target inventory was truncated; renderer requirements may be undiscovered",
