@@ -58,6 +58,8 @@ func walkersUnderTest(t *testing.T) []walkerUnderTest {
 			_ = remote.DeleteObjects(context.Background(), keys)
 		})
 		out = append(out, walkerUnderTest{name: "minio", walker: remote, root: root})
+	} else {
+		t.Log("minio: SYNAPSE_TEST_MINIO_ENDPOINT is unset, so only the filesystem walker runs")
 	}
 	return out
 }

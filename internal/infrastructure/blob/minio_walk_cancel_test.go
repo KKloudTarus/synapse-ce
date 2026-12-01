@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/minio/minio-go/v7"
@@ -76,5 +78,53 @@ func TestMinIOWalkMakesNoCallbackAfterItsContextIsCanceled(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || seen != 3 || afterCancel != 0 {
 			t.Fatalf("run %d: err = %v, saw %d objects, %d after the cancel; want canceled, 3 and none", run, err, seen, afterCancel)
 		}
+	}
+}
+
+// A walk that ends early, by a cancel or by its callback's error, leaves no minio-go listing goroutine
+// behind: the listing goroutine blocks on its final send until someone reads the channel.
+func TestMinIOWalkLeavesNoListingGoroutineWhenItEndsEarly(t *testing.T) {
+	keys := make([]string, 10)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("k%02d", i)
+	}
+	server := listingServer(t, "objects", keys)
+	client, err := minio.New(strings.TrimPrefix(server.URL, "http://"), &minio.Options{
+		Creds: credentials.NewStaticV4("access", "secret", ""),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &MinIO{client: client, bucket: "objects"}
+	stop := errors.New("stop")
+	for _, tc := range []struct {
+		name string
+		end  func(cancel context.CancelFunc) error
+	}{
+		{"cancel", func(cancel context.CancelFunc) error { cancel(); return nil }},
+		{"callback error", func(context.CancelFunc) error { return stop }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := runtime.NumGoroutine()
+			for range 50 {
+				ctx, cancel := context.WithCancel(context.Background())
+				_ = store.WalkObjects(ctx, "", "", func(object ports.ObjectInfo) error {
+					if object.Key == keys[2] {
+						return tc.end(cancel)
+					}
+					return nil
+				})
+				cancel()
+			}
+			// Idle HTTP connections and their reader goroutines settle within a moment; a leak grows
+			// with the 50 walks.
+			deadline := time.Now().Add(2 * time.Second)
+			for runtime.NumGoroutine()-before > 5 && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if grown := runtime.NumGoroutine() - before; grown > 5 {
+				t.Fatalf("%d goroutines remain after 50 walks that ended early", grown)
+			}
+		})
 	}
 }
