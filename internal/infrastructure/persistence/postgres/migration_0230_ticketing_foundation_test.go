@@ -139,7 +139,7 @@ func TestMigration0230TicketingFoundationUpgradeRollbackAndReapply(t *testing.T)
 			t.Fatalf("insert completed durable ticket intent: %v", err)
 		}
 		rejectStatement(`DELETE FROM findings WHERE tenant_id=$1 AND id=$2`,
-			"23503", "ticket_intents_finding_fk", tenant, finding)
+			restrictSQLStateFor(serverVersionNum(t, tx)), "ticket_intents_finding_fk", tenant, finding)
 		if _, err := tx.Exec(`DELETE FROM ticket_intents WHERE tenant_id=$1 AND id='ticket-migration-done'`, tenant); err != nil {
 			t.Fatalf("clear durable ticket intent for mapping retention test: %v", err)
 		}
@@ -150,7 +150,7 @@ func TestMigration0230TicketingFoundationUpgradeRollbackAndReapply(t *testing.T)
 			t.Fatalf("seed retained engagement mapping: %v", err)
 		}
 		rejectStatement(`DELETE FROM engagements WHERE tenant_id=$1 AND id=$2`,
-			"23503", "ticket_mappings_engagement_fk", tenant, engagement)
+			restrictSQLStateFor(serverVersionNum(t, tx)), "ticket_mappings_engagement_fk", tenant, engagement)
 		if _, err := tx.Exec(`DELETE FROM ticket_mappings WHERE tenant_id=$1 AND id='ticket-migration-engagement-mapping'`, tenant); err != nil {
 			t.Fatalf("clear retained engagement mapping: %v", err)
 		}

@@ -78,7 +78,7 @@ func (r *FleetDesiredRepository) Put(ctx context.Context, state *fleetdesired.St
 					case "23505":
 						return fmt.Errorf("%w: desired policy id %s already exists in tenant %s",
 							shared.ErrConflict, state.PolicyID, state.TenantID)
-					case "23503":
+					case sqlStateForeignKeyViolation:
 						// Admission verifies the canonical subject before Put. A foreign-key failure here
 						// therefore means that the tenant/asset precondition disappeared before the write
 						// committed (or a lower-level caller supplied a stale subject). Surface that as an

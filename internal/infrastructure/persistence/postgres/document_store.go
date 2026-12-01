@@ -38,7 +38,7 @@ func documentWriteError(err error) error {
 		switch pgErr.Code {
 		case "23505":
 			return shared.ErrConflict
-		case "23503":
+		case sqlStateForeignKeyViolation:
 			return shared.ErrNotFound
 		}
 	}

@@ -740,7 +740,7 @@ func mapScanRunSQLError(err error) error {
 		switch pgErr.Code {
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: %s", shared.ErrConflict, pgErr.Message)
-		case "23503": // foreign_key_violation
+		case sqlStateForeignKeyViolation: // a missing parent: no caller deletes or rekeys a referenced row
 			return fmt.Errorf("%w: %s", shared.ErrNotFound, pgErr.Message)
 		case "23514": // check_violation
 			return fmt.Errorf("%w: %s", shared.ErrValidation, pgErr.Message)

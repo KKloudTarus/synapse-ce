@@ -777,7 +777,7 @@ func mapPostgresError(err error, op string) error {
 		switch pgErr.Code {
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: %s unique constraint violation (%s)", shared.ErrConflict, op, pgErr.ConstraintName)
-		case "23503": // foreign_key_violation
+		case sqlStateForeignKeyViolation: // a missing parent: no caller deletes or rekeys a referenced row
 			return fmt.Errorf("%w: %s foreign key violation (%s)", shared.ErrNotFound, op, pgErr.ConstraintName)
 		case "23514": // check_violation
 			return fmt.Errorf("%w: %s check constraint violation (%s)", shared.ErrValidation, op, pgErr.ConstraintName)
