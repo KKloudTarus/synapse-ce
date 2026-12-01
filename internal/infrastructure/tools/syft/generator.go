@@ -345,9 +345,11 @@ func (c cdxComponent) primaryLocation() (path, layerID string) {
 }
 
 // rootLockfiles are hoisted lockfiles whose path carries no per-workspace scope
-// signal (all workspaces' deps are flattened into them).
+// signal (all workspaces' deps are flattened into them). Syft reads bun.lock and
+// deno.lock as well, so they rank with the other JavaScript lockfiles.
 var rootLockfiles = map[string]bool{
 	"package-lock.json": true, "pnpm-lock.yaml": true, "yarn.lock": true, "npm-shrinkwrap.json": true,
+	"bun.lock": true, "deno.lock": true,
 	"gemfile.lock": true, "go.sum": true, "cargo.lock": true, "poetry.lock": true, "pipfile.lock": true,
 	"composer.lock": true,
 }

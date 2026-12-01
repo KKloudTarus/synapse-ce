@@ -212,8 +212,12 @@ func (r *Reader) OwnershipPath(directory, raw string, manifest bool) (string, er
 	return path, nil
 }
 
+// applicationManifest reports whether path names a file a component's dependency comes from: every file
+// the owned SBOM producer reads, by name or, for GitHub Actions, by where it sits. A vulnerability whose
+// component was read from any other file cannot be routed to that file's owners.
 func applicationManifest(path string) bool {
-	for _, part := range strings.Split(strings.ToLower(path), "/") {
+	parts := strings.Split(strings.ToLower(path), "/")
+	for _, part := range parts {
 		switch part {
 		case "node_modules", "vendor", ".git", ".venv", "venv", "site-packages", ".m2", ".gradle", ".cache":
 			return false
@@ -221,8 +225,17 @@ func applicationManifest(path string) bool {
 	}
 	base := strings.ToLower(filepath.Base(path))
 	switch base {
-	case "go.mod", "go.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "cargo.toml", "cargo.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile", "gemfile", "gemfile.lock", "pyproject.toml", "poetry.lock", "pipfile", "pipfile.lock", "uv.lock", "composer.json", "composer.lock", "packages.lock.json", "packages.config":
+	case "go.mod", "go.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+		"cargo.toml", "cargo.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile", "libs.versions.toml",
+		"gemfile", "gemfile.lock", "pyproject.toml", "poetry.lock", "pipfile", "pipfile.lock", "uv.lock",
+		"composer.json", "composer.lock", "packages.lock.json", "packages.config", "project.assets.json",
+		"package.resolved", "pubspec.lock", "mix.lock", "environment.yml", "environment.yaml", "renv.lock",
+		"manifest.toml", "conan.lock", "conanfile.txt", "action.yml", "action.yaml":
 		return true
+	}
+	if n := len(parts); n >= 3 && parts[n-3] == ".github" && parts[n-2] == "workflows" &&
+		(strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) {
+		return true // a workflow, which names the actions it runs
 	}
 	return strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt") || strings.HasSuffix(base, ".csproj") || strings.HasSuffix(base, ".fsproj")
 }

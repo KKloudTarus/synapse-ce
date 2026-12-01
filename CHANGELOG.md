@@ -357,6 +357,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   path alike; a `demo/` or `test/` directory inside the project still classifies as before. SAST
   and misconfig scans also no longer skip the whole tree when the scan root itself is named
   `vendor`, `build`, `dist` or `target`.
+- **A vulnerability is routed to the owners of every file the owned producer reads (#59).** Ownership
+  routing accepted a component's location only from a fixed list of manifest names. That list left out
+  `bun.lock`, `pubspec.lock`, `Package.resolved`, `mix.lock`, `renv.lock`, `conan.lock`,
+  `conanfile.txt`, `environment.yml`, `environment.yaml`, `libs.versions.toml`, `Manifest.toml`,
+  `project.assets.json`, GitHub Actions workflows and `action.yml`, so a vulnerability in a component
+  read from one of them carried no ownership path. All of them count now, and a test fails when the
+  owned producer gains a manifest file name the list does not accept. The opt-in Syft path also
+  ranks `bun.lock` and `deno.lock` like the other hoisted JavaScript lockfiles when it chooses a
+  component's location.
 - **A cached SBOM reports the directory that was scanned (#59).** The SBOM cache is keyed by
   content, so scanning the same tree at another path reused the entry together with the first
   directory's `TargetRef` and manifest locations. Cached paths are now stored relative to the
