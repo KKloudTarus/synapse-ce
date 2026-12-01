@@ -209,3 +209,100 @@ func (s *Filesystem) ListObjects(ctx context.Context, prefix string) ([]ports.Ob
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, nil
 }
+
+var _ ports.ObjectWalker = (*Filesystem)(nil)
+
+// WalkObjects streams the published objects whose keys start with prefix and sort after startAfter, in
+// byte-wise key order as S3 lists them, holding only the directories on the current path in memory. It
+// returns the objects ListObjects returns: staging files (hidden names) and anything that is not a
+// regular file are never listed. An object or directory removed while the walk runs, as a retention
+// sweep removes the captures it has settled, is passed over.
+func (s *Filesystem) WalkObjects(ctx context.Context, prefix, startAfter string, fn func(ports.ObjectInfo) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir := "."
+	if i := strings.LastIndex(prefix, "/"); i > 0 {
+		dir = prefix[:i]
+		if err := validateObjectKey(dir); err != nil {
+			return err
+		}
+	}
+	info, err := fs.Stat(s.root.FS(), dir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list objects: %w", err)
+	}
+	return walkObjects(ctx, s.root.FS(), dir, prefix, startAfter, fn)
+}
+
+// walkObjects visits one directory's entries in key order. A directory sorts as its name and "/", the
+// start of every key below it, so "a-b" and "a.txt" come before "a/x". A subtree is read only when some
+// key below it can start with prefix and sort after startAfter.
+func walkObjects(ctx context.Context, fsys fs.FS, dir, prefix, startAfter string, fn func(ports.ObjectInfo) error) error {
+	entries, err := fs.ReadDir(fsys, dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list objects: %w", err)
+	}
+	type child struct {
+		key, order string
+		entry      fs.DirEntry
+	}
+	children := make([]child, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			continue
+		}
+		key := entry.Name()
+		if dir != "." {
+			key = dir + "/" + key
+		}
+		order := key
+		if entry.IsDir() {
+			order += "/"
+		}
+		children = append(children, child{key: key, order: order, entry: entry})
+	}
+	sort.Slice(children, func(i, j int) bool { return children[i].order < children[j].order })
+	for _, c := range children {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if c.entry.IsDir() {
+			// c.order starts every key below c: skip it when none of them can start with prefix, or when
+			// all of them sort at or before startAfter.
+			if !strings.HasPrefix(c.order, prefix) && !strings.HasPrefix(prefix, c.order) {
+				continue
+			}
+			if c.order < startAfter && !strings.HasPrefix(startAfter, c.order) {
+				continue
+			}
+			if err := walkObjects(ctx, fsys, c.key, prefix, startAfter, fn); err != nil {
+				return err
+			}
+			continue
+		}
+		if !strings.HasPrefix(c.key, prefix) || c.key <= startAfter {
+			continue
+		}
+		info, err := c.entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("list objects: %w", err)
+		}
+		if err := fn(ports.ObjectInfo{Key: c.key, Size: info.Size(), Modified: info.ModTime().UTC()}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -503,6 +503,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Changed
 
+- **The project source retention sweep streams a filesystem object store too (#1559).** The filesystem
+  store had no streaming walk, so the sweep fell back to listing every captured object into memory and
+  sorting it on each pass, and a sweep resuming from its cursor listed the objects it had already settled
+  as well. The store now walks one directory at a time in the key order S3 lists. It skips the subtrees
+  before the cursor and the ones outside the prefix, and passes over a directory removed while it walks.
+  On 50,000 objects in 200 directories it allocates half as much as the listing did. A sweep resuming
+  near the end reads only what is left.
+
 - **The GitHub Action installs Grype only when a scan selects it (#59).** `install-grype` now defaults
   to `auto`, which installs Grype and sets `SYNAPSE_GRYPE_BIN` only when `SYNAPSE_DETECTION_SOURCES` in
   the job or workflow environment lists `grype`. The default sources do not, so a default scan no longer
