@@ -1031,7 +1031,7 @@ func candidateSnapshotCheckout(t *testing.T) (string, string) {
 	root := t.TempDir()
 	for path, body := range map[string][]byte{
 		"go.mod":                        []byte("module example.test/benchmark\n\ngo 1.27.0\n"),
-		"go.sum":                        []byte{},
+		"go.sum":                        {},
 		"cmd/synapse-sca-bench/main.go": []byte("package main\n\nfunc main() {}\n"),
 		"internal/probe.go":             []byte("package internal\n"),
 	} {

@@ -37,7 +37,7 @@ func TestNewAcceptsNoCredentialAndNoOutboundCapability(t *testing.T) {
 	if adapter.Descriptor().Provider != Provider {
 		t.Fatalf("provider = %q, want %q", adapter.Descriptor().Provider, Provider)
 	}
-	if _, err := New(item, integration.CredentialBundle{"token":"must-not-be-stored-here"}, selfhosted.Rules{}); err == nil {
+	if _, err := New(item, integration.CredentialBundle{"token": "must-not-be-stored-here"}, selfhosted.Rules{}); err == nil {
 		t.Fatal("GitLab inbound provider accepted an integration credential")
 	}
 }

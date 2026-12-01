@@ -41,7 +41,7 @@ func TestImportReceiptRepositoryParticipatesInTenantTransaction(t *testing.T) {
 	pending := importreceipt.Receipt{
 		ID: "run-tx", TenantID: tenant, EngagementID: "eng-tx",
 		SourceIdentity: "sarif", Digest: "sha256:tx", ParserVersion: "sarif-2.1.0/v1",
-		Outcome: importreceipt.OutcomePending,
+		Outcome:   importreceipt.OutcomePending,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	finding := importedfinding.ImportedFinding{

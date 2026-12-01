@@ -109,6 +109,7 @@ func (rt *Router) listBusinessAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "limit": limit, "offset": offset})
 }
+
 // businessAssetCounts answers the estate-wide criticality histogram from one aggregate, so the
 // inventory can state a tenant-wide figure without issuing a second list request per filter change.
 func (rt *Router) businessAssetCounts(w http.ResponseWriter, r *http.Request) {

@@ -13,10 +13,10 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -155,7 +155,7 @@ func seedHost(ctx context.Context, cli *fleetclient.Client, h hostSpec, policyDi
 			Position:         fleetagent.StreamPosition{Priority: pri, Epoch: 1, Sequence: 1, Session: session, Boot: fleetagent.BootID(boot)},
 			PreviousSequence: 0,
 			EventTimeMin:     observed, EventTimeMax: observed,
-			ObservedCount:    len(idxs), KeptCount: len(idxs),
+			ObservedCount: len(idxs), KeptCount: len(idxs),
 			SamplingPolicyDigest: strings.Repeat("d", 64),
 			Events:               refs,
 			KeyID:                telKey.KeyID,

@@ -101,7 +101,6 @@ func TestCollectorsIntegrationMetricsUseOnlyBoundedLabels(t *testing.T) {
 	}
 }
 
-
 func TestCollectorsAssessmentLifecycleUsesBoundedLabels(t *testing.T) {
 	c := New(nil, nil)
 	c.ObserveAssessmentComparison("complete", "lifecycle", "generated")
@@ -162,6 +161,7 @@ func TestCollectorsFindingLineageMetricsUseOnlyBoundedLabels(t *testing.T) {
 		}
 	}
 }
+
 // TestCollectorsQueueGaugesReflectAggregateStats covers the aggregate queue gauges:
 // they must reflect the reader's totals and report no tenant label anywhere.
 func TestCollectorsQueueGaugesReflectAggregateStats(t *testing.T) {

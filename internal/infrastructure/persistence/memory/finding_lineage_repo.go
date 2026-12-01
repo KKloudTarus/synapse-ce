@@ -54,7 +54,6 @@ func (repository *FindingLineageRepository) LockCorrelationNamespace(ctx context
 	return nil
 }
 
-
 func (repository *FindingLineageRepository) CreateIdentityWithObservation(ctx context.Context, identity findinglineage.Identity, observation findinglineage.Observation) error {
 	if err := ctx.Err(); err != nil {
 		return err

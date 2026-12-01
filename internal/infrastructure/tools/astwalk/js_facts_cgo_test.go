@@ -870,9 +870,9 @@ func TestJsFactsForDecoratorExpressionsWalked(t *testing.T) {
 // gapped for Function() without new, a receiver-qualified eval (globalThis.eval), and vm.runInContext.
 func TestJsFactsForBroadenedDynamicExecGaps(t *testing.T) {
 	cases := map[string]string{
-		"Function-no-new":  "function f(s){ Function(s)(); }\n",
-		"globalThis.eval":  "function f(s){ globalThis.eval(s); }\n",
-		"vm.runInContext":  "const vm = require('vm');\nfunction f(s, c){ vm.runInContext(s, c); }\n",
+		"Function-no-new": "function f(s){ Function(s)(); }\n",
+		"globalThis.eval": "function f(s){ globalThis.eval(s); }\n",
+		"vm.runInContext": "const vm = require('vm');\nfunction f(s, c){ vm.runInContext(s, c); }\n",
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
