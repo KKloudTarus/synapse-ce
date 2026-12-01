@@ -636,6 +636,39 @@ runs. Every effect is on worker availability, and the same role already reads th
 the agent with
 `journalctl -u synapse-asg-lifecycle -u synapse-worker-drain`.
 
+### Verified on AWS
+
+A drill on 2026-12-01 ran the lifecycle on real AWS in `ap-southeast-1`: Amazon Linux 2023 on `t3.small`
+(systemd 252.23), IMDSv2 required, an Auto Scaling group with this module's hooks (launch 1920s
+`ABANDON`, termination 240s `CONTINUE`), maintenance policy and refresh preferences (100 and 200 percent,
+warmup 60s), and a role holding only `AmazonSSMManagedInstanceCore` plus the two scoped policies of
+`worker-iam.tf`. The packaged agent, health hook, drain path and drain unit ran unchanged with
+`SYNAPSE_ASG_LIFECYCLE=asg` and `SYNAPSE_HOST_HEALTH_REPORT=asg`. The worker was a stub under the real
+unit's `TimeoutStopSec`, `KillMode=mixed`, start limit and `OnFailure=` settings, without the runtime-env,
+broker and sandbox-check dependencies; it wrote the ready file after 90s and drained for 20s on SIGTERM.
+The drill used the default VPC with public addresses and the AWS-managed EBS key, and shortened the
+launch hook to 300s for the `ABANDON` case only. CloudTrail recorded every lifecycle and health call.
+
+| Case | Observed |
+| --- | --- |
+| Launch | `target-lifecycle-state` read `InService` for the whole `Pending:Wait` (98s). The agent completed the launch hook 2.8s after the ready file appeared, and the launch activity ended 0.5s later. |
+| Gate never passes | At the hook timeout the activity was cancelled ("abandoned: Heartbeat Timeout") and the instance entered `Terminating:Wait`: the termination hook runs. The agent saw `Terminated`, drained the worker and completed the hook with `CONTINUE`. The group then launched another instance ("launch failure"), so a gate that never passes repeats every hook timeout. |
+| Scale-in drain | `terminate-instance-in-auto-scaling-group`: the agent saw `Terminated` 12s to 13s after the request (one 5s poll included), the worker got SIGTERM within 1s of the drain request, and `CompleteLifecycleAction CONTINUE` succeeded 20s after SIGTERM, 34s after the request. |
+| Worker ignores SIGTERM | SIGKILL at `TimeoutStopSec=90s`; the agent completed the hook 91s after SIGTERM, 103s after the request, inside the 240s `T_hook`. |
+| Refresh, desired 1, max 2 | The replacement launched first; the old host stayed `InService` until the new one completed its launch hook, then through the 60s warmup, then drained (hook completed 22s after `Terminating:Wait`). With `max_size` lowered to 1 the refresh still launched the replacement first and ran two instances, one above `max_size`. |
+| Health replacement | After `SetInstanceHealth Unhealthy` the group launched the replacement 7s later and terminated the unhealthy host about 85s after the replacement was `InService`; the agent completed its termination hook 3s after `Terminating:Wait`, since the worker was already `failed`. |
+| Manual terminate without decrement | The replacement launched only after the old host entered `Terminating:Wait`; only a refresh and a health replacement launch first. |
+| Scoped IAM | From the host: `CompleteLifecycleAction` on another group, and on a group name that does not exist, and `SetInstanceHealth` on an instance of another group returned `AccessDenied`; `RecordLifecycleActionHeartbeat` on the worker group returned `AccessDenied`; `CompleteLifecycleAction` on the worker group with no pending action returned `ValidationError`. |
+
+The health hook marked a host after a clean exit-3 loop (`NRestarts=4`) and left it in service after an
+exit-75 loop. systemd 252 started `synapse-host-unhealthy@` once per loop, when the unit entered `failed`.
+The drill also found that a loop beginning within 30 minutes of the boot start or a manual restart hit
+the start limit with `NRestarts` below the burst, which the hook then ignored; the hook now requires one
+automatic restart instead (see [bounded restarts](#worker-bounded-restarts-and-host-health)).
+
+Not exercised: a refresh that fails and rolls back, the real worker binary and its launch gate, and the
+full staging stack (private subnets, NAT, the customer-managed key).
+
 ## Secret, key, DNS, and certificate rotation
 
 - Rotate the dedicated worker authority bearer token independently from `SYNAPSE_API_TOKEN`. Update the governed
