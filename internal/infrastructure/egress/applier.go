@@ -31,9 +31,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// ErrUnavailable means egress enforcement cannot run here (no `ip`/`iptables`, i.e. not
-// Linux). Callers fail closed for egress-required runs rather than running unfiltered.
-var ErrUnavailable = errors.New("egress enforcement unavailable: ip/iptables not found")
+// ErrUnavailable means egress enforcement cannot run here: `ip` or `iptables` is missing (not
+// Linux), or the kernel does not forward. Each caller wraps it with the missing control, so the
+// sentinel names none: a host with both binaries and forwarding off must not read "not found".
+// Callers fail closed for egress-required runs rather than running unfiltered.
+var ErrUnavailable = errors.New("egress enforcement unavailable")
 
 const networkNamespaceDir = "/run/netns"
 
