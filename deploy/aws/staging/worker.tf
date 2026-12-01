@@ -134,6 +134,9 @@ resource "aws_imagebuilder_component" "worker" {
               commands = [
                 "rpm -q synapse-worker",
                 "systemd-analyze verify /usr/lib/systemd/system/synapse-worker-runtime-env.service /usr/lib/systemd/system/synapse-egress-broker.service /usr/lib/systemd/system/synapse-worker-sandbox-check.service /usr/lib/systemd/system/synapse-worker.service /usr/lib/systemd/system/synapse-asg-lifecycle.service /usr/lib/systemd/system/synapse-worker-drain.path /usr/lib/systemd/system/synapse-worker-drain.service",
+                "grep -Fxq 'net.ipv4.ip_forward = 1' /usr/lib/sysctl.d/90-synapse-worker.conf",
+                "systemctl restart systemd-sysctl.service",
+                "test \"$(sysctl -n net.ipv4.ip_forward)\" = 1",
                 "test -x /opt/synapse/synapse-worker",
                 "test -x /opt/synapse/synapse-egress-broker",
                 "test -x /opt/synapse/synapse-sandbox-check",
