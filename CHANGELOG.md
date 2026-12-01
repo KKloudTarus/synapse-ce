@@ -363,10 +363,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
     `coverage` or `.next`, which the scanner reads. It now uses the scanner's own skip list
     (`misconfig.SkipDir`). Misconfig readiness turns partial only when truncation stopped the walk before a
     directory the scanner reads.
+  - The misconfig scanner rendered a kustomization in any directory, including the ones its raw scan skips
+    (`node_modules`, `vendor`, `.git`, `.venv`, `dist` and the rest of that list). It now skips them for
+    rendering too, so it renders the kustomizations the raw scan would read, and doctor's count matches
+    what the scan renders.
   - SCA readiness ignored truncation: a source tree cut off after its first lockfile reported full, and one
     cut off before any manifest reported unavailable. Truncation in the source tree now makes SCA partial.
     Truncation inside build output only is noted in the reason, so a large `target/` or `.next/` does not
-    make every such project partial.
+    make every such project partial; doctor can then report full while a manifest in the unsearched build
+    output has a gap the scan reports.
 - **SAST stops walking a huge tree and reports the scan as partial (#59).** The SAST walk capped
   retained source at 100,000 files but kept visiting every entry after that, so a Rust `target/`
   tree with millions of entries scanned as the root was walked to the end. The walk now stops after

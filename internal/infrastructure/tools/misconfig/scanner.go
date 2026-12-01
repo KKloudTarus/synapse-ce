@@ -138,7 +138,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	}
 	kustomizeEnabled := s.kustomizeRun != nil || s.kustomizeDir
 	if kustomizeEnabled {
-		index, roots := collectKustomizations(ctx, root)
+		index, roots := collectKustomizations(ctx, root, s.skipDirs)
 		success := map[string]bool{} // files covered by a root that rendered successfully
 		failed := map[string]bool{}  // files in a root that failed to render or was not attempted
 		for i, dir := range roots {
