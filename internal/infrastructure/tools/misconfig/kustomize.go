@@ -73,8 +73,10 @@ type kustomization struct {
 
 // collectKustomizations finds every kustomization directory under root, parses its local references, and
 // returns an index (abs dir -> kustomization) plus the RENDER ROOTS (a directory no other kustomization
-// references as a base/component). Best-effort: an unreadable or unparsable kustomization is skipped.
-func collectKustomizations(ctx context.Context, root string) (index map[string]*kustomization, roots []string) {
+// references as a base/component). Best-effort: an unreadable or unparsable kustomization is skipped. It
+// skips the directories the raw scan skips (vendored and generated trees such as node_modules, .venv and
+// dist), below the root only, so it renders exactly the kustomizations the raw scan would otherwise read.
+func collectKustomizations(ctx context.Context, root string, skip map[string]bool) (index map[string]*kustomization, roots []string) {
 	index = map[string]*kustomization{}
 	referenced := map[string]bool{}
 	walked := 0
@@ -88,6 +90,9 @@ func collectKustomizations(ctx context.Context, root string) (index map[string]*
 		walked++
 		if walked > maxEntries {
 			return filepath.SkipAll
+		}
+		if d.IsDir() && path != root && skip[d.Name()] {
+			return filepath.SkipDir
 		}
 		if d.IsDir() || !d.Type().IsRegular() || !IsKustomizationName(d.Name()) {
 			return nil

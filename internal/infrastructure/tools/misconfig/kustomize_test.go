@@ -116,7 +116,7 @@ func TestCollectKustomizationsRootsAndClosure(t *testing.T) {
 		"standalone/kustomization.yaml":    "resources:\n  - svc.yaml\n",
 		"standalone/svc.yaml":              "apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n",
 	})
-	index, roots := collectKustomizations(context.Background(), root)
+	index, roots := collectKustomizations(context.Background(), root, defaultSkipDirs)
 	rootSet := map[string]bool{}
 	for _, r := range roots {
 		rootSet[r] = true
@@ -321,5 +321,36 @@ func TestKustomizeSharedBaseFailedOverlayNoSuppression(t *testing.T) {
 	}
 	if !rawScanned {
 		t.Fatalf("a base shared with a FAILED overlay must still be scanned raw (no suppression); findings=%+v", countRule(got, "kubernetes-privileged"))
+	}
+}
+
+// recordingKustomizeRunner records the directory of every `kustomize build` and renders nothing.
+type recordingKustomizeRunner struct{ dirs *[]string }
+
+func (r recordingKustomizeRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
+	if len(spec.Args) >= 2 && spec.Args[0] == "build" {
+		*r.dirs = append(*r.dirs, filepath.ToSlash(spec.Args[1]))
+	}
+	return ports.ToolResult{ExitCode: 0}, nil
+}
+
+// TestKustomizeSkipsTheDirectoriesTheRawScanSkips: a kustomization inside a vendored or generated tree is
+// not rendered, as the raw scan never reads it. The doctor counts render inputs
+// with the same skip list, so the two agree (#1801). A scan root named like a skipped directory is still read.
+func TestKustomizeSkipsTheDirectoriesTheRawScanSkips(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "build")
+	files := map[string]string{"deploy/kustomization.yaml": "resources:\n  - deployment.yaml\n", "deploy/deployment.yaml": privilegedDeployment}
+	for name := range defaultSkipDirs {
+		files[name+"/pkg/tests/kustomization.yaml"] = "resources:\n  - deployment.yaml\n"
+		files[name+"/pkg/tests/deployment.yaml"] = privilegedDeployment
+	}
+	writeTree(t, root, files)
+	var dirs []string
+	if _, err := New().WithKustomizeRunner(recordingKustomizeRunner{dirs: &dirs}).ScanConfigs(context.Background(), root); err != nil {
+		t.Fatalf("ScanConfigs: %v", err)
+	}
+	if len(dirs) != 1 || !strings.HasSuffix(dirs[0], "deploy") {
+		t.Fatalf("rendered %v, want only deploy", dirs)
 	}
 }
