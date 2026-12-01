@@ -427,8 +427,9 @@ the control worker before the execution hosts, and start the control worker with
 
 ## Not covered yet
 
-- The canary, abort and rollback sequence above has not been exercised on real AWS. The drill of
-  ADR 0008, the instance metadata state during `Pending:Wait`, and the IAM-scoped lifecycle calls remain
-  unverified there.
+- The canary, abort and rollback sequence above has not been exercised on real AWS, and neither has the
+  drill of ADR 0008. The host lifecycle under it was: the instance metadata state during `Pending:Wait`,
+  the launch-first refresh, the drain, and the IAM-scoped lifecycle and health calls ran on AWS on
+  2026-12-01 (see [verified on AWS](deployment.md#verified-on-aws)). A refresh rollback was not exercised.
 - The abort thresholds are not measured; #1559 section 6 records the resource model as open.
 - Per-kind queue depth is not exported. The aggregate `synapse_job_queue_*` gauges mix every kind.
