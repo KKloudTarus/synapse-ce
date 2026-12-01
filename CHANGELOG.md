@@ -571,6 +571,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Changed
 
+- **The dev and kind object store runs versitygw instead of MinIO (#1799).** The `minio/minio` and
+  `minio/mc` images were archived upstream and no longer pull, so `make docker-up`, the full Compose
+  profile and `make kind-smoke` could not start an object store. All three now run
+  `versity/versitygw:v1.11.0` (Apache-2.0) with its POSIX backend and bucket versioning, pinned by
+  digest, as the service `s3` on port 9000. The `minio-init` container and the `minio-mkbucket` Job
+  are gone because the API creates its evidence bucket on startup. The S3 console on port 9001 is
+  gone too. The dev credentials stay `synapse`/`synapse-secret`, and the kind profile now uses them as
+  well. Synapse still uses the minio-go client, so production S3 configuration is unchanged. The old
+  `miniodata` volume is not mounted any more; remove it and the orphaned `minio` container by hand.
+
 - **The project source retention sweep streams a filesystem object store too (#1559).** The filesystem
   store had no streaming walk, so the sweep fell back to listing every captured object into memory and
   sorting it on each pass, and a sweep resuming from its cursor listed the objects it had already settled

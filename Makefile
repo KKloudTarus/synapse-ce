@@ -144,7 +144,7 @@ rulepack-gate: ## Evaluate attested RulePack release evidence for pre-canary, ca
 docker-build: ## Build the API container image
 	docker build -t $(IMAGE) -f deploy/Dockerfile .
 
-docker-up: ## Start dev dependencies (Postgres + MinIO)
+docker-up: ## Start dev dependencies (Postgres + S3 via versitygw)
 	docker compose -f deploy/docker-compose.yml up -d
 
 docker-down: ## Stop dev dependencies

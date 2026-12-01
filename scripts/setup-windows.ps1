@@ -285,7 +285,7 @@ Write-Host "       cd $RepoRoot"
 Write-Host "       `$env:PATH = `"$BinDir;`$env:PATH`""
 Write-Host "       .\bin\synapse-cli.exe scan C:\path\to\project --mode licenses"
 Write-Host ""
-Write-Host "  2. Full stack – API (:8080) + Web (:5173) + Postgres/MinIO via Docker" -ForegroundColor Cyan
+Write-Host "  2. Full stack – API (:8080) + Web (:5173) + Postgres/S3 via Docker" -ForegroundColor Cyan
 Write-Host "       Terminal 1:" -ForegroundColor Cyan
 Write-Host "           cd $RepoRoot"
 Write-Host "           Get-Content .env | ForEach-Object { if (`$_ -match '^\s*([^#][^=]*)=(.*)$') { [System.Environment]::SetEnvironmentVariable(`$matches[1].Trim(), `$matches[2].Trim(), 'Process') } }"

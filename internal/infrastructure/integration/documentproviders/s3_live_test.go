@@ -23,9 +23,12 @@ import (
 // The live suite runs the publication lifecycle against a real S3 implementation
 // and is opt-in, like the Postgres and syslog suites. Set:
 //
-//	SYNAPSE_TEST_S3_ENDPOINT    host:port or URL of the S3 API, for example
-//	                            127.0.0.1:9000 for the dev MinIO in
-//	                            deploy/docker-compose.yml.
+//	SYNAPSE_TEST_S3_ENDPOINT    host:port or URL of the S3 API. The dev
+//	                            versitygw in deploy/docker-compose.yml does
+//	                            not satisfy this suite: in single-account
+//	                            mode it rejects the AWS role principal of
+//	                            the reader policy. Use AWS S3 or a server
+//	                            that accepts AWS principals.
 //	SYNAPSE_TEST_S3_ACCESS_KEY  access key ID
 //	SYNAPSE_TEST_S3_SECRET_KEY  secret access key
 //	SYNAPSE_TEST_S3_BUCKET      bucket to use; the suite creates it when missing,

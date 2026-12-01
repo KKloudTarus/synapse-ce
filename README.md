@@ -269,7 +269,7 @@ For a durable local database, start the dependency stack and point the API at it
 `postgres-init` container creates the application role the API connects as.
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d   # Postgres + MinIO; same as `make docker-up`
+docker compose -f deploy/docker-compose.yml up -d   # Postgres + S3 (versitygw); same as `make docker-up`
 # The stack's own defaults; set these in deploy/.env to use anything else.
 export DB_PASSWORD="${DB_PASSWORD:-synapse}" DB_APP_PASSWORD="${DB_APP_PASSWORD:-synapse-app}"
 export SYNAPSE_DB_DSN="postgres://synapse_app:${DB_APP_PASSWORD}@localhost:5432/synapse?sslmode=disable"

@@ -7,7 +7,7 @@
 set -euo pipefail
 # Requires a kind node with WORKING pod-to-Service (ClusterIP) routing. Standard kind on a normal Linux/macOS
 # host has this. Heavily nested/restricted sandboxes (docker-in-docker with a blocked kube-proxy) may not route
-# ClusterIP traffic, so the API cannot reach Postgres/MinIO by Service name and the install will not converge;
+# ClusterIP traffic, so the API cannot reach Postgres/S3 by Service name and the install will not converge;
 # that is an environment limitation, not a chart defect (verify with `helm template` + the render test).
 CLUSTER=${KIND_CLUSTER:-synapse-local}
 NS=synapse
@@ -25,10 +25,10 @@ kind load docker-image synapse:local synapse-web:local --name "${CLUSTER}"
 
 kubectl --context "${CTX}" create namespace "${NS}" --dry-run=client -o yaml | kubectl --context "${CTX}" apply -f -
 
-log "dependencies (postgres + minio)"
+log "dependencies (postgres + s3)"
 kubectl --context "${CTX}" apply -f deploy/kind/deps.yaml
 $K rollout status deploy/synapse-postgres --timeout=120s
-$K rollout status deploy/minio --timeout=120s
+$K rollout status deploy/s3 --timeout=120s
 
 log "secrets (dev values; NOT production)"
 hex() { openssl rand -hex 32; }
@@ -38,8 +38,8 @@ RUNTIME_DSN="postgres://synapse_rt:synapse@synapse-postgres:5432/synapse?sslmode
 MIGRATION_DSN="postgres://synapse:synapse@synapse-postgres:5432/synapse?sslmode=disable"
 $K create secret generic synapse-db-runtime --from-literal=dsn="${RUNTIME_DSN}" --dry-run=client -o yaml | $K apply -f -
 $K create secret generic synapse-db-migration --from-literal=dsn="${MIGRATION_DSN}" --dry-run=client -o yaml | $K apply -f -
-$K create secret generic synapse-s3-access --from-literal=access-key=minio --dry-run=client -o yaml | $K apply -f -
-$K create secret generic synapse-s3-secret --from-literal=secret-key=minio12345 --dry-run=client -o yaml | $K apply -f -
+$K create secret generic synapse-s3-access --from-literal=access-key=synapse --dry-run=client -o yaml | $K apply -f -
+$K create secret generic synapse-s3-secret --from-literal=secret-key=synapse-secret --dry-run=client -o yaml | $K apply -f -
 $K create secret generic synapse-vault-key --from-literal=key="$(hex)" --dry-run=client -o yaml | $K apply -f -
 $K create secret generic synapse-evidence-signing --from-literal=seed="$(hex)" --dry-run=client -o yaml | $K apply -f -
 $K create secret generic synapse-cursor-secret --from-literal=secret="$(hex)" --dry-run=client -o yaml | $K apply -f -

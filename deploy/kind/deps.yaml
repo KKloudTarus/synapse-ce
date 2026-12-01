@@ -1,4 +1,4 @@
-# Local-only Postgres + MinIO for the kind control-plane smoke. NOT for production: single replica, no TLS,
+# Local-only Postgres + an S3 server (versitygw) for the kind control-plane smoke. NOT for production: single replica, no TLS,
 # dev credentials. Production uses externally-operated PostgreSQL and S3-compatible storage.
 #
 # IMPORTANT: the RUNTIME DB role must be NON-SUPERUSER. Synapse enforces tenant isolation with Postgres RLS
@@ -50,51 +50,39 @@ spec:
         - {name: data, emptyDir: {}}
         - {name: pginit, configMap: {name: pg-init}}
 ---
+# S3-compatible object store: versitygw with its POSIX backend (Apache-2.0). It replaces minio/minio and
+# minio/mc, whose images were archived upstream and no longer pull (#1799). No bucket Job: synapse-api
+# creates its evidence bucket on startup (blob.NewMinIO) with the root credentials below.
 apiVersion: v1
 kind: Service
-metadata: {name: minio, namespace: synapse}
+metadata: {name: s3, namespace: synapse}
 spec:
-  selector: {app: minio}
+  selector: {app: s3}
   ports: [{name: api, port: 9000, targetPort: 9000}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: minio, namespace: synapse}
+metadata: {name: s3, namespace: synapse}
 spec:
   replicas: 1
-  selector: {matchLabels: {app: minio}}
+  selector: {matchLabels: {app: s3}}
   template:
-    metadata: {labels: {app: minio}}
+    metadata: {labels: {app: s3}}
     spec:
       containers:
-        - name: minio
-          image: minio/minio:RELEASE.2024-09-13T20-26-02Z
-          args: ["server", "/data", "--address", ":9000"]
+        - name: versitygw
+          image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+          args: ["--port", ":9000", "--health", "/health", "--quiet", "posix", "--versioning-dir", "/versions", "/data"]
           env:
-            - {name: MINIO_ROOT_USER, value: minio}
-            - {name: MINIO_ROOT_PASSWORD, value: minio12345}
+            - {name: ROOT_ACCESS_KEY, value: synapse}
+            - {name: ROOT_SECRET_KEY, value: synapse-secret}
           ports: [{containerPort: 9000}]
           readinessProbe:
-            httpGet: {path: /minio/health/ready, port: 9000}
+            httpGet: {path: /health, port: 9000}
             periodSeconds: 5
-          volumeMounts: [{name: data, mountPath: /data}]
-      volumes: [{name: data, emptyDir: {}}]
----
-# Create the evidence bucket once MinIO is up (the control plane expects it to exist).
-apiVersion: batch/v1
-kind: Job
-metadata: {name: minio-mkbucket, namespace: synapse}
-spec:
-  backoffLimit: 10
-  template:
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: mc
-          image: minio/mc:RELEASE.2024-09-16T17-43-14Z
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              until mc alias set local http://minio:9000 minio minio12345; do sleep 2; done
-              mc mb --ignore-existing local/synapse-evidence
-              echo "bucket ready"
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: versions, mountPath: /versions}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: versions, emptyDir: {}}

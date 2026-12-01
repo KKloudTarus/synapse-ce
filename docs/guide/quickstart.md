@@ -6,7 +6,7 @@ This guide takes you from a clone to a running dashboard, then through a first s
 
 ## 1. Start the stack
 
-The fastest path is Docker, which runs PostgreSQL, MinIO, the API, and the dashboard. Create a local env file first; the Compose stack deliberately has no default database passwords or DSNs, so that a first run cannot come up on a credential that is printed in this guide:
+The fastest path is Docker, which runs PostgreSQL, an S3-compatible object store (versitygw), the API, and the dashboard. Create a local env file first; the Compose stack deliberately has no default database passwords or DSNs, so that a first run cannot come up on a credential that is printed in this guide:
 
 ```bash
 umask 077
@@ -39,7 +39,7 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:5173/    # 200
 
 Keep `deploy/.env.local` out of version control; `.gitignore` already covers `.env.local`. Hex passwords are URL-safe; percent-encode reserved characters in any DSN you write by hand. Reusing an existing PostgreSQL volume with different credentials causes authentication failures; preserve the original credentials or, for disposable local data only, reset with `docker compose --env-file deploy/.env.local -f deploy/docker-compose.full.yml down -v` before starting again.
 
-This Compose profile is for an isolated local development machine. It publishes the API, PostgreSQL, MinIO, and dashboard ports and deliberately disables the Linux sandbox because plain containers cannot run bubblewrap. Do not expose it to an untrusted network or submit untrusted targets. Use the hardened deployment requirements in [Deployment](deployment.md) for real assessments.
+This Compose profile is for an isolated local development machine. It publishes the API, PostgreSQL, object store, and dashboard ports and deliberately disables the Linux sandbox because plain containers cannot run bubblewrap. Do not expose it to an untrusted network or submit untrusted targets. Use the hardened deployment requirements in [Deployment](deployment.md) for real assessments.
 
 Or run it natively for development:
 
@@ -59,7 +59,7 @@ for where the recon binaries have to live for the sandbox to reach them.
 To back the native API with PostgreSQL instead of the in-memory stores, start the dependency stack and export both DSNs. Its one-shot `postgres-init` container creates the `synapse_app` role that the API connects as.
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d   # Postgres + MinIO, project synapse-dev
+docker compose -f deploy/docker-compose.yml up -d   # Postgres + S3 (versitygw), project synapse-dev
 # The stack's own defaults; set these in deploy/.env to use anything else.
 export DB_PASSWORD="${DB_PASSWORD:-synapse}" DB_APP_PASSWORD="${DB_APP_PASSWORD:-synapse-app}"
 export SYNAPSE_DB_DSN="postgres://synapse_app:${DB_APP_PASSWORD}@localhost:5432/synapse?sslmode=disable"

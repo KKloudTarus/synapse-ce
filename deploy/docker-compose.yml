@@ -1,4 +1,4 @@
-# Local development dependencies for Synapse: PostgreSQL + MinIO, no application containers.
+# Local development dependencies for Synapse: PostgreSQL + an S3 server, no application containers.
 # Run the API and the dashboard natively against it (`make dev`, or `make run` plus `pnpm dev`).
 #
 #   docker compose -f deploy/docker-compose.yml up -d      # or: make docker-up
@@ -72,18 +72,31 @@ services:
         ALTER ROLE :"app_role" NOSUPERUSER NOBYPASSRLS;
         SQL
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # S3-compatible object store: versitygw with its POSIX backend, an Apache-2.0 S3 gateway that
+  # stores each bucket as a directory under /data and object versions under /versions. It replaces
+  # minio/minio, whose image was archived upstream and no longer pulls (#1799). Synapse still talks
+  # to it through the minio-go client. There is no bucket init container: the API, the worker and
+  # the S3 test suites create their bucket on first connect (blob.NewMinIO). Point the tests at it
+  # with SYNAPSE_TEST_MINIO_ENDPOINT=localhost:9000 SYNAPSE_TEST_MINIO_ACCESS_KEY=synapse
+  # SYNAPSE_TEST_MINIO_SECRET_KEY=synapse-secret.
+  s3:
+    image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    command: ["--port", ":9000", "--health", "/health", "--quiet", "posix", "--versioning-dir", "/versions", "/data"]
     environment:
-      MINIO_ROOT_USER: "${BLOB_USER:-synapse}"
-      MINIO_ROOT_PASSWORD: "${BLOB_PASSWORD:-synapse-secret}"  # MinIO requires >= 8 chars; dev-only default
+      ROOT_ACCESS_KEY: "${BLOB_USER:-synapse}"
+      ROOT_SECRET_KEY: "${BLOB_PASSWORD:-synapse-secret}"  # dev-only default
     ports:
       - "9000:9000"   # S3 API
-      - "9001:9001"   # console
     volumes:
-      - miniodata:/data
+      - s3data:/data
+      - s3versions:/versions
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   pgdata:
-  miniodata:
+  s3data:
+  s3versions:
