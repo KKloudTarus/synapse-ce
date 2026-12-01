@@ -76,6 +76,8 @@ type pendingFixture struct {
 	svc        *Service
 	provenance *memory.DetectionProvenanceStore
 	telemetry  *eventTelemetryResolver
+	key        fleetagent.AgentSigningKey
+	priv       ed25519.PrivateKey
 }
 
 // newPendingFixture ingests one batch per engagement while the telemetry is still missing, so every
@@ -96,7 +98,7 @@ func newPendingFixture(t *testing.T, batches map[shared.ID][]shared.ID) pendingF
 			t.Fatal(err)
 		}
 	}
-	return pendingFixture{svc: svc, provenance: provenance, telemetry: telemetry}
+	return pendingFixture{svc: svc, provenance: provenance, telemetry: telemetry, key: key, priv: priv}
 }
 
 func (f pendingFixture) status(t *testing.T, engagementID, detectionID shared.ID) detectionprovenance.Status {
@@ -243,5 +245,74 @@ func TestReconcilePendingStopsWhenCanceled(t *testing.T) {
 	}
 	if got := f.status(t, "eng-1", "d-b"); got != detectionprovenance.StatusPending {
 		t.Fatalf("d-b = %s, want pending: the pass was canceled before it", got)
+	}
+}
+
+// recordCorrelations captures every correlation the service schedules, by engagement and actor.
+func recordCorrelations(svc *Service) (func() map[shared.ID]string, *sync.Mutex) {
+	var mu sync.Mutex
+	correlated := map[shared.ID]string{}
+	svc.SetCorrelator(func(_ context.Context, actor string, engagementID shared.ID) (CorrelationProgress, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		correlated[engagementID] = actor
+		return CorrelationProgress{}, nil
+	})
+	return func() map[shared.ID]string {
+		svc.WaitCorrelation()
+		mu.Lock()
+		defer mu.Unlock()
+		out := map[shared.ID]string{}
+		for k, v := range correlated {
+			out[k] = v
+		}
+		return out
+	}, &mu
+}
+
+// An ingested batch whose own detection completes is correlated and reported as sealed even when an
+// older detection of the same engagement keeps failing, and the failure still comes back. Before, the
+// pass error returned before the batch's records were collected, so the completed detection was never
+// correlated: the next ingest saw it as already complete and the tenant pass no longer listed it.
+func TestIngestV2CorrelatesItsCompletedItemsDespiteAnOlderFailure(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	snapshot, _ := recordCorrelations(f.svc)
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore})
+
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
+	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	if !errors.Is(err, errTelemetryStore) {
+		t.Fatalf("err = %v, want d-a's failure reported", err)
+	}
+	if got := f.status(t, "eng-1", "d-b"); got != detectionprovenance.StatusComplete {
+		t.Fatalf("d-b = %s, want complete", got)
+	}
+	if !slices.Contains(result.SealedRecords, "d-b") {
+		t.Fatalf("sealed = %v, want d-b", result.SealedRecords)
+	}
+	if _, ok := snapshot()["eng-1"]; !ok {
+		t.Fatal("eng-1 was not correlated although d-b completed")
+	}
+}
+
+// A pass canceled after it completed a detection still correlates that engagement before returning the
+// cancellation; the next pass no longer lists the detection as pending.
+func TestReconcilePendingDetectionsCorrelatesBeforeReturningCancellation(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}, "eng-2": {"d-b"}, "eng-3": {"d-c"}})
+	snapshot, _ := recordCorrelations(f.svc)
+	ctx, cancel := context.WithCancel(tctx())
+	defer cancel()
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-b": context.Canceled})
+	f.telemetry.onFail = cancel
+
+	completed, err := f.svc.ReconcilePendingDetections(ctx)
+	if !errors.Is(err, context.Canceled) || completed != 1 {
+		t.Fatalf("completed = %d, err = %v; want 1 and canceled", completed, err)
+	}
+	if got := f.status(t, "eng-3", "d-c"); got != detectionprovenance.StatusPending {
+		t.Fatalf("d-c = %s, want pending: the pass stopped at the cancellation", got)
+	}
+	if actor, ok := snapshot()["eng-1"]; !ok || actor != "system:detection-reconcile" {
+		t.Fatalf("eng-1 not correlated after the cancel (actor %q)", actor)
 	}
 }

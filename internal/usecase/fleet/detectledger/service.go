@@ -496,10 +496,11 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 			return result, err
 		}
 	}
-	completed, err := s.ReconcilePending(ctx, batch.EngagementID)
-	if err != nil {
-		return result, err
-	}
+	// A pending detection that keeps failing no longer stops the others, so this batch's own items can
+	// complete even when the pass reports an error. Collect and correlate what completed before returning
+	// that error; the batch audit is written only for a clean pass, because its idempotency key would keep
+	// a retry from recording the rest.
+	completed, reconcileErr := s.ReconcilePending(ctx, batch.EngagementID)
 	for _, item := range items {
 		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
 		if err != nil {
@@ -514,6 +515,10 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 			result.SealedRecords = append(result.SealedRecords, item.ID)
 		}
 		result.EvidenceIDs = append(result.EvidenceIDs, state.EvidenceID)
+	}
+	if reconcileErr != nil {
+		s.correlateAfterIngest(ctx, batch.AgentID.String(), batch.EngagementID, &result)
+		return result, reconcileErr
 	}
 	if err := s.recordAuditOnce(ctx, "detection.v2_batch_reconciled", batch.AgentID.String(),
 		detectionBatchAuditKey("detection.v2_batch_reconciled", batch.AgentID, batch.EngagementID, batch.Sequence), map[string]string{
@@ -721,9 +726,13 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	completed := 0
 	var failures reconcileFailures
 	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
+	var cancelled error
 	for _, state := range current {
 		if err := ctx.Err(); err != nil {
-			return completed, err
+			// Stop advancing, but still correlate the engagements this pass already completed: the next
+			// pass no longer lists them as pending.
+			cancelled = err
+			break
 		}
 		wasCompleted, _, err := s.reconcileDetection(ctx, state)
 		if err != nil {
@@ -741,6 +750,9 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	for engagementID, tenantID := range touched {
 		result := IngestResult{EngagementID: engagementID, SealedRecords: []shared.ID{engagementID}}
 		s.correlateAfterIngest(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, &result)
+	}
+	if cancelled != nil {
+		return completed, cancelled
 	}
 	return completed, failures.err()
 }
