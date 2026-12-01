@@ -672,6 +672,8 @@ func (s *Service) reconcileDetection(ctx context.Context, state detectionprovena
 	return true, sealed.EvidenceID, nil
 }
 
+// ReconcilePending reconciles the pending detections of one engagement. A detection that fails does
+// not stop the pass: the rest are still reconciled, and the failures are returned after them.
 func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) (int, error) {
 	if s.provenance == nil || s.telemetry == nil {
 		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
@@ -684,23 +686,30 @@ func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) 
 		return 0, fmt.Errorf("list pending detection provenance: %w", err)
 	}
 	completed := 0
+	var failures reconcileFailures
 	for _, state := range current {
 		if state.Status != detectionprovenance.StatusPending {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return completed, err
+		}
 		wasCompleted, _, err := s.reconcileDetection(ctx, state)
 		if err != nil {
-			return completed, err
+			failures.add(err)
+			continue
 		}
 		if wasCompleted {
 			completed++
 		}
 	}
-	return completed, nil
+	return completed, failures.err()
 }
 
 // ReconcilePendingDetections repairs every pending detection in the tenant bound to ctx. It is safe
 // to call after each durable telemetry commit and during tenant-scoped startup/background repair.
+// A detection that fails does not stop the pass: the rest are still reconciled, and the failures are
+// returned after them.
 func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	if s.provenance == nil || s.telemetry == nil {
 		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
@@ -710,11 +719,16 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("list pending detection provenance: %w", err)
 	}
 	completed := 0
+	var failures reconcileFailures
 	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
 	for _, state := range current {
+		if err := ctx.Err(); err != nil {
+			return completed, err
+		}
 		wasCompleted, _, err := s.reconcileDetection(ctx, state)
 		if err != nil {
-			return completed, err
+			failures.add(err)
+			continue
 		}
 		if wasCompleted {
 			completed++
@@ -722,12 +736,40 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 		}
 	}
 	// A detection completed here is as durable as one sealed at ingest, so it gets the same correlation
-	// pass; without it an incident would wait for the next batch that happens to seal something.
+	// pass; without it an incident would wait for the next batch that happens to seal something. A failed
+	// detection does not cancel it: the next pass no longer sees a completed detection as pending.
 	for engagementID, tenantID := range touched {
 		result := IngestResult{EngagementID: engagementID, SealedRecords: []shared.ID{engagementID}}
 		s.correlateAfterIngest(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, &result)
 	}
-	return completed, nil
+	return completed, failures.err()
+}
+
+// reconcileFailures collects the detections a reconciliation pass could not advance. One detection
+// that keeps failing (unreadable telemetry, a signing key that no longer resolves) must not hold back
+// the detections after it, which the store lists in the same order on every pass.
+type reconcileFailures struct {
+	first error
+	count int
+}
+
+func (f *reconcileFailures) add(err error) {
+	if f.first == nil {
+		f.first = err
+	}
+	f.count++
+}
+
+// err returns nil, the one failure as it was so callers classify it as before, or the first failure
+// with how many more there were, so a large backlog does not produce an unbounded message.
+func (f *reconcileFailures) err() error {
+	switch f.count {
+	case 0:
+		return nil
+	case 1:
+		return f.first
+	}
+	return fmt.Errorf("%w (and %d more pending detections could not be reconciled)", f.first, f.count-1)
 }
 
 // ReconciliationRunner repairs pending detection provenance across every persisted tenant.

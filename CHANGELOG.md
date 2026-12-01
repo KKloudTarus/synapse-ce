@@ -333,6 +333,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   1,000,000 entries, the same cap the misconfig scanner uses. A capped scan reports SAST coverage
   as partial with a warning that names the cap and states that the unscanned-file count is a lower
   bound, so it never reads as a clean result.
+- **A pending detection that keeps failing no longer holds back the rest of its tenant (#1559).**
+  Reconciling pending detections stopped at the first detection that returned an error, and the
+  store lists them in the same order on every pass. A detection whose telemetry could not be read, or
+  whose signing key no longer resolved, kept every later pending detection in the tenant from
+  completing, and the detections completed before it in that pass were never correlated. The pass
+  now reconciles every detection it can and correlates what it completed. It returns the first failure,
+  unchanged when it is the only one, with a count of the others, and still stops at once when
+  cancelled.
 - **A directory name above the scan root no longer exempts findings from the gate (#59).** Scope
   classification read every segment of the absolute manifest path, so a project checked out at
   `/home/runner/work/demo/app` or `/builds/team/test/app` had every dependency classified as example
