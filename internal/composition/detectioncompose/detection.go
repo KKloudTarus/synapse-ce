@@ -1,7 +1,7 @@
 // Package detectioncompose builds the detection ledger, its reconciliation runner and the incident
 // correlation the ledger feeds, for the API and the control worker alike (#1559 section 4). The API keeps
 // its startup barrier; under SYNAPSE_SINGLETON_OWNER=control the control worker's leader runs the periodic
-// repair from the same graph, so a detection completed by repair is correlated, alerted and risk-scored
+// repair from the same graph, so a detection completed by repair is correlated and risk-scored
 // exactly as one completed in the API.
 package detectioncompose
 
@@ -9,16 +9,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
-	"github.com/KKloudTarus/synapse-ce/internal/domain/alerting"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/riskassessment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
-	alertwebhook "github.com/KKloudTarus/synapse-ce/internal/infrastructure/alertsink/webhook"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
-	alertinguc "github.com/KKloudTarus/synapse-ce/internal/usecase/alerting"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	baselineuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/baselineuc"
 	behaviorbaseline "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/behaviorbaseline"
@@ -31,24 +27,6 @@ import (
 	riskscoreuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/riskscoreuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
-
-// Alerts builds the legacy operator alert webhook, or returns nil when SYNAPSE_ALERT_WEBHOOK_URL is unset.
-func Alerts(cfg config.Config, audit ports.AuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (*alertinguc.Service, error) {
-	if cfg.AlertWebhookURL == "" {
-		return nil, nil
-	}
-	alertinguc.WarnLegacyWebhookDeprecated(log, true)
-	rule := alerting.Rule{MinSeverity: shared.Severity(strings.ToLower(strings.TrimSpace(cfg.AlertMinSeverity)))}
-	sink, err := alertwebhook.New(cfg.AlertWebhookURL, cfg.AlertWebhookSecret, 10*time.Second, cfg.AlertWebhookAllowPrivate, cfg.AlertWebhookAllowUnsigned)
-	if err != nil {
-		return nil, fmt.Errorf("alert webhook (SYNAPSE_ALERT_WEBHOOK_URL / SYNAPSE_ALERT_WEBHOOK_SECRET): %w", err)
-	}
-	svc, err := alertinguc.NewService([]ports.AlertSink{sink}, rule, audit, clock, ids)
-	if err != nil {
-		return nil, fmt.Errorf("alerting (SYNAPSE_ALERT_MIN_SEVERITY): %w", err)
-	}
-	return svc, nil
-}
 
 // Behavior builds the behavioral baseline producer (#594 D). detections folds the host's recent
 // per-class detection rate into the baseline when the store implements behaviorbaseline.DetectionRates.
@@ -123,7 +101,7 @@ func TriScore(d TriScoreDeps) (*riskscoreuc.Service, error) {
 	return svc, nil
 }
 
-// CorrelatorDeps feed the incident correlator. Reassessor, Notifier and Transactions are optional.
+// CorrelatorDeps feed the incident correlator. Reassessor and Transactions are optional.
 type CorrelatorDeps struct {
 	Detections ports.CorrelationDetectionSource
 	Provenance ports.CorrelationProvenanceSource
@@ -132,8 +110,6 @@ type CorrelatorDeps struct {
 	Incidents  correlationuc.IncidentRecorder
 	// Reassessor auto-scores each created incident; nil when tri-score is off.
 	Reassessor *riskscoreuc.Service
-	// Notifier sends each created incident to the legacy webhook; nil when it is unset.
-	Notifier *alertinguc.Service
 	// Transactions commits an incident with its correlation state; nil without PostgreSQL.
 	Transactions ports.TenantTransactionRunner
 	Audit        ports.AuditLogger
@@ -158,9 +134,6 @@ func NewCorrelator(cfg config.Config, d CorrelatorDeps) (*correlationuc.Service,
 	}, d.Audit, func() time.Time { return d.Clock.Now().UTC() })
 	if err != nil {
 		return nil, fmt.Errorf("correlation service: %w", err)
-	}
-	if d.Notifier != nil {
-		corr.SetNotifier(d.Notifier)
 	}
 	if d.Transactions != nil {
 		corr.SetTransactionRunner(d.Transactions)

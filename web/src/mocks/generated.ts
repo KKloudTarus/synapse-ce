@@ -10285,15 +10285,6 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "version": 1,
     "would_gate_exempt": true
   },
-  "POST /api/v1/alerts/test": {
-    "error": "demo",
-    "outcome": {
-      "audit_failed": 2,
-      "delivered": 2,
-      "failed": 2,
-      "matched": true
-    }
-  },
   "POST /api/v1/appsec/assets": {
     "Audit": {},
     "Criticality": "high",

@@ -934,9 +934,6 @@ export const handlers = [
     }),
   ),
 
-  // --- Alerting self-test. ---
-  http.post('/api/v1/alerts/test', () => HttpResponse.json({ outcome: { matched: true, delivered: 2, failed: 0, audit_failed: 0 } })),
-
   // --- Dashboard ---
   http.get('/api/v1/dashboard/security-operations', () => HttpResponse.json(DASHBOARD)),
 

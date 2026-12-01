@@ -968,36 +968,28 @@ and `last_failure_at`. `GET /api/v1/notifications/channels/{id}/health-events`
 returns the append-only pause and resume history, newest first. The Integrations
 hub shows a paused channel as **Paused** on its Messaging card.
 
-### Legacy incident webhook (deprecated)
+### Removed legacy incident webhook
 
-`SYNAPSE_ALERT_WEBHOOK_URL` is deprecated and will be removed in **0.6.0**. It is a
-single deployment-wide, best-effort webhook that the API calls in-process when
-correlation opens an incident. Tenant `incident.created` rules replace it: they are
-durable, retried, per tenant, and recorded in delivery history.
+`SYNAPSE_ALERT_WEBHOOK_URL` was removed in **0.6.0**. It was a single
+deployment-wide, best-effort webhook that the API called in-process when
+correlation opened an incident. Tenant `incident.created` rules replace it: they
+are durable, retried, per tenant, and recorded in delivery history.
+`POST /api/v1/alerts/test` and the `legacy_alert_webhook` capability entry are
+gone with it.
 
-`incident.created` rules now deliver whether or not the legacy URL is set. Before
-this release the worker suppressed the `incident.created` producer while the legacy
-URL was configured, so those rules were accepted but never fired. While both are
-configured, every incident is sent twice: once to the legacy URL and once to each
-channel a matching rule selects. Each path delivers an incident at most once to its
-own destinations, but the two paths are not deduplicated against each other. If a
-rule points at the same receiver as the legacy URL, that receiver gets two requests.
+`synapse-api` and `synapse-worker` refuse to start while
+`SYNAPSE_ALERT_WEBHOOK_URL` is still set. The error names the replacement and
+never prints the URL, which can embed a credential. The webhook's companion
+settings (signing secret, private-network and unsigned opt-ins, severity floor)
+are no longer read.
 
-Startup logs a warning on the API and the worker while the legacy URL is set. The
-URL itself is never logged. **Settings → Alerting** shows a warning on the rule
-form for `incident.created` while the legacy webhook is set, and you must
-acknowledge it before you can save the rule. The console only learns whether the
-legacy webhook is set, through the `legacy_alert_webhook` entry of
-`GET /api/v1/capabilities`. It never sees the URL.
-
-To migrate:
+To upgrade:
 
 1. Create a channel for the receiver and test it.
-2. Create an `incident.created` rule with the same severity floor as
-   `SYNAPSE_ALERT_MIN_SEVERITY`, and acknowledge the warning.
-3. Remove `SYNAPSE_ALERT_WEBHOOK_*` from the API and restart it. The worker no
-   longer reads the URL. Incidents recorded while the worker previously suppressed
-   `incident.created` are not replayed.
+2. Create an `incident.created` rule under **Settings > Alerting** with the
+   severity floor the old webhook used.
+3. Unset `SYNAPSE_ALERT_WEBHOOK_URL` and the other legacy alert variables on the
+   API and the worker, then restart both.
 
 Initial activation is persisted per tenant. Disabling the framework pauses delivery
 but keeps retained records and the activation cutoff.

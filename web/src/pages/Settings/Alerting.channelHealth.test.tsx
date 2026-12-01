@@ -8,7 +8,6 @@ vi.mock('../../lib/api', async () => {
   const client = await vi.importActual<typeof import('../../lib/api/client')>('../../lib/api/client')
   return {
     ApiError: client.ApiError,
-    AlertNotEnabledError: class AlertNotEnabledError extends Error {},
     api: {
       resumeNotificationChannel: vi.fn(),
       listNotificationChannelHealthEvents: vi.fn(),

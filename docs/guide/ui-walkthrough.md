@@ -647,10 +647,6 @@ Where notifications go, which events trigger them, and what was delivered.
 4. Review delivery history using the channel / event / state filters. Open the delivery to
    inspect its attempts and confirm whether it was delivered.
 
-The separate `Send test alert` button under **Legacy incident webhook** tests only the
-compatibility webhook configured with `SYNAPSE_ALERT_WEBHOOK_*` (deprecated, removed in 0.6.0); it does not test tenant-managed
-channels.
-
 === "Desktop"
 
     ![settings_alerting at desktop width](assets/ui/desktop_settings_alerting.webp)

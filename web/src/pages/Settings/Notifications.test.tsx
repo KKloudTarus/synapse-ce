@@ -10,7 +10,6 @@ vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
   api: {
     me: vi.fn(),
-    testAlert: vi.fn(),
     listCapabilities: vi.fn(),
     listNotificationChannels: vi.fn(),
     listNotificationRules: vi.fn(),

@@ -581,9 +581,8 @@ func TestNotificationPostgresCapturedSources(t *testing.T) {
 			}
 		}
 	}
-	// #1347: a deployment that also runs the deprecated SYNAPSE_ALERT_WEBHOOK_URL sink still projects
-	// every incident.created onto the framework. The source has no legacy switch any more, so a second
-	// incident is published once and a replayed poll never sends it twice.
+	// #1347: every incident.created is projected onto the framework. The source has no legacy switch, so
+	// a second incident is published once and a replayed poll never sends it twice.
 	exec(`INSERT INTO incident_events(tenant_id,incident_id,seq,kind,occurred_at,actor,payload) VALUES('notify-a','legacy-incident',1,'created',$1,'correlator','{"Severity":"high","Title":"Legacy"}')`, now.Add(4*time.Minute))
 	exec("UPDATE fleet_agents SET last_seen_at=$1 WHERE id='agent'", now.Add(4*time.Minute))
 	for _, at := range []time.Time{now.Add(4 * time.Minute), now.Add(5 * time.Minute)} {

@@ -58,7 +58,6 @@ var integrationRoutePermissions = map[string]string{
 	"DELETE /api/v1/integrations/{id}/bindings/{bindingID}":        "PermManageIntegrations",
 	"GET /api/v1/integrations/{id}/external-runs":                  "PermView",
 	"POST /api/v1/integrations/{id}/inbound-webhook":               "PermAdminister",
-	"POST /api/v1/alerts/test":                                     "PermManageIntegrations",
 	"GET /api/v1/notifications/event-types":                        "PermView",
 	"GET /api/v1/notifications/channels":                           "PermManageIntegrations",
 	"GET /api/v1/notifications/email-settings":                     "PermAdminister",
@@ -165,7 +164,6 @@ func integrationSurfaceRouter() *Router {
 	rt.SetInboundWebhookAdmin(&scmwebhookuc.Service{})
 	rt.SetSIEM(&siemuc.Service{})
 	rt.SetConnectors(&fakeConnectors{})
-	rt.SetAlerts(&fakeAlerts{})
 	return rt
 }
 

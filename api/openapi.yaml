@@ -1645,9 +1645,6 @@ paths:
         stable key, a human name, whether it is enabled, and the environment variable that controls
         it, so a client can render "disabled" rather than a dead link. It returns configuration
         booleans and variable NAMES only, never a configured value, and is gated at the view floor.
-        The `legacy_alert_webhook` entry is enabled while the deprecated SYNAPSE_ALERT_WEBHOOK_URL is
-        set; the console uses it to warn that incident.created rules and the legacy webhook both
-        deliver. The URL itself is never returned.
       responses:
         "200":
           description: The deployment's capability catalog
@@ -3588,24 +3585,6 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-
-  /api/v1/alerts/test:
-    post:
-      tags: [fleet]
-      operationId: testAlert
-      summary: Deliver a test alert to every configured alert sink
-      deprecated: true
-      description: >
-        Sends a synthetic `alert.test` alert through the configured sinks (the webhook set by
-        SYNAPSE_ALERT_WEBHOOK_URL) so an operator can prove the alert path works before relying on it.
-        The test alert bypasses the severity floor. Registered only when alerting is configured.
-        Deprecated with SYNAPSE_ALERT_WEBHOOK_URL and removed in 0.6.0; incident.created notification
-        rules replace the legacy webhook. Requires the manage_integrations permission.
-      responses:
-        '200': {description: At least one sink acknowledged, content: {application/json: {schema: {$ref: '#/components/schemas/AlertTestResult'}}}}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-        '502': {description: No sink acknowledged the alert, content: {application/json: {schema: {$ref: '#/components/schemas/AlertTestResult'}}}}
 
   /api/v1/me/contacts:
     get:
@@ -11823,13 +11802,6 @@ components:
               name: {type: string}
               version: {type: string}
               purl: {type: string}
-    AlertOutcome:
-      type: object
-      properties:
-        matched: {type: boolean, description: Whether the alert cleared the severity rule.}
-        delivered: {type: integer}
-        failed: {type: integer}
-        audit_failed: {type: integer}
     ResponseTargetFingerprint:
       type: object
       properties:
@@ -11896,11 +11868,6 @@ components:
       type: object
       properties:
         responses: {type: array, items: {$ref: '#/components/schemas/ResponseRecord'}}
-    AlertTestResult:
-      type: object
-      properties:
-        outcome: {$ref: '#/components/schemas/AlertOutcome'}
-        error: {type: string}
     SCMConnector:
       type: object
       description: A source-control connector's non-secret metadata. The token is never included.

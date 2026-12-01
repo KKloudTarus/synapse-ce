@@ -7,14 +7,13 @@ import { Alerting } from './Alerting'
 
 vi.mock('../../lib/api', () => ({
   api: {
-    me: vi.fn(), testAlert: vi.fn(), listNotificationEventTypes: vi.fn(),
+    me: vi.fn(), listNotificationEventTypes: vi.fn(),
     listNotificationChannels: vi.fn(), listNotificationRules: vi.fn(),
     updateNotificationRule: vi.fn(), createNotificationRule: vi.fn(),
     listEngagements: vi.fn(), ownershipTeams: vi.fn(), notificationUserChoices: vi.fn(),
     notificationDeliveryPage: vi.fn(), notificationSourceFailurePage: vi.fn(),
     listPersonalDefaults: vi.fn(), savePersonalDefault: vi.fn(), updateNotificationEngagementSetting: vi.fn(),
   },
-  AlertNotEnabledError: class AlertNotEnabledError extends Error {},
   ApiError: class ApiError extends Error {},
 }))
 

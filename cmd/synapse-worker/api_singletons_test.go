@@ -171,7 +171,6 @@ func TestControlComposesTheReconcilersItsFeaturesEnable(t *testing.T) {
 	cases := []struct {
 		name                                               string
 		judgments, fleet, detection, correlation, triScore bool
-		alertURL                                           string
 		wantPromotion, wantDetection                       bool
 	}{
 		{name: "everything off"},
@@ -180,7 +179,7 @@ func TestControlComposesTheReconcilersItsFeaturesEnable(t *testing.T) {
 		{name: "fleet without detection ingest", fleet: true},
 		{name: "detection without correlation", fleet: true, detection: true, wantDetection: true},
 		{name: "detection with correlation", fleet: true, detection: true, correlation: true, wantDetection: true},
-		{name: "detection with correlation, tri-score and alerts", judgments: true, fleet: true, detection: true, correlation: true, triScore: true, alertURL: "https://alerts.example.com/hook", wantPromotion: true, wantDetection: true},
+		{name: "detection with correlation and tri-score", judgments: true, fleet: true, detection: true, correlation: true, triScore: true, wantPromotion: true, wantDetection: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,8 +190,6 @@ func TestControlComposesTheReconcilersItsFeaturesEnable(t *testing.T) {
 			cfg.FleetDetectionIngestEnabled = tc.detection
 			cfg.FleetCorrelationEnabled = tc.correlation
 			cfg.TriScoreReassessEnabled = tc.triScore
-			cfg.AlertWebhookURL = tc.alertURL
-			cfg.AlertWebhookSecret = "0123456789abcdef0123456789abcdef"
 			moved, err := newAPISingletons(cfg, pool, postgres.NewEngagementRepository(pool), postgres.NewJobQueue(pool, idgen.RandomID{}), sender, testEvidence(t, pool, auditLog), testEvidenceKey(t), auditLog, idgen.SystemClock{}, idgen.RandomID{}, true, log)
 			if err != nil {
 				t.Fatal(err)

@@ -7,6 +7,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING CHANGE: the deployment-wide legacy incident alert webhook is removed (#1792).** Tenant
+  `incident.created` notification rules replace it (#1347). `SYNAPSE_ALERT_WEBHOOK_URL`,
+  `SYNAPSE_ALERT_WEBHOOK_SECRET`, `SYNAPSE_ALERT_WEBHOOK_ALLOW_PRIVATE`,
+  `SYNAPSE_ALERT_WEBHOOK_ALLOW_UNSIGNED` and `SYNAPSE_ALERT_MIN_SEVERITY` no longer configure anything,
+  `POST /api/v1/alerts/test` is gone, `GET /api/v1/capabilities` no longer returns
+  `legacy_alert_webhook`, and **Settings > Alerting** drops the legacy test card and the overlap
+  warning on the `incident.created` rule form. `synapse-api` and `synapse-worker` refuse to start while
+  `SYNAPSE_ALERT_WEBHOOK_URL` is still set, so a deployment that skipped the deprecation warning does
+  not lose incident alerts silently; the error never prints the URL. Upgrade step: before deploying
+  0.6.0, create a channel and an `incident.created` rule under **Settings > Alerting** with the
+  severity floor the webhook used, then unset every `SYNAPSE_ALERT_WEBHOOK_*` variable and
+  `SYNAPSE_ALERT_MIN_SEVERITY` on the API and the worker. See
+  [Removed legacy incident webhook](docs/guide/notifications.md#removed-legacy-incident-webhook).
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

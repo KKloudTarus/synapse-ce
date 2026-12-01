@@ -5,13 +5,13 @@ import type { NotificationChannel, NotificationEventSpec, NotificationRule, Noti
 import { loadCapabilities, useCapabilities } from '../../lib/capabilities'
 import { Alerting } from './Alerting'
 
-// #1347: while the deprecated SYNAPSE_ALERT_WEBHOOK_URL is set, an incident.created rule delivers in
-// addition to the legacy webhook. The rule form must say so and block saving until acknowledged.
+// #1792: the deployment-wide legacy incident webhook is gone in 0.6.0, so an incident.created rule is the
+// only incident alert path. The rule form saves it without any overlap acknowledgement, even when an
+// older server still reports the retired legacy_alert_webhook capability.
 
 vi.mock('../../lib/api', () => ({
   api: {
     me: vi.fn(),
-    testAlert: vi.fn(),
     listNotificationEventTypes: vi.fn(),
     listNotificationChannels: vi.fn(),
     listNotificationRules: vi.fn(),
@@ -20,12 +20,11 @@ vi.mock('../../lib/api', () => ({
     listEngagements: vi.fn(),
     notificationDeliveryPage: vi.fn(),
   },
-  AlertNotEnabledError: class AlertNotEnabledError extends Error {},
   ApiError: class ApiError extends Error {},
 }))
 
-// The page reads the catalog twice: loadCapabilities for whether notifications are on (#1350), and
-// useCapabilities for the legacy webhook warning. The pure helpers stay real.
+// loadCapabilities decides whether notifications are on (#1350); useCapabilities returns a stale
+// legacy_alert_webhook entry to prove the page ignores it. The pure helpers stay real.
 vi.mock('../../lib/capabilities', async (original) => ({
   ...(await original<typeof import('../../lib/capabilities')>()),
   loadCapabilities: vi.fn(),
@@ -70,7 +69,7 @@ function rule(eventType: NotificationRule['event_type']): NotificationRule {
   } as NotificationRule
 }
 
-function legacyWebhook(enabled: boolean) {
+function staleLegacyCapability() {
   vi.mocked(useCapabilities).mockReturnValue(
     new Map([
       [
@@ -78,7 +77,7 @@ function legacyWebhook(enabled: boolean) {
         {
           key: 'legacy_alert_webhook',
           name: 'Legacy incident alert webhook (deprecated)',
-          enabled,
+          enabled: true,
           switch: 'SYNAPSE_ALERT_WEBHOOK_URL',
           requires: [],
           values: [],
@@ -96,7 +95,7 @@ async function editRule(eventType: NotificationRule['event_type']) {
   return screen.findByRole('button', { name: /Save rule/ })
 }
 
-describe('Alerting rule form with the legacy incident webhook', () => {
+describe('Alerting after the legacy incident webhook removal', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.mocked(api.me).mockResolvedValue({ role: 'admin' } as never)
@@ -106,26 +105,20 @@ describe('Alerting rule form with the legacy incident webhook', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [] } as never)
     vi.mocked(api.updateNotificationRule).mockResolvedValue(rule('incident.created'))
     vi.mocked(api.listEngagements).mockResolvedValue([])
+    staleLegacyCapability()
   })
 
-  it('blocks saving an incident.created rule until the overlap is acknowledged', async () => {
-    legacyWebhook(true)
-    const save = await editRule('incident.created')
-    // Other controls in the form can raise their own alerts; pick the legacy-webhook one by its text.
-    const warning = screen
-      .getAllByRole('alert')
-      .find((el) => el.textContent?.includes('The legacy incident webhook is also configured'))
-    if (!warning) throw new Error('legacy webhook warning not shown')
-    expect(warning).toHaveTextContent('The legacy incident webhook is also configured')
-    expect(warning).toHaveTextContent('deprecated and will be removed in 0.6.0')
-    expect(warning).not.toHaveTextContent('https://')
-    expect(save).toBeDisabled()
+  it('shows no legacy webhook card or test alert action', async () => {
+    await editRule('incident.created')
+    expect(screen.queryByText('Legacy incident webhook')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Send test alert/ })).toBeNull()
+    expect(screen.queryByText(/SYNAPSE_ALERT_WEBHOOK/)).toBeNull()
+  })
 
-    fireEvent.click(
-      screen.getByRole('checkbox', {
-        name: /incidents will be delivered through both paths/,
-      }),
-    )
+  it('saves an incident.created rule without an overlap acknowledgement', async () => {
+    const save = await editRule('incident.created')
+    expect(screen.queryByText('The legacy incident webhook is also configured')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /delivered through both paths/ })).toBeNull()
     expect(save).toBeEnabled()
     fireEvent.click(save)
     await waitFor(() =>
@@ -134,26 +127,5 @@ describe('Alerting rule form with the legacy incident webhook', () => {
         expect.objectContaining({ event_type: 'incident.created', revision: 3 }),
       ),
     )
-  })
-
-  it('shows no warning when the legacy webhook is not configured', async () => {
-    legacyWebhook(false)
-    const save = await editRule('incident.created')
-    expect(screen.queryByText('The legacy incident webhook is also configured')).toBeNull()
-    expect(save).toBeEnabled()
-  })
-
-  it('shows no warning when the deployment does not report capabilities', async () => {
-    vi.mocked(useCapabilities).mockReturnValue(null)
-    const save = await editRule('incident.created')
-    expect(screen.queryByText('The legacy incident webhook is also configured')).toBeNull()
-    expect(save).toBeEnabled()
-  })
-
-  it('does not warn on other event types', async () => {
-    legacyWebhook(true)
-    const save = await editRule('scan.completed')
-    expect(screen.queryByText('The legacy incident webhook is also configured')).toBeNull()
-    expect(save).toBeEnabled()
   })
 })

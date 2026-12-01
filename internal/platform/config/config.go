@@ -738,20 +738,10 @@ type Config struct {
 	FleetCorrelationMaxActiveSessions           int
 	FleetCorrelationMaxTimelineRefsPerDetection int
 	FleetCorrelationMaxTimelineRefsPerPage      int
-	// AlertWebhookURL, when set, enables operator alerting: every incident correlation opens (and any
-	// other alert-producing event) is posted as signed JSON to this URL. Empty disables alerting.
-	AlertWebhookURL string
-	// AlertWebhookSecret signs each webhook body (HMAC-SHA256 over "<timestamp>.<body>", header
-	// X-Synapse-Signature). Optional; at least 16 bytes when set.
-	AlertWebhookSecret string
-	// AlertMinSeverity is the inclusive severity floor an alert must reach to be delivered.
-	AlertMinSeverity string
-	// AlertWebhookAllowPrivate lets the webhook client dial private and link-local addresses (an
-	// in-network receiver). Off by default; the SSRF guard otherwise refuses them.
-	AlertWebhookAllowPrivate bool
-	// AlertWebhookAllowUnsigned opts into UNSIGNED alert delivery when no secret is set. Default false:
-	// a configured webhook requires a signing secret so a receiver can trust the alert is genuine.
-	AlertWebhookAllowUnsigned bool
+	// RemovedAlertWebhookSet reports whether SYNAPSE_ALERT_WEBHOOK_URL is still set. The legacy
+	// deployment-wide incident webhook was removed in 0.6.0 (#1792); ValidateRemovedSettings refuses
+	// startup while it is set. Only the presence is kept: the URL can embed a credential.
+	RemovedAlertWebhookSet bool
 
 	// JSReachabilityEnabled turns on deterministic Tier-1 JavaScript/TypeScript import-reachability: a
 	// declared npm dependency that first-party source never imports becomes not_reachable, which the
@@ -1229,11 +1219,7 @@ func Load() Config {
 		FPTriageParseFailBaseBPS:                    boundedNonNegative(getint("SYNAPSE_FP_TRIAGE_PARSE_FAILURE_BASELINE_BPS", 200), 10000),
 		FPTriageAlertDeltaBPS:                       boundedNonNegative(getint("SYNAPSE_FP_TRIAGE_ALERT_DEVIATION_BPS", 1000), 10000),
 		FPTriageIndependence:                        normalizeFPTriageIndependence(getenv("SYNAPSE_FP_TRIAGE_INDEPENDENCE", "model_family")),
-		AlertWebhookURL:                             getenv("SYNAPSE_ALERT_WEBHOOK_URL", ""),
-		AlertWebhookSecret:                          getenv("SYNAPSE_ALERT_WEBHOOK_SECRET", ""),
-		AlertMinSeverity:                            getenv("SYNAPSE_ALERT_MIN_SEVERITY", "medium"),
-		AlertWebhookAllowPrivate:                    getbool("SYNAPSE_ALERT_WEBHOOK_ALLOW_PRIVATE", false),
-		AlertWebhookAllowUnsigned:                   getbool("SYNAPSE_ALERT_WEBHOOK_ALLOW_UNSIGNED", false),
+		RemovedAlertWebhookSet:                      strings.TrimSpace(os.Getenv("SYNAPSE_ALERT_WEBHOOK_URL")) != "",
 		VulnerabilitySourceAllowPrivateNetwork:      getbool("SYNAPSE_VULNERABILITY_SOURCE_ALLOW_PRIVATE_NETWORK", false),
 		AssessmentCycleAPIEnabled:                   getbool("SYNAPSE_ASSESSMENT_CYCLE_API_ENABLED", false),
 		AssessmentCycleDualWriteEnabled:             getbool("SYNAPSE_ASSESSMENT_CYCLE_DUAL_WRITE_ENABLED", false),
@@ -2161,6 +2147,22 @@ func validProviderTypeName(name string) bool {
 
 // ValidatePublicBaseURL rejects unsafe origins without echoing credential-bearing input.
 // An unset base is permitted until an outbound deep-link consumer is configured.
+// ErrRemovedSetting marks a startup refusal caused by a setting a release removed.
+var ErrRemovedSetting = errors.New("removed setting is still set")
+
+// ValidateRemovedSettings refuses startup while a removed setting is still configured, so an operator who
+// skipped the deprecation warning learns about the removal instead of silently losing its behaviour.
+// SYNAPSE_ALERT_WEBHOOK_URL (removed in 0.6.0, #1792) delivered every incident to a deployment-wide
+// webhook; an incident.created notification rule replaces it. The message never carries the value.
+func (c Config) ValidateRemovedSettings() error {
+	if c.RemovedAlertWebhookSet {
+		return fmt.Errorf("%w: SYNAPSE_ALERT_WEBHOOK_URL was removed in 0.6.0 and no longer delivers incident alerts; "+
+			"create an incident.created notification rule under Settings > Alerting, then unset "+
+			"SYNAPSE_ALERT_WEBHOOK_URL and the other SYNAPSE_ALERT_WEBHOOK_* variables", ErrRemovedSetting)
+	}
+	return nil
+}
+
 func (c Config) ValidatePublicBaseURL() error {
 	base := c.EffectivePublicBaseURL()
 	if base == "" {

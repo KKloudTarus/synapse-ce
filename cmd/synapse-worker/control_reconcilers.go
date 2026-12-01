@@ -90,7 +90,7 @@ func newRecorderFindings(cfg config.Config, pool *pgxpool.Pool, findingRepo *pos
 // detectionReconcileTask returns the detection reconciliation loop, or nil unless SYNAPSE_FLEET_ENABLED
 // and SYNAPSE_FLEET_DETECTION_INGEST_ENABLED are both on, as the API composes no detection runner then.
 // A repaired detection is correlated into incidents when SYNAPSE_FLEET_CORRELATION_ENABLED is on, with
-// the tri-score reassessor and the legacy alert webhook the API attaches.
+// the tri-score reassessor the API attaches.
 func detectionReconcileTask(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, evidence *evidenceuc.Service, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (func(context.Context), error) {
 	if !cfg.FleetEnabled || !cfg.FleetDetectionIngestEnabled {
 		return nil, nil
@@ -160,13 +160,9 @@ func newControlCorrelator(cfg config.Config, pool *pgxpool.Pool, repo *postgres.
 			return nil, err
 		}
 	}
-	alerts, err := detectioncompose.Alerts(cfg, auditLog, clock, ids, log)
-	if err != nil {
-		return nil, err
-	}
 	return detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 		Detections: records, Provenance: provenance, Timeline: postgres.NewEndpointTimelineRepository(pool),
-		State: postgres.NewCorrelationStateRepository(pool), Incidents: incidents, Reassessor: triScore, Notifier: alerts,
+		State: postgres.NewCorrelationStateRepository(pool), Incidents: incidents, Reassessor: triScore,
 		Transactions: postgres.NewTenantTransactionRunner(pool), Audit: auditLog, Clock: clock,
 	})
 }
