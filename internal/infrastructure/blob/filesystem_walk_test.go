@@ -180,6 +180,26 @@ func TestFilesystemWalkObjectsStopsWhenCanceled(t *testing.T) {
 	}
 }
 
+// A cancel during the last object's callback leaves the walk unfinished: the caller must not record a
+// completed pass, so the walk returns the cancellation as MinIO does.
+func TestFilesystemWalkObjectsReportsACancelDuringTheLastCallback(t *testing.T) {
+	store, _ := newWalkFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	last := slices.Max(walkFixtureKeys)
+	var seen []string
+	err := store.WalkObjects(ctx, "", "", func(object ports.ObjectInfo) error {
+		seen = append(seen, object.Key)
+		if object.Key == last {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || len(seen) != len(walkFixtureKeys) {
+		t.Fatalf("err = %v after %d of %d objects, want canceled after all", err, len(seen), len(walkFixtureKeys))
+	}
+}
+
 // A retention sweep deletes the captures it settled while it walks, and other writers can remove a
 // directory the walk has not reached: a vanished directory is passed over, not an error.
 func TestFilesystemWalkObjectsPassesOverARemovedDirectory(t *testing.T) {

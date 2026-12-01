@@ -235,7 +235,11 @@ func (s *Filesystem) WalkObjects(ctx context.Context, prefix, startAfter string,
 	if err != nil {
 		return fmt.Errorf("list objects: %w", err)
 	}
-	return walkObjects(ctx, s.root.FS(), dir, prefix, startAfter, fn)
+	if err := walkObjects(ctx, s.root.FS(), dir, prefix, startAfter, fn); err != nil {
+		return err
+	}
+	// A cancel during the last object's callback still reports the walk as unfinished, as MinIO does.
+	return ctx.Err()
 }
 
 // walkObjects visits one directory's entries in key order. A directory sorts as its name and "/", the
