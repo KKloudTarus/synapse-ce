@@ -1,4 +1,4 @@
-# Full Synapse stack: API server + Postgres + MinIO (+ bucket init), all env wired.
+# Full Synapse stack: API server + Postgres + an S3 server (versitygw), all env wired.
 #
 # It needs an env file with the database credentials and DSNs; README.md and
 # docs/guide/deployment.md both generate one at deploy/.env.local.
@@ -75,34 +75,26 @@ services:
         ALTER ROLE :"app_role" NOSUPERUSER NOBYPASSRLS;
         SQL
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # S3-compatible object store: versitygw with its POSIX backend (Apache-2.0). It replaces
+  # minio/minio and minio/mc, whose images were archived upstream and no longer pull (#1799).
+  # There is no bucket init container: synapse-api creates SYNAPSE_BLOB_BUCKET on startup
+  # (blob.NewMinIO), so it only waits for this service to be healthy.
+  s3:
+    image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    command: ["--port", ":9000", "--health", "/health", "--quiet", "posix", "--versioning-dir", "/versions", "/data"]
     environment:
-      MINIO_ROOT_USER: "${BLOB_USER:-synapse}"
-      MINIO_ROOT_PASSWORD: "${BLOB_PASSWORD:-synapse-secret}"
+      ROOT_ACCESS_KEY: "${BLOB_USER:-synapse}"
+      ROOT_SECRET_KEY: "${BLOB_PASSWORD:-synapse-secret}"
     ports:
       - "9000:9000"   # S3 API
-      - "9001:9001"   # console
     volumes:
-      - miniodata:/data
+      - s3data:/data
+      - s3versions:/versions
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 10
-
-  # One-shot: create the evidence bucket, then exit.
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 '${BLOB_USER:-synapse}' '${BLOB_PASSWORD:-synapse-secret}' &&
-      mc mb --ignore-existing local/${BLOB_BUCKET:-synapse-evidence} &&
-      echo 'bucket ready'"
 
   # A named volume is mounted after image build, so Docker creates it root-owned;
   # initialize it before the non-root API starts.
@@ -119,8 +111,8 @@ services:
         condition: service_completed_successfully
       postgres-init:
         condition: service_completed_successfully
-      minio-init:
-        condition: service_completed_successfully
+      s3:
+        condition: service_healthy
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -149,7 +141,7 @@ services:
       # The API uses the runtime role; migrations use the distinct DDL-owner role.
       SYNAPSE_DB_DSN: "${SYNAPSE_DB_DSN:?SYNAPSE_DB_DSN must be set (for example, in .env)}"
       SYNAPSE_DB_MIGRATION_DSN: "${SYNAPSE_DB_MIGRATION_DSN:?SYNAPSE_DB_MIGRATION_DSN must be set (for example, in .env)}"
-      SYNAPSE_BLOB_ENDPOINT: "minio:9000"
+      SYNAPSE_BLOB_ENDPOINT: "s3:9000"
       SYNAPSE_BLOB_ACCESS_KEY: "${BLOB_USER:-synapse}"
       SYNAPSE_BLOB_SECRET_KEY: "${BLOB_PASSWORD:-synapse-secret}"
       SYNAPSE_BLOB_BUCKET: "${BLOB_BUCKET:-synapse-evidence}"
@@ -237,6 +229,7 @@ services:
 
 volumes:
   pgdata:
-  miniodata:
+  s3data:
+  s3versions:
   scancache:
   project-source-artifacts:

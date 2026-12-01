@@ -43,17 +43,24 @@ The two database roles are not interchangeable. `synapse_admin` owns the schema,
 
 The two Compose files declare distinct project names, `synapse-dev` for `deploy/docker-compose.yml` and `synapse-full` for `deploy/docker-compose.full.yml`. Without them Compose derives the project name from the `deploy/` directory, both stacks share the volume `deploy_pgdata`, and the second one to run inherits the first one's superuser and fails with `password authentication failed`. Each stack now owns `synapse-dev_pgdata` or `synapse-full_pgdata`, so they can be started and stopped independently. They still both publish 5432, so run one at a time.
 
-Treat this profile as local development only. Its ports bind beyond loopback by default, MinIO has administrative access to the evidence bucket, and `SYNAPSE_SANDBOX_ENABLED=false` means source-acquisition and tool processes lack Synapse's required production containment. Restrict it with host firewall rules and use only trusted fixture targets. A production deployment must enable the fail-closed Linux sandbox, keep data services private, terminate TLS, and follow the checklist below.
+Treat this profile as local development only. Its ports bind beyond loopback by default, the API holds the object store's root credentials, and `SYNAPSE_SANDBOX_ENABLED=false` means source-acquisition and tool processes lack Synapse's required production containment. Restrict it with host firewall rules and use only trusted fixture targets. A production deployment must enable the fail-closed Linux sandbox, keep data services private, terminate TLS, and follow the checklist below.
 
 | Service | Port | Purpose |
 | --- | --- | --- |
 | `synapse-api` | 8080 | HTTP API |
 | `web` | 5173 | Web dashboard |
 | `postgres` | 5432 | Database |
-| `minio` | 9000, 9001 | Object store and console |
+| `s3` | 9000 | S3-compatible object store (versitygw, POSIX backend) |
 
-Init containers (`postgres-init`, `minio-init`, `project-source-artifacts-init`) prepare the database,
-bucket, and source-artifact volume before the API starts.
+Init containers (`postgres-init`, `project-source-artifacts-init`) prepare the database and the
+source-artifact volume before the API starts. The API creates the evidence bucket itself on startup.
+
+The object store is [versitygw](https://github.com/versity/versitygw) with its POSIX backend, pinned by
+digest. It replaced `minio/minio` and `minio/mc`, whose images were archived upstream and no longer pull.
+Synapse still reaches it through the minio-go S3 client, so production keeps pointing
+`SYNAPSE_BLOB_ENDPOINT` at AWS S3 or any other S3-compatible service. An existing `miniodata` volume is not
+readable by versitygw and is no longer mounted; remove it with `docker volume rm` once you no longer need
+its objects, and run `up` with `--remove-orphans` to drop the old `minio` container.
 
 `web` serves the built dashboard from nginx (`deploy/Dockerfile.web` target `compose`) and reverse-proxies `/api`, `/healthz`, and `/readyz` to `synapse-api`, which is the routing a Kubernetes ingress performs in production. Editing `web/` therefore does not hot-reload here; run `make dev` for that.
 
@@ -195,7 +202,7 @@ migrator names these grants in that error.
 ### Local Kubernetes smoke (kind)
 
 `make kind-smoke` (or `deploy/kind/kind-smoke.sh`) installs `execution.mode=controlPlaneOnly` into a local
-`kind` cluster with in-cluster Postgres + MinIO and asserts the control plane serves `/readyz`. It proves the
+`kind` cluster with in-cluster Postgres + versitygw (S3) and asserts the control plane serves `/readyz`. It proves the
 chart deploys and the offline product runs; it does not exercise the sandbox/egress tier, which needs a
 capable node. `make helm-render-test` validates the chart renders and lints across all three modes.
 

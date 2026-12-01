@@ -166,7 +166,7 @@ func TestNewClientRejectsPartialStaticCredentials(t *testing.T) {
 }
 
 // TestMinIOCreateObjectAndListAgainstAServer exercises create-if-absent and listing on a real
-// S3-compatible server when SYNAPSE_TEST_MINIO_ENDPOINT is set (make docker-up starts MinIO on :9000).
+// S3-compatible server when SYNAPSE_TEST_MINIO_ENDPOINT is set (make docker-up starts versitygw on :9000).
 func TestMinIOCreateObjectAndListAgainstAServer(t *testing.T) {
 	endpoint := os.Getenv("SYNAPSE_TEST_MINIO_ENDPOINT")
 	if endpoint == "" {

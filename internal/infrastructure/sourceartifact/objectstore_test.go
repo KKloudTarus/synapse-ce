@@ -59,7 +59,7 @@ func backends(t *testing.T) []backend {
 		{"objects-memory", memory},
 		{"objects-filesystem", onDisk},
 	}
-	// A real S3-compatible store when one is configured (make docker-up starts MinIO on :9000).
+	// A real S3-compatible store when one is configured (make docker-up starts versitygw on :9000).
 	if endpoint := os.Getenv("SYNAPSE_TEST_MINIO_ENDPOINT"); endpoint != "" {
 		bucket := "source-artifact-test"
 		remote, err := blob.NewMinIO(context.Background(), blob.Config{Endpoint: endpoint, Bucket: bucket,
