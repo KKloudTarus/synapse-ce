@@ -43,15 +43,9 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if cfg.ResponseExecutionEnabled {
-		if cfg.DBHaltWriterDSN == "" {
-			log.Error("SYNAPSE_DB_HALT_WRITER_DSN is required when live response execution is enabled")
-			os.Exit(1)
-		}
-		if err := postgres.ValidateResponseRoleSeparation(migrationDSN, cfg.DBDSN, cfg.DBHaltWriterDSN); err != nil {
-			log.Error("response database role configuration invalid", "err", err)
-			os.Exit(1)
-		}
+	if err := validateHaltWriterRole(cfg.ResponseExecutionEnabled, migrationDSN, cfg.DBDSN, cfg.DBHaltWriterDSN); err != nil {
+		log.Error("response database role configuration invalid", "err", err)
+		os.Exit(1)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -76,6 +70,24 @@ func main() {
 		}
 		log.Info("notification capture mode changed", "mode", captureMode, "pending_identity_records", pending)
 	}
+}
+
+// validateHaltWriterRole checks the halt-writer identity before any migration runs. synapse-api opens
+// the halt-writer pool whenever it has a database, and the kill switch writes through it whether or not
+// live response execution is enabled, so a halt DSN handed to the migrator is granted and must be
+// checked apart from the other two roles. Live response execution additionally requires the DSN. When
+// the migration and runtime DSNs are the same (development without an owner DSN) no grant runs.
+func validateHaltWriterRole(responseExecution bool, migrationDSN, runtimeDSN, haltWriterDSN string) error {
+	if haltWriterDSN == "" {
+		if responseExecution {
+			return errors.New("SYNAPSE_DB_HALT_WRITER_DSN is required when live response execution is enabled")
+		}
+		return nil
+	}
+	if !responseExecution && migrationDSN == runtimeDSN {
+		return nil
+	}
+	return postgres.ValidateResponseRoleSeparation(migrationDSN, runtimeDSN, haltWriterDSN)
 }
 
 func parseCaptureModeFlags(args []string) (string, bool, error) {

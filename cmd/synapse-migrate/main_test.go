@@ -48,3 +48,40 @@ func TestCaptureModeHelpPreservesStandardUsageAndSuccessSignal(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateHaltWriterRole(t *testing.T) {
+	const (
+		owner   = "postgres://synapse_owner@db.example/synapse"
+		runtime = "postgres://synapse_app@db.example/synapse"
+		halt    = "postgres://synapse_halt@db.example/synapse"
+	)
+	tests := []struct {
+		name      string
+		execution bool
+		migration string
+		halt      string
+		wantErr   string
+	}{
+		{name: "no halt dsn without execution", migration: owner},
+		{name: "live execution requires the halt dsn", execution: true, migration: owner, wantErr: "SYNAPSE_DB_HALT_WRITER_DSN is required"},
+		{name: "distinct halt role without execution", migration: owner, halt: halt},
+		{name: "distinct halt role with execution", execution: true, migration: owner, halt: halt},
+		{name: "halt role shared with runtime without execution", migration: owner, halt: runtime, wantErr: "distinct database users"},
+		{name: "halt role shared with owner without execution", migration: owner, halt: owner, wantErr: "distinct database users"},
+		{name: "development without an owner dsn grants nothing", migration: runtime, halt: runtime},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateHaltWriterRole(tc.execution, tc.migration, runtime, tc.halt)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

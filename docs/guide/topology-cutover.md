@@ -24,7 +24,7 @@ to a logger or written by a packaged script. Label values in the queries below a
 | --- | --- | --- | --- | --- |
 | API | EKS, `<release>-synapse-api` Deployment, two or more replicas | control image (`controlImage.digest`) | dispatch-only; startup barriers and per-replica loops only, plus the periodic response loop while `SYNAPSE_RESPONSE_EXECUTION_ENABLED=true` | runtime DSN, halt-writer DSN |
 | Control worker | EKS, `<release>-synapse-worker` Deployment, two replicas | control image | `SYNAPSE_WORKER_PROFILE=control`, `SYNAPSE_SINGLETON_OWNER=control`; claims every data-only kind, its leader runs every singleton | runtime DSN |
-| Migration Job | EKS, `<release>-synapse-migrate` hook | control image | `synapse-migrate`, before any Deployment changes | runtime and owner DSN |
+| Migration Job | EKS, `<release>-synapse-migrate` hook | control image | `synapse-migrate`, before any Deployment changes | runtime, owner, and halt-writer DSN |
 | Execution worker | native EC2 Auto Scaling group | `synapse-worker` package (rpm or deb) | `SYNAPSE_WORKER_PROFILE=execution`; claims `sca`, `recon`, `dast_run`, `cspm`, `agent`; no singleton, no lease | runtime DSN from the worker secret |
 
 `<release>-synapse` is the chart's full name for a release that sets no `fullnameOverride`. The commands

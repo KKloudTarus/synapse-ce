@@ -366,6 +366,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   executable bit, so the runbook's `deploy/operations/recovery/backup.sh` failed with `Permission denied`.
   `go test ./deploy/` now runs their checks and asserts the mode.
 
+- **BREAKING CHANGE: the kill switch works on a Helm install without live response, and the migration
+  role needs ADMIN OPTION on the halt-writer role in every posture (#1805).** `synapse-api` always
+  opens the halt-writer pool, and with `fleet.enabled` the kill switch (`POST /api/v1/redteam/halt`)
+  writes response halt fences through it with `responseExecution.enabled=false` too. The migration Job
+  received `SYNAPSE_DB_HALT_WRITER_DSN`, and so granted that role, only with live response on. With it
+  off, every halt answered 500 with `halted: false`, and the API logged
+  `permission denied for table response_halt_fences`, after cancelling the work orders. The Job now always
+  receives the halt-writer DSN, `synapse-migrate` checks the three database users apart whenever it is
+  given one, and `GrantRuntimePrivileges` refuses a halt-writer user equal to the runtime or migration
+  user, which used to revoke the runtime role's table privileges. Upgrade note: the migration role now
+  needs `GRANT <halt_writer_role> TO <migration_role> WITH ADMIN OPTION` in every posture, not only with
+  live response; without it the Job applies the schema and then exits naming that grant.
 - **`synapse-cli doctor` reads the lockfiles under build output that the scan reads.** `doctor` skipped
   `dist`, `build`, `target`, `coverage`, `.next`, `.gradle` and `__pycache__`, but the owned SBOM producer
   reads lockfiles there. A `dist/bun.lockb` marked the scan incomplete while `doctor` said SCA was ready, and
