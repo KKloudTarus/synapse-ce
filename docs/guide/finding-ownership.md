@@ -91,6 +91,11 @@ snapshot. The worker never rereads a branch or mutable checkout while routing.
 | Imported SBOM | Explicitly records that trusted application source is unavailable; asset/rule fallback may apply |
 | Standalone project issue/import | No ownership until a verified canonical finding binding exists |
 
+An application manifest is a file the owned SBOM producer reads dependencies from. That includes a
+package manifest or lockfile such as `package-lock.json`, `bun.lock`, `pubspec.lock` or `pom.xml`, a
+workflow under `.github/workflows`, and an `action.yml`. A file under `node_modules`, `vendor`,
+`.git`, `.venv`, `venv`, `site-packages`, `.m2`, `.gradle` or `.cache` never counts.
+
 Source publication is two-phase. The scan stores immutable source and finding
 bindings first, then marks the source ready only after canonical finding and
 vulnerability projections complete. The dispatcher ignores incomplete sources.
