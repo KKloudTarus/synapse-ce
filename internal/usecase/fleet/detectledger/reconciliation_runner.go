@@ -50,7 +50,8 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 		tenantCtx := shared.WithTenant(ctx, tenantID)
 		completed, err := r.reconciler.ReconcilePendingDetections(tenantCtx)
 		if err != nil {
-			r.log.Error("detection reconciliation failed", "tenant", tenantID, "err", err)
+			// A pass that failed on some detections still completed the others.
+			r.log.Error("detection reconciliation failed", "tenant", tenantID, "completed", completed, "err", err)
 			continue
 		}
 		if completed > 0 {
