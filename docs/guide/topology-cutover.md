@@ -311,13 +311,10 @@ them.
 
 ### Rollback floor
 
-Never roll a binary back below the first release that reads both source backends and understands
-`SYNAPSE_SINGLETON_OWNER` (#1752 and #1755, merged after v0.4.0). While the owner is `control`, the
-control worker must also include #1760 and #1761: an earlier control worker does not run promotion,
-detection and response reconciliation, which a current API under `control` no longer runs. With
-`responseExecution.enabled`, the API floor is also the first release whose API runs without the owner
-DSN (#1768, not merged when this page was written). No release tag contains these yet; name the floor by
-tag once it is cut. v0.4.0 is below the floor: it cannot read an analysis whose source is in the object
+The rollback floor is v0.5.0. Never roll a binary back below it: v0.5.0 is the first release that reads
+both source backends and understands `SYNAPSE_SINGLETON_OWNER` (#1752 and #1755), whose control worker
+runs promotion, detection and response reconciliation (#1760 and #1761), which a current API under
+`control` no longer runs, and whose API runs without the owner DSN (#1768). v0.4.0 is below the floor: it cannot read an analysis whose source is in the object
 store, and it ignores the owner setting, so it would run the API singletons beside the control leader. Below the floor, restore the pre-cutover pair under
 [ADR 0007](https://github.com/KKloudTarus/synapse-ce/blob/main/docs/adr/0007-paired-backup-and-forward-only-upgrades.md).
 Migrations are forward-only either way.

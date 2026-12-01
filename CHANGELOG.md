@@ -7,6 +7,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Added
 
 - **The execution sandbox runs on linux/arm64 (#59).** The seccomp filter existed only for
@@ -2705,7 +2707,15 @@ security control plane.
 - SCA, first-party code-quality rules, secrets and IaC checks, SARIF output, and severity-based CI gates.
 - Air-gapped scanning of local `docker save` archives and offline NVD CVSS enrichment.
 
-[Unreleased]: https://github.com/KKloudTarus/synapse-ce/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/KKloudTarus/synapse-ce/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/KKloudTarus/synapse-ce/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/KKloudTarus/synapse-ce/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/KKloudTarus/synapse-ce/compare/v0.2.4...v0.3.0
+[0.2.4]: https://github.com/KKloudTarus/synapse-ce/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/KKloudTarus/synapse-ce/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/KKloudTarus/synapse-ce/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/KKloudTarus/synapse-ce/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/KKloudTarus/synapse-ce/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/KKloudTarus/synapse-ce/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/KKloudTarus/synapse-ce/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/KKloudTarus/synapse-ce/compare/v0.1.5...v0.1.6
