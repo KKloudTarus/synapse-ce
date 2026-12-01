@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,30 +32,42 @@ type ownershipRow struct {
 	id, class, target string
 }
 
+// readLF reads a file with CRLF line endings turned into LF, so a Windows checkout (core.autocrlf=true)
+// parses as the LF checkout does (#1787).
+func readLF(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
+}
+
 // ownershipRows parses the two inventory tables.
 func ownershipRows(t *testing.T) map[string]ownershipRow {
 	t.Helper()
-	raw, err := os.ReadFile(ownershipDoc)
-	if err != nil {
-		t.Fatalf("read %s: %v", ownershipDoc, err)
-	}
+	return ownershipRowsIn(t, ownershipDoc)
+}
+
+func ownershipRowsIn(t *testing.T, doc string) map[string]ownershipRow {
+	t.Helper()
 	rows := map[string]ownershipRow{}
-	for line := range strings.SplitSeq(string(raw), "\n") {
+	for line := range strings.SplitSeq(readLF(t, doc), "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| id ") || strings.HasPrefix(line, "| ---") {
 			continue
 		}
 		cells := strings.Split(strings.Trim(line, "|"), "|")
 		if len(cells) < 4 {
-			t.Fatalf("%s: row has %d cells: %q", ownershipDoc, len(cells), line)
+			t.Fatalf("%s: row has %d cells: %q", doc, len(cells), line)
 		}
 		row := ownershipRow{id: strings.TrimSpace(cells[0]), class: strings.TrimSpace(cells[1]), target: strings.TrimSpace(cells[3])}
 		if _, dup := rows[row.id]; dup {
-			t.Fatalf("%s: row %q is listed twice", ownershipDoc, row.id)
+			t.Fatalf("%s: row %q is listed twice", doc, row.id)
 		}
 		rows[row.id] = row
 	}
 	if len(rows) == 0 {
-		t.Fatalf("%s: no inventory rows parsed", ownershipDoc)
+		t.Fatalf("%s: no inventory rows parsed", doc)
 	}
 	return rows
 }
@@ -155,11 +168,7 @@ func loopSites(t *testing.T, file string) []loopSite {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(string(raw), "\n")
+	lines := strings.Split(readLF(t, file), "\n")
 	var sites []loopSite
 	add := func(pos token.Pos, what string) {
 		sites = append(sites, loopSite{line: fset.Position(pos).Line, what: what, lines: lines})
@@ -378,4 +387,49 @@ func declaredJobKinds(t *testing.T) map[string]string {
 	}
 	sort.Strings(keys)
 	return out
+}
+
+// crlfCopy writes file to dir with every LF turned into CRLF, as a core.autocrlf=true checkout stores it.
+func crlfCopy(t *testing.T, dir, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, filepath.Base(file))
+	if err := os.WriteFile(out, []byte(strings.ReplaceAll(string(raw), "\n", "\r\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A CRLF checkout of the composition roots and the inventory parses to the same markers and rows (#1787).
+func TestBackgroundOwnershipParsesACRLFCheckout(t *testing.T) {
+	root := repoRoot(t)
+	dir := t.TempDir()
+	for _, file := range []string{filepath.Join(root, "cmd/synapse-worker/main.go"), filepath.Join(root, "cmd/synapse-api/main.go")} {
+		want := loopSites(t, file)
+		got := loopSites(t, crlfCopy(t, dir, file))
+		if len(got) != len(want) || len(want) == 0 {
+			t.Fatalf("%s: %d loop sites in the CRLF copy, %d in the checkout", rel(root, file), len(got), len(want))
+		}
+		ids := 0
+		for i := range want {
+			wantMarker, gotMarker := markerAbove(want[i].lines, want[i].line), markerAbove(got[i].lines, got[i].line)
+			if gotMarker != wantMarker {
+				t.Errorf("%s:%d: CRLF marker %q, LF marker %q", rel(root, file), want[i].line, gotMarker, wantMarker)
+			}
+			if strings.HasPrefix(wantMarker, "id=") {
+				ids++
+			}
+		}
+		if ids == 0 {
+			t.Fatalf("%s: no id= markers to compare", rel(root, file))
+		}
+	}
+	want := ownershipRows(t)
+	got := ownershipRowsIn(t, crlfCopy(t, dir, ownershipDoc))
+	if !maps.Equal(got, want) {
+		t.Fatalf("CRLF inventory parsed to %d rows that differ from the %d LF rows", len(got), len(want))
+	}
 }
