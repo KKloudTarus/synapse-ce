@@ -588,8 +588,11 @@ completes. The group's `wait_for_capacity_timeout` is 35m so `terraform apply` o
 `min_healthy_percentage = 100` and `max_healthy_percentage = 200`, so a refresh and a health replacement
 launch the new instance first and terminate the old one only after the new one is `InService`, which the
 launch hook holds back until the gate passed. At a one-host baseline the old claim-ready host keeps
-working until then. `instance_warmup` is 60s on top of that. A refresh whose replacements never pass
-fails after AWS's one-hour retry and auto rollback keeps the previous launch template. `worker_max_size`
+working until then. `instance_warmup` is 60s on top of that. A replacement whose gate never passes stays
+in `Pending:Wait` until the launch hook times out, `Unhealthy` once its health hook ran, and the refresh
+makes no progress meanwhile. Auto rollback is on, but in the drill below it had not acted after 16
+minutes; `aws autoscaling rollback-instance-refresh --auto-scaling-group-name <group>` rolled back in
+61s and kept the old host in service. `worker_max_size`
 must exceed `worker_desired_size` so the group has room for the surge; the variable validation refuses
 otherwise. The group's health check type stays `EC2`. The host's own signals supplement it: the launch
 hook keeps a host that never passes its gate out of service, and
@@ -693,8 +696,26 @@ The drill also found that a loop beginning within 30 minutes of the boot start o
 the start limit with `NRestarts` below the burst, which the hook then ignored; the hook now requires one
 automatic restart instead (see [bounded restarts](#worker-bounded-restarts-and-host-health)).
 
-Not exercised: a refresh that fails and rolls back, the real worker binary and its launch gate, and the
-full staging stack (private subnets, NAT, the customer-managed key).
+A second drill on 2026-12-01 and 2026-12-02 applied this module's staging stack in `ap-southeast-1`, with
+the region validations changed for that region and a local state backend: private worker subnets behind
+the NAT gateway, the customer-managed key on RDS (Multi-AZ PostgreSQL 18.3), S3, ECR and the worker
+volumes, a private-only EKS 1.35 endpoint, and the worker AMI built by Image Builder from the package of
+`main` (`t3.medium` hosts, `SYNAPSE_WORKER_PROFILE=execution`). The runtime secret carried a runtime-role
+DSN with `sslmode=verify-full`, the evidence bucket and the S3 endpoint; the schema was migrated with
+`synapse-migrate` as the migration role. The first apply needs the order in
+`deploy/aws/staging/README.md`. CloudTrail recorded every lifecycle, health and refresh call below.
+
+| Case | Observed |
+| --- | --- |
+| First host of a new stack | `InService` 5s after launch: the group exists before its hooks. With `net.ipv4.ip_forward=0` the broker reached its start limit 25s after boot, the worker exited 1 before its gate and the health hook set the host `Unhealthy` (fixed: the package now sets it). |
+| Replacement whose broker fails | Marked `Unhealthy` in `Pending:Wait`; the group left it there until the 1920s launch hook abandoned it, and kept the old `Unhealthy` host `InService`. A refresh started meanwhile waited 14 minutes for that instance, then replaced the old host with a working one in 4 minutes. |
+| Real gate, refresh | The replacement passed units, broker, dependencies and the 12 strict sandbox checks in `enforce` mode 39s after launch; the agent completed the launch hook 5s later and the instance was `InService` 7s after that. The old host drained and completed its termination hook 3s after `Terminating:Wait`; the refresh ended 2m41s after launch. |
+| Database unreachable | With the worker-to-PostgreSQL rule revoked, a scale-out host waited in `Pending:Wait`. The worker retried every 2 minutes (the attempt timeout), exited 75 after 10m10s and restarted (`NRestarts=1`); no health call was made and the launch hook stayed pending. After the rule came back, the attempt in flight connected, the gate passed 8s later and the hook completed 1s after that, 12 minutes after launch. The host already in service logged no error. |
+| Refresh to a template whose gate fails | Refresh with `AutoRollback=true` to a launch template version that declared a missing tool. The worker exited 3 on each of its five starts, the unit failed and the health hook set the host `Unhealthy`; the instance stayed in `Pending:Wait` and the refresh reported 0 percent for 16 minutes without failing. `rollback-instance-refresh` terminated the replacement through its termination hook, returned the group to the previous launch template version and reported `RollbackSuccessful` 61s later. The old host stayed `InService` with its ready file throughout. |
+| AMI encryption | The AMI snapshot was unencrypted although the distribution sets `kms_key_id`. With the recipe's encrypted build volume, the rebuilt AMI's snapshot reports `Encrypted=true` with the stack key. |
+
+Not exercised: an auto rollback that AWS triggers by itself (the drill was stopped and rolled back by
+hand after 16 minutes), the grant authority and a claimed job, since no API ran on the EKS cluster.
 
 ## Secret, key, DNS, and certificate rotation
 
