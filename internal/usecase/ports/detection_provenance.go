@@ -16,10 +16,24 @@ type DetectionProvenanceStore interface {
 	AppendTransition(ctx context.Context, transition detectionprovenance.Transition) error
 	Current(ctx context.Context, engagementID, detectionID shared.ID) (detectionprovenance.Current, bool, error)
 	ListCurrent(ctx context.Context, engagementID shared.ID) ([]detectionprovenance.Current, error)
-	ListPending(ctx context.Context) ([]detectionprovenance.Current, error)
+	// ListPending returns at most limit pending detections of the tenant bound to ctx, ordered by engagement
+	// and detection id, that sort after the cursor. The zero cursor starts at the first. A page shorter than
+	// limit is the last. A detection that stops being pending between pages does not move the cursor, so a
+	// pass that completes detections as it reads still visits every one it started with exactly once.
+	ListPending(ctx context.Context, after PendingCursor, limit int) ([]detectionprovenance.Current, error)
 	ListTransitions(ctx context.Context, engagementID, detectionID shared.ID) ([]detectionprovenance.Transition, error)
 	ListReceivedTransitions(ctx context.Context, engagementID shared.ID) ([]detectionprovenance.Transition, error)
 }
+
+// PendingCursor is the position after which a ListPending page starts: the engagement and detection id of
+// the last row of the previous page.
+type PendingCursor struct {
+	EngagementID shared.ID
+	DetectionID  shared.ID
+}
+
+// MaxPendingPage caps the limit of a ListPending page. Each row carries its durable pending input.
+const MaxPendingPage = 1000
 
 // PendingDetectionReconciler repairs attributed detections after their referenced telemetry becomes durable.
 type PendingDetectionReconciler interface {
