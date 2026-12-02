@@ -7,6 +7,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Added
+
+- **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
+  a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
+  `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun
+  repository every import of such a package stayed ambiguous. It now reads `bun.lock` (`lockfileVersion` 1, 2
+  and 3, which Bun 1.2 to 1.4 write) the way Bun installs: a workspace's own nested copy first, then the
+  hoisted one. A dependency that Bun records as unresolved, as a workspace, link, git or tarball source, or as
+  an npm alias selects no version, and neither does the package an importer aliases. A `bun.lock` beside
+  another lockfile is read only when the root `package.json` `packageManager` names Bun; otherwise the scan
+  reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
+
 ### Fixed
 
 - **The staging worker AMI snapshot is encrypted with the stack's key (#1559).** An AWS drill found the
