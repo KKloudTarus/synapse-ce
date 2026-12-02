@@ -14,6 +14,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   launched root volume already used the governed key. The image recipe now builds on an encrypted `gp3` volume with `aws_kms_key.staging`, and
   `deploy/aws/staging/tests/static.sh` requires it. The recipe is immutable, so apply this with a new
   `worker_image_definition_version`, as the staging README says for any build-control change.
+- **`synapse-cli doctor` skips a directory it cannot read and reports it, instead of failing (#59).**
+  Doctor exited 3 on an unreadable directory, in the source tree or under build output, and reported
+  nothing at all, while a scan of the same tree completes and reports itself incomplete. It now lists
+  the first 20 such directories (`unreadable`, with `unreadable_total`, in `--json`; one line in the text
+  report) and says what it could not search:
+  - SCA readiness is partial when the directory is in the source tree, and keeps its status with a
+    note when it is under build output;
+  - misconfig readiness is partial when the misconfig scanner reads the directory;
+  - a tree with no dependency manifest and an unreadable directory is partial, not unavailable.
+
+  A target that cannot be read at all still fails.
+
 - **Deletes that a foreign key blocks return a conflict on PostgreSQL 18.** PostgreSQL 18 reports an
   `ON DELETE RESTRICT` foreign key as SQLSTATE `23001` instead of `23503`, and the persistence layer
   mapped only `23503`. On a PostgreSQL 18 database, such as the staging RDS, deleting a project that an
