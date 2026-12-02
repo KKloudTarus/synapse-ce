@@ -186,9 +186,12 @@ func (c *componentIndex) dropReason(packageName string) string {
 // with every viable candidate preserved — never the first by map or slice order — and no component at all
 // stays unresolved with an explicit reason. Each non-deterministic outcome degrades coverage, so a
 // negative reachability conclusion cannot rest on it.
+//
+// importName is the name the source imports; packageName is the package it resolves to. They differ when
+// the importer declares the import as an npm alias.
 func (r *Resolver) correlateComponent(
 	base jsresolution.ImportResolution,
-	packageName string,
+	importName, packageName string,
 	components *componentIndex,
 	resolutions *importerResolutions,
 	packages []jsresolution.PackageMetadata,
@@ -246,7 +249,7 @@ func (r *Resolver) correlateComponent(
 		// Several versions are installed. The lockfile records which one THIS importer resolves, so
 		// consult it before giving up: that is the difference between an actionable identity and a
 		// permanent ambiguity in any monorepo that pins two versions.
-		if selected, ok := disambiguateByImporter(matches, resolutions, packages, base.From, packageName); ok && !folded {
+		if selected, ok := disambiguateByImporter(matches, resolutions, packages, base.From, importName, packageName); ok && !folded {
 			base.Status = jsresolution.StatusComponent
 			base.Package = selected
 			base.Reason = ""
