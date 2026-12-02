@@ -47,8 +47,19 @@ type importerResolutions struct {
 	// yarnIdentityPreserving records validated Yarn npm:<range> requests whose imported name remains
 	// the package identity rather than becoming an npm alias target.
 	yarnIdentityPreserving map[string]map[string]struct{}
+	// declaredWithoutVersion records dependencies a lockfile lists for an importer but does not resolve to a
+	// registry version there. A lookup for such a name stops at that importer instead of taking the version
+	// an outer importer resolves for the same name.
+	declaredWithoutVersion map[string]map[string]struct{}
 	// present records that at least one supported lockfile was read.
 	present bool
+}
+
+func (i *importerResolutions) markDeclaredWithoutVersion(importerDir, name string) {
+	if i.declaredWithoutVersion[importerDir] == nil {
+		i.declaredWithoutVersion[importerDir] = map[string]struct{}{}
+	}
+	i.declaredWithoutVersion[importerDir][name] = struct{}{}
 }
 
 // selectVersion returns the version an importer resolves for a package name. It walks outward from the
@@ -63,6 +74,9 @@ func (i *importerResolutions) selectVersion(importerDir, packageName string) (st
 			if version, ok := versions[packageName]; ok && version != "" {
 				return version, true
 			}
+		}
+		if _, declared := i.declaredWithoutVersion[dir][packageName]; declared {
+			return "", false
 		}
 		if dir == "." || dir == "" {
 			return "", false
@@ -81,6 +95,7 @@ func (r *Resolver) readImporterResolutions(ctx context.Context, root string, pac
 		byImporter:             map[string]map[string]string{},
 		yarnInvalidByImporter:  map[string]map[string]struct{}{},
 		yarnIdentityPreserving: map[string]map[string]struct{}{},
+		declaredWithoutVersion: map[string]map[string]struct{}{},
 	}
 
 	rootDir, err := os.OpenRoot(root)
@@ -96,7 +111,7 @@ func (r *Resolver) readImporterResolutions(ctx context.Context, root string, pac
 	rootManager := readRootPackageManagerFamily(rootDir, packageManagerBytes)
 	_, shrinkwrapErr := rootDir.Lstat(npmShrinkwrapName)
 	shrinkwrapPresent := shrinkwrapErr == nil
-	for _, name := range []string{pnpmLockfileName, npmShrinkwrapName, npmLockfileName, yarnLockfileName} {
+	for _, name := range []string{pnpmLockfileName, npmShrinkwrapName, npmLockfileName, yarnLockfileName, bunLockfileName} {
 		if err := ctx.Err(); err != nil {
 			return out
 		}
@@ -111,7 +126,15 @@ func (r *Resolver) readImporterResolutions(ctx context.Context, root string, pac
 		if rootManager == "yarn" && name != yarnLockfileName {
 			continue
 		}
+		// The same holds for Bun: when the root selects it, the other lockfiles are leftovers, and a
+		// bun.lock is the install's only when the root selects Bun or no other lockfile competes with it.
+		if rootManager == "bun" && name != bunLockfileName {
+			continue
+		}
 		if name == npmLockfileName && shrinkwrapPresent {
+			continue
+		}
+		if name == bunLockfileName && !bunLockfileApplies(rootDir, rootManager, coverage) {
 			continue
 		}
 		data, ok := readBoundedLockfile(rootDir, name, r.limits.maxLockfileBytes)
@@ -141,6 +164,15 @@ func (r *Resolver) readImporterResolutions(ctx context.Context, root string, pac
 				coverage.add(jsresolution.CoverageIssue{
 					Kind: jsresolution.CoverageUnsupportedPackageManager, Path: name,
 					Detail: "npm lockfile could not be interpreted safely, so per-importer version selection is unavailable",
+				})
+			}
+		case bunLockfileName:
+			if parseBunImporters(data, out) {
+				out.present = true
+			} else {
+				coverage.add(jsresolution.CoverageIssue{
+					Kind: jsresolution.CoverageUnsupportedPackageManager, Path: name,
+					Detail: "bun.lock could not be interpreted safely, so per-importer version selection is unavailable",
 				})
 			}
 		case yarnLockfileName:
@@ -209,7 +241,7 @@ func readRootPackageManagerFamily(rootDir *os.Root, maxBytes int64) string {
 		value = value[:at]
 	}
 	switch value {
-	case "npm", "pnpm", "yarn":
+	case "npm", "pnpm", "yarn", "bun":
 		return value
 	default:
 		return ""
