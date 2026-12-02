@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
@@ -86,13 +87,30 @@ func (s *Filesystem) PutObject(ctx context.Context, key string, src io.Reader, s
 		return err
 	}
 	dir := path.Dir(key)
-	if err := s.root.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create object path: %w", err)
-	}
-	staging := path.Join(dir, ".upload-"+idgen.RandomID{}.NewID().String())
-	file, err := s.root.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("stage object: %w", err)
+	var (
+		staging string
+		file    *os.File
+	)
+	for attempt := 1; ; attempt++ {
+		err := s.root.MkdirAll(dir, 0o700)
+		if err != nil {
+			err = fmt.Errorf("create object path: %w", err)
+		} else {
+			staging = path.Join(dir, ".upload-"+idgen.RandomID{}.NewID().String())
+			file, err = s.root.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err == nil {
+				break
+			}
+			err = fmt.Errorf("stage object: %w", err)
+		}
+		// A delete that empties a directory removes it, and may remove the one just made, before the
+		// staging file exists in it: the directory is gone (not exist), or on Windows it is pending
+		// deletion and refuses access until the delete completes. Once the staging file exists, the
+		// directory cannot be removed.
+		if !transientDirectoryError(err) || attempt >= maxStageAttempts {
+			return err
+		}
+		time.Sleep(time.Duration(attempt) * time.Millisecond)
 	}
 	defer func() { _ = s.root.Remove(staging) }()
 	written, copyErr := io.Copy(file, io.LimitReader(contextReader{ctx: ctx, src: src}, size+1))
@@ -117,10 +135,30 @@ func (s *Filesystem) PutObject(ctx context.Context, key string, src io.Reader, s
 		return fmt.Errorf("publish object: %w", err)
 	}
 	directory, err := s.root.Open(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // published, then deleted and its directory pruned before the sync: nothing to make durable
+	}
 	if err != nil {
 		return err
 	}
 	return errors.Join(syncDirectory(directory), directory.Close())
+}
+
+// maxStageAttempts bounds how often PutObject recreates a directory that a concurrent delete pruned. The
+// waits between attempts add up to under 50 ms, and a permanent error, such as a directory the process
+// cannot write, is returned after them unchanged.
+const maxStageAttempts = 10
+
+// transientDirectoryError reports an error a directory that is being pruned can cause.
+//   - Not exist: the directory is gone.
+//   - Exist: seen on Linux as `mkdirat: file exists`, when the directory was there for mkdir and gone when
+//     MkdirAll looked again.
+//   - Permission: seen on Windows as "Access is denied" from mkdirat and openat while a concurrent delete
+//     was removing the directory.
+//
+// A staging name is random, so trying again after an exist error cannot collide.
+func transientDirectoryError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrExist)
 }
 
 func (s *Filesystem) OpenObject(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -160,7 +198,24 @@ func (s *Filesystem) DeleteObject(ctx context.Context, key string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: object is not a regular file", shared.ErrValidation)
 	}
-	return s.root.Remove(key)
+	if err := s.root.Remove(key); err != nil {
+		return err
+	}
+	s.pruneEmptyDirs(path.Dir(key))
+	return nil
+}
+
+// pruneEmptyDirs removes dir, then each parent left empty, and never the root. A directory that holds
+// anything, such as a sibling object or the staging file of an upload that has just started, is kept:
+// Remove refuses it, and that ends the pruning. Without this a capture the retention sweep deletes leaves
+// its directories behind, and every later sweep reads them.
+func (s *Filesystem) pruneEmptyDirs(dir string) {
+	for dir != "." && dir != "" && dir != "/" {
+		if err := s.root.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		dir = path.Dir(dir)
+	}
 }
 
 // ListObjects returns the published objects whose keys start with prefix, in key order. Staging files
