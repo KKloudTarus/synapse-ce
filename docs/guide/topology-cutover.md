@@ -157,8 +157,10 @@ journalctl -u synapse-worker | grep 'launch gate check'
 journalctl -u synapse-asg-lifecycle | grep 'launch gate passed; completed'
 ```
 
-If the refresh fails, revert the Terraform inputs before the next apply, or that apply starts the same
-refresh again.
+If the refresh stops progressing (a new host held in `Pending:Wait` or `Unhealthy`), roll it back with
+`aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"`; the drill did not see
+auto rollback act within 16 minutes. Revert the Terraform inputs before the next apply, or that apply
+starts the same refresh again.
 
 A new host leaves `Pending:Wait` only after its gate passed. The refresh terminates an old host only after
 its replacement is `InService`, and the old worker drains through the termination hook first.
@@ -427,6 +429,8 @@ the control worker before the execution hosts, and start the control worker with
 - The canary, abort and rollback sequence above has not been exercised on real AWS, and neither has the
   drill of ADR 0008. The host lifecycle under it was: the instance metadata state during `Pending:Wait`,
   the launch-first refresh, the drain, and the IAM-scoped lifecycle and health calls ran on AWS on
-  2026-12-01 (see [verified on AWS](deployment.md#verified-on-aws)). A refresh rollback was not exercised.
+  2026-12-01, and the staging stack with the real worker package, its launch gate, a database outage and
+  a refresh rollback ran on 2026-12-02 (see [verified on AWS](deployment.md#verified-on-aws)). The
+  rollback was started by hand; an auto rollback that AWS triggers by itself was not observed.
 - The abort thresholds are not measured; #1559 section 6 records the resource model as open.
 - Per-kind queue depth is not exported. The aggregate `synapse_job_queue_*` gauges mix every kind.
