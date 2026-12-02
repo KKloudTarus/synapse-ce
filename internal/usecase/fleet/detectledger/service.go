@@ -719,30 +719,43 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	if s.provenance == nil || s.telemetry == nil {
 		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
 	}
-	current, err := s.provenance.ListPending(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("list pending detection provenance: %w", err)
-	}
 	completed := 0
 	var failures reconcileFailures
 	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
-	var cancelled error
-	for _, state := range current {
-		if err := ctx.Err(); err != nil {
-			// Stop advancing, but still correlate the engagements this pass already completed: the next
-			// pass no longer lists them as pending.
-			cancelled = err
+	var cancelled, listErr error
+	var cursor ports.PendingCursor
+paging:
+	for {
+		// The pending detections are read a page at a time: each row carries its durable input, so the whole
+		// backlog of a tenant is never held at once. A detection completed or failed here does not move the
+		// cursor, which sits on the last row read.
+		page, err := s.provenance.ListPending(ctx, cursor, pendingPageSize)
+		if err != nil {
+			listErr = fmt.Errorf("list pending detection provenance: %w", err)
 			break
 		}
-		wasCompleted, _, err := s.reconcileDetection(ctx, state)
-		if err != nil {
-			failures.add(err)
-			continue
+		for _, state := range page {
+			if err := ctx.Err(); err != nil {
+				// Stop advancing, but still correlate the engagements this pass already completed: the next
+				// pass no longer lists them as pending.
+				cancelled = err
+				break paging
+			}
+			wasCompleted, _, err := s.reconcileDetection(ctx, state)
+			if err != nil {
+				failures.add(err)
+				continue
+			}
+			if wasCompleted {
+				completed++
+				touched[state.EngagementID] = state.TenantID
+			}
 		}
-		if wasCompleted {
-			completed++
-			touched[state.EngagementID] = state.TenantID
+		if len(page) < pendingPageSize {
+			break
 		}
+		last := page[len(page)-1]
+		cursor = ports.PendingCursor{EngagementID: last.EngagementID, DetectionID: last.DetectionID}
 	}
 	// A detection completed here is as durable as one sealed at ingest, so it gets the same correlation
 	// pass; without it an incident would wait for the next batch that happens to seal something. A failed
@@ -754,8 +767,15 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	if cancelled != nil {
 		return completed, cancelled
 	}
+	if listErr != nil {
+		return completed, listErr
+	}
 	return completed, failures.err()
 }
+
+// pendingPageSize is how many pending detections ReconcilePendingDetections reads at a time. It is a
+// variable so tests can use a page smaller than their backlog.
+var pendingPageSize = 100
 
 // reconcileFailures collects the detections a reconciliation pass could not advance. One detection
 // that keeps failing (unreadable telemetry, a signing key that no longer resolves) must not hold back
