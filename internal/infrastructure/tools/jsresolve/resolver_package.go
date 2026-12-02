@@ -86,7 +86,7 @@ func (r *Resolver) resolvePackageRoot(
 				}
 			}
 		}
-		return r.correlateComponent(base, target, components, resolutions, packages, candidateWork, coverage)
+		return r.correlateComponent(base, packageName, target, components, resolutions, packages, candidateWork, coverage)
 	}
 
 	// A workspace declaration proves that a local package with this name exists,

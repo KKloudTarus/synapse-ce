@@ -23,6 +23,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   marked the host `Unhealthy`. The package ships `/usr/lib/sysctl.d/90-synapse-worker.conf`, and the staging AMI
   build checks that it applies.
 
+- **An import through an npm alias is matched to the version its own lockfile entry records.** When one
+  importer installs a package under its own name and again under an alias (`"ms": "2.0.0"` and
+  `"msalias": "npm:ms@2.1.3"`), `import "msalias"` was given the version of the plain `ms`, 2.0.0, because
+  the lockfile was asked about the alias target's name. The alias is now looked up by its own key in the
+  importer that declares it, and only when that entry installs the declared package. `package-lock.json`
+  records that, so the import resolves to 2.1.3. The pnpm and Yarn readers record nothing for an alias, so
+  there the import is reported as ambiguous, where it used to resolve to the wrong version without any
+  signal.
+
 ### Removed
 
 - **BREAKING CHANGE: the deployment-wide legacy incident alert webhook is removed (#1792).** Tenant
