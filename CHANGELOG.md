@@ -17,6 +17,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   version reuses or that a scan job or scan run is bound to answered 500 instead of 409. Both codes
   now map to the conflict, and an insert that names a missing parent keeps its own mapping.
 
+- **Reconciling pending detections reads them a page at a time.** Every pass loaded all the
+  pending detections of a tenant, each with its durable input, before reconciling the first. The store
+  now returns pages of 100 by engagement and detection id, after a cursor on the primary key, so a
+  pass holds one page and the read costs the same however far the pass has got. A detection that
+  completes or fails while the pass runs does not shift the pages after it, and if a later page cannot be read
+  the pass keeps and correlates what the earlier pages completed before it reports the failure.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook

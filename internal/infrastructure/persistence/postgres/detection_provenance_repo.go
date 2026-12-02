@@ -257,17 +257,24 @@ func (r *DetectionProvenanceRepository) ListCurrent(ctx context.Context, engagem
 	return out, err
 }
 
-func (r *DetectionProvenanceRepository) ListPending(ctx context.Context) ([]detectionprovenance.Current, error) {
+func (r *DetectionProvenanceRepository) ListPending(ctx context.Context, after ports.PendingCursor, limit int) ([]detectionprovenance.Current, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("%w: a pending page needs a positive limit", shared.ErrValidation)
+	}
+	limit = min(limit, ports.MaxPendingPage)
 	tenant, err := requireProvenanceTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]detectionprovenance.Current, 0)
+	out := make([]detectionprovenance.Current, 0, limit)
 	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		// Keyset pagination on the primary key (tenant_id, engagement_id, detection_id): each page is a range
+		// scan from the cursor, not a rescan of the rows already read.
 		rows, err := tx.Query(ctx, `SELECT engagement_id,detection_id,status,COALESCE(evidence_id,''),pending_input,updated_at
 			FROM detection_provenance_current
-			WHERE tenant_id=$1 AND status=$2
-			ORDER BY engagement_id,detection_id`, tenant.String(), string(detectionprovenance.StatusPending))
+			WHERE tenant_id=$1 AND status=$2 AND (engagement_id,detection_id) > ($3,$4)
+			ORDER BY engagement_id,detection_id
+			LIMIT $5`, tenant.String(), string(detectionprovenance.StatusPending), after.EngagementID.String(), after.DetectionID.String(), limit)
 		if err != nil {
 			return fmt.Errorf("list pending provenance states: %w", err)
 		}

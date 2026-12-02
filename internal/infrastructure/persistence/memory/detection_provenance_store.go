@@ -167,7 +167,11 @@ func (s *DetectionProvenanceStore) ListCurrent(ctx context.Context, engagementID
 	return out, nil
 }
 
-func (s *DetectionProvenanceStore) ListPending(ctx context.Context) ([]detectionprovenance.Current, error) {
+func (s *DetectionProvenanceStore) ListPending(ctx context.Context, after ports.PendingCursor, limit int) ([]detectionprovenance.Current, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("%w: a pending page needs a positive limit", shared.ErrValidation)
+	}
+	limit = min(limit, ports.MaxPendingPage)
 	tenant, err := provenanceTenant(ctx)
 	if err != nil {
 		return nil, err
@@ -179,7 +183,9 @@ func (s *DetectionProvenanceStore) ListPending(ctx context.Context) ([]detection
 		if value.Status != detectionprovenance.StatusPending {
 			continue
 		}
-		value.PendingInput = append([]byte(nil), value.PendingInput...)
+		if value.EngagementID < after.EngagementID || (value.EngagementID == after.EngagementID && value.DetectionID <= after.DetectionID) {
+			continue
+		}
 		out = append(out, value)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -188,6 +194,12 @@ func (s *DetectionProvenanceStore) ListPending(ctx context.Context) ([]detection
 		}
 		return out[i].EngagementID < out[j].EngagementID
 	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	for i := range out {
+		out[i].PendingInput = append([]byte(nil), out[i].PendingInput...)
+	}
 	return out, nil
 }
 

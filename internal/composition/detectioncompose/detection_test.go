@@ -45,7 +45,7 @@ type acknowledgedProvenance struct {
 	current detectionprovenance.Current
 }
 
-func (p acknowledgedProvenance) ListPending(context.Context) ([]detectionprovenance.Current, error) {
+func (p acknowledgedProvenance) ListPending(context.Context, ports.PendingCursor, int) ([]detectionprovenance.Current, error) {
 	return []detectionprovenance.Current{p.current}, nil
 }
 
