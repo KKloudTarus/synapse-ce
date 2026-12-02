@@ -57,11 +57,21 @@ type ToolProbe struct {
 
 // Inventory is the bounded target-tree inventory used to explain readiness.
 type Inventory struct {
-	Markers        []MarkerHit `json:"markers"`
-	Languages      []Language  `json:"languages"`
-	Truncated      bool        `json:"truncated"`
-	helmInput      bool
-	kustomizeInput bool
+	Markers   []MarkerHit `json:"markers"`
+	Languages []Language  `json:"languages"`
+	Truncated bool        `json:"truncated"`
+	// Unreadable lists the first directories doctor could not read, relative to the target, and
+	// UnreadableTotal counts them all. Doctor skips them and reports what it could not search.
+	Unreadable      []string `json:"unreadable,omitempty"`
+	UnreadableTotal int      `json:"unreadable_total,omitempty"`
+	helmInput       bool
+	kustomizeInput  bool
+	// unreadableSource reports an unreadable directory in the source tree, walked before build output:
+	// manifests there may be missing. unreadableRender is the count of those the misconfig scanner reads,
+	// unreadableRenderFirst the first of them.
+	unreadableSource      bool
+	unreadableRender      int
+	unreadableRenderFirst string
 	// sourceTruncated is Truncated for the source tree alone, walked before build output: manifests and
 	// languages there may be missing.
 	sourceTruncated bool
@@ -309,13 +319,46 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	var deferred []string            // build output directories, walked after the source tree
 	exhausted := false               // the entry or file budget ran out
 	walkTruncated := false           // the current WalkDir call truncated
+	var (
+		unreadable            []string // the first maxUnreadablePaths directories that could not be read
+		unreadableTotal       int
+		unreadableSource      bool
+		unreadableRender      int
+		unreadableRenderFirst string
+	)
 	// visit walks the source tree when buildOutput is false, deferring every build output directory it meets,
 	// and one deferred directory when it is true. Languages are counted in the source tree only, render inputs
 	// wherever the misconfig scanner reads them, and dependency markers everywhere.
 	visit := func(start string, buildOutput bool) fs.WalkDirFunc {
 		return func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return err
+				if path == root {
+					return err // the target itself cannot be read: there is nothing to report on
+				}
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil // removed while the walk ran
+				}
+				// A directory that cannot be read is a gap in what doctor searched, not a reason to
+				// report nothing. The scan reports the same tree with partial coverage.
+				rel, relErr := filepath.Rel(root, path)
+				if relErr != nil {
+					rel = path
+				}
+				rel = filepath.ToSlash(rel)
+				unreadableTotal++
+				if len(unreadable) < maxUnreadablePaths {
+					unreadable = append(unreadable, rel)
+				}
+				if !buildOutput {
+					unreadableSource = true
+				}
+				if misconfigReads(rel) {
+					if unreadableRender == 0 {
+						unreadableRenderFirst = rel
+					}
+					unreadableRender++
+				}
+				return nil
 			}
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
@@ -396,7 +439,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			return nil
 		}
 	}
-	err = filepath.WalkDir(root, visit(root, false))
+	err = walkDir(root, visit(root, false))
 	sourceTruncated := truncated
 	renderTruncated := truncated
 	for i, dir := range deferred {
@@ -408,7 +451,7 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			break
 		}
 		walkTruncated = false
-		err = filepath.WalkDir(dir, visit(dir, true))
+		err = walkDir(dir, visit(dir, true))
 		if walkTruncated && misconfigReadsRel(root, dir) {
 			renderTruncated = true
 		}
@@ -440,8 +483,21 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		}
 	}
 	sort.Strings(unreadBun)
-	return Inventory{Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, renderTruncated: renderTruncated, helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun}, nil
+	sort.Strings(unreadable)
+	return Inventory{
+		Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, renderTruncated: renderTruncated,
+		Unreadable: unreadable, UnreadableTotal: unreadableTotal, unreadableSource: unreadableSource,
+		unreadableRender: unreadableRender, unreadableRenderFirst: unreadableRenderFirst,
+		helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun,
+	}, nil
 }
+
+// maxUnreadablePaths bounds how many unreadable directories a report names; the total is always counted.
+const maxUnreadablePaths = 20
+
+// walkDir is filepath.WalkDir. Tests replace it to make a directory fail to read without depending on file
+// permissions, which a process running as root ignores.
+var walkDir = filepath.WalkDir
 
 func depth(rel string) int {
 	rel = filepath.Clean(rel)
@@ -570,33 +626,78 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 			reason += "; target inventory was truncated and other requirements may be undiscovered"
 			next += " Also run doctor on a smaller target tree."
 		}
+		if inv.unreadableRender > 0 {
+			reason += "; " + renderUnreadableNote(inv)
+			next += " Also " + unreadableNextStep
+		}
 		return DimensionReadiness{
 			Dimension: "misconfig", Status: StatusPartial,
 			Reason: reason, NextStep: next,
 		}
 	}
-	if inv.renderTruncated {
+	if inv.renderTruncated || inv.unreadableRender > 0 {
+		var reasons, steps []string
+		if inv.renderTruncated {
+			reasons = append(reasons, "target inventory was truncated; renderer requirements may be undiscovered")
+			steps = append(steps, "Run doctor on a smaller target tree.")
+		}
+		if inv.unreadableRender > 0 {
+			reasons = append(reasons, renderUnreadableNote(inv)+", so render inputs there were not searched")
+			steps = append(steps, capitalize(unreadableNextStep))
+		}
 		return DimensionReadiness{
 			Dimension: "misconfig", Status: StatusPartial,
-			Reason:   "target inventory was truncated; renderer requirements may be undiscovered",
-			NextStep: "Run doctor on a smaller target tree.",
+			Reason:   strings.Join(reasons, "; "),
+			NextStep: strings.Join(steps, " "),
 		}
 	}
 	return DimensionReadiness{Dimension: "misconfig", Status: StatusFull, Reason: "local prerequisites for discovered misconfiguration inputs are available"}
 }
 
-// scaReadiness says what the scan can resolve from the markers doctor found. A truncated inventory may have
-// missed some: in the source tree that leaves SCA partial, as a missed manifest changes what the scan needs;
-// in build output it is only said, so a large target/ or .next/ does not make every such project partial.
+// unreadableNextStep follows "Also " or, capitalized, starts a sentence.
+const unreadableNextStep = "make the unreadable directories readable, or run doctor as a user that can read them."
+
+func capitalize(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
+
+func directories(n int) string {
+	if n == 1 {
+		return "1 directory"
+	}
+	return fmt.Sprintf("%d directories", n)
+}
+
+// renderUnreadableNote names the unreadable directories the misconfig scanner reads, as doctor looks for
+// render inputs in no others.
+func renderUnreadableNote(inv Inventory) string {
+	return fmt.Sprintf("%s the misconfig scanner reads could not be read (first: %s)", directories(inv.unreadableRender), inv.unreadableRenderFirst)
+}
+
+// scaUnreadableNote names the unreadable directories, whichever walk met them.
+func scaUnreadableNote(inv Inventory) string {
+	if inv.UnreadableTotal == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s could not be read (first: %s), so dependency markers there were not searched", directories(inv.UnreadableTotal), inv.Unreadable[0])
+}
+
+// scaReadiness says what the scan can resolve from the markers doctor found. A truncated inventory, or a
+// directory doctor could not read, may have hidden some: in the source tree that leaves SCA partial, as a
+// missed manifest changes what the scan needs; in build output it is only said, so a large target/ or .next/
+// does not make every such project partial.
 func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
+	unreadable := scaUnreadableNote(inv)
 	if len(inv.Markers) == 0 {
-		if inv.Truncated {
-			return DimensionReadiness{
-				Dimension: "sca",
-				Status:    StatusPartial,
-				Reason:    "no supported dependency manifests or lockfiles were found before the target inventory was truncated",
-				NextStep:  "Run doctor on a smaller target tree.",
+		if inv.Truncated || unreadable != "" {
+			reason, steps := "no supported dependency manifests or lockfiles were found", []string{}
+			if inv.Truncated {
+				reason += " before the target inventory was truncated"
+				steps = append(steps, "Run doctor on a smaller target tree.")
 			}
+			if unreadable != "" {
+				reason += "; " + unreadable
+				steps = append(steps, capitalize(unreadableNextStep))
+			}
+			return DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: reason, NextStep: strings.Join(steps, " ")}
 		}
 		return DimensionReadiness{
 			Dimension: "sca",
@@ -609,24 +710,35 @@ func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 		if inv.Truncated {
 			gap.Reason += "; " + scaTruncationNote(inv)
 		}
+		if unreadable != "" {
+			gap.Reason += "; " + unreadable
+		}
 		if inv.sourceTruncated {
 			gap.NextStep += " Also run doctor on a smaller target tree."
 		}
-		return *gap
-	}
-	if inv.sourceTruncated {
-		return DimensionReadiness{
-			Dimension: "sca",
-			Status:    StatusPartial,
-			Reason:    "committed lockfiles or directly parsed dependency markers were found; " + scaTruncationNote(inv),
-			NextStep:  "Run doctor on a smaller target tree.",
+		if inv.unreadableSource {
+			gap.NextStep += " Also " + unreadableNextStep
 		}
+		return *gap
 	}
 	reason := "committed lockfiles or directly parsed dependency markers were found"
 	if inv.Truncated {
 		reason += "; " + scaTruncationNote(inv)
 	}
-	return DimensionReadiness{Dimension: "sca", Status: StatusFull, Reason: reason}
+	if unreadable != "" {
+		reason += "; " + unreadable
+	}
+	if !inv.sourceTruncated && !inv.unreadableSource {
+		return DimensionReadiness{Dimension: "sca", Status: StatusFull, Reason: reason}
+	}
+	var steps []string
+	if inv.sourceTruncated {
+		steps = append(steps, "Run doctor on a smaller target tree.")
+	}
+	if inv.unreadableSource {
+		steps = append(steps, capitalize(unreadableNextStep))
+	}
+	return DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: reason, NextStep: strings.Join(steps, " ")}
 }
 
 func scaTruncationNote(inv Inventory) string {
