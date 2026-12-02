@@ -14,6 +14,38 @@ The remote state reveals infrastructure metadata and can contain provider-manage
 
 The wrappers initialize the configured remote backend but never create a backend. `provision.sh` refuses to apply without an explicit confirmation. `teardown.sh` also refuses to destroy until the supplied `expires_at` has passed and a second explicit confirmation is supplied.
 
+## First apply: bootstrap order
+
+One `terraform apply` of an empty stack cannot succeed. The Image Builder build reads the worker RPM and
+the private CA certificate from the evidence bucket that this stack creates, and a worker host needs the
+database roles, the schema and the runtime secret before its launch gate can pass. Provision in this order:
+
+1. Create the governed worker runtime secret in Secrets Manager. Its ARN is the `worker_runtime_secret_arn`
+   input, and the worker role policy names it. The value can be filled in step 5.
+2. Apply the storage, database and network resources only:
+
+   ```bash
+   terraform apply -var-file staging.tfvars      -target=aws_s3_bucket_server_side_encryption_configuration.evidence      -target=aws_s3_bucket_public_access_block.evidence -target=aws_s3_bucket_versioning.evidence      -target=aws_s3_bucket_ownership_controls.evidence -target=aws_s3_bucket_lifecycle_configuration.evidence      -target=aws_db_instance.postgres -target=aws_route_table_association.worker      -target=aws_iam_instance_profile.worker -target=aws_iam_role_policy.worker_runtime      -target=aws_vpc_security_group_ingress_rule.postgres_from_workers      -target=aws_vpc_security_group_egress_rule.worker_egress -target=aws_kms_alias.staging
+   ```
+
+3. Upload the RPM to `worker_package_s3_key` and the CA certificate to `worker_trust_anchor_s3_key` in the
+   `evidence_bucket_name` bucket. The bucket's default SSE-KMS encryption applies the stack key.
+4. From a host inside the VPC, as the RDS master user, create the migration, runtime and halt-writer roles
+   with the grants in [the runtime database role](../../../docs/guide/deployment.md#the-runtime-database-role-must-be-non-superuser),
+   then run `synapse-migrate` with the three DSNs. The worker does not migrate (`SYNAPSE_DB_AUTO_MIGRATE=false`).
+5. Write the runtime secret value: the runtime-role DSN with `sslmode=verify-full` and
+   `sslrootcert=/etc/synapse/database-ca/ca.crt`, the evidence bucket and the regional S3 endpoint, and the
+   other keys `render-worker-runtime-env` requires. Leave the packaged binaries out of
+   `SYNAPSE_TOOL_HASHES`: the renderer merges the package's own pins, and a secret pin that differs from a
+   rebuilt package's digest stops the renderer, so the worker does not start.
+6. Run the full apply. It builds the AMI (about 13 minutes), then creates the launch template, the group
+   and, after the group, both lifecycle hooks and the two hook policies. The first host therefore launches
+   without the launch hook and is `InService` within seconds, before its gate ran; its agent logs the
+   `ValidationError` and moves on.
+
+A drill on 2026-12-01 ran this order in `ap-southeast-1` with the region validations changed for that
+region; see [verified on AWS](../../../docs/guide/deployment.md#verified-on-aws).
+
 ## Regional residency and encryption at rest
 
 This stack is the reference implementation for the remaining deployment controls in privacy/data-governance issue #635. It is deliberately **single-region**: `aws_region` is validated as `us-east-1`, the AWS provider consumes only that value, and the configured Availability Zones must belong to the same region. PostgreSQL, the evidence bucket, ECR, EKS, and the native execution-worker tier are therefore created in one governed region. This stack creates no cross-region replica, replication rule, or secondary datastore. A deployment that needs another residency boundary must use a separate environment/state/backend in that region rather than sharing this state.

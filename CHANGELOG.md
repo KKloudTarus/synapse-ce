@@ -9,6 +9,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The staging worker AMI snapshot is encrypted with the stack's key (#1559).** An AWS drill found the
+  Image Builder output snapshot `Encrypted=false` although the distribution sets `kms_key_id`; every
+  launched root volume already used the governed key. The image recipe now builds on an encrypted `gp3` volume with `aws_kms_key.staging`, and
+  `deploy/aws/staging/tests/static.sh` requires it. The recipe is immutable, so apply this with a new
+  `worker_image_definition_version`, as the staging README says for any build-control change.
 - **Deletes that a foreign key blocks return a conflict on PostgreSQL 18.** PostgreSQL 18 reports an
   `ON DELETE RESTRICT` foreign key as SQLSTATE `23001` instead of `23503`, and the persistence layer
   mapped only `23503`. On a PostgreSQL 18 database, such as the staging RDS, deleting a project that an

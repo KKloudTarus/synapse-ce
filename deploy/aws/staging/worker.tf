@@ -178,6 +178,21 @@ resource "aws_imagebuilder_image_recipe" "worker" {
     component_arn = aws_imagebuilder_component.worker.arn
   }
 
+  # The AMI snapshot is taken from this build volume. An AWS drill (#1559) found the worker AMI snapshot
+  # unencrypted although the distribution sets kms_key_id, while every launched root volume used the
+  # governed key.
+  block_device_mapping {
+    device_name = "/dev/xvda"
+
+    ebs {
+      delete_on_termination = true
+      encrypted             = true
+      kms_key_id            = aws_kms_key.staging.arn
+      volume_size           = var.worker_root_volume_gib
+      volume_type           = "gp3"
+    }
+  }
+
   systems_manager_agent {
     uninstall_after_build = false
   }
