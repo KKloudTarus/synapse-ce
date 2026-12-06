@@ -83,7 +83,7 @@ Check every line before step 1, except the backfill, which runs after it. Each l
 | Metrics scraped | `api.metrics.enabled=true` and `worker.metrics.enabled=true`; on hosts, `SYNAPSE_METRICS_ENABLED=true` with a loopback `SYNAPSE_METRICS_ADDR` and a local scrape agent |
 | Paired backup taken | a quiesced pair per [backup, restore, and upgrade](backup-restore-upgrade.md), including the local capture volume while it still holds source |
 | Headroom for the refresh | `worker_max_size` greater than `worker_desired_size` (the Terraform validation refuses otherwise) |
-| Lifecycle hooks exist | `aws autoscaling describe-lifecycle-hooks --auto-scaling-group-name "$ASG"` lists one `autoscaling:EC2_INSTANCE_LAUNCHING` and one `autoscaling:EC2_INSTANCE_TERMINATING` hook; a stack created before them needs the import in [deployment](deployment.md#native-host-lifecycle-launch-refresh-and-termination) |
+| Lifecycle hooks exist | `aws autoscaling describe-lifecycle-hooks --auto-scaling-group-name "$ASG"` lists one `autoscaling:EC2_INSTANCE_LAUNCHING` and one `autoscaling:EC2_INSTANCE_TERMINATING` hook; a stack created before them gets them from its next apply ([deployment](deployment.md#native-host-lifecycle-launch-refresh-and-termination)) |
 
 ### Captured source backfill
 
@@ -142,11 +142,12 @@ stay in service.
 
 Keep `worker_profile = "all"` and change only the package inputs: `worker_package_s3_key`,
 `worker_package_sha256`, and a new `worker_image_definition_version` (Image Builder does not overwrite a
-published component version). The new AMI changes the launch template, which starts an instance
-refresh.
+published component version). The apply builds the AMI and publishes a new launch template version; it
+replaces no host. `refresh-workers.sh` starts the instance refresh to that version.
 
 ```bash
 terraform -chdir=deploy/aws/staging apply -var worker_profile=all
+deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh
 aws autoscaling describe-instance-refreshes --auto-scaling-group-name "$ASG" --max-records 1
 ```
 
@@ -157,10 +158,13 @@ journalctl -u synapse-worker | grep 'launch gate check'
 journalctl -u synapse-asg-lifecycle | grep 'launch gate passed; completed'
 ```
 
-If the refresh stops progressing (a new host held in `Pending:Wait` or `Unhealthy`), roll it back with
-`aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"`; the drill did not see
-auto rollback act within 16 minutes. Revert the Terraform inputs before the next apply, or that apply
-starts the same refresh again.
+If a new host stays `Pending` for 21 minutes, the stalled-refresh alarm (output
+`worker_refresh_alarm_name`) fails the refresh, and it rolls back to the previous launch template version
+by itself; this path has not run on AWS. To
+stop sooner (a new host held in `Pending:Wait` or `Unhealthy`), roll it back by hand with
+`aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"`. Either way, revert the
+Terraform inputs and apply before the next refresh: the latest launch template version still holds the
+failed change, and `refresh-workers.sh` deploys the latest version.
 
 A new host leaves `Pending:Wait` only after its gate passed. The refresh terminates an old host only after
 its replacement is `InService`, and the old worker drains through the termination hook first.
@@ -181,6 +185,7 @@ binaries. `/readyz` returns `200` on every API pod.
 
 ```bash
 terraform -chdir=deploy/aws/staging apply -var worker_profile=execution
+deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh
 ```
 
 The renderer writes `SYNAPSE_WORKER_PROFILE=execution` and `SYNAPSE_SINGLETON_OWNER=control` into
@@ -303,7 +308,7 @@ them.
 | Misrouted kind | any `synapse_worker_runs_total{result="unsupported"}` increase | stop the step; a role claims a kind it has no handler for |
 | Failing singleton | any `synapse_worker_singleton_task_ends_total{outcome="escalated"}` increase | the log names the task by position (`maintenance-N`) and carries its error; roll back the owner |
 | Data-only work stalled | queued data-only jobs and no `synapse_worker_jobs_claimed_total{role="control"}` increase for 10 minutes | roll back the owner |
-| Failed conformance | any `launch gate check` line with `"status":"fail"` (the logs are JSON), or a refresh instance in `Pending:Wait` for 1920s | `aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"`, then revert the Terraform input; `cancel-instance-refresh` only stops further replacement |
+| Failed conformance | any `launch gate check` line with `"status":"fail"` (the logs are JSON), or a refresh instance `Pending` for 21 minutes, when the stalled-refresh alarm fails the refresh and it rolls back by itself | `aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"` if it has not, then revert the Terraform input and apply; `cancel-instance-refresh` only stops further replacement |
 | Stuck drain | `synapse_worker_runs_by_phase{phase="cleanup"} > 0`, or a `cleanup_timeout` result | let lease recovery finish the claim; stop the refresh until the cause is known |
 | Publication failure | any `synapse_worker_transition_errors_total{transition="complete"}` increase, or a backfill `integrity` reason | stop; do not switch more writers to the object store |
 | Integrity failure | `synapse-verify-restore` or the evidence chain check fails on a drill pair | stop; ADR 0007 blocks the release |
@@ -368,6 +373,7 @@ worker runs every worker singleton twice.
 ```bash
 kubectl get pod -n "$NS" -l "$WORKER_SEL"
 terraform -chdir=deploy/aws/staging apply -var worker_profile=all
+deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh
 ```
 
 C. **Images.** Clear `controlImage.digest` to return every workload to `image`. Source in the object store
@@ -402,7 +408,7 @@ aws autoscaling set-instance-health --instance-id <id> --health-status Unhealthy
 
 **Failed refresh.** `aws autoscaling cancel-instance-refresh --auto-scaling-group-name "$ASG"` stops it;
 `aws autoscaling rollback-instance-refresh --auto-scaling-group-name "$ASG"` returns to the previous
-launch template.
+launch template, which the group keeps until a refresh that `refresh-workers.sh` started succeeds.
 
 **Restore a pair.** Restore the database and the object store together into an isolated environment with
 the wrappers in `deploy/operations/recovery/` ([backup, restore, and upgrade](backup-restore-upgrade.md)),
@@ -431,6 +437,8 @@ the control worker before the execution hosts, and start the control worker with
   the launch-first refresh, the drain, and the IAM-scoped lifecycle and health calls ran on AWS on
   2026-12-01, and the staging stack with the real worker package, its launch gate, a database outage and
   a refresh rollback ran on 2026-12-02 (see [verified on AWS](deployment.md#verified-on-aws)). The
-  rollback was started by hand; an auto rollback that AWS triggers by itself was not observed.
+  rollback was started by hand; an auto rollback that AWS triggers by itself was not observed. The
+  stalled-refresh alarm and `refresh-workers.sh`, which now start and fail a refresh, have not run on
+  AWS.
 - The abort thresholds are not measured; #1559 section 6 records the resource model as open.
 - Per-kind queue depth is not exported. The aggregate `synapse_job_queue_*` gauges mix every kind.

@@ -85,6 +85,24 @@ Before installing the production chart:
 
 The dedicated NLB subnet CIDRs make pod NetworkPolicy independent of client-source rewriting without admitting EKS-node or worker subnets. The frontend security group is the worker-identity boundary; NetworkPolicy admits only the dedicated NLB subnets to the machine listener. Verify both controls on EKS before allowing production claims.
 
+## Rolling out a worker image
+
+`terraform apply` builds the AMI and publishes a new worker launch template version, but leaves the Auto
+Scaling group on the version it runs. Start the instance refresh after the apply:
+
+```bash
+./scripts/refresh-workers.sh --confirm-refresh
+```
+
+The script reads the group, the latest launch template version and the refresh preferences from the
+Terraform outputs, refuses to start while the `worker_refresh_alarm_name` alarm is not `OK`, and calls
+`aws autoscaling start-instance-refresh` with that version as the desired configuration. Auto Scaling
+saves the version on the group only when the refresh succeeds, so a rollback returns to the previous one.
+The refresh fails and rolls back by itself when a new host stays `Pending` for 21 minutes; see
+[host lifecycle](../../../docs/guide/deployment.md#native-host-lifecycle-launch-refresh-and-termination).
+Terraform does not start the refresh itself because the AWS provider saves the new version on the group
+first, which leaves a rollback nothing to return to.
+
 Set `worker_release_version` to the packaged application version and use a distinct `worker_image_definition_version` for the immutable Image Builder component/recipe definition. Bump the image-definition version whenever package metadata or build controls change; AWS does not permit overwriting a published component version.
 
 The worker AMI build also requires the public certificate for that private CA as a KMS-encrypted S3 object. Set `worker_trust_anchor_s3_key` and `worker_trust_anchor_sha256` to its exact object key and digest. Image Builder verifies the digest, installs the certificate into the AL2023 system trust store, and validates the resulting bundle. Never upload the CA private key or server private key.

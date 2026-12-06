@@ -388,19 +388,9 @@ resource "aws_autoscaling_group" "worker" {
     max_healthy_percentage = 200
   }
 
-  instance_refresh {
-    strategy = "Rolling"
-
-    preferences {
-      auto_rollback                = true
-      instance_warmup              = 60
-      min_healthy_percentage       = 100
-      max_healthy_percentage       = 200
-      skip_matching                = true
-      scale_in_protected_instances = "Ignore"
-      standby_instances            = "Ignore"
-    }
-  }
+  # The refresh alarm reads how long a host stays Pending, which the launch hook holds.
+  enabled_metrics     = ["GroupPendingInstances"]
+  metrics_granularity = "1Minute"
 
   dynamic "tag" {
     for_each = merge(local.tags, local.worker_tags)
@@ -438,7 +428,15 @@ resource "aws_autoscaling_group" "worker" {
     # initial_lifecycle_hook forces a new group on any change, and the provider never reads it back. A
     # stack created before it would otherwise replace its group, every host at once; the hook resources
     # below carry each later change instead.
-    ignore_changes = [initial_lifecycle_hook]
+    #
+    # launch_template version: an apply publishes a new launch template version and leaves the group on
+    # the one it runs; a change of template id still shows in the plan. scripts/refresh-workers.sh starts
+    # the refresh with the new version as its desired configuration, and Auto Scaling saves it on the
+    # group only when the refresh succeeds, so a rollback returns to the previous version (#1816). A
+    # refresh that the provider starts cannot: it saves the new version on the group before
+    # StartInstanceRefresh (provider 6.61.0, hashicorp/terraform-provider-aws issue 34189), and a rollback
+    # returns to the configuration saved before the refresh began.
+    ignore_changes = [initial_lifecycle_hook, launch_template[0].version]
   }
 }
 
@@ -458,4 +456,49 @@ resource "aws_autoscaling_lifecycle_hook" "worker_terminate" {
   lifecycle_transition   = local.worker_lifecycle_hooks.terminate.lifecycle_transition
   heartbeat_timeout      = local.worker_lifecycle_hooks.terminate.heartbeat_timeout
   default_result         = local.worker_lifecycle_hooks.terminate.default_result
+}
+
+# A worker refresh fails, and with AutoRollback rolls back, when this alarm fires (#1816). It fires when a
+# worker host has been Pending, which includes Pending:Wait under the launch hook, for 21 minutes: longer
+# than a start that waits out one shared dependency (600s wait, 120s attempt, 180s gate, 300s boot = 1200s),
+# and 11 minutes before the 1920s launch hook abandons the host, which leaves CloudWatch and Auto Scaling
+# time to act while the host is still held. Without it, AWS retries a refresh whose new instances do not
+# pass for one hour before it fails. The alarm has no actions: only the refresh reads it, and Auto Scaling
+# refuses to start a refresh while it is not OK.
+resource "aws_cloudwatch_metric_alarm" "worker_refresh_stalled" {
+  alarm_name          = "${local.prefix}-worker-refresh-stalled"
+  alarm_description   = "A native worker host has been Pending for 21 minutes; an instance refresh fails and rolls back."
+  namespace           = "AWS/AutoScaling"
+  metric_name         = "GroupPendingInstances"
+  dimensions          = { AutoScalingGroupName = local.worker_asg_name }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 21
+  datapoints_to_alarm = 21
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = false
+  tags                = merge(local.tags, local.worker_tags)
+}
+
+locals {
+  # The refresh scripts/refresh-workers.sh starts, as StartInstanceRefresh takes it. The preferences match
+  # the maintenance policy: launch before terminate, 100% of the desired capacity healthy throughout.
+  worker_refresh_desired_configuration = {
+    LaunchTemplate = {
+      LaunchTemplateId = aws_launch_template.worker.id
+      Version          = tostring(aws_launch_template.worker.latest_version)
+    }
+  }
+  worker_refresh_preferences = {
+    AutoRollback              = true
+    AlarmSpecification        = { Alarms = [aws_cloudwatch_metric_alarm.worker_refresh_stalled.alarm_name] }
+    InstanceWarmup            = 60
+    MinHealthyPercentage      = 100
+    MaxHealthyPercentage      = 200
+    SkipMatching              = true
+    ScaleInProtectedInstances = "Ignore"
+    StandbyInstances          = "Ignore"
+  }
 }

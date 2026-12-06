@@ -392,10 +392,13 @@ Before a rollout:
 4. Prove worker-to-private-NLB TLS using the certificate hostname, and prove other VPC identities cannot connect.
 5. Prove the authority Pod observes only dedicated NLB-subnet sources and that browser Ingress has no authority
    route.
-6. Start an ASG instance refresh. Verify the replacement leaves `Pending:Wait` only after its launch gate
-   passed, the old instance then drains before it terminates, a terminated worker cannot finalize through
-   its stale fence, its entire tool process tree is gone, and the group never drops below its desired
-   capacity. Let automatic rollback retain the previous Launch Template/AMI if a replacement never passes.
+6. After the apply, start the instance refresh with
+   `deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh`; the apply alone replaces no host.
+   Verify the replacement leaves `Pending:Wait` only after its launch gate passed, the old instance then
+   drains before it terminates, a terminated worker cannot finalize through its stale fence, its entire
+   tool process tree is gone, and the group never drops below its desired capacity. If a replacement
+   never passes, the stalled-refresh alarm fails the refresh and automatic rollback returns the group to
+   the previous launch template version and AMI.
    [Host lifecycle](#native-host-lifecycle-launch-refresh-and-termination) has the timings.
 
 Use SSM Session Manager and `journalctl -u synapse-worker -u synapse-egress-broker`; do not add SSH ingress or a
@@ -588,17 +591,33 @@ first host also waits for its gate, and the apply that creates the group waits u
 The worker role's runtime, health and lifecycle policies exist before the group: the last two name it by
 its name rather than by its ARN, which holds an id that exists only once the group does.
 
-**Refresh and replacement.** `instance_refresh` and `instance_maintenance_policy` both set
-`min_healthy_percentage = 100` and `max_healthy_percentage = 200`, so a refresh and a health replacement
+**Refresh and replacement.** `instance_maintenance_policy` and the refresh preferences both keep 100
+percent of the desired capacity healthy and allow 200 percent, so a refresh and a health replacement
 launch the new instance first and terminate the old one only after the new one is `InService`, which the
 launch hook holds back until the gate passed. At a one-host baseline the old claim-ready host keeps
-working until then. `instance_warmup` is 60s on top of that. A replacement whose gate never passes stays
-in `Pending:Wait` until the launch hook times out, `Unhealthy` once its health hook ran, and the refresh
-makes no progress meanwhile. Auto rollback is on, but in the drill below it had not acted after 16
-minutes; `aws autoscaling rollback-instance-refresh --auto-scaling-group-name <group>` rolled back in
-61s and kept the old host in service. `worker_max_size`
-must exceed `worker_desired_size` so the group has room for the surge; the variable validation refuses
-otherwise. The group's health check type stays `EC2`. The host's own signals supplement it: the launch
+working until then. The refresh waits a 60s warmup on top of that. `worker_max_size` must exceed
+`worker_desired_size` so the group has room for the surge; the variable validation refuses otherwise.
+
+`terraform apply` publishes a new launch template version and leaves the group on the version it runs
+(`ignore_changes = [launch_template[0].version]`). `deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh`
+then starts the refresh from the Terraform outputs: `worker_refresh_desired_configuration` names the
+latest version, and `worker_refresh_preferences` sets auto rollback, skip matching and the alarm
+`worker_refresh_alarm_name`. Auto Scaling saves the new version on the group only when the refresh
+succeeds, so a rollback, automatic or by hand, returns to the previous version (#1816). A refresh that
+Terraform starts cannot do that: AWS provider 6.61.0 saves the new version on the group before it calls
+`StartInstanceRefresh` ([terraform-provider-aws#34189](https://github.com/hashicorp/terraform-provider-aws/issues/34189)),
+and a rollback returns to the configuration saved before the refresh began.
+
+A replacement whose gate never passes stays in `Pending:Wait` until the launch hook times out, and
+`Unhealthy` once its health hook ran. The alarm `<prefix>-worker-refresh-stalled` goes to `ALARM` once a
+worker host has been `Pending` for 21 consecutive one-minute periods of `GroupPendingInstances`. That is
+longer than a start that waits out one shared dependency (600 + 120 + 180 + 300 = 1200s), and 11 minutes
+before the 1920s launch hook abandons the host. The refresh then fails and rolls back by itself. Without
+the alarm, AWS retries a refresh whose new instances do not pass for one hour before it fails; the drill
+below stopped after 16 minutes. To act sooner, `aws autoscaling rollback-instance-refresh
+--auto-scaling-group-name <group>` rolled back in 61s in the drill and kept the old host in service.
+Auto Scaling refuses to start a refresh while its alarm is `ALARM` or `INSUFFICIENT_DATA`, and the script
+checks the state first. The alarm path has not run on AWS. The group's health check type stays `EC2`. The host's own signals supplement it: the launch
 hook keeps a host that never passes its gate out of service, and
 [`synapse-host-unhealthy@`](#worker-bounded-restarts-and-host-health) sets a host with a persistent local
 failure `Unhealthy`. An ELB health check does not apply: the worker serves no traffic.
@@ -642,24 +661,10 @@ cannot write. A polkit rule scoped to `stop` on `synapse-worker.service` would a
 `polkitd` to the image and a JavaScript policy to review. A root oneshot that calls `systemctl stop`
 would run a privileged process where the conflict needs none.
 
-A stack created before the hooks needs one manual step. Terraform creates the hooks after it updates
-the group, and that update starts the instance refresh, so replacements could launch before the launch
-hook exists. Create both hooks first and import them, then apply:
-
-```bash
-aws autoscaling put-lifecycle-hook --auto-scaling-group-name <prefix>-execution-worker \
-  --lifecycle-hook-name <prefix>-worker-launch-gate \
-  --lifecycle-transition autoscaling:EC2_INSTANCE_LAUNCHING --heartbeat-timeout 1920 --default-result ABANDON
-aws autoscaling put-lifecycle-hook --auto-scaling-group-name <prefix>-execution-worker \
-  --lifecycle-hook-name <prefix>-worker-drain \
-  --lifecycle-transition autoscaling:EC2_INSTANCE_TERMINATING --heartbeat-timeout 240 --default-result CONTINUE
-terraform import aws_autoscaling_lifecycle_hook.worker_launch <prefix>-execution-worker/<prefix>-worker-launch-gate
-terraform import aws_autoscaling_lifecycle_hook.worker_terminate <prefix>-execution-worker/<prefix>-worker-drain
-terraform apply
-```
-
-The old hosts run no agent, so each of their terminations waits out the 240s hook; the worker still
-drains when the instance shuts down.
+A stack created before the hooks gets them from its next apply. The apply starts no refresh, so no
+replacement launches before the launch hook exists, and `PutLifecycleHook` creates or updates a hook, so
+no import is needed. Run `refresh-workers.sh` only after that apply. The old hosts run no agent, so each
+of their terminations waits out the 240s hook; the worker still drains when the instance shuts down.
 
 A new stack creates the group at size 0, puts both hooks and only then sets its capacity (#1816). If the
 first host's gate does not pass, the apply fails when `wait_for_capacity_timeout` runs out and Terraform
@@ -726,7 +731,8 @@ DSN with `sslmode=verify-full`, the evidence bucket and the S3 endpoint; the sch
 | AMI encryption | The AMI snapshot was unencrypted although the distribution sets `kms_key_id`. With the recipe's encrypted build volume, the rebuilt AMI's snapshot reports `Encrypted=true` with the stack key. |
 
 Not exercised: an auto rollback that AWS triggers by itself (the drill was stopped and rolled back by
-hand after 16 minutes), the grant authority and a claimed job, since no API ran on the EKS cluster.
+hand after 16 minutes, and the stalled-refresh alarm that now triggers it came later), the grant
+authority and a claimed job, since no API ran on the EKS cluster.
 
 ## Secret, key, DNS, and certificate rotation
 
