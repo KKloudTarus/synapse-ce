@@ -4461,13 +4461,17 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			case serr != nil:
 				result.failEngine("secrets", scanrun.ReasonEngineError)
 				return result, fmt.Errorf("scan secrets: %w", serr)
-			case secretReport.Truncated:
+			case secretReport.Truncated || secretReport.Unreadable.Total > 0:
 				result.partialEngine("secrets", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(secretReport.Findings))})
 			default:
 				result.completeEngineWithCounts("secrets", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(secretReport.Findings))})
 			}
 			if secretReport.Truncated {
 				result.SourceWarnings = append(result.SourceWarnings, "secret scan incomplete or truncated; secret findings are a lower bound")
+			}
+			if secretReport.Unreadable.Total > 0 {
+				result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the secret scan", secretReport.Unreadable,
+					"files there were not searched for secrets"))
 			}
 			result.Findings = append(result.Findings, buildSecretFindings(engagementID, secretReport.Findings, now, s.minSeverity, s.includeTestSecrets)...)
 			// Git-history secret scan (opt-in): catch a secret committed then removed, which the working-tree scan
@@ -4525,13 +4529,17 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						if errors.Is(rerr, context.Canceled) {
 							return result, rerr
 						}
-					} else if rootfsReport.Truncated {
+					} else if rootfsReport.Truncated || rootfsReport.Unreadable.Total > 0 {
 						result.mergeEnginePass("secrets", scanrun.EngineCompleted, scanrun.CoveragePartial, scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(rootfsReport.Findings))})
 					} else {
 						result.mergeEnginePass("secrets", scanrun.EngineCompleted, scanrun.CoverageComplete, scanrun.ReasonNone, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(rootfsReport.Findings))})
 					}
 					if rootfsReport.Truncated {
 						result.SourceWarnings = append(result.SourceWarnings, "image-filesystem secret scan incomplete or truncated; secret findings are a lower bound")
+					}
+					if rootfsReport.Unreadable.Total > 0 {
+						result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the image-filesystem secret scan", rootfsReport.Unreadable,
+							"files there were not searched for secrets"))
 					}
 					result.Findings = append(result.Findings, buildSecretFindings(engagementID, rootfsReport.Findings, now, s.minSeverity, s.includeTestSecrets)...)
 				}

@@ -349,6 +349,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 				return fmt.Errorf("walk root: %w", walkEntryErr)
 			}
 			report.Truncated = true
+			report.Unreadable.Add(path)
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -367,7 +368,12 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 		if archiveExts[ext] {
 			// Bounded archive scan: look inside a .jar/.war/.zip/.tar/.gz for secrets in its members.
 			info, infoErr := d.Info()
-			if infoErr != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			if infoErr != nil {
+				report.Truncated = true
+				report.Unreadable.Add(path)
+				return nil
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 {
 				return nil
 			}
 			visited++
@@ -385,6 +391,9 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 					return ctxErr
 				}
 				report.Truncated = true // an archive too large or unreadable is a lower bound, never silent
+				if errors.Is(aerr, fs.ErrPermission) {
+					report.Unreadable.Add(path)
+				}
 				return nil
 			}
 			bytesRead += int64(len(archData))
@@ -415,6 +424,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 		info, infoErr := d.Info()
 		if infoErr != nil {
 			report.Truncated = true
+			report.Unreadable.Add(path)
 			return nil
 		}
 		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxFileBytes {
@@ -433,6 +443,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 				return err
 			}
 			report.Truncated = true
+			report.Unreadable.Add(path)
 			return nil
 		}
 		bytesRead += int64(len(data))
