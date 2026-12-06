@@ -49,6 +49,7 @@ func TestAgentDetectionShipperLivePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	detectionSvc.SetEngagementOwnership(detectionEngagements(t, "default", "eng-1"))
 	router := &Router{log: discardLog()}
 	router.SetFleet(agentSvc, workSvc, func() time.Time { return time.Now().UTC() }, "")
 	router.SetFleetKeyRegistration(keySvc)

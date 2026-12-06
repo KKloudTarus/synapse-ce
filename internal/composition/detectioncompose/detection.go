@@ -155,6 +155,9 @@ type LedgerDeps struct {
 	Keys       detectledger.AgentKeyResolver
 	LegalHolds ports.LegalHoldStore
 	Tenants    ports.DetectionReconciliationTenantStore
+	// Engagements answers whether the engagement a batch names belongs to the agent's tenant (#1825). Both
+	// engagement repositories implement it with a read under that tenant's scope.
+	Engagements ports.EngagementTenantChecker
 	// Correlator folds newly sealed or repaired detections into incidents; nil when correlation is off.
 	// Pass an untyped nil, never a nil *correlationuc.Service.
 	Correlator Correlator
@@ -175,7 +178,7 @@ type Ledger struct {
 // and the tenant-scoped reconciliation runner.
 func NewLedger(d LedgerDeps) (Ledger, error) {
 	if d.Records == nil || d.Provenance == nil || d.Telemetry == nil || d.Evidence == nil || d.Keys == nil ||
-		d.LegalHolds == nil || d.Tenants == nil || d.Audit == nil || d.Clock == nil || d.IDs == nil || d.Log == nil {
+		d.LegalHolds == nil || d.Tenants == nil || d.Engagements == nil || d.Audit == nil || d.Clock == nil || d.IDs == nil || d.Log == nil {
 		return Ledger{}, fmt.Errorf("%w: detection composition is missing a dependency", shared.ErrValidation)
 	}
 	// SealOnce is idempotent on (engagement, detection id), so a seal-then-crash retry returns the first
@@ -200,6 +203,7 @@ func NewLedger(d LedgerDeps) (Ledger, error) {
 	if err != nil {
 		return Ledger{}, fmt.Errorf("detection ledger: %w", err)
 	}
+	svc.SetEngagementOwnership(d.Engagements)
 	if d.Correlator != nil {
 		corr := d.Correlator
 		svc.SetCorrelator(func(ctx context.Context, actor string, engagementID shared.ID) (detectledger.CorrelationProgress, error) {

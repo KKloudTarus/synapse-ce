@@ -5364,7 +5364,7 @@ paths:
       tags: [fleet]
       operationId: ingestFleetDetectionBatch
       summary: Verify and ingest an independently signed agent detection batch
-      description: Accepts only V2 batches. Verifies authenticated agent identity, key lifecycle, signature, exact membership, causal durable telemetry, privacy-policy attribution, and per-detection content digests before exactly-once evidence sealing.
+      description: Accepts only V2 batches. Verifies authenticated agent identity, key lifecycle, signature, that the batch's engagement is a visible engagement of the agent's tenant, exact membership, causal durable telemetry, privacy-policy attribution, and per-detection content digests before exactly-once evidence sealing. An engagement of another tenant and an engagement id that exists nowhere get the same 403, before anything is written. A failed engagement check is a retryable 500 with a generic body.
       security:
       - fleetAgentAuth: []
       parameters:
@@ -5384,6 +5384,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalServerError'}
 
   /api/v1/fleet/privacy-policies/active:
     get:

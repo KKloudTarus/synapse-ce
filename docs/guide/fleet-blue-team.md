@@ -163,7 +163,9 @@ possession to `POST /api/v1/fleet/keys`, and drains P1 independently to
 `POST /api/v1/fleet/detections`. Enable both `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED=true` and
 `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED=true` on the control plane. The server derives the agent
 identity from its credential, resolves the named key, verifies every content digest and signature,
-then seals each detection exactly once.
+then seals each detection exactly once. The engagement must be a visible engagement of the agent's
+tenant. Any other id, including one that exists in another tenant, is refused with `403` and audited
+as `detection.v2_batch_rejected` before anything is written.
 
 A pending batch coordinate, membership, and engagement attribution are written before the network
 request. If the agent restarts or loses the HTTP response, it retries the same sequence and membership;

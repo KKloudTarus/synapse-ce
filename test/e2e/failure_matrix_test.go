@@ -186,6 +186,7 @@ func TestFailure_EvidenceWriteFailureFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ledger: %v", err)
 	}
+	ledger.SetEngagementOwnership(h.engagements)
 
 	det := h.mkDetection([]string{"app", "dump"})
 	scrubbed, _, err := privacy.ScrubDetection(det, h.policy)

@@ -113,6 +113,10 @@ type Service struct {
 	correlate   CorrelateFunc    // optional: when set, a batch that seals new detections is correlated at once
 	runs        *correlationRuns // per-engagement coalescing for the asynchronous correlator
 	pendingPage int              // pending detections read per page; 0 means defaultPendingPageSize
+
+	// engagements answers whether the engagement a batch names belongs to the agent's tenant (#1825).
+	// Ingest and IngestV2 refuse every batch while it is nil; see SetEngagementOwnership.
+	engagements ports.EngagementTenantChecker
 }
 
 // SetCorrelator wires correlation-on-ingest. With it, an incident exists as soon as the detections behind
@@ -270,6 +274,9 @@ func (s *Service) Ingest(ctx context.Context, authAgentID shared.ID, batch fleet
 		}); auditErr != nil {
 			return IngestResult{}, fmt.Errorf("%w: audit rejected detection batch: %v", shared.ErrSaturated, auditErr)
 		}
+		return IngestResult{}, err
+	}
+	if err := s.requireTenantEngagement(ctx, "detection.batch_rejected", tenantID, batch.AgentID, batch.EngagementID, batch.Sequence, batch.KeyID); err != nil {
 		return IngestResult{}, err
 	}
 	if err := s.rejectFutureObservations(ctx, "detection.batch_rejected", batch.AgentID, batch.EngagementID, batch.Sequence, receiptAt, detectionObservations(items)); err != nil {
@@ -458,6 +465,9 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 		}); auditErr != nil {
 			return IngestResult{}, fmt.Errorf("%w: audit rejected attributed detection batch: %v", shared.ErrSaturated, auditErr)
 		}
+		return IngestResult{}, err
+	}
+	if err := s.requireTenantEngagement(ctx, "detection.v2_batch_rejected", tenantID, batch.AgentID, batch.EngagementID, batch.Sequence, batch.KeyID); err != nil {
 		return IngestResult{}, err
 	}
 	if err := s.rejectFutureObservations(ctx, "detection.v2_batch_rejected", batch.AgentID, batch.EngagementID, batch.Sequence, receiptAt, detectionObservationsV2(items)); err != nil {

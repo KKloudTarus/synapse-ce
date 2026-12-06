@@ -391,6 +391,7 @@ var (
 func TestHostileHarness(t *testing.T) {
 	t.Run("document integration egress rejects foreign tenants", runDocumentIntegrationEgressHarness)
 	t.Run("ticket manual routes isolate finding and tenant", runTicketManualHostileHarness)
+	t.Run("detection ingest refuses a foreign engagement", runDetectionIngestEngagementHarness)
 	t.Run("notification event rules reject foreign tenants", func(t *testing.T) {
 		for _, eventType := range []notification.EventType{
 			notification.EventFindingCreated, notification.EventFindingStatusChanged, notification.EventFindingRetestCompleted,
