@@ -32,6 +32,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
+  `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
+  `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
+  receives that DSN, so an upgraded database left the role without privileges on the halt tables, and
+  the current API's kill switch could not write its fences. The wrapper now requires
+  `--halt-writer-pg-dsn-env NAME`, refuses to run without it, and passes the DSN to the migrator. Add
+  the flag to existing invocations, and create the halt-writer role with its grant to the migration
+  role first, as [backup, restore, and upgrade](docs/guide/backup-restore-upgrade.md) describes.
 - **The first host of a new staging stack waits for its launch gate (#1816).** The worker Auto Scaling
   group was created before its lifecycle hooks, so on an AWS drill the first host was `InService` 5
   seconds after launch without passing its gate. The group now creates both hooks as
