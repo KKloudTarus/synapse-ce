@@ -723,7 +723,7 @@ func scaUnreadableNote(inv Inventory) string {
 // in build output it is only said, so a large target/ or .next/ does not make every such project partial.
 // A directory doctor could not read leaves SCA partial wherever it is. Doctor prunes only what the owned SBOM
 // walk prunes, so the scan reads that directory too, build output included, and its dependency inventory
-// fails there.
+// skips it and reports partial coverage.
 func scaReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	unreadable := scaUnreadableNote(inv)
 	if len(inv.Markers) == 0 {
@@ -863,7 +863,7 @@ func toolGap(tools []ToolProbe, tool, reason, missingStep string) *DimensionRead
 }
 
 // codeQualityReadiness is about the synapse-ast sidecar, and partial as well when a directory code-quality
-// analysis reads could not be read: the analysis fails on it.
+// analysis reads could not be read: the analysis skips it and reports partial coverage.
 func codeQualityReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	r := DimensionReadiness{
 		Dimension: "code-quality",

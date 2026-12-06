@@ -219,13 +219,14 @@ Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gra
 - A directory doctor cannot read is skipped and reported, as a gap rather than a failure: the
   inventory lists it (`unreadable` in `--json`, the first 20, with `unreadable_total`), and the
   text report prints it. It makes SCA readiness partial wherever it is, build output included:
-  the scan's dependency inventory reads build output too and fails on a directory it cannot read.
+  the scan's dependency inventory reads build output too, and skips a directory it cannot read.
   It makes SAST, secret, misconfig and code-quality readiness partial when that scanner reads the
   directory. Each scanner skips its own directory names: all four skip `dist`, and the secret and
   misconfig scanners also skip `bin`. Doctor does not look in `.vscode`, `.hg` or `.svn`, which
   the SAST and secret scanners read, so it does not report an unreadable directory there. If the
-  target itself cannot be read, doctor still fails. A scan of the same tree completes and reports
-  itself incomplete.
+  target itself cannot be read, doctor still fails. A scan of the same tree completes, and each
+  engine that reads the directory reports partial coverage naming it (see
+  [Paths the scan cannot read](#paths-the-scan-cannot-read)).
 
 Plain manifests and native Terraform do not require those renderers. This is a local prerequisite check,
 not proof that a chart or overlay will render successfully, or that an API or worker host
@@ -397,6 +398,27 @@ selected and whose adapter could not be built, for example because
 `SYNAPSE_JUDGMENTS_ENABLED` is off or its sidecar is missing, reports `unavailable` with
 required coverage, so `--require-complete` rejects the run. An engine nobody selected
 reports `not_selected`.
+
+### Paths the scan cannot read
+
+A directory or file below the target that the scanning user cannot read does not stop the scan.
+Each engine that would have read it skips it, keeps what it did read, and reports partial
+coverage: SAST, secret scanning, IaC and code quality in a project scan with the reason
+`truncated`, and the dependency inventory with `analysis_incomplete`, the reason it already
+gives for an unreadable image root-filesystem entry. A source warning per engine names the first 20 such paths,
+relative to the target, with the total. A path holding a control or format character, a
+comma, or invalid UTF-8 is printed quoted. `--json` carries the outcome in `engine_outcomes` and the
+warnings in `source_warnings`, `--require-complete` exits 1, and a server scan records the run
+as partial.
+
+The dependency inventory keeps the components it read, so dependency matching still runs over
+them, and an inventory that missed a path is never cached. A directory an engine skips by name
+is not read and not reported: SAST, secret scanning, IaC and code quality skip `dist`, and the
+inventory skips `node_modules`. A target that cannot be read at all still fails with exit code 3.
+
+`quality`, `rating` and `gate` report no coverage, so they still exit 3 when code analysis, or
+for `rating` and `gate` the SAST analyzer, cannot read part of the tree, and the error names the
+paths.
 
 ## False-positive gate
 

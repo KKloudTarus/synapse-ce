@@ -88,8 +88,8 @@ func TestProbeReportsAnUnreadableSourceDirectory(t *testing.T) {
 	}
 }
 
-// The owned SBOM walk reads build output for lockfiles and fails on a directory it cannot read, so the scan
-// resolves no dependencies: SCA is partial, unlike a truncation that only stopped doctor in build output. The
+// The owned SBOM walk reads build output for lockfiles and skips a directory it cannot read, so the scan's
+// inventory is partial: SCA is partial, unlike a truncation that only stopped doctor in build output. The
 // misconfig scanner skips dist, so misconfig is not affected.
 func TestProbeUnreadableBuildOutputDirectoryLeavesSCAPartial(t *testing.T) {
 	failReads(t, map[string]error{"dist/locked": fs.ErrPermission})
@@ -231,8 +231,8 @@ func TestProbeSCAGapAndAnUnreadableDirectoryKeepBothAdvices(t *testing.T) {
 }
 
 // Each in-process scanner skips its own directory names, so an unreadable directory leaves partial exactly the
-// dimensions whose scanner reads it. A scan of the same tree misses the files there: the secret engine reports
-// partial coverage, and code-quality analysis fails.
+// dimensions whose scanner reads it. A scan of the same tree misses the files there, and each of those engines
+// reports partial coverage naming the directory.
 func TestProbeUnreadableDirectoryLeavesPartialEveryScannerThatReadsIt(t *testing.T) {
 	tests := []struct {
 		dir                                  string

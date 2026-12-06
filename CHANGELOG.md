@@ -58,6 +58,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   policies name the group by its name, so they exist before it and the first host can complete its hook.
   The group ignores later changes to `initial_lifecycle_hook`, which would replace it; the standalone
   hook resources still carry them, so a stack that exists keeps its group and hooks. Not yet run on AWS.
+- **Scan engines report an unreadable directory as partial coverage and keep what they read (#1823).**
+  With `src/private` unreadable to the scanning user, SAST missed the findings there and still reported
+  complete coverage, and IaC skipped the directory the same way. The dependency inventory failed on any
+  unreadable directory it reads, build output included, so SCA did not run (`sca not_run
+  (upstream_failure)`). Every engine that meets a directory or file it would read and cannot now skips
+  it, keeps what it read, and reports partial coverage: SAST, secret scanning, IaC and code quality in a
+  project scan with the reason `truncated`, as the secret scan already did, and the dependency inventory
+  with `analysis_incomplete`, as for an unreadable image root-filesystem entry.
+  A source warning per engine names the first 20 paths, relative to the target, with the total. The
+  inventory keeps its components, dependency matching runs over them, and an inventory that missed a
+  path is not cached. A directory an engine skips by name stays silent, and an unreadable target still
+  fails. `quality`, `rating` and `gate` still exit 3 on a path code analysis cannot read, and now name
+  it; `rating` and `gate` also exit 3 on a path SAST cannot read, where they used to grade without it.
 - **The staging worker AMI snapshot is encrypted with the stack's key (#1559).** An AWS drill found the
   Image Builder output snapshot `Encrypted=false` although the distribution sets `kms_key_id`; every
   launched root volume already used the governed key. The image recipe now builds on an encrypted `gp3` volume with `aws_kms_key.staging`, and
@@ -69,9 +82,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the first 20 such directories (`unreadable`, with `unreadable_total`, in `--json`; one line in the text
   report) and says what it could not search:
   - SCA readiness is partial wherever the directory is, build output included, since the scan's
-    dependency inventory fails on it;
+    dependency inventory reads it;
   - SAST, secret, misconfig and code-quality readiness is partial when that scanner reads the
-    directory: a scan of the same tree reports secret coverage partial, and code-quality analysis fails;
+    directory: a scan of the same tree reports that engine's coverage partial;
   - a tree with no dependency manifest and an unreadable directory is partial, not unavailable.
 
   A target that cannot be read at all still fails.
