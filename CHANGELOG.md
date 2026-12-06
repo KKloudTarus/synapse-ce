@@ -28,6 +28,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   marked the host `Unhealthy`. The package ships `/usr/lib/sysctl.d/90-synapse-worker.conf`, and the staging AMI
   build checks that it applies.
 
+- **The filesystem object store removes the directories a delete empties (#59).** `DeleteObject` removed
+  only the file, so each capture the retention sweep deleted left its tenant, project and analysis
+  directories behind, and every later sweep read them again. A delete now removes the directory it
+  empties and each parent left empty, never the root. An upload that has just made a directory makes
+  it again if a delete removed it first, up to ten attempts with a short wait, so uploads and deletes in
+  one directory do not fail each other.
+
 ### Removed
 
 - **BREAKING CHANGE: the deployment-wide legacy incident alert webhook is removed (#1792).** Tenant

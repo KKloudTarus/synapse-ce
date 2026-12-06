@@ -144,3 +144,47 @@ func TestASweepOverTheFilesystemStoreResumesAfterTheLastSettledCapture(t *testin
 		t.Fatalf("cursor after a complete pass = %q, want a fresh start", objects.sweepCursor)
 	}
 }
+
+// The sweep deletes an expired capture object by object. Its directories go with its last object, so
+// later sweeps do not read them, and a store that is swept empty holds no directory but its root.
+func TestASweepOverTheFilesystemStoreLeavesNoEmptyDirectories(t *testing.T) {
+	root := t.TempDir()
+	store, err := blob.NewFilesystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	objects, err := NewObjects(store, "project-source", 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := []string{"a1", "a2", "a3"}
+	fresh := []string{"a4"}
+	captureOnDisk(t, objects, store, root, expired, true)
+	captureOnDisk(t, objects, store, root, fresh, false)
+
+	if err := objects.CleanupExpired(context.Background(), time.Now().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	requireSwept(t, objects, expired, fresh)
+	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || !entry.IsDir() || path == root {
+			return walkErr
+		}
+		if entries, readErr := os.ReadDir(path); readErr != nil || len(entries) == 0 {
+			t.Errorf("empty directory left behind: %s (%v)", path, readErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sweeping the one capture that is left empties the store down to its root.
+	if err := objects.DeleteAnalysis(context.Background(), "tenant", "project", "a4"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("root holds %d entries after the last capture was deleted, err = %v; want none", len(entries), err)
+	}
+}
