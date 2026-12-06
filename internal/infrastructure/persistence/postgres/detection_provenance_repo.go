@@ -296,6 +296,50 @@ func (r *DetectionProvenanceRepository) ListPending(ctx context.Context, after p
 	return out, err
 }
 
+// listEngagementPendingProvenanceSQL is a keyset page over the same pending-only index, inside one
+// engagement: tenant_id and engagement_id are equalities on its leading columns and the cursor is a range
+// on detection_id, so a page reads the pending rows it returns and none of the engagement's complete rows.
+// The status is a literal for the reason given above.
+const listEngagementPendingProvenanceSQL = `SELECT detection_id,status,COALESCE(evidence_id,''),pending_input,updated_at
+	FROM detection_provenance_current
+	WHERE tenant_id=$1 AND engagement_id=$2 AND status='pending' AND detection_id > $3
+	ORDER BY detection_id
+	LIMIT $4`
+
+func (r *DetectionProvenanceRepository) ListEngagementPending(ctx context.Context, engagementID, afterDetectionID shared.ID, limit int) ([]detectionprovenance.Current, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("%w: a pending page needs a positive limit", shared.ErrValidation)
+	}
+	if engagementID.IsZero() {
+		return nil, fmt.Errorf("%w: an engagement pending page needs an engagement", shared.ErrValidation)
+	}
+	limit = min(limit, ports.MaxPendingPage)
+	tenant, err := requireProvenanceTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Most pages of a v2 batch are empty or short, so the slice grows with the rows instead of reserving
+	// the limit.
+	out := make([]detectionprovenance.Current, 0)
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, listEngagementPendingProvenanceSQL, tenant.String(), engagementID.String(), afterDetectionID.String(), limit)
+		if err != nil {
+			return fmt.Errorf("list engagement pending provenance states: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var current detectionprovenance.Current
+			if err := rows.Scan(&current.DetectionID, &current.Status, &current.EvidenceID, &current.PendingInput, &current.UpdatedAt); err != nil {
+				return fmt.Errorf("scan engagement pending provenance state: %w", err)
+			}
+			current.TenantID, current.EngagementID = tenant, engagementID
+			out = append(out, current)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 func (r *DetectionProvenanceRepository) LoadReceivedTransitions(ctx context.Context, engagementID shared.ID, detectionIDs []shared.ID) ([]detectionprovenance.Transition, error) {
 	if len(detectionIDs) == 0 {
 		return nil, nil

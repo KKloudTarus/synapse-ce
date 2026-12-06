@@ -21,6 +21,11 @@ type DetectionProvenanceStore interface {
 	// limit is the last. A detection that stops being pending between pages does not move the cursor, so a
 	// pass that completes detections as it reads still visits every one it started with exactly once.
 	ListPending(ctx context.Context, after PendingCursor, limit int) ([]detectionprovenance.Current, error)
+	// ListEngagementPending returns at most limit pending detections of one engagement of the tenant bound
+	// to ctx, ordered by detection id, that sort after afterDetectionID. The zero id starts at the first. A
+	// page shorter than limit is the last, and the cursor behaves as in ListPending. A page reads pending
+	// rows only, so its cost follows the engagement's pending backlog, not the size of its history.
+	ListEngagementPending(ctx context.Context, engagementID, afterDetectionID shared.ID, limit int) ([]detectionprovenance.Current, error)
 	ListTransitions(ctx context.Context, engagementID, detectionID shared.ID) ([]detectionprovenance.Transition, error)
 	ListReceivedTransitions(ctx context.Context, engagementID shared.ID) ([]detectionprovenance.Transition, error)
 }

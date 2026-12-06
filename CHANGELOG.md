@@ -108,6 +108,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   later page cannot be read the pass keeps and correlates what the earlier pages completed before it
   reports the failure.
 
+- **A detection batch reads only its engagement's pending detections (#1822).** Every v2 detection batch
+  listed every provenance row of its engagement, complete ones included, each with its durable input, to
+  find the pending ones. It now reads them in pages of 100 through the pending-only index of migration
+  0285. In an engagement of 10,100 detections with 101 pending, the whole-engagement read took 5.3 ms warm
+  (21.7 ms cold) over 2,590 buffers; a page takes 0.12 to 0.15 ms over 102 buffers. A one-detection batch
+  into an engagement of 10,000 detections went from 141 to 154 ms and 26 MB allocated to 32 to 34 ms and
+  125 KB.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook

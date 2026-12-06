@@ -203,6 +203,37 @@ func (s *DetectionProvenanceStore) ListPending(ctx context.Context, after ports.
 	return out, nil
 }
 
+func (s *DetectionProvenanceStore) ListEngagementPending(ctx context.Context, engagementID, afterDetectionID shared.ID, limit int) ([]detectionprovenance.Current, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("%w: a pending page needs a positive limit", shared.ErrValidation)
+	}
+	if engagementID.IsZero() {
+		return nil, fmt.Errorf("%w: an engagement pending page needs an engagement", shared.ErrValidation)
+	}
+	limit = min(limit, ports.MaxPendingPage)
+	tenant, err := provenanceTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]detectionprovenance.Current, 0)
+	for key, value := range s.current[tenant] {
+		if key.engagement != engagementID || value.Status != detectionprovenance.StatusPending || key.detection <= afterDetectionID {
+			continue
+		}
+		out = append(out, value)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DetectionID < out[j].DetectionID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	for i := range out {
+		out[i].PendingInput = append([]byte(nil), out[i].PendingInput...)
+	}
+	return out, nil
+}
+
 func (s *DetectionProvenanceStore) LoadReceivedTransitions(ctx context.Context, engagementID shared.ID, detectionIDs []shared.ID) ([]detectionprovenance.Transition, error) {
 	wanted := make(map[shared.ID]struct{}, len(detectionIDs))
 	for _, id := range detectionIDs {
