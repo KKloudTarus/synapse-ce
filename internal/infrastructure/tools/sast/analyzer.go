@@ -9,6 +9,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -375,6 +377,9 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	walked := 0
 	entryCapReached := false
 	runtimeSourcesComplete := true
+	// unreadable names what the walk would have scanned and could not read: a directory it could not list, or
+	// a file it could not stat or open. Every rule reports nothing there, so the report has to say where.
+	var unreadable ports.UnreadablePaths
 	appendFile := func(file sourceFile, bytes int64) bool {
 		if len(files) >= maxFiles || bytes > maxBytes-retainedBytes {
 			// The tree outgrew the retained-source budget. Saying only "lower bound" leaves the reader
@@ -391,8 +396,15 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path == root {
+				return fmt.Errorf("walk source root: %w", err)
+			}
+			// Skip the entry and keep scanning the rest of the tree, but name it: a directory the walk
+			// could not list hides every file under it. Directories the analyzer skips by name never get
+			// here, since WalkDir asks before it reads them.
 			runtimeSourcesComplete = false
-			return nil // skip unreadable entries; don't abort the engagement's scan
+			unreadable.Add(relPath(root, path))
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -431,11 +443,16 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		rel = filepath.ToSlash(rel)
 		if notebook.IsPath(path) {
 			info, statErr := os.Lstat(path)
-			if statErr != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxNotebookBytes {
+			if statErr != nil {
+				unreadable.Add(rel)
+				return nil
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxNotebookBytes {
 				return nil
 			}
 			data, readErr := os.ReadFile(path) // #nosec G304 -- regular, size-capped file from WalkDir under root
 			if readErr != nil {
+				unreadable.Add(rel)
 				return nil
 			}
 			doc, parseErr := notebook.Parse(data)
@@ -455,6 +472,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			return nil
 		}
 		lines, readErr := readSourceLines(ctx, path)
+		if errors.Is(readErr, errSourceUnreadable) {
+			unreadable.Add(rel)
+			lines, readErr = nil, nil
+		}
 		if readErr != nil {
 			return readErr
 		}
@@ -562,8 +583,22 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		SourceBudget:    maxBytes,
 		EntryCapReached: entryCapReached,
 		EntryCap:        maxEntries,
+		Unreadable:      unreadable,
 	}, nil
 }
+
+// relPath is path relative to root for a report, or path itself when it does not sit under root.
+func relPath(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return rel
+}
+
+// errSourceUnreadable reports a file the walk listed but could not stat or open: permission denied, or a
+// directory the walk can list but not search. It is a coverage gap, never a scan failure.
+var errSourceUnreadable = errors.New("source file could not be read")
 
 func sourceLinesBytes(lines []string) int64 {
 	var total int64
@@ -576,12 +611,15 @@ func sourceLinesBytes(lines []string) int64 {
 // readSourceLines reads one file (bounded, binary-skipping) and returns source lines.
 func readSourceLines(ctx context.Context, path string) ([]string, error) {
 	info, err := os.Lstat(path)
-	if err != nil || info.Size() == 0 || info.Size() > maxFileBytes {
+	if err != nil {
+		return nil, errSourceUnreadable // the caller only records the path; a wrapped cause would cost 5 allocations per file
+	}
+	if info.Size() == 0 || info.Size() > maxFileBytes {
 		return nil, nil
 	}
 	f, err := os.Open(path) // #nosec G304 -- path is from WalkDir under the acquired workspace root, verified a regular (non-symlink) file via d.Type().IsRegular() + os.Lstat
 	if err != nil {
-		return nil, nil
+		return nil, errSourceUnreadable
 	}
 	defer func() { _ = f.Close() }()
 

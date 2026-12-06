@@ -2390,6 +2390,9 @@ type SASTSourceReport struct {
 	// then also true, and UnscannedFiles is a lower bound because files past the cap were not counted.
 	EntryCapReached bool
 	EntryCap        int
+	// Unreadable names the directories and files below the root the analyzer would have scanned but could
+	// not read. Findings there are missing, so a non-zero total makes the report a lower bound.
+	Unreadable UnreadablePaths
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the
