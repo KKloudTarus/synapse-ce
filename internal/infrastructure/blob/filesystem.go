@@ -231,11 +231,27 @@ func (s *Filesystem) ListObjects(ctx context.Context, prefix string) ([]ports.Ob
 			return nil, err
 		}
 	}
+	out, err := listObjects(ctx, s.root.FS(), dir, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("list objects: %w", err)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// listObjects collects the regular files below dir whose keys start with prefix, skipping hidden names.
+// A directory removed while it lists is passed over, as WalkObjects passes it over: a delete prunes the
+// directories it empties, so a listing that a concurrent delete overtakes can find a directory gone
+// between reading its parent and reading it.
+func listObjects(ctx context.Context, fsys fs.FS, dir, prefix string) ([]ports.ObjectInfo, error) {
 	out := make([]ports.ObjectInfo, 0)
-	err := fs.WalkDir(s.root.FS(), dir, func(name string, entry fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(fsys, dir, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if errors.Is(walkErr, fs.ErrNotExist) && name == dir {
-				return fs.SkipAll
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				if name == dir {
+					return fs.SkipAll
+				}
+				return nil
 			}
 			return walkErr
 		}
@@ -258,11 +274,7 @@ func (s *Filesystem) ListObjects(ctx context.Context, prefix string) ([]ports.Ob
 		out = append(out, ports.ObjectInfo{Key: name, Size: info.Size(), Modified: info.ModTime().UTC()})
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, nil
+	return out, err
 }
 
 var _ ports.ObjectWalker = (*Filesystem)(nil)

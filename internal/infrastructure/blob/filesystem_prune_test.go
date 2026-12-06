@@ -3,6 +3,7 @@ package blob
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -165,4 +166,40 @@ func TestFilesystemPutAndDeleteInOneDirectoryNeverFail(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// pruningFS deletes an object through the store just before a listing reads the directory that holds it,
+// as a delete in another goroutine or process can: the delete prunes the directory it empties, so the
+// listing finds it gone after it has read the parent.
+type pruningFS struct {
+	fs.FS
+	store  *Filesystem
+	delete map[string]string // directory read -> key deleted first
+}
+
+func (p pruningFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if key, ok := p.delete[name]; ok {
+		if err := p.store.DeleteObject(context.Background(), key); err != nil {
+			return nil, err
+		}
+	}
+	return fs.ReadDir(p.FS, name)
+}
+
+// A listing that a concurrent delete overtakes passes over the directory the delete pruned, as WalkObjects
+// does: a deletePrefix listing a project while the retention sweep deletes one of its captures must not
+// fail because the sweep removed a directory the listing was about to read.
+func TestFilesystemListObjectsPassesOverADirectoryAConcurrentDeletePrunes(t *testing.T) {
+	store, _ := newPruneStore(t)
+	for _, key := range []string{"a/b/c/x", "a/d/y"} {
+		putBytes(t, store, key)
+	}
+	fsys := pruningFS{FS: store.root.FS(), store: store, delete: map[string]string{"a/b": "a/b/c/x"}}
+	listed, err := listObjects(context.Background(), fsys, ".", "")
+	if err != nil {
+		t.Fatalf("a listing overtaken by a delete failed: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Key != "a/d/y" {
+		t.Fatalf("listed %v, want only a/d/y", listed)
+	}
 }
