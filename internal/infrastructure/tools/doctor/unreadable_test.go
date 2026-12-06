@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -225,5 +227,89 @@ func TestProbeSCAGapAndAnUnreadableDirectoryKeepBothAdvices(t *testing.T) {
 		!strings.Contains(got.Reason, "1 directory could not be read (first: src/private)") ||
 		!strings.Contains(got.NextStep, "Commit a lockfile") || !strings.Contains(got.NextStep, "Also make the unreadable directories readable") {
 		t.Fatalf("sca = %+v, want the lockfile gap with the unreadable directory's reason and advice", got)
+	}
+}
+
+// Each in-process scanner skips its own directory names, so an unreadable directory leaves partial exactly the
+// dimensions whose scanner reads it. A scan of the same tree misses the files there: the secret engine reports
+// partial coverage, and code-quality analysis fails.
+func TestProbeUnreadableDirectoryLeavesPartialEveryScannerThatReadsIt(t *testing.T) {
+	tests := []struct {
+		dir                                  string
+		sast, secret, misconfig, codeQuality bool // whether that scanner reads dir
+	}{
+		{dir: "src/private", sast: true, secret: true, misconfig: true, codeQuality: true},
+		{dir: "dist/locked"},
+		{dir: "coverage/private", sast: true, secret: true, misconfig: true, codeQuality: true},
+		{dir: ".gradle/private", sast: true, codeQuality: true},
+		{dir: "bin/private", sast: true, codeQuality: true},
+		{dir: ".terraform/private", sast: true, misconfig: true, codeQuality: true},
+		{dir: ".tox/private", secret: true, misconfig: true},
+		{dir: "third_party/private", secret: true, misconfig: true, codeQuality: true},
+		{dir: "src/bin/private", sast: true, codeQuality: true},
+		{dir: "pkg/x/third_party/y", secret: true, misconfig: true, codeQuality: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.dir, func(t *testing.T) {
+			failReads(t, map[string]error{tc.dir: fs.ErrPermission})
+			files := lockedApp()
+			files[tc.dir+"/x.go"] = "package x\n"
+			// No sidecar, on every platform: code quality is partial for that alone, and only its reason
+			// shows whether the unreadable directory counted.
+			rep, err := probeTreeResult(t, files, Options{SidecarPath: filepath.Join(t.TempDir(), "missing-synapse-ast")})
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			for name, reads := range map[string]bool{"sast": tc.sast, "secret": tc.secret, "misconfig": tc.misconfig, "code-quality": tc.codeQuality} {
+				got := dimension(rep, name)
+				named := strings.Contains(got.Reason, "could not be read (first: "+tc.dir+")")
+				switch {
+				case reads && (got.Status != StatusPartial || !named || !strings.Contains(got.NextStep, "readable")):
+					t.Errorf("%s = %+v, want partial naming %s with a next step", name, got, tc.dir)
+				case !reads && (named || name != "code-quality" && got.Status != StatusFull):
+					t.Errorf("%s = %+v, want it unaffected: the scanner skips %s", name, got, tc.dir)
+				}
+			}
+		})
+	}
+}
+
+// With the sidecar, code quality is full until a directory its analysis reads cannot be read.
+func TestProbeUnreadableDirectoryLeavesCodeQualityPartialWithTheSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("doctor accepts a sidecar path only with an execute bit, which Windows does not report")
+	}
+	sidecar := filepath.Join(t.TempDir(), "synapse-ast")
+	if err := os.WriteFile(sidecar, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := dimension(probeTree(t, lockedApp(), Options{SidecarPath: sidecar}), "code-quality"); got.Status != StatusFull {
+		t.Fatalf("code-quality = %+v, want full with the sidecar and every directory readable", got)
+	}
+	failReads(t, map[string]error{"src/private": fs.ErrPermission})
+	rep, err := probeTreeResult(t, lockedApp(), Options{SidecarPath: sidecar})
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	got := dimension(rep, "code-quality")
+	if got.Status != StatusPartial || !strings.Contains(got.Reason, "synapse-ast sidecar was found") ||
+		!strings.Contains(got.Reason, "1 directory code-quality analysis reads could not be read (first: src/private)") ||
+		got.NextStep != "Make the unreadable directories readable, or run doctor as a user that can read them." {
+		t.Fatalf("code-quality = %+v, want partial naming src/private", got)
+	}
+}
+
+// Without the sidecar, code quality keeps the sidecar's reason and advice and gains the unreadable directory's.
+func TestProbeCodeQualityKeepsTheSidecarAdviceBesideAnUnreadableDirectory(t *testing.T) {
+	failReads(t, map[string]error{"src/private": fs.ErrPermission})
+	rep, err := probeTreeResult(t, lockedApp(), Options{SidecarPath: filepath.Join(t.TempDir(), "missing-synapse-ast")})
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	got := dimension(rep, "code-quality")
+	if got.Status != StatusPartial || !strings.Contains(got.Reason, "synapse-ast sidecar was not found") ||
+		!strings.Contains(got.Reason, "1 directory code-quality analysis reads could not be read (first: src/private)") ||
+		!strings.Contains(got.NextStep, "SYNAPSE_AST_BIN") || !strings.Contains(got.NextStep, "Also make the unreadable directories readable") {
+		t.Fatalf("code-quality = %+v, want the sidecar gap with the unreadable directory's reason and advice", got)
 	}
 }

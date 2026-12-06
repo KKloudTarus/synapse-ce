@@ -21,7 +21,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   report) and says what it could not search:
   - SCA readiness is partial wherever the directory is, build output included, since the scan's
     dependency inventory fails on it;
-  - misconfig readiness is partial when the misconfig scanner reads the directory;
+  - SAST, secret, misconfig and code-quality readiness is partial when that scanner reads the
+    directory: a scan of the same tree reports secret coverage partial, and code-quality analysis fails;
   - a tree with no dependency manifest and an unreadable directory is partial, not unavailable.
 
   A target that cannot be read at all still fails.

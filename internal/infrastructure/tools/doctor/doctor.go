@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ast"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/misconfig"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/sast"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/secretscan"
 )
 
 const (
@@ -66,10 +69,12 @@ type Inventory struct {
 	UnreadableTotal int      `json:"unreadable_total,omitempty"`
 	helmInput       bool
 	kustomizeInput  bool
-	// unreadableRender is the count of the unreadable directories the misconfig scanner reads,
-	// unreadableRenderFirst the first of them.
-	unreadableRender      int
-	unreadableRenderFirst string
+	// The unreadable directories each in-process scanner reads: misconfig (render inputs), SAST, secrets and
+	// code quality. Each scanner skips its own directory names, so one gap can matter to some and not others.
+	unreadableRender  dirGap
+	unreadableSAST    dirGap
+	unreadableSecret  dirGap
+	unreadableQuality dirGap
 	// sourceTruncated is Truncated for the source tree alone, walked before build output: manifests and
 	// languages there may be missing.
 	sourceTruncated bool
@@ -318,10 +323,12 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	exhausted := false               // the entry or file budget ran out
 	walkTruncated := false           // the current WalkDir call truncated
 	var (
-		unreadable            []string // the first maxUnreadablePaths directories that could not be read
-		unreadableTotal       int
-		unreadableRender      int
-		unreadableRenderFirst string
+		unreadable        []string // the first maxUnreadablePaths directories that could not be read
+		unreadableTotal   int
+		unreadableRender  dirGap
+		unreadableSAST    dirGap
+		unreadableSecret  dirGap
+		unreadableQuality dirGap
 	)
 	// visit walks the source tree when buildOutput is false, deferring every build output directory it meets,
 	// and one deferred directory when it is true. Languages are counted in the source tree only, render inputs
@@ -347,10 +354,16 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 					unreadable = append(unreadable, rel)
 				}
 				if misconfigReads(rel) {
-					if unreadableRender == 0 {
-						unreadableRenderFirst = rel
-					}
-					unreadableRender++
+					unreadableRender.add(rel)
+				}
+				if readsDir(rel, sast.SkipDir) {
+					unreadableSAST.add(rel)
+				}
+				if readsDir(rel, secretscan.SkipDir) {
+					unreadableSecret.add(rel)
+				}
+				if readsDir(rel, codeanalysis.SkipDir) {
+					unreadableQuality.add(rel)
 				}
 				return nil
 			}
@@ -480,7 +493,8 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	sort.Strings(unreadable)
 	return Inventory{
 		Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, renderTruncated: renderTruncated,
-		Unreadable: unreadable, UnreadableTotal: unreadableTotal, unreadableRender: unreadableRender, unreadableRenderFirst: unreadableRenderFirst,
+		Unreadable: unreadable, UnreadableTotal: unreadableTotal, unreadableRender: unreadableRender,
+		unreadableSAST: unreadableSAST, unreadableSecret: unreadableSecret, unreadableQuality: unreadableQuality,
 		helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun,
 	}, nil
 }
@@ -542,12 +556,17 @@ func buildOutputDir(name string) bool {
 // misconfigReads reports whether the misconfig scanner reads files in dir, a directory relative to the scan
 // root: it skips a directory by name at any depth below the root. Doctor prunes ownsbom.SkipDir before
 // this applies, so .vscode, .hg and .svn, which the scanner reads, are never searched; they hold no charts.
-func misconfigReads(dir string) bool {
+func misconfigReads(dir string) bool { return readsDir(dir, misconfig.SkipDir) }
+
+// readsDir reports whether a scanner that skips the directory names skip matches, at any depth below the scan
+// root, reads files in dir, a directory relative to that root. Doctor prunes ownsbom.SkipDir first, so it never
+// sees an unreadable directory under .vscode, .hg or .svn, which the SAST and secret scanners read.
+func readsDir(dir string, skip func(string) bool) bool {
 	if dir == "." || dir == "" {
 		return true
 	}
 	for _, segment := range strings.Split(filepath.ToSlash(dir), "/") {
-		if misconfig.SkipDir(segment) {
+		if skip(segment) {
 			return false
 		}
 	}
@@ -597,10 +616,23 @@ func languageFor(name string) string {
 func readiness(inv Inventory, tools []ToolProbe) []DimensionReadiness {
 	return []DimensionReadiness{
 		scaReadiness(inv, tools),
-		{Dimension: "sast", Status: StatusFull, Reason: "pure-Go source analysis does not require external setup"},
-		{Dimension: "secret", Status: StatusFull, Reason: "secret scanning runs in-process without external setup"},
+		inProcessReadiness("sast", "pure-Go source analysis does not require external setup", inv.unreadableSAST, "the SAST analyzer"),
+		inProcessReadiness("secret", "secret scanning runs in-process without external setup", inv.unreadableSecret, "the secret scanner"),
 		misconfigReadiness(inv, tools),
-		codeQualityReadiness(tools),
+		codeQualityReadiness(inv, tools),
+	}
+}
+
+// inProcessReadiness is full for a scanner that needs no external setup, unless a directory it reads could not
+// be read: the scan skips that directory and misses its files.
+func inProcessReadiness(dimension, reason string, gap dirGap, reader string) DimensionReadiness {
+	if gap.count == 0 {
+		return DimensionReadiness{Dimension: dimension, Status: StatusFull, Reason: reason}
+	}
+	return DimensionReadiness{
+		Dimension: dimension, Status: StatusPartial,
+		Reason:   reason + "; " + gap.note(reader) + ", so files there will not be scanned",
+		NextStep: capitalize(unreadableNextStep),
 	}
 }
 
@@ -619,8 +651,8 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 			reason += "; target inventory was truncated and other requirements may be undiscovered"
 			next += " Also run doctor on a smaller target tree."
 		}
-		if inv.unreadableRender > 0 {
-			reason += "; " + renderUnreadableNote(inv)
+		if inv.unreadableRender.count > 0 {
+			reason += "; " + inv.unreadableRender.note("the misconfig scanner")
 			next += " Also " + unreadableNextStep
 		}
 		return DimensionReadiness{
@@ -628,14 +660,14 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 			Reason: reason, NextStep: next,
 		}
 	}
-	if inv.renderTruncated || inv.unreadableRender > 0 {
+	if inv.renderTruncated || inv.unreadableRender.count > 0 {
 		var reasons, steps []string
 		if inv.renderTruncated {
 			reasons = append(reasons, "target inventory was truncated; renderer requirements may be undiscovered")
 			steps = append(steps, "Run doctor on a smaller target tree.")
 		}
-		if inv.unreadableRender > 0 {
-			reasons = append(reasons, renderUnreadableNote(inv)+", so render inputs there were not searched")
+		if inv.unreadableRender.count > 0 {
+			reasons = append(reasons, inv.unreadableRender.note("the misconfig scanner")+", so render inputs there were not searched")
 			steps = append(steps, capitalize(unreadableNextStep))
 		}
 		return DimensionReadiness{
@@ -659,10 +691,23 @@ func directories(n int) string {
 	return fmt.Sprintf("%d directories", n)
 }
 
-// renderUnreadableNote names the unreadable directories the misconfig scanner reads, as doctor looks for
-// render inputs in no others.
-func renderUnreadableNote(inv Inventory) string {
-	return fmt.Sprintf("%s the misconfig scanner reads could not be read (first: %s)", directories(inv.unreadableRender), inv.unreadableRenderFirst)
+// dirGap counts the unreadable directories one scanner reads and keeps the first met.
+type dirGap struct {
+	count int
+	first string
+}
+
+func (g *dirGap) add(rel string) {
+	if g.count == 0 {
+		g.first = rel
+	}
+	g.count++
+}
+
+// note names the gap for reader, the scanner that reads those directories:
+// "1 directory the secret scanner reads could not be read (first: src/private)".
+func (g dirGap) note(reader string) string {
+	return fmt.Sprintf("%s %s reads could not be read (first: %s)", directories(g.count), reader, g.first)
 }
 
 // scaUnreadableNote names the unreadable directories, whichever walk met them.
@@ -817,20 +862,32 @@ func toolGap(tools []ToolProbe, tool, reason, missingStep string) *DimensionRead
 	return &DimensionReadiness{Dimension: "sca", Status: StatusPartial, Reason: reason + " and " + tool + " is not on PATH", NextStep: missingStep}
 }
 
-func codeQualityReadiness(tools []ToolProbe) DimensionReadiness {
-	if foundTool(tools, "synapse-ast") {
-		return DimensionReadiness{
-			Dimension: "code-quality",
-			Status:    StatusFull,
-			Reason:    "synapse-ast sidecar was found for complexity and deeper bug detection",
-		}
-	}
-	return DimensionReadiness{
+// codeQualityReadiness is about the synapse-ast sidecar, and partial as well when a directory code-quality
+// analysis reads could not be read: the analysis fails on it.
+func codeQualityReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
+	r := DimensionReadiness{
 		Dimension: "code-quality",
 		Status:    StatusPartial,
 		Reason:    "synapse-ast sidecar was not found; complexity and deeper bug detection will be limited",
 		NextStep:  "Ship synapse-ast next to synapse-cli or set SYNAPSE_AST_BIN.",
 	}
+	if foundTool(tools, "synapse-ast") {
+		r = DimensionReadiness{
+			Dimension: "code-quality",
+			Status:    StatusFull,
+			Reason:    "synapse-ast sidecar was found for complexity and deeper bug detection",
+		}
+	}
+	if gap := inv.unreadableQuality; gap.count > 0 {
+		r.Status = StatusPartial
+		r.Reason += "; " + gap.note("code-quality analysis") + ", so files there will not be analyzed"
+		if r.NextStep == "" {
+			r.NextStep = capitalize(unreadableNextStep)
+		} else {
+			r.NextStep += " Also " + unreadableNextStep
+		}
+	}
+	return r
 }
 
 func markerSet(markers []MarkerHit) map[string]bool {

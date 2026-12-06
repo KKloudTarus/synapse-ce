@@ -220,7 +220,10 @@ Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gra
   inventory lists it (`unreadable` in `--json`, the first 20, with `unreadable_total`), and the
   text report prints it. It makes SCA readiness partial wherever it is, build output included:
   the scan's dependency inventory reads build output too and fails on a directory it cannot read.
-  It makes misconfig readiness partial when the misconfig scanner reads that directory. If the
+  It makes SAST, secret, misconfig and code-quality readiness partial when that scanner reads the
+  directory. Each scanner skips its own directory names: all four skip `dist`, and the secret and
+  misconfig scanners also skip `bin`. Doctor does not look in `.vscode`, `.hg` or `.svn`, which
+  the SAST and secret scanners read, so it does not report an unreadable directory there. If the
   target itself cannot be read, doctor still fails. A scan of the same tree completes and reports
   itself incomplete.
 
