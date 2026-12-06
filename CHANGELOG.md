@@ -61,6 +61,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   empties and each parent left empty, never the root. An upload that has just made a directory makes
   it again if a delete removed it first, up to ten attempts with a short wait, so uploads and deletes in
   one directory do not fail each other.
+- **An import through an npm alias is matched to the version its own lockfile entry records.** When one
+  importer installs a package under its own name and again under an alias (`"ms": "2.0.0"` and
+  `"msalias": "npm:ms@2.1.3"`), `import "msalias"` was given the version of the plain `ms`, 2.0.0, because
+  the lockfile was asked about the alias target's name. The alias is now looked up by its own key in the
+  importer that declares it, and only when that entry installs the declared package. `package-lock.json`
+  records that, so the import resolves to 2.1.3. The pnpm and Yarn readers record nothing for an alias, so
+  there the import is reported as ambiguous, where it used to resolve to the wrong version without any
+  signal.
 
 ### Removed
 
