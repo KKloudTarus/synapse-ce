@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -191,5 +192,28 @@ func TestIngestRefusesEveryBatchWithoutAnEngagementCheck(t *testing.T) {
 	}
 	if len(h.chain.kinds()) != 0 || len(chain.kinds()) != 0 {
 		t.Fatal("sealed without the engagement check")
+	}
+}
+
+// The reconciliation pass of a batch also repairs older pending detections of the engagement, which other
+// agents may have sent. When one of those fails, the error that reaches the batch's agent is marked
+// internal, so the HTTP layer answers a generic 500 instead of a 4xx carrying the other detection's cause
+// (#1825). In process the cause is kept.
+func TestIngestV2ReturnsAnotherDetectionsReconcileFailureAsInternal(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	foreign := fmt.Errorf("%w: telemetry of agent:2 is not readable", shared.ErrForbidden)
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": foreign})
+
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
+	_, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	var internal interface{ InternalOnly() }
+	if !errors.As(err, &internal) {
+		t.Fatalf("err = %v, want it marked internal", err)
+	}
+	if !errors.Is(err, foreign) {
+		t.Fatalf("err = %v, want the cause kept for in-process callers", err)
+	}
+	if got := f.status(t, "eng-1", "d-b"); got != detectionprovenance.StatusComplete {
+		t.Fatalf("d-b = %s, want complete despite d-a's failure", got)
 	}
 }

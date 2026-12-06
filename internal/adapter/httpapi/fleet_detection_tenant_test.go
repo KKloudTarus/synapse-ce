@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,7 +18,33 @@ import (
 	detectledger "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetagentuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetwork"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
+
+// agentTelemetry leaves every detection pending until failing names an agent; that agent's telemetry
+// then fails to resolve with an error that names it, and every other agent's resolves as durable.
+type agentTelemetry struct {
+	mu      sync.Mutex
+	failing shared.ID
+}
+
+func (r *agentTelemetry) ResolveTelemetryReferences(_ context.Context, agentID, _ shared.ID, _ string, _ []fleetagent.TelemetryReference) (ports.TelemetryReferenceStatus, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.failing.IsZero():
+		return ports.TelemetryReferencesMissing, nil
+	case agentID == r.failing:
+		return "", fmt.Errorf("%w: telemetry of agent %s is not readable", shared.ErrForbidden, agentID)
+	}
+	return ports.TelemetryReferencesDurable, nil
+}
+
+func (r *agentTelemetry) failFor(agentID shared.ID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failing = agentID
+}
 
 // multiKeyResolver resolves the detection key of every agent registered in it.
 type multiKeyResolver struct {
@@ -49,6 +76,56 @@ func (r *multiKeyResolver) register(t *testing.T, agentID shared.ID) (string, ed
 	defer r.mu.Unlock()
 	r.keys[agentID] = key
 	return key.KeyID, priv
+}
+
+// The reconciliation pass a batch triggers also repairs the other agents' pending detections of the
+// engagement. When one of those fails, the agent that sent the batch must not receive that failure as a
+// 4xx: the message names the other agent, and the shipper treats a 403 as a rejected signing key and a
+// 4xx as terminal for its own batch (#1825). It gets a retryable 5xx with a generic body.
+func TestIngestDetectionsHidesAnotherAgentsReconcileFailure(t *testing.T) {
+	agentSvc, err := fleetagentuc.NewService(memory.NewFleetAgentStore(), ftAudit{}, ftClock{}, &ftIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := worksign.New([]byte("0123456789012345678901234567890123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workSvc, err := fleetwork.NewService(memory.NewWorkOrderStore(), signer, ftAudit{}, ftClock{}, &ftIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	telemetry := &agentTelemetry{}
+	keys := &multiKeyResolver{keys: map[shared.ID]fleetagent.AgentSigningKey{}}
+	detSvc, err := detectledger.NewServiceWithProvenance(memory.NewDetectionRecordStore(), memory.NewDetectionProvenanceStore(), telemetry, fakeDetChain{}, keys, ftAudit{}, ftClock{}, &ftIDs{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detSvc.SetEngagementOwnership(detectionEngagements(t, "default", "eng-1"))
+	rt := &Router{log: discardLog()}
+	rt.SetFleet(agentSvc, workSvc, func() time.Time { return time.Now().UTC() }, "")
+	rt.SetFleetDetectionIngest(detSvc)
+	h := rt.fleet.handler()
+
+	tokenA, agentA := enrolAgent(t, h, agentSvc)
+	tokenB, agentB := enrolAgent(t, h, agentSvc)
+	keyA, privA := keys.register(t, agentA)
+	keyB, privB := keys.register(t, agentB)
+
+	// Agent B's detection is admitted and stays pending: its telemetry has not arrived.
+	bodyB := signedDetectionBodyFor(t, agentB, "eng-1", keyB, privB, 1)
+	if w := fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", tokenB, bodyB, true); w.Code != http.StatusOK {
+		t.Fatalf("agent B's own batch: %d %s", w.Code, w.Body.String())
+	}
+
+	telemetry.failFor(agentB)
+	w := fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", tokenA, signedDetectionBodyFor(t, agentA, "eng-1", keyA, privA, 1), true)
+	if w.Code < 500 {
+		t.Errorf("another agent's reconcile failure reached agent A as %d %s, want a retryable 5xx", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), agentB.String()) {
+		t.Errorf("agent A's response names agent B: %s", w.Body.String())
+	}
 }
 
 // detectionEngagements is an engagement repository holding the given visible engagements of one tenant.

@@ -152,6 +152,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose `SYNAPSE_DETECTION_ENGAGEMENT_ID` names an engagement outside its tenant now gets `403` on every
   batch; its shipper rotates the signing key once and then stops the detection lane. Set it to an
   engagement of the agent's tenant. A check that fails answers a retryable `500` with a generic body.
+- **A reconciliation failure of another agent's detection no longer reaches the agent as a 4xx on
+  `POST /api/v1/fleet/detections` (#1825).** A v2 batch runs its engagement's reconciliation pass, which
+  also repairs the pending detections other agents sent. A failure there came back to the sending agent
+  with its status and message, which could name the other agent, and the shipper read a `403` as a
+  rejected signing key. The agent now gets a retryable `500` with a generic body, and the server logs the
+  cause.
 
 ## [0.5.0] - 2026-12-01
 

@@ -529,7 +529,7 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 	}
 	if reconcileErr != nil {
 		s.correlateAfterIngest(ctx, batch.AgentID.String(), batch.EngagementID, &result)
-		return result, reconcileErr
+		return result, internalError{op: "reconcile pending detections", cause: reconcileErr}
 	}
 	if err := s.recordAuditOnce(ctx, "detection.v2_batch_reconciled", batch.AgentID.String(),
 		detectionBatchAuditKey("detection.v2_batch_reconciled", batch.AgentID, batch.EngagementID, batch.Sequence), map[string]string{
