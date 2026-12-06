@@ -197,8 +197,17 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	count := 0         // config files actually scanned
 	walked := 0        // total tree entries visited
 	truncated := false // set when a cap stopped the walk, so the caller never reads a bounded scan as complete
+	// unreadable names what the walk would have read and could not: a directory it could not list, or a
+	// configuration file it could not open. Nothing there was evaluated, so the report has to say where.
+	var unreadable ports.UnreadablePaths
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path == root {
+				return fmt.Errorf("walk root: %w", err)
+			}
+			// Skip it and scan the rest of the tree. Directories the scanner skips by name never get here,
+			// since WalkDir asks before it reads them.
+			unreadable.Add(relUnder(root, path))
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -249,11 +258,19 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		}
 		count++
 		info, e := d.Info()
-		if e != nil || info.Size() == 0 || info.Size() > maxFileBytes {
+		if e != nil {
+			unreadable.Add(relUnder(root, path))
+			return nil
+		}
+		if info.Size() == 0 || info.Size() > maxFileBytes {
 			return nil
 		}
 		data, e := os.ReadFile(path)
-		if e != nil || isBinary(data) {
+		if e != nil {
+			unreadable.Add(relUnder(root, path))
+			return nil
+		}
+		if isBinary(data) {
 			return nil
 		}
 		rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(path, root), string(os.PathSeparator)))
@@ -360,7 +377,17 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		UnresolvedInputs:   tfUnresolved,
 		UnassessedInputs:   unassessed,
 		UnassessedReasons:  unassessedReasons,
+		Unreadable:         unreadable,
 	}, nil
+}
+
+// relUnder is path relative to root for a report, or path itself when it does not sit under root.
+func relUnder(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return rel
 }
 
 // isTFVarsName recognises a Terraform variable-values file in either syntax (*.tfvars, *.tfvars.json). Its
