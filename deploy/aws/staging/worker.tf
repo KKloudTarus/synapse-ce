@@ -255,6 +255,41 @@ locals {
   worker_asg_name            = "${local.prefix}-execution-worker"
   worker_launch_hook_name    = "${local.prefix}-worker-launch-gate"
   worker_terminate_hook_name = "${local.prefix}-worker-drain"
+
+  # The group's ARN carries an id that exists only once the group does. The health and lifecycle
+  # policies name the group by its name instead, so they exist before its first instance launches.
+  worker_asg_arn = "arn:${data.aws_partition.current.partition}:autoscaling:${var.aws_region}:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.worker_asg_name}"
+
+  # One definition per hook, used twice: the group creates both hooks before its first instance
+  # (initial_lifecycle_hook), and the aws_autoscaling_lifecycle_hook resources below keep them in step
+  # afterwards, which initial_lifecycle_hook cannot do on a group that exists.
+  worker_lifecycle_hooks = {
+    # Launch hook (#1559 section 5, AC14). A new instance stays in Pending:Wait until
+    # synapse-asg-lifecycle completes this hook, which it does only after the worker's launch gate
+    # passed. The timeout covers one worker start at its slowest: the 600s database wait and a 120s
+    # attempt, the same for the object store, the 180s gate, and 300s for boot, the runtime secret and
+    # the sandbox conformance unit. A host whose gate never passes is abandoned (terminated), and an
+    # instance refresh, which needs 100% healthy capacity, keeps the old host meanwhile.
+    launch = {
+      name                 = local.worker_launch_hook_name
+      lifecycle_transition = "autoscaling:EC2_INSTANCE_LAUNCHING"
+      heartbeat_timeout    = 1920
+      default_result       = "ABANDON"
+    }
+    # Termination hook (#1559 section 5, AC13). synapse-asg-lifecycle sees the Terminated target state
+    # within 5s, stops the worker (drain D=60s plus cleanup C=20s, 85s deadline, SIGKILL at
+    # TimeoutStopSec=90s), waits up to 105s for the unit to be inactive and then completes the hook. It
+    # never records a heartbeat, so no run outlives its deadline; at the timeout the default result
+    # CONTINUE lets the termination proceed and lease expiry recovers whatever the host left behind.
+    # T_hook > T_stop > D + C: 240s > 90s > 80s. deploy/aws/staging/tests/static.sh checks the chain
+    # against the shipped files.
+    terminate = {
+      name                 = local.worker_terminate_hook_name
+      lifecycle_transition = "autoscaling:EC2_INSTANCE_TERMINATING"
+      heartbeat_timeout    = 240
+      default_result       = "CONTINUE"
+    }
+  }
 }
 
 resource "aws_launch_template" "worker" {
@@ -375,32 +410,52 @@ resource "aws_autoscaling_group" "worker" {
       propagate_at_launch = true
     }
   }
+
+  # Both hooks exist before the first instance launches (#1816). With initial hooks the provider creates
+  # the group at size 0, puts the hooks, and only then sets its capacity, so the first host waits in
+  # Pending:Wait for its launch gate like every later one, and wait_for_capacity_timeout holds the apply
+  # until the gate passed.
+  dynamic "initial_lifecycle_hook" {
+    for_each = local.worker_lifecycle_hooks
+    content {
+      name                 = initial_lifecycle_hook.value.name
+      lifecycle_transition = initial_lifecycle_hook.value.lifecycle_transition
+      heartbeat_timeout    = initial_lifecycle_hook.value.heartbeat_timeout
+      default_result       = initial_lifecycle_hook.value.default_result
+    }
+  }
+
+  # The first host completes its launch hook, reads the runtime secret and may report itself, so the role
+  # holds those permissions before the group exists. Without this order the create would wait for capacity
+  # that the agent cannot acknowledge until the hook times out.
+  depends_on = [
+    aws_iam_role_policy.worker_runtime,
+    aws_iam_role_policy.worker_health,
+    aws_iam_role_policy.worker_lifecycle,
+  ]
+
+  lifecycle {
+    # initial_lifecycle_hook forces a new group on any change, and the provider never reads it back. A
+    # stack created before it would otherwise replace its group, every host at once; the hook resources
+    # below carry each later change instead.
+    ignore_changes = [initial_lifecycle_hook]
+  }
 }
 
-# Launch hook (#1559 section 5, AC14). A new instance stays in Pending:Wait until synapse-asg-lifecycle
-# completes this hook, which it does only after the worker's launch gate passed. The timeout covers one
-# worker start at its slowest: the 600s database wait and a 120s attempt, the same for the object store,
-# the 180s gate, and 300s for boot, the runtime secret and the sandbox conformance unit. A host whose gate
-# never passes is abandoned (terminated), and an instance refresh, which needs 100% healthy capacity, keeps
-# the old host meanwhile.
+# PutLifecycleHook creates or updates, so on a new stack these adopt the hooks the group created; on a
+# stack that exists they apply every later change to the hook settings.
 resource "aws_autoscaling_lifecycle_hook" "worker_launch" {
-  name                   = local.worker_launch_hook_name
+  name                   = local.worker_lifecycle_hooks.launch.name
   autoscaling_group_name = aws_autoscaling_group.worker.name
-  lifecycle_transition   = "autoscaling:EC2_INSTANCE_LAUNCHING"
-  heartbeat_timeout      = 1920
-  default_result         = "ABANDON"
+  lifecycle_transition   = local.worker_lifecycle_hooks.launch.lifecycle_transition
+  heartbeat_timeout      = local.worker_lifecycle_hooks.launch.heartbeat_timeout
+  default_result         = local.worker_lifecycle_hooks.launch.default_result
 }
 
-# Termination hook (#1559 section 5, AC13). synapse-asg-lifecycle sees the Terminated target state within
-# 5s, stops the worker (drain D=60s plus cleanup C=20s, 85s deadline, SIGKILL at TimeoutStopSec=90s),
-# waits up to 105s for the unit to be inactive and then completes the hook. It never records a heartbeat,
-# so no run outlives its deadline; at the timeout the default result CONTINUE lets the termination proceed
-# and lease expiry recovers whatever the host left behind. T_hook > T_stop > D + C:
-# 240s > 90s > 80s. deploy/aws/staging/tests/static.sh checks the chain against the shipped files.
 resource "aws_autoscaling_lifecycle_hook" "worker_terminate" {
-  name                   = local.worker_terminate_hook_name
+  name                   = local.worker_lifecycle_hooks.terminate.name
   autoscaling_group_name = aws_autoscaling_group.worker.name
-  lifecycle_transition   = "autoscaling:EC2_INSTANCE_TERMINATING"
-  heartbeat_timeout      = 240
-  default_result         = "CONTINUE"
+  lifecycle_transition   = local.worker_lifecycle_hooks.terminate.lifecycle_transition
+  heartbeat_timeout      = local.worker_lifecycle_hooks.terminate.heartbeat_timeout
+  default_result         = local.worker_lifecycle_hooks.terminate.default_result
 }
