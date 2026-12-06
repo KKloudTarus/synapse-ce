@@ -69,6 +69,10 @@ var skipDirs = map[string]bool{
 	"bower_components": true, "third_party": true, "thirdparty": true, "third-party": true,
 }
 
+// SkipDir reports whether the analyzer skips a directory with this name below the scan root, so a
+// preflight can tell which unreadable directories hide source the analyzer would read.
+func SkipDir(name string) bool { return skipDirs[name] }
+
 // assetDirs hold BOTH first-party source and vendored/bundled web assets: a Rails app/assets, a
 // Django static/, a Next.js public/. Skipping the directory outright would drop real first-party
 // code (Ruby helpers under app/assets, Python under static/), so the skip is narrowed twice: to

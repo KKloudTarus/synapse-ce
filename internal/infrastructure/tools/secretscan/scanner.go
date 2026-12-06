@@ -110,8 +110,7 @@ func New() *Scanner {
 			`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
 			`(?i)^(insert|todo|fixme)`,
 		}),
-		skipDirs: set(".git", "node_modules", "vendor", "dist", "build", "target", ".idea",
-			".gradle", ".venv", "venv", "__pycache__", ".terraform", "bin"),
+		skipDirs: defaultSkipDirs,
 		// .zip/.gz/.tar/.jar/.war are NOT skipped: they are routed to the bounded archive scanner (archive.go).
 		skipExt: set(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf",
 			".class", ".exe", ".so", ".dll", ".dylib", ".woff", ".woff2",
@@ -119,6 +118,15 @@ func New() *Scanner {
 		openAndRead: openAndReadRegular,
 	}
 }
+
+// defaultSkipDirs are the directories the scanner never descends into below the scan root. It is never
+// modified.
+var defaultSkipDirs = set(".git", "node_modules", "vendor", "dist", "build", "target", ".idea",
+	".gradle", ".venv", "venv", "__pycache__", ".terraform", "bin")
+
+// SkipDir reports whether the scanner skips a directory with this name below the scan root, so a
+// preflight can tell which unreadable directories hide files the scanner would read.
+func SkipDir(name string) bool { return defaultSkipDirs[name] }
 
 // Name identifies the source on findings.
 func (s *Scanner) Name() string { return "synapse-secret-scan" }

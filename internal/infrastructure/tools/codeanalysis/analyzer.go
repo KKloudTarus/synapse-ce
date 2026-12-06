@@ -55,6 +55,10 @@ var skipDirs = map[string]bool{
 	".vscode": true, ".tox": true, ".hg": true, ".svn": true,
 }
 
+// SkipDir reports whether the analyzer skips a directory with this name below the analysis root, so a
+// preflight can tell which unreadable directories hide source the analyzer would read.
+func SkipDir(name string) bool { return skipDirs[name] }
+
 type Analyzer struct{ rules []rule }
 
 func New() *Analyzer { return &Analyzer{rules: builtinRules()} }
