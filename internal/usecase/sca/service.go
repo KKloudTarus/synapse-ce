@@ -4559,6 +4559,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				var misReport ports.MisconfigScanReport
 				misReport, merr = reporter.ScanConfigsReport(ctx, ws.Dir)
 				misRaws = misReport.Findings
+				if misReport.Unreadable.Total > 0 {
+					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
+					result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the infrastructure-as-code scan", misReport.Unreadable,
+						"configuration there was not evaluated and its findings are a lower bound"))
+				}
 				if misReport.Truncated {
 					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
 					result.SourceWarnings = append(result.SourceWarnings,
@@ -4644,6 +4649,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						}
 						result.SourceWarnings = append(result.SourceWarnings, warning)
 					}
+					if rootfsReport.Unreadable.Total > 0 {
+						result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the image-filesystem infrastructure-as-code scan", rootfsReport.Unreadable,
+							"configuration there was not evaluated and its findings are a lower bound"))
+					}
 					if n := len(rootfsReport.UnresolvedInputs); n > 0 {
 						shown := rootfsReport.UnresolvedInputs
 						if len(shown) > maxUnresolvedInputsReported {
@@ -4660,7 +4669,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						if errors.Is(rerr, context.Canceled) {
 							return result, rerr
 						}
-					case rootfsReport.Truncated || rootfsReport.UnrenderedCharts > 0:
+					case rootfsReport.Truncated || rootfsReport.UnrenderedCharts > 0 || rootfsReport.Unreadable.Total > 0:
 						result.mergeEnginePass("iac", scanrun.EngineCompleted, scanrun.CoveragePartial, scanrun.ReasonTruncated, counts)
 					case rootfsReport.UnassessedInputs > 0:
 						result.mergeEnginePass("iac", scanrun.EngineCompleted, scanrun.CoveragePartial, scanrun.ReasonAnalysisIncomplete, counts)

@@ -2533,6 +2533,9 @@ type MisconfigScanReport struct {
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to
 	// enable rather than only that something was skipped.
 	UnassessedReasons []string
+	// Unreadable names the directories and files below the root the scanner would have read but could not.
+	// Configuration there was never evaluated, so a non-zero total makes the findings a lower bound.
+	Unreadable UnreadablePaths
 }
 
 // MisconfigReporter is the reporting form of MisconfigScanner: it returns the same findings plus what the

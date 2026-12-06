@@ -13,6 +13,16 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+type reportingMisconfig struct{ report ports.MisconfigScanReport }
+
+func (reportingMisconfig) Name() string { return "reporting-misconfig" }
+func (s reportingMisconfig) ScanConfigs(context.Context, string) ([]ports.MisconfigRawFinding, error) {
+	return s.report.Findings, nil
+}
+func (s reportingMisconfig) ScanConfigsReport(context.Context, string) (ports.MisconfigScanReport, error) {
+	return s.report, nil
+}
+
 // unreadableGap is what an engine reports after a walk that could not read three paths: it names the first
 // two (a real report names up to ports.MaxUnreadablePaths) and counts all three.
 var unreadableGap = ports.UnreadablePaths{Paths: []string{"k8s/private", "src/private"}, Total: 3}
@@ -35,6 +45,13 @@ func TestUnreadablePathsMakeEnginePartialAndNameThem(t *testing.T) {
 					Findings:   []ports.SASTRawFinding{{File: "src/app.py", Line: 3, RuleID: "weak-hash-md5", Title: "MD5", Severity: shared.SeverityHigh}},
 					Unreadable: gap, EntryCap: 1_000_000, SourceBudget: 64 << 20,
 				}})
+			},
+		},
+		{
+			engine:  "iac",
+			warning: "the infrastructure-as-code scan could not read 3 path(s)",
+			setup: func(s *Service, gap ports.UnreadablePaths) {
+				s.SetMisconfigScanner(reportingMisconfig{report: ports.MisconfigScanReport{Unreadable: gap}})
 			},
 		},
 	}
