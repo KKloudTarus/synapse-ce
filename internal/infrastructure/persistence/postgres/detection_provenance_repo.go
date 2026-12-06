@@ -257,6 +257,16 @@ func (r *DetectionProvenanceRepository) ListCurrent(ctx context.Context, engagem
 	return out, err
 }
 
+// listPendingProvenanceSQL is a keyset page over the pending-only index of migration 0285, whose order is
+// (tenant_id, engagement_id, detection_id): a page reads the pending rows it returns and none of the
+// complete rows between them. The status is written in the query, not bound: a cached prepared statement
+// runs a generic plan, and a generic plan cannot prove that a bound status matches the index predicate.
+const listPendingProvenanceSQL = `SELECT engagement_id,detection_id,status,COALESCE(evidence_id,''),pending_input,updated_at
+	FROM detection_provenance_current
+	WHERE tenant_id=$1 AND status='pending' AND (engagement_id,detection_id) > ($2,$3)
+	ORDER BY engagement_id,detection_id
+	LIMIT $4`
+
 func (r *DetectionProvenanceRepository) ListPending(ctx context.Context, after ports.PendingCursor, limit int) ([]detectionprovenance.Current, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("%w: a pending page needs a positive limit", shared.ErrValidation)
@@ -268,13 +278,7 @@ func (r *DetectionProvenanceRepository) ListPending(ctx context.Context, after p
 	}
 	out := make([]detectionprovenance.Current, 0, limit)
 	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
-		// Keyset pagination on the primary key (tenant_id, engagement_id, detection_id): each page is a range
-		// scan from the cursor, not a rescan of the rows already read.
-		rows, err := tx.Query(ctx, `SELECT engagement_id,detection_id,status,COALESCE(evidence_id,''),pending_input,updated_at
-			FROM detection_provenance_current
-			WHERE tenant_id=$1 AND status=$2 AND (engagement_id,detection_id) > ($3,$4)
-			ORDER BY engagement_id,detection_id
-			LIMIT $5`, tenant.String(), string(detectionprovenance.StatusPending), after.EngagementID.String(), after.DetectionID.String(), limit)
+		rows, err := tx.Query(ctx, listPendingProvenanceSQL, tenant.String(), after.EngagementID.String(), after.DetectionID.String(), limit)
 		if err != nil {
 			return fmt.Errorf("list pending provenance states: %w", err)
 		}

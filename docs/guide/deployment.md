@@ -849,6 +849,16 @@ applied versions, and retry only after resolving the cause; do not down-migrate
 retained command or evidence history. The coordinated Jira and source-worker rollout
 requirements still apply.
 
+Migration `0285` builds `detection_provenance_current_pending_idx` with
+`CREATE INDEX CONCURRENTLY`, so detection writes continue during the build. The build
+reads the whole `detection_provenance_current` table, which keeps every detection, and
+waits for transactions older than it. Both must finish within the two-minute command
+deadline. On a
+large table, run the `CREATE INDEX CONCURRENTLY` statement from
+`migrations/0285_detection_provenance_pending_index.sql` before the upgrade: the
+migration keeps a valid index of that name and only records it. An invalid index left
+by an interrupted build is dropped and built again on the next run.
+
 The distinction is intentional: an API with a stale schema stays running but reports `503` from
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`
 have no equivalent HTTP readiness endpoint, so they refuse startup until migrations are ready.
