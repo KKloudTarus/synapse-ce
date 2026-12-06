@@ -116,6 +116,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   into an engagement of 10,000 detections went from 141 to 154 ms and 26 MB allocated to 32 to 34 ms and
   125 KB.
 
+- **Telemetry batches of one tenant share a detection reconciliation pass (#1822).** Every durable
+  telemetry batch ran the tenant's whole pending-detection pass itself, so N batches in flight ran N
+  passes. At most one pass now runs per tenant, and the batches that commit while it runs wait together
+  for one pass started after it: 8 concurrent batches run 2 passes instead of 8. Each batch still gets the
+  result of a pass that started after its telemetry became durable, so a failure reaches the agent as it
+  did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
+  two passes where it used to wait for one.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook
