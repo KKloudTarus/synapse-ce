@@ -478,7 +478,9 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	if err != nil {
 		return &sbom.SBOM{}, false, err
 	}
-	if cacheEligible {
+	// An inventory that missed an unreadable directory is a lower bound and is never cached, even when the
+	// identity walk found the tree readable a moment earlier.
+	if cacheEligible && doc.UnreadableTotal == 0 {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
 		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
@@ -3689,6 +3691,15 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
 	var inventoryWarnings []string
+	// inventoryUnreadable is set when the SBOM producer skipped a directory or manifest it could not read. It
+	// keeps the components it did read, so the inventory is partial (analysis_incomplete, the reason an
+	// unreadable image root-filesystem entry already gives) rather than failed.
+	inventoryUnreadable := false
+	if gap := sbomUnreadable(doc); sbomGenErr == nil && !cacheHit && gap.Total > 0 {
+		inventoryUnreadable, inventoryPassIncomplete = true, true
+		inventoryWarnings = append(inventoryWarnings, unreadableWarning("the dependency inventory", gap,
+			"manifests there were not inventoried and the component list is a lower bound"))
+	}
 	if s.osPkgCataloger != nil && ws.RootFS != "" {
 		before := countComponents(doc)
 		step = trace.start(stageSBOM, "os-package-catalog", "ospkg-cataloger", "Catalog OS packages from image rootfs", map[string]int{"components": before})
@@ -3777,6 +3788,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		} else if rootDoc != nil {
 			added := mergeComponents(doc, rootDoc.Components)
 			doc.Dependencies = mergeDependencies(doc.Dependencies, rootDoc.Dependencies)
+			if gap := sbomUnreadable(rootDoc); gap.Total > 0 {
+				inventoryUnreadable, inventoryPassIncomplete = true, true
+				inventoryWarnings = append(inventoryWarnings, unreadableWarning("the image-filesystem dependency inventory", gap,
+					"manifests there were not inventoried and the component list is a lower bound"))
+			}
 			trace.succeed(step, "Rootfs manifest cataloging completed", map[string]int{"components_before": before, "components": countComponents(doc), "manifests_added": added})
 		}
 	}
@@ -4015,6 +4031,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		attempt.notRunEngine("dependency_resolution", scanrun.ReasonUpstreamFailure)
 	} else {
 		attempt.completeEngine("inventory")
+		if inventoryUnreadable {
+			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
+		}
 		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {

@@ -102,17 +102,21 @@ var (
 	_ ports.SBOMProducerIdentity = (*Registry)(nil)
 )
 
-// SBOMProducerIdentity identifies the registry, but Maven resolution can depend on external state.
+// SBOMProducerIdentity identifies the registry, but Maven resolution can depend on external state. A tree with
+// a directory the walk cannot list, or a manifest it cannot stat, is not cacheable either: its inventory is a
+// lower bound, and a cached copy would be served as complete once the tree is readable again. A manifest that
+// stats but cannot be read shows up only in generation, so the caller does not store such a document.
 func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string, bool, error) {
 	cacheable := true
-	err := r.walkManifests(ctx, dir, func(path string, _ EcosystemParser) error {
+	var unreadable ports.UnreadablePaths
+	err := r.walkManifests(ctx, dir, &unreadable, true, func(path string, _ EcosystemParser) error {
 		if strings.EqualFold(filepath.Base(path), "pom.xml") {
 			cacheable = false
 			return fs.SkipAll
 		}
 		return nil
 	})
-	return ownsbomVersion, cacheable && err == nil, err
+	return ownsbomVersion, cacheable && err == nil && unreadable.Total == 0, err
 }
 
 // New builds a registry from the given parsers. Two parsers claiming the same marker is a configuration
@@ -232,10 +236,14 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		scanFetcher = scoped.ForScan()
 		parseCtx = withScanPOMFetcher(parseCtx, scanFetcher)
 	}
-	walkErr := r.walkManifests(ctx, targetRef, func(path string, parser EcosystemParser) error {
+	var unreadable ports.UnreadablePaths
+	walkErr := r.walkManifests(ctx, targetRef, &unreadable, false, func(path string, parser EcosystemParser) error {
 		content, err := os.ReadFile(path) // #nosec G304 -- WalkDir entry under the target root, re-verified regular (non-symlink) via Lstat immediately above
 		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+			// A manifest that cannot be read is named and skipped, like a directory that cannot be listed.
+			// One that is read and fails to parse still fails the generation below.
+			unreadable.Add(relToTarget(targetRef, path))
+			return nil
 		}
 		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: filepath.Dir(path), Path: path, Content: decodeManifestText(content), Root: targetRef})
 		if perr != nil {
@@ -269,11 +277,24 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		Components:       comps,
 		Dependencies:     deps,
 		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
+		Unreadable:       unreadable.Paths,
+		UnreadableTotal:  unreadable.Total,
 	}, nil
 }
 
-// walkManifests applies the same traversal and size boundaries to generation and cache eligibility.
-func (r *Registry) walkManifests(ctx context.Context, targetRef string, visit func(string, EcosystemParser) error) error {
+// walkManifests applies the same traversal and size boundaries to generation and cache eligibility. A
+// directory below the target that cannot be listed, or a manifest that cannot be stat'ed, is recorded in
+// unreadable and skipped, so one unreadable directory costs the components under it and not the whole
+// inventory. stopAtUnreadable ends the walk at the first one, for a caller that only needs to know there is
+// one. An unreadable target still fails.
+func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadable *ports.UnreadablePaths, stopAtUnreadable bool, visit func(string, EcosystemParser) error) error {
+	skipped := func(path string) error {
+		unreadable.Add(relToTarget(targetRef, path))
+		if stopAtUnreadable {
+			return fs.SkipAll
+		}
+		return nil
+	}
 	info, err := os.Stat(targetRef)
 	if err != nil {
 		return fmt.Errorf("stat target: %w", err)
@@ -284,7 +305,12 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, visit fu
 	manifests := 0
 	return filepath.WalkDir(targetRef, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if path == targetRef {
+				return err
+			}
+			// Directories SkipDir names never get here: WalkDir asks before it reads them, so an unreadable
+			// node_modules stays silent while an unreadable dist, which can hold a lockfile, is named.
+			return skipped(path)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -310,7 +336,9 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, visit fu
 		// yields the authoritative size for the cap – never follow a symlinked manifest out of the tree.
 		fi, lerr := os.Lstat(path)
 		if lerr != nil {
-			return fmt.Errorf("lstat %s: %w", path, lerr)
+			// A manifest listed in a directory that can be read but not searched (mode r--) cannot be
+			// stat'ed. It is a gap in the inventory, named like an unreadable directory.
+			return skipped(path)
 		}
 		if !fi.Mode().IsRegular() {
 			return nil
@@ -323,6 +351,15 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, visit fu
 		}
 		return visit(path, parser)
 	})
+}
+
+// relToTarget is path relative to the scan target for a report, or path itself when it does not sit under it.
+func relToTarget(targetRef, path string) string {
+	rel, err := filepath.Rel(targetRef, path)
+	if err != nil {
+		return path
+	}
+	return rel
 }
 
 // pathParser returns the parser that recognizes path by its location under the scan root, if any.

@@ -135,22 +135,7 @@ type e2eFinding struct {
 // returns the exit code and the reported findings. env entries override the defaults (the last one wins).
 func scanGate(t *testing.T, bin, work, project, osvURL string, env ...string) (int, []e2eFinding) {
 	t.Helper()
-	cmd := exec.Command(bin, "scan", project, "--fail-on", "high", "--json")
-	cmd.Env = append(os.Environ(),
-		"HOME="+work,
-		"XDG_CACHE_HOME="+filepath.Join(work, ".cache"),
-		"SYNAPSE_SCAN_CACHE_ENABLED=false",
-		"SYNAPSE_DB_DSN=",
-		"SYNAPSE_DETECTION_SOURCES=osv",
-		"SYNAPSE_OSV_URL="+osvURL,
-		"SYNAPSE_DEPSDEV_URL="+osvURL,
-		"SYNAPSE_KEV_URL="+osvURL+"/kev",
-		"SYNAPSE_EPSS_URL="+osvURL+"/epss",
-		"SYNAPSE_NVD_API_URL="+osvURL+"/nvd",
-		"SYNAPSE_NPM_RESOLVE_ENABLED=false",
-		"SYNAPSE_MANIFEST_RESOLVE_ENABLED=false",
-	)
-	cmd.Env = append(cmd.Env, env...)
+	cmd := scanCommand(bin, work, project, osvURL, env...)
 	out, err := cmd.Output()
 	code := 0
 	var exitErr *exec.ExitError
@@ -171,6 +156,28 @@ func scanGate(t *testing.T, bin, work, project, osvURL string, env ...string) (i
 		t.Fatalf("decode --json report for %s (exit %d): %v\nstdout: %.2000s\nstderr: %.2000s", project, code, err, out, stderr)
 	}
 	return code, report.Findings
+}
+
+// scanCommand is `scan <project> --fail-on high --json` with every network endpoint pointed at osvURL. env
+// entries override the defaults (the last one wins).
+func scanCommand(bin, work, project, osvURL string, env ...string) *exec.Cmd {
+	cmd := exec.Command(bin, "scan", project, "--fail-on", "high", "--json")
+	cmd.Env = append(os.Environ(),
+		"HOME="+work,
+		"XDG_CACHE_HOME="+filepath.Join(work, ".cache"),
+		"SYNAPSE_SCAN_CACHE_ENABLED=false",
+		"SYNAPSE_DB_DSN=",
+		"SYNAPSE_DETECTION_SOURCES=osv",
+		"SYNAPSE_OSV_URL="+osvURL,
+		"SYNAPSE_DEPSDEV_URL="+osvURL,
+		"SYNAPSE_KEV_URL="+osvURL+"/kev",
+		"SYNAPSE_EPSS_URL="+osvURL+"/epss",
+		"SYNAPSE_NVD_API_URL="+osvURL+"/nvd",
+		"SYNAPSE_NPM_RESOLVE_ENABLED=false",
+		"SYNAPSE_MANIFEST_RESOLVE_ENABLED=false",
+	)
+	cmd.Env = append(cmd.Env, env...)
+	return cmd
 }
 
 // e2eProjects are scan roots relative to a temp dir. plain/app is the control with no reserved name

@@ -80,6 +80,14 @@ type SBOM struct {
 	// with it (json:"-"); the scan copies them into its source warnings.
 	Warnings []string `json:"-"`
 
+	// Unreadable names what the producer would have read below the target in THIS generation and could not: a
+	// directory it could not list, or a manifest it could not open. The producer keeps every component it
+	// did read, so a non-zero UnreadableTotal makes the inventory a lower bound. Unreadable holds a bounded,
+	// display-safe prefix of the paths, relative to the target; UnreadableTotal counts all of them. Like
+	// Warnings, both belong to one generation and are never persisted or cached (json:"-").
+	Unreadable      []string `json:"-"`
+	UnreadableTotal int      `json:"-"`
+
 	Audit shared.Audit
 }
 
