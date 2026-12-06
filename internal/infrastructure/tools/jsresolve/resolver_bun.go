@@ -93,6 +93,16 @@ func parseBunImporters(data []byte, out *importerResolutions) bool {
 		}
 		memberNames[workspace.Name]++
 	}
+	memberByDir := make(map[string]bunMember, len(lock.Workspaces))
+	for key, workspace := range lock.Workspaces {
+		if key == "" {
+			continue
+		}
+		memberByDir[normalizeImporterDir(key)] = bunMember{
+			nested:   workspace.Name + "/",
+			followed: memberNames[workspace.Name] == 1 && bunWorkspaceLinked(lock.Packages, workspace.Name, key),
+		}
+	}
 
 	for key, workspace := range lock.Workspaces {
 		dir := normalizeImporterDir(key)
@@ -101,9 +111,12 @@ func parseBunImporters(data []byte, out *importerResolutions) bool {
 		// follow still declares its dependencies, and they must not take the root's versions.
 		nested := ""
 		followed := true
+		var outer []bunMember
+		outerKnown := true
 		if key != "" {
-			followed = memberNames[workspace.Name] == 1 && bunWorkspaceLinked(lock.Packages, workspace.Name, key)
-			nested = workspace.Name + "/"
+			member := memberByDir[dir]
+			followed, nested = member.followed, member.nested
+			outer, outerKnown = bunOuterMembers(memberByDir, dir)
 		}
 		unresolved := make(map[string]struct{}, len(workspace.Unresolved))
 		for _, name := range workspace.Unresolved {
@@ -116,9 +129,10 @@ func parseBunImporters(data []byte, out *importerResolutions) bool {
 				if _, skip := unresolved[name]; followed && !skip {
 					pkgName, version, ok = bunInstalled(lock.Packages, nested, name)
 				}
+				shadowed := ok && bunShadowedByOuterMember(lock.Packages, outer, outerKnown, nested, name)
 				// The key is the name the importer uses; the entry's own name differs for an npm alias.
-				if !ok || pkgName != name {
-					if ok {
+				if !ok || pkgName != name || shadowed {
+					if ok && pkgName != name {
 						aliasTargets[pkgName] = struct{}{}
 					}
 					out.markDeclaredWithoutVersion(dir, name)
@@ -139,6 +153,62 @@ func parseBunImporters(data []byte, out *importerResolutions) bool {
 		}
 	}
 	return true
+}
+
+// bunMember is what the lookups need of a workspace member: the install-path prefix Bun nests its dependencies
+// under, and whether this reader can follow that prefix.
+type bunMember struct {
+	nested   string
+	followed bool
+}
+
+// bunMaxOuterDepth bounds how many directory levels above a member are searched for members that contain it.
+const bunMaxOuterDepth = 32
+
+// bunOuterMembers returns the members whose directory contains dir, the root excluded. It reports false when dir
+// is deeper than the search goes, so whether such a member exists is not known.
+func bunOuterMembers(memberByDir map[string]bunMember, dir string) ([]bunMember, bool) {
+	var outer []bunMember
+	for depth := 0; ; depth++ {
+		slash := strings.LastIndexByte(dir, '/')
+		if slash < 0 {
+			return outer, true
+		}
+		if depth == bunMaxOuterDepth {
+			return outer, false
+		}
+		dir = dir[:slash]
+		if member, ok := memberByDir[dir]; ok {
+			outer = append(outer, member)
+		}
+	}
+}
+
+// bunShadowedByOuterMember reports whether a member's dependency that bun.lock resolves to the hoisted copy may
+// load another copy at runtime. bun.lock does not record the linker. With the hoisted linker, a copy nested under
+// a member whose directory contains this member's sits in that member's node_modules, and Node finds it before the
+// root's; with the isolated linker, the member's own node_modules links the hoisted copy. The member's own nested
+// copy is in its own node_modules under either linker.
+func bunShadowedByOuterMember(packages map[string][]json.RawMessage, outer []bunMember, outerKnown bool, nested, name string) bool {
+	if len(outer) == 0 && outerKnown {
+		return false
+	}
+	if _, own := packages[nested+name]; own {
+		return false
+	}
+	if !outerKnown {
+		return true
+	}
+	for _, member := range outer {
+		// A member this reader cannot follow nests its copies under a prefix it does not know.
+		if !member.followed {
+			return true
+		}
+		if _, ok := packages[member.nested+name]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // bunWorkspaceLinked reports whether a member's own name is the install path of the member itself. Bun
