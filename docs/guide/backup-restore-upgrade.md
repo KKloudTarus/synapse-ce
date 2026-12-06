@@ -94,6 +94,8 @@ After a successful restore, start Synapse only with isolated non-production conf
 
 Use the current branch's verified synapse-migrate binary, not the v0.1.8 migrator. The wrapper verifies the paired baseline backup manifest and separately verifies the v0.1.8 baseline and current migrator digests. The baseline binary is verified as provenance evidence only; the wrapper executes only the current migrator with SYNAPSE_DB_AUTO_MIGRATE=false, applying current embedded forward migrations only.
 
+The wrapper takes three DSNs, each through the name of an environment variable that holds it: the runtime role, the migration (owner) role, and the response halt-writer role. `--halt-writer-pg-dsn-env` is required. The current synapse-api connects as the halt writer at startup and exits with `halt-writer database connect failed` without it, and synapse-migrate grants that role its privileges on the halt tables only when it receives `SYNAPSE_DB_HALT_WRITER_DSN`. The migrator also refuses to run when two of the three DSNs share a database user. Create the halt-writer role (`NOSUPERUSER NOBYPASSRLS`) and grant it to the migration role `WITH ADMIN OPTION` before the upgrade, as [the runtime database role](deployment.md#the-runtime-database-role-must-be-non-superuser) describes; a v0.1.8 baseline has no such role.
+
 1. Confirm the seeded, running v0.1.8 baseline and its verified artifacts are recorded.
 2. Preserve the quiesced paired baseline backup using the preceding procedure.
 3. Quiesce writers again for the upgrade window.
@@ -106,6 +108,7 @@ Example dry run and execution use separately verified baseline and current migra
 ```bash
 export SYNAPSE_RUNTIME_DB_DSN='set-this-outside-command-history'
 export SYNAPSE_MIGRATION_DB_DSN='set-this-outside-command-history'
+export SYNAPSE_HALT_WRITER_DB_DSN='set-this-outside-command-history'
 
 deploy/operations/recovery/forward-upgrade.sh \
   --backup-dir /secure/backups/synapse/v0.1.8-baseline-YYYYMMDDTHHMMSSZ \
@@ -114,7 +117,8 @@ deploy/operations/recovery/forward-upgrade.sh \
   --current-migrator /approved-artifacts/current/synapse-migrate \
   --current-expected-sha256 APPROVED_CURRENT_MIGRATOR_64_CHARACTER_SHA256 \
   --runtime-pg-dsn-env SYNAPSE_RUNTIME_DB_DSN \
-  --migration-pg-dsn-env SYNAPSE_MIGRATION_DB_DSN
+  --migration-pg-dsn-env SYNAPSE_MIGRATION_DB_DSN \
+  --halt-writer-pg-dsn-env SYNAPSE_HALT_WRITER_DB_DSN
 
 # Only after writers are quiesced, the baseline is verified, and the change is approved:
 deploy/operations/recovery/forward-upgrade.sh \
@@ -125,6 +129,7 @@ deploy/operations/recovery/forward-upgrade.sh \
   --current-expected-sha256 APPROVED_CURRENT_MIGRATOR_64_CHARACTER_SHA256 \
   --runtime-pg-dsn-env SYNAPSE_RUNTIME_DB_DSN \
   --migration-pg-dsn-env SYNAPSE_MIGRATION_DB_DSN \
+  --halt-writer-pg-dsn-env SYNAPSE_HALT_WRITER_DB_DSN \
   --quiesced-confirmation UPGRADE-QUIESCED \
   --baseline-confirmation BASELINE-V0.1.8-VERIFIED \
   --forward-upgrade-confirmation UPGRADE-FROM-V0.1.8-TO-CURRENT \
