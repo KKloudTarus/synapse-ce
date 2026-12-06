@@ -141,15 +141,21 @@ func (s *Service) WaitCorrelation() {
 // open as many runs together and drain the shared pool, including the connections lease renewal needs.
 const maxConcurrentCorrelations = 4
 
-// correlationRuns coalesces correlation per engagement: at most one run in flight and at most one
-// pending rerun. Across engagements, at most cap(slots) runs execute at once; the others wait for a slot.
+// correlationRuns coalesces correlation per engagement of a tenant: at most one run in flight and at most
+// one pending rerun. Across engagements, at most cap(slots) runs execute at once; the others wait for a slot.
 type correlationRuns struct {
 	mu      sync.Mutex
-	active  map[shared.ID]*correlationRun
+	active  map[correlationKey]*correlationRun
 	inflght sync.WaitGroup
 	slots   chan struct{}
 }
 
+// correlationKey names one engagement of one tenant. Requests of two tenants never share a run, so a rerun
+// never carries one tenant's context into another tenant's correlation.
+type correlationKey struct{ tenant, engagement shared.ID }
+
+// correlationRun is one key's run. schedule writes pending, actor and ctx, and the run goroutine reads them,
+// both under correlationRuns.mu.
 type correlationRun struct {
 	pending bool
 	actor   string
@@ -157,34 +163,37 @@ type correlationRun struct {
 }
 
 func newCorrelationRuns() *correlationRuns {
-	return &correlationRuns{active: map[shared.ID]*correlationRun{}, slots: make(chan struct{}, maxConcurrentCorrelations)}
+	return &correlationRuns{active: map[correlationKey]*correlationRun{}, slots: make(chan struct{}, maxConcurrentCorrelations)}
 }
 
-// schedule starts a run for the engagement, or marks a rerun if one is in flight. run is invoked on a
-// goroutine with the detached context of the most recent request.
-func (r *correlationRuns) schedule(ctx context.Context, actor string, engagementID shared.ID, run func(context.Context, string)) {
+// schedule starts a run for the tenant's engagement, or marks a rerun if one is in flight. run is invoked
+// on a goroutine; a rerun gets the detached context and actor of the most recent request.
+func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, engagementID shared.ID, run func(context.Context, string)) {
+	key := correlationKey{tenant: tenantID, engagement: engagementID}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if cur, ok := r.active[engagementID]; ok {
+	if cur, ok := r.active[key]; ok {
 		cur.pending, cur.actor, cur.ctx = true, actor, ctx
 		return
 	}
 	cur := &correlationRun{actor: actor, ctx: ctx}
-	r.active[engagementID] = cur
+	r.active[key] = cur
 	r.inflght.Add(1)
 	go func() {
 		defer r.inflght.Done()
+		runCtx, runActor := ctx, actor
 		for {
 			r.slots <- struct{}{}
-			run(cur.ctx, cur.actor)
+			run(runCtx, runActor)
 			<-r.slots
 			r.mu.Lock()
 			if !cur.pending {
-				delete(r.active, engagementID)
+				delete(r.active, key)
 				r.mu.Unlock()
 				return
 			}
 			cur.pending = false
+			runCtx, runActor = cur.ctx, cur.actor
 			r.mu.Unlock()
 		}
 	}()
@@ -396,7 +405,8 @@ func (s *Service) correlateAfterIngest(ctx context.Context, actor string, engage
 	}
 	result.CorrelationScheduled = true
 	sealed := len(result.SealedRecords)
-	s.runs.schedule(context.WithoutCancel(ctx), actor, engagementID, func(runCtx context.Context, runActor string) {
+	tenantID, _ := shared.TenantFrom(ctx)
+	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) {
 		for iteration := 1; iteration <= correlationIterationBudget; iteration++ {
 			progress, err := s.correlate(runCtx, runActor, engagementID)
 			if err != nil {

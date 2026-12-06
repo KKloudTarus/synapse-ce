@@ -158,6 +158,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   with its status and message, which could name the other agent, and the shipper read a `403` as a
   rejected signing key. The agent now gets a retryable `500` with a generic body, and the server logs the
   cause.
+- **Correlation runs are keyed by tenant and engagement (#1825).** The correlate-on-ingest coalescer keyed
+  its runs by engagement id alone, and its run goroutine read the rerun's context and actor outside the
+  lock that guarded their writes. Runs of two tenants no longer coalesce, and the rerun request is read
+  under the lock.
 
 ## [0.5.0] - 2026-12-01
 

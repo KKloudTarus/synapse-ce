@@ -1711,7 +1711,7 @@ func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
 	release := make(chan struct{})
 	const engagements = 20
 	for i := range engagements {
-		runs.schedule(context.Background(), "system", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
+		runs.schedule(context.Background(), "system", "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
 			mu.Lock()
 			running++
 			peak = max(peak, running)
