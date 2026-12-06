@@ -84,6 +84,26 @@ output "worker_autoscaling_group_name" {
   value       = aws_autoscaling_group.worker.name
 }
 
+output "worker_launch_template_version" {
+  description = "Latest worker launch template version; scripts/refresh-workers.sh rolls the group to it."
+  value       = aws_launch_template.worker.latest_version
+}
+
+output "worker_refresh_alarm_name" {
+  description = "CloudWatch alarm that fails, and rolls back, a worker instance refresh whose new host stays Pending."
+  value       = aws_cloudwatch_metric_alarm.worker_refresh_stalled.alarm_name
+}
+
+output "worker_refresh_desired_configuration" {
+  description = "StartInstanceRefresh DesiredConfiguration JSON for the latest worker launch template version."
+  value       = jsonencode(local.worker_refresh_desired_configuration)
+}
+
+output "worker_refresh_preferences" {
+  description = "StartInstanceRefresh Preferences JSON: launch before terminate, auto rollback, the stalled-refresh alarm."
+  value       = jsonencode(local.worker_refresh_preferences)
+}
+
 output "worker_instance_profile_arn" {
   description = "Dedicated native worker instance-profile ARN."
   value       = aws_iam_instance_profile.worker.arn

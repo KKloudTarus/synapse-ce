@@ -22,6 +22,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
 ### Changed
 
+- **BREAKING CHANGE: a failing staging worker refresh rolls back by itself, and `terraform apply` no
+  longer starts it (#1816).** In an AWS drill a refresh to a template whose launch gate failed sat at 0
+  percent for 16 minutes with auto rollback on. AWS fails such a refresh only after one hour, and the
+  AWS provider saves the new launch template version on the group before it starts a refresh, so even
+  that rollback would return to the new version. The worker group now ignores its launch template
+  version and has no `instance_refresh` block: an apply publishes the version, and
+  `deploy/aws/staging/scripts/refresh-workers.sh --confirm-refresh` starts the refresh with that version
+  as its desired configuration, auto rollback and a CloudWatch alarm on `GroupPendingInstances`. The
+  alarm fails the refresh when a new host stays `Pending` for 21 minutes, and Auto Scaling then returns
+  the group to the previous version. Run the script after every apply that should replace hosts. Not
+  yet run on AWS.
 - **The staging Terraform stack runs in any commercial AWS region (#1816).** `aws_region` still defaults
   to `us-east-1`, but its validation now accepts any region of the commercial `aws` partition, and the
   Availability Zones, the `worker_parent_image` Image Builder ARN and the `worker_runtime_secret_arn`

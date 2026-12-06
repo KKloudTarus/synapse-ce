@@ -182,13 +182,113 @@ wait_capacity=$(sed -n 's/^ *wait_for_capacity_timeout *= *"\([0-9]*\)m"$/\1/p' 
 
 # Launch before terminate: refresh and health replacement keep 100% of the desired capacity healthy and
 # may surge above it, and the group has headroom for the surge.
-for block in instance_maintenance_policy instance_refresh; do
-  body=$(perl -0777 -ne 'print $1 if /'"$block"'\s*\{(.*?)\n  \}/s' <<<"$asg_block")
-  min=$(sed -n 's/^ *min_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
-  max=$(sed -n 's/^ *max_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
-  [[ "$min" == 100 ]] || fail "${block} must keep min_healthy_percentage = 100"
-  [[ "$max" =~ ^[0-9]+$ ]] && ((max > 100 && max <= 200)) || fail "${block} must surge with 100 < max_healthy_percentage <= 200"
+body=$(perl -0777 -ne 'print $1 if /instance_maintenance_policy\s*\{(.*?)\n  \}/s' <<<"$asg_block")
+min=$(sed -n 's/^ *min_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
+max=$(sed -n 's/^ *max_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
+[[ "$min" == 100 ]] || fail "instance_maintenance_policy must keep min_healthy_percentage = 100"
+[[ "$max" =~ ^[0-9]+$ ]] && ((max > 100 && max <= 200)) || fail "instance_maintenance_policy must surge with 100 < max_healthy_percentage <= 200"
+# refresh_setting KEY: the value KEY takes in local.worker_refresh_preferences.
+refresh_setting() {
+  perl -0777 -ne 'if (/\n  worker_refresh_preferences\s*=\s*\{(.*?)\n  \}/s) { my $b = $1; print "$1\n" if $b =~ /^\s*'"$1"'\s*=\s*"?([^"\n]*?)"?\s*$/m }' -- worker.tf
+}
+[[ "$(refresh_setting MinHealthyPercentage)" == 100 ]] || fail "the worker refresh must keep MinHealthyPercentage = 100"
+max=$(refresh_setting MaxHealthyPercentage)
+[[ "$max" =~ ^[0-9]+$ ]] && ((max > 100 && max <= 200)) || fail "the worker refresh must surge with 100 < MaxHealthyPercentage <= 200"
+
+# Refresh rollback (#1816). The provider updates the group's launch template before it starts a refresh,
+# so the rollback of a refresh it starts returns to the new version. The group therefore ignores
+# launch_template and has no instance_refresh block, and scripts/refresh-workers.sh starts the refresh
+# with the latest version as its desired configuration, auto rollback, and an alarm that fails a refresh
+# whose new host stays Pending.
+if grep -Eq '^ *instance_refresh *\{' <<<"$asg_block"; then
+  fail "the provider must not start worker refreshes: it saves the new template first, so a rollback cannot restore the old one"
+fi
+perl -0777 -ne 'exit !(/\n  lifecycle\s*\{.*?ignore_changes\s*=\s*\[[^\]]*\blaunch_template\[0\]\.version\b/s)' <<<"$asg_block" ||
+  fail "the worker group must keep its launch template version until a refresh succeeds (ignore_changes)"
+[[ "$(refresh_setting AutoRollback)" == true ]] || fail "the worker refresh must roll back by itself"
+[[ "$(refresh_setting AlarmSpecification)" == '{ Alarms = [aws_cloudwatch_metric_alarm.worker_refresh_stalled.alarm_name] }' ]] ||
+  fail "the worker refresh must fail on the stalled-refresh alarm"
+[[ "$(refresh_setting SkipMatching)" == true ]] || fail "the worker refresh must skip hosts that already run the template"
+perl -0777 -ne 'exit !(/\n  worker_refresh_desired_configuration\s*=\s*\{\s*LaunchTemplate\s*=\s*\{\s*LaunchTemplateId\s*=\s*aws_launch_template\.worker\.id\s+Version\s*=\s*tostring\(aws_launch_template\.worker\.latest_version\)\s*\}\s*\}/s)' worker.tf ||
+  fail "the worker refresh must target the latest version of the worker launch template"
+for name in desired_configuration preferences; do
+  grep -Fq "value       = jsonencode(local.worker_refresh_${name})" outputs.tf || fail "outputs.tf must publish worker_refresh_${name}"
 done
+grep -Fq 'value       = aws_cloudwatch_metric_alarm.worker_refresh_stalled.alarm_name' outputs.tf || fail "outputs.tf must publish worker_refresh_alarm_name"
+grep -Fq 'enabled_metrics     = ["GroupPendingInstances"]' <<<"$asg_block" && grep -Fq 'metrics_granularity = "1Minute"' <<<"$asg_block" ||
+  fail "the worker group must publish GroupPendingInstances every minute for the refresh alarm"
+# alarm_setting KEY: the value KEY takes in the stalled-refresh alarm.
+alarm_setting() {
+  perl -0777 -ne 'if (/resource\s+"aws_cloudwatch_metric_alarm"\s+"worker_refresh_stalled"\s*\{(.*?)\n\}/s) { my $b = $1; print "$1\n" if $b =~ /^\s*'"$1"'\s*=\s*"?([^"\n]*?)"?\s*$/m }' -- worker.tf
+}
+for pair in namespace=AWS/AutoScaling metric_name=GroupPendingInstances 'dimensions={ AutoScalingGroupName = local.worker_asg_name }' \
+  statistic=Minimum comparison_operator=GreaterThanOrEqualToThreshold threshold=1 treat_missing_data=notBreaching; do
+  [[ "$(alarm_setting "${pair%%=*}")" == "${pair#*=}" ]] || fail "the stalled-refresh alarm must set ${pair}"
+done
+period=$(alarm_setting period)
+periods=$(alarm_setting evaluation_periods)
+[[ "$period" =~ ^[0-9]+$ && "$periods" =~ ^[0-9]+$ && "$(alarm_setting datapoints_to_alarm)" == "$periods" ]] ||
+  fail "the stalled-refresh alarm must need every datapoint of its window"
+# The window outlasts a start that waits out one shared dependency, so such a refresh is not rolled back,
+# and ends at least 600s before the launch hook abandons the host, so the alarm acts while the host is
+# still held. After an abandon the group launches a new host and the window starts again.
+window=$((period * periods))
+((window > db_wait + db_attempt + gate + 300)) ||
+  fail "the stalled-refresh window ${window}s must outlast one ${db_wait}s dependency wait, a ${db_attempt}s attempt, the ${gate}s gate and 300s boot"
+((window + 600 <= t_launch)) || fail "the stalled-refresh window ${window}s must end 600s before the ${t_launch}s launch hook"
+
+# scripts/refresh-workers.sh, run against stub terraform and aws commands.
+refresh_tmp=$(mktemp -d)
+trap 'rm -rf -- "$refresh_tmp"' EXIT
+mkdir -p "$refresh_tmp/bin"
+cat >"$refresh_tmp/bin/terraform" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1 $2" == 'output -raw' ]] || exit 90
+[[ "$3" != "${REFRESH_STUB_MISSING_OUTPUT-}" ]] || exit 1
+case "$3" in
+  deployment_region) printf '%s' "${REFRESH_STUB_REGION-ap-southeast-1}" ;;
+  worker_autoscaling_group_name) printf '%s' syn-staging-execution-worker ;;
+  worker_refresh_alarm_name) printf '%s' syn-staging-worker-refresh-stalled ;;
+  worker_refresh_desired_configuration) printf '%s' '{"LaunchTemplate":{"LaunchTemplateId":"lt-0123456789abcdef0","Version":"7"}}' ;;
+  worker_refresh_preferences) printf '%s' '{"AutoRollback":true}' ;;
+  *) exit 91 ;;
+esac
+STUB
+cat >"$refresh_tmp/bin/aws" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$REFRESH_STUB_LOG"
+[[ "$1 $2" != 'cloudwatch describe-alarms' ]] || printf '%s\n' "$REFRESH_STUB_ALARM_STATE"
+STUB
+chmod +x "$refresh_tmp/bin/terraform" "$refresh_tmp/bin/aws"
+run_refresh() { # run_refresh ALARM_STATE ARGS...: the script's exit status; aws calls land in aws.log, stderr in err
+  local state=$1
+  shift
+  : >"$refresh_tmp/aws.log"
+  PATH="$refresh_tmp/bin:$PATH" REFRESH_STUB_LOG="$refresh_tmp/aws.log" REFRESH_STUB_ALARM_STATE="$state" \
+    bash scripts/refresh-workers.sh "$@" >/dev/null 2>"$refresh_tmp/err"
+}
+describe='cloudwatch describe-alarms --region ap-southeast-1 --alarm-names syn-staging-worker-refresh-stalled --query MetricAlarms[0].StateValue --output text'
+start='autoscaling start-instance-refresh --region ap-southeast-1 --auto-scaling-group-name syn-staging-execution-worker --strategy Rolling --desired-configuration {"LaunchTemplate":{"LaunchTemplateId":"lt-0123456789abcdef0","Version":"7"}} --preferences {"AutoRollback":true}'
+status=0
+run_refresh OK || status=$?
+[[ "$status" == 64 && ! -s "$refresh_tmp/aws.log" ]] || fail "refresh-workers.sh must refuse to run without --confirm-refresh"
+status=0
+run_refresh INSUFFICIENT_DATA --confirm-refresh || status=$?
+[[ "$status" == 1 && "$(<"$refresh_tmp/aws.log")" == "$describe" ]] || fail "refresh-workers.sh must not start a refresh while its alarm is not OK"
+status=0
+run_refresh None --confirm-refresh || status=$?
+[[ "$status" == 1 && "$(<"$refresh_tmp/aws.log")" == "$describe" ]] && grep -Fq 'does not exist in ap-southeast-1' "$refresh_tmp/err" ||
+  fail "refresh-workers.sh must not start a refresh without its alarm, and must say the alarm is missing"
+# A failed or malformed Terraform output stops the script before any AWS call.
+status=0
+REFRESH_STUB_MISSING_OUTPUT=worker_refresh_preferences run_refresh OK --confirm-refresh || status=$?
+[[ "$status" != 0 && ! -s "$refresh_tmp/aws.log" ]] || fail "refresh-workers.sh must stop before any AWS call when a Terraform output fails"
+status=0
+REFRESH_STUB_REGION='ap-southeast-1 --profile x' run_refresh OK --confirm-refresh || status=$?
+[[ "$status" == 1 && ! -s "$refresh_tmp/aws.log" ]] || fail "refresh-workers.sh must refuse a malformed region output"
+run_refresh OK --confirm-refresh || fail "refresh-workers.sh failed with the alarm OK"
+[[ "$(<"$refresh_tmp/aws.log")" == "$describe"$'\n'"$start" ]] ||
+  fail "refresh-workers.sh must start the refresh with the Terraform desired configuration and preferences; it ran: $(<"$refresh_tmp/aws.log")"
 grep -Fq 'name                      = local.worker_asg_name' worker.tf || fail "the worker group must take its name from local.worker_asg_name"
 perl -0777 -ne 'exit !(/variable\s+"worker_max_size"\s*\{.*?var\.worker_desired_size\s*<\s*var\.worker_max_size/s)' variables.tf ||
   fail "worker_max_size must stay above worker_desired_size for replacement headroom"

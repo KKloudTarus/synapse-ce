@@ -1,5 +1,6 @@
 # Plans the stack against mocked providers, so it needs no AWS credentials: scripts/test.sh runs it with
-# `terraform test`. Each run checks one input rule of variables.tf.
+# `terraform test`. Each run checks one input rule of variables.tf or one planned value of the worker
+# group.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -140,4 +141,40 @@ run "runtime_secret_must_be_in_the_region" {
   }
 
   expect_failures = [var.worker_runtime_secret_arn]
+}
+
+# The group creates both lifecycle hooks (#1816), and the refresh preferences scripts/refresh-workers.sh
+# sends roll back on the stalled-refresh alarm. The provider starts no refresh.
+run "worker_group_plan" {
+  command = plan
+
+  assert {
+    condition = {
+      for hook in aws_autoscaling_group.worker.initial_lifecycle_hook : hook.lifecycle_transition => [hook.name, hook.heartbeat_timeout, hook.default_result]
+      } == {
+      "autoscaling:EC2_INSTANCE_LAUNCHING"   = ["syn-staging-worker-launch-gate", 1920, "ABANDON"]
+      "autoscaling:EC2_INSTANCE_TERMINATING" = ["syn-staging-worker-drain", 240, "CONTINUE"]
+    }
+    error_message = "The worker group must create both lifecycle hooks."
+  }
+
+  assert {
+    condition     = length(aws_autoscaling_group.worker.instance_refresh) == 0
+    error_message = "The provider must not start worker refreshes."
+  }
+
+  assert {
+    condition     = contains(aws_autoscaling_group.worker.enabled_metrics, "GroupPendingInstances")
+    error_message = "The worker group must publish GroupPendingInstances for the refresh alarm."
+  }
+
+  assert {
+    condition     = jsondecode(output.worker_refresh_preferences).AutoRollback && jsondecode(output.worker_refresh_preferences).AlarmSpecification.Alarms == [output.worker_refresh_alarm_name]
+    error_message = "The worker refresh must roll back on the stalled-refresh alarm."
+  }
+
+  assert {
+    condition     = output.worker_refresh_alarm_name == "syn-staging-worker-refresh-stalled" && aws_cloudwatch_metric_alarm.worker_refresh_stalled.dimensions.AutoScalingGroupName == aws_autoscaling_group.worker.name
+    error_message = "The stalled-refresh alarm must watch the worker group."
+  }
 }
