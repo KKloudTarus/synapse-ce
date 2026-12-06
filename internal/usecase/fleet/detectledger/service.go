@@ -100,18 +100,19 @@ type CorrelateFunc func(ctx context.Context, actor string, engagementID shared.I
 
 // Service ingests agent detection batches into the evidence ledger.
 type Service struct {
-	records    ports.DetectionRecordStore
-	provenance ports.DetectionProvenanceStore
-	telemetry  ports.TelemetryReferenceResolver
-	chain      EvidenceChain
-	keys       AgentKeyResolver
-	audit      ports.IdempotentAuditLogger
-	clock      ports.Clock
-	ids        ports.IDGenerator
-	retention  time.Duration    // 0 = keep the projection forever (the chain is always permanent)
-	holds      legalHoldChecker // optional (#635): when set, an active hold blocks retention expiry
-	correlate  CorrelateFunc    // optional: when set, a batch that seals new detections is correlated at once
-	runs       *correlationRuns // per-engagement coalescing for the asynchronous correlator
+	records     ports.DetectionRecordStore
+	provenance  ports.DetectionProvenanceStore
+	telemetry   ports.TelemetryReferenceResolver
+	chain       EvidenceChain
+	keys        AgentKeyResolver
+	audit       ports.IdempotentAuditLogger
+	clock       ports.Clock
+	ids         ports.IDGenerator
+	retention   time.Duration    // 0 = keep the projection forever (the chain is always permanent)
+	holds       legalHoldChecker // optional (#635): when set, an active hold blocks retention expiry
+	correlate   CorrelateFunc    // optional: when set, a batch that seals new detections is correlated at once
+	runs        *correlationRuns // per-engagement coalescing for the asynchronous correlator
+	pendingPage int              // pending detections read per page; 0 means defaultPendingPageSize
 }
 
 // SetCorrelator wires correlation-on-ingest. With it, an incident exists as soon as the detections behind
@@ -724,12 +725,13 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
 	var cancelled, listErr error
 	var cursor ports.PendingCursor
+	pageSize := s.pendingPageSize()
 paging:
 	for {
 		// The pending detections are read a page at a time: each row carries its durable input, so the whole
 		// backlog of a tenant is never held at once. A detection completed or failed here does not move the
 		// cursor, which sits on the last row read.
-		page, err := s.provenance.ListPending(ctx, cursor, pendingPageSize)
+		page, err := s.provenance.ListPending(ctx, cursor, pageSize)
 		if err != nil {
 			listErr = fmt.Errorf("list pending detection provenance: %w", err)
 			break
@@ -751,7 +753,7 @@ paging:
 				touched[state.EngagementID] = state.TenantID
 			}
 		}
-		if len(page) < pendingPageSize {
+		if len(page) < pageSize {
 			break
 		}
 		last := page[len(page)-1]
@@ -773,9 +775,17 @@ paging:
 	return completed, failures.err()
 }
 
-// pendingPageSize is how many pending detections ReconcilePendingDetections reads at a time. It is a
-// variable so tests can use a page smaller than their backlog.
-var pendingPageSize = 100
+// defaultPendingPageSize is how many pending detections ReconcilePendingDetections reads at a time.
+const defaultPendingPageSize = 100
+
+// pendingPageSize is the page size of a reconciliation pass. Tests set pendingPage to use a page smaller
+// than their backlog.
+func (s *Service) pendingPageSize() int {
+	if s.pendingPage > 0 {
+		return s.pendingPage
+	}
+	return defaultPendingPageSize
+}
 
 // reconcileFailures collects the detections a reconciliation pass could not advance. One detection
 // that keeps failing (unreadable telemetry, a signing key that no longer resolves) must not hold back
