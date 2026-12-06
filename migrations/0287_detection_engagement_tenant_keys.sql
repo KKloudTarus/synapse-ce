@@ -60,6 +60,28 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
-ALTER TABLE detections DROP CONSTRAINT IF EXISTS fk_detections_engagement_tenant;
-ALTER TABLE detection_provenance_transitions DROP CONSTRAINT IF EXISTS fk_detection_provenance_transitions_engagement_tenant;
-ALTER TABLE detection_provenance_current DROP CONSTRAINT IF EXISTS fk_detection_provenance_current_engagement_tenant;
+-- Dropping a key locks engagements ACCESS EXCLUSIVE, which stops every read of it, so each drop waits at
+-- most 5 s for that lock rather than queueing behind a long transaction.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    SET LOCAL lock_timeout = '5s';
+    ALTER TABLE detections DROP CONSTRAINT IF EXISTS fk_detections_engagement_tenant;
+END $$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $$
+BEGIN
+    SET LOCAL lock_timeout = '5s';
+    ALTER TABLE detection_provenance_transitions DROP CONSTRAINT IF EXISTS fk_detection_provenance_transitions_engagement_tenant;
+END $$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $$
+BEGIN
+    SET LOCAL lock_timeout = '5s';
+    ALTER TABLE detection_provenance_current DROP CONSTRAINT IF EXISTS fk_detection_provenance_current_engagement_tenant;
+END $$;
+-- +goose StatementEnd
