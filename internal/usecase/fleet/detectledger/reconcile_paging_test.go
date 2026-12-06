@@ -42,13 +42,6 @@ func (s *pagingSpy) ListPending(ctx context.Context, after ports.PendingCursor, 
 	return page, err
 }
 
-func withPendingPageSize(t *testing.T, n int) {
-	t.Helper()
-	original := pendingPageSize
-	pendingPageSize = n
-	t.Cleanup(func() { pendingPageSize = original })
-}
-
 func (f pendingFixture) spy(failOn int) *pagingSpy {
 	spy := &pagingSpy{DetectionProvenanceStore: f.provenance, failOn: failOn}
 	f.svc.provenance = spy
@@ -67,8 +60,8 @@ func (s *pagingSpy) sizes() []int {
 // before, and every detection is still reconciled once. Detections completed while the pass runs do not
 // shift the pages that follow.
 func TestReconcilePendingDetectionsReadsThePendingBacklogInPages(t *testing.T) {
-	withPendingPageSize(t, 2)
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a", "d-b", "d-c"}, "eng-2": {"d-d", "d-e"}})
+	f.svc.pendingPage = 2
 	spy := f.spy(0)
 	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-c": errTelemetryStore})
 
@@ -105,7 +98,6 @@ func TestReconcilePendingDetectionsReadsThePendingBacklogInPages(t *testing.T) {
 // A page that is full is followed by one more read, since only a short page ends the pass; a backlog
 // shorter than a page takes one read.
 func TestReconcilePendingDetectionsStopsAtTheFirstShortPage(t *testing.T) {
-	withPendingPageSize(t, 2)
 	for _, tc := range []struct {
 		name  string
 		batch map[shared.ID][]shared.ID
@@ -117,6 +109,7 @@ func TestReconcilePendingDetectionsStopsAtTheFirstShortPage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPendingFixture(t, tc.batch)
+			f.svc.pendingPage = 2
 			spy := f.spy(0)
 			f.telemetry.set(ports.TelemetryReferencesDurable, nil)
 			if _, err := f.svc.ReconcilePendingDetections(tctx()); err != nil {
@@ -132,8 +125,8 @@ func TestReconcilePendingDetectionsStopsAtTheFirstShortPage(t *testing.T) {
 // When a later page cannot be read, what the earlier pages completed stays completed and is correlated, and
 // the pass reports that it could not finish.
 func TestReconcilePendingDetectionsKeepsWhatItCompletedWhenALaterPageCannotBeRead(t *testing.T) {
-	withPendingPageSize(t, 2)
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a", "d-b", "d-c"}, "eng-2": {"d-d", "d-e"}})
+	f.svc.pendingPage = 2
 	spy := f.spy(2)
 	var mu sync.Mutex
 	correlated := map[shared.ID]bool{}
@@ -164,8 +157,8 @@ func TestReconcilePendingDetectionsKeepsWhatItCompletedWhenALaterPageCannotBeRea
 }
 
 func TestReconcilePendingDetectionsReportsAFirstPageFailure(t *testing.T) {
-	withPendingPageSize(t, 2)
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	f.svc.pendingPage = 2
 	f.spy(1)
 	completed, err := f.svc.ReconcilePendingDetections(tctx())
 	if !errors.Is(err, errSpyList) || completed != 0 {
