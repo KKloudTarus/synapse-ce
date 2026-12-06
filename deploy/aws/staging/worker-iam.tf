@@ -64,14 +64,14 @@ resource "aws_iam_role_policy" "worker_runtime" {
 # start limit or the sandbox conformance unit fails. The statement names this group alone. IAM has no
 # condition key that ties the target instance to the caller, so a process holding the role could mark a
 # peer in the same group; the worker role already reads the runtime secret, and the exposure is
-# replacement of worker instances, never access to another resource. A separate policy keeps the group
-# ARN out of the runtime policy the launch template depends on.
+# replacement of worker instances, never access to another resource. The statement names the group by its
+# name (local.worker_asg_arn), so the policy exists before the group's first instance (#1816).
 data "aws_iam_policy_document" "worker_health" {
   statement {
     sid       = "ReportOwnFleetHealth"
     effect    = "Allow"
     actions   = ["autoscaling:SetInstanceHealth"]
-    resources = [aws_autoscaling_group.worker.arn]
+    resources = [local.worker_asg_arn]
   }
 }
 
@@ -88,13 +88,14 @@ resource "aws_iam_role_policy" "worker_health" {
 # holding the role can complete a peer's pending action with either result: ABANDON terminates a peer
 # still in Pending:Wait, CONTINUE puts a peer whose gate failed in service (its worker still claims
 # nothing) or cuts a terminating peer's drain short (lease expiry recovers its runs). Every effect is on
-# worker availability; the role already reads the runtime secret.
+# worker availability; the role already reads the runtime secret. The group's first instance completes its
+# launch hook with this policy, so it names the group by its name and exists before the group (#1816).
 data "aws_iam_policy_document" "worker_lifecycle" {
   statement {
     sid       = "CompleteOwnLifecycleActions"
     effect    = "Allow"
     actions   = ["autoscaling:CompleteLifecycleAction"]
-    resources = [aws_autoscaling_group.worker.arn]
+    resources = [local.worker_asg_arn]
   }
 }
 

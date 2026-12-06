@@ -59,13 +59,16 @@ grep -Fq 'worker_trust_anchor_sha256' worker.tf || fail "AMI must verify the pri
 grep -Fq 'cidrhost(cidr, 4)' locals.tf || fail "grant NLB output must match the fixed private addresses assigned by Helm"
 
 # Bounded restarts (#1559 section 5, AC14): a worker host reports a persistent local failure through
-# SetInstanceHealth, allowed on the worker group alone, and its bootstrap turns the report on.
-perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_health"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:SetInstanceHealth"\](?:(?!\n  \}).)*?resources\s*=\s*\[aws_autoscaling_group\.worker\.arn\]/s)' worker-iam.tf ||
+# SetInstanceHealth, allowed on the worker group alone, and its bootstrap turns the report on. The policies
+# name the group by its name, which exists before the group does (#1816).
+worker_asg_arn='arn:${data.aws_partition.current.partition}:autoscaling:${var.aws_region}:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.worker_asg_name}'
+grep -Fq "worker_asg_arn = \"${worker_asg_arn}\"" worker.tf || fail "local.worker_asg_arn must name exactly the worker group"
+perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_health"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:SetInstanceHealth"\](?:(?!\n  \}).)*?resources\s*=\s*\[local\.worker_asg_arn\]/s)' worker-iam.tf ||
   fail "worker health policy must allow only SetInstanceHealth on the worker group"
-perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_lifecycle"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:CompleteLifecycleAction"\](?:(?!\n  \}).)*?resources\s*=\s*\[aws_autoscaling_group\.worker\.arn\]/s)' worker-iam.tf ||
+perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_lifecycle"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:CompleteLifecycleAction"\](?:(?!\n  \}).)*?resources\s*=\s*\[local\.worker_asg_arn\]/s)' worker-iam.tf ||
   fail "worker lifecycle policy must allow only CompleteLifecycleAction on the worker group"
 if grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' | grep -v 'autoscaling:CompleteLifecycleAction' |
-  grep -v 'autoscaling:EC2_INSTANCE_' | grep -Fqv 'autoscaling.amazonaws.com'; then
+  grep -v 'autoscaling:EC2_INSTANCE_' | grep -Fv "worker_asg_arn = \"${worker_asg_arn}\"" | grep -Fqv 'autoscaling.amazonaws.com'; then
   fail "no autoscaling action other than SetInstanceHealth and CompleteLifecycleAction may be granted"
 fi
 if grep -hEv '^\s*#' ./*.tf | grep -Eq 'autoscaling:\*|"autoscaling:(Set|Complete|Record)[A-Za-z]*\*"|RecordLifecycleActionHeartbeat'; then
@@ -74,18 +77,49 @@ fi
 grep -Fq 'SYNAPSE_HOST_HEALTH_REPORT=asg' worker.tf || fail "worker user data must enable the ASG health report"
 
 # Native host lifecycle (#1559 section 5, AC13, AC14).
-# hook_setting NAME KEY: the value KEY takes inside resource aws_autoscaling_lifecycle_hook NAME.
+# hook_setting HOOK KEY: the value KEY takes in local.worker_lifecycle_hooks.HOOK, the one definition of
+# each hook.
 hook_setting() {
+  perl -0777 -ne 'if (/\n  worker_lifecycle_hooks\s*=\s*\{(.*?)\n  \}/s) { my $all = $1; if ($all =~ /\n    '"$1"'\s*=\s*\{(.*?)\n    \}/s) { my $b = $1; print "$1\n" if $b =~ /^\s*'"$2"'\s*=\s*"?([^"\n]*?)"?\s*$/m } }' -- worker.tf
+}
+# hook_resource NAME KEY: the value KEY takes inside resource aws_autoscaling_lifecycle_hook NAME.
+hook_resource() {
   perl -0777 -ne 'if (/resource\s+"aws_autoscaling_lifecycle_hook"\s+"'"$1"'"\s*\{(.*?)\n\}/s) { my $b = $1; print "$1\n" if $b =~ /^\s*'"$2"'\s*=\s*"?([^"\n]*?)"?\s*$/m }' -- worker.tf
 }
-[[ "$(hook_setting worker_terminate lifecycle_transition)" == autoscaling:EC2_INSTANCE_TERMINATING ]] || fail "worker termination hook must watch EC2_INSTANCE_TERMINATING"
-[[ "$(hook_setting worker_terminate default_result)" == CONTINUE ]] || fail "worker termination hook must let termination proceed at its timeout"
-[[ "$(hook_setting worker_terminate autoscaling_group_name)" == aws_autoscaling_group.worker.name ]] || fail "termination hook must belong to the worker group"
-[[ "$(hook_setting worker_launch lifecycle_transition)" == autoscaling:EC2_INSTANCE_LAUNCHING ]] || fail "worker launch hook must watch EC2_INSTANCE_LAUNCHING"
-[[ "$(hook_setting worker_launch default_result)" == ABANDON ]] || fail "a host whose launch gate never passes must be abandoned"
-[[ "$(hook_setting worker_launch autoscaling_group_name)" == aws_autoscaling_group.worker.name ]] || fail "launch hook must belong to the worker group"
-t_hook=$(hook_setting worker_terminate heartbeat_timeout)
-t_launch=$(hook_setting worker_launch heartbeat_timeout)
+[[ "$(hook_setting terminate lifecycle_transition)" == autoscaling:EC2_INSTANCE_TERMINATING ]] || fail "worker termination hook must watch EC2_INSTANCE_TERMINATING"
+[[ "$(hook_setting terminate default_result)" == CONTINUE ]] || fail "worker termination hook must let termination proceed at its timeout"
+[[ "$(hook_setting launch lifecycle_transition)" == autoscaling:EC2_INSTANCE_LAUNCHING ]] || fail "worker launch hook must watch EC2_INSTANCE_LAUNCHING"
+[[ "$(hook_setting launch default_result)" == ABANDON ]] || fail "a host whose launch gate never passes must be abandoned"
+[[ "$(hook_setting launch name)" == local.worker_launch_hook_name ]] || fail "launch hook name must match the user data"
+[[ "$(hook_setting terminate name)" == local.worker_terminate_hook_name ]] || fail "termination hook name must match the user data"
+# The standalone hooks carry later changes on a stack that exists; they take every setting from the same
+# definition and belong to the worker group.
+for pair in launch:worker_launch terminate:worker_terminate; do
+  hook=${pair%%:*} resource=${pair#*:}
+  [[ "$(hook_resource "$resource" autoscaling_group_name)" == aws_autoscaling_group.worker.name ]] || fail "${resource} must belong to the worker group"
+  for key in name lifecycle_transition heartbeat_timeout default_result; do
+    [[ "$(hook_resource "$resource" "$key")" == "local.worker_lifecycle_hooks.${hook}.${key}" ]] ||
+      fail "${resource}.${key} must come from local.worker_lifecycle_hooks.${hook}"
+  done
+done
+# Both hooks exist before the group's first instance (#1816): the group creates them as initial hooks, a
+# change to them never replaces an existing group, and the role holds the lifecycle, health and runtime
+# permissions before the group exists, so the first host can complete its launch hook.
+# The group's body without comment lines, so commented-out settings cannot satisfy a check.
+asg_block=$(perl -0777 -ne 'print $1 if /resource\s+"aws_autoscaling_group"\s+"worker"\s*\{(.*?)\n\}/s' -- worker.tf | grep -Ev '^[[:space:]]*#')
+perl -0777 -ne 'exit !(/\n  dynamic\s+"initial_lifecycle_hook"\s*\{\s*for_each\s*=\s*local\.worker_lifecycle_hooks\s*content\s*\{\s*name\s*=\s*initial_lifecycle_hook\.value\.name\s+lifecycle_transition\s*=\s*initial_lifecycle_hook\.value\.lifecycle_transition\s+heartbeat_timeout\s*=\s*initial_lifecycle_hook\.value\.heartbeat_timeout\s+default_result\s*=\s*initial_lifecycle_hook\.value\.default_result\s*\}\s*\}/s)' <<<"$asg_block" ||
+  fail "the worker group must create every hook of local.worker_lifecycle_hooks as an initial_lifecycle_hook"
+perl -0777 -ne 'exit !(/\n  lifecycle\s*\{[^}]*ignore_changes\s*=\s*\[[^\]]*\binitial_lifecycle_hook\b/s)' <<<"$asg_block" ||
+  fail "initial_lifecycle_hook forces a new group; the worker group must ignore later changes to it"
+for policy in worker_runtime worker_health worker_lifecycle; do
+  perl -0777 -ne 'exit !(/\n  depends_on\s*=\s*\[[^\]]*\baws_iam_role_policy\.'"$policy"'\b/s)' <<<"$asg_block" ||
+    fail "the worker group must be created after aws_iam_role_policy.${policy}"
+done
+if perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_(?:health|lifecycle)"\s*\{(?:(?!\n\}).)*?aws_autoscaling_group\.worker/s)' worker-iam.tf; then
+  fail "a policy the first host needs must not wait for the group it acts on"
+fi
+t_hook=$(hook_setting terminate heartbeat_timeout)
+t_launch=$(hook_setting launch heartbeat_timeout)
 [[ "$t_hook" =~ ^[0-9]+$ && "$t_launch" =~ ^[0-9]+$ ]] || fail "lifecycle hooks must set a numeric heartbeat_timeout"
 ((t_hook >= 30 && t_hook <= 7200 && t_launch >= 30 && t_launch <= 7200)) || fail "hook timeouts must stay within the 30s..7200s provider limits"
 
@@ -135,7 +169,6 @@ wait_capacity=$(sed -n 's/^ *wait_for_capacity_timeout *= *"\([0-9]*\)m"$/\1/p' 
 
 # Launch before terminate: refresh and health replacement keep 100% of the desired capacity healthy and
 # may surge above it, and the group has headroom for the surge.
-asg_block=$(perl -0777 -ne 'print $1 if /resource\s+"aws_autoscaling_group"\s+"worker"\s*\{(.*?)\n\}/s' -- worker.tf)
 for block in instance_maintenance_policy instance_refresh; do
   body=$(perl -0777 -ne 'print $1 if /'"$block"'\s*\{(.*?)\n  \}/s' <<<"$asg_block")
   min=$(sed -n 's/^ *min_healthy_percentage *= *\([0-9]*\)$/\1/p' <<<"$body")
@@ -150,8 +183,6 @@ for line in 'SYNAPSE_ASG_LIFECYCLE=asg' 'SYNAPSE_ASG_NAME=${local.worker_asg_nam
   'SYNAPSE_ASG_TERMINATE_HOOK=${local.worker_terminate_hook_name}' 'systemctl enable --now synapse-asg-lifecycle.service'; do
   grep -Fq "$line" worker.tf || fail "worker user data must carry ${line}"
 done
-grep -Fq 'name                   = local.worker_launch_hook_name' worker.tf || fail "launch hook name must match the user data"
-grep -Fq 'name                   = local.worker_terminate_hook_name' worker.tf || fail "termination hook name must match the user data"
 
 # Host role (#1559 section 6): one validated variable chooses it, execution by default, and the user data
 # hands it to the runtime renderer through bootstrap.env.

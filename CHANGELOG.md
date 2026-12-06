@@ -23,6 +23,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The first host of a new staging stack waits for its launch gate (#1816).** The worker Auto Scaling
+  group was created before its lifecycle hooks, so on an AWS drill the first host was `InService` 5
+  seconds after launch without passing its gate. The group now creates both hooks as
+  `initial_lifecycle_hook` before it sets its capacity, and the worker role's health and lifecycle
+  policies name the group by its name, so they exist before it and the first host can complete its hook.
+  The group ignores later changes to `initial_lifecycle_hook`, which would replace it; the standalone
+  hook resources still carry them, so a stack that exists keeps its group and hooks. Not yet run on AWS.
 - **The staging worker AMI snapshot is encrypted with the stack's key (#1559).** An AWS drill found the
   Image Builder output snapshot `Encrypted=false` although the distribution sets `kms_key_id`; every
   launched root volume already used the governed key. The image recipe now builds on an encrypted `gp3` volume with `aws_kms_key.staging`, and

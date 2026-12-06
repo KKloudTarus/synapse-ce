@@ -583,6 +583,10 @@ retries a failed acknowledgement at every 5s poll until it succeeds or AWS answe
 action waiting, for example on a host that was in service before the hook existed, or a misnamed hook,
 whose error text it logs). The worker claims as soon as its gate passes, a few seconds before the hook
 completes. The group's `wait_for_capacity_timeout` is 35m so `terraform apply` outlasts the hook.
+The group creates both hooks before its first instance (`initial_lifecycle_hook`), so on a new stack the
+first host also waits for its gate, and the apply that creates the group waits until the gate passed.
+The worker role's runtime, health and lifecycle policies exist before the group: the last two name it by
+its name rather than by its ARN, which holds an id that exists only once the group does.
 
 **Refresh and replacement.** `instance_refresh` and `instance_maintenance_policy` both set
 `min_healthy_percentage = 100` and `max_healthy_percentage = 200`, so a refresh and a health replacement
@@ -655,8 +659,15 @@ terraform apply
 ```
 
 The old hosts run no agent, so each of their terminations waits out the 240s hook; the worker still
-drains when the instance shuts down. On a new stack the first instances launch before the hooks exist,
-with no old capacity to protect, and their agents log the `ValidationError` and move on.
+drains when the instance shuts down.
+
+A new stack creates the group at size 0, puts both hooks and only then sets its capacity (#1816). If the
+first host's gate does not pass, the apply fails when `wait_for_capacity_timeout` runs out and Terraform
+records the group as tainted; fix the cause and apply again, which replaces the group. A change to
+`initial_lifecycle_hook` would replace the group with every host at once, so the group ignores later
+changes to it and the two `aws_autoscaling_lifecycle_hook` resources carry them. On a stack that exists,
+the apply that brings this change leaves the group and its hooks as they are and updates the two
+policies in place.
 
 `autoscaling:CompleteLifecycleAction` has no condition key for the instance id, the hook or the result,
 so a process holding the worker role can complete a peer's pending action with either result. `ABANDON`
@@ -707,7 +718,7 @@ DSN with `sslmode=verify-full`, the evidence bucket and the S3 endpoint; the sch
 
 | Case | Observed |
 | --- | --- |
-| First host of a new stack | `InService` 5s after launch: the group exists before its hooks. With `net.ipv4.ip_forward=0` the broker reached its start limit 25s after boot, the worker exited 1 before its gate and the health hook set the host `Unhealthy` (fixed: the package now sets it). |
+| First host of a new stack | `InService` 5s after launch: the group exists before its hooks (fixed: the group now creates both hooks before its first instance; not yet run on AWS). With `net.ipv4.ip_forward=0` the broker reached its start limit 25s after boot, the worker exited 1 before its gate and the health hook set the host `Unhealthy` (fixed: the package now sets it). |
 | Replacement whose broker fails | Marked `Unhealthy` in `Pending:Wait`; the group left it there until the 1920s launch hook abandoned it, and kept the old `Unhealthy` host `InService`. A refresh started meanwhile waited 14 minutes for that instance, then replaced the old host with a working one in 4 minutes. |
 | Real gate, refresh | The replacement passed units, broker, dependencies and the 12 strict sandbox checks in `enforce` mode 39s after launch; the agent completed the launch hook 5s later and the instance was `InService` 7s after that. The old host drained and completed its termination hook 3s after `Terminating:Wait`; the refresh ended 2m41s after launch. |
 | Database unreachable | With the worker-to-PostgreSQL rule revoked, a scale-out host waited in `Pending:Wait`. The worker retried every 2 minutes (the attempt timeout), exited 75 after 10m10s and restarted (`NRestarts=1`); no health call was made and the launch hook stayed pending. After the rule came back, the attempt in flight connected, the gate passed 8s later and the hook completed 1s after that, 12 minutes after launch. The host already in service logged no error. |

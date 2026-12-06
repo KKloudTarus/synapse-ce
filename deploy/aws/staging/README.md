@@ -38,10 +38,11 @@ database roles, the schema and the runtime secret before its launch gate can pas
    other keys `render-worker-runtime-env` requires. Leave the packaged binaries out of
    `SYNAPSE_TOOL_HASHES`: the renderer merges the package's own pins, and a secret pin that differs from a
    rebuilt package's digest stops the renderer, so the worker does not start.
-6. Run the full apply. It builds the AMI (about 13 minutes), then creates the launch template, the group
-   and, after the group, both lifecycle hooks and the two hook policies. The first host therefore launches
-   without the launch hook and is `InService` within seconds, before its gate ran; its agent logs the
-   `ValidationError` and moves on.
+6. Run the full apply. It builds the AMI (about 13 minutes), creates the launch template and the worker
+   role's policies, then the group with both lifecycle hooks (`initial_lifecycle_hook`). The first host
+   waits in `Pending:Wait` until its launch gate passed, and the apply waits for it
+   (`wait_for_capacity_timeout`, 35 minutes). If the gate does not pass, the apply fails at that timeout
+   and Terraform records the group as tainted; fix the cause and apply again, which replaces the group.
 
 A drill on 2026-12-01 ran this order in `ap-southeast-1` with the region validations changed for that
 region; see [verified on AWS](../../../docs/guide/deployment.md#verified-on-aws).
