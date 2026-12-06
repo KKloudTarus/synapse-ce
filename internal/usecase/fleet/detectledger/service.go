@@ -700,6 +700,9 @@ func (s *Service) reconcileDetection(ctx context.Context, state detectionprovena
 
 // ReconcilePending reconciles the pending detections of one engagement. A detection that fails does
 // not stop the pass: the rest are still reconciled, and the failures are returned after them.
+//
+// Every v2 batch runs it, so it reads the engagement's pending detections a page at a time and never the
+// complete ones, which are most of an engagement's history and carry their durable input too.
 func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) (int, error) {
 	if s.provenance == nil || s.telemetry == nil {
 		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
@@ -707,29 +710,33 @@ func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) 
 	if engagementID.IsZero() {
 		return 0, fmt.Errorf("%w: reconciliation requires an engagement", shared.ErrValidation)
 	}
-	current, err := s.provenance.ListCurrent(ctx, engagementID)
-	if err != nil {
-		return 0, fmt.Errorf("list pending detection provenance: %w", err)
-	}
 	completed := 0
 	var failures reconcileFailures
-	for _, state := range current {
-		if state.Status != detectionprovenance.StatusPending {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return completed, err
-		}
-		wasCompleted, _, err := s.reconcileDetection(ctx, state)
+	var after shared.ID
+	pageSize := s.pendingPageSize()
+	for {
+		page, err := s.provenance.ListEngagementPending(ctx, engagementID, after, pageSize)
 		if err != nil {
-			failures.add(err)
-			continue
+			return completed, fmt.Errorf("list pending detection provenance: %w", err)
 		}
-		if wasCompleted {
-			completed++
+		for _, state := range page {
+			if err := ctx.Err(); err != nil {
+				return completed, err
+			}
+			wasCompleted, _, err := s.reconcileDetection(ctx, state)
+			if err != nil {
+				failures.add(err)
+				continue
+			}
+			if wasCompleted {
+				completed++
+			}
 		}
+		if len(page) < pageSize {
+			return completed, failures.err()
+		}
+		after = page[len(page)-1].DetectionID
 	}
-	return completed, failures.err()
 }
 
 // ReconcilePendingDetections repairs every pending detection in the tenant bound to ctx. It is safe
@@ -795,7 +802,8 @@ paging:
 	return completed, failures.err()
 }
 
-// defaultPendingPageSize is how many pending detections ReconcilePendingDetections reads at a time.
+// defaultPendingPageSize is how many pending detections ReconcilePendingDetections and ReconcilePending
+// read at a time.
 const defaultPendingPageSize = 100
 
 // pendingPageSize is the page size of a reconciliation pass. Tests set pendingPage to use a page smaller
