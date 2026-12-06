@@ -59,7 +59,7 @@ type Service struct {
 	transport      ports.TelemetryAuditStore
 	sensorStates   ports.SensorStateAuditStore
 	coverage       ports.CoverageReconciler
-	detections     ports.PendingDetectionReconciler
+	detections     *detectionReconcileRuns
 	keys           SigningKeyResolver
 	policies       ports.PrivacyPolicyResolver
 	bindings       ports.TelemetryAssetBindingStore
@@ -126,15 +126,20 @@ func (s *Service) SetCoverageReconciler(reconciler ports.CoverageReconciler) {
 }
 
 // SetDetectionReconciler enables post-durability repair of detections that reference this telemetry.
+// The batches of one tenant share reconciliation passes: see detectionReconcileRuns.
 func (s *Service) SetDetectionReconciler(reconciler ports.PendingDetectionReconciler) {
-	s.detections = reconciler
+	if reconciler == nil {
+		s.detections = nil
+		return
+	}
+	s.detections = newDetectionReconcileRuns(reconciler)
 }
 
 func (s *Service) reconcilePendingDetections(ctx context.Context) error {
 	if s.detections == nil {
 		return nil
 	}
-	if _, err := s.detections.ReconcilePendingDetections(ctx); err != nil {
+	if _, err := s.detections.reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile pending detections: %w", err)
 	}
 	return nil
