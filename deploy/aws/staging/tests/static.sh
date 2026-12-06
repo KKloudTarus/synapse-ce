@@ -39,11 +39,24 @@ for required in \
 done
 
 # This reference stack is deliberately single-region. The provider consumes one validated
-# aws_region value and every configured AZ must belong to that same region. Cross-region
+# aws_region value, us-east-1 unless the operator chooses another (#1816), and every configured AZ, the
+# worker parent image and the runtime secret must belong to that same region. Cross-region
 # replication is therefore an explicit separate deployment, never an accidental default.
 grep -Fq 'region = var.aws_region' versions.tf || fail "AWS provider must use the governed aws_region variable"
-perl -0777 -ne 'exit !(/variable\s+"aws_region"\s*\{.*?condition\s*=\s*var\.aws_region\s*==\s*"us-east-1"/s)' variables.tf || fail "staging aws_region must remain explicitly constrained"
-perl -0777 -ne 'exit !(/variable\s+"availability_zones"\s*\{.*?startswith\(az,\s*"us-east-1"\)/s)' variables.tf || fail "availability zones must remain inside the governed region"
+# variable_condition NAME TEXT: the validation condition of variable NAME contains TEXT literally.
+variable_condition() {
+  perl -0777 -ne 'BEGIN { $want = shift @ARGV } exit !(/variable\s+"'"$1"'"\s*\{(?:(?!\n\}).)*?condition\s*=\s*([^\n]*(?:\n(?!\s*error_message)[^\n]*)*)/s && index($1, $want) >= 0)' "$2" variables.tf
+}
+perl -0777 -ne 'exit !(/variable\s+"aws_region"\s*\{(?:(?!\n\}).)*?default\s*=\s*"us-east-1"/s)' variables.tf || fail "aws_region must keep us-east-1 as its default"
+variable_condition aws_region 'can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]+$", var.aws_region)) && !can(regex("^(cn|us-gov)-|-iso[a-z]*-", var.aws_region))' ||
+  fail "aws_region must be validated as a region of the commercial aws partition"
+variable_condition availability_zones 'alltrue([for az in var.availability_zones : can(regex("^${var.aws_region}[a-z]$", az))])' ||
+  fail "availability zones must remain inside the governed region"
+variable_condition worker_parent_image '"^arn:[a-z0-9-]+:imagebuilder:${var.aws_region}:' || fail "the worker parent image ARN must be in the governed region"
+variable_condition worker_runtime_secret_arn '"^arn:[a-z0-9-]+:secretsmanager:${var.aws_region}:' || fail "the worker runtime secret must be in the governed region"
+if grep -n 'us-east-1' ./*.tf | grep -Ev '^\./variables\.tf:[0-9]+: *(default|error_message) *= '; then
+  fail "only the aws_region and availability_zones defaults and examples may name a region"
+fi
 
 for required in 'http_tokens\s*=\s*"required"' 'associate_public_ip_address\s*=\s*false' 'encrypted\s*=\s*true' 'AmazonSSMManagedInstanceCore' 'aws_autoscaling_group" "worker' 'aws_imagebuilder_image" "worker' 'referenced_security_group_id\s*=\s*aws_security_group.worker.id' 'aws_security_group" "grant_authority_nlb' 'aws_subnet" "worker' 'AWSServiceRoleForAutoScaling' 'kms:GrantIsForAWSResource'; do
   perl -0777 -ne "BEGIN { \$found = 0 } \$found = 1 if /$required/; END { exit !\$found }" -- ./*.tf || fail "missing native worker control: $required"
