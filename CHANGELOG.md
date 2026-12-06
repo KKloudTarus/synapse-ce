@@ -142,7 +142,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   foreign key) told the agent whether an engagement id existed in any tenant. After the signature
   verifies, the ledger now reads the engagement under the agent's tenant, before it writes anything. Any
   other id gets `403`, audited as `detection.v2_batch_rejected` with reason `engagement_not_in_tenant`,
-  and an id of another tenant gets the same answer as an id that exists nowhere. Migration 0287 adds
+  and an id of another tenant gets the same answer as an id that exists nowhere. Migration 0286 adds
   `(tenant_id, engagement_id)` keys to `detections`, `detection_provenance_current` and
   `detection_provenance_transitions`, so the database refuses such a row as well. The keys are
   `NOT VALID`: rows written before this release are neither checked nor removed. To find such rows, run
