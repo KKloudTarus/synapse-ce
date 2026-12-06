@@ -177,3 +177,66 @@ func writeMinimistLockfile(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 }
+
+// quality, rating and gate report no coverage, so they still fail when code analysis could not read part of
+// the tree, now naming the paths. A grade or a passed gate over the readable part would read as a verdict on
+// the whole tree.
+func TestQualityFailsNamingUnreadablePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode 000 does not block reads on Windows")
+	}
+	dir := t.TempDir()
+	private := filepath.Join(dir, "src", "private")
+	if err := os.MkdirAll(private, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "app.py"), []byte("print(1)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0o750) })
+	if _, err := os.ReadDir(private); err == nil {
+		t.Skip("mode 000 does not stop this process reading; running as root?")
+	}
+	var out bytes.Buffer
+	err := runQualityTo(&out, []string{dir})
+	if err == nil || !strings.Contains(err.Error(), "could not read 1 path(s) below the target: src/private") {
+		t.Fatalf("quality on a tree with an unreadable directory: err=%v", err)
+	}
+}
+
+// A file SAST reads and code analysis skips as vendored (src/external) must fail rating and gate as well. With
+// only the code-analysis gap checked, a mode-000 file holding the one weak hash turned the security grade from
+// C to A and the gate from failed to passed.
+func TestRatingAndGateFailNamingUnreadableSASTInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode 000 does not block reads on Windows")
+	}
+	dir := t.TempDir()
+	external := filepath.Join(dir, "src", "external")
+	if err := os.MkdirAll(external, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "app.py"), []byte("print(1)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(external, "auth.py")
+	if err := os.WriteFile(locked, []byte("import hashlib\nh = hashlib.md5(b'x').hexdigest()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o600) })
+	if _, err := os.ReadFile(locked); err == nil {
+		t.Skip("mode 000 does not stop this process reading; running as root?")
+	}
+	const want = "static analysis could not read 1 path(s) below the target: src/external/auth.py"
+	for name, run := range map[string]func([]string) error{"rating": runRating, "gate": runGate} {
+		if err := run([]string{dir}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s on a tree with an unreadable SAST input: err=%v, want %q", name, err, want)
+		}
+	}
+}

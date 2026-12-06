@@ -11,6 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -67,6 +68,13 @@ func TestUnreadablePathsMakeEnginePartialAndNameThem(t *testing.T) {
 			warning: "the infrastructure-as-code scan could not read 3 path(s)",
 			setup: func(s *Service, gap ports.UnreadablePaths) {
 				s.SetMisconfigScanner(reportingMisconfig{report: ports.MisconfigScanReport{Unreadable: gap}})
+			},
+		},
+		{
+			engine:  "code_quality",
+			warning: "code-quality analysis could not read 3 path(s)",
+			setup: func(s *Service, gap ports.UnreadablePaths) {
+				s.SetCodeQuality(&countingCodeQuality{report: codequality.Report{Unreadable: gap}})
 			},
 		},
 	}

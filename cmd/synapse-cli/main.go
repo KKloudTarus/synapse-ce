@@ -567,6 +567,9 @@ func runQualityTo(w io.Writer, args []string) error {
 	if err != nil {
 		return fmt.Errorf("quality: %w", err)
 	}
+	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
+		return fmt.Errorf("quality: %w", err)
+	}
 	findings := qualityReport.Findings
 
 	if sarifOut {
@@ -636,6 +639,20 @@ func runQualityTo(w io.Writer, args []string) error {
 // retained-source budget never binds on an ordinary repository but does on a monorepo, where the unretained
 // part of the tree is scanned by no rule; the scan says how many files that was, and this is the knob that
 // closes it for an operator willing to pay the memory.
+// requireReadable fails quality, rating and gate when an analyzer could not read part of the tree. Those
+// commands report no coverage, so a grade or a passed gate over the readable part would read as a verdict on
+// the whole tree. A scan instead reports the gap as partial coverage and keeps going.
+func requireReadable(analyzer string, u ports.UnreadablePaths) error {
+	if u.Total == 0 {
+		return nil
+	}
+	shown := strings.Join(u.Paths, ", ")
+	if more := u.Total - len(u.Paths); more > 0 {
+		shown += fmt.Sprintf(", and %d more", more)
+	}
+	return fmt.Errorf("%s could not read %d path(s) below the target: %s; make them readable to the user running the command", analyzer, u.Total, shown)
+}
+
 func sastAnalyzer() *sast.Analyzer {
 	a := sast.New()
 	if raw := strings.TrimSpace(os.Getenv("SYNAPSE_SAST_SOURCE_BUDGET_BYTES")); raw != "" {
@@ -683,16 +700,26 @@ func runRating(args []string) error {
 		codequality.WithBugs(astProvider),
 		codequality.WithStructuralAnalyzer(astProvider),
 	)
-	findings, err := svc.Analyze(ctx, dir)
+	qualityReport, err := svc.BuildReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("code quality: %w", err)
 	}
+	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
+		return fmt.Errorf("code quality: %w", err)
+	}
+	findings := qualityReport.Findings
 	// First-party security signal for the security grade (SCA dep vulns fold in when rating runs over a
 	// full scan's findings; this standalone command uses the SAST analyzer).
-	sastRaws, err := sastAnalyzer().AnalyzeSource(ctx, dir)
+	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
+	// SAST reads paths code analysis skips (a vendored-looking directory, .vscode), so its gap is checked
+	// on its own: a security grade over a file it could not read would read as clean.
+	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
+		return fmt.Errorf("sast: %w", err)
+	}
+	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
 		findings = append(findings, finding.Finding{Kind: finding.KindSAST, Severity: sr.Severity})
 	}
@@ -796,11 +823,20 @@ func runGate(args []string) error {
 	if err != nil {
 		return fmt.Errorf("code quality: %w", err)
 	}
+	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
+		return fmt.Errorf("code quality: %w", err)
+	}
 	findings := qualityReport.Findings
-	sastRaws, err := sastAnalyzer().AnalyzeSource(ctx, dir)
+	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
+	// SAST reads paths code analysis skips (a vendored-looking directory, .vscode), so its gap is checked
+	// on its own: a security grade over a file it could not read would read as clean.
+	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
+		return fmt.Errorf("sast: %w", err)
+	}
+	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
 		findings = append(findings, finding.Finding{
 			Kind:           finding.KindSAST,

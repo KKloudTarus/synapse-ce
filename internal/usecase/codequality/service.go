@@ -145,18 +145,25 @@ func (s *Service) Analyze(ctx context.Context, root string) ([]finding.Finding, 
 	return findings, err
 }
 
-// analyze runs the rule engine + the metric bridges once, returning the findings, reports, and whether
-// either code analyzer reached its cap. A nil pointer means the respective metric analyzer did not run.
-func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, *measure.DuplicationReport, *measure.ComplexityReport, bool, error) {
+// analysisGaps is what the code analyzers did not cover: truncated when a cap stopped one of them, and the
+// paths the rule engine would have read and could not.
+type analysisGaps struct {
+	truncated  bool
+	unreadable ports.UnreadablePaths
+}
+
+// analyze runs the rule engine + the metric bridges once, returning the findings, reports, and what the code
+// analyzers did not cover. A nil pointer means the respective metric analyzer did not run.
+func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, *measure.DuplicationReport, *measure.ComplexityReport, analysisGaps, error) {
 	var out []finding.Finding
 	var dupReport *measure.DuplicationReport
 	var compReport *measure.ComplexityReport
 
 	analysis, err := s.analyzer.Analyze(ctx, root)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("code analysis: %w", err)
+		return nil, nil, nil, analysisGaps{}, fmt.Errorf("code analysis: %w", err)
 	}
-	truncated := analysis.Truncated
+	gaps := analysisGaps{truncated: analysis.Truncated, unreadable: analysis.Unreadable}
 	appendRaws := func(raws []ports.CodeAnalysisRawFinding) {
 		for _, r := range raws {
 			if !s.includeTestSmells && r.Severity == shared.SeverityInfo && isTestPath(r.File) {
@@ -169,16 +176,16 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	if s.structural != nil {
 		structural, serr := s.structural.Analyze(ctx, root)
 		if serr != nil {
-			return nil, nil, nil, false, fmt.Errorf("structural analysis: %w", serr)
+			return nil, nil, nil, analysisGaps{}, fmt.Errorf("structural analysis: %w", serr)
 		}
-		truncated = truncated || structural.Truncated
+		gaps.truncated = gaps.truncated || structural.Truncated
 		appendRaws(structural.Findings)
 	}
 
 	if s.dup != nil {
 		rep, derr := s.dup.Duplication(ctx, root)
 		if derr != nil {
-			return nil, nil, nil, false, fmt.Errorf("duplication: %w", derr)
+			return nil, nil, nil, analysisGaps{}, fmt.Errorf("duplication: %w", derr)
 		}
 		dupReport = &rep
 		for _, b := range rep.Blocks {
@@ -195,7 +202,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	if s.metrics != nil {
 		rep, available, merr := s.metrics.Complexity(ctx, root)
 		if merr != nil {
-			return nil, nil, nil, false, fmt.Errorf("complexity: %w", merr)
+			return nil, nil, nil, analysisGaps{}, fmt.Errorf("complexity: %w", merr)
 		}
 		if available {
 			compReport = &rep
@@ -234,7 +241,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	if s.bugs != nil {
 		bugs, available, berr := s.bugs.Bugs(ctx, root)
 		if berr != nil {
-			return nil, nil, nil, false, fmt.Errorf("bug detection: %w", berr)
+			return nil, nil, nil, analysisGaps{}, fmt.Errorf("bug detection: %w", berr)
 		}
 		if available {
 			for _, b := range bugs {
@@ -244,7 +251,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].DedupKey < out[j].DedupKey })
-	return out, dupReport, compReport, truncated, nil
+	return out, dupReport, compReport, gaps, nil
 }
 
 // analyzerKinds maps the kind vocabulary the deterministic analyzers emit onto the three domain kinds
@@ -353,8 +360,13 @@ type Report struct {
 	Complexity         *measure.ComplexityReport         `json:"complexity,omitempty"`
 	Coupling           *measure.CouplingReport           `json:"coupling,omitempty"`
 	BehavioralHotspots *measure.BehavioralHotspotsReport `json:"behavioral_hotspots,omitempty"`
-	Truncated          bool                              `json:"truncated,omitempty"`
-	Rating             rating.Report                     `json:"rating"`
+	// Truncated reports that the findings are a lower bound: a cap stopped an analyzer, or Unreadable names
+	// paths the rule engine could not read.
+	Truncated bool `json:"truncated,omitempty"`
+	// Unreadable names the directories and files below the root the rule engine would have analyzed and
+	// could not read, relative to the root and bounded (ports.MaxUnreadablePaths), with the total.
+	Unreadable ports.UnreadablePaths `json:"unreadable,omitzero"`
+	Rating     rating.Report         `json:"rating"`
 }
 
 // BuildReport computes the full dashboard report for root. Findings come from Analyze (which already
@@ -372,11 +384,14 @@ func (s *Service) BuildReportForCommit(ctx context.Context, root, headCommit str
 }
 
 func (s *Service) buildReport(ctx context.Context, root, headCommit string) (Report, error) {
-	findings, dup, comp, truncated, err := s.analyze(ctx, root) // reuse the duplication report Analyze already computed
+	findings, dup, comp, gaps, err := s.analyze(ctx, root) // reuse the duplication report Analyze already computed
 	if err != nil {
 		return Report{}, err
 	}
-	rep := Report{Findings: findings, Duplication: dup, Complexity: comp, Truncated: truncated}
+	rep := Report{
+		Findings: findings, Duplication: dup, Complexity: comp,
+		Truncated: gaps.truncated || gaps.unreadable.Total > 0, Unreadable: gaps.unreadable,
+	}
 	if s.inventory != nil {
 		inv, ierr := s.inventory.Inventory(ctx, root)
 		if ierr != nil {
