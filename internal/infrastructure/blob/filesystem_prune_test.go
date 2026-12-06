@@ -203,3 +203,32 @@ func TestFilesystemListObjectsPassesOverADirectoryAConcurrentDeletePrunes(t *tes
 		t.Fatalf("listed %v, want only a/d/y", listed)
 	}
 }
+
+// Remove unlinks a symlink whatever its target holds, so pruning stops at one: a delete through a
+// symlinked directory removes the real directories it empties and keeps the link and what its target
+// still holds.
+func TestFilesystemDeleteObjectKeepsASymlinkedDirectory(t *testing.T) {
+	store, root := newPruneStore(t)
+	if err := os.Mkdir(filepath.Join(root, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x", filepath.Join(root, "a")); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	putBytes(t, store, "x/kept")
+	putBytes(t, store, "a/b/c")
+	if err := store.DeleteObject(context.Background(), "a/b/c"); err != nil {
+		t.Fatal(err)
+	}
+	if dirPresent(root, "x/b") {
+		t.Error("x/b/ is empty but was kept")
+	}
+	if info, err := os.Lstat(filepath.Join(root, "a")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink a/ was removed (%v)", err)
+	}
+	reader, err := store.OpenObject(context.Background(), "a/kept")
+	if err != nil {
+		t.Fatalf("a/kept through the symlink: %v", err)
+	}
+	_ = reader.Close()
+}

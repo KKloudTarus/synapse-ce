@@ -209,9 +209,19 @@ func (s *Filesystem) DeleteObject(ctx context.Context, key string) error {
 // anything, such as a sibling object or the staging file of an upload that has just started, is kept:
 // Remove refuses it, and that ends the pruning. Without this a capture the retention sweep deletes leaves
 // its directories behind, and every later sweep reads them.
+//
+// Only a real directory is removed. Remove unlinks a symlink whatever its target holds, so pruning stops
+// at a symlinked directory an operator placed inside the root.
 func (s *Filesystem) pruneEmptyDirs(dir string) {
 	for dir != "." && dir != "" && dir != "/" {
-		if err := s.root.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		info, err := s.root.Lstat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return
+			}
+			err = s.root.Remove(dir)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return
 		}
 		dir = path.Dir(dir)
