@@ -4746,10 +4746,14 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			case qerr != nil:
 				result.failEngine("code_quality", scanrun.ReasonEngineError)
 				return result, fmt.Errorf("analyze code quality: %w", qerr)
-			case report.Truncated:
+			case report.Truncated || report.Unreadable.Total > 0:
 				result.partialEngine("code_quality", scanrun.ReasonTruncated, nil)
 			default:
 				result.completeEngine("code_quality")
+			}
+			if qerr == nil && report.Unreadable.Total > 0 {
+				result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("code-quality analysis", report.Unreadable,
+					"files there were not analyzed and code-quality findings are a lower bound"))
 			}
 			result.CodeQuality = &report
 			result.Findings = append(result.Findings, buildCodeQualityFindings(engagementID, report.Findings, now)...)

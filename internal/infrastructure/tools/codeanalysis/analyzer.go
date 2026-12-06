@@ -97,7 +97,14 @@ func (a *Analyzer) analyze(ctx context.Context, root string, limits scanLimits) 
 	var bytesRead int64
 	walkErr := fs.WalkDir(rootDir.FS(), ".", func(path string, d fs.DirEntry, walkEntryErr error) error {
 		if walkEntryErr != nil {
-			return fmt.Errorf("walk entry %q: %w", path, walkEntryErr)
+			if path == "." {
+				return fmt.Errorf("walk entry %q: %w", path, walkEntryErr)
+			}
+			// A directory below the root that cannot be listed is skipped and named, so the rest of the
+			// tree is still analyzed and the report says where it is a lower bound. Directories the analyzer
+			// skips by name never get here, since WalkDir asks before it reads them.
+			report.Unreadable.Add(path)
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -122,6 +129,10 @@ func (a *Analyzer) analyze(ctx context.Context, root string, limits scanLimits) 
 		}
 
 		walkInfo, infoErr := d.Info()
+		if errors.Is(infoErr, fs.ErrPermission) {
+			report.Unreadable.Add(path)
+			return nil
+		}
 		if infoErr != nil {
 			return fmt.Errorf("stat walk entry %q: %w", path, infoErr)
 		}
@@ -129,6 +140,10 @@ func (a *Analyzer) analyze(ctx context.Context, root string, limits scanLimits) 
 			return nil
 		}
 		f, openedInfo, openErr := openRegularBeneath(rootDir, path, walkInfo)
+		if errors.Is(openErr, fs.ErrPermission) {
+			report.Unreadable.Add(path)
+			return nil
+		}
 		if openErr != nil {
 			return fmt.Errorf("open %q: %w", path, openErr)
 		}

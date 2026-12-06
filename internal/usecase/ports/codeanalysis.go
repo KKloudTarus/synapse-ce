@@ -24,6 +24,9 @@ type CodeAnalysisRawFinding struct {
 type CodeAnalysisReport struct {
 	Findings  []CodeAnalysisRawFinding
 	Truncated bool
+	// Unreadable names the directories and files below the root the analyzer would have read but could not.
+	// Findings there are missing, so a non-zero total makes the report a lower bound.
+	Unreadable UnreadablePaths
 }
 
 // CodeAnalyzer runs deterministic maintainability/reliability rules over a local source tree. It reads the
