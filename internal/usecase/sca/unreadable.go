@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -21,4 +22,12 @@ func unreadableWarning(engine string, u ports.UnreadablePaths, effect string) st
 	}
 	return fmt.Sprintf("%s could not read %d path(s) below the scan root, so %s: %s. Make them readable to the user running the scan",
 		engine, u.Total, effect, shown)
+}
+
+// sbomUnreadable is what the SBOM producer could not read in the generation of doc.
+func sbomUnreadable(doc *sbom.SBOM) ports.UnreadablePaths {
+	if doc == nil {
+		return ports.UnreadablePaths{}
+	}
+	return ports.UnreadablePaths{Paths: doc.Unreadable, Total: doc.UnreadableTotal}
 }

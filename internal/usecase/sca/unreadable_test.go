@@ -7,6 +7,7 @@ import (
 	"time"
 
 	engdom "github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
@@ -142,6 +143,132 @@ func TestUnreadablePathMakesTheScanRunPartial(t *testing.T) {
 			t.Errorf("unreadable=%d: lane status %s (err %v), want %s", gap.Total, status, err, want)
 		}
 	}
+}
+
+// An SBOM producer that skipped an unreadable directory keeps the components it read. The inventory is then
+// partial (analysis_incomplete, as for an unreadable image root-filesystem entry), its confidence is cleared, the warning names the paths, and vulnerability matching
+// still runs over what was read. Before #1823 the producer failed and SCA did not run at all.
+func TestUnreadableInventoryKeepsComponentsAndIsPartial(t *testing.T) {
+	doc := &sbom.SBOM{
+		Source:     "ownsbom",
+		Components: []sbom.Component{{Name: "django", Version: "2.2.0", PURL: "pkg:pypi/django@2.2.0"}},
+		Unreadable: unreadableGap.Paths, UnreadableTotal: unreadableGap.Total,
+	}
+	svc := NewService(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, nil, nil, nil, nil, nil, nil, nil, ports.Provenance{},
+		fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAudit{}, shared.SeverityHigh, 0, &fakeAcquirer{dir: t.TempDir()}, &fakeDetector{},
+		staticSBOM{doc: doc}, []ports.DetectionSource{fakeVuln{}}, nil, fakeLic{}, nil)
+	result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	inventory, _ := result.engineOutcome("inventory")
+	if inventory.Execution != scanrun.EngineCompleted || inventory.Coverage != scanrun.CoveragePartial || inventory.Reason != scanrun.ReasonAnalysisIncomplete {
+		t.Fatalf("inventory outcome %+v, want completed partial (analysis_incomplete)", inventory)
+	}
+	if detection, _ := result.engineOutcome("sca"); detection.Execution != scanrun.EngineCompleted {
+		t.Fatalf("sca outcome %+v: matching must run over the components that were read", detection)
+	}
+	if result.SBOM == nil || len(result.SBOM.Components) != 1 || result.SBOM.Components[0].Name != "django" {
+		t.Fatalf("the readable component must be kept: %+v", result.SBOM)
+	}
+	if result.Completeness.Confident {
+		t.Fatalf("an inventory that missed paths must not be confident: %+v", result.Completeness)
+	}
+	warned := warningContaining(result.SourceWarnings, "the dependency inventory could not read 3 path(s)")
+	if !strings.Contains(warned, "k8s/private, src/private, and 1 more") {
+		t.Fatalf("inventory warning must name the paths: %q", result.SourceWarnings)
+	}
+	if result.EngineCoverage.Complete() {
+		t.Fatalf("overall coverage %+v must not be complete", result.EngineCoverage)
+	}
+}
+
+// A generation that skipped an unreadable path is a lower bound and is never written to the SBOM cache, even
+// when the producer called the tree cacheable a moment earlier.
+func TestUnreadableInventoryIsNeverCached(t *testing.T) {
+	cache := newRecordingCache()
+	gen := &unreadableIdentifiedGenerator{}
+	if _, _, err := identityService(gen, cache).loadOrGenerateSBOM(context.Background(), "/ws"); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if len(cache.storeKey) != 0 {
+		t.Fatalf("a partial inventory was cached under %q", cache.storeKey)
+	}
+}
+
+// rootfsGap answers the workspace pass cleanly and reports an unreadable opt/blocked on the image root
+// filesystem pass, which each engine runs as a second pass over ws.RootFS.
+type rootfsGap struct{ rootfs string }
+
+var rootfsUnreadable = ports.UnreadablePaths{Paths: []string{"opt/blocked"}, Total: 1}
+
+func (g rootfsGap) gap(path string) ports.UnreadablePaths {
+	if path == g.rootfs {
+		return rootfsUnreadable
+	}
+	return ports.UnreadablePaths{}
+}
+
+func (g rootfsGap) Generate(_ context.Context, path string) (*sbom.SBOM, error) {
+	u := g.gap(path)
+	return &sbom.SBOM{Source: "ownsbom", Unreadable: u.Paths, UnreadableTotal: u.Total}, nil
+}
+
+type rootfsGapSecrets struct{ rootfsGap }
+
+func (rootfsGapSecrets) Name() string { return "rootfs-gap-secrets" }
+func (s rootfsGapSecrets) ScanFiles(_ context.Context, path string) (ports.SecretScanReport, error) {
+	return ports.SecretScanReport{Unreadable: s.gap(path)}, nil
+}
+
+type rootfsGapMisconfig struct{ rootfsGap }
+
+func (rootfsGapMisconfig) Name() string { return "rootfs-gap-misconfig" }
+func (s rootfsGapMisconfig) ScanConfigs(ctx context.Context, path string) ([]ports.MisconfigRawFinding, error) {
+	report, err := s.ScanConfigsReport(ctx, path)
+	return report.Findings, err
+}
+func (s rootfsGapMisconfig) ScanConfigsReport(_ context.Context, path string) (ports.MisconfigScanReport, error) {
+	return ports.MisconfigScanReport{Unreadable: s.gap(path)}, nil
+}
+
+// The image root filesystem is a second pass for the inventory, secrets and IaC. A path that pass could not
+// read makes the engine partial and is named, even though the workspace pass over the image layout was clean.
+func TestUnreadableImageFilesystemPassIsPartialAndNamed(t *testing.T) {
+	rootfs := t.TempDir()
+	gap := rootfsGap{rootfs: rootfs}
+	svc := NewService(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, nil, nil, nil, nil, nil, nil, nil, ports.Provenance{},
+		fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAudit{}, shared.SeverityHigh, 0,
+		&fakeAcquirer{dir: t.TempDir(), rootfs: rootfs, image: &sbom.ImageInfo{}}, &fakeDetector{},
+		gap, []ports.DetectionSource{fakeVuln{}}, nil, fakeLic{}, nil)
+	svc.SetSecretScanner(rootfsGapSecrets{gap})
+	svc.SetMisconfigScanner(rootfsGapMisconfig{gap})
+	result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	for engine, warning := range map[string]string{
+		"inventory": "the image-filesystem dependency inventory could not read 1 path(s)",
+		"secrets":   "the image-filesystem secret scan could not read 1 path(s)",
+		"iac":       "the image-filesystem infrastructure-as-code scan could not read 1 path(s)",
+	} {
+		if outcome, _ := result.engineOutcome(engine); outcome.Coverage != scanrun.CoveragePartial {
+			t.Errorf("%s outcome %+v, want partial", engine, outcome)
+		}
+		if w := warningContaining(result.SourceWarnings, warning); !strings.Contains(w, "opt/blocked") {
+			t.Errorf("no warning %q naming opt/blocked in %q", warning, result.SourceWarnings)
+		}
+	}
+}
+
+type unreadableIdentifiedGenerator struct{}
+
+func (unreadableIdentifiedGenerator) SBOMProducerIdentity(context.Context, string) (string, bool, error) {
+	return "ownsbom/test", true, nil
+}
+
+func (unreadableIdentifiedGenerator) Generate(context.Context, string) (*sbom.SBOM, error) {
+	return &sbom.SBOM{Source: "ownsbom", Unreadable: []string{"dist/locked"}, UnreadableTotal: 1}, nil
 }
 
 func warningContaining(warnings []string, part string) string {
