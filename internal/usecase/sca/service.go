@@ -4381,7 +4381,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				case rerr != nil:
 					result.failEngine("sast", scanrun.ReasonEngineError)
 					return result, fmt.Errorf("analyze source (sast): %w", rerr)
-				case report.Truncated || report.UnscannedFiles > 0:
+				case report.Truncated || report.UnscannedFiles > 0 || report.Unreadable.Total > 0:
 					result.partialEngine("sast", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{
 						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
 						scanrun.MeasureFilesUnscanned: int64(report.UnscannedFiles), scanrun.MeasureSourceBudgetBytes: report.SourceBudget,
@@ -4392,6 +4392,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				sastRaws = report.Findings
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
+				}
+				if report.Unreadable.Total > 0 {
+					result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("static analysis", report.Unreadable,
+						"files there were not scanned and SAST findings are a lower bound"))
 				}
 				if report.SkippedFiles > 0 {
 					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf("static analysis skipped %d vendored, minified or generated file(s)", report.SkippedFiles))
