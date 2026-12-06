@@ -51,10 +51,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Reconciling pending detections reads them a page at a time.** Every pass loaded all the
   pending detections of a tenant, each with its durable input, before reconciling the first. The store
-  now returns pages of 100 by engagement and detection id, after a cursor on the primary key, so a
-  pass holds one page and the read costs the same however far the pass has got. A detection that
-  completes or fails while the pass runs does not shift the pages after it, and if a later page cannot be read
-  the pass keeps and correlates what the earlier pages completed before it reports the failure.
+  now returns pages of 100 by engagement and detection id, after a cursor, so a pass holds one page.
+  Migration 0285 adds an index of the pending detections only, so a page reads the rows it returns;
+  on a large table it can be built ahead of the upgrade (see the deployment guide).
+  In a tenant of 200,000 detections with 100 pending, a page read through the primary key filtered out
+  199,900 complete rows and took 115 to 156 ms; through the new index it reads 100 rows in under 1 ms.
+  A detection that completes or fails while the pass runs does not shift the pages after it, and if a
+  later page cannot be read the pass keeps and correlates what the earlier pages completed before it
+  reports the failure.
 
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
