@@ -2439,6 +2439,9 @@ type SecretRawFinding struct {
 type SecretScanReport struct {
 	Findings  []SecretRawFinding
 	Truncated bool
+	// Unreadable names the directories and files below the root the scanner would have read but could not.
+	// Truncated is set for them too, as it is for every child failure; Unreadable says where they are.
+	Unreadable UnreadablePaths
 }
 
 // SecretScanner detects hardcoded secrets (tokens, keys, private-key blocks) in a prepared workspace. It is

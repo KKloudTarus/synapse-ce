@@ -13,6 +13,13 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+type reportingSecrets struct{ report ports.SecretScanReport }
+
+func (reportingSecrets) Name() string { return "reporting-secrets" }
+func (s reportingSecrets) ScanFiles(context.Context, string) (ports.SecretScanReport, error) {
+	return s.report, nil
+}
+
 type reportingMisconfig struct{ report ports.MisconfigScanReport }
 
 func (reportingMisconfig) Name() string { return "reporting-misconfig" }
@@ -45,6 +52,13 @@ func TestUnreadablePathsMakeEnginePartialAndNameThem(t *testing.T) {
 					Findings:   []ports.SASTRawFinding{{File: "src/app.py", Line: 3, RuleID: "weak-hash-md5", Title: "MD5", Severity: shared.SeverityHigh}},
 					Unreadable: gap, EntryCap: 1_000_000, SourceBudget: 64 << 20,
 				}})
+			},
+		},
+		{
+			engine:  "secrets",
+			warning: "the secret scan could not read 3 path(s)",
+			setup: func(s *Service, gap ports.UnreadablePaths) {
+				s.SetSecretScanner(reportingSecrets{report: ports.SecretScanReport{Unreadable: gap}})
 			},
 		},
 		{
