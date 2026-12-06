@@ -218,10 +218,11 @@ Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gra
   reports. With no marker found, any truncation makes SCA readiness partial.
 - A directory doctor cannot read is skipped and reported, as a gap rather than a failure: the
   inventory lists it (`unreadable` in `--json`, the first 20, with `unreadable_total`), and the
-  text report prints it. In the source tree it makes SCA readiness partial, and misconfig
-  readiness partial when the misconfig scanner reads that directory. In build output SCA keeps its
-  status and says so. If the target itself cannot be read, doctor still fails. A scan of the same
-  tree completes and reports itself incomplete.
+  text report prints it. It makes SCA readiness partial wherever it is, build output included:
+  the scan's dependency inventory reads build output too and fails on a directory it cannot read.
+  It makes misconfig readiness partial when the misconfig scanner reads that directory. If the
+  target itself cannot be read, doctor still fails. A scan of the same tree completes and reports
+  itself incomplete.
 
 Plain manifests and native Terraform do not require those renderers. This is a local prerequisite check,
 not proof that a chart or overlay will render successfully, or that an API or worker host

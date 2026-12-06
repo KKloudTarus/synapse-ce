@@ -86,9 +86,10 @@ func TestProbeReportsAnUnreadableSourceDirectory(t *testing.T) {
 	}
 }
 
-// In build output the scan reads for lockfiles only, so SCA says it and keeps its status. The scanner skips
-// dist, so misconfig is not affected.
-func TestProbeNotesAnUnreadableBuildOutputDirectory(t *testing.T) {
+// The owned SBOM walk reads build output for lockfiles and fails on a directory it cannot read, so the scan
+// resolves no dependencies: SCA is partial, unlike a truncation that only stopped doctor in build output. The
+// misconfig scanner skips dist, so misconfig is not affected.
+func TestProbeUnreadableBuildOutputDirectoryLeavesSCAPartial(t *testing.T) {
 	failReads(t, map[string]error{"dist/locked": fs.ErrPermission})
 	files := lockedApp()
 	files["dist/locked/x.txt"] = "x"
@@ -97,8 +98,8 @@ func TestProbeNotesAnUnreadableBuildOutputDirectory(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	sca := dimension(rep, "sca")
-	if sca.Status != StatusFull || !strings.Contains(sca.Reason, "1 directory could not be read (first: dist/locked)") {
-		t.Errorf("sca = %+v, want full with the note", sca)
+	if sca.Status != StatusPartial || !strings.Contains(sca.Reason, "1 directory could not be read (first: dist/locked)") || !strings.Contains(sca.NextStep, "readable") {
+		t.Errorf("sca = %+v, want partial naming dist/locked with a next step", sca)
 	}
 	if got := dimension(rep, "misconfig"); got.Status != StatusFull {
 		t.Errorf("misconfig = %+v, want full: the scanner skips dist", got)
@@ -117,8 +118,8 @@ func TestProbeUnreadableCoverageDirectoryLeavesMisconfigPartial(t *testing.T) {
 	if got := dimension(rep, "misconfig"); got.Status != StatusPartial || !strings.Contains(got.Reason, "first: coverage/private") {
 		t.Errorf("misconfig = %+v, want partial naming coverage/private", got)
 	}
-	if got := dimension(rep, "sca"); got.Status != StatusFull {
-		t.Errorf("sca = %+v, want full: build output only", got)
+	if got := dimension(rep, "sca"); got.Status != StatusPartial {
+		t.Errorf("sca = %+v, want partial: the SBOM walk reads coverage", got)
 	}
 }
 

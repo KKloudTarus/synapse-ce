@@ -19,8 +19,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   nothing at all, while a scan of the same tree completes and reports itself incomplete. It now lists
   the first 20 such directories (`unreadable`, with `unreadable_total`, in `--json`; one line in the text
   report) and says what it could not search:
-  - SCA readiness is partial when the directory is in the source tree, and keeps its status with a
-    note when it is under build output;
+  - SCA readiness is partial wherever the directory is, build output included, since the scan's
+    dependency inventory fails on it;
   - misconfig readiness is partial when the misconfig scanner reads the directory;
   - a tree with no dependency manifest and an unreadable directory is partial, not unavailable.
 
