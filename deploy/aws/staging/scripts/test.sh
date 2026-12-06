@@ -8,4 +8,5 @@ command -v terraform >/dev/null 2>&1 || { printf '%s\n' 'terraform is required' 
 terraform fmt -check -recursive
 terraform init -backend=false -input=false
 terraform validate
+terraform test
 ./tests/static.sh

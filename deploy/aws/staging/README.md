@@ -45,11 +45,12 @@ database roles, the schema and the runtime secret before its launch gate can pas
    and Terraform records the group as tainted; fix the cause and apply again, which replaces the group.
 
 A drill on 2026-12-01 ran this order in `ap-southeast-1` with the region validations changed for that
-region; see [verified on AWS](../../../docs/guide/deployment.md#verified-on-aws).
+region; see [verified on AWS](../../../docs/guide/deployment.md#verified-on-aws). Those edits are no longer
+needed: set `aws_region` and the regional inputs as the next section says.
 
 ## Regional residency and encryption at rest
 
-This stack is the reference implementation for the remaining deployment controls in privacy/data-governance issue #635. It is deliberately **single-region**: `aws_region` is validated as `us-east-1`, the AWS provider consumes only that value, and the configured Availability Zones must belong to the same region. PostgreSQL, the evidence bucket, ECR, EKS, and the native execution-worker tier are therefore created in one governed region. This stack creates no cross-region replica, replication rule, or secondary datastore. A deployment that needs another residency boundary must use a separate environment/state/backend in that region rather than sharing this state.
+This stack is the reference implementation for the remaining deployment controls in privacy/data-governance issue #635. It is deliberately **single-region**: `aws_region` (default `us-east-1`) names the one region, and the AWS provider consumes only that value. The region must belong to the commercial `aws` partition: the worker AMI fetches the commercial RDS CA bundle, and the Cognito outputs use commercial endpoints, so the validation refuses GovCloud, China and isolated regions. The variable validations require the configured Availability Zones, the `worker_parent_image` Image Builder ARN and the `worker_runtime_secret_arn` to belong to that region. The default `availability_zones` are those of `us-east-1`, so another region needs both, for example `aws_region = "ap-southeast-1"` with `availability_zones = ["ap-southeast-1a", "ap-southeast-1b", "ap-southeast-1c"]`. A `worker_parent_image` given as an AMI ID must also be in that region, which the validation cannot check. PostgreSQL, the evidence bucket, ECR, EKS, and the native execution-worker tier are therefore created in one governed region. This stack creates no cross-region replica, replication rule, or secondary datastore. A deployment that needs another residency boundary must use a separate environment/state/backend in that region rather than sharing this state.
 
 Durable storage is encrypted with one customer-managed, rotating KMS key owned by this stack:
 
@@ -58,7 +59,7 @@ Durable storage is encrypted with one customer-managed, rotating KMS key owned b
 - The private ECR repository uses KMS encryption with the governed key.
 - Native worker root EBS volumes are encrypted with the governed key.
 
-The static test fails if any of those resources falls back to provider-default encryption or loses the shared key binding. Verify the source posture with:
+The static test fails if any of those resources falls back to provider-default encryption or loses the shared key binding. `./scripts/test.sh` also runs `terraform test`, which plans the stack against mocked providers and checks the region rules above without AWS credentials. Verify the source posture with:
 
 ```bash
 ./scripts/test.sh

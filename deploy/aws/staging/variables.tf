@@ -1,11 +1,13 @@
 variable "aws_region" {
-  description = "AWS region. This disposable staging stack is intentionally limited to us-east-1."
+  description = "The one AWS region of this stack. The provider, the Availability Zones, the worker parent image and the runtime secret all belong to it."
   type        = string
   default     = "us-east-1"
 
+  # Commercial partition only: the worker AMI fetches the commercial RDS CA bundle and the Cognito outputs
+  # use commercial endpoints.
   validation {
-    condition     = var.aws_region == "us-east-1"
-    error_message = "aws_region must be us-east-1 for this staging automation."
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]+$", var.aws_region)) && !can(regex("^(cn|us-gov)-|-iso[a-z]*-", var.aws_region))
+    error_message = "aws_region must be a region of the commercial aws partition, for example us-east-1 or ap-southeast-1; GovCloud, China and isolated regions use endpoints this stack does not configure."
   }
 }
 
@@ -64,13 +66,13 @@ variable "additional_tags" {
 }
 
 variable "availability_zones" {
-  description = "Exactly three available us-east-1 Availability Zones for EKS and RDS high availability."
+  description = "Exactly three available Availability Zones of aws_region for EKS and RDS high availability. The default suits the default region; set both together."
   type        = list(string)
   default     = ["us-east-1a", "us-east-1b", "us-east-1c"]
 
   validation {
-    condition     = length(var.availability_zones) == 3 && length(distinct(var.availability_zones)) == 3 && alltrue([for az in var.availability_zones : startswith(az, "us-east-1")])
-    error_message = "availability_zones must contain three distinct us-east-1 Availability Zones."
+    condition     = length(var.availability_zones) == 3 && length(distinct(var.availability_zones)) == 3 && alltrue([for az in var.availability_zones : can(regex("^${var.aws_region}[a-z]$", az))])
+    error_message = "availability_zones must contain three distinct Availability Zones of aws_region, for example us-east-1a, us-east-1b and us-east-1c."
   }
 }
 
@@ -210,15 +212,15 @@ variable "cognito_logout_urls" {
 }
 
 variable "worker_parent_image" {
-  description = "Exact x86_64 AL2023 parent image identifier for EC2 Image Builder: an AMI ID or a version-pinned Image Builder ARN."
+  description = "Exact x86_64 AL2023 parent image identifier for EC2 Image Builder in aws_region: an AMI ID or a version-pinned Image Builder ARN."
   type        = string
 
   validation {
     condition = can(regex("^ami-[0-9a-f]{8,17}$", var.worker_parent_image)) || can(regex(
-      "^arn:[a-z0-9-]+:imagebuilder:us-east-1:(aws|[0-9]{12}):image/[A-Za-z0-9._/-]+/[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "^arn:[a-z0-9-]+:imagebuilder:${var.aws_region}:(aws|[0-9]{12}):image/[A-Za-z0-9._/-]+/[0-9]+\\.[0-9]+\\.[0-9]+$",
       var.worker_parent_image,
     ))
-    error_message = "worker_parent_image must be an exact AMI ID or a version-pinned us-east-1 Image Builder image ARN."
+    error_message = "worker_parent_image must be an exact AMI ID or a version-pinned Image Builder image ARN in aws_region."
   }
 }
 
@@ -283,12 +285,12 @@ variable "worker_trust_anchor_sha256" {
 }
 
 variable "worker_runtime_secret_arn" {
-  description = "Governed Secrets Manager ARN containing the native worker runtime configuration."
+  description = "Governed Secrets Manager ARN in aws_region containing the native worker runtime configuration."
   type        = string
 
   validation {
-    condition     = can(regex("^arn:[a-z0-9-]+:secretsmanager:us-east-1:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.worker_runtime_secret_arn))
-    error_message = "worker_runtime_secret_arn must be a Secrets Manager secret ARN in us-east-1."
+    condition     = can(regex("^arn:[a-z0-9-]+:secretsmanager:${var.aws_region}:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.worker_runtime_secret_arn))
+    error_message = "worker_runtime_secret_arn must be a Secrets Manager secret ARN in aws_region."
   }
 }
 

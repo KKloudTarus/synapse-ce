@@ -20,6 +20,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   does not record the linker, and with the hoisted linker Node loads the outer copy. A `bun.lock` beside
   another lockfile is read only when the root `package.json` `packageManager` names Bun; otherwise the scan
   reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
+### Changed
+
+- **The staging Terraform stack runs in any commercial AWS region (#1816).** `aws_region` still defaults
+  to `us-east-1`, but its validation now accepts any region of the commercial `aws` partition, and the
+  Availability Zones, the `worker_parent_image` Image Builder ARN and the `worker_runtime_secret_arn`
+  must belong to the chosen region instead of to `us-east-1`. GovCloud, China and isolated regions stay
+  refused: the worker AMI fetches the commercial RDS CA bundle. The AWS drills had to edit the
+  validations to apply in `ap-southeast-1`. `scripts/test.sh` runs a `terraform test` suite that plans
+  the stack against mocked providers and checks these rules.
 
 ### Fixed
 
