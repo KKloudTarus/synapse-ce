@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -276,8 +277,26 @@ func TestDetectionProvenanceRepositoryListEngagementPendingPages(t *testing.T) {
 // The plan checked is the generic one, which a cached prepared statement runs, under a role that RLS
 // applies to. With the status bound as a parameter the generic plan reads the primary key instead.
 func TestEngagementPendingPagesReadThePendingIndex(t *testing.T) {
+	sharedDSN := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if sharedDSN == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	// The plan depends on the table's statistics. On the shared test database other tests leave
+	// thousands of pending rows behind, and the planner then reads the engagement index and sorts. The
+	// plan is checked on a database of its own, with the shape production has: an engagement whose
+	// detections are mostly complete and a few pending, analyzed.
+	t.Setenv("SYNAPSE_TEST_DB_DSN", isolatedIntegrationDatabase(t, context.Background(), sharedDSN))
 	fixture := newDetectionProvenancePostgresFixture(t)
 	requirePendingIndex(t, fixture.pool.QueryRow(context.Background(), pendingIndexQuery))
+	if _, err := fixture.pool.Exec(context.Background(), `INSERT INTO detection_provenance_current(tenant_id,engagement_id,detection_id,status,evidence_id,pending_input,updated_at)
+		SELECT $1,$2,'plan-'||lpad(g::text,5,'0'),CASE WHEN g % 1000 = 0 THEN 'pending' ELSE 'complete' END,
+			CASE WHEN g % 1000 = 0 THEN NULL ELSE 'plan-ev-'||g END,'\x00',now()
+		FROM generate_series(1,5000) g`, fixture.tenant.String(), fixture.engagement.String()); err != nil {
+		t.Fatalf("seed an engagement of mostly complete detections: %v", err)
+	}
+	if _, err := fixture.pool.Exec(context.Background(), `ANALYZE detection_provenance_current`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
 
 	role := newDetectionProvenanceRLSRole(t, fixture)
 	var plan []byte
