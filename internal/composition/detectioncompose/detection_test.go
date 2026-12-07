@@ -2,15 +2,18 @@ package detectioncompose
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
@@ -80,7 +83,7 @@ func ledgerDeps(t *testing.T) LedgerDeps {
 			TenantID: "t1", EngagementID: "e1", DetectionID: "d1", Status: detectionprovenance.StatusPending,
 		}},
 		Telemetry: telemetry{}, Evidence: evidence, Keys: memory.NewAgentSigningKeyStore(),
-		LegalHolds: memory.NewLegalHoldStore(), Tenants: tenants{"t1"},
+		LegalHolds: memory.NewLegalHoldStore(), Tenants: tenants{"t1"}, Engagements: memory.NewEngagementRepository(),
 		Audit: audit{}, Clock: idgen.SystemClock{}, IDs: idgen.RandomID{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
@@ -95,6 +98,7 @@ func TestNewLedgerRefusesAMissingDependency(t *testing.T) {
 		"keys":        func(d *LedgerDeps) { d.Keys = nil },
 		"legal holds": func(d *LedgerDeps) { d.LegalHolds = nil },
 		"tenants":     func(d *LedgerDeps) { d.Tenants = nil },
+		"engagements": func(d *LedgerDeps) { d.Engagements = nil },
 		"audit":       func(d *LedgerDeps) { d.Audit = nil },
 		"clock":       func(d *LedgerDeps) { d.Clock = nil },
 		"ids":         func(d *LedgerDeps) { d.IDs = nil },
@@ -237,5 +241,71 @@ func TestNewCorrelatorAttachesTheTransactions(t *testing.T) {
 				t.Fatal("correlation never committed through the transaction runner")
 			}
 		})
+	}
+}
+
+// TestLedgerChecksTheBatchEngagementTenant: the composed ledger admits a batch into an engagement of the
+// agent's tenant and refuses one naming another tenant's engagement before it writes provenance (#1825).
+func TestLedgerChecksTheBatchEngagementTenant(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "t1")
+	engagements := memory.NewEngagementRepository()
+	for id, tenant := range map[shared.ID]shared.ID{"e-own": "t1", "e-other": "t2"} {
+		if err := engagements.Create(context.Background(), &engagement.Engagement{ID: id, TenantID: tenant, Name: id.String(), Client: "c", Status: engagement.StatusActive}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, provenance := memory.NewAgentSigningKeyStore(), memory.NewDetectionProvenanceStore()
+	d := ledgerDeps(t)
+	d.Engagements, d.Keys, d.Provenance = engagements, keys, provenance
+	ledger, err := NewLedger(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	key, err := fleetagent.NewSigningKey("agent-1", fleetagent.PurposeDetectionBatch, pub, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Register(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	rule, ok := detection.Lookup("det.process_enumeration")
+	if !ok {
+		t.Fatal("missing detection rule fixture")
+	}
+	observed := now.Add(-time.Minute)
+	detected, err := detection.NewDetection(rule, "host-1", "agent-1", []detection.Event{{Class: detection.ClassProcess, At: observed, Host: "host-1", Process: &detection.ProcessEvent{PID: 1, Comm: "ps", Path: "/usr/bin/ps"}}}, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(engagementID shared.ID, sequence uint64) error {
+		item := fleetagent.DetectionBatchItemV2{
+			ID: "d1", Detection: detected, AssetID: "asset-1",
+			TelemetryRefs:         []fleetagent.TelemetryReference{{StreamID: "s1", Epoch: 1, Sequence: sequence, EventID: "ev-1", Digest: strings.Repeat("a", 64)}},
+			Rulepack:              fleetagent.RulepackReference{ID: "builtin", Version: 1, Digest: strings.Repeat("b", 64)},
+			RedactionPolicyDigest: strings.Repeat("c", 64),
+		}
+		ref, err := item.Reference()
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := fleetagent.AgentBatchV2{Context: "synapse-agent-detection-batch:v2", Version: 2, AgentID: "agent-1", EngagementID: engagementID,
+			Sequence: sequence, KeyID: key.KeyID, Detections: []fleetagent.DetectionRefV2{ref}}
+		batch.Signature = fleetagent.SignBatchV2(priv, batch)
+		_, err = ledger.Service.IngestV2(ctx, "agent-1", batch, []fleetagent.DetectionBatchItemV2{item})
+		return err
+	}
+	if err := ingest("e-own", 1); err != nil {
+		t.Fatalf("own engagement: %v", err)
+	}
+	if err := ingest("e-other", 2); !errors.Is(err, shared.ErrForbidden) {
+		t.Fatalf("another tenant's engagement = %v, want ErrForbidden", err)
+	}
+	if rows, err := provenance.ListCurrent(ctx, "e-other"); err != nil || len(rows) != 0 {
+		t.Fatalf("provenance under another tenant's engagement: %d rows, err %v", len(rows), err)
 	}
 }

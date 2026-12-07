@@ -122,7 +122,7 @@ func detectionReconcileTask(cfg config.Config, pool *pgxpool.Pool, repo *postgre
 	}
 	ledger, err := detectioncompose.NewLedger(detectioncompose.LedgerDeps{
 		Records: records, Provenance: provenance, Telemetry: bindings, Evidence: evidence,
-		Keys: postgres.NewAgentSigningKeyRepository(pool), LegalHolds: postgres.NewLegalHoldRepository(pool), Tenants: repo,
+		Keys: postgres.NewAgentSigningKeyRepository(pool), LegalHolds: postgres.NewLegalHoldRepository(pool), Tenants: repo, Engagements: repo,
 		Correlator: correlator, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 	})
 	if err != nil {

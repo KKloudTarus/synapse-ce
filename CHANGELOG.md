@@ -132,6 +132,37 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_ALERT_MIN_SEVERITY` on the API and the worker. See
   [Removed legacy incident webhook](docs/guide/notifications.md#removed-legacy-incident-webhook).
 
+### Security
+
+- **Detection ingest refuses an engagement of another tenant (#1825).** `POST /api/v1/fleet/detections`
+  took the batch's engagement id from the body and checked only that the batch named the authenticated
+  agent. The detection tables reference `engagements(id)`, and PostgreSQL checks that key outside
+  row-level security, so an agent of tenant A could write provenance rows that named tenant B's
+  engagement. Tenant B could then not delete that engagement, and the answer (200, or a 500 from the
+  foreign key) told the agent whether an engagement id existed in any tenant. After the signature
+  verifies, the ledger now reads the engagement under the agent's tenant, before it writes anything. Any
+  other id gets `403`, audited as `detection.v2_batch_rejected` with reason `engagement_not_in_tenant`,
+  and an id of another tenant gets the same answer as an id that exists nowhere. Migration 0286 adds
+  `(tenant_id, engagement_id)` keys to `detections`, `detection_provenance_current` and
+  `detection_provenance_transitions`, so the database refuses such a row as well. The keys are
+  `NOT VALID`: rows written before this release are neither checked nor removed. To find such rows, run
+  this as a role that bypasses row-level security, and likewise for the other two tables:
+  `SELECT tenant_id, engagement_id, count(*) FROM detection_provenance_current p WHERE NOT EXISTS (SELECT 1
+  FROM engagements e WHERE e.tenant_id = p.tenant_id AND e.id = p.engagement_id) GROUP BY 1, 2`. An agent
+  whose `SYNAPSE_DETECTION_ENGAGEMENT_ID` names an engagement outside its tenant now gets `403` on every
+  batch; its shipper rotates the signing key once and then stops the detection lane. Set it to an
+  engagement of the agent's tenant. A check that fails answers a retryable `500` with a generic body.
+- **A reconciliation failure of another agent's detection no longer reaches the agent as a 4xx on
+  `POST /api/v1/fleet/detections` (#1825).** A v2 batch runs its engagement's reconciliation pass, which
+  also repairs the pending detections other agents sent. A failure there came back to the sending agent
+  with its status and message, which could name the other agent, and the shipper read a `403` as a
+  rejected signing key. The agent now gets a retryable `500` with a generic body, and the server logs the
+  cause.
+- **Correlation runs are keyed by tenant and engagement (#1825).** The correlate-on-ingest coalescer keyed
+  its runs by engagement id alone, and its run goroutine read the rerun's context and actor outside the
+  lock that guarded their writes. Runs of two tenants no longer coalesce, and the rerun request is read
+  under the lock.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

@@ -76,6 +76,7 @@ func setupFleetWithDetections(t *testing.T, wire bool) (http.Handler, *fleetagen
 	if err != nil {
 		t.Fatal(err)
 	}
+	detSvc.SetEngagementOwnership(detectionEngagements(t, "default", "eng-1"))
 	rt := &Router{log: discardLog()}
 	rt.SetFleet(agentSvc, workSvc, func() time.Time { return time.Now().UTC() }, "")
 	if wire {

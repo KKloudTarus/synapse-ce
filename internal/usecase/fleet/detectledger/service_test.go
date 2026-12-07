@@ -339,6 +339,7 @@ func newHarness(t *testing.T, retention time.Duration) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 	return &harness{svc: svc, chain: chain, audit: audit, store: store, priv: priv, key: key}
 }
 
@@ -772,6 +773,7 @@ func TestIngestSealsOnceThroughRealEvidenceServiceAcrossProjectionCrash(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 
 	items := []IngestItem{{ID: "d1", Detection: mkDetection(t, "ps"), AssetID: "asset-1"}}
 	b := fleetagent.AgentBatch{AgentID: "agent:1", EngagementID: "eng-1", Sequence: 1, KeyID: key.KeyID, Detections: refsFor(t, items)}
@@ -817,6 +819,7 @@ func TestIngestNeverDoubleSealsAfterProjectionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 
 	items := []IngestItem{{ID: "d1", Detection: mkDetection(t, "ps"), AssetID: "asset-1"}}
 	b := fleetagent.AgentBatch{AgentID: "agent:1", EngagementID: "eng-1", Sequence: 1, KeyID: key.KeyID, Detections: refsFor(t, items)}
@@ -867,6 +870,7 @@ func TestIngestSealsSameDetectionIDInDistinctEngagements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 
 	items := []IngestItem{{ID: "d1", Detection: mkDetection(t, "ps"), AssetID: "asset-1"}}
 	for _, eng := range []shared.ID{"eng-1", "eng-2"} {
@@ -932,6 +936,7 @@ func TestIngestRefusesRevokedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 	items := []IngestItem{{ID: "d1", Detection: mkDetection(t, "ps"), AssetID: "asset-1"}}
 	b := fleetagent.AgentBatch{AgentID: "agent:1", EngagementID: "eng-1", Sequence: 1, KeyID: key.KeyID, Detections: refsFor(t, items)}
 	b.Signature = fleetagent.SignBatch(priv, b)
@@ -965,6 +970,7 @@ func newV2HarnessWithAudit(t *testing.T, records ports.DetectionRecordStore, pro
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetEngagementOwnership(engagementOwners{})
 	return svc, key, priv, audit
 }
 
@@ -1705,7 +1711,7 @@ func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
 	release := make(chan struct{})
 	const engagements = 20
 	for i := range engagements {
-		runs.schedule(context.Background(), "system", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
+		runs.schedule(context.Background(), "system", "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
 			mu.Lock()
 			running++
 			peak = max(peak, running)

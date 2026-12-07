@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -129,6 +130,9 @@ type harness struct {
 	telemetry *telemetryingest.Service
 	ledger    *detectledger.Service
 	policy    privacy.Policy
+	// engagements holds e2eEng in e2eTenant: the ledger admits a batch only into an engagement of the
+	// agent's tenant (#1825).
+	engagements *memory.EngagementRepository
 
 	telPriv ed25519.PrivateKey
 	telKey  fleetagent.AgentSigningKey
@@ -195,14 +199,27 @@ func newHarness(t *testing.T, retention time.Duration) *harness {
 	if err != nil {
 		t.Fatalf("detection ledger: %v", err)
 	}
+	engagements := e2eEngagements(t)
+	ledger.SetEngagementOwnership(engagements)
 
 	h := &harness{
 		t: t, ctx: ctx, now: now, clock: clock, audit: audit, keys: keys, transport: transport,
 		policies: policies, records: records, evidence: evidence, telemetry: telemetrySvc, ledger: ledger, policy: policy,
+		engagements: engagements,
 	}
 	h.telPriv, h.telKey = h.registerKey(fleetagent.PurposeTelemetryBatch)
 	h.detPriv, h.detKey = h.registerKey(fleetagent.PurposeDetectionBatch)
 	return h
+}
+
+// e2eEngagements holds the harness engagement in the harness tenant.
+func e2eEngagements(t *testing.T) *memory.EngagementRepository {
+	t.Helper()
+	repo := memory.NewEngagementRepository()
+	if err := repo.Create(context.Background(), &engagement.Engagement{ID: e2eEng, TenantID: e2eTenant, Name: "e2e", Client: "e2e", Status: engagement.StatusActive}); err != nil {
+		t.Fatalf("seed engagement: %v", err)
+	}
+	return repo
 }
 
 // registerKey mints + registers a usable signing key for the agent under the given purpose.

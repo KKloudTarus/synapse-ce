@@ -3380,6 +3380,11 @@ func main() {
 				log.Error("fleet detection ingest requires tenant enumeration for provenance reconciliation")
 				os.Exit(1)
 			}
+			engagementTenants, ok := repo.(ports.EngagementTenantChecker)
+			if !ok {
+				log.Error("fleet detection ingest requires an engagement tenant check")
+				os.Exit(1)
+			}
 			// Correlate on ingest: the batch that seals new detections folds them into incidents at once.
 			// The control worker composes the same ledger when it owns the periodic repair (#1559).
 			var correlator detectioncompose.Correlator
@@ -3388,7 +3393,7 @@ func main() {
 			}
 			ledger, derr := detectioncompose.NewLedger(detectioncompose.LedgerDeps{
 				Records: detectionRecordStore, Provenance: detectionProvenanceStore, Telemetry: observerAwareBindings,
-				Evidence: evidenceService, Keys: agentSigningKeyStore, LegalHolds: legalHoldStore, Tenants: tenantStore,
+				Evidence: evidenceService, Keys: agentSigningKeyStore, LegalHolds: legalHoldStore, Tenants: tenantStore, Engagements: engagementTenants,
 				Correlator: correlator, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 			})
 			if derr != nil {
