@@ -145,6 +145,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   there the import is reported as ambiguous, where it used to resolve to the wrong version without any
   signal.
 
+### Security
+
+- **A malformed database DSN no longer prints its password at startup.** With live response enabled, the
+  role-separation check parses the migration, runtime and halt-writer DSNs. A URL that did not parse, such
+  as one with an unescaped character in the password or a space in the host, returned Go's `*url.Error`,
+  which quotes the whole URL, and the API logged it. The error now says the DSN is not a valid URL and
+  quotes nothing.
+
 ### Removed
 
 - **BREAKING CHANGE: the deployment-wide legacy incident alert webhook is removed (#1792).** Tenant

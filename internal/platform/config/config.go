@@ -2259,7 +2259,8 @@ func postgresDSNUser(dsn string) (string, error) {
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return "", err
+			// A *url.Error quotes the whole URL, password included, and this error reaches the startup log.
+			return "", errors.New("DSN is not a valid URL; percent-encode reserved characters in the user and password")
 		}
 		if u.User == nil || strings.TrimSpace(u.User.Username()) == "" {
 			return "", errors.New("DSN has no user; add user= to the connection URL")

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPostgresDSNUserAcceptsBothDSNForms(t *testing.T) {
 	for _, tc := range []struct {
@@ -49,5 +52,27 @@ func TestResponseRoleSeparationAcceptsKeywordDSNs(t *testing.T) {
 		"host=db user=synapse_halt dbname=synapse",
 	); err == nil {
 		t.Fatal("a shared role must still be refused")
+	}
+}
+
+// A DSN that does not parse as a URL must not echo its password: the error reaches the startup log
+// through the role-separation check.
+func TestPostgresDSNUserErrorsNeverQuoteThePassword(t *testing.T) {
+	for _, dsn := range []string{
+		"postgres://app:s3cr3t-pw@db host:5432/synapse",
+		"postgres://app:s3cr3t%zz@db:5432/synapse",
+		"postgres://app:s3cr3t-pw@[db:5432/synapse",
+	} {
+		_, err := postgresDSNUser(dsn)
+		if err == nil {
+			t.Fatalf("%q parsed", dsn)
+		}
+		if strings.Contains(err.Error(), "s3cr3t") {
+			t.Fatalf("the error quotes the password: %v", err)
+		}
+		sep := validateResponseDatabaseRoleSeparation(dsn, "host=db user=synapse_app dbname=synapse", "host=db user=synapse_halt dbname=synapse")
+		if sep == nil || strings.Contains(sep.Error(), "s3cr3t") {
+			t.Fatalf("role separation error = %v, want an error without the password", sep)
+		}
 	}
 }
