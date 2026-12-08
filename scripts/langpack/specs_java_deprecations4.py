@@ -1,19 +1,7 @@
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "java")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "java"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    k.setdefault("type", "smell")
-    k.setdefault("qual", "maint")
-    k.setdefault("sev", "low")
-    k.setdefault("cwe", "")
-    return k
-
+try:
+    from java_rule_defaults import quality_rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.java_rule_defaults import quality_rule as r
 
 # Java quality pack: Guava/commons deprecations + deprecated java.util.Date accessors.
 RULES = [

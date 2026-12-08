@@ -1,15 +1,7 @@
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "java")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "java", "security"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
-
+try:
+    from java_rule_defaults import security_rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.java_rule_defaults import security_rule as r
 
 # Java security pack: precise crypto / TLS / deserialization / injection / cookie / file-permission
 # sink patterns. Each rule keys off a specific API call plus a literal argument so the regex is

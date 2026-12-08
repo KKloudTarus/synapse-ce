@@ -1,15 +1,7 @@
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "java")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "java", "security"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
-
+try:
+    from java_rule_defaults import security_rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.java_rule_defaults import security_rule as r
 
 # Java security pack, framework families: Spring Security (CSRF/CORS), Jackson / SnakeYAML / SpEL
 # (deserialization + expression injection), JJWT, Guava hashing, JCA key generation. Concept origins
