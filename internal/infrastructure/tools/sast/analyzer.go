@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/notebook"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -205,8 +206,16 @@ var skipSuffixes = []string{
 	".min.js", ".min.mjs", ".min.css", ".bundle.js", ".bundle.css", ".pack.js", "-min.js",
 }
 
-// skippedSourceFile reports whether the file name alone disqualifies a path from scanning.
-func skippedSourceFile(path string) bool {
+// ReadsSize reports whether SAST opens a regular candidate of this size.
+func ReadsSize(path string, size int64) bool {
+	if notebook.IsPath(path) {
+		return size > 0 && size <= maxNotebookBytes
+	}
+	return size > 0 && size <= maxFileBytes
+}
+
+// SkipFile reports whether the file name alone disqualifies a path from scanning.
+func SkipFile(path string) bool {
 	name := strings.ToLower(filepath.Base(path))
 	for _, suffix := range skipSuffixes {
 		if strings.HasSuffix(name, suffix) {
@@ -416,7 +425,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			return filepath.SkipAll
 		}
 		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
+			if path == root {
+				return fssecurity.CheckDirectorySearch(path)
+			}
+			if skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
 				return fs.SkipDir
 			}
 			return nil
@@ -427,7 +439,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			}
 			return nil
 		}
-		if skippedSourceFile(path) {
+		if SkipFile(path) {
 			if jsRuntimeContextSource(path) {
 				runtimeSourcesComplete = false
 			}
@@ -447,7 +459,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				unreadable.Add(rel)
 				return nil
 			}
-			if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxNotebookBytes {
+			if !info.Mode().IsRegular() || !ReadsSize(path, info.Size()) {
 				return nil
 			}
 			data, readErr := os.ReadFile(path) // #nosec G304 -- regular, size-capped file from WalkDir under root
@@ -614,7 +626,7 @@ func readSourceLines(ctx context.Context, path string) ([]string, error) {
 	if err != nil {
 		return nil, errSourceUnreadable // the caller only records the path; a wrapped cause would cost 5 allocations per file
 	}
-	if info.Size() == 0 || info.Size() > maxFileBytes {
+	if !ReadsSize(path, info.Size()) {
 		return nil, nil
 	}
 	f, err := os.Open(path) // #nosec G304 -- path is from WalkDir under the acquired workspace root, verified a regular (non-symlink) file via d.Type().IsRegular() + os.Lstat

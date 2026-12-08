@@ -12,7 +12,8 @@ import (
 //
 // available=false means no AST backend is wired or built (for example a CGO-disabled build where the
 // sidecar is the stub), so a caller falls back to its own counting and reports "not counted" rather than
-// a wrong zero. Implementations read the target only (never execute it) and honor context cancellation.
+// a wrong zero. An available backend returns only complete counts. When its traversal is truncated,
+// the map is empty, so no language total can be promoted to FunctionsKnown. Implementations honor cancellation.
 type ASTProvider interface {
 	FunctionCounts(ctx context.Context, root string) (counts map[string]int, available bool, err error)
 }

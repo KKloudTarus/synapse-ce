@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -219,7 +220,10 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			return filepath.SkipAll // a pathologically large tree: stop walking regardless of file type
 		}
 		if d.IsDir() {
-			if path != root && s.skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
+			if path == root {
+				return fssecurity.CheckDirectorySearch(path)
+			}
+			if s.skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
 				return filepath.SkipDir
 			}
 			return nil
@@ -247,9 +251,8 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		if IsKustomizationName(d.Name()) {
 			kustomizationsSeen++
 		}
-		kind := classifyName(d.Name())
-		isTFVars := isTFVarsName(d.Name())
-		if kind == cfgNone && !isTFVars && !maybeYAML(d.Name()) && !maybeCFN(d.Name()) && !isSpringConfigName(d.Name()) && !isNginxConfName(path) {
+		rel := filepath.ToSlash(relUnder(root, path))
+		if !ReadsFile(rel) {
 			return nil
 		}
 		if count >= maxFiles {
@@ -262,7 +265,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			unreadable.Add(relUnder(root, path))
 			return nil
 		}
-		if info.Size() == 0 || info.Size() > maxFileBytes {
+		if !ReadsSize(info.Size()) {
 			return nil
 		}
 		data, e := os.ReadFile(path)
@@ -273,12 +276,13 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		if isBinary(data) {
 			return nil
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(path, root), string(os.PathSeparator)))
+
 		// A .tfvars file carries variable values only; collect them for resolution, never scan it for rules.
-		if isTFVars {
+		if isTFVarsName(d.Name()) {
 			tfVarFiles = append(tfVarFiles, tfInputFile{rel: rel, data: data})
 			return nil
 		}
+		kind := classifyName(d.Name())
 		if kind == cfgNone {
 			// Decide by path/content: a GitHub Actions workflow lives under .github/workflows/; a Compose
 			// file declares a top-level services: map; a Kubernetes manifest declares apiVersion + kind; a
@@ -288,7 +292,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 				kind = cfgGithubActions
 			case isSpringConfigName(d.Name()) && looksSpringConfig(data):
 				kind = cfgSpringConfig
-			case isNginxConfName(path) && looksNginx(data):
+			case isNginxConfName(rel) && looksNginx(data):
 				kind = cfgNginx
 			case looksOpenAPI(data):
 				kind = cfgOpenAPI
@@ -389,6 +393,15 @@ func relUnder(root, path string) string {
 	}
 	return rel
 }
+
+// ReadsFile reports whether a file is a candidate for configuration scanning before reading its contents.
+func ReadsFile(path string) bool {
+	name := filepath.Base(path)
+	return classifyName(name) != cfgNone || isTFVarsName(name) || maybeYAML(name) || maybeCFN(name) || isSpringConfigName(name) || isNginxConfName(path)
+}
+
+// ReadsSize reports whether the raw configuration scan opens a candidate of this size.
+func ReadsSize(size int64) bool { return size != 0 && size <= maxFileBytes }
 
 // isTFVarsName recognises a Terraform variable-values file in either syntax (*.tfvars, *.tfvars.json). Its
 // assignments feed variable resolution but are never scanned for misconfigurations.

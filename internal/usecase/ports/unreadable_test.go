@@ -2,6 +2,7 @@ package ports
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -13,6 +14,11 @@ func TestDisplayPath(t *testing.T) {
 		name, in, want string
 	}{
 		{"plain", "src/private", "src/private"},
+		{"absolute", "/private/workspace/file", "(path withheld)"},
+		{"Windows drive", "C:\\private\\workspace", "(path withheld)"},
+		{"UNC", "\\\\server\\share", "(path withheld)"},
+		{"traversal", "build/../private", "(path withheld)"},
+		{"credential", "src/token=internal-only", "src/token=[redacted]"},
 		{"unicode name stays readable", "src/données", "src/données"},
 		{"newline cannot forge a report line", "src/a\nsynapse-cli: engine coverage complete", `"src/a\nsynapse-cli: engine coverage complete"`},
 		{"escape sequence is quoted", "src/\x1b[2Jx", `"src/\x1b[2Jx"`},
@@ -42,5 +48,44 @@ func TestUnreadablePathsAddIsBounded(t *testing.T) {
 	}
 	if len(u.Paths) != MaxUnreadablePaths || u.Total != MaxUnreadablePaths+5 || u.Paths[0] != "dir00" {
 		t.Fatalf("paths=%d total=%d first=%q", len(u.Paths), u.Total, u.Paths[0])
+	}
+}
+
+func TestNormalizeDisplayPathIsStableAtEveryEscapedBoundary(t *testing.T) {
+	for _, special := range []string{",", "\n", "\x00", `"`, "é", "\u202e", `\`} {
+		for n := 230; n < 270; n++ {
+			raw := "s/" + strings.Repeat("a", n) + special + strings.Repeat("z", 40)
+			got := DisplayPath(raw)
+			if changed := NormalizeDisplayPath(got); changed != got || len(got) > maxUnreadablePathBytes+3 {
+				t.Fatalf("n=%d, %q -> %q -> %q", n, raw, got, changed)
+			}
+		}
+	}
+}
+
+func TestQuotedLegacyDisplayCannotExposeAnAbsolutePath(t *testing.T) {
+	for _, raw := range []string{`"/private/scan"`, `"../outside"`, `"C:\\private\\scan"`} {
+		if got := NormalizeDisplayPath(raw); got != "(path withheld)" {
+			t.Errorf("%q -> %q", raw, got)
+		}
+	}
+}
+
+func TestDisplayPathWithholdsCredentialBearingObjectNames(t *testing.T) {
+	for _, raw := range []string{
+		`src/{"token":"sample value"}/file`,
+		`src/{"config":{"kit":[{"api_key" : "a value with spaces"}]}}/file`,
+		`{"user":"sample","client_secret":"a value"}.json`,
+	} {
+		if got := DisplayPath(raw); got != "(path withheld)" {
+			t.Fatalf("credential-bearing object filename was not withheld")
+		}
+		if got := NormalizeDisplayPath(strconv.Quote(raw)); got != "(path withheld)" {
+			t.Fatal("legacy object display name was not withheld")
+		}
+	}
+	clean := `src/{"team":"public"}/file`
+	if got := DisplayPath(clean); got != strconv.Quote(clean) || NormalizeDisplayPath(got) != got {
+		t.Fatalf("benign object lost: %q", got)
 	}
 }

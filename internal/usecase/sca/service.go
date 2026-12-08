@@ -1280,7 +1280,8 @@ type ScanResult struct {
 	UnfixedSuppressed int `json:"unfixed_suppressed"`
 	// SourceWarnings flags a configured detection source that did NOT run (e.g. the Grype
 	// binary/DB is missing), so a silently-degraded source can't masquerade as "0 vulns / clean".
-	SourceWarnings []string `json:"source_warnings,omitempty"`
+	SourceWarnings     []string             `json:"source_warnings,omitempty"`
+	UnreadableCoverage []UnreadableCoverage `json:"unreadable_coverage,omitempty"`
 	// RiskUnavailable names each risk feed the scan needed but could not read, with the cause class
 	// ("kev": "http 403"). Absent when every needed feed was read, so a consumer can tell "the catalogue
 	// had no match" (risk_matches.kev == 0) from "the catalogue was never consulted".
@@ -3691,14 +3692,16 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
 	var inventoryWarnings []string
+	var inventoryGaps []UnreadableCoverage
 	// inventoryUnreadable is set when the SBOM producer skipped a directory or manifest it could not read. It
 	// keeps the components it did read, so the inventory is partial (analysis_incomplete, the reason an
 	// unreadable image root-filesystem entry already gives) rather than failed.
 	inventoryUnreadable := false
 	if gap := sbomUnreadable(doc); sbomGenErr == nil && !cacheHit && gap.Total > 0 {
 		inventoryUnreadable, inventoryPassIncomplete = true, true
-		inventoryWarnings = append(inventoryWarnings, unreadableWarning("the dependency inventory", gap,
-			"manifests there were not inventoried and the component list is a lower bound"))
+		coverage := newUnreadableCoverage("inventory", gap)
+		inventoryGaps = append(inventoryGaps, coverage)
+		inventoryWarnings = append(inventoryWarnings, coverage.warning())
 	}
 	if s.osPkgCataloger != nil && ws.RootFS != "" {
 		before := countComponents(doc)
@@ -3790,8 +3793,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			doc.Dependencies = mergeDependencies(doc.Dependencies, rootDoc.Dependencies)
 			if gap := sbomUnreadable(rootDoc); gap.Total > 0 {
 				inventoryUnreadable, inventoryPassIncomplete = true, true
-				inventoryWarnings = append(inventoryWarnings, unreadableWarning("the image-filesystem dependency inventory", gap,
-					"manifests there were not inventoried and the component list is a lower bound"))
+				coverage := newUnreadableCoverage("image_inventory", gap)
+				inventoryGaps = append(inventoryGaps, coverage)
+				inventoryWarnings = append(inventoryWarnings, coverage.warning())
 			}
 			trace.succeed(step, "Rootfs manifest cataloging completed", map[string]int{"components_before": before, "components": countComponents(doc), "manifests_added": added})
 		}
@@ -4291,6 +4295,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		RiskMatches:              riskMatches,
 		RiskUnavailable:          riskUnavailable,
 		SourceWarnings:           append(append([]string(nil), producerWarnings...), sourceWarnings...),
+		UnreadableCoverage:       inventoryGaps,
 		Image:                    ws.Image,
 		DebugEvents:              trace.snapshot(),
 		LineCoverage:             opts.LineCoverage,
@@ -4413,8 +4418,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
 				}
 				if report.Unreadable.Total > 0 {
-					result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("static analysis", report.Unreadable,
-						"files there were not scanned and SAST findings are a lower bound"))
+					result.noteUnreadable("sast", report.Unreadable)
 				}
 				if report.SkippedFiles > 0 {
 					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf("static analysis skipped %d vendored, minified or generated file(s)", report.SkippedFiles))
@@ -4489,8 +4493,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				result.SourceWarnings = append(result.SourceWarnings, "secret scan incomplete or truncated; secret findings are a lower bound")
 			}
 			if secretReport.Unreadable.Total > 0 {
-				result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the secret scan", secretReport.Unreadable,
-					"files there were not searched for secrets"))
+				result.noteUnreadable("secrets", secretReport.Unreadable)
 			}
 			result.Findings = append(result.Findings, buildSecretFindings(engagementID, secretReport.Findings, now, s.minSeverity, s.includeTestSecrets)...)
 			// Git-history secret scan (opt-in): catch a secret committed then removed, which the working-tree scan
@@ -4557,8 +4560,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						result.SourceWarnings = append(result.SourceWarnings, "image-filesystem secret scan incomplete or truncated; secret findings are a lower bound")
 					}
 					if rootfsReport.Unreadable.Total > 0 {
-						result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the image-filesystem secret scan", rootfsReport.Unreadable,
-							"files there were not searched for secrets"))
+						result.noteUnreadable("image_secrets", rootfsReport.Unreadable)
 					}
 					result.Findings = append(result.Findings, buildSecretFindings(engagementID, rootfsReport.Findings, now, s.minSeverity, s.includeTestSecrets)...)
 				}
@@ -4588,8 +4590,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				misRaws = misReport.Findings
 				if misReport.Unreadable.Total > 0 {
 					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
-					result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the infrastructure-as-code scan", misReport.Unreadable,
-						"configuration there was not evaluated and its findings are a lower bound"))
+					result.noteUnreadable("iac", misReport.Unreadable)
 				}
 				if misReport.Truncated {
 					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
@@ -4677,8 +4678,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						result.SourceWarnings = append(result.SourceWarnings, warning)
 					}
 					if rootfsReport.Unreadable.Total > 0 {
-						result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("the image-filesystem infrastructure-as-code scan", rootfsReport.Unreadable,
-							"configuration there was not evaluated and its findings are a lower bound"))
+						result.noteUnreadable("image_iac", rootfsReport.Unreadable)
 					}
 					if n := len(rootfsReport.UnresolvedInputs); n > 0 {
 						shown := rootfsReport.UnresolvedInputs
@@ -4752,8 +4752,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				result.completeEngine("code_quality")
 			}
 			if qerr == nil && report.Unreadable.Total > 0 {
-				result.SourceWarnings = append(result.SourceWarnings, unreadableWarning("code-quality analysis", report.Unreadable,
-					"files there were not analyzed and code-quality findings are a lower bound"))
+				report.Unreadable = result.noteUnreadable("code_quality", report.Unreadable)
 			}
 			result.CodeQuality = &report
 			result.Findings = append(result.Findings, buildCodeQualityFindings(engagementID, report.Findings, now)...)
@@ -5795,7 +5794,13 @@ func mergeCachedAnnotations(current *ScanResult, previous ScanResult, preservePr
 		current.AITriageBudget = previous.AITriageBudget
 	}
 	if preservePrevious {
-		current.SourceWarnings = mergeStrings(current.SourceWarnings, previous.SourceWarnings)
+		priorWarnings := slices.DeleteFunc(slices.Clone(previous.SourceWarnings), generatedUnreadableWarning)
+		current.SourceWarnings = mergeStrings(current.SourceWarnings, priorWarnings)
+		for _, gap := range previous.storedUnreadableCoverage() {
+			if !hasUnreadablePass(current.UnreadableCoverage, gap.Pass) {
+				current.noteUnreadable(gap.Pass, gap.UnreadablePaths)
+			}
+		}
 		current.ExpiredSuppressions = mergeStrings(current.ExpiredSuppressions, previous.ExpiredSuppressions)
 		current.MalformedSuppressions = mergeStrings(current.MalformedSuppressions, previous.MalformedSuppressions)
 	}
@@ -6648,7 +6653,7 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 			LicensePct:              res.LicenseCoverage.Pct,
 			Confident:               res.Completeness.Confident,
 			CompletenessNote:        res.Completeness.Warning,
-			CoverageWarnings:        reportCoverageWarnings(res.SourceWarnings),
+			CoverageWarnings:        reportCoverageWarnings(res.SourceWarnings, res.storedUnreadableCoverage()),
 			EngineOutcomes:          scanrun.CloneEngineOutcomes(res.EngineOutcomes),
 			EngineCoverage:          coverage,
 			ExecutionMode:           res.ExecutionMode,
@@ -6691,12 +6696,16 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 
 // reportCoverageWarnings selects the existing persisted coverage messages for report
 // consumers. Other source diagnostics can contain internal tool or filesystem errors.
-func reportCoverageWarnings(warnings []string) []string {
+func reportCoverageWarnings(warnings []string, gaps []UnreadableCoverage) []string {
 	var out []string
 	for _, warning := range warnings {
 		if strings.HasPrefix(warning, "the installed-package catalog did not cover ") ||
 			strings.HasPrefix(warning, "infrastructure-as-code scan hit its file cap,") ||
-			warning == stageBudgetWarning("infrastructure-as-code scan") {
+			warning == stageBudgetWarning("infrastructure-as-code scan") ||
+			warning == stageBudgetWarning("secret scan") ||
+			warning == "secret scan incomplete or truncated; secret findings are a lower bound" ||
+			warning == "git-history secret scan incomplete or truncated; secret findings are a lower bound" ||
+			warning == "image-filesystem secret scan incomplete or truncated; secret findings are a lower bound" {
 			out = append(out, warning)
 			continue
 		}
@@ -6708,6 +6717,11 @@ func reportCoverageWarnings(warnings []string) []string {
 		if strings.HasPrefix(message, "infrastructure-as-code input(s) were NOT evaluated ") ||
 			strings.HasPrefix(message, "infrastructure-as-code attribute(s) did not resolve ") ||
 			strings.HasPrefix(message, "Helm chart(s) could not be rendered,") {
+			out = append(out, warning)
+		}
+	}
+	for _, gap := range gaps {
+		if warning := newUnreadableCoverage(gap.Pass, gap.UnreadablePaths).warning(); warning != "" {
 			out = append(out, warning)
 		}
 	}

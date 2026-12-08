@@ -1,11 +1,14 @@
 package sca
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,13 +27,15 @@ import (
 
 func TestReportInsightExportsOnlyCoverageWarnings(t *testing.T) {
 	want := []string{
+		"secret scan incomplete or truncated; secret findings are a lower bound",
 		"1 image-filesystem infrastructure-as-code attribute(s) did not resolve to a value: main.tf:5: encrypted",
 		"2 Helm chart(s) could not be rendered, so their manifests were NOT evaluated",
 		"the installed-package catalog did not cover the whole image root filesystem, so its inventory is a lower bound",
 	}
 	raw, err := json.Marshal(ScanResult{SourceWarnings: append(slices.Clone(want),
 		"git-history secret scan skipped: private filesystem error",
-		"image-filesystem misconfig scan skipped: private renderer error")})
+		"image-filesystem misconfig scan skipped: private renderer error",
+		"the secret scan could not read 1 path(s) below the scan root, so files there were not searched for secrets: /internal/credential. Make them readable to the user running the scan")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +283,75 @@ resource "aws_ebs_volume" "v" {
 			again, _, _, err := reports.Render(ctx, shared.DefaultTenant, "e1", reportuc.Options{Format: reportuc.FormatHTML})
 			if err != nil || !bytes.Equal(html, again) {
 				t.Fatalf("persisted report was not deterministic: %v", err)
+			}
+		})
+	}
+}
+
+func TestUnreadablePathsReachDocumentExports(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
+	clock := fakeClock{t: time.Unix(0, 0).UTC()}
+	engagements := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
+	findings := memory.NewFindingRepository()
+	svc := newSvc(engagements, clock, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+	svc.results = memory.NewScanResultStore()
+	var gap ports.UnreadablePaths
+	const path = "ops/blocked-file"
+	const secret = "synthetic-sensitive-value"
+	gap.Add(path)
+	gap.Add(`ops/token="synthetic-sensitive-value with spaces"/config`)
+	gap.Add(`ops/{"nested":[{"token":"synthetic-sensitive-value with spaces"}]}/config`)
+	svc.SetSecretScanner(reportingSecrets{report: ports.SecretScanReport{Unreadable: gap}})
+	if _, err := svc.Scan(ctx, "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.LatestResult(ctx, "e1")
+	if err != nil || bytes.Contains(stored, []byte(secret)) {
+		t.Fatalf("stored scan leaked a quoted credential or failed to load: %v", err)
+	}
+	docs := reportuc.NewService(engagements, findings, nil, nil, reportinfra.NewRenderer(), svc, clock, "test")
+	docs.RegisterFormat(reportuc.FormatHTML, reportinfra.NewHTMLRenderer())
+	docs.RegisterFormat(reportuc.FormatDOCX, reportinfra.NewDOCXRenderer())
+	for _, format := range []string{reportuc.FormatHTML, reportuc.FormatDOCX, "pdf"} {
+		t.Run(format, func(t *testing.T) {
+			var body []byte
+			if format == "pdf" {
+				data, _, err := docs.Generate(ctx, shared.DefaultTenant, "e1")
+				if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) {
+					t.Fatalf("PDF: %v", err)
+				}
+				bin, err := exec.LookPath("pdftotext")
+				if err != nil {
+					t.Skip("PDF rendered; text extraction requires pdftotext")
+				}
+				cmd := exec.CommandContext(ctx, bin, "-", "-")
+				cmd.Stdin = bytes.NewReader(data)
+				body, err = cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				data, _, _, err := docs.Render(ctx, shared.DefaultTenant, "e1", reportuc.Options{Format: format})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = data
+				if format == reportuc.FormatDOCX {
+					z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, err = fs.ReadFile(z, "word/document.xml")
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if bytes.Contains(body, []byte(secret)) {
+				t.Fatalf("%s leaked a quoted credential", format)
+			}
+			if !bytes.Contains(body, []byte(path)) {
+				t.Fatalf("%s omitted the unreadable path", format)
 			}
 		})
 	}

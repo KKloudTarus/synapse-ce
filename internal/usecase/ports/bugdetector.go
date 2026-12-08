@@ -11,9 +11,15 @@ type BugFinding struct {
 	Line    int
 }
 
+// BugReport preserves findings collected before a coverage gap or limit.
+type BugReport struct {
+	Findings  []BugFinding
+	Truncated bool
+}
+
 // BugDetector runs the deeper, AST-based reliability checks (unreachable code, constant conditions, ...)
 // over a source tree via the sandboxed synapse-ast sidecar. available=false when no AST backend is
 // built/wired (a CGO-free build), so a caller degrades rather than failing.
 type BugDetector interface {
-	Bugs(ctx context.Context, root string) (findings []BugFinding, available bool, err error)
+	Bugs(ctx context.Context, root string) (report BugReport, available bool, err error)
 }

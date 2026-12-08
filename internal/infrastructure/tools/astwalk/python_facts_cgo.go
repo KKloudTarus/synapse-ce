@@ -28,7 +28,7 @@ func PythonFactsFor(ctx context.Context, root string) (pythonprogram.Document, e
 	doc := pythonprogram.Document{SchemaVersion: pythonprogram.SchemaVersion}
 	modules := map[string]bool{}
 	notebookGaps := map[string]bool{}
-	walkTruncated, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
+	walk, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
 		if lang != "Python" {
 			return
 		}
@@ -100,7 +100,11 @@ func PythonFactsFor(ctx context.Context, root string) (pythonprogram.Document, e
 	if err != nil {
 		return pythonprogram.Document{}, err
 	}
-	if walkTruncated {
+	if walk.unreadable {
+		doc.Truncated = true
+		doc.CoverageGaps = append(doc.CoverageGaps, pythonprogram.CoverageGap{Kind: pythonprogram.GapUnreadable, Detail: "unreadable_workspace_input"})
+	}
+	if walk.fileLimit {
 		doc.Truncated = true
 		doc.CoverageGaps = append(doc.CoverageGaps, pythonprogram.CoverageGap{Kind: pythonprogram.GapBudget, Detail: "file_budget"})
 	}

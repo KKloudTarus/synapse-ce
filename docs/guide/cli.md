@@ -216,17 +216,13 @@ Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gra
   its status and its reason says build output was not searched for dependency markers. Doctor
   can then report full while a manifest in the unsearched build output has a gap the scan
   reports. With no marker found, any truncation makes SCA readiness partial.
-- A directory doctor cannot read is skipped and reported, as a gap rather than a failure: the
-  inventory lists it (`unreadable` in `--json`, the first 20, with `unreadable_total`), and the
-  text report prints it. It makes SCA readiness partial wherever it is, build output included:
-  the scan's dependency inventory reads build output too, and skips a directory it cannot read.
-  It makes SAST, secret, misconfig and code-quality readiness partial when that scanner reads the
-  directory. Each scanner skips its own directory names: all four skip `dist`, and the secret and
-  misconfig scanners also skip `bin`. Doctor does not look in `.vscode`, `.hg` or `.svn`, which
-  the SAST and secret scanners read, so it does not report an unreadable directory there. If the
-  target itself cannot be read, doctor still fails. A scan of the same tree completes, and each
-  engine that reads the directory reports partial coverage naming it (see
-  [Paths the scan cannot read](#paths-the-scan-cannot-read)).
+- Doctor checks whether the current user can search each directory and open regular files.
+  The inventory lists the first 20 unreadable paths and their total (`unreadable` and
+  `unreadable_total` in `--json`). A directory that cannot be searched hides its entire subtree.
+  Each affected scanner shows partial readiness. An unreadable dependency marker under
+  `dist` affects SCA, while an unreadable Python source file usually affects SAST, secrets
+  and code quality. Doctor skips `.vscode`, `.hg` and `.svn`. The target directory itself
+  must be readable and searchable. See [Paths the scan cannot read](#paths-the-scan-cannot-read).
 
 Plain manifests and native Terraform do not require those renderers. This is a local prerequisite check,
 not proof that a chart or overlay will render successfully, or that an API or worker host

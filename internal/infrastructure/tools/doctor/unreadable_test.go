@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // failReads makes the directories named in unreadable (relative to the target, slash-separated) fail to
@@ -79,11 +82,11 @@ func TestProbeReportsAnUnreadableSourceDirectory(t *testing.T) {
 		t.Fatalf("markers = %v: the rest of the tree was not read", rep.Inventory.Markers)
 	}
 	sca := dimension(rep, "sca")
-	if sca.Status != StatusPartial || !strings.Contains(sca.Reason, "1 directory could not be read (first: src/private)") || !strings.Contains(sca.NextStep, "readable") {
+	if sca.Status != StatusPartial || !strings.Contains(sca.Reason, "1 path could not be read (first: src/private)") || !strings.Contains(sca.NextStep, "readable") {
 		t.Errorf("sca = %+v, want partial naming src/private with a next step", sca)
 	}
 	misconfig := dimension(rep, "misconfig")
-	if misconfig.Status != StatusPartial || !strings.Contains(misconfig.Reason, "1 directory the misconfig scanner reads could not be read (first: src/private)") {
+	if misconfig.Status != StatusPartial || !strings.Contains(misconfig.Reason, "1 path the misconfig scanner reads could not be read (first: src/private)") {
 		t.Errorf("misconfig = %+v, want partial naming src/private", misconfig)
 	}
 }
@@ -100,7 +103,7 @@ func TestProbeUnreadableBuildOutputDirectoryLeavesSCAPartial(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	sca := dimension(rep, "sca")
-	if sca.Status != StatusPartial || !strings.Contains(sca.Reason, "1 directory could not be read (first: dist/locked)") || !strings.Contains(sca.NextStep, "readable") {
+	if sca.Status != StatusPartial || !strings.Contains(sca.Reason, "1 path could not be read (first: dist/locked)") || !strings.Contains(sca.NextStep, "readable") {
 		t.Errorf("sca = %+v, want partial naming dist/locked with a next step", sca)
 	}
 	if got := dimension(rep, "misconfig"); got.Status != StatusFull {
@@ -159,10 +162,10 @@ func TestProbeCapsTheNamedUnreadableDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	if len(rep.Inventory.Unreadable) != maxUnreadablePaths || rep.Inventory.UnreadableTotal != 25 {
-		t.Fatalf("named %d of %d, want %d of 25", len(rep.Inventory.Unreadable), rep.Inventory.UnreadableTotal, maxUnreadablePaths)
+	if len(rep.Inventory.Unreadable) != ports.MaxUnreadablePaths || rep.Inventory.UnreadableTotal != 25 {
+		t.Fatalf("named %d of %d, want %d of 25", len(rep.Inventory.Unreadable), rep.Inventory.UnreadableTotal, ports.MaxUnreadablePaths)
 	}
-	if got := dimension(rep, "sca").Reason; !strings.Contains(got, "25 directories could not be read (first: u00)") {
+	if got := dimension(rep, "sca").Reason; !strings.Contains(got, "25 paths could not be read (first: u00)") {
 		t.Fatalf("sca reason = %q", got)
 	}
 }
@@ -175,7 +178,7 @@ func TestProbeNoMarkersAndAnUnreadableDirectoryIsPartial(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	got := dimension(rep, "sca")
-	if got.Status != StatusPartial || !strings.Contains(got.Reason, "no supported dependency manifests or lockfiles were found; 1 directory could not be read") {
+	if got.Status != StatusPartial || !strings.Contains(got.Reason, "no supported dependency manifests or lockfiles were found; 1 path could not be read") {
 		t.Fatalf("sca = %+v, want partial rather than unavailable", got)
 	}
 }
@@ -191,7 +194,7 @@ func TestProbeMissingRendererAndAnUnreadableDirectoryAreBothSaid(t *testing.T) {
 	}
 	got := dimension(rep, "misconfig")
 	if got.Status != StatusPartial || !strings.Contains(got.Reason, "required renderers are missing or unusable: kustomize") ||
-		!strings.Contains(got.Reason, "first: src/private") || !strings.Contains(got.NextStep, "Install or repair kustomize") || !strings.Contains(got.NextStep, "Also make the unreadable directories readable") {
+		!strings.Contains(got.Reason, "first: src/private") || !strings.Contains(got.NextStep, "Install or repair kustomize") || !strings.Contains(got.NextStep, "Also make the unreadable paths readable") {
 		t.Fatalf("misconfig = %+v", got)
 	}
 }
@@ -224,8 +227,8 @@ func TestProbeSCAGapAndAnUnreadableDirectoryKeepBothAdvices(t *testing.T) {
 	}
 	got := dimension(rep, "sca")
 	if got.Status != StatusPartial || !strings.Contains(got.Reason, "package.json found without a committed") ||
-		!strings.Contains(got.Reason, "1 directory could not be read (first: src/private)") ||
-		!strings.Contains(got.NextStep, "Commit a lockfile") || !strings.Contains(got.NextStep, "Also make the unreadable directories readable") {
+		!strings.Contains(got.Reason, "1 path could not be read (first: src/private)") ||
+		!strings.Contains(got.NextStep, "Commit a lockfile") || !strings.Contains(got.NextStep, "Also make the unreadable paths readable") {
 		t.Fatalf("sca = %+v, want the lockfile gap with the unreadable directory's reason and advice", got)
 	}
 }
@@ -293,8 +296,8 @@ func TestProbeUnreadableDirectoryLeavesCodeQualityPartialWithTheSidecar(t *testi
 	}
 	got := dimension(rep, "code-quality")
 	if got.Status != StatusPartial || !strings.Contains(got.Reason, "synapse-ast sidecar was found") ||
-		!strings.Contains(got.Reason, "1 directory code-quality analysis reads could not be read (first: src/private)") ||
-		got.NextStep != "Make the unreadable directories readable, or run doctor as a user that can read them." {
+		!strings.Contains(got.Reason, "1 path code-quality analysis reads could not be read (first: src/private)") ||
+		got.NextStep != "Make the unreadable paths readable, or run doctor as a user that can read them." {
 		t.Fatalf("code-quality = %+v, want partial naming src/private", got)
 	}
 }
@@ -308,8 +311,83 @@ func TestProbeCodeQualityKeepsTheSidecarAdviceBesideAnUnreadableDirectory(t *tes
 	}
 	got := dimension(rep, "code-quality")
 	if got.Status != StatusPartial || !strings.Contains(got.Reason, "synapse-ast sidecar was not found") ||
-		!strings.Contains(got.Reason, "1 directory code-quality analysis reads could not be read (first: src/private)") ||
-		!strings.Contains(got.NextStep, "SYNAPSE_AST_BIN") || !strings.Contains(got.NextStep, "Also make the unreadable directories readable") {
+		!strings.Contains(got.Reason, "1 path code-quality analysis reads could not be read (first: src/private)") ||
+		!strings.Contains(got.NextStep, "SYNAPSE_AST_BIN") || !strings.Contains(got.NextStep, "Also make the unreadable paths readable") {
 		t.Fatalf("code-quality = %+v, want the sidecar gap with the unreadable directory's reason and advice", got)
+	}
+}
+
+func TestProbeReadabilityUsesTheFilesEachScannerReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission modes")
+	}
+	for _, tc := range []struct {
+		path     string
+		content  string
+		affected []string
+	}{
+		{"src/locked.py", "data", []string{"sast", "secret", "code-quality"}},
+		{"infra/locked.yaml", "data", []string{"sast", "secret", "code-quality", "misconfig"}},
+		{"dist/package-lock.json", "data", []string{"sca"}},
+		{"dist/locked.txt", "data", nil},
+		{"infra/empty.yaml", "", []string{"code-quality"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "package-lock.json"), "{}")
+			target := filepath.Join(root, filepath.FromSlash(tc.path))
+			writeFile(t, target, tc.content)
+			if err := os.Chmod(target, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(target, 0o600) })
+			if f, err := os.Open(target); err == nil {
+				_ = f.Close()
+				t.Skip("process can read mode 000 files")
+			}
+			rep, err := Probe(context.Background(), root, Options{LookPath: fakeLookPath(nil)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Inventory.UnreadableTotal != 1 || len(rep.Inventory.Unreadable) != 1 || rep.Inventory.Unreadable[0] != tc.path {
+				t.Fatalf("unreadable: %+v", rep.Inventory)
+			}
+			for _, d := range rep.Dimensions {
+				affected := slices.Contains(tc.affected, d.Dimension)
+				if strings.Contains(d.Reason, tc.path) != affected || affected && d.Status != StatusPartial {
+					t.Errorf("%s: %+v, affected=%v", tc.path, d, affected)
+				}
+			}
+		})
+	}
+}
+
+func TestProbeCannotSearchListOnlyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission modes")
+	}
+	root := t.TempDir()
+	name := filepath.Join(root, "private")
+	if err := os.Mkdir(name, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(name, 0o700) })
+	if _, err := os.Stat(name + string(os.PathSeparator) + "."); err == nil {
+		t.Skip("process can search mode 0444 directories")
+	}
+	rep, err := Probe(context.Background(), root, Options{LookPath: fakeLookPath(nil)})
+	if err != nil || rep.Inventory.UnreadableTotal != 1 || !slices.Contains(rep.Inventory.Unreadable, "private") {
+		t.Fatalf("inventory=%+v, err=%v", rep.Inventory, err)
+	}
+}
+
+func TestProbeRejectsSymlinkToDirectoryRoot(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := Probe(context.Background(), path, Options{LookPath: fakeLookPath(nil)}); err == nil {
+		t.Fatal("doctor accepted a root symlink as an empty inventory")
 	}
 }

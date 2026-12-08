@@ -48,7 +48,7 @@ const (
 func JavaFactsFor(ctx context.Context, root string) (javaprogram.Document, error) {
 	doc := javaprogram.Document{SchemaVersion: javaprogram.SchemaVersion}
 	modules := map[string]bool{}
-	walkTruncated, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
+	walk, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
 		if lang != "Java" || !strings.EqualFold(filepath.Ext(rel), ".java") {
 			return
 		}
@@ -94,15 +94,15 @@ func JavaFactsFor(ctx context.Context, root string) (javaprogram.Document, error
 		}
 		extractor.walk(rootNode, javaScope{id: moduleID, qualified: "", kind: javaprogram.SymbolModule})
 		extractor.flushFQNImports()
-	}, func(sourceIssue) {
-		// The shared walker only reports issues for python-shaped files; a Java file that is oversized or
-		// unreadable is simply not visited. That is a coverage-recall limitation (a missed file), never a
-		// soundness one, so no gap is emitted here.
-	})
+	}, nil)
 	if err != nil {
 		return javaprogram.Document{}, err
 	}
-	if walkTruncated {
+	if walk.unreadable {
+		doc.Truncated = true
+		doc.CoverageGaps = append(doc.CoverageGaps, javaprogram.CoverageGap{Kind: javaprogram.GapUnreadable, Detail: "unreadable_workspace_input"})
+	}
+	if walk.fileLimit {
 		doc.Truncated = true
 		doc.CoverageGaps = append(doc.CoverageGaps, javaprogram.CoverageGap{Kind: javaprogram.GapBudget, Detail: "file_budget"})
 	}

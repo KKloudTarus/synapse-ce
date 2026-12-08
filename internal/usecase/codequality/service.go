@@ -206,6 +206,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 		}
 		if available {
 			compReport = &rep
+			gaps.truncated = gaps.truncated || rep.Truncated
 			if s.emitComplexityFindings {
 				for _, f := range rep.Functions {
 					if f.Language == "Kotlin" || f.Language == "PHP" {
@@ -244,7 +245,8 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 			return nil, nil, nil, analysisGaps{}, fmt.Errorf("bug detection: %w", berr)
 		}
 		if available {
-			for _, b := range bugs {
+			gaps.truncated = gaps.truncated || bugs.Truncated
+			for _, b := range bugs.Findings {
 				out = append(out, newFinding("reliability", b.Rule, bugCWE[b.Rule], shared.SeverityMedium, b.Message, b.Message, b.File, b.Line))
 			}
 		}

@@ -6,6 +6,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 )
 
 // MaxUnreadablePaths bounds how many unreadable paths one engine report names. Total still counts every one.
@@ -37,21 +40,83 @@ func (u *UnreadablePaths) Add(rel string) {
 // holding a control character, a format character such as a bidi override, or invalid UTF-8 is quoted with
 // Go escapes, so a directory name cannot forge a line or reorder the text around it. A name holding a comma
 // is quoted too, so it cannot pose as two entries of a comma-separated list. The result is at most
-// maxUnreadablePathBytes long, cut on a rune boundary and marked with "...".
+// maxUnreadablePathBytes plus the truncation marker. Absolute or escaping paths are withheld and
+// recognized credentials in a filename are redacted before the result is stored or displayed.
 func DisplayPath(rel string) string {
-	s := filepath.ToSlash(rel)
-	if !printable(s) || strings.Contains(s, ",") {
-		s = strconv.Quote(s)
+	return formatDisplayPath(filepath.ToSlash(rel))
+}
+
+func formatDisplayPath(s string) string {
+	if _, err := measure.CanonicalPath(s); s == "" || err != nil {
+		return "(path withheld)"
 	}
-	if len(s) <= maxUnreadablePathBytes {
+	// Probe quoted assignments with their quotes removed and JSON field boundaries separated.
+	// Withhold the whole path when the value can contain spaces or path separators.
+	if strings.ContainsAny(s, "'\"") {
+		probe := strings.Map(func(r rune) rune {
+			switch r {
+			case '\'', '"':
+				return -1
+			case '{', '[':
+				return ' '
+			}
+			return r
+		}, s)
+		if privacy.ScrubSecretPatterns(probe) != probe {
+			return "(path withheld)"
+		}
+	}
+	s = privacy.ScrubSecretPatterns(s)
+	if quotePath(s) {
+		encoded := strconv.Quote(s)
+		if len(encoded) <= maxUnreadablePathBytes || len(encoded) <= maxUnreadablePathBytes+3 && strings.HasSuffix(s, "...") {
+			return encoded
+		}
+		// Reserve room for the marker and closing quote. Never split a Go escape sequence.
+		original := s
+		out := []byte{'"'}
+		for len(s) > 0 {
+			_, n := utf8.DecodeRuneInString(s)
+			quoted := strconv.Quote(s[:n])
+			piece := quoted[1 : len(quoted)-1]
+			if len(out)+len(piece)+1 > maxUnreadablePathBytes {
+				break
+			}
+			out = append(out, piece...)
+			s = s[n:]
+		}
+		prefix := original[:len(original)-len(s)]
+		if !quotePath(prefix) {
+			return prefix + "..."
+		}
+		return string(append(out, '.', '.', '.', '"'))
+	}
+	if len(s) <= maxUnreadablePathBytes || len(s) <= maxUnreadablePathBytes+3 && strings.HasSuffix(s, "...") {
 		return s
 	}
 	cut := maxUnreadablePathBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
+	for !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 	return s[:cut] + "..."
 }
+
+// NormalizeDisplayPath validates a display name returned by a scanner or read from a stored result.
+// Literal quotes in new names are escaped, so decoding and re-encoding a display name is unambiguous.
+func NormalizeDisplayPath(display string) string {
+	if strings.HasPrefix(display, "\"") {
+		if raw, err := strconv.Unquote(display); err == nil {
+			if safe := formatDisplayPath(raw); quotePath(raw) || safe != raw {
+				return safe
+			}
+			// Older scans stored printable filenames with literal surrounding quotes verbatim.
+			return formatDisplayPath(display)
+		}
+	}
+	return formatDisplayPath(display)
+}
+
+func quotePath(s string) bool { return !printable(s) || strings.ContainsAny(s, ",\"\\") }
 
 func printable(s string) bool {
 	if !utf8.ValidString(s) {

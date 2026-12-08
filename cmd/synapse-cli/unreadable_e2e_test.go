@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/doctor"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/misconfig"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/sast"
 )
 
 // unreadableScan is the part of a --json scan report this test reads.
@@ -238,5 +244,37 @@ func TestRatingAndGateFailNamingUnreadableSASTInput(t *testing.T) {
 		if err := run([]string{dir}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s on a tree with an unreadable SAST input: err=%v, want %q", name, err, want)
 		}
+	}
+}
+
+func TestScannersRejectListOnlyRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory search permissions")
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+	if _, err := os.Stat(root + string(os.PathSeparator) + "."); err == nil {
+		t.Skip("process can traverse mode 0444 directories")
+	}
+	reg, err := ownsbom.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for name, scan := range map[string]func() error{
+		"doctor":            func() error { _, err := doctor.Probe(ctx, root, doctor.Options{}); return err },
+		"sast":              func() error { _, err := sast.New().AnalyzeSourceReport(ctx, root); return err },
+		"misconfig":         func() error { _, err := misconfig.New().ScanConfigsReport(ctx, root); return err },
+		"inventory":         func() error { _, err := reg.Generate(ctx, root); return err },
+		"cache eligibility": func() error { _, _, err := reg.SBOMProducerIdentity(ctx, root); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := scan(); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("list-only root: %v, want permission error", err)
+			}
+		})
 	}
 }

@@ -88,3 +88,22 @@ func TestScanConfigsReportFailsOnUnreadableRoot(t *testing.T) {
 		t.Fatal("an unreadable root must fail the scan")
 	}
 }
+
+func TestConfigClassificationIgnoresCheckoutName(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "nginx-project")
+	writeTree(t, root, map[string]string{
+		"docs/help.txt":           "server {\n ssl_protocols TLSv1;\n}\n",
+		"config/nginx/server.txt": "server {\n ssl_protocols TLSv1;\n}\n",
+	})
+	r, err := New().ScanConfigsReport(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, f := range r.Findings {
+		files = append(files, f.File)
+	}
+	if len(files) == 0 || slices.Contains(files, "docs/help.txt") || !slices.Contains(files, "config/nginx/server.txt") {
+		t.Fatalf("nginx finding paths %q", files)
+	}
+}

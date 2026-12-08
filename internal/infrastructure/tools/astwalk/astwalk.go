@@ -8,6 +8,7 @@ package astwalk
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	enry "github.com/go-enry/go-enry/v2"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/notebook"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 )
 
 // ErrUnavailable is returned by the FunctionsFor/MetricsFor entry points in a CGO-free build: no grammar
@@ -23,7 +25,7 @@ import (
 var ErrUnavailable = errors.New("astwalk: tree-sitter backend not available (built without cgo)")
 
 // Result is the `functions` wire output: accurate function counts keyed by go-enry language name.
-// Truncated is set when the file-count cap tripped, so a caller can tell an undercount from a complete one.
+// Truncated marks incomplete traversal, including unreadable inputs.
 type Result struct {
 	Functions map[string]int `json:"functions"`
 	Truncated bool           `json:"truncated,omitempty"`
@@ -122,30 +124,58 @@ type sourceIssue struct {
 // walkSource traverses root and calls visit(rel, language, content) for each regular, non-vendored,
 // non-binary source file (rel is the path relative to root). It follows no symlinks, bounds file size and
 // count, and honors ctx cancellation, mirroring the codeinventory and enry adapters. Notebook code cells
-// are presented as Python with a stable #cell-N path. truncated is true when the file cap tripped.
+// are presented as Python with a stable #cell-N path. truncated is true when a file was unreadable or the file cap tripped.
 func walkSource(ctx context.Context, root string, visit func(rel, lang string, content []byte)) (truncated bool, err error) {
-	return walkSourceWithIssues(ctx, root, visit, nil)
+	coverage, err := walkSourceWithIssues(ctx, root, visit, nil)
+	return coverage.fileLimit || coverage.unreadable, err
 }
 
-// walkSourceWithIssues is the coverage-aware form used by analyzers that can publish negative proofs.
-// report receives only Python/notebook candidates that were seen but deliberately could not be parsed;
-// existing metric consumers retain their historical best-effort behavior through walkSource.
-func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang string, content []byte), report func(sourceIssue)) (truncated bool, err error) {
+type walkCoverage struct {
+	fileLimit  bool
+	unreadable bool
+}
+
+// walkSourceWithIssues records unreadable subtrees for every consumer. Python facts also use the
+// per-file callback to explain skipped Python and notebook candidates.
+func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang string, content []byte), report func(sourceIssue)) (coverage walkCoverage, err error) {
 	if root == "" {
-		return false, nil
+		return coverage, nil
 	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return coverage, err
+	}
+	if !info.IsDir() {
+		return coverage, errors.New("astwalk: scan root must be a directory")
+	}
+	rootDir, err := os.OpenRoot(root)
+	if err != nil {
+		return coverage, err
+	}
+	defer func() { _ = rootDir.Close() }()
 	files := 0
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
 		rel := normalizedWalkRelative(root, path)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if werr != nil {
+			if path == root {
+				return werr
+			}
+			coverage.unreadable = true
 			reportPythonSourceIssue(report, rel, sourceIssueUnreadable)
 			return nil
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] {
+			if path == root {
+				return fssecurity.CheckDirectorySearch(path)
+			}
+			if skipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			if err := fssecurity.CheckDirectorySearch(path); err != nil {
+				coverage.unreadable = true
 				return fs.SkipDir
 			}
 			return nil
@@ -155,24 +185,35 @@ func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang
 			return nil
 		}
 		if files++; files > maxFiles {
-			truncated = true
+			coverage.fileLimit = true
 			return fs.SkipAll
 		}
-		fi, lerr := os.Lstat(path)
+		fi, lerr := rootDir.Lstat(filepath.FromSlash(rel))
 		maxBytes := int64(maxFileBytes)
 		if notebook.IsPath(path) {
 			maxBytes = maxNotebookBytes
 		}
 		if lerr != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
 			reason := sourceIssueUnreadable
+			if lerr != nil {
+				coverage.unreadable = true
+			}
 			if lerr == nil && fi.Size() > maxBytes {
 				reason = sourceIssueOversized
 			}
 			reportPythonSourceIssue(report, rel, reason)
 			return nil
 		}
-		content, rerr := os.ReadFile(path) // #nosec G304 -- regular file, size-capped via Lstat above, under the walked root
-		if rerr != nil {
+		f, err := fssecurity.OpenWalkFile(rootDir, filepath.FromSlash(rel), fi)
+		if err != nil {
+			coverage.unreadable = true
+			reportPythonSourceIssue(report, rel, sourceIssueUnreadable)
+			return nil
+		}
+		content, err := readWalkContent(f, fi.Size())
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			coverage.unreadable = true
 			reportPythonSourceIssue(report, rel, sourceIssueUnreadable)
 			return nil
 		}
@@ -213,10 +254,21 @@ func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang
 		visit(rel, lang, content)
 		return nil
 	})
-	if walkErr != nil {
-		return false, walkErr
+	return coverage, walkErr
+}
+
+// size has already passed the source or notebook limit. Read one extra byte to catch growth
+// without allocating a second buffer or reading past the original size plus one.
+func readWalkContent(r io.Reader, size int64) ([]byte, error) {
+	buf := make([]byte, size+1)
+	n, err := io.ReadFull(r, buf)
+	if int64(n) == size && (err == io.EOF || err == io.ErrUnexpectedEOF) {
+		return buf[:n], nil
 	}
-	return truncated, nil
+	if err != nil {
+		return nil, err
+	}
+	return nil, fs.ErrInvalid
 }
 
 func normalizedWalkRelative(root, target string) string {
