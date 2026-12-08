@@ -1,3 +1,4 @@
+import { buildLicenseComponentIndex, licenseComponentKey, licenseSeverity } from '../../lib/licenseComponents'
 import { useState } from 'react'
 import { Scale01, SearchLg, ShieldZap } from '@untitledui/icons'
 import { Column, VirtualTable } from '../../components/synapse/VirtualTable'
@@ -5,6 +6,8 @@ import { Card, EmptyState, cn } from '../../components/ui'
 import { CATEGORY_LABEL, sevSoft } from '../../lib/severity'
 import type { ScanResult, Severity } from '../../lib/types'
 import { ScanPrompt, componentIdentity, dependencyPathToRoot, dependencyRelationshipLabel, dependencySourceLabel, shortPkg } from './VulnsTab'
+
+export { buildLicenseComponentIndex, licenseComponentKey, licenseSeverity }
 
 export interface LicenseEntry {
   license: string
@@ -33,25 +36,6 @@ export interface LicenseDisplayRow {
 
 export const LICENSE_SEVERITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4, unknown: 5 }
 
-export function licenseComponentKey(component: string): string {
-  return component.trim().toLowerCase()
-}
-
-export function licenseSeverity(category: string): Severity {
-  switch (category) {
-    case 'proprietary':
-      return 'critical'
-    case 'copyleft':
-      return 'high'
-    case 'weak-copyleft':
-      return 'medium'
-    case 'permissive':
-      return 'low'
-    default:
-      return 'unknown'
-  }
-}
-
 export function LicenseChipStack({
   entries,
   render,
@@ -78,20 +62,6 @@ export function LicenseChipStack({
       ))}
     </div>
   )
-}
-
-export function buildLicenseComponentIndex(components: ScanResult['components']) {
-  const byName = new Map<string, ScanResult['components'][number][]>()
-  for (const component of components) {
-    const keys = [component.name, component.version ? `${component.name}@${component.version}` : '']
-      .map(licenseComponentKey)
-      .filter(Boolean)
-    for (const key of keys) {
-      const existing = byName.get(key) ?? []
-      byName.set(key, [...existing, component])
-    }
-  }
-  return byName
 }
 
 export function licenseDisplayRowMatchesSearch(row: LicenseDisplayRow, query: string): boolean {
