@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -204,7 +205,7 @@ func findingMachineProjectionChanged(existing, incoming finding.Finding) bool {
 		existing.CVSSVector != incoming.CVSSVector ||
 		existing.KEV != incoming.KEV ||
 		existing.RiskScore != incoming.RiskScore ||
-		!sameStrings(existing.Sources, incoming.Sources) ||
+		!slices.Equal(existing.Sources, incoming.Sources) ||
 		existing.Confidence != incoming.Confidence ||
 		existing.Class != incoming.Class ||
 		existing.Scope != incoming.Scope ||
@@ -219,7 +220,7 @@ func findingMachineProjectionChanged(existing, incoming finding.Finding) bool {
 		existing.FixedVersion != incoming.FixedVersion ||
 		existing.PublicExploit != incoming.PublicExploit ||
 		existing.EPSSPercentile != incoming.EPSSPercentile ||
-		!sameStrings(existing.DirectBumps, incoming.DirectBumps) ||
+		!slices.Equal(existing.DirectBumps, incoming.DirectBumps) ||
 		existing.DetectionState != incoming.DetectionState ||
 		existing.RiskAssessmentID != incoming.RiskAssessmentID ||
 		!finding.EqualDataFlowTrace(existing.DataFlow, incoming.DataFlow) ||
@@ -260,18 +261,6 @@ func sameFindingTime(left, right *time.Time) bool {
 		return left == nil && right == nil
 	}
 	return left.Equal(*right)
-}
-
-func sameStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 // UpdateStatus sets a finding's triage status with optimistic concurrency

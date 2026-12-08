@@ -141,25 +141,3 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 	sort.Strings(entrypoints)
 	return &reachability.Analysis{Results: results, Entrypoints: entrypoints}, nil
 }
-
-// NormalizeCandidates lowercases, trims, sorts and deduplicates a candidate list so matching is
-// deterministic regardless of how a language's namer produced it.
-func NormalizeCandidates(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, name := range in {
-		if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	sort.Strings(out)
-	result := out[:1]
-	for _, name := range out[1:] {
-		if name != result[len(result)-1] {
-			result = append(result, name)
-		}
-	}
-	return result
-}

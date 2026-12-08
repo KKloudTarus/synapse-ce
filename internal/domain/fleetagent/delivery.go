@@ -335,9 +335,3 @@ func (l *AckLedger) Gaps() []SeqRange {
 	}
 	return gaps
 }
-
-// SortSeqRanges orders ranges by their start, so callers comparing/persisting gap sets get a canonical
-// order. (Gaps already returns ranges in order; this is for callers that merge ranges from many streams.)
-func SortSeqRanges(rs []SeqRange) {
-	sort.Slice(rs, func(i, j int) bool { return rs[i].From < rs[j].From })
-}

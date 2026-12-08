@@ -67,9 +67,6 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("fleetclient: %s %s: status %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
-// ResponseStatus lets delivery use cases classify the response without depending on this adapter.
-func (e *HTTPError) ResponseStatus() (int, string) { return e.StatusCode, e.RetryAfter }
-
 // HTTPStatus returns the status metadata carried by an HTTPError.
 func HTTPStatus(err error) (status int, retryAfter string, ok bool) {
 	var target *HTTPError

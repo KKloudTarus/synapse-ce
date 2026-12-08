@@ -1318,7 +1318,7 @@ func suseProductCriterion(criterion ovalCriterion, major string, declaredProduct
 		return false, false
 	}
 	objectRef, stateRef, _ := test.refs()
-	name, ok := suseLiteralObject(objects[objectRef])
+	name, ok := rpmLiteralObject(objects[objectRef])
 	if !ok || !suseReleaseObject(name) || strings.TrimSpace(test.Comment) != name+" is =="+major {
 		return false, false
 	}
@@ -1429,7 +1429,7 @@ func susePackageCriterion(criterion ovalCriterion, tests map[string]ovalTest, ob
 		return susePackageStatus{}, false
 	}
 	objectRef, stateRef, _ := test.refs()
-	pkg, ok := suseLiteralObject(objects[objectRef])
+	pkg, ok := rpmLiteralObject(objects[objectRef])
 	if !ok || suseReleaseObject(pkg) {
 		return susePackageStatus{}, false
 	}
@@ -1637,18 +1637,6 @@ func suseCriterionShape(criterion ovalCriterion) bool {
 
 func suseTestShape(test ovalTest) bool {
 	return rpmTestShape(test) && strings.EqualFold(strings.TrimSpace(test.Check), "at least one")
-}
-
-func suseLiteralObject(object ovalObject) (string, bool) {
-	if !rpmElement(object.XMLName, "rpminfo_object") || len(object.Names) != 1 || len(object.Other) != 0 {
-		return "", false
-	}
-	name := object.Names[0]
-	if !rpmElement(name.XMLName, "name") || strings.TrimSpace(name.VarRef) != "" || strings.TrimSpace(name.Operation) != "" || strings.TrimSpace(name.Datatype) != "" {
-		return "", false
-	}
-	value := strings.TrimSpace(name.Value)
-	return value, value != ""
 }
 
 func ovalFalseOrEmpty(value string) bool {

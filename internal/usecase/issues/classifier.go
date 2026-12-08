@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 
@@ -110,13 +109,4 @@ func deriveType(kind finding.Kind) rule.Type {
 	default:
 		return rule.TypeCodeSmell
 	}
-}
-
-// DirOf returns the directory portion of an issue file path (for the file/dir facet).
-func DirOf(file string) string {
-	file = strings.TrimSpace(file)
-	if file == "" {
-		return ""
-	}
-	return path.Dir(file)
 }

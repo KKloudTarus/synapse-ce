@@ -16,17 +16,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// ImportSBOM ingests a client-supplied CycloneDX SBOM (consultancies receive
-// client SBOMs) as the engagement's scan result, so its components are visible,
-// license-summarized, exportable (SPDX), and sealed into the evidence chain. It does
-// NOT run vulnerability detection on the imported components – that reuses the
-// post-SBOM half of the scan pipeline and is a follow-up; importing makes the
-// client's inventory a first-class, attested artifact today. Audited.
-func (s *Service) ImportSBOM(ctx context.Context, actor string, tenantID, engagementID shared.ID, data []byte) (*ScanResult, error) {
-	return s.ImportSBOMFile(ctx, actor, tenantID, engagementID, importedsbom.DefaultFilename, data)
-}
-
-// ImportSBOMFile ingests a named client-supplied CycloneDX SBOM.
+// ImportSBOMFile records a named CycloneDX SBOM as the engagement scan result,
+// seals it into the evidence chain, and makes its components available for license
+// summaries and SPDX export. Vulnerability detection runs separately.
 func (s *Service) ImportSBOMFile(ctx context.Context, actor string, tenantID, engagementID shared.ID, filename string, data []byte) (*ScanResult, error) {
 	if _, err := s.engagements.GetByIDInTenant(ctx, tenantID, engagementID); err != nil {
 		return nil, fmt.Errorf("load engagement: %w", err)

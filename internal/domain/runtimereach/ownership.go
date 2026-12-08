@@ -13,7 +13,6 @@
 package runtimereach
 
 import (
-	"sort"
 	"strings"
 )
 
@@ -212,14 +211,4 @@ func cleanPath(p string) string {
 		p = strings.TrimSuffix(p, "/")
 	}
 	return p
-}
-
-// SortPackageRefs orders references by name then version, for deterministic output.
-func SortPackageRefs(refs []PackageRef) {
-	sort.Slice(refs, func(i, j int) bool {
-		if refs[i].Name != refs[j].Name {
-			return refs[i].Name < refs[j].Name
-		}
-		return refs[i].Version < refs[j].Version
-	})
 }

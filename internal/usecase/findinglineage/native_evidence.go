@@ -25,8 +25,6 @@ type NativeEvidence struct {
 	Records []CorrelateInput
 }
 
-func NativeNamespace(kind finding.Kind) (string, string) { return legacyProducer(kind) }
-
 func BuildNativeEvidenceRecord(item finding.Finding, target string, current *vulnerability.Vulnerability) (CorrelateInput, error) {
 	source := ports.FindingLineageBackfillSourceRow{
 		FindingID: item.ID, Kind: item.Kind, RuleKey: item.RuleKey, DedupKey: item.DedupKey,

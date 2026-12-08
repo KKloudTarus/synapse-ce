@@ -4,7 +4,6 @@ package dastcheck
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -112,11 +111,4 @@ func ValidateParity(catalog []CatalogEntry, checks []Check) error {
 		return fmt.Errorf("%w: DAST catalog and checks differ", shared.ErrValidation)
 	}
 	return nil
-}
-
-// SortedCatalog returns a deterministic copy for response and fixture generation.
-func SortedCatalog(catalog []CatalogEntry) []CatalogEntry {
-	out := append([]CatalogEntry(nil), catalog...)
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
 }

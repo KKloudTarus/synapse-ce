@@ -114,9 +114,6 @@ func (f TargetFloor) resolvedRoots() []string {
 // LocalEnabled reports whether any local path is acquirable under this floor.
 func (f TargetFloor) LocalEnabled() bool { return len(f.localRoots) > 0 }
 
-// AllowsPrivateOrigins reports whether a git or registry origin in private address space is acquirable.
-func (f TargetFloor) AllowsPrivateOrigins() bool { return f.allowPrivateOrigins }
-
 // CheckLocal refuses a local target outside every configured root. The target is resolved through
 // its symlinks first, so /allowed/link pointing at /etc is judged as /etc.
 func (f TargetFloor) CheckLocal(target string) error {

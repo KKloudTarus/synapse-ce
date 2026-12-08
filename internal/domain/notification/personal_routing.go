@@ -109,9 +109,6 @@ func PersonalEventConfigurable(event EventType) bool {
 // to enabled, same-tenant people whose role can view, and checked again at send time.
 var ruleRecipientRoles = []string{RoleAssignee, RoleTeamMember, RoleEngagementLead, RoleMentionedUser, RoleApprover}
 
-// RuleRecipientRoles lists the roles a rule may name.
-func RuleRecipientRoles() []string { return append([]string(nil), ruleRecipientRoles...) }
-
 // RuleRoleSupported admits only roles backed by authoritative producer IDs.
 // A mention event addresses only its selected user, including for stored rules.
 func RuleRoleSupported(event EventType, role string) error {

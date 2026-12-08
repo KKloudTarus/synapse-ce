@@ -31,44 +31,6 @@ func (descriptor MatcherDescriptor) Validate() error {
 	return nil
 }
 
-type MatcherRequest struct {
-	Fingerprint         CanonicalFingerprint
-	SourceReferenceHash string
-}
-
-type MatcherResult struct {
-	Method     MatchMethod
-	Version    int
-	Reasons    []string
-	Candidates []CandidateRef
-}
-
-func (result MatcherResult) Validate(descriptor MatcherDescriptor) error {
-	if err := descriptor.Validate(); err != nil {
-		return err
-	}
-	if result.Method != descriptor.Method || result.Version != descriptor.MethodVersion {
-		return fmt.Errorf("%w: matcher result metadata does not match descriptor", shared.ErrValidation)
-	}
-	if len(result.Reasons) == 0 || len(result.Reasons) > maxReasonPayload {
-		return fmt.Errorf("%w: matcher reasons are required and bounded", shared.ErrValidation)
-	}
-	for _, reason := range result.Reasons {
-		if err := validateShort("matcher reason", reason); err != nil {
-			return err
-		}
-	}
-	if len(result.Candidates) > maxCandidateRefs {
-		return fmt.Errorf("%w: matcher returned too many candidates", shared.ErrValidation)
-	}
-	for _, candidate := range result.Candidates {
-		if err := candidate.Validate(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type ConformanceVector struct {
 	Name                string
 	Input               FingerprintCanonicalInputV1

@@ -384,19 +384,12 @@ func isSHA256(value string) bool {
 	return err == nil
 }
 
-// EncodeProposalBatch and EncodeVerdictArtifact produce stable, inspectable JSON artifacts.
+// EncodeProposalBatch writes a stable, inspectable JSON proposal batch.
 func EncodeProposalBatch(w io.Writer, batch ProposalBatch) error {
-	return encodeTriageArtifact(w, batch, "proposal batch")
-}
-func EncodeVerdictArtifact(w io.Writer, artifact VerdictArtifact) error {
-	return encodeTriageArtifact(w, artifact, "verdict artifact")
-}
-
-func encodeTriageArtifact(w io.Writer, value any, name string) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(value); err != nil {
-		return fmt.Errorf("encode %s: %w", name, err)
+	if err := enc.Encode(batch); err != nil {
+		return fmt.Errorf("encode proposal batch: %w", err)
 	}
 	return nil
 }

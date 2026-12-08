@@ -974,16 +974,9 @@ func (r *semanticResolver) targetsFromImport(binding importBinding, segments []s
 const externalSymbolPrefix = "jsnpm:"
 
 // ExternalSymbolID is the canonical call-graph node id for a third-party export a first-party call targets:
-// "jsnpm:" + import specifier + ":" + export path. A consumer (a reachability analyzer) reconstructs it, or
-// matches ExternalSymbolPrefix, to ask whether first-party code reaches a call into that package.
+// "jsnpm:" + import specifier + ":" + export path.
 func ExternalSymbolID(specifier, export string) string {
 	return externalSymbolPrefix + specifier + ":" + export
-}
-
-// ExternalSymbolPrefix is the id prefix shared by every external node for one import specifier, so a consumer
-// can match all calls into a package without reconstructing each export path.
-func ExternalSymbolPrefix(specifier string) string {
-	return externalSymbolPrefix + specifier + ":"
 }
 
 // externalImportID builds the external node id for a call into a third-party import binding, encoding the

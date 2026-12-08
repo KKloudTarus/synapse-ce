@@ -32,10 +32,6 @@ func NewNotificationRepository(pool *pgxpool.Pool) *NotificationRepository {
 	return &NotificationRepository{pool: pool, approvalRecipients: NewApprovalNotificationRecipients(pool)}
 }
 
-func (r *NotificationRepository) SetApprovalNotificationRecipientReader(reader ports.ApprovalNotificationRecipientReader) {
-	r.approvalRecipients = reader
-}
-
 // SetEventProjector installs the event builders. The composition root wires them in the API and the
 // worker, which both publish.
 func (r *NotificationRepository) SetEventProjector(projector ports.NotificationEventProjector) {
