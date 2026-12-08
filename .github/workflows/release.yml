@@ -14,6 +14,12 @@ permissions:
   packages: write # push the container image to GHCR
 
 jobs:
+  arm64-image-check:
+    name: Check ARM64 control and production images
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-arm64-images.yml
+
   keycloak-integration:
     name: Keycloak enterprise conformance
     permissions:
