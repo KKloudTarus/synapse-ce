@@ -68,6 +68,16 @@ resource "aws_security_group" "worker_image_builder" {
   })
 }
 
+locals {
+  worker_artifact_bucket      = var.worker_image_artifact_store == null ? aws_s3_bucket.evidence.id : var.worker_image_artifact_store.bucket
+  worker_artifact_kms_key_arn = var.worker_image_artifact_store == null ? aws_kms_key.staging.arn : var.worker_image_artifact_store.kms_key_arn
+  worker_artifact_bucket_arn  = "arn:${data.aws_partition.current.partition}:s3:::${local.worker_artifact_bucket}"
+  worker_artifact_object_arns = [
+    "${local.worker_artifact_bucket_arn}/${var.worker_package_s3_key}",
+    "${local.worker_artifact_bucket_arn}/${var.worker_trust_anchor_s3_key}",
+  ]
+}
+
 resource "aws_imagebuilder_component" "worker" {
   name        = "${local.prefix}-worker"
   description = "Install and validate the pinned Synapse native worker package"
@@ -89,7 +99,7 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
-                "aws s3 cp 's3://${aws_s3_bucket.evidence.id}/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
+                "aws s3 cp 's3://${local.worker_artifact_bucket}/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
                 "printf '%s  %s\\n' '${var.worker_package_sha256}' /tmp/synapse-worker.rpm | sha256sum -c -",
               ]
             }
@@ -115,7 +125,7 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
-                "aws s3 cp 's3://${aws_s3_bucket.evidence.id}/${var.worker_trust_anchor_s3_key}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
+                "aws s3 cp 's3://${local.worker_artifact_bucket}/${var.worker_trust_anchor_s3_key}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
                 "printf '%s  %s\\n' '${var.worker_trust_anchor_sha256}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem | sha256sum -c -",
                 "update-ca-trust extract",
                 "openssl verify -CAfile /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
@@ -245,6 +255,15 @@ resource "aws_imagebuilder_image" "worker" {
     image_tests_enabled = true
     timeout_minutes     = 60
   }
+
+  # The build host needs its instance-profile permissions and a working NAT path on first boot.
+  depends_on = [
+    aws_iam_role_policy.worker_image_builder_artifact,
+    aws_iam_role_policy_attachment.worker_image_builder,
+    aws_iam_role_policy_attachment.worker_image_builder_ssm,
+    aws_route_table_association.private,
+    aws_route_table_association.public,
+  ]
 }
 
 locals {

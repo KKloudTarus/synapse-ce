@@ -41,6 +41,11 @@ run "default_region_plans" {
     condition     = var.aws_region == "us-east-1"
     error_message = "aws_region must default to us-east-1."
   }
+
+  assert {
+    condition     = var.worker_image_artifact_store == null && aws_autoscaling_group.worker.desired_capacity == 1 && aws_autoscaling_group.worker.min_size == 1
+    error_message = "Existing configurations must default to the stack's artifact source and one serving worker."
+  }
 }
 
 # Another region plans once every regional input names it (#1816), and the group ARN the worker policies
@@ -177,4 +182,137 @@ run "worker_group_plan" {
     condition     = output.worker_refresh_alarm_name == "syn-staging-worker-refresh-stalled" && aws_cloudwatch_metric_alarm.worker_refresh_stalled.dimensions.AutoScalingGroupName == aws_autoscaling_group.worker.name
     error_message = "The stalled-refresh alarm must watch the worker group."
   }
+}
+
+run "prepare_artifacts_before_the_first_host" {
+  command = plan
+
+  variables {
+    worker_image_artifact_store = {
+      bucket      = "synapse-test-release-artifacts"
+      kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
+    }
+    worker_min_size     = 0
+    worker_desired_size = 0
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.worker.min_size == 0 && aws_autoscaling_group.worker.desired_capacity == 0
+    error_message = "A first apply must be able to finish before the database roles and worker runtime secret exist."
+  }
+
+  assert {
+    condition     = local.worker_artifact_bucket == "synapse-test-release-artifacts" && local.worker_artifact_kms_key_arn == var.worker_image_artifact_store.kms_key_arn
+    error_message = "Image Builder must use the pre-staged release objects and their configured encryption key."
+  }
+
+  assert {
+    condition = alltrue([
+      for command in [
+        "aws s3 cp 's3://synapse-test-release-artifacts/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
+        "printf '%s  %s\\n' '${var.worker_package_sha256}' /tmp/synapse-worker.rpm | sha256sum -c -",
+        "aws s3 cp 's3://synapse-test-release-artifacts/${var.worker_trust_anchor_s3_key}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
+        "printf '%s  %s\\n' '${var.worker_trust_anchor_sha256}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem | sha256sum -c -",
+      ] : contains(flatten([for phase in yamldecode(aws_imagebuilder_component.worker.data).phases : [for step in phase.steps : step.inputs.commands]]), command)
+    ])
+    error_message = "The component must fetch and SHA-256-verify both configured objects."
+  }
+
+  assert {
+    condition = {
+      for statement in data.aws_iam_policy_document.worker_image_builder_artifact.statement :
+      statement.sid => { effect = statement.effect, actions = statement.actions, resources = statement.resources }
+      } == {
+      ReadPinnedWorkerPackage = {
+        effect  = "Allow"
+        actions = toset(["s3:GetObject"])
+        resources = toset([
+          "arn:aws:s3:::synapse-test-release-artifacts/${var.worker_package_s3_key}",
+          "arn:aws:s3:::synapse-test-release-artifacts/${var.worker_trust_anchor_s3_key}",
+        ])
+      }
+      DecryptPinnedWorkerPackage = { effect = "Allow", actions = toset(["kms:Decrypt"]), resources = toset([var.worker_image_artifact_store.kms_key_arn]) }
+    }
+    error_message = "The artifact policy must grant two object reads and decrypt on the selected key."
+  }
+
+  assert {
+    condition = {
+      for constraint in one([for statement in data.aws_iam_policy_document.worker_image_builder_artifact.statement : statement.condition if statement.sid == "DecryptPinnedWorkerPackage"]) :
+      constraint.variable => { test = constraint.test, values = toset(constraint.values) }
+      } == {
+      "kms:ViaService" = { test = "StringEquals", values = toset(["s3.us-east-1.amazonaws.com"]) }
+      "kms:EncryptionContext:aws:s3:arn" = {
+        test = "StringEquals"
+        values = toset([
+          "arn:aws:s3:::synapse-test-release-artifacts",
+          "arn:aws:s3:::synapse-test-release-artifacts/${var.worker_package_s3_key}",
+          "arn:aws:s3:::synapse-test-release-artifacts/${var.worker_trust_anchor_s3_key}",
+        ])
+      }
+    }
+    error_message = "Decryption must travel through regional S3 with the artifact bucket or exact object context."
+  }
+
+}
+
+run "serving_capacity_requires_a_minimum" {
+  command = plan
+
+  variables {
+    worker_min_size     = 0
+    worker_desired_size = 1
+  }
+
+  expect_failures = [var.worker_max_size]
+}
+
+run "artifact_store_rejects_a_key_in_another_region" {
+  command = plan
+
+  variables {
+    worker_image_artifact_store = {
+      bucket      = "synapse-test-release-artifacts"
+      kms_key_arn = "arn:aws:kms:eu-west-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
+    }
+  }
+
+  expect_failures = [var.worker_image_artifact_store]
+}
+
+run "artifact_store_rejects_a_bucket_path" {
+  command = plan
+
+  variables {
+    worker_image_artifact_store = {
+      bucket      = "synapse-test-release-artifacts/*"
+      kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
+    }
+  }
+
+  expect_failures = [var.worker_image_artifact_store]
+}
+
+run "artifact_store_rejects_a_key_alias" {
+  command = plan
+
+  variables {
+    worker_image_artifact_store = {
+      bucket      = "synapse-test-release-artifacts"
+      kms_key_arn = "arn:aws:kms:us-east-1:111122223333:alias/releases"
+    }
+  }
+
+  expect_failures = [var.worker_image_artifact_store]
+}
+
+run "serving_capacity_keeps_replacement_headroom" {
+  command = plan
+
+  variables {
+    worker_desired_size = 2
+    worker_max_size     = 2
+  }
+
+  expect_failures = [var.worker_max_size]
 }

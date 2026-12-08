@@ -129,20 +129,30 @@ resource "aws_iam_role_policy_attachment" "worker_image_builder_ssm" {
 
 data "aws_iam_policy_document" "worker_image_builder_artifact" {
   statement {
-    sid     = "ReadPinnedWorkerPackage"
-    effect  = "Allow"
-    actions = ["s3:GetObject"]
-    resources = [
-      "${aws_s3_bucket.evidence.arn}/${var.worker_package_s3_key}",
-      "${aws_s3_bucket.evidence.arn}/${var.worker_trust_anchor_s3_key}",
-    ]
+    sid       = "ReadPinnedWorkerPackage"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = local.worker_artifact_object_arns
   }
 
   statement {
     sid       = "DecryptPinnedWorkerPackage"
     effect    = "Allow"
     actions   = ["kms:Decrypt"]
-    resources = [aws_kms_key.staging.arn]
+    resources = [local.worker_artifact_kms_key_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.aws_region}.amazonaws.com"]
+    }
+
+    # S3 uses the bucket ARN as encryption context with Bucket Keys and the object ARN without them.
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:aws:s3:arn"
+      values   = concat([local.worker_artifact_bucket_arn], local.worker_artifact_object_arns)
+    }
   }
 }
 
