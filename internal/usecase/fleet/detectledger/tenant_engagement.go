@@ -57,10 +57,8 @@ func (s *Service) requireTenantEngagement(ctx context.Context, rejectAction stri
 // makes the HTTP layer log the cause and answer a generic, retryable 500; Unwrap keeps the cause for
 // callers in process.
 //
-// IngestV2 uses it for the reconciliation pass a batch triggers. That pass also repairs the other pending
-// detections of the engagement, which other agents sent, so its cause can name another agent or detection,
-// and its sentinel would reach the agent as a 4xx that the shipper treats as final (a 403 even as a
-// rejected signing key).
+// IngestV2 uses it for reconciliation failures after admission. A store sentinel must not turn a
+// retryable server fault into a 4xx that makes the shipper discard the signed batch.
 type internalError struct {
 	op    string
 	cause error

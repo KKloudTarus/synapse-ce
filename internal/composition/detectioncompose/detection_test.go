@@ -28,8 +28,9 @@ import (
 
 type audit struct{}
 
-func (audit) Record(context.Context, ports.AuditEntry) error     { return nil }
-func (audit) RecordOnce(context.Context, ports.AuditEntry) error { return nil }
+func (audit) Record(context.Context, ports.AuditEntry) error                 { return nil }
+func (audit) RecordOnce(context.Context, ports.AuditEntry) error             { return nil }
+func (audit) RecordFirstObservation(context.Context, ports.AuditEntry) error { return nil }
 
 type telemetry struct{}
 

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -106,6 +107,8 @@ type Service struct {
 	chain       EvidenceChain
 	keys        AgentKeyResolver
 	audit       ports.IdempotentAuditLogger
+	batchAudit  ports.FirstObservationAuditLogger
+	log         *slog.Logger
 	clock       ports.Clock
 	ids         ports.IDGenerator
 	retention   time.Duration    // 0 = keep the projection forever (the chain is always permanent)
@@ -117,6 +120,13 @@ type Service struct {
 	// engagements answers whether the engagement a batch names belongs to the agent's tenant (#1825).
 	// Ingest and IngestV2 refuse every batch while it is nil; see SetEngagementOwnership.
 	engagements ports.EngagementTenantChecker
+}
+
+// SetLogger sets the destination for reconciliation diagnostics.
+func (s *Service) SetLogger(log *slog.Logger) {
+	if log != nil {
+		s.log = log
+	}
 }
 
 // SetCorrelator wires correlation-on-ingest. With it, an incident exists as soon as the detections behind
@@ -225,10 +235,14 @@ func NewServiceWithProvenance(records ports.DetectionRecordStore, provenance por
 	if (provenance == nil) != (telemetry == nil) {
 		return nil, fmt.Errorf("%w: detection provenance and telemetry resolver must be wired together", shared.ErrValidation)
 	}
+	batchAudit, ok := audit.(ports.FirstObservationAuditLogger)
+	if provenance != nil && !ok {
+		return nil, fmt.Errorf("%w: attributed detection ingest requires first-observation audit support", shared.ErrValidation)
+	}
 	if retention < 0 {
 		return nil, fmt.Errorf("%w: retention cannot be negative", shared.ErrValidation)
 	}
-	return &Service{records: records, provenance: provenance, telemetry: telemetry, chain: chain, keys: keys, audit: audit, clock: clock, ids: ids, retention: retention}, nil
+	return &Service{records: records, provenance: provenance, telemetry: telemetry, chain: chain, keys: keys, audit: audit, batchAudit: batchAudit, log: slog.Default(), clock: clock, ids: ids, retention: retention}, nil
 }
 
 // Ingest admits one signed, sequenced agent batch: it verifies the signature, detects a sequence gap
@@ -391,20 +405,16 @@ func (s *Service) Ingest(ctx context.Context, authAgentID shared.ID, batch fleet
 		}); err != nil {
 		return result, fmt.Errorf("audit sealed detection batch: %w", err)
 	}
-	s.correlateAfterIngest(ctx, batch.AgentID.String(), batch.EngagementID, &result)
+	result.CorrelationScheduled = s.scheduleCorrelation(ctx, batch.AgentID.String(), batch.EngagementID, len(result.SealedRecords))
 	return result, nil
 }
 
-// correlateAfterIngest schedules the wired correlator when the batch sealed at least one new detection.
-// The run happens off the request path with a context detached from the request's cancellation; the
-// detections are durable, so a correlator failure is audited (never returned) and the operator route
-// can still correlate later.
-func (s *Service) correlateAfterIngest(ctx context.Context, actor string, engagementID shared.ID, result *IngestResult) {
-	if s.correlate == nil || s.runs == nil || len(result.SealedRecords) == 0 {
-		return
+// scheduleCorrelation hands the engagement to the correlator once it gains a complete detection.
+// The detections are durable, so the run continues even if the request is canceled.
+func (s *Service) scheduleCorrelation(ctx context.Context, actor string, engagementID shared.ID, sealed int) bool {
+	if s.correlate == nil || s.runs == nil || sealed == 0 {
+		return false
 	}
-	result.CorrelationScheduled = true
-	sealed := len(result.SealedRecords)
 	tenantID, _ := shared.TenantFrom(ctx)
 	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) {
 		for iteration := 1; iteration <= correlationIterationBudget; iteration++ {
@@ -429,6 +439,7 @@ func (s *Service) correlateAfterIngest(ctx context.Context, actor string, engage
 			"budget":     fmt.Sprint(correlationIterationBudget),
 		})
 	})
+	return true
 }
 
 // IngestV2 admits a separately signed v2 detection batch. A v2 item cannot be admitted without its
@@ -517,15 +528,20 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 			return result, err
 		}
 	}
-	// A pending detection that keeps failing no longer stops the others, so this batch's own items can
-	// complete even when the pass reports an error. Collect and correlate what completed before returning
-	// that error; the batch audit is written only for a clean pass, because its idempotency key would keep
-	// a retry from recording the rest.
-	completed, reconcileErr := s.ReconcilePending(ctx, batch.EngagementID)
+	// Admission verifies exact replays. The keys in wasComplete therefore identify this signed batch,
+	// including its previously admitted pending items.
+	completed, deferred, reconcileErr := s.reconcilePending(ctx, batch.EngagementID, wasComplete)
+	manifestDigest := hex.EncodeToString(fleetagent.BatchMessageV2(batch))
+	if deferred > 0 {
+		err := s.recordBatchObservation(ctx, "detection.reconciliation_deferred", "system:detection-reconcile", batch, manifestDigest)
+		s.log.WarnContext(ctx, "pending detections deferred to reconciliation", "tenant", tenantID, "engagement", batch.EngagementID,
+			"sequence", batch.Sequence, "deferred", deferred, "audit_recorded", err == nil)
+	}
 	for _, item := range items {
 		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
 		if err != nil {
-			return result, fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err)
+			reconcileErr = fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err)
+			break
 		}
 		if !found || state.Status != detectionprovenance.StatusComplete {
 			continue
@@ -537,18 +553,33 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 		}
 		result.EvidenceIDs = append(result.EvidenceIDs, state.EvidenceID)
 	}
+	if len(result.SealedRecords) > 0 {
+		result.CorrelationScheduled = s.scheduleCorrelation(ctx, batch.AgentID.String(), batch.EngagementID, len(result.SealedRecords))
+	} else {
+		// The pass can finish older detections, or the result read can fail after sealing.
+		// Neither case adds a detection to this batch's result.
+		s.scheduleCorrelation(ctx, "system:detection-reconcile", batch.EngagementID, completed)
+	}
 	if reconcileErr != nil {
-		s.correlateAfterIngest(ctx, batch.AgentID.String(), batch.EngagementID, &result)
 		return result, internalError{op: "reconcile pending detections", cause: reconcileErr}
 	}
-	if err := s.recordAuditOnce(ctx, "detection.v2_batch_reconciled", batch.AgentID.String(),
-		detectionBatchAuditKey("detection.v2_batch_reconciled", batch.AgentID, batch.EngagementID, batch.Sequence), map[string]string{
-			"engagement": batch.EngagementID.String(), "sequence": fmt.Sprint(batch.Sequence), "completed": fmt.Sprint(completed),
-		}); err != nil {
-		return result, fmt.Errorf("audit reconciled v2 detection batch: %w", err)
+	if err := s.recordBatchObservation(ctx, "detection.v2_batch_acknowledged", batch.AgentID.String(), batch, manifestDigest); err != nil {
+		return result, internalError{op: "audit attributed detection batch acknowledgement", cause: err}
 	}
-	s.correlateAfterIngest(ctx, batch.AgentID.String(), batch.EngagementID, &result)
 	return result, nil
+}
+
+// Batch observations describe the signed manifest. A repeated delivery can run at a different time
+// and repair a different set of pending detections. The first observation owns the timestamp.
+func (s *Service) recordBatchObservation(ctx context.Context, action, actor string, batch fleetagent.AgentBatchV2, manifestDigest string) error {
+	return s.batchAudit.RecordFirstObservation(ctx, ports.AuditEntry{
+		Actor: actor, Action: action, Target: batch.EngagementID.String(), At: s.clock.Now().UTC(),
+		Metadata: map[string]string{
+			"engagement": batch.EngagementID.String(), "sequence": fmt.Sprint(batch.Sequence),
+			"idempotency_key": detectionBatchAuditKey(action, batch.AgentID, batch.EngagementID, batch.Sequence),
+			"manifest_sha256": manifestDigest, "detections": fmt.Sprint(len(batch.Detections)),
+		},
+	})
 }
 
 // ReconcilePending advances pending v2 provenance only when the original transport coordinates are now
@@ -704,28 +735,41 @@ func (s *Service) reconcileDetection(ctx context.Context, state detectionprovena
 // Every v2 batch runs it, so it reads the engagement's pending detections a page at a time and never the
 // complete ones, which are most of an engagement's history and carry their durable input too.
 func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) (int, error) {
+	completed, _, err := s.reconcilePending(ctx, engagementID, nil)
+	return completed, err
+}
+
+// A nil batch reports every failure. With a batch, only its detection IDs contribute to the returned
+// error. Unrelated failures are counted for operator diagnostics and remain pending for repair.
+func (s *Service) reconcilePending(ctx context.Context, engagementID shared.ID, batch map[shared.ID]bool) (completed, deferred int, err error) {
 	if s.provenance == nil || s.telemetry == nil {
-		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
+		return 0, 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
 	}
 	if engagementID.IsZero() {
-		return 0, fmt.Errorf("%w: reconciliation requires an engagement", shared.ErrValidation)
+		return 0, 0, fmt.Errorf("%w: reconciliation requires an engagement", shared.ErrValidation)
 	}
-	completed := 0
 	var failures reconcileFailures
 	var after shared.ID
 	pageSize := s.pendingPageSize()
 	for {
 		page, err := s.provenance.ListEngagementPending(ctx, engagementID, after, pageSize)
 		if err != nil {
-			return completed, fmt.Errorf("list pending detection provenance: %w", err)
+			return completed, deferred, fmt.Errorf("list pending detection provenance: %w", err)
 		}
 		for _, state := range page {
 			if err := ctx.Err(); err != nil {
-				return completed, err
+				return completed, deferred, err
 			}
 			wasCompleted, _, err := s.reconcileDetection(ctx, state)
 			if err != nil {
-				failures.add(err)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return completed, deferred, ctxErr
+				}
+				if _, member := batch[state.DetectionID]; batch == nil || member {
+					failures.add(err)
+				} else {
+					deferred++
+				}
 				continue
 			}
 			if wasCompleted {
@@ -733,7 +777,7 @@ func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) 
 			}
 		}
 		if len(page) < pageSize {
-			return completed, failures.err()
+			return completed, deferred, failures.err()
 		}
 		after = page[len(page)-1].DetectionID
 	}
@@ -790,8 +834,7 @@ paging:
 	// pass; without it an incident would wait for the next batch that happens to seal something. A failed
 	// detection does not cancel it: the next pass no longer sees a completed detection as pending.
 	for engagementID, tenantID := range touched {
-		result := IngestResult{EngagementID: engagementID, SealedRecords: []shared.ID{engagementID}}
-		s.correlateAfterIngest(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, &result)
+		s.scheduleCorrelation(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, 1)
 	}
 	if cancelled != nil {
 		return completed, cancelled

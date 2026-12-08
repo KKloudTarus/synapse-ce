@@ -204,6 +204,7 @@ func NewLedger(d LedgerDeps) (Ledger, error) {
 		return Ledger{}, fmt.Errorf("detection ledger: %w", err)
 	}
 	svc.SetEngagementOwnership(d.Engagements)
+	svc.SetLogger(d.Log)
 	if d.Correlator != nil {
 		corr := d.Correlator
 		svc.SetCorrelator(func(ctx context.Context, actor string, engagementID shared.ID) (detectledger.CorrelationProgress, error) {

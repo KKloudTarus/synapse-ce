@@ -161,6 +161,10 @@ func (a *fakeAudit) RecordOnce(ctx context.Context, e ports.AuditEntry) error {
 	return a.Record(ctx, e)
 }
 
+func (a *fakeAudit) RecordFirstObservation(ctx context.Context, e ports.AuditEntry) error {
+	return a.RecordOnce(ctx, e)
+}
+
 // recordedOnce reports how many distinct audit lines carried the given deterministic key.
 func (a *fakeAudit) recordedOnce(key string) int {
 	a.mu.Lock()
@@ -1067,10 +1071,15 @@ func TestIngestV2SuccessAuditFailureExactRetryRepairsOneLine(t *testing.T) {
 	svc, key, priv, audit := newV2HarnessWithAudit(t, records, provenance, telemetryResolver, chain, fixedClock{t: time.Unix(1000, 0)}, &seqIDs{}, 0)
 	batch, items := signedV2Batch(t, priv, key)
 	telemetryResolver.set(ports.TelemetryReferencesDurable)
-	audit.failAction = "detection.v2_batch_reconciled"
+	audit.failAction = "detection.v2_batch_acknowledged"
+	correlations, _ := recordCorrelations(svc)
 
-	if _, err := svc.IngestV2(tctx(), batch.AgentID, batch, items); err == nil {
-		t.Fatal("successful attributed persistence with failed audit must return an error")
+	var internal interface{ InternalOnly() }
+	if _, err := svc.IngestV2(tctx(), batch.AgentID, batch, items); !errors.As(err, &internal) {
+		t.Fatalf("acknowledgement audit failure = %v, want a retryable internal error", err)
+	}
+	if correlations()[batch.EngagementID] != batch.AgentID.String() {
+		t.Fatal("audit failure lost correlation of the completed detection")
 	}
 	state, found, err := provenance.Current(tctx(), batch.EngagementID, items[0].ID)
 	if err != nil || !found || state.Status != detectionprovenance.StatusComplete {
@@ -1085,7 +1094,7 @@ func TestIngestV2SuccessAuditFailureExactRetryRepairsOneLine(t *testing.T) {
 	if len(result.SealedRecords) != 0 || len(result.Skipped) != 1 {
 		t.Fatalf("attributed audit repair retry result=%+v, want one skipped record", result)
 	}
-	keyID := detectionBatchAuditKey("detection.v2_batch_reconciled", batch.AgentID, batch.EngagementID, batch.Sequence)
+	keyID := detectionBatchAuditKey("detection.v2_batch_acknowledged", batch.AgentID, batch.EngagementID, batch.Sequence)
 	if got := audit.recordedOnce(keyID); got != 1 {
 		t.Fatalf("repaired attributed success audit lines=%d, want one", got)
 	}

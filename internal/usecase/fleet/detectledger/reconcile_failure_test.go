@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/file"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -76,6 +79,7 @@ type pendingFixture struct {
 	svc        *Service
 	provenance *memory.DetectionProvenanceStore
 	telemetry  *eventTelemetryResolver
+	audit      *fakeAudit
 	key        fleetagent.AgentSigningKey
 	priv       ed25519.PrivateKey
 }
@@ -86,7 +90,7 @@ func newPendingFixture(t *testing.T, batches map[shared.ID][]shared.ID) pendingF
 	t.Helper()
 	provenance := memory.NewDetectionProvenanceStore()
 	telemetry := &eventTelemetryResolver{status: ports.TelemetryReferencesMissing}
-	svc, key, priv := newV2Harness(t, memory.NewDetectionRecordStore(), provenance, telemetry, &fakeChain{}, fixedClock{t: time.Unix(1000, 0)}, &seqIDs{}, 0)
+	svc, key, priv, audit := newV2HarnessWithAudit(t, memory.NewDetectionRecordStore(), provenance, telemetry, &fakeChain{}, fixedClock{t: time.Unix(1000, 0)}, &seqIDs{}, 0)
 	engagements := make([]shared.ID, 0, len(batches))
 	for engagementID := range batches {
 		engagements = append(engagements, engagementID)
@@ -98,7 +102,7 @@ func newPendingFixture(t *testing.T, batches map[shared.ID][]shared.ID) pendingF
 			t.Fatal(err)
 		}
 	}
-	return pendingFixture{svc: svc, provenance: provenance, telemetry: telemetry, key: key, priv: priv}
+	return pendingFixture{svc: svc, provenance: provenance, telemetry: telemetry, audit: audit, key: key, priv: priv}
 }
 
 func (f pendingFixture) status(t *testing.T, engagementID, detectionID shared.ID) detectionprovenance.Status {
@@ -270,19 +274,18 @@ func recordCorrelations(svc *Service) (func() map[shared.ID]string, *sync.Mutex)
 	}, &mu
 }
 
-// An ingested batch whose own detection completes is correlated and reported as sealed even when an
-// older detection of the same engagement keeps failing, and the failure still comes back. Before, the
-// pass error returned before the batch's records were collected, so the completed detection was never
-// correlated: the next ingest saw it as already complete and the tenant pass no longer listed it.
+// A later batch from the same agent can finish while the periodic runner retries the older detection.
 func TestIngestV2CorrelatesItsCompletedItemsDespiteAnOlderFailure(t *testing.T) {
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	var log bytes.Buffer
+	f.svc.SetLogger(slog.New(slog.NewJSONHandler(&log, nil)))
 	snapshot, _ := recordCorrelations(f.svc)
 	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore})
 
 	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
 	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
-	if !errors.Is(err, errTelemetryStore) {
-		t.Fatalf("err = %v, want d-a's failure reported", err)
+	if err != nil {
+		t.Fatalf("d-b's batch failed on an older detection: %v", err)
 	}
 	if got := f.status(t, "eng-1", "d-b"); got != detectionprovenance.StatusComplete {
 		t.Fatalf("d-b = %s, want complete", got)
@@ -292,6 +295,150 @@ func TestIngestV2CorrelatesItsCompletedItemsDespiteAnOlderFailure(t *testing.T) 
 	}
 	if _, ok := snapshot()["eng-1"]; !ok {
 		t.Fatal("eng-1 was not correlated although d-b completed")
+	}
+	if got := f.status(t, "eng-1", "d-a"); got != detectionprovenance.StatusPending {
+		t.Fatalf("d-a = %s, want pending for the runner", got)
+	}
+	replay, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	if err != nil || !slices.Equal(replay.Skipped, []shared.ID{"d-b"}) || len(replay.SealedRecords) != 0 {
+		t.Fatalf("exact retry = %+v, err = %v, want only d-b skipped", replay, err)
+	}
+	const action = "detection.reconciliation_deferred"
+	key := detectionBatchAuditKey(action, batch.AgentID, batch.EngagementID, batch.Sequence)
+	entry := f.audit.last[action]
+	if f.audit.recordedOnce(key) != 1 || entry.Target != batch.EngagementID.String() || entry.Metadata["sequence"] != "2" {
+		t.Fatalf("deferred audit = %+v, want one line for the batch", entry)
+	}
+	if !strings.Contains(log.String(), `"deferred":1`) || !strings.Contains(log.String(), `"audit_recorded":true`) {
+		t.Fatalf("deferred log = %s", log.String())
+	}
+	for _, diagnostic := range []string{log.String(), fmt.Sprint(entry)} {
+		if strings.Contains(diagnostic, errTelemetryStore.Error()) || strings.Contains(diagnostic, "d-a") {
+			t.Fatalf("diagnostic includes data from an unrelated detection: %s", diagnostic)
+		}
+	}
+	if completed, err := f.svc.ReconcilePendingDetections(tctx()); completed != 0 || !errors.Is(err, errTelemetryStore) {
+		t.Fatalf("periodic pass completed %d, err = %v; want d-a's failure", completed, err)
+	}
+	f.telemetry.set(ports.TelemetryReferencesDurable, nil)
+	if completed, err := f.svc.ReconcilePendingDetections(tctx()); completed != 1 || err != nil {
+		t.Fatalf("periodic retry completed %d, err = %v; want d-a completed", completed, err)
+	}
+	f.svc.WaitCorrelation()
+}
+
+func TestIngestV2ExactRetryWithDeferredDetectionsPreservesDurableAudit(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	audit := file.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	clock := &mutableClock{now: time.Unix(1000, 0)}
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
+	// Before upgrade, the batch was successfully admitted with missing telemetry. Its audit recorded
+	// that pass's completed count. A lost response brings the exact batch back after upgrade.
+	if _, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = "detection.v2_batch_reconciled"
+	f.svc.audit, f.svc.batchAudit, f.svc.clock = audit, audit, clock
+	if err := f.svc.recordAuditOnce(tctx(), legacy, batch.AgentID.String(), detectionBatchAuditKey(legacy, batch.AgentID, batch.EngagementID, batch.Sequence),
+		map[string]string{"engagement": "eng-1", "sequence": "2", "completed": "0"}); err != nil {
+		t.Fatal(err)
+	}
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore})
+	for range 2 {
+		clock.now = clock.now.Add(time.Second)
+		if _, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := audit.List(tctx(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := map[string]int{}
+	for _, entry := range entries {
+		actions[entry.Action]++
+		if entry.Action == legacy && (entry.Metadata["completed"] != "0" || !entry.At.Equal(time.Unix(1000, 0))) {
+			t.Fatalf("historical success audit changed: %+v", entry)
+		}
+		if entry.Action == "detection.v2_batch_acknowledged" && (entry.Metadata["detections"] != "1" || !entry.At.Equal(time.Unix(1001, 0))) {
+			t.Fatalf("first acknowledgement changed on redelivery: %+v", entry)
+		}
+	}
+	if actions[legacy] != 1 || actions["detection.reconciliation_deferred"] != 1 || actions["detection.v2_batch_acknowledged"] != 1 {
+		t.Fatalf("audit actions = %v, want one historical outcome, one acknowledgement and one deferred observation", actions)
+	}
+}
+
+func TestIngestV2LogsDeferredAuditFailureAndAcknowledgesItsBatch(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	var log bytes.Buffer
+	f.svc.SetLogger(slog.New(slog.NewJSONHandler(&log, nil)))
+	f.audit.failAction = "detection.reconciliation_deferred"
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore})
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
+	if _, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), `"audit_recorded":false`) || strings.Contains(log.String(), errTelemetryStore.Error()) {
+		t.Fatalf("deferred audit failure log = %s", log.String())
+	}
+}
+
+func TestIngestV2CorrelatesAnOlderCompletionWhenItsOwnItemFails(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
+	correlations, _ := recordCorrelations(f.svc)
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-b": errTelemetryStore})
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
+	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	if !errors.Is(err, errTelemetryStore) || f.status(t, "eng-1", "d-a") != detectionprovenance.StatusComplete {
+		t.Fatalf("older detection = %s, err = %v", f.status(t, "eng-1", "d-a"), err)
+	}
+	if len(result.SealedRecords) != 0 || len(result.EvidenceIDs) != 0 || len(result.Skipped) != 0 || result.CorrelationScheduled {
+		t.Fatalf("batch result includes the older detection: %+v", result)
+	}
+	if got := correlations()["eng-1"]; got != "system:detection-reconcile" {
+		t.Fatalf("correlation actor = %q, want the older detection correlated by the system", got)
+	}
+}
+
+// An admission read sees pending or absent provenance. The injected storage failure occurs only
+// when ingest reads back a completed detection to build the response.
+type failCompletedRead struct {
+	ports.DetectionProvenanceStore
+}
+
+func (s failCompletedRead) Current(ctx context.Context, engagementID, detectionID shared.ID) (detectionprovenance.Current, bool, error) {
+	state, found, err := s.DetectionProvenanceStore.Current(ctx, engagementID, detectionID)
+	if err == nil && found && state.Status == detectionprovenance.StatusComplete {
+		return detectionprovenance.Current{}, false, shared.ErrNotFound
+	}
+	return state, found, err
+}
+
+func TestIngestV2CorrelatesOnResultReadFailureAndReturnsARetryableError(t *testing.T) {
+	f := newPendingFixture(t, nil)
+	f.svc.provenance = failCompletedRead{f.provenance}
+	correlations, _ := recordCorrelations(f.svc)
+	f.telemetry.set(ports.TelemetryReferencesDurable, nil)
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 1, "d-a")
+	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	var internal interface{ InternalOnly() }
+	if !errors.Is(err, shared.ErrNotFound) || !errors.As(err, &internal) {
+		t.Errorf("result read error = %v, want a retryable internal error with the storage cause", err)
+	}
+	if len(result.SealedRecords) != 0 || f.audit.has("detection.v2_batch_acknowledged") {
+		t.Errorf("reported or acknowledged an unread result: %+v", result)
+	}
+	if got := f.status(t, "eng-1", "d-a"); got != detectionprovenance.StatusComplete {
+		t.Errorf("d-a = %s, want complete before the result read", got)
+	}
+	if _, ok := correlations()["eng-1"]; !ok {
+		t.Error("the result read failure lost correlation for the completed engagement")
+	}
+	f.svc.provenance = f.provenance
+	replay, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	if err != nil || !slices.Equal(replay.Skipped, []shared.ID{"d-a"}) || !f.audit.has("detection.v2_batch_acknowledged") {
+		t.Fatalf("retry = %+v, err = %v, want an acknowledged replay", replay, err)
 	}
 }
 
