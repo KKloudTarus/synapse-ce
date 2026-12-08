@@ -36,7 +36,8 @@ func TestLegalHoldRoundTripsThroughTheRealService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	rt := &Router{log: discardLog(), incidents: &fakeIncidentStore{}, legalHolds: svc}
+	rt := newFleetEngagementRouter(t, "eng-7")
+	rt.SetLegalHolds(svc)
 	mux := rt.routes()
 
 	if rec := incidentReq(mux, "reviewer", http.MethodPut, "/api/v1/fleet/engagements/eng-7/legal-hold", `{"reason":"litigation JIRA-1"}`); rec.Code != http.StatusOK {

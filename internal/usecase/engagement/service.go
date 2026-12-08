@@ -397,6 +397,22 @@ func (s *Service) Get(ctx context.Context, tenantID, id shared.ID) (*domain.Enga
 	return s.repo.GetByIDInTenant(ctx, tenantID, id)
 }
 
+// RequireVisible checks ownership without loading the engagement's targets when the store supports it.
+func (s *Service) RequireVisible(ctx context.Context, tenantID, id shared.ID) error {
+	if checker, ok := s.repo.(ports.EngagementTenantChecker); ok {
+		visible, err := checker.EngagementInTenant(ctx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return shared.ErrNotFound
+		}
+		return nil
+	}
+	_, err := s.Get(ctx, tenantID, id)
+	return err
+}
+
 // List returns engagements for a tenant (zero tenant = all, single-tenant mode).
 func (s *Service) List(ctx context.Context, tenantID shared.ID) ([]*domain.Engagement, error) {
 	return s.repo.List(ctx, tenantID)

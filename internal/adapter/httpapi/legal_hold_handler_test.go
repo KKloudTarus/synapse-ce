@@ -28,14 +28,11 @@ func (f *fakeLegalHolds) ListActive(context.Context) ([]legalhold.Hold, error) {
 	return []legalhold.Hold{{EngagementID: "eng-1"}}, nil
 }
 
-func newLegalHoldRouter(f *fakeLegalHolds) *http.ServeMux {
-	rt := &Router{log: discardLog(), incidents: &fakeIncidentStore{}, legalHolds: f}
-	return rt.routes()
-}
-
 func TestLegalHoldRBACAndServerSideScoping(t *testing.T) {
 	f := &fakeLegalHolds{}
-	mux := newLegalHoldRouter(f)
+	rt := newFleetEngagementRouter(t, "eng-7")
+	rt.SetLegalHolds(f)
+	mux := rt.routes()
 
 	// consultant CANNOT place/release (a governance decision → PermReview).
 	if rec := incidentReq(mux, "consultant", http.MethodPut, "/api/v1/fleet/engagements/eng-7/legal-hold", `{"reason":"litigation"}`); rec.Code != http.StatusForbidden {
