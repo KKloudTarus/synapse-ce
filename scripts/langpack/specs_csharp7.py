@@ -1,16 +1,9 @@
 # C# language-pack rule specs, batch 7 (#189). Clean-room, line-detectable — connection-string TLS,
 # weak crypto params, off-by-one / OOB, null-deref (OrDefault/as), ignored immutable results, LDAP/path.
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "cs")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "csharp"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+try:
+    from csharp_rule_defaults import rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

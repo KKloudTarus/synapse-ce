@@ -1,16 +1,9 @@
 # C# language-pack rule specs, batch 12 (#189). Clean-room, line-detectable — ORM/ADO SQLi sinks,
 # XXE via XmlTextReader, upload path traversal, redundant ToString, empty-for, ReadLine null-deref.
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "cs")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "csharp"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+try:
+    from csharp_rule_defaults import rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

@@ -1,18 +1,7 @@
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "py")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "python"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    k.setdefault("type", "bug")
-    k.setdefault("qual", "rel")
-    k.setdefault("sev", "medium")
-    k.setdefault("cwe", "")
-    return k
+try:
+    from python_rule_defaults import bug_rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.python_rule_defaults import bug_rule as r
 
 
 # Python quality pack: removed/deprecated Django and stdlib APIs.

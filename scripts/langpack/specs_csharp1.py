@@ -2,17 +2,10 @@
 # concepts in the .NET code-analysis rules (CAxxxx), StyleCop analyzer categories, .NET secure-coding
 # guidance, and CWE — our own wording, examples, and detection. Flow/type rules (null-flow, IDisposable
 # leak across scopes, async deadlock proof) are AST/dataflow-tier; these are precise line-regex rules.
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "cs")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "csharp"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+try:
+    from csharp_rule_defaults import rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

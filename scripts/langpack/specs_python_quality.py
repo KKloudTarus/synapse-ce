@@ -1,14 +1,7 @@
-CC = "commentOnlyLine"
-
-
-def r(**k):
-    k.setdefault("lang", "py")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "python"])  # quality/correctness, not security
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+try:
+    from python_rule_defaults import rule as r
+except ModuleNotFoundError:
+    from scripts.langpack.python_rule_defaults import rule as r
 
 
 # Python quality/correctness pack: pylint / pycodestyle-family idioms. Clean-room prose.
