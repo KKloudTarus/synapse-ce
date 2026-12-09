@@ -59,6 +59,9 @@ var skipDirs = map[string]bool{
 // preflight can tell which unreadable directories hide source the analyzer would read.
 func SkipDir(name string) bool { return skipDirs[name] }
 
+// SkipFile reports whether analysis excludes a vendored path before opening it.
+func SkipFile(rel string) bool { return enry.IsVendor(rel) }
+
 type Analyzer struct{ rules []rule }
 
 func New() *Analyzer { return &Analyzer{rules: builtinRules()} }
@@ -124,7 +127,7 @@ func (a *Analyzer) analyze(ctx context.Context, root string, limits scanLimits) 
 		}
 
 		// enry.IsVendor check before expensive open/read.
-		if enry.IsVendor(path) {
+		if SkipFile(path) {
 			return nil
 		}
 

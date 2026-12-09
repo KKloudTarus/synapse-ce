@@ -64,7 +64,13 @@ var (
 
 // isNginxConfName recognises the conventional places an nginx configuration lives. The content sniff below is
 // what actually decides, so this only has to let the candidates through.
-func isNginxConfName(rel string) bool {
+func isNginxConfName(root, rel string) bool {
+	for component := range strings.SplitSeq(filepath.ToSlash(root), "/") {
+		switch strings.ToLower(component) {
+		case "nginx", "conf.d", "sites-enabled", "sites-available":
+			return true
+		}
+	}
 	base := strings.ToLower(filepath.Base(rel))
 	dir := strings.ToLower(filepath.ToSlash(filepath.Dir(rel)))
 	if strings.HasPrefix(base, "nginx") {

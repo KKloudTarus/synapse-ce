@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,26 @@ func TestGenerateFailsOnUnreadableTarget(t *testing.T) {
 	}
 	if _, err := reg.Generate(context.Background(), root); err == nil {
 		t.Fatal("an unreadable target must fail generation")
+	}
+}
+
+func TestManifestErrorsNameOnlyTheRelativePath(t *testing.T) {
+	reg, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, oversized := range []bool{false, true} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{"nested/package-lock.json": "{"})
+		if oversized {
+			if err := os.Truncate(filepath.Join(root, "nested", "package-lock.json"), maxManifestBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := reg.Generate(context.Background(), root)
+		if err == nil || !strings.Contains(err.Error(), "nested/package-lock.json") ||
+			strings.Contains(err.Error(), root) || strings.Contains(err.Error(), filepath.ToSlash(root)) {
+			t.Errorf("oversized=%v: got %v, want only the workspace-relative manifest", oversized, err)
+		}
 	}
 }

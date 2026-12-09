@@ -2,15 +2,20 @@ package sca
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	engdom "github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -110,6 +115,9 @@ func TestUnreadablePathsMakeEnginePartialAndNameThem(t *testing.T) {
 				if !strings.Contains(warned, "k8s/private, src/private, and 1 more") {
 					t.Fatalf("warning must name the unreadable paths and count the rest: %q in %q", warned, result.SourceWarnings)
 				}
+				if warnings := reportWarningsFor(t, result); !slices.Contains(warnings, warned) {
+					t.Fatalf("stored report omitted %q from %q", warned, warnings)
+				}
 				if result.EngineCoverage.Complete() {
 					t.Fatalf("overall coverage %+v must not be complete", result.EngineCoverage)
 				}
@@ -119,6 +127,21 @@ func TestUnreadablePathsMakeEnginePartialAndNameThem(t *testing.T) {
 			})
 		}
 	}
+}
+
+// ReportInsight reloads the stored scan, just as a PDF, HTML or DOCX export does.
+func reportWarningsFor(t *testing.T, result *ScanResult) []string {
+	t.Helper()
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := Service{results: staticScanResultStore{data: raw}}
+	insight, err := svc.ReportInsight(context.Background(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return insight.CoverageWarnings
 }
 
 // The server records a scan run from the engine outcomes: one engine partial on an unreadable path makes the
@@ -179,8 +202,8 @@ func TestUnreadableInventoryKeepsComponentsAndIsPartial(t *testing.T) {
 	if result.SBOM == nil || len(result.SBOM.Components) != 1 || result.SBOM.Components[0].Name != "django" {
 		t.Fatalf("the readable component must be kept: %+v", result.SBOM)
 	}
-	if result.Completeness.Confident {
-		t.Fatalf("an inventory that missed paths must not be confident: %+v", result.Completeness)
+	if result.Completeness.Confident || !strings.Contains(result.Completeness.Warning, unreadableInventoryNote) || strings.Contains(result.Completeness.Warning, "k8s/private") {
+		t.Fatalf("inventory summary must state the gap, keeping paths in structured warnings: %+v", result.Completeness)
 	}
 	warned := warningContaining(result.SourceWarnings, "the dependency inventory could not read 3 path(s)")
 	if !strings.Contains(warned, "k8s/private, src/private, and 1 more") {
@@ -188,6 +211,9 @@ func TestUnreadableInventoryKeepsComponentsAndIsPartial(t *testing.T) {
 	}
 	if result.EngineCoverage.Complete() {
 		t.Fatalf("overall coverage %+v must not be complete", result.EngineCoverage)
+	}
+	if warnings := reportWarningsFor(t, result); !slices.Contains(warnings, warned) {
+		t.Fatalf("stored report omitted %q from %q", warned, warnings)
 	}
 }
 
@@ -263,6 +289,9 @@ func TestUnreadableImageFilesystemPassIsPartialAndNamed(t *testing.T) {
 		if outcome, _ := result.engineOutcome(engine); outcome.Coverage != scanrun.CoveragePartial {
 			t.Errorf("%s outcome %+v, want partial", engine, outcome)
 		}
+		if w := warningContaining(reportWarningsFor(t, result), warning); !strings.Contains(w, "opt/blocked") {
+			t.Errorf("stored report omitted %s coverage: %q", engine, w)
+		}
 		if w := warningContaining(result.SourceWarnings, warning); !strings.Contains(w, "opt/blocked") {
 			t.Errorf("no warning %q naming opt/blocked in %q", warning, result.SourceWarnings)
 		}
@@ -286,4 +315,189 @@ func warningContaining(warnings []string, part string) string {
 		}
 	}
 	return ""
+}
+
+func TestUnreadableDiagnosticsExcludePrivatePathsAndCredentials(t *testing.T) {
+	const token = "private-test-value"
+	var result ScanResult
+	result.noteUnreadable("secrets", ports.UnreadablePaths{Total: 6, Paths: []string{
+		"/internal/workspace", `C:\host\temp`, "../outside", "src/token=" + token, "src/blocked.py", "dir/a,b",
+	}})
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{string(data), strings.Join(reportWarningsFor(t, &result), " ")} {
+		for _, private := range []string{"internal/workspace", "host", "outside", token} {
+			if strings.Contains(s, private) {
+				t.Fatalf("private data %q in result", private)
+			}
+		}
+		if !strings.Contains(s, "src/blocked.py") || !strings.Contains(s, "dir/a,b") {
+			t.Fatalf("safe relative paths missing in %q", s)
+		}
+	}
+}
+
+func TestLegacyCodeQualityPathsReachExportsOnce(t *testing.T) {
+	var result ScanResult
+	if err := json.Unmarshal([]byte(`{"code_quality":{"truncated":true,"unreadable":{"total":1,"paths":["src/deferred.py"]}},"source_warnings":["private-tool-detail"]}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := reportWarningsFor(t, &result); len(got) != 1 || !strings.Contains(got[0], "src/deferred.py") || strings.Contains(got[0], "private-tool-detail") {
+		t.Fatalf("historical warnings %q", got)
+	}
+	result.noteUnreadable("code_quality", ports.UnreadablePaths{Paths: []string{"src/current.py"}, Total: 1})
+	if got := reportWarningsFor(t, &result); len(got) != 1 || !strings.Contains(got[0], "src/current.py") || strings.Contains(got[0], "src/deferred.py") {
+		t.Fatalf("current warnings %q", got)
+	}
+}
+
+func TestUnreadablePathRepresentationSurvivesPersistence(t *testing.T) {
+	const credential = "synthetic-sensitive-value"
+	raw := []string{`"team"`, "src/" + strings.Repeat("x", 240) + ",\nmore-and-more-and-still-more.txt", "src/a,\n" + strings.Repeat("é", 200), "q/" + strings.Repeat("\x01", 200), `ops/token="synthetic-sensitive-value with spaces"/f`}
+	var gap ports.UnreadablePaths
+	for _, p := range raw {
+		gap.Add(p)
+	}
+	var result ScanResult
+	result.noteUnreadable("secrets", gap)
+	if !slices.Equal(result.UnreadableCoverage[0].Paths, gap.Paths) {
+		t.Fatalf("admission changed %q to %q", gap.Paths, result.UnreadableCoverage[0].Paths)
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), credential) {
+		t.Fatal("credential in stored result")
+	}
+	report := reportWarningsFor(t, &result)
+	if !slices.Equal(report, result.SourceWarnings) || len(report) != 1 || strings.Contains(report[0], credential) {
+		t.Fatalf("different CLI and export warnings: %q / %q", result.SourceWarnings, report)
+	}
+	if gap.Paths[0] != `"\"team\""` {
+		t.Fatalf("literal quotes lost: %q", gap.Paths[0])
+	}
+	for _, path := range gap.Paths[1:4] {
+		if len(path) > 259 || !strings.HasSuffix(path, `..."`) {
+			t.Fatalf("invalid bounded quoted path: %q (%d bytes)", path, len(path))
+		}
+		if _, err := strconv.Unquote(path); err != nil {
+			t.Fatalf("invalid display name: %q", path)
+		}
+	}
+	// Also normalize historical values directly at the report boundary.
+	result.UnreadableCoverage[0].Paths = []string{`ops/token='synthetic-sensitive-value with spaces'/f`}
+	if strings.Contains(strings.Join(reportWarningsFor(t, &result), ""), credential) {
+		t.Fatal("historical credential in report")
+	}
+}
+
+func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
+	ctx := context.Background()
+	previous := ScanResult{Findings: []finding.Finding{{ID: "retained", DedupKey: "sast:retained", Kind: finding.KindSAST}},
+		UnreadableCoverage: []UnreadableCoverage{
+			{Pass: "secrets", UnreadablePaths: ports.UnreadablePaths{Total: 5, Paths: []string{"src/secret-input.py", `{"outer":{"token":"private sample"}}`, "/private/cache-root", "config/snapshot?token=retained-private-value", "etc/--auth=retained-private-value"}}},
+			{Pass: "inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"obsolete-inventory-path"}}},
+			{Pass: "image_inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"image/etc/manifest"}}},
+			{Pass: "unknown-pass", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"unknown-private-name"}}},
+		},
+		CodeQuality: &codequality.Report{Truncated: true, Unreadable: ports.UnreadablePaths{Total: 2, Paths: []string{"src/quality-input.go", `configs/{"api_key":"private sample"}/f`}}},
+		SourceWarnings: []string{
+			"the secret scan could not read 3 path(s) below the scan root, so files there were not searched for secrets: stale-raw-name. Make them readable to the user running the scan",
+			"code-quality analysis could not read 2 path(s) below the scan root, so files there were not analyzed and code-quality findings are a lower bound: obsolete-raw-name. Make them readable to the user running the scan",
+			"static analysis could not read 1 path(s) below the scan root, so files there were not scanned and SAST findings are a lower bound: unproven-path. Make them readable to the user running the scan",
+			"secret scan incomplete or truncated; secret findings are a lower bound",
+			"other producer diagnostic",
+		},
+	}
+	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+	svc.results = memory.NewScanResultStore()
+	data, err := json.Marshal(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.results.SaveResult(ctx, "e1", data); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		result, err := svc.ScanWithOptions(ctx, "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}, ScanOptions{Mode: ScanModeLicenses})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.IncludesPreviousResults || !slices.ContainsFunc(result.Findings, func(f finding.Finding) bool { return f.ID == "retained" }) {
+			t.Fatal("cached finding was lost")
+		}
+		stored, err := svc.LatestResult(ctx, "e1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		insight, err := svc.ReportInsight(ctx, "e1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, output := range []string{string(stored), strings.Join(result.SourceWarnings, "\n"), strings.Join(insight.CoverageWarnings, "\n")} {
+			for _, private := range []string{"retained-private-value", "obsolete-inventory-path", "stale-raw-name", "obsolete-raw-name", "unproven-path", "unknown-private-name", "private sample", "/private/cache-root"} {
+				if strings.Contains(output, private) {
+					t.Fatalf("rescan %d retained private field %q", i, private)
+				}
+			}
+			for _, relative := range []string{"src/secret-input.py", "src/quality-input.go", "image/etc/manifest"} {
+				if !strings.Contains(output, relative) {
+					t.Fatalf("rescan %d lost %q", i, relative)
+				}
+			}
+		}
+		for _, warning := range []string{"the secret scan could not read 5 path(s)", "code-quality analysis could not read 2 path(s)", "secret scan incomplete or truncated", "other producer diagnostic"} {
+			if n := strings.Count(strings.Join(result.SourceWarnings, "\n"), warning); n != 1 {
+				t.Fatalf("rescan %d: %q occurs %d times", i, warning, n)
+			}
+		}
+	}
+
+	// Selecting code quality refreshes only that pass. A later image inventory also replaces
+	// its previously retained gap, independently of the workspace inventory.
+	svc.SetCodeQuality(&countingCodeQuality{})
+	req := ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}
+	result, err := svc.ScanWithOptions(ctx, "operator", "e1", req, ScanOptions{Mode: ScanModeLicenses, CodeQuality: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasUnreadablePass(result.UnreadableCoverage, "code_quality") || !hasUnreadablePass(result.UnreadableCoverage, "image_inventory") {
+		t.Fatalf("after code quality ran: %+v", result.UnreadableCoverage)
+	}
+	svc.acquirer = &fakeAcquirer{dir: t.TempDir(), rootfs: t.TempDir(), image: &sbom.ImageInfo{}}
+	svc.sbomGen = rootfsGap{}
+	result, err = svc.ScanWithOptions(ctx, "operator", "e1", req, ScanOptions{Mode: ScanModeLicenses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.UnreadableCoverage) != 1 || result.UnreadableCoverage[0].Pass != "secrets" {
+		t.Fatalf("after image inventory ran: %+v", result.UnreadableCoverage)
+	}
+}
+
+func TestReportRebuildsHistoricalInventoryNoteWithoutExposingPath(t *testing.T) {
+	// Older scans copied the rendered path list into their summary as well as their warning list.
+	old := UnreadableCoverage{Pass: "inventory", UnreadablePaths: ports.UnreadablePaths{
+		Total: 1, Paths: []string{"config/token=[redacted] private tail; still private"},
+	}}
+	result := ScanResult{
+		Completeness:   ports.Completeness{Warning: "Some packages unresolved; " + old.warning()},
+		SourceWarnings: []string{old.warning()}, UnreadableCoverage: []UnreadableCoverage{old},
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := Service{results: staticScanResultStore{data: raw}}
+	insight, err := svc.ReportInsight(t.Context(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(insight.CompletenessNote, "private") || insight.CompletenessNote != unreadableInventoryNote ||
+		len(insight.CoverageWarnings) != 1 || !strings.Contains(insight.CoverageWarnings[0], "(path withheld)") {
+		t.Fatalf("note=%q warnings=%q", insight.CompletenessNote, insight.CoverageWarnings)
+	}
 }

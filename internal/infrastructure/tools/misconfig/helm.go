@@ -310,17 +310,27 @@ func IsHelmLibraryChart(chartFile string) bool {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxChartMetadataBytes+1))
-	if err != nil || len(data) > maxChartMetadataBytes {
-		return false
+	library, _ := ReadHelmLibraryChart(f)
+	return library
+}
+
+// ReadHelmLibraryChart reads bounded metadata from an already-open Chart.yaml. Oversized
+// or malformed metadata still requires a renderer. A read error is returned to the caller.
+func ReadHelmLibraryChart(r io.Reader) (bool, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxChartMetadataBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if len(data) > maxChartMetadataBytes {
+		return false, nil
 	}
 	var meta struct {
 		Type string `yaml:"type"`
 	}
 	if err := yaml.Unmarshal(data, &meta); err != nil {
-		return false
+		return false, nil
 	}
-	return strings.EqualFold(strings.TrimSpace(meta.Type), "library")
+	return strings.EqualFold(strings.TrimSpace(meta.Type), "library"), nil
 }
 
 // helmFailureReason reduces helm's stderr to the short, actionable sentence a reader can act on. Helm states

@@ -14,11 +14,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -116,6 +118,15 @@ func (s *Scanner) ScanConfigs(ctx context.Context, root string) ([]ports.Misconf
 // chart that refuses to render contributes no findings, and without this the caller cannot tell that apart
 // from a chart with nothing wrong.
 func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.MisconfigScanReport, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return ports.MisconfigScanReport{}, fmt.Errorf("resolve scan root: %w", err)
+	}
+	tree, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return ports.MisconfigScanReport{}, fmt.Errorf("open scan root: %w", err)
+	}
+	defer func() { _ = tree.Close() }()
 	var out []ports.MisconfigRawFinding
 	var kubernetes k8sScanResult
 	// Kustomize (opt-in, like Helm): render each ROOT kustomization and scan the output. A manifest is
@@ -219,7 +230,10 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			return filepath.SkipAll // a pathologically large tree: stop walking regardless of file type
 		}
 		if d.IsDir() {
-			if path != root && s.skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
+			if path == root {
+				return fssecurity.CheckDirectorySearch(path)
+			}
+			if s.skipDirs[d.Name()] { // the root's own name (a checkout called build/) is not a vendored tree
 				return filepath.SkipDir
 			}
 			return nil
@@ -232,24 +246,17 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		// A Helm chart (Chart.yaml) is rendered as a whole via `helm template` and its output scanned with
 		// the Kubernetes rules – the raw templates carry Go-template directives and are not valid YAML.
 		// Skip a Chart.yaml bundled under a parent chart's charts/ dir (the parent render covers the subchart).
-		if d.Name() == "Chart.yaml" {
-			rel, _ := filepath.Rel(root, path)
-			if IsHelmChartRoot(rel) && count < maxFiles {
-				count++
-				relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
-				result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
-				out = append(out, result.findings...)
-				result.findings = nil
-				mergeK8sScanResult(&kubernetes, result)
-			}
+		rel := filepath.ToSlash(relUnder(root, path))
+		isChart := d.Name() == "Chart.yaml"
+		if isChart && !IsHelmChartRoot(rel) {
 			return nil
 		}
-		if IsKustomizationName(d.Name()) {
+		isKustomization := IsKustomizationName(d.Name())
+		if isKustomization {
 			kustomizationsSeen++
 		}
-		kind := classifyName(d.Name())
-		isTFVars := isTFVarsName(d.Name())
-		if kind == cfgNone && !isTFVars && !maybeYAML(d.Name()) && !maybeCFN(d.Name()) && !isSpringConfigName(d.Name()) && !isNginxConfName(path) {
+		raw := !isChart && ReadsFile(absRoot, rel)
+		if !isChart && !isKustomization && !raw {
 			return nil
 		}
 		if count >= maxFiles {
@@ -257,28 +264,28 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			return filepath.SkipAll
 		}
 		count++
-		info, e := d.Info()
+		data, e := readConfigInput(tree, rel, d, raw, isChart || isKustomization)
 		if e != nil {
-			unreadable.Add(relUnder(root, path))
+			unreadable.Add(rel)
+		}
+		if isChart {
+			relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
+			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
+			out = append(out, result.findings...)
+			result.findings = nil
+			mergeK8sScanResult(&kubernetes, result)
 			return nil
 		}
-		if info.Size() == 0 || info.Size() > maxFileBytes {
+		if e != nil || len(data) == 0 || isBinary(data) {
 			return nil
 		}
-		data, e := os.ReadFile(path)
-		if e != nil {
-			unreadable.Add(relUnder(root, path))
-			return nil
-		}
-		if isBinary(data) {
-			return nil
-		}
-		rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(path, root), string(os.PathSeparator)))
+
 		// A .tfvars file carries variable values only; collect them for resolution, never scan it for rules.
-		if isTFVars {
+		if isTFVarsName(d.Name()) {
 			tfVarFiles = append(tfVarFiles, tfInputFile{rel: rel, data: data})
 			return nil
 		}
+		kind := classifyName(d.Name())
 		if kind == cfgNone {
 			// Decide by path/content: a GitHub Actions workflow lives under .github/workflows/; a Compose
 			// file declares a top-level services: map; a Kubernetes manifest declares apiVersion + kind; a
@@ -288,7 +295,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 				kind = cfgGithubActions
 			case isSpringConfigName(d.Name()) && looksSpringConfig(data):
 				kind = cfgSpringConfig
-			case isNginxConfName(path) && looksNginx(data):
+			case isNginxConfName(absRoot, rel) && looksNginx(data):
 				kind = cfgNginx
 			case looksOpenAPI(data):
 				kind = cfgOpenAPI
@@ -381,6 +388,32 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	}, nil
 }
 
+// readConfigInput checks effective access to every render descriptor, including those the
+// raw scan skips. When the raw scan needs content, it reads from the same regular file.
+func readConfigInput(tree *os.Root, rel string, entry fs.DirEntry, raw, descriptor bool) ([]byte, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return nil, err
+	}
+	raw = raw && ReadsSize(info.Size())
+	if !raw && !descriptor {
+		return nil, nil
+	}
+	f, err := fssecurity.OpenWalkFile(tree, rel, info)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if !raw {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if len(data) > maxFileBytes {
+		return nil, err
+	}
+	return data, err
+}
+
 // relUnder is path relative to root for a report, or path itself when it does not sit under root.
 func relUnder(root, path string) string {
 	rel, err := filepath.Rel(root, path)
@@ -389,6 +422,15 @@ func relUnder(root, path string) string {
 	}
 	return rel
 }
+
+// ReadsFile reports whether a relative file under the absolute scan root is a configuration candidate.
+func ReadsFile(root, rel string) bool {
+	name := filepath.Base(rel)
+	return classifyName(name) != cfgNone || isTFVarsName(name) || maybeYAML(name) || maybeCFN(name) || isSpringConfigName(name) || isNginxConfName(root, rel)
+}
+
+// ReadsSize reports whether the raw configuration scan opens a candidate of this size.
+func ReadsSize(size int64) bool { return size != 0 && size <= maxFileBytes }
 
 // isTFVarsName recognises a Terraform variable-values file in either syntax (*.tfvars, *.tfvars.json). Its
 // assignments feed variable resolution but are never scanned for misconfigurations.

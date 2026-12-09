@@ -3,7 +3,13 @@ package ast
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeinventory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/pythonprogram"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -38,8 +44,8 @@ func TestBugsUnavailableWhenBinaryMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing binary must not error, got %v", err)
 	}
-	if available || len(bugs) != 0 {
-		t.Errorf("missing binary must report unavailable + no bugs, got available=%v bugs=%d", available, len(bugs))
+	if available || len(bugs.Findings) != 0 {
+		t.Errorf("missing binary must report unavailable + no bugs, got available=%v bugs=%d", available, len(bugs.Findings))
 	}
 }
 
@@ -179,4 +185,34 @@ type fakeRunner struct {
 func (r fakeRunner) Run(context.Context, ports.ToolSpec) (ports.ToolResult, error) {
 	r.result.Stdout = r.stdout
 	return r.result, r.err
+}
+
+func TestInventoryOnlyUsesCompleteFunctionCounts(t *testing.T) {
+	for _, tc := range []struct {
+		wire  string
+		known bool
+		count int
+	}{
+		{`{"functions":{"Python":1},"truncated":true}`, false, 0},
+		{`{"functions":{"Python":0}}`, true, 0},
+	} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "app.py"), []byte("x = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		provider := New("synapse-ast").WithRunner(fakeRunner{stdout: []byte(tc.wire)})
+		inventory, err := codeinventory.New(codeinventory.WithASTProvider(provider)).Inventory(context.Background(), root)
+		if err != nil || len(inventory.Languages) != 1 || inventory.Languages[0].FunctionsKnown != tc.known || inventory.Languages[0].Functions != tc.count {
+			t.Fatalf("wire %s, inventory %+v, error %v", tc.wire, inventory, err)
+		}
+	}
+}
+
+func TestQualityReportPreservesPartialBugPass(t *testing.T) {
+	root := t.TempDir()
+	provider := New("synapse-ast").WithRunner(fakeRunner{stdout: []byte(`{"bugs":[{"file":"a.go","line":7,"rule":"reliability-unreachable-code","message":"unreachable"}],"truncated":true}`)})
+	report, err := codequality.New(codeanalysis.New(), codequality.WithBugs(provider)).BuildReport(context.Background(), root)
+	if err != nil || !report.Truncated || len(report.Findings) != 1 {
+		t.Fatalf("quality report=%+v, err=%v", report, err)
+	}
 }

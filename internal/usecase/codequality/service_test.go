@@ -137,8 +137,8 @@ type fakeBugs struct {
 	available bool
 }
 
-func (f fakeBugs) Bugs(context.Context, string) ([]ports.BugFinding, bool, error) {
-	return f.bugs, f.available, nil
+func (f fakeBugs) Bugs(context.Context, string) (ports.BugReport, bool, error) {
+	return ports.BugReport{Findings: f.bugs}, f.available, nil
 }
 
 func TestCodeQualitySASTKeysAreNamespaced(t *testing.T) {

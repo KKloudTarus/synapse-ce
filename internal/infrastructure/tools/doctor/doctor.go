@@ -20,6 +20,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/sast"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/secretscan"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const (
@@ -63,18 +65,19 @@ type Inventory struct {
 	Markers   []MarkerHit `json:"markers"`
 	Languages []Language  `json:"languages"`
 	Truncated bool        `json:"truncated"`
-	// Unreadable lists the first directories doctor could not read, relative to the target, and
+	// Unreadable lists the first paths doctor could not read, relative to the target, and
 	// UnreadableTotal counts them all. Doctor skips them and reports what it could not search.
 	Unreadable      []string `json:"unreadable,omitempty"`
 	UnreadableTotal int      `json:"unreadable_total,omitempty"`
 	helmInput       bool
 	kustomizeInput  bool
-	// The unreadable directories each in-process scanner reads: misconfig (render inputs), SAST, secrets and
+	// The unreadable paths each in-process scanner reads: misconfig (render inputs), SAST, secrets and
 	// code quality. Each scanner skips its own directory names, so one gap can matter to some and not others.
-	unreadableRender  dirGap
-	unreadableSAST    dirGap
-	unreadableSecret  dirGap
-	unreadableQuality dirGap
+	unreadableSCA     pathGap
+	unreadableRender  pathGap
+	unreadableSAST    pathGap
+	unreadableSecret  pathGap
+	unreadableQuality pathGap
 	// sourceTruncated is Truncated for the source tree alone, walked before build output: manifests and
 	// languages there may be missing.
 	sourceTruncated bool
@@ -129,14 +132,27 @@ func Probe(ctx context.Context, target string, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("doctor target: %w", err)
 	}
-	if fi, err := os.Stat(abs); err != nil {
+	expected, err := os.Lstat(abs)
+	if err != nil {
 		return Report{}, fmt.Errorf("doctor target: %w", err)
-	} else if !fi.IsDir() {
+	} else if !expected.IsDir() {
 		return Report{}, fmt.Errorf("doctor target must be a directory: %s", abs)
+	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return Report{}, fmt.Errorf("doctor target: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(".")
+	if err != nil {
+		return Report{}, fmt.Errorf("doctor target: %w", err)
+	}
+	if !os.SameFile(expected, info) {
+		return Report{}, errors.New("doctor target changed while opening it")
 	}
 	normalizeOptions(&opts)
 	tools := probeTools(ctx, opts)
-	inv, err := inventory(ctx, abs, opts)
+	inv, err := inventory(ctx, root, opts)
 	if err != nil {
 		return Report{}, err
 	}
@@ -301,7 +317,7 @@ func firstLine(s string) string {
 	return ""
 }
 
-func inventory(ctx context.Context, root string, opts Options) (Inventory, error) {
+func inventory(ctx context.Context, rootDir *os.Root, opts Options) (Inventory, error) {
 	reg, err := ownsbom.DefaultRegistry()
 	if err != nil {
 		return Inventory{}, fmt.Errorf("doctor marker registry: %w", err)
@@ -322,67 +338,61 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	var deferred []string            // build output directories, walked after the source tree
 	exhausted := false               // the entry or file budget ran out
 	walkTruncated := false           // the current WalkDir call truncated
-	var (
-		unreadable        []string // the first maxUnreadablePaths directories that could not be read
-		unreadableTotal   int
-		unreadableRender  dirGap
-		unreadableSAST    dirGap
-		unreadableSecret  dirGap
-		unreadableQuality dirGap
-	)
+	tree := inventoryFS{rootDir}
+
+	var unreadable ports.UnreadablePaths
+	var unreadableSCA, unreadableRender, unreadableSAST, unreadableSecret, unreadableQuality pathGap
+	recordGap := func(rel string, isDir bool, info fs.FileInfo) {
+		unreadable.Add(rel)
+		dir := rel
+		if !isDir {
+			dir = filepath.Dir(rel)
+		}
+		name := strings.ToLower(filepath.Base(rel))
+		display := ports.DisplayPath(rel)
+		if readsDir(dir, ownsbom.SkipDir) && (isDir || markers[name] != "" || name == "bun.lockb" || reg.MatchesPath(rel)) {
+			unreadableSCA.add(display)
+		}
+		if misconfigReads(dir) && (isDir || misconfig.IsKustomizationName(filepath.Base(rel)) || misconfig.IsHelmChartRoot(rel) ||
+			misconfig.ReadsFile(rootDir.Name(), rel) && (info == nil || misconfig.ReadsSize(info.Size()))) {
+			unreadableRender.add(display)
+		}
+		if readsDir(dir, sast.SkipDir) && (isDir || !sast.SkipFile(rel) && (info == nil || sast.ReadsSize(rel, info.Size()))) {
+			unreadableSAST.add(display)
+		}
+		if readsDir(dir, secretscan.SkipDir) && (isDir || !secretscan.SkipFile(rel) && (info == nil || secretscan.ReadsSize(rel, info.Size()))) {
+			unreadableSecret.add(display)
+		}
+		if readsDir(dir, codeanalysis.SkipDir) && (isDir || !codeanalysis.SkipFile(filepath.ToSlash(rel))) {
+			unreadableQuality.add(display)
+		}
+	}
 	// visit walks the source tree when buildOutput is false, deferring every build output directory it meets,
 	// and one deferred directory when it is true. Languages are counted in the source tree only, render inputs
 	// wherever the misconfig scanner reads them, and dependency markers everywhere.
 	visit := func(start string, buildOutput bool) fs.WalkDirFunc {
 		return func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if path == root {
-					return err // the target itself cannot be read: there is nothing to report on
-				}
-				if errors.Is(err, fs.ErrNotExist) {
-					return nil // removed while the walk ran
-				}
-				// A directory that cannot be read is a gap in what doctor searched, not a reason to
-				// report nothing. The scan reports the same tree with partial coverage.
-				rel, relErr := filepath.Rel(root, path)
-				if relErr != nil {
-					rel = path
-				}
-				rel = filepath.ToSlash(rel)
-				unreadableTotal++
-				if len(unreadable) < maxUnreadablePaths {
-					unreadable = append(unreadable, rel)
-				}
-				if misconfigReads(rel) {
-					unreadableRender.add(rel)
-				}
-				if readsDir(rel, sast.SkipDir) {
-					unreadableSAST.add(rel)
-				}
-				if readsDir(rel, secretscan.SkipDir) {
-					unreadableSecret.add(rel)
-				}
-				if readsDir(rel, codeanalysis.SkipDir) {
-					unreadableQuality.add(rel)
-				}
-				return nil
-			}
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
 			}
-			if buildOutput && path == start {
-				return nil // counted when the source walk deferred it
+			rel := filepath.FromSlash(path)
+			if err != nil {
+				if path == "." {
+					return err
+				}
+				if !errors.Is(err, fs.ErrNotExist) {
+					recordGap(rel, d == nil || d.IsDir(), nil)
+				}
+				return nil
 			}
-			entries++
-			if entries > opts.MaxEntries {
-				truncated, walkTruncated, exhausted = true, true, true
-				return filepath.SkipAll
+			if !buildOutput || path != start {
+				entries++
+				if entries > opts.MaxEntries {
+					truncated, walkTruncated, exhausted = true, true, true
+					return filepath.SkipAll
+				}
 			}
-			rel, relErr := filepath.Rel(root, path)
-			if relErr != nil {
-				rel = path
-			}
-			if path != root && depth(rel) > opts.MaxDepth {
+			if path != "." && depth(rel) > opts.MaxDepth {
 				truncated, walkTruncated = true, true
 				if d.IsDir() {
 					return filepath.SkipDir
@@ -390,13 +400,11 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				return nil
 			}
 			if d.IsDir() {
-				if path == root {
-					return nil
-				}
-				if ownsbom.SkipDir(d.Name()) {
+				if path != "." && !readsDir(rel, ownsbom.SkipDir) && !misconfigReads(rel) &&
+					!readsDir(rel, sast.SkipDir) && !readsDir(rel, secretscan.SkipDir) && !readsDir(rel, codeanalysis.SkipDir) {
 					return filepath.SkipDir
 				}
-				if !buildOutput && buildOutputDir(d.Name()) {
+				if path != "." && !buildOutput && buildOutputDir(d.Name()) {
 					deferred = append(deferred, path)
 					return filepath.SkipDir
 				}
@@ -410,20 +418,28 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				truncated, walkTruncated, exhausted = true, true, true
 				return filepath.SkipAll
 			}
+			readsConfig := misconfigReads(filepath.Dir(rel))
+			isChart := readsConfig && misconfig.IsHelmChartRoot(rel)
+			info, requiresHelm, err := probeRegularFile(rootDir, rel, isChart)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				recordGap(rel, false, info)
+			}
+			if err != nil || info == nil {
+				return nil
+			}
 			name := d.Name()
 			lower := strings.ToLower(name)
-			if misconfigReads(filepath.Dir(rel)) {
-				if misconfig.IsHelmChartRoot(rel) && !misconfig.IsHelmLibraryChart(path) {
-					helmInput = true
-				}
-				if misconfig.IsKustomizationName(name) {
-					kustomizeInput = true
-				}
+			helmInput = helmInput || requiresHelm
+			if readsConfig && misconfig.IsKustomizationName(name) {
+				kustomizeInput = true
 			}
 			if !buildOutput {
 				if lang := languageFor(name); lang != "" {
 					langs[lang]++
 				}
+			}
+			if !readsDir(filepath.Dir(rel), ownsbom.SkipDir) {
+				return nil
 			}
 			switch lower {
 			case "bun.lockb":
@@ -446,20 +462,20 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			return nil
 		}
 	}
-	err = walkDir(root, visit(root, false))
+	err = walkDir(tree, ".", visit(".", false))
 	sourceTruncated := truncated
 	renderTruncated := truncated
 	for i, dir := range deferred {
 		if err != nil || exhausted {
 			// The budget ran out before these were walked.
 			for _, rest := range deferred[i:] {
-				renderTruncated = renderTruncated || misconfigReadsRel(root, rest)
+				renderTruncated = renderTruncated || misconfigReads(rest)
 			}
 			break
 		}
 		walkTruncated = false
-		err = walkDir(dir, visit(dir, true))
-		if walkTruncated && misconfigReadsRel(root, dir) {
+		err = walkDir(tree, dir, visit(dir, true))
+		if walkTruncated && misconfigReads(dir) {
 			renderTruncated = true
 		}
 	}
@@ -479,32 +495,65 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	sort.Slice(languages, func(i, j int) bool { return languages[i].Name < languages[j].Name })
 	// The same coverage rule as the acquirer: a bun.lock beside it, or in the root of a workspace that
 	// lists its directory, makes a bun.lockb a leftover.
-	hasBunText := func(dir string) bool {
-		rel, err := filepath.Rel(root, dir)
-		return err == nil && bunText[rel]
-	}
+	hasBunText := func(dir string) bool { return bunText[dir] }
 	var unreadBun []string
 	for dir, lockb := range bunBinary {
-		if !ownsbom.BunBinaryLockfileCovered(root, filepath.Join(root, dir), hasBunText) {
+		if !ownsbom.BunBinaryLockfileCoveredAt(rootDir, dir, hasBunText) {
 			unreadBun = append(unreadBun, lockb)
 		}
 	}
 	sort.Strings(unreadBun)
-	sort.Strings(unreadable)
+	sort.Strings(unreadable.Paths)
 	return Inventory{
 		Markers: hits, Languages: languages, Truncated: truncated, sourceTruncated: sourceTruncated, renderTruncated: renderTruncated,
-		Unreadable: unreadable, UnreadableTotal: unreadableTotal, unreadableRender: unreadableRender,
+		Unreadable: unreadable.Paths, UnreadableTotal: unreadable.Total, unreadableSCA: unreadableSCA, unreadableRender: unreadableRender,
 		unreadableSAST: unreadableSAST, unreadableSecret: unreadableSecret, unreadableQuality: unreadableQuality,
 		helmInput: helmInput, kustomizeInput: kustomizeInput, unreadBunLockfiles: unreadBun,
 	}, nil
 }
 
-// maxUnreadablePaths bounds how many unreadable directories a report names; the total is always counted.
-const maxUnreadablePaths = 20
+// probeRegularFile checks effective read access. Only chart candidates need content, and
+// their metadata is read from the same confined descriptor whose identity was checked.
+func probeRegularFile(root *os.Root, rel string, isChart bool) (fs.FileInfo, bool, error) {
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, err
+	}
+	f, err := fssecurity.OpenWalkFile(root, rel, info)
+	if err != nil {
+		return info, false, err
+	}
+	var library bool
+	if isChart {
+		library, err = misconfig.ReadHelmLibraryChart(f)
+	}
+	return info, isChart && !library, errors.Join(err, f.Close())
+}
 
-// walkDir is filepath.WalkDir. Tests replace it to make a directory fail to read without depending on file
-// permissions, which a process running as root ignores.
-var walkDir = filepath.WalkDir
+// inventoryFS keeps both walks and directory access checks on the opened root.
+// A deferred directory is a walk root too, so Stat must preserve its symlink type.
+type inventoryFS struct{ *os.Root }
+
+func (tree inventoryFS) Open(name string) (fs.File, error) { return tree.Root.FS().Open(name) }
+func (tree inventoryFS) Stat(name string) (fs.FileInfo, error) {
+	return tree.Lstat(filepath.FromSlash(name))
+}
+
+func (tree inventoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	dir, err := tree.OpenRoot(filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	// Listing names requires only read permission on Unix. Looking up "." on this
+	// directory descriptor verifies that those names can also be searched.
+	if _, err := dir.Stat("."); err != nil {
+		return nil, err
+	}
+	return fs.ReadDir(dir.FS(), ".")
+}
+
+var walkDir = fs.WalkDir
 
 func depth(rel string) int {
 	rel = filepath.Clean(rel)
@@ -554,29 +603,21 @@ func buildOutputDir(name string) bool {
 }
 
 // misconfigReads reports whether the misconfig scanner reads files in dir, a directory relative to the scan
-// root: it skips a directory by name at any depth below the root. Doctor prunes ownsbom.SkipDir before
-// this applies, so .vscode, .hg and .svn, which the scanner reads, are never searched; they hold no charts.
+// root: it skips a directory by name at any depth below the root.
 func misconfigReads(dir string) bool { return readsDir(dir, misconfig.SkipDir) }
 
 // readsDir reports whether a scanner that skips the directory names skip matches, at any depth below the scan
-// root, reads files in dir, a directory relative to that root. Doctor prunes ownsbom.SkipDir first, so it never
-// sees an unreadable directory under .vscode, .hg or .svn, which the SAST and secret scanners read.
+// root, reads files in dir, a directory relative to that root.
 func readsDir(dir string, skip func(string) bool) bool {
 	if dir == "." || dir == "" {
 		return true
 	}
-	for _, segment := range strings.Split(filepath.ToSlash(dir), "/") {
+	for segment := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
 		if skip(segment) {
 			return false
 		}
 	}
 	return true
-}
-
-// misconfigReadsRel is misconfigReads for an absolute directory below root.
-func misconfigReadsRel(root, dir string) bool {
-	rel, err := filepath.Rel(root, dir)
-	return err == nil && misconfigReads(rel)
 }
 
 func languageFor(name string) string {
@@ -623,9 +664,9 @@ func readiness(inv Inventory, tools []ToolProbe) []DimensionReadiness {
 	}
 }
 
-// inProcessReadiness is full for a scanner that needs no external setup, unless a directory it reads could not
-// be read: the scan skips that directory and misses its files.
-func inProcessReadiness(dimension, reason string, gap dirGap, reader string) DimensionReadiness {
+// inProcessReadiness is full for a scanner that needs no external setup, unless a path it reads could not
+// be read: the scan skips the unreadable input.
+func inProcessReadiness(dimension, reason string, gap pathGap, reader string) DimensionReadiness {
 	if gap.count == 0 {
 		return DimensionReadiness{Dimension: dimension, Status: StatusFull, Reason: reason}
 	}
@@ -680,24 +721,24 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 }
 
 // unreadableNextStep follows "Also " or, capitalized, starts a sentence.
-const unreadableNextStep = "make the unreadable directories readable, or run doctor as a user that can read them."
+const unreadableNextStep = "make the unreadable paths readable, or run doctor as a user that can read them."
 
 func capitalize(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
 
-func directories(n int) string {
+func paths(n int) string {
 	if n == 1 {
-		return "1 directory"
+		return "1 path"
 	}
-	return fmt.Sprintf("%d directories", n)
+	return fmt.Sprintf("%d paths", n)
 }
 
-// dirGap counts the unreadable directories one scanner reads and keeps the first met.
-type dirGap struct {
+// pathGap counts the unreadable paths one scanner reads and keeps the first met.
+type pathGap struct {
 	count int
 	first string
 }
 
-func (g *dirGap) add(rel string) {
+func (g *pathGap) add(rel string) {
 	if g.count == 0 {
 		g.first = rel
 	}
@@ -705,17 +746,17 @@ func (g *dirGap) add(rel string) {
 }
 
 // note names the gap for reader, the scanner that reads those directories:
-// "1 directory the secret scanner reads could not be read (first: src/private)".
-func (g dirGap) note(reader string) string {
-	return fmt.Sprintf("%s %s reads could not be read (first: %s)", directories(g.count), reader, g.first)
+// "1 path the secret scanner reads could not be read (first: src/private)".
+func (g pathGap) note(reader string) string {
+	return fmt.Sprintf("%s %s reads could not be read (first: %s)", paths(g.count), reader, g.first)
 }
 
-// scaUnreadableNote names the unreadable directories, whichever walk met them.
+// scaUnreadableNote names the unreadable paths, whichever walk met them.
 func scaUnreadableNote(inv Inventory) string {
-	if inv.UnreadableTotal == 0 {
+	if inv.unreadableSCA.count == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s could not be read (first: %s), so dependency markers there were not searched", directories(inv.UnreadableTotal), inv.Unreadable[0])
+	return fmt.Sprintf("%s could not be read (first: %s), so dependency markers there were not searched", paths(inv.unreadableSCA.count), inv.unreadableSCA.first)
 }
 
 // scaReadiness says what the scan can resolve from the markers doctor found. A truncated inventory may have

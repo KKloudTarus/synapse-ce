@@ -14,12 +14,12 @@ import (
 // (javax.net.ssl.keyStorePassword=…), and camelCase (keyStorePassword=…) — not only underscore/dash
 // separated names (DB_PASSWORD=…). The trailing [=:] anchor keeps a keyword embedded mid-token (e.g.
 // "tokenizer=") from matching.
-var credentialAssignmentArg = regexp.MustCompile(`(?i)^([A-Za-z0-9._-]*(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)\s*[=:]\s*)(.*)$`)
+var credentialAssignmentArg = regexp.MustCompile(`(?i)^([A-Za-z0-9._-]*` + credentialKey + `\s*[=:]\s*)(.*)$`)
 
 // credentialFlagValueArg is the same whole-value guard for a credential flag and value carried in ONE argv
 // element (for example an unusual collector representation of "--password two words"). Normal split argv
 // ("--password", "two words") remains handled by RedactArgv's cross-element rule.
-var credentialFlagValueArg = regexp.MustCompile(`(?i)^(--?(?:password|passwd|pwd|token|secret|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)(?:[=:]\s*|\s+))(.*)$`)
+var credentialFlagValueArg = regexp.MustCompile(`(?i)^(` + credentialFlagLabel + `(?:[=:]\s*|\s+))(.*)$`)
 
 func scrubWholeCredentialArg(value string) (string, bool) {
 	for _, re := range []*regexp.Regexp{credentialAssignmentArg, credentialFlagValueArg} {

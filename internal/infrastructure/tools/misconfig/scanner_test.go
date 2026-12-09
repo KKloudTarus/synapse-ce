@@ -2,12 +2,14 @@ package misconfig
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -985,5 +987,20 @@ spec:
 	}
 	if _, ok := got["kubernetes-run-as-root"]; !ok {
 		t.Error("explicit root must still be reported")
+	}
+}
+
+func TestReadHelmLibraryChartBound(t *testing.T) {
+	const metadata = "type: library\n"
+	for _, size := range []int{maxChartMetadataBytes, maxChartMetadataBytes + 256} {
+		input := strings.NewReader(metadata + strings.Repeat(" ", size-len(metadata)))
+		library, err := ReadHelmLibraryChart(input)
+		consumed := size - input.Len()
+		if err != nil || library != (size <= maxChartMetadataBytes) || consumed != min(size, maxChartMetadataBytes+1) {
+			t.Errorf("%d bytes: library=%t, read=%d, err=%v", size, library, consumed, err)
+		}
+	}
+	if library, err := ReadHelmLibraryChart(iotest.ErrReader(os.ErrPermission)); library || !errors.Is(err, os.ErrPermission) {
+		t.Errorf("read error: library=%t, err=%v", library, err)
 	}
 }

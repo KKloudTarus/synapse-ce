@@ -19,6 +19,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -247,7 +248,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		}
 		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: filepath.Dir(path), Path: path, Content: decodeManifestText(content), Root: targetRef})
 		if perr != nil {
-			return fmt.Errorf("parse %s: %w", path, perr)
+			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
 		for _, c := range pcomps {
 			id := sbom.ComponentID(c.Name, c.Version, c.PURL)
@@ -316,7 +317,10 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path != targetRef && SkipDir(d.Name()) {
+			if path == targetRef {
+				return fssecurity.CheckDirectorySearch(path)
+			}
+			if SkipDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -324,10 +328,7 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 		if !d.Type().IsRegular() {
 			return nil // cheap pre-filter from the cached dir entry (symlink/device/etc.)
 		}
-		parser, ok := r.byMarker[strings.ToLower(d.Name())]
-		if !ok {
-			parser, ok = r.pathParser(targetRef, path)
-		}
+		parser, ok := r.parserFor(relToTarget(targetRef, path))
 		if !ok {
 			return nil
 		}
@@ -344,7 +345,7 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 			return nil
 		}
 		if fi.Size() > maxManifestBytes {
-			return fmt.Errorf("%w: manifest %s is %d bytes (> %d cap)", shared.ErrValidation, path, fi.Size(), maxManifestBytes)
+			return fmt.Errorf("%w: manifest %s is %d bytes (> %d cap)", shared.ErrValidation, ports.DisplayPath(relToTarget(targetRef, path)), fi.Size(), maxManifestBytes)
 		}
 		if manifests++; manifests > maxManifests {
 			return fmt.Errorf("%w: target exceeds %d manifests; refusing to scan", shared.ErrValidation, maxManifests)
@@ -353,23 +354,24 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 	})
 }
 
-// relToTarget is path relative to the scan target for a report, or path itself when it does not sit under it.
+// relToTarget returns a workspace-relative diagnostic path. Never expose an outside path if a caller changes.
 func relToTarget(targetRef, path string) string {
 	rel, err := filepath.Rel(targetRef, path)
-	if err != nil {
-		return path
+	if err != nil || !filepath.IsLocal(rel) {
+		return "(unknown path)"
 	}
-	return rel
+	return filepath.ToSlash(rel)
 }
 
-// pathParser returns the parser that recognizes path by its location under the scan root, if any.
-func (r *Registry) pathParser(root, path string) (EcosystemParser, bool) {
-	if len(r.byPath) == 0 {
-		return nil, false
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return nil, false
+// MatchesPath reports whether the registry reads this workspace-relative path.
+func (r *Registry) MatchesPath(rel string) bool {
+	_, ok := r.parserFor(rel)
+	return ok
+}
+
+func (r *Registry) parserFor(rel string) (EcosystemParser, bool) {
+	if p, ok := r.byMarker[strings.ToLower(filepath.Base(rel))]; ok {
+		return p, true
 	}
 	rel = filepath.ToSlash(rel)
 	for _, p := range r.byPath {

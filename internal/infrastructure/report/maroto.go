@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johnfercher/maroto/v2"
 	"github.com/johnfercher/maroto/v2/pkg/components/text"
@@ -251,9 +252,10 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		if note == "" {
 			note = "Dependency versions resolved with confidence."
 		}
-		m.AddAutoRow(text.NewCol(12, note, props.Text{Size: 9, Color: gray()}))
-		for _, warning := range insight.CoverageWarnings {
-			m.AddAutoRow(text.NewCol(12, warning, props.Text{Size: 9, Color: gray()}))
+		if len(insight.CoverageWarnings) == 0 {
+			m.AddAutoRow(text.NewCol(12, pdfCoverageText(note), props.Text{Size: 9, Color: gray()}))
+		} else if err := addCoverageNotes(m, append([]string{note}, insight.CoverageWarnings...)); err != nil {
+			return nil, err
 		}
 		if outcomes := reportEngineOutcomes(insight.EngineOutcomes); len(outcomes) > 0 {
 			m.AddRow(5,
@@ -319,7 +321,63 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 var (
 	creationDateRe = regexp.MustCompile(`/CreationDate \((D:[^)]*)\)`)
 	modDateRe      = regexp.MustCompile(`/ModDate \(D:[^)]*\)`)
+	nonBMP         = regexp.MustCompile(`[\x{10000}-\x{10ffff}]`)
 )
+
+// gofpdf embeds a two-byte character map. Keep supplementary code points identifiable in
+// PDF text while leaving the original filename intact in storage and other formats.
+func pdfCoverageText(s string) string {
+	return nonBMP.ReplaceAllStringFunc(s, func(ch string) string {
+		r, _ := utf8.DecodeRuneInString(ch)
+		return fmt.Sprintf(`\U%08x`, r)
+	})
+}
+
+// addCoverageNotes lays out individual lines so a long path can wrap within the margins and a
+// long warning can continue on the next page. The font and units match the PDF renderer.
+func addCoverageNotes(m core.Maroto, notes []string) error {
+	const size = 9
+	cfg := m.GetCurrentConfig()
+	width := cfg.Dimensions.Width - cfg.Margins.Left - cfg.Margins.Right
+	font := gofpdf.New("P", "mm", "A4", "")
+	font.AddUTF8FontFromBytes(reportFontFamily, "", reportRegularFont)
+	font.SetFont(reportFontFamily, "", size)
+	if err := font.Error(); err != nil {
+		return fmt.Errorf("measure coverage text: %w", err)
+	}
+	style := props.Text{Size: size, Color: gray()}
+	for _, note := range notes {
+		note = pdfCoverageText(note)
+		start, lastSpace := 0, -1
+		var used float64
+		for i := 0; i < len(note); {
+			ch, n := utf8.DecodeRuneInString(note[i:])
+			glyphWidth := font.GetStringWidth(note[i : i+n])
+			if ch == '\n' || (i > start && used+glyphWidth > width) {
+				end := i
+				if ch != '\n' && lastSpace > start {
+					end = lastSpace
+				}
+				m.AddAutoRow(text.NewCol(12, note[start:end], style))
+				i = end
+				if i < len(note) && (note[i] == ' ' || note[i] == '\n') {
+					i++
+				}
+				start, lastSpace, used = i, -1, 0
+				continue
+			}
+			if ch == ' ' {
+				lastSpace = i
+			}
+			used += glyphWidth
+			i += n
+		}
+		if start < len(note) {
+			m.AddAutoRow(text.NewCol(12, note[start:], style))
+		}
+	}
+	return nil
+}
 
 // pinModDate copies the pinned /CreationDate onto /ModDate. maroto v2 only exposes
 // WithCreationDate; the underlying gofpdf fills /ModDate with the wall clock, which

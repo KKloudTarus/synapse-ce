@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,12 +150,13 @@ func TestRenderLongCompletenessWarningKeepsEngineTableBelowWarning(t *testing.T)
 }
 
 type pdfWord struct {
-	text string
-	page int
-	y    float64
+	text          string
+	page          int
+	y             float64
+	right, bottom float64
 }
 
-var wordRE = regexp.MustCompile(`<word xMin="[^"]+" yMin="([^"]+)" xMax="[^"]+" yMax="[^"]+">([^<]+)</word>`)
+var wordRE = regexp.MustCompile(`<word xMin="[^"]+" yMin="([^"]+)" xMax="([^"]+)" yMax="([^"]+)">([^<]+)</word>`)
 
 func pdfWordPositions(t *testing.T, pdftotext string, pdf []byte) []pdfWord {
 	t.Helper()
@@ -180,7 +182,15 @@ func pdfWordPositions(t *testing.T, pdftotext string, pdf []byte) []pdfWord {
 			if err != nil {
 				t.Fatalf("parse word y coordinate %q: %v", match[1], err)
 			}
-			words = append(words, pdfWord{text: string(match[2]), page: page + 1, y: y})
+			right, err := strconv.ParseFloat(string(match[2]), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bottom, err := strconv.ParseFloat(string(match[3]), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			words = append(words, pdfWord{text: string(match[4]), page: page + 1, y: y, right: right, bottom: bottom})
 		}
 	}
 	return words
@@ -215,5 +225,43 @@ func TestPDFPostureQualifiesMixedCurrentAndRetainedResults(t *testing.T) {
 	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), nil, insight, time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC), "v1")
 	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		t.Fatalf("render mixed PDF: err=%v prefix=%q", err, pdf[:min(8, len(pdf))])
+	}
+}
+
+func TestPDFWrapsUnreadablePathSuffixesAcrossPages(t *testing.T) {
+	pdftotext, err := exec.LookPath("pdftotext")
+	if err != nil {
+		t.Skip("pdftotext is not installed")
+	}
+	var paths []string
+	for n := range ports.MaxUnreadablePaths {
+		paths = append(paths, fmt.Sprintf("team/%s/suffix-%02d.go", strings.Repeat("W", 200), n))
+	}
+	insight := ports.ReportInsight{HasScan: true, CoverageWarnings: []string{"Unreadable files: " + strings.Join(paths, ", ") + "."},
+		EngineOutcomes: []scanrun.EngineOutcome{{Engine: "sast", Required: true, Execution: scanrun.EngineCompleted, Coverage: scanrun.CoveragePartial, Reason: scanrun.ReasonTruncated}},
+	}
+	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), nil, insight, time.Unix(0, 0), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := pdfWordPositions(t, pdftotext, pdf)
+	var text strings.Builder
+	for _, word := range words {
+		text.WriteString(word.text)
+		if strings.Contains(word.text, "WWW") || strings.Contains(word.text, "suffix-") {
+			// This renderer uses A4 with a 10mm margin. These bounds also detect text
+			// rendered across the footer without a page break.
+			if word.right > 569 || word.y < 25 || word.bottom > 817 {
+				t.Fatalf("path outside text area: %+v", word)
+			}
+		}
+	}
+	for _, p := range paths {
+		if !strings.Contains(text.String(), p) {
+			t.Errorf("PDF omitted %s", filepath.Base(p))
+		}
+	}
+	if !strings.Contains(text.String(), "ENGINE") || len(words) == 0 || words[len(words)-1].page < 2 {
+		t.Fatal("missing engine header after multipage warning")
 	}
 }

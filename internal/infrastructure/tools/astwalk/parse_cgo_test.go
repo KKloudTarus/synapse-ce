@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -168,5 +169,51 @@ func TestSwiftMetricsSpecialDeclarationsAndElse(t *testing.T) {
 		if metric.Cognitive != 2 {
 			t.Fatalf("Swift metric %q cognitive = %d, want 2 for if/else", name, metric.Cognitive)
 		}
+	}
+}
+
+func TestSidecarPassesReportUnreadableSubtree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	root := t.TempDir()
+	private := filepath.Join(root, "private")
+	writeFile(t, root, "ok.py", "def ok(): return 42")
+	writeFile(t, root, "private/hidden.py", "def hidden(): return 0")
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0o700) })
+	if _, err := os.ReadDir(private); err == nil {
+		t.Skip("process can list mode 000 directories")
+	}
+	ctx := context.Background()
+	functions, err := FunctionsFor(ctx, root)
+	if err != nil || !functions.Truncated || functions.Functions["Python"] != 1 {
+		t.Fatalf("functions=%+v, err=%v", functions, err)
+	}
+	metrics, err := MetricsFor(ctx, root)
+	if err != nil || !metrics.Truncated {
+		t.Fatalf("metrics=%+v, err=%v", metrics, err)
+	}
+	bugs, err := BugsFor(ctx, root)
+	if err != nil || !bugs.Truncated {
+		t.Fatalf("bugs=%+v, err=%v", bugs, err)
+	}
+	quality, err := QualityFor(ctx, root)
+	if err != nil || !quality.Truncated {
+		t.Fatalf("quality=%+v, err=%v", quality, err)
+	}
+	py, err := PythonFactsFor(ctx, root)
+	if err != nil || !py.Truncated || len(py.CoverageGaps) == 0 {
+		t.Fatalf("python facts=%+v, err=%v", py, err)
+	}
+	js, err := JsFactsFor(ctx, root)
+	if err != nil || !js.Truncated || len(js.CoverageGaps) == 0 {
+		t.Fatalf("JS facts=%+v, err=%v", js, err)
+	}
+	java, err := JavaFactsFor(ctx, root)
+	if err != nil || !java.Truncated || len(java.CoverageGaps) == 0 {
+		t.Fatalf("Java facts=%+v, err=%v", java, err)
 	}
 }

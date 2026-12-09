@@ -193,10 +193,14 @@ func (p *Provider) FunctionCounts(ctx context.Context, root string) (map[string]
 	}
 	var res struct {
 		Functions map[string]int `json:"functions"`
+		Truncated bool           `json:"truncated"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
 		return nil, false, fmt.Errorf("parse synapse-ast output: %w", err)
 	}
+	if res.Truncated {
+		return nil, true, nil
+	} // backend available, but no per-language total is known
 	return res.Functions, true, nil
 }
 
@@ -227,19 +231,20 @@ func (p *Provider) Complexity(ctx context.Context, root string) (measure.Complex
 
 // Bugs runs `synapse-ast bugs <root>` and returns the deterministic reliability defects. A sidecar built
 // without the tree-sitter backend (or an absent binary) maps to available=false so the caller degrades.
-func (p *Provider) Bugs(ctx context.Context, root string) ([]ports.BugFinding, bool, error) {
+func (p *Provider) Bugs(ctx context.Context, root string) (ports.BugReport, bool, error) {
 	if strings.TrimSpace(root) == "" {
-		return nil, false, nil
+		return ports.BugReport{}, false, nil
 	}
 	out, exit, err := p.run(ctx, "bugs", root)
 	if exit == exitUnavailable {
-		return nil, false, nil
+		return ports.BugReport{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return ports.BugReport{}, false, err
 	}
 	var wire struct {
-		Bugs []struct {
+		Truncated bool `json:"truncated"`
+		Bugs      []struct {
 			File    string `json:"file"`
 			Line    int    `json:"line"`
 			Rule    string `json:"rule"`
@@ -247,13 +252,13 @@ func (p *Provider) Bugs(ctx context.Context, root string) ([]ports.BugFinding, b
 		} `json:"bugs"`
 	}
 	if err := json.Unmarshal(out, &wire); err != nil {
-		return nil, false, fmt.Errorf("parse synapse-ast bugs: %w", err)
+		return ports.BugReport{}, false, fmt.Errorf("parse synapse-ast bugs: %w", err)
 	}
 	findings := make([]ports.BugFinding, 0, len(wire.Bugs))
 	for _, b := range wire.Bugs {
 		findings = append(findings, ports.BugFinding{Rule: b.Rule, Message: b.Message, File: b.File, Line: b.Line})
 	}
-	return findings, true, nil
+	return ports.BugReport{Findings: findings, Truncated: wire.Truncated}, true, nil
 }
 
 // Analyze runs `synapse-ast quality <root>` and returns language-aware structural findings. An absent or

@@ -44,7 +44,7 @@ const (
 func JsFactsFor(ctx context.Context, root string) (jsprogram.Document, error) {
 	doc := jsprogram.Document{SchemaVersion: jsprogram.SchemaVersion}
 	modules := map[string]bool{}
-	walkTruncated, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
+	walk, err := walkSourceWithIssues(ctx, root, func(rel, lang string, content []byte) {
 		grammar, ok := jsGrammarFor(rel, lang)
 		if !ok {
 			return
@@ -91,15 +91,15 @@ func JsFactsFor(ctx context.Context, root string) (jsprogram.Document, error) {
 		extractor.walk(rootNode, jsScope{id: moduleID, qualified: "", kind: jsprogram.SymbolModule})
 		extractor.emitLocalReexports(moduleID, modulePos)
 		extractor.markImportValueEscapes(rootNode, moduleID, modulePos)
-	}, func(issue sourceIssue) {
-		// The shared walker only reports issues for python-shaped files; a JS file that is oversized or
-		// unreadable is simply not visited. That is a coverage-recall limitation (a missed file), never a
-		// soundness one, so it needs no gap here.
-	})
+	}, nil)
 	if err != nil {
 		return jsprogram.Document{}, err
 	}
-	if walkTruncated {
+	if walk.unreadable {
+		doc.Truncated = true
+		doc.CoverageGaps = append(doc.CoverageGaps, jsprogram.CoverageGap{Kind: jsprogram.GapUnreadable, Detail: "unreadable_workspace_input"})
+	}
+	if walk.fileLimit {
 		doc.Truncated = true
 		doc.CoverageGaps = append(doc.CoverageGaps, jsprogram.CoverageGap{Kind: jsprogram.GapBudget, Detail: "file_budget"})
 	}

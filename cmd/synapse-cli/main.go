@@ -285,11 +285,11 @@ func printDoctorReport(rep doctor.Report) {
 		fmt.Println("    inventory truncated at the traversal limit")
 	}
 	if total := rep.Inventory.UnreadableTotal; total > 0 {
-		suffix := "ies"
+		suffix := "s"
 		if total == 1 {
-			suffix = "y"
+			suffix = ""
 		}
-		fmt.Printf("    %d unreadable director%s, not searched:", total, suffix)
+		fmt.Printf("    %d unreadable path%s:", total, suffix)
 		for _, p := range rep.Inventory.Unreadable {
 			fmt.Printf(" %s", printable(p))
 		}

@@ -90,7 +90,6 @@ type Scanner struct {
 	rules       []rule
 	allow       []*regexp.Regexp // global allow-list (placeholders, docs examples)
 	skipDirs    map[string]bool
-	skipExt     map[string]bool
 	openAndRead func(*os.Root, string, fs.FileInfo, int64) ([]byte, error)
 }
 
@@ -110,14 +109,23 @@ func New() *Scanner {
 			`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
 			`(?i)^(insert|todo|fixme)`,
 		}),
-		skipDirs: defaultSkipDirs,
-		// .zip/.gz/.tar/.jar/.war are NOT skipped: they are routed to the bounded archive scanner (archive.go).
-		skipExt: set(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf",
-			".class", ".exe", ".so", ".dll", ".dylib", ".woff", ".woff2",
-			".ttf", ".eot", ".mp4", ".mp3", ".mov", ".bin", ".wasm", ".lock", ".sum"),
+		skipDirs:    defaultSkipDirs,
 		openAndRead: openAndReadRegular,
 	}
 }
+
+// .zip/.gz/.tar/.jar/.war are NOT skipped: they are routed to the bounded archive scanner (archive.go).
+var defaultSkipExt = set(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf",
+	".class", ".exe", ".so", ".dll", ".dylib", ".woff", ".woff2",
+	".ttf", ".eot", ".mp4", ".mp3", ".mov", ".bin", ".wasm", ".lock", ".sum")
+
+// ReadsSize reports whether secret scanning attempts to open this candidate.
+func ReadsSize(path string, size int64) bool {
+	return size > 0 && (size <= maxFileBytes || archiveExts[strings.ToLower(filepath.Ext(path))])
+}
+
+// SkipFile reports whether the default scanner excludes a file by its extension.
+func SkipFile(path string) bool { return defaultSkipExt[strings.ToLower(filepath.Ext(path))] }
 
 // defaultSkipDirs are the directories the scanner never descends into below the scan root. It is never
 // modified.
@@ -373,7 +381,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 				report.Unreadable.Add(path)
 				return nil
 			}
-			if !info.Mode().IsRegular() || info.Size() == 0 {
+			if !info.Mode().IsRegular() || !ReadsSize(path, info.Size()) {
 				return nil
 			}
 			visited++
@@ -413,7 +421,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 			bytesRead += budget.bytes // charge decompressed bytes against the scan-wide budget
 			return nil
 		}
-		if s.skipExt[ext] {
+		if SkipFile(path) {
 			return nil
 		}
 		visited++
@@ -427,7 +435,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 			report.Unreadable.Add(path)
 			return nil
 		}
-		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxFileBytes {
+		if !info.Mode().IsRegular() || !ReadsSize(path, info.Size()) {
 			return nil
 		}
 		if len(report.Findings) >= limits.findings || info.Size() > limits.bytes-bytesRead {
