@@ -125,24 +125,20 @@ func (s *Service) SetCoverageReconciler(reconciler ports.CoverageReconciler) {
 	s.coverage = reconciler
 }
 
-// SetDetectionReconciler enables post-durability repair of detections that reference this telemetry.
-// The batches of one tenant share reconciliation passes: see detectionReconcileRuns.
-func (s *Service) SetDetectionReconciler(reconciler ports.PendingDetectionReconciler) {
+// SetDetectionReconciler enables background repair after durable telemetry arrives. The service's
+// lifetime context cancels active passes on shutdown.
+func (s *Service) SetDetectionReconciler(lifetime context.Context, reconciler ports.PendingDetectionReconciler) {
 	if reconciler == nil {
 		s.detections = nil
 		return
 	}
-	s.detections = newDetectionReconcileRuns(reconciler)
+	s.detections = newDetectionReconcileRuns(lifetime, reconciler)
 }
 
-func (s *Service) reconcilePendingDetections(ctx context.Context) error {
-	if s.detections == nil {
-		return nil
+func (s *Service) scheduleDetectionRepair(ctx context.Context) {
+	if s.detections != nil {
+		s.detections.schedule(ctx)
 	}
-	if _, err := s.detections.reconcile(ctx); err != nil {
-		return fmt.Errorf("reconcile pending detections: %w", err)
-	}
-	return nil
 }
 
 func (s *Service) reconcileCoverage(
@@ -355,9 +351,7 @@ func (s *Service) Ingest(ctx context.Context, authAgentID shared.ID, req IngestR
 			if err := s.reconcileTelemetryCoverage(ctx, m, assetID); err != nil {
 				return IngestResult{}, fmt.Errorf("reconcile telemetry coverage after duplicate: %w", err)
 			}
-			if err := s.reconcilePendingDetections(ctx); err != nil {
-				return IngestResult{}, err
-			}
+			s.scheduleDetectionRepair(ctx)
 			if err := s.record(ctx, authAgentID, m, "fleet.telemetry.ingest", telemetryBatchGapOpen(m), now); err != nil {
 				return IngestResult{}, err
 			}
@@ -384,9 +378,7 @@ func (s *Service) Ingest(ctx context.Context, authAgentID shared.ID, req IngestR
 		if err := s.reconcileTelemetryCoverage(ctx, m, assetID); err != nil {
 			return IngestResult{}, fmt.Errorf("reconcile telemetry coverage: %w", err)
 		}
-		if err := s.reconcilePendingDetections(ctx); err != nil {
-			return IngestResult{}, err
-		}
+		s.scheduleDetectionRepair(ctx)
 		if err := s.record(ctx, authAgentID, m, "fleet.telemetry.ingest", telemetryBatchGapOpen(m), now); err != nil {
 			return IngestResult{}, err
 		}

@@ -3400,9 +3400,6 @@ func main() {
 			}
 			detectSvc, detectionRunner = ledger.Service, ledger.Runner
 			router.SetFleetDetectionIngest(detectSvc)
-			if telemetrySvc != nil {
-				telemetrySvc.SetDetectionReconciler(detectSvc)
-			}
 			// Data governance (#635): legal hold, subject-access export and on-demand erasure over the
 			// detection projection this ledger owns. All three existed down to the migration and the
 			// dashboard tab, and no composition root ever built them, so the Data Governance tab could
@@ -3829,6 +3826,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if telemetrySvc != nil && detectSvc != nil {
+		telemetrySvc.SetDetectionReconciler(ctx, detectSvc)
+	}
 	if developmentTicketRunner != nil {
 		// topology: id=loop:ticket-runner-dev
 		go developmentTicketRunner.Run(ctx)
