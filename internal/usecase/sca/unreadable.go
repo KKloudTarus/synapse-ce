@@ -25,9 +25,10 @@ func newUnreadableCoverage(pass string, paths ports.UnreadablePaths) UnreadableC
 }
 
 const (
-	inventoryGapEffect = "manifests there were not inventoried and the component list is a lower bound"
-	secretGapEffect    = "files there were not searched for secrets"
-	configGapEffect    = "configuration there was not evaluated and its findings are a lower bound"
+	unreadableInventoryNote = "Some paths could not be read and dependency inventory coverage is partial."
+	inventoryGapEffect      = "manifests there were not inventoried and the component list is a lower bound"
+	secretGapEffect         = "files there were not searched for secrets"
+	configGapEffect         = "configuration there was not evaluated and its findings are a lower bound"
 )
 
 var unreadablePasses = [...]struct{ pass, engine, effect string }{
@@ -71,6 +72,15 @@ func generatedUnreadableWarning(warning string) bool {
 		}
 	}
 	return false
+}
+
+// Older summaries included filenames. Delimiters in those names are indistinguishable
+// from the surrounding prose. Export paths only from the independently normalized structure.
+func reportCompletenessNote(note string) string {
+	if strings.Contains(note, " path(s) below the scan root,") {
+		return unreadableInventoryNote
+	}
+	return note
 }
 
 func hasUnreadablePass(gaps []UnreadableCoverage, pass string) bool {

@@ -62,11 +62,16 @@ func formatDisplayPath(s string) string {
 			}
 			return r
 		}, s)
-		if privacy.ScrubSecretPatterns(probe) != probe {
+		if strings.Contains(privacy.ScrubSecretPatterns(probe), privacy.RedactionPlaceholder) {
 			return "(path withheld)"
 		}
 	}
 	s = privacy.ScrubSecretPatterns(s)
+	// A filename has no field boundary after an assignment. A suffix can be the rest of a
+	// passphrase, including in historical names that already contain a redaction marker.
+	if _, tail, found := strings.Cut(s, privacy.RedactionPlaceholder); found && tail != "" {
+		return "(path withheld)"
+	}
 	if quotePath(s) {
 		encoded := strconv.Quote(s)
 		if len(encoded) <= maxUnreadablePathBytes || len(encoded) <= maxUnreadablePathBytes+3 && strings.HasSuffix(s, "...") {

@@ -107,3 +107,22 @@ func TestConfigClassificationIgnoresCheckoutName(t *testing.T) {
 		t.Fatalf("nginx finding paths %q", files)
 	}
 }
+
+func TestNginxDirectoryScanRoot(t *testing.T) {
+	for _, name := range []string{"sites-enabled", "sites-available", "conf.d", "nginx"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), name)
+			writeTree(t, root, map[string]string{"example": "server {\n ssl_protocols TLSv1;\n}\n"})
+			t.Chdir(root)
+			report, err := New().ScanConfigsReport(t.Context(), ".")
+			if err != nil || len(report.Findings) == 0 || report.Findings[0].File != "example" {
+				t.Fatalf("extensionless site: findings=%v err=%v", report.Findings, err)
+			}
+			makeUnreadable(t, filepath.Join(root, "example"))
+			report, err = New().ScanConfigsReport(t.Context(), root)
+			if err != nil || !slices.Equal(report.Unreadable.Paths, []string{"example"}) {
+				t.Fatalf("unreadable extensionless site: gap=%+v err=%v", report.Unreadable, err)
+			}
+		})
+	}
+}

@@ -252,7 +252,9 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		if note == "" {
 			note = "Dependency versions resolved with confidence."
 		}
-		if err := addCoverageNotes(m, append([]string{note}, insight.CoverageWarnings...)); err != nil {
+		if len(insight.CoverageWarnings) == 0 {
+			m.AddAutoRow(text.NewCol(12, pdfCoverageText(note), props.Text{Size: 9, Color: gray()}))
+		} else if err := addCoverageNotes(m, append([]string{note}, insight.CoverageWarnings...)); err != nil {
 			return nil, err
 		}
 		if outcomes := reportEngineOutcomes(insight.EngineOutcomes); len(outcomes) > 0 {
@@ -319,7 +321,17 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 var (
 	creationDateRe = regexp.MustCompile(`/CreationDate \((D:[^)]*)\)`)
 	modDateRe      = regexp.MustCompile(`/ModDate \(D:[^)]*\)`)
+	nonBMP         = regexp.MustCompile(`[\x{10000}-\x{10ffff}]`)
 )
+
+// gofpdf embeds a two-byte character map. Keep supplementary code points identifiable in
+// PDF text while leaving the original filename intact in storage and other formats.
+func pdfCoverageText(s string) string {
+	return nonBMP.ReplaceAllStringFunc(s, func(ch string) string {
+		r, _ := utf8.DecodeRuneInString(ch)
+		return fmt.Sprintf(`\U%08x`, r)
+	})
+}
 
 // addCoverageNotes lays out individual lines so a long path can wrap within the margins and a
 // long warning can continue on the next page. The font and units match the PDF renderer.
@@ -335,6 +347,7 @@ func addCoverageNotes(m core.Maroto, notes []string) error {
 	}
 	style := props.Text{Size: size, Color: gray()}
 	for _, note := range notes {
+		note = pdfCoverageText(note)
 		start, lastSpace := 0, -1
 		var used float64
 		for i := 0; i < len(note); {

@@ -296,9 +296,10 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 	svc := newSvc(engagements, clock, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
 	svc.results = memory.NewScanResultStore()
 	var gap ports.UnreadablePaths
-	const path = "ops/blocked-file"
+	const path = "ops/blocked-\U0001f680-file"
 	const secret = "synthetic-sensitive-value"
 	gap.Add(path)
+	gap.Add("ops/token=public " + secret + "/more")
 	gap.Add(`ops/token="synthetic-sensitive-value with spaces"/config`)
 	gap.Add(`ops/{"nested":[{"token":"synthetic-sensitive-value with spaces"}]}/config`)
 	svc.SetSecretScanner(reportingSecrets{report: ports.SecretScanReport{Unreadable: gap}})
@@ -315,7 +316,9 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 	for _, format := range []string{reportuc.FormatHTML, reportuc.FormatDOCX, "pdf"} {
 		t.Run(format, func(t *testing.T) {
 			var body []byte
+			wantPath := path
 			if format == "pdf" {
+				wantPath = `ops/blocked-\U0001f680-file`
 				data, _, err := docs.Generate(ctx, shared.DefaultTenant, "e1")
 				if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) {
 					t.Fatalf("PDF: %v", err)
@@ -350,7 +353,7 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 			if bytes.Contains(body, []byte(secret)) {
 				t.Fatalf("%s leaked a quoted credential", format)
 			}
-			if !bytes.Contains(body, []byte(path)) {
+			if !bytes.Contains(body, []byte(wantPath)) {
 				t.Fatalf("%s omitted the unreadable path", format)
 			}
 		})

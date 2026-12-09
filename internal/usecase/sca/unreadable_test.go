@@ -202,8 +202,8 @@ func TestUnreadableInventoryKeepsComponentsAndIsPartial(t *testing.T) {
 	if result.SBOM == nil || len(result.SBOM.Components) != 1 || result.SBOM.Components[0].Name != "django" {
 		t.Fatalf("the readable component must be kept: %+v", result.SBOM)
 	}
-	if result.Completeness.Confident {
-		t.Fatalf("an inventory that missed paths must not be confident: %+v", result.Completeness)
+	if result.Completeness.Confident || !strings.Contains(result.Completeness.Warning, unreadableInventoryNote) || strings.Contains(result.Completeness.Warning, "k8s/private") {
+		t.Fatalf("inventory summary must state the gap, keeping paths in structured warnings: %+v", result.Completeness)
 	}
 	warned := warningContaining(result.SourceWarnings, "the dependency inventory could not read 3 path(s)")
 	if !strings.Contains(warned, "k8s/private, src/private, and 1 more") {
@@ -399,6 +399,8 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 	previous := ScanResult{Findings: []finding.Finding{{ID: "retained", DedupKey: "sast:retained", Kind: finding.KindSAST}},
 		UnreadableCoverage: []UnreadableCoverage{
 			{Pass: "secrets", UnreadablePaths: ports.UnreadablePaths{Total: 3, Paths: []string{"src/secret-input.py", `{"outer":{"token":"private sample"}}`, "/private/cache-root"}}},
+			{Pass: "inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"obsolete-inventory-path"}}},
+			{Pass: "image_inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"image/etc/manifest"}}},
 			{Pass: "unknown-pass", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"unknown-private-name"}}},
 		},
 		CodeQuality: &codequality.Report{Truncated: true, Unreadable: ports.UnreadablePaths{Total: 2, Paths: []string{"src/quality-input.go", `configs/{"api_key":"private sample"}/f`}}},
@@ -436,12 +438,12 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, output := range []string{string(stored), strings.Join(result.SourceWarnings, "\n"), strings.Join(insight.CoverageWarnings, "\n")} {
-			for _, private := range []string{"stale-raw-name", "obsolete-raw-name", "unproven-path", "unknown-private-name", "private sample", "/private/cache-root"} {
+			for _, private := range []string{"obsolete-inventory-path", "stale-raw-name", "obsolete-raw-name", "unproven-path", "unknown-private-name", "private sample", "/private/cache-root"} {
 				if strings.Contains(output, private) {
 					t.Fatalf("rescan %d retained private field %q", i, private)
 				}
 			}
-			for _, relative := range []string{"src/secret-input.py", "src/quality-input.go"} {
+			for _, relative := range []string{"src/secret-input.py", "src/quality-input.go", "image/etc/manifest"} {
 				if !strings.Contains(output, relative) {
 					t.Fatalf("rescan %d lost %q", i, relative)
 				}
@@ -452,5 +454,50 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 				t.Fatalf("rescan %d: %q occurs %d times", i, warning, n)
 			}
 		}
+	}
+
+	// Selecting code quality refreshes only that pass. A later image inventory also replaces
+	// its previously retained gap, independently of the workspace inventory.
+	svc.SetCodeQuality(&countingCodeQuality{})
+	req := ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}
+	result, err := svc.ScanWithOptions(ctx, "operator", "e1", req, ScanOptions{Mode: ScanModeLicenses, CodeQuality: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasUnreadablePass(result.UnreadableCoverage, "code_quality") || !hasUnreadablePass(result.UnreadableCoverage, "image_inventory") {
+		t.Fatalf("after code quality ran: %+v", result.UnreadableCoverage)
+	}
+	svc.acquirer = &fakeAcquirer{dir: t.TempDir(), rootfs: t.TempDir(), image: &sbom.ImageInfo{}}
+	svc.sbomGen = rootfsGap{}
+	result, err = svc.ScanWithOptions(ctx, "operator", "e1", req, ScanOptions{Mode: ScanModeLicenses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.UnreadableCoverage) != 1 || result.UnreadableCoverage[0].Pass != "secrets" {
+		t.Fatalf("after image inventory ran: %+v", result.UnreadableCoverage)
+	}
+}
+
+func TestReportRebuildsHistoricalInventoryNoteWithoutExposingPath(t *testing.T) {
+	// Older scans copied the rendered path list into their summary as well as their warning list.
+	old := UnreadableCoverage{Pass: "inventory", UnreadablePaths: ports.UnreadablePaths{
+		Total: 1, Paths: []string{"config/token=[redacted] private tail; still private"},
+	}}
+	result := ScanResult{
+		Completeness:   ports.Completeness{Warning: "Some packages unresolved; " + old.warning()},
+		SourceWarnings: []string{old.warning()}, UnreadableCoverage: []UnreadableCoverage{old},
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := Service{results: staticScanResultStore{data: raw}}
+	insight, err := svc.ReportInsight(t.Context(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(insight.CompletenessNote, "private") || insight.CompletenessNote != unreadableInventoryNote ||
+		len(insight.CoverageWarnings) != 1 || !strings.Contains(insight.CoverageWarnings[0], "(path withheld)") {
+		t.Fatalf("note=%q warnings=%q", insight.CompletenessNote, insight.CoverageWarnings)
 	}
 }

@@ -3693,6 +3693,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// assembled further down.
 	var inventoryWarnings []string
 	var inventoryGaps []UnreadableCoverage
+	// A license-only rescan can retain findings from passes it did not run. A successful
+	// inventory replaces the workspace gap even on a cache hit: partial inventories are never cached.
+	var refreshedPasses []string
+	if sbomGenErr == nil {
+		refreshedPasses = append(refreshedPasses, "inventory")
+	}
 	// inventoryUnreadable is set when the SBOM producer skipped a directory or manifest it could not read. It
 	// keeps the components it did read, so the inventory is partial (analysis_incomplete, the reason an
 	// unreadable image root-filesystem entry already gives) rather than failed.
@@ -3701,7 +3707,6 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		inventoryUnreadable, inventoryPassIncomplete = true, true
 		coverage := newUnreadableCoverage("inventory", gap)
 		inventoryGaps = append(inventoryGaps, coverage)
-		inventoryWarnings = append(inventoryWarnings, coverage.warning())
 	}
 	if s.osPkgCataloger != nil && ws.RootFS != "" {
 		before := countComponents(doc)
@@ -3789,13 +3794,13 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			trace.fail(step, rerr)
 			inventoryPassIncomplete = true
 		} else if rootDoc != nil {
+			refreshedPasses = append(refreshedPasses, "image_inventory")
 			added := mergeComponents(doc, rootDoc.Components)
 			doc.Dependencies = mergeDependencies(doc.Dependencies, rootDoc.Dependencies)
 			if gap := sbomUnreadable(rootDoc); gap.Total > 0 {
 				inventoryUnreadable, inventoryPassIncomplete = true, true
 				coverage := newUnreadableCoverage("image_inventory", gap)
 				inventoryGaps = append(inventoryGaps, coverage)
-				inventoryWarnings = append(inventoryWarnings, coverage.warning())
 			}
 			trace.succeed(step, "Rootfs manifest cataloging completed", map[string]int{"components_before": before, "components": countComponents(doc), "manifests_added": added})
 		}
@@ -4195,6 +4200,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	grypeDB := ""
 	var sourceWarnings []string
 	sourceWarnings = append(sourceWarnings, inventoryWarnings...)
+	for _, gap := range inventoryGaps {
+		sourceWarnings = append(sourceWarnings, gap.warning())
+	}
 	// A build-system resolver that ERRORED (vs "not this ecosystem") leaves the transitive tree
 	// uncaptured. The scan is already flagged INCOMPLETE, but surface WHY so the operator can act
 	// (e.g. unreachable private repo, missing mvn, un-resolvable parent POM) instead of guessing.
@@ -4334,6 +4342,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	osCoverageIncomplete := applyOSCoverageCompleteness(&result.Completeness, osUnsupportedDistro, osDistroUnresolved)
 	if inventoryPassIncomplete {
 		result.Completeness.Confident = false
+		if inventoryUnreadable {
+			inventoryWarnings = append(inventoryWarnings, unreadableInventoryNote)
+		}
 		inventoryGap := strings.Join(inventoryWarnings, "; ")
 		if inventoryGap == "" {
 			inventoryGap = "image inventory cataloging was incomplete; package coverage is not exhaustive"
@@ -4751,7 +4762,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			default:
 				result.completeEngine("code_quality")
 			}
-			if qerr == nil && report.Unreadable.Total > 0 {
+			if qerr == nil {
+				refreshedPasses = append(refreshedPasses, "code_quality")
 				report.Unreadable = result.noteUnreadable("code_quality", report.Unreadable)
 			}
 			result.CodeQuality = &report
@@ -5064,7 +5076,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if previousData, loadErr := s.results.LatestResult(ctx, engagementID); loadErr == nil {
 			var previous ScanResult
 			if json.Unmarshal(previousData, &previous) == nil {
-				mergeCachedScanResult(result, previous, opts)
+				mergeCachedScanResult(result, previous, opts, refreshedPasses...)
 			}
 		}
 	}
@@ -5281,7 +5293,7 @@ func unavailableSourceCapabilities(reason projectanalysis.UnavailableReason) pro
 	}
 }
 
-func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOptions) {
+func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOptions, refreshedPasses ...string) {
 	if current == nil || opts.Mode == ScanModeFull {
 		return
 	}
@@ -5317,7 +5329,7 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 	current.IncludesPreviousResults = true
 	current.ScanMode = ScanModeFull
 	current.refreshEngineCoverage()
-	mergeCachedAnnotations(current, previous, preservedVulnerabilities)
+	mergeCachedAnnotations(current, previous, preservedVulnerabilities, refreshedPasses)
 }
 
 // engineOutcomePlan records the capabilities selected for this execution before
@@ -5780,7 +5792,7 @@ func cloneAnalysisCoverage(items []ports.AnalysisCoverage) []ports.AnalysisCover
 	return out
 }
 
-func mergeCachedAnnotations(current *ScanResult, previous ScanResult, preservePrevious bool) {
+func mergeCachedAnnotations(current *ScanResult, previous ScanResult, preservePrevious bool, refreshedPasses []string) {
 	keys := make(map[string]struct{}, len(current.Findings))
 	for _, item := range current.Findings {
 		keys[item.DedupKey] = struct{}{}
@@ -5797,7 +5809,7 @@ func mergeCachedAnnotations(current *ScanResult, previous ScanResult, preservePr
 		priorWarnings := slices.DeleteFunc(slices.Clone(previous.SourceWarnings), generatedUnreadableWarning)
 		current.SourceWarnings = mergeStrings(current.SourceWarnings, priorWarnings)
 		for _, gap := range previous.storedUnreadableCoverage() {
-			if !hasUnreadablePass(current.UnreadableCoverage, gap.Pass) {
+			if !slices.Contains(refreshedPasses, gap.Pass) && !hasUnreadablePass(current.UnreadableCoverage, gap.Pass) {
 				current.noteUnreadable(gap.Pass, gap.UnreadablePaths)
 			}
 		}
@@ -6652,7 +6664,7 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 			LicenseUnknown:          res.LicenseCoverage.Unknown,
 			LicensePct:              res.LicenseCoverage.Pct,
 			Confident:               res.Completeness.Confident,
-			CompletenessNote:        res.Completeness.Warning,
+			CompletenessNote:        reportCompletenessNote(res.Completeness.Warning),
 			CoverageWarnings:        reportCoverageWarnings(res.SourceWarnings, res.storedUnreadableCoverage()),
 			EngineOutcomes:          scanrun.CloneEngineOutcomes(res.EngineOutcomes),
 			EngineCoverage:          coverage,

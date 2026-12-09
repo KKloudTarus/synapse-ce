@@ -114,3 +114,32 @@ func TestWalkContentRequiresExactlyTheWalkSize(t *testing.T) {
 		}
 	}
 }
+
+func TestWalkSourceIgnoresUnreadableExcludedNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission modes")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, ".settings.py")
+	if err := os.WriteFile(path, []byte("hidden = 1"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("process can read mode 000 files")
+	}
+	if err := os.WriteFile(filepath.Join(root, "ok.py"), []byte("value = 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vendor := filepath.Join(root, "bower_components")
+	if err := os.Mkdir(vendor, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(vendor, 0o700) })
+	var visited []string
+	coverage, err := walkSourceWithIssues(t.Context(), root, func(rel, _ string, _ []byte) { visited = append(visited, rel) }, func(issue sourceIssue) {
+		t.Errorf("reported excluded file: %+v", issue)
+	})
+	if err != nil || coverage != (walkCoverage{}) || len(visited) != 1 || visited[0] != "ok.py" {
+		t.Fatalf("visited=%q coverage=%+v err=%v", visited, coverage, err)
+	}
+}

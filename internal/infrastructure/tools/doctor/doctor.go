@@ -341,10 +341,10 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		}
 		name := strings.ToLower(filepath.Base(rel))
 		display := ports.DisplayPath(rel)
-		if isDir || markers[name] != "" || name == "bun.lockb" || reg.MatchesPath(rel) {
+		if readsDir(dir, ownsbom.SkipDir) && (isDir || markers[name] != "" || name == "bun.lockb" || reg.MatchesPath(rel)) {
 			unreadableSCA.add(display)
 		}
-		if misconfigReads(dir) && (isDir || misconfig.ReadsFile(rel) && (info == nil || misconfig.ReadsSize(info.Size()) || misconfig.IsHelmChartRoot(rel))) {
+		if misconfigReads(dir) && (isDir || misconfig.ReadsFile(root, rel) && (info == nil || misconfig.ReadsSize(info.Size()) || misconfig.IsHelmChartRoot(rel))) {
 			unreadableRender.add(display)
 		}
 		if readsDir(dir, sast.SkipDir) && (isDir || !sast.SkipFile(rel) && (info == nil || sast.ReadsSize(rel, info.Size()))) {
@@ -393,7 +393,8 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				return nil
 			}
 			if d.IsDir() {
-				if path != root && ownsbom.SkipDir(d.Name()) {
+				if path != root && !readsDir(rel, ownsbom.SkipDir) && !misconfigReads(rel) &&
+					!readsDir(rel, sast.SkipDir) && !readsDir(rel, secretscan.SkipDir) && !readsDir(rel, codeanalysis.SkipDir) {
 					return filepath.SkipDir
 				}
 				if path != root && !buildOutput && buildOutputDir(d.Name()) {
@@ -440,6 +441,9 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				if lang := languageFor(name); lang != "" {
 					langs[lang]++
 				}
+			}
+			if !readsDir(filepath.Dir(rel), ownsbom.SkipDir) {
+				return nil
 			}
 			switch lower {
 			case "bun.lockb":
@@ -581,18 +585,16 @@ func buildOutputDir(name string) bool {
 }
 
 // misconfigReads reports whether the misconfig scanner reads files in dir, a directory relative to the scan
-// root: it skips a directory by name at any depth below the root. Doctor prunes ownsbom.SkipDir before
-// this applies, so .vscode, .hg and .svn, which the scanner reads, are never searched; they hold no charts.
+// root: it skips a directory by name at any depth below the root.
 func misconfigReads(dir string) bool { return readsDir(dir, misconfig.SkipDir) }
 
 // readsDir reports whether a scanner that skips the directory names skip matches, at any depth below the scan
-// root, reads files in dir, a directory relative to that root. Doctor prunes ownsbom.SkipDir first, so it never
-// sees an unreadable directory under .vscode, .hg or .svn, which the SAST and secret scanners read.
+// root, reads files in dir, a directory relative to that root.
 func readsDir(dir string, skip func(string) bool) bool {
 	if dir == "." || dir == "" {
 		return true
 	}
-	for _, segment := range strings.Split(filepath.ToSlash(dir), "/") {
+	for segment := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
 		if skip(segment) {
 			return false
 		}

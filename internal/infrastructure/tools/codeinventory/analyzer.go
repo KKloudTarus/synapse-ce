@@ -72,17 +72,27 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 	}
 	byLang := map[string]measure.LanguageInventory{}
 	var fileFacts []measure.FileInventory
-	brokenFuncs := map[string]bool{} // a parser-supported language with an unparseable file: count is unreliable
+	brokenFuncs := map[string]bool{} // unreadable or unparseable file in a known language
+	var incompleteWalk bool
 	files := 0
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable entries; don't abort the whole inventory
+			if path == root {
+				return err
+			}
+			incompleteWalk = true
+			return nil // keep inventory facts from readable files
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		relPath, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relPath = filepath.ToSlash(relPath)
 		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] {
+			if path != root && (skipDirs[d.Name()] || enry.IsVendor(relPath+"/")) {
 				return fs.SkipDir
 			}
 			return nil
@@ -91,14 +101,23 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 			return nil
 		}
 		if files++; files > maxFiles {
+			incompleteWalk = true
 			return io.EOF // stop the walk; bounded
 		}
-		content, ok := readBounded(path)
-		if !ok {
+		if enry.IsVendor(relPath) || enry.IsDotFile(relPath) {
 			return nil
 		}
 		base := filepath.Base(path)
-		if enry.IsVendor(path) || enry.IsDotFile(path) || enry.IsGenerated(path, content) || enry.IsBinary(content) {
+		content, err := readBounded(path)
+		if err != nil {
+			if lang, known := enry.GetLanguageByExtension(base); known {
+				brokenFuncs[lang] = true
+			} else {
+				incompleteWalk = true
+			}
+			return nil
+		}
+		if content == nil || enry.IsGenerated(path, content) || enry.IsBinary(content) {
 			return nil
 		}
 		lang := enry.GetLanguage(base, content)
@@ -129,13 +148,6 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 		}
 		byLang[lang] = li
 
-		relPath := path
-		if strings.HasPrefix(path, root) {
-			relPath = strings.TrimPrefix(path, root)
-			relPath = strings.TrimPrefix(relPath, string(filepath.Separator))
-		}
-		relPath = strings.ReplaceAll(relPath, "\\", "/")
-
 		fileFact := measure.FileInventory{
 			Path:         relPath,
 			Language:     lang,
@@ -155,13 +167,6 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 	})
 	if walkErr != nil && walkErr != io.EOF {
 		return measure.Inventory{}, walkErr
-	}
-	// Downgrade any language with an unparseable file to "not counted", so a reported count is never a
-	// silent undercount (the doc promise: an accurate count, or FunctionsKnown=false).
-	for lang := range brokenFuncs {
-		li := byLang[lang]
-		li.FunctionsKnown = false
-		byLang[lang] = li
 	}
 	// If an AST provider (the synapse-ast sidecar) is wired and available, fill accurate function counts
 	// for the languages it parses (e.g. Python/JavaScript/Java) – only for languages already present in
@@ -185,21 +190,28 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 			// Per-file functions for non-Go languages will remain 0 / FunctionsKnown=false.
 		}
 	}
+	// Per-file counts remain valid. An unreadable subtree can contain any language, so
+	// an aggregate from the partial walk is only a lower bound.
+	for lang, li := range byLang {
+		if incompleteWalk || brokenFuncs[lang] {
+			li.FunctionsKnown = false
+			byLang[lang] = li
+		}
+	}
 	return measure.NewInventory(byLang, fileFacts...), nil
 }
 
 // readBounded reads up to maxFileBytes of a regular file via Lstat (never follows a symlink out of the
-// tree). ok=false on any miss (irregular, oversized, unreadable).
-func readBounded(path string) ([]byte, bool) {
+// tree). A nil slice without an error means the file is deliberately excluded.
+func readBounded(path string) ([]byte, error) {
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
-		return nil, false
-	}
-	b, err := os.ReadFile(path) // #nosec G304 -- regular file, size-capped via Lstat above, under the walked root
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return b, true
+	if !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
+		return nil, nil
+	}
+	return os.ReadFile(path) // #nosec G304 -- regular file, size-capped via Lstat above, under the walked root
 }
 
 // commentSyntax describes a language's line- and block-comment delimiters for line classification.

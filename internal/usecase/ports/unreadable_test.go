@@ -19,6 +19,8 @@ func TestDisplayPath(t *testing.T) {
 		{"UNC", "\\\\server\\share", "(path withheld)"},
 		{"traversal", "build/../private", "(path withheld)"},
 		{"credential", "src/token=internal-only", "src/token=[redacted]"},
+		{"multiword credential", "config/token=first second part/file", "(path withheld)"},
+		{"legacy partial redaction", "config/token=[redacted] second part/file", "(path withheld)"},
 		{"unicode name stays readable", "src/données", "src/données"},
 		{"newline cannot forge a report line", "src/a\nsynapse-cli: engine coverage complete", `"src/a\nsynapse-cli: engine coverage complete"`},
 		{"escape sequence is quoted", "src/\x1b[2Jx", `"src/\x1b[2Jx"`},

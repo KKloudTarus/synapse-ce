@@ -200,8 +200,8 @@ partial, or unavailable.
 Misconfig readiness checks for Helm charts and Kustomize inputs where the misconfig scanner
 reads them. It skips the same directories: `.git`, `node_modules`, `vendor`, `.idea`, `.venv`,
 `venv`, `bin` and the build output the scanner skips (`dist`, `build`, `target`, `.gradle`,
-`__pycache__`). It still looks in `coverage` and `.next`. It does not look in `.vscode`, `.hg`
-or `.svn`, where the scanner still renders a Helm chart. A missing or unusable CLI-host renderer is reported as partial. Discovery alone
+`__pycache__`). It looks in `coverage`, `.next`, `.vscode`, `.hg` and `.svn` for render inputs.
+A missing or unusable CLI-host renderer makes readiness partial. Discovery alone
 does not imply readiness: a required renderer's bounded version command must succeed.
 An inventory truncated before it reached every directory the scanner reads is also partial,
 because it may omit render inputs. Truncation inside build output the scanner skips leaves
@@ -221,7 +221,8 @@ Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gra
   `unreadable_total` in `--json`). A directory that cannot be searched hides its entire subtree.
   Each affected scanner shows partial readiness. An unreadable dependency marker under
   `dist` affects SCA, while an unreadable Python source file usually affects SAST, secrets
-  and code quality. Doctor skips `.vscode`, `.hg` and `.svn`. The target directory itself
+  and code quality. In `.vscode`, `.hg` and `.svn`, doctor checks the files the SAST, secret
+  and misconfig scanners read. The target directory itself
   must be readable and searchable. See [Paths the scan cannot read](#paths-the-scan-cannot-read).
 
 Plain manifests and native Terraform do not require those renderers. This is a local prerequisite check,

@@ -195,3 +195,24 @@ func TestInventoryDeterministicSort(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryGoFunctionCountOnUnreadableTree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "vendor", "workspace")
+	write(t, root, "ok.go", "package a\nfunc F() {}\n")
+	private := filepath.Join(root, "private")
+	if err := os.Mkdir(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0o700) })
+	if _, err := os.ReadDir(private); err == nil {
+		t.Skip("process can list mode 000 directories")
+	}
+	inv, err := New().Inventory(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goInv := byLang(inv)["Go"]
+	if goInv.FunctionsKnown || goInv.Functions != 1 || len(inv.Files) != 1 || !inv.Files[0].FunctionsKnown {
+		t.Fatalf("aggregate and file counts: %+v, %+v", goInv, inv.Files)
+	}
+}

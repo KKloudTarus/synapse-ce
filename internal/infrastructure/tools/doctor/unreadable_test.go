@@ -248,6 +248,7 @@ func TestProbeUnreadableDirectoryLeavesPartialEveryScannerThatReadsIt(t *testing
 		{dir: "bin/private", sast: true, codeQuality: true},
 		{dir: ".terraform/private", sast: true, misconfig: true, codeQuality: true},
 		{dir: ".tox/private", secret: true, misconfig: true},
+		{dir: ".vscode/private", sast: true, secret: true, misconfig: true},
 		{dir: "third_party/private", secret: true, misconfig: true, codeQuality: true},
 		{dir: "src/bin/private", sast: true, codeQuality: true},
 		{dir: "pkg/x/third_party/y", secret: true, misconfig: true, codeQuality: true},
@@ -328,6 +329,7 @@ func TestProbeReadabilityUsesTheFilesEachScannerReads(t *testing.T) {
 	}{
 		{"src/locked.py", "data", []string{"sast", "secret", "code-quality"}},
 		{"infra/locked.yaml", "data", []string{"sast", "secret", "code-quality", "misconfig"}},
+		{".vscode/package-lock.json", "data", []string{"sast", "secret", "misconfig"}},
 		{"dist/package-lock.json", "data", []string{"sca"}},
 		{"dist/locked.txt", "data", nil},
 		{"infra/empty.yaml", "", []string{"code-quality"}},
@@ -389,5 +391,27 @@ func TestProbeRejectsSymlinkToDirectoryRoot(t *testing.T) {
 	}
 	if _, err := Probe(context.Background(), path, Options{LookPath: fakeLookPath(nil)}); err == nil {
 		t.Fatal("doctor accepted a root symlink as an empty inventory")
+	}
+}
+
+func TestDoctorChecksExtensionlessNginxSiteAtScanRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sites-enabled")
+	path := filepath.Join(root, "example")
+	writeFile(t, path, "server { listen 80; }")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("process can read mode 000 files")
+	}
+
+	rep, err := Probe(t.Context(), root, Options{LookPath: fakeLookPath(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dimension(rep, "misconfig")
+	if got.Status != StatusPartial || !strings.Contains(got.Reason, "first: example)") {
+		t.Fatalf("extensionless Nginx site: %+v", got)
 	}
 }

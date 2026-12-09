@@ -117,6 +117,10 @@ func (s *Scanner) ScanConfigs(ctx context.Context, root string) ([]ports.Misconf
 // chart that refuses to render contributes no findings, and without this the caller cannot tell that apart
 // from a chart with nothing wrong.
 func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.MisconfigScanReport, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return ports.MisconfigScanReport{}, fmt.Errorf("resolve scan root: %w", err)
+	}
 	var out []ports.MisconfigRawFinding
 	var kubernetes k8sScanResult
 	// Kustomize (opt-in, like Helm): render each ROOT kustomization and scan the output. A manifest is
@@ -252,7 +256,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			kustomizationsSeen++
 		}
 		rel := filepath.ToSlash(relUnder(root, path))
-		if !ReadsFile(rel) {
+		if !ReadsFile(absRoot, rel) {
 			return nil
 		}
 		if count >= maxFiles {
@@ -292,7 +296,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 				kind = cfgGithubActions
 			case isSpringConfigName(d.Name()) && looksSpringConfig(data):
 				kind = cfgSpringConfig
-			case isNginxConfName(rel) && looksNginx(data):
+			case isNginxConfName(absRoot, rel) && looksNginx(data):
 				kind = cfgNginx
 			case looksOpenAPI(data):
 				kind = cfgOpenAPI
@@ -394,10 +398,10 @@ func relUnder(root, path string) string {
 	return rel
 }
 
-// ReadsFile reports whether a file is a candidate for configuration scanning before reading its contents.
-func ReadsFile(path string) bool {
-	name := filepath.Base(path)
-	return classifyName(name) != cfgNone || isTFVarsName(name) || maybeYAML(name) || maybeCFN(name) || isSpringConfigName(name) || isNginxConfName(path)
+// ReadsFile reports whether a relative file under the absolute scan root is a configuration candidate.
+func ReadsFile(root, rel string) bool {
+	name := filepath.Base(rel)
+	return classifyName(name) != cfgNone || isTFVarsName(name) || maybeYAML(name) || maybeCFN(name) || isSpringConfigName(name) || isNginxConfName(root, rel)
 }
 
 // ReadsSize reports whether the raw configuration scan opens a candidate of this size.

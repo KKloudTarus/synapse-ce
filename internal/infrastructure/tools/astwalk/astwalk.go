@@ -171,7 +171,7 @@ func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang
 			if path == root {
 				return fssecurity.CheckDirectorySearch(path)
 			}
-			if skipDirs[d.Name()] {
+			if skipDirs[d.Name()] || enry.IsVendor(rel+"/") {
 				return fs.SkipDir
 			}
 			if err := fssecurity.CheckDirectorySearch(path); err != nil {
@@ -187,6 +187,9 @@ func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang
 		if files++; files > maxFiles {
 			coverage.fileLimit = true
 			return fs.SkipAll
+		}
+		if enry.IsVendor(rel) || enry.IsDotFile(rel) {
+			return nil
 		}
 		fi, lerr := rootDir.Lstat(filepath.FromSlash(rel))
 		maxBytes := int64(maxFileBytes)
@@ -215,9 +218,6 @@ func walkSourceWithIssues(ctx context.Context, root string, visit func(rel, lang
 		if err != nil || closeErr != nil {
 			coverage.unreadable = true
 			reportPythonSourceIssue(report, rel, sourceIssueUnreadable)
-			return nil
-		}
-		if enry.IsVendor(path) || enry.IsDotFile(path) {
 			return nil
 		}
 		if enry.IsGenerated(path, content) {
