@@ -134,16 +134,6 @@ func CompareBundlesForCellContext(ctx context.Context, leftPath, rightPath, targ
 	return report, nil
 }
 
-func BundleIdentityFromPath(path string) (BundleIdentity, error) {
-	return BundleIdentityFromPathContext(context.Background(), path)
-}
-
-// BundleIdentityFromPathContext derives an identity while observing cancellation.
-func BundleIdentityFromPathContext(ctx context.Context, path string) (BundleIdentity, error) {
-	identity, _, _, err := inspectBundleIdentityContext(ctx, path)
-	return identity, err
-}
-
 func bundleClaim(observation bench.Observation, evidence Evidence, expectedState bench.ObservationState) BundleClaim {
 	observation.RawOutputDigest = ""
 	return BundleClaim{

@@ -13,7 +13,7 @@ import (
 // leader exists, so the obligations it no longer runs do not stop silently. A read error counts as
 // unheld. It returns when ctx ends.
 func WatchLease(ctx context.Context, reader ports.LeaderLeaseReader, clock ports.Clock, resource string, grace, interval, remind time.Duration, report func(held bool)) {
-	if !sleep(ctx, grace) {
+	if !sleepCtx(ctx, grace) {
 		return
 	}
 	var lastReport time.Time
@@ -29,19 +29,8 @@ func WatchLease(ctx context.Context, reader ports.LeaderLeaseReader, clock ports
 			lastReport = now
 		}
 		known, last = true, held
-		if !sleep(ctx, interval) {
+		if !sleepCtx(ctx, interval) {
 			return
 		}
-	}
-}
-
-func sleep(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
 	}
 }

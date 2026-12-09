@@ -12,7 +12,6 @@ package qualityprofile
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
@@ -207,16 +206,6 @@ func (p Profile) Validate() error {
 		}
 	}
 	return nil
-}
-
-// SortedRuleKeys returns the activated rule keys in deterministic order (for stable API output).
-func (p Profile) SortedRuleKeys() []string {
-	keys := make([]string, 0, len(p.ActivatedRules))
-	for k := range p.ActivatedRules {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // ToOverlay translates the profile into the deterministic qualitygate.Profile overlay applied to

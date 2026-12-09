@@ -63,10 +63,6 @@ func (s *AdmissionService) ResolveInvitation(ctx context.Context, code string) (
 	return s.store.ResolveIdentityInvitationCode(ctx, admissionDigest(code))
 }
 
-// NewPersonRequiresSender documents that accepting an invitation for a newly-created person needs
-// a mailbox challenge when the callback did not already prove the invitation recipient.
-func (s *AdmissionService) NewPersonRequiresSender() bool { return true }
-
 // MailboxChallengeAvailable reports whether this process can deliver an alternate proof.
 func (s *AdmissionService) MailboxChallengeAvailable() bool { return s.mailer != nil }
 

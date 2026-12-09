@@ -73,7 +73,7 @@ func NewLeaseGate(reader ports.LeaderLeaseReader, clock ports.Clock, resources [
 	}
 	return &LeaseGate{
 		reader: reader, clock: clock, resources: append([]string(nil), resources...), interval: interval,
-		waiting: waiting, yielded: yielded, sleep: sleep, changed: make(chan struct{}),
+		waiting: waiting, yielded: yielded, sleep: sleepCtx, changed: make(chan struct{}),
 	}, nil
 }
 

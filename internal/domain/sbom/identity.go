@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -336,13 +335,4 @@ func DistroEcosystemWithOrigin(purlType, distro, origin string) string {
 		}
 	}
 	return ""
-}
-
-// SortIdentities gives deterministic ordering for inventory and reconciliation.
-func SortIdentities(values []ComponentIdentity) {
-	sort.Slice(values, func(i, j int) bool {
-		left := values[i].Ecosystem + "\x00" + values[i].Package + "\x00" + values[i].Version + "\x00" + values[i].Fingerprint
-		right := values[j].Ecosystem + "\x00" + values[j].Package + "\x00" + values[j].Version + "\x00" + values[j].Fingerprint
-		return left < right
-	})
 }

@@ -243,13 +243,6 @@ func ValidateEvidenceReceiptAgainst(c ports.AICritique, item finding.Finding, se
 	return nil
 }
 
-// ValidateEvidenceReceipt is retained for non-authorizing/internal callers that already possess the
-// coordinator-produced dictionary. Gate policy must use ValidateEvidenceReceiptAgainst with a separately
-// server-derived dictionary.
-func ValidateEvidenceReceipt(c ports.AICritique, item finding.Finding) error {
-	return ValidateEvidenceReceiptAgainst(c, item, c.ContextEvidence)
-}
-
 func parseCritiqueWithEvidence(content string, evidence []ports.AITriageEvidenceToken) (judgment.CritiqueClaim, []string, error) {
 	obj := extractJSONObject(content)
 	if obj == "" {

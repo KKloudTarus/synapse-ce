@@ -93,9 +93,6 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// BaseURL is the configured endpoint (safe to log – never returns the key).
-func (c *Client) BaseURL() string { return c.base }
-
 // --- wire types (OpenAI Chat Completions shape) ---
 
 type wireReq struct {

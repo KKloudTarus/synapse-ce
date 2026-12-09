@@ -174,15 +174,6 @@ func validIndex(name string) bool {
 	return true
 }
 
-// NormalizeOrigin returns the canonical origin or a validation error.
-func NormalizeOrigin(raw string) (string, error) {
-	origin, err := ParseOrigin(raw)
-	if err != nil {
-		return "", err
-	}
-	return origin.String(), nil
-}
-
 // NormalizeOriginFor returns the provider-specific canonical origin.
 func NormalizeOriginFor(provider Provider, raw string) (string, error) {
 	origin, err := ParseOriginFor(provider, raw)

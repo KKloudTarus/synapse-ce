@@ -2690,13 +2690,6 @@ func (s *Service) ScanJob(ctx context.Context, jobID string) (ports.ScanJob, err
 	return s.jobs.GetJob(ctx, jobID)
 }
 
-func (s *Service) LatestJobs(ctx context.Context, engagementIDs []shared.ID) (map[shared.ID]ports.ScanJob, error) {
-	if s.jobs == nil {
-		return map[shared.ID]ports.ScanJob{}, nil
-	}
-	return s.jobs.LatestForEngagements(ctx, engagementIDs)
-}
-
 // gateAndAudit enforces scope + the authorization window and records the
 // append-only audit entry, all BEFORE any tool runs, by delegating to the shared
 // execution guard – the same server-side chokepoint recon uses, never an

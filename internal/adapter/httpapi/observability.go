@@ -13,7 +13,6 @@ import (
 const unmatchedRoute = "unmatched"
 
 type requestIDKey struct{}
-type requestLoggerKey struct{}
 type requestObservationKey struct{}
 
 // HTTPObserver receives bounded HTTP request measurements. It deliberately has
@@ -26,13 +25,6 @@ type HTTPObserver interface {
 func RequestIDFrom(ctx context.Context) (string, bool) {
 	id, ok := ctx.Value(requestIDKey{}).(string)
 	return id, ok && id != ""
-}
-
-// LoggerFrom returns the request-scoped logger, which includes the request ID.
-// It returns false for contexts not created by Instrument.
-func LoggerFrom(ctx context.Context) (*slog.Logger, bool) {
-	log, ok := ctx.Value(requestLoggerKey{}).(*slog.Logger)
-	return log, ok && log != nil
 }
 
 type requestObservation struct {
@@ -125,9 +117,6 @@ func Instrument(next http.Handler, log *slog.Logger, accessLogEnabled bool, obse
 		}
 		state := &requestObservation{}
 		ctx := context.WithValue(r.Context(), requestIDKey{}, requestID)
-		if requestLog != nil {
-			ctx = context.WithValue(ctx, requestLoggerKey{}, requestLog)
-		}
 		ctx = context.WithValue(ctx, requestObservationKey{}, state)
 		r = r.WithContext(ctx)
 		w.Header().Set("X-Request-ID", requestID)

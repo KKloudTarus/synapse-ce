@@ -933,15 +933,6 @@ func (s *Service) ListAncestors(ctx context.Context, tenantID, cycleID, assessme
 	return assessmentcycle.DeriveAncestors(members, assessmentID)
 }
 
-// ListDescendants returns all descendant re-tests spawned from an assessment within a cycle.
-func (s *Service) ListDescendants(ctx context.Context, tenantID, cycleID, assessmentID shared.ID) ([]assessmentcycle.Member, error) {
-	members, err := s.ListMembers(ctx, tenantID, cycleID)
-	if err != nil {
-		return nil, err
-	}
-	return assessmentcycle.DeriveDescendants(members, assessmentID)
-}
-
 // IsAncestor reports whether ancestorID is in the direct ancestry chain of descendantID.
 func (s *Service) IsAncestor(ctx context.Context, tenantID, cycleID, ancestorID, descendantID shared.ID) (bool, error) {
 	members, err := s.ListMembers(ctx, tenantID, cycleID)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -139,7 +140,7 @@ func (w CoverageWindow) Validate() error {
 		return fmt.Errorf("%w: coverage window reasons must be sorted", shared.ErrValidation)
 	}
 	expected := BuildCoverageVector(w)
-	if w.Vector.Process != expected.Process || w.Vector.Network != expected.Network || w.Vector.File != expected.File || w.Vector.Privilege != expected.Privilege || !sameReasons(w.Vector.Reasons, expected.Reasons) {
+	if w.Vector.Process != expected.Process || w.Vector.Network != expected.Network || w.Vector.File != expected.File || w.Vector.Privilege != expected.Privilege || !slices.Equal(w.Vector.Reasons, expected.Reasons) {
 		return fmt.Errorf("%w: coverage window vector does not match its immutable facts", shared.ErrValidation)
 	}
 	if w.Revision != RevisionFor(w) {
@@ -183,18 +184,6 @@ func validateDigest(name, value string) error {
 		return fmt.Errorf("%w: coverage window has invalid %s: %v", shared.ErrValidation, name, err)
 	}
 	return nil
-}
-
-func sameReasons(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 // BuildCoverageVector deterministically converts the immutable window facts to

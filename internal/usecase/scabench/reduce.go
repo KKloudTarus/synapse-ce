@@ -526,11 +526,6 @@ func evaluateGate(result Result, ratchet Ratchet) (Gate, error) {
 	return gate, nil
 }
 
-// EvaluateRatchet is an alias for ApplyRatchet.
-func EvaluateRatchet(result Result, ratchet Ratchet) (Result, error) {
-	return ApplyRatchet(result, ratchet)
-}
-
 func addGateReason(check *GateCheck, reason GateReasonCode) {
 	for _, existing := range check.ReasonCodes {
 		if existing == reason {

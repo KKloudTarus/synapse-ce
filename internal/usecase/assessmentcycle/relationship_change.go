@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -537,17 +538,5 @@ func equalRelationshipMemberVersions(left, right []relationshipMemberVersion) bo
 }
 
 func equalRelationshipImpact(left, right RelationshipImpact) bool {
-	return equalStrings(left.MemberIDs, right.MemberIDs) && equalStrings(left.SnapshotIDs, right.SnapshotIDs) && equalStrings(left.IdentityIDs, right.IdentityIDs) && equalStrings(left.ComparisonIDs, right.ComparisonIDs) && equalStrings(left.ProjectionIDs, right.ProjectionIDs)
-}
-
-func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(left.MemberIDs, right.MemberIDs) && slices.Equal(left.SnapshotIDs, right.SnapshotIDs) && slices.Equal(left.IdentityIDs, right.IdentityIDs) && slices.Equal(left.ComparisonIDs, right.ComparisonIDs) && slices.Equal(left.ProjectionIDs, right.ProjectionIDs)
 }

@@ -78,9 +78,6 @@ func (r Rule) Validate() error {
 	return nil
 }
 
-// Sequenced reports whether the rule fires on an ordered series of events rather than one.
-func (r Rule) Sequenced() bool { return r.Sequence != nil }
-
 // Match reports whether an event satisfies this rule's predicates. It observes and matches only — it
 // never executes anything (golden rule 1); the Matcher is typed data, not a shell expression. For a
 // windowed rule a match is one event that counts toward the burst, not yet a detection; Evaluator decides

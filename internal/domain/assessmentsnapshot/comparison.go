@@ -2,6 +2,7 @@ package assessmentsnapshot
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,7 +87,7 @@ func compareDimension(baseline, current Dimension) (Comparability, string) {
 	if baseline.State != CoverageComplete {
 		return PartiallyComparable, CompareBaselineIncomplete
 	}
-	if !equalStrings(baseline.IncludedScope, current.IncludedScope) || !equalStrings(baseline.ExcludedScope, current.ExcludedScope) {
+	if !slices.Equal(baseline.IncludedScope, current.IncludedScope) || !slices.Equal(baseline.ExcludedScope, current.ExcludedScope) {
 		return PartiallyComparable, CompareScopeChanged
 	}
 	if !equalVersionKinds(baseline.Versions, current.Versions, scanrun.VersionRulePack, scanrun.VersionProfile) {
@@ -116,17 +117,5 @@ func equalVersionKinds(left, right []Version, kinds ...scanrun.VersionKind) bool
 		sort.Strings(out)
 		return out
 	}
-	return equalStrings(project(left), project(right))
-}
-
-func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(project(left), project(right))
 }
