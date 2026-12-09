@@ -1,19 +1,7 @@
-CC = "commentOnlyLine"
+from pathlib import Path
+from runpy import run_path
 
-
-def r(**k):
-    k.setdefault("lang", "js")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "javascript"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    k.setdefault("type", "smell")
-    k.setdefault("qual", "maint")
-    k.setdefault("sev", "low")
-    k.setdefault("cwe", "")
-    return k
-
+r = run_path(str(Path(__file__).with_name("js_rule_defaults.py")))["rule"]
 
 # JS/TS quality pack: more React 18 and Vue 3 migration removals/renames.
 RULES = [
