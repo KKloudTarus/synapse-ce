@@ -1,16 +1,9 @@
 # C# language-pack rule specs, batch 11 (#189). Clean-room, line-detectable — zip-slip, crypto-by-name,
 # cert password, async-lambda-in-LINQ bugs, Yoda conditions, string/collection idioms.
-CC = "commentOnlyLine"
+from pathlib import Path
+from runpy import run_path
 
-
-def r(**k):
-    k.setdefault("lang", "cs")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "csharp"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+r = run_path(str(Path(__file__).with_name("csharp_rule_defaults.py")))["rule"]
 
 
 RULES = [

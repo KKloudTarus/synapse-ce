@@ -1,14 +1,7 @@
-CC = "commentOnlyLine"
+from pathlib import Path
+from runpy import run_path
 
-
-def r(**k):
-    k.setdefault("lang", "py")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "python"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+r = run_path(str(Path(__file__).with_name("python_rule_defaults.py")))["rule"]
 
 
 # Python quality pack, batch 13: flake8-simplify / comprehensions / bugbear / pyupgrade / refurb.

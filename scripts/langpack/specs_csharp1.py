@@ -2,17 +2,10 @@
 # concepts in the .NET code-analysis rules (CAxxxx), StyleCop analyzer categories, .NET secure-coding
 # guidance, and CWE — our own wording, examples, and detection. Flow/type rules (null-flow, IDisposable
 # leak across scopes, async deadlock proof) are AST/dataflow-tier; these are precise line-regex rules.
-CC = "commentOnlyLine"
+from pathlib import Path
+from runpy import run_path
 
-
-def r(**k):
-    k.setdefault("lang", "cs")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "csharp"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    return k
+r = run_path(str(Path(__file__).with_name("csharp_rule_defaults.py")))["rule"]
 
 
 RULES = [
