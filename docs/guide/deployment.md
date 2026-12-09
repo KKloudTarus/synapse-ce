@@ -377,8 +377,9 @@ key and SHA-256 digest, worker runtime-secret ARN, private authority DNS/certifi
 Do not put secret payloads, AWS credentials, machine tokens, or private signing seeds in Terraform inputs or
 state.
 
-The AMI build verifies the RPM and systemd units, then runs `/opt/synapse/synapse-sandbox-check -mode=startup
--strict` as the `synapse-worker` service identity with delegated cgroup v2 and an empty capability set. Do not
+The AMI build checks the RPM digest, verifies the private CA digest before installing the certificate,
+and validates the systemd units. It then runs `/opt/synapse/synapse-sandbox-check -mode=full -strict`
+as the `synapse-worker` service identity with delegated cgroup v2 and an empty capability set. Do not
 route claims to an image that fails this check. The worker service has no sudo or capabilities; only the separate
 root broker has the narrowly bounded namespace/firewall capabilities required by its typed protocol.
 
@@ -586,8 +587,10 @@ retries a failed acknowledgement at every 5s poll until it succeeds or AWS answe
 action waiting, for example on a host that was in service before the hook existed, or a misnamed hook,
 whose error text it logs). The worker claims as soon as its gate passes, a few seconds before the hook
 completes. The group's `wait_for_capacity_timeout` is 35m so `terraform apply` outlasts the hook.
-The group creates both hooks before its first instance (`initial_lifecycle_hook`), so on a new stack the
-first host also waits for its gate, and the apply that creates the group waits until the gate passed.
+The group creates both hooks before its first instance (`initial_lifecycle_hook`). An apply that
+creates the group with serving capacity waits for its first host to pass the gate. With minimum and
+desired capacity set to zero, creation completes with an empty group. The later capacity update
+starts the first host after the database and runtime secret are ready.
 The worker role's runtime, health and lifecycle policies exist before the group: the last two name it by
 its name rather than by its ARN, which holds an id that exists only once the group does.
 
@@ -666,9 +669,12 @@ replacement launches before the launch hook exists, and `PutLifecycleHook` creat
 no import is needed. Run `refresh-workers.sh` only after that apply. The old hosts run no agent, so each
 of their terminations waits out the 240s hook; the worker still drains when the instance shuts down.
 
-A new stack creates the group at size 0, puts both hooks and only then sets its capacity (#1816). If the
-first host's gate does not pass, the apply fails when `wait_for_capacity_timeout` runs out and Terraform
-records the group as tainted; fix the cause and apply again, which replaces the group. A change to
+A new stack creates the group at size zero, installs both hooks and then sets the requested capacity.
+If group creation with positive capacity times out, Terraform can mark the new group as tainted.
+Correct the failed prerequisite and review the next plan for a replacement before applying it.
+During activation of an existing empty group, a failed update can leave Auto Scaling attempting
+to meet the new desired capacity. Inspect the scaling activities and launch-gate logs, correct the
+failed prerequisite, and verify that the desired instances reach `InService`. A change to
 `initial_lifecycle_hook` would replace the group with every host at once, so the group ignores later
 changes to it and the two `aws_autoscaling_lifecycle_hook` resources carry them. On a stack that exists,
 the apply that brings this change leaves the group and its hooks as they are and updates the two

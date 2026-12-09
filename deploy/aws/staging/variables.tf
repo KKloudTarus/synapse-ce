@@ -244,8 +244,31 @@ variable "worker_image_definition_version" {
   }
 }
 
+variable "worker_image_artifact_store" {
+  description = "Existing private S3 bucket in aws_region and the exact KMS key encrypting the worker RPM and public CA certificate. Defaults to the staging evidence bucket and its key."
+  type = object({
+    bucket      = string
+    kms_key_arn = string
+  })
+  default = null
+
+  validation {
+    condition = var.worker_image_artifact_store == null ? true : (
+      can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.worker_image_artifact_store.bucket)) &&
+      !can(regex("\\.\\.|^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$", var.worker_image_artifact_store.bucket)) &&
+      can(regex("^arn:aws:kms:${var.aws_region}:[0-9]{12}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$", var.worker_image_artifact_store.kms_key_arn))
+    )
+    error_message = "Provide a plain S3 bucket name and an exact KMS key ARN in aws_region."
+  }
+
+  validation {
+    condition     = var.worker_image_artifact_store == null ? true : !can(regex("^ec2imagebuilder", var.worker_image_artifact_store.bucket))
+    error_message = "Choose an artifact bucket outside the ec2imagebuilder prefix. The Image Builder service policy grants reads throughout that namespace."
+  }
+}
+
 variable "worker_package_s3_key" {
-  description = "S3 object key of the prebuilt worker RPM in the staging evidence bucket."
+  description = "S3 object key of the prebuilt worker RPM in the selected image artifact bucket."
   type        = string
 
   validation {
@@ -366,8 +389,8 @@ variable "worker_desired_size" {
   default     = 1
 
   validation {
-    condition     = var.worker_desired_size >= 1 && var.worker_desired_size <= 7
-    error_message = "worker_desired_size must be between 1 and 7, leaving replacement headroom under the cap of 8."
+    condition     = var.worker_desired_size >= 0 && var.worker_desired_size <= 7 && floor(var.worker_desired_size) == var.worker_desired_size
+    error_message = "worker_desired_size must be a whole number from 0 to 7, leaving replacement headroom under the cap of 8."
   }
 }
 
@@ -385,7 +408,11 @@ variable "worker_max_size" {
   validation {
     # Launch-before-terminate replacement (min healthy 100%) adds instances before it removes any, so the
     # group needs at least one instance of headroom above its desired capacity.
-    condition     = var.worker_min_size >= 1 && var.worker_min_size <= var.worker_desired_size && var.worker_desired_size < var.worker_max_size && var.worker_max_size <= 8
-    error_message = "Require 1 <= worker_min_size <= worker_desired_size < worker_max_size <= 8; replacement needs headroom above the desired capacity."
+    condition = (
+      ((var.worker_min_size == 0 && var.worker_desired_size == 0) || var.worker_min_size >= 1) &&
+      var.worker_min_size <= var.worker_desired_size && var.worker_desired_size < var.worker_max_size && var.worker_max_size <= 8 &&
+      floor(var.worker_min_size) == var.worker_min_size && floor(var.worker_max_size) == var.worker_max_size
+    )
+    error_message = "Use minimum and desired sizes of 0 together for cold bootstrap. Serving capacity requires 1 <= minimum <= desired. All sizes must be whole numbers and desired < maximum <= 8."
   }
 }

@@ -67,8 +67,27 @@ perl -0777 -ne 'if (/resource\s+"aws_security_group"\s+"worker"\s*\{(.*?)\n\}/s)
 
 grep -Fq 'vpc_zone_identifier       = [for subnet in aws_subnet.worker : subnet.id]' worker.tf || fail "worker ASG must use dedicated private subnets"
 grep -Fq 'CapabilityBoundingSet=' worker.tf || fail "AMI conformance must preserve the empty capability set"
-grep -Fq 'update-ca-trust extract' worker.tf || fail "AMI must install the pinned private trust anchor"
-grep -Fq 'worker_trust_anchor_sha256' worker.tf || fail "AMI must verify the private trust anchor digest"
+grep -Fq 'templatefile("${path.module}/scripts/install-trust-anchor.sh.tftpl"' worker.tf ||
+  fail "AMI must use the tested private trust anchor installer"
+bash tests/image-trust.sh
+# The default bucket and key are provider-computed, so a first-apply mock plan cannot resolve their ARNs.
+grep -Eq 'worker_artifact_bucket += var.worker_image_artifact_store == null \? aws_s3_bucket\.evidence\.id :' worker.tf ||
+  fail "without an external artifact store, Image Builder must read the staging evidence bucket"
+grep -Eq 'worker_artifact_kms_key_arn += var.worker_image_artifact_store == null \? aws_kms_key\.staging\.arn :' worker.tf ||
+  fail "without an external artifact store, Image Builder must decrypt with the staging key"
+runtime_policy=$(perl -0777 -ne 'print $1 if /data\s+"aws_iam_policy_document"\s+"worker_runtime"\s*\{(.*?)\n\}/s' -- worker-iam.tf)
+for resource in 'aws_s3_bucket.evidence.arn' 'aws_kms_key.staging.arn' 'var.worker_runtime_secret_arn'; do
+  grep -Fq "$resource" <<<"$runtime_policy" || fail "worker runtime policy must use $resource"
+done
+if grep -Eq 'worker_artifact_|worker_image_artifact_store' <<<"$runtime_policy"; then
+  fail "the external artifact store must grant no permissions to worker hosts"
+fi
+image_dependencies=$(perl -0777 -ne 'if (/resource\s+"aws_imagebuilder_image"\s+"worker"\s*\{(.*?)\n\}/s) { my $body = $1; print $1 if $body =~ /\n  depends_on\s*=\s*\[([^\]]*)\]/s }' -- worker.tf)
+for prerequisite in aws_iam_role_policy.worker_image_builder_artifact aws_iam_role_policy_attachment.worker_image_builder \
+  aws_iam_role_policy_attachment.worker_image_builder_ssm aws_route_table_association.private aws_route_table_association.public; do
+  grep -Fxq "    ${prerequisite}," <<<"$image_dependencies" ||
+    fail "the first worker image build must wait for ${prerequisite}"
+done
 grep -Fq 'cidrhost(cidr, 4)' locals.tf || fail "grant NLB output must match the fixed private addresses assigned by Helm"
 
 # Bounded restarts (#1559 section 5, AC14): a worker host reports a persistent local failure through

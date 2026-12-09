@@ -1,0 +1,66 @@
+name: ARM64 release image checks
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - "deploy/Dockerfile"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-arm64-images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image-check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check the native ARM64 seccomp policy
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          go test -count=1 -run '^(TestNativeSeccompPolicy|TestSeccompProgramVerdicts)$' ./internal/infrastructure/sandbox
+
+      - name: Build both release targets on native ARM64
+        run: |
+          set -euo pipefail
+          for target in control production; do
+            docker build --platform linux/arm64 --file deploy/Dockerfile --target "$target" --build-arg VERSION="$GITHUB_SHA" --tag "synapse-$target:check" .
+          done
+
+      - name: Exercise the packaged binaries without network access
+        run: |
+          set -euo pipefail
+          run_flags=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh)
+          for target in control production; do
+            image="synapse-$target:check"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/arm64
+            docker run "${run_flags[@]}" "$image" -ec '
+              test "$(id -u)" = 10001
+              test -x /opt/synapse/synapse-api
+              test -x /opt/synapse/synapse-worker
+              /opt/synapse/synapse-migrate -h
+            '
+          done
+          docker run "${run_flags[@]}" synapse-control:check -ec '
+            test ! -e /opt/synapse/synapse-egress-broker
+            test ! -e /opt/synapse/synapse-cli
+          '
+          docker run "${run_flags[@]}" --tmpfs /tmp:rw,nosuid,nodev,noexec synapse-production:check -ec '
+            mkdir /tmp/src
+            printf "def arm64_smoke():\n    return 1\n" > /tmp/src/smoke.py
+            /opt/synapse/syft version >&2
+            /opt/synapse/grype version >&2
+            /opt/synapse/synapse-ast functions /tmp/src
+          ' | jq -e '.functions.Python == 1 and (.truncated != true)'

@@ -1,0 +1,23 @@
+set -euo pipefail
+
+staging=$(mktemp -d)
+staged="$staging/download"
+public="$staging/certificate.pem"
+trap 'rm -f -- "$staged" "$public"; rmdir -- "$staging"' EXIT
+aws s3 cp "${trust_anchor_uri}" "$staged"
+printf '%s  %s\n' "${trust_anchor_sha256}" "$staged" | sha256sum -c -
+# x509 reads the first certificate even if the input also contains a private key.
+if [[ $(grep -cF -- '-----BEGIN ' "$staged") != 1 || $(grep -cF -- '-----END ' "$staged") != 1 ]]; then
+  printf 'Expected a single public certificate in the trust anchor.\n' >&2
+  exit 1
+fi
+openssl x509 -in "$staged" -outform PEM -out "$public"
+if ! openssl x509 -in "$public" -noout -ext basicConstraints | grep -Eq '^[[:space:]]*CA:TRUE([,[:space:]]|$)'; then
+  printf 'The trust anchor must be a CA certificate.\n' >&2
+  exit 1
+fi
+
+anchor=/etc/pki/ca-trust/source/anchors/synapse-private-ca.pem
+install -m 0644 -- "$public" "$anchor"
+update-ca-trust extract
+openssl verify -CAfile /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem "$anchor"

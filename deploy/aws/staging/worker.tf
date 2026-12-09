@@ -68,6 +68,16 @@ resource "aws_security_group" "worker_image_builder" {
   })
 }
 
+locals {
+  worker_artifact_bucket      = var.worker_image_artifact_store == null ? aws_s3_bucket.evidence.id : var.worker_image_artifact_store.bucket
+  worker_artifact_kms_key_arn = var.worker_image_artifact_store == null ? aws_kms_key.staging.arn : var.worker_image_artifact_store.kms_key_arn
+  worker_artifact_bucket_arn  = "arn:${data.aws_partition.current.partition}:s3:::${local.worker_artifact_bucket}"
+  worker_artifact_object_arns = [
+    "${local.worker_artifact_bucket_arn}/${var.worker_package_s3_key}",
+    "${local.worker_artifact_bucket_arn}/${var.worker_trust_anchor_s3_key}",
+  ]
+}
+
 resource "aws_imagebuilder_component" "worker" {
   name        = "${local.prefix}-worker"
   description = "Install and validate the pinned Synapse native worker package"
@@ -89,7 +99,8 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
-                "aws s3 cp 's3://${aws_s3_bucket.evidence.id}/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
+                "set -euo pipefail",
+                "aws s3 cp 's3://${local.worker_artifact_bucket}/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
                 "printf '%s  %s\\n' '${var.worker_package_sha256}' /tmp/synapse-worker.rpm | sha256sum -c -",
               ]
             }
@@ -99,6 +110,7 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
+                "set -euo pipefail",
                 "dnf install -y /tmp/synapse-worker.rpm",
                 "rm -f /tmp/synapse-worker.rpm",
                 "systemctl daemon-reload",
@@ -114,16 +126,23 @@ resource "aws_imagebuilder_component" "worker" {
             name   = "InstallPrivateTrustAnchor"
             action = "ExecuteBash"
             inputs = {
+              commands = [templatefile("${path.module}/scripts/install-trust-anchor.sh.tftpl", {
+                trust_anchor_uri    = "s3://${local.worker_artifact_bucket}/${var.worker_trust_anchor_s3_key}"
+                trust_anchor_sha256 = var.worker_trust_anchor_sha256
+              })]
+            }
+          },
+          {
+            name   = "InstallDatabaseTrustBundle"
+            action = "ExecuteBash"
+            inputs = {
               commands = [
-                "aws s3 cp 's3://${aws_s3_bucket.evidence.id}/${var.worker_trust_anchor_s3_key}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
-                "printf '%s  %s\\n' '${var.worker_trust_anchor_sha256}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem | sha256sum -c -",
-                "update-ca-trust extract",
-                "openssl verify -CAfile /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
+                "set -euo pipefail",
                 "install -d -o root -g synapse-worker -m 0750 /etc/synapse/database-ca",
                 "curl --fail --silent --show-error --proto '=https' --tlsv1.2 'https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem' --output /etc/synapse/database-ca/ca.crt",
                 "chown root:synapse-worker /etc/synapse/database-ca/ca.crt",
                 "chmod 0640 /etc/synapse/database-ca/ca.crt",
-                "openssl crl2pkcs7 -nocrl -certfile /etc/synapse/database-ca/ca.crt | openssl pkcs7 -print_certs -noout >/dev/null",
+                "openssl crl2pkcs7 -nocrl -certfile /etc/synapse/database-ca/ca.crt | openssl pkcs7 -print_certs -noout | grep '^subject=' >/dev/null",
               ]
             }
           },
@@ -132,11 +151,12 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
+                "set -euo pipefail",
                 "rpm -q synapse-worker",
                 "systemd-analyze verify /usr/lib/systemd/system/synapse-worker-runtime-env.service /usr/lib/systemd/system/synapse-egress-broker.service /usr/lib/systemd/system/synapse-worker-sandbox-check.service /usr/lib/systemd/system/synapse-worker.service /usr/lib/systemd/system/synapse-asg-lifecycle.service /usr/lib/systemd/system/synapse-worker-drain.path /usr/lib/systemd/system/synapse-worker-drain.service",
                 "grep -Fxq 'net.ipv4.ip_forward = 1' /usr/lib/sysctl.d/90-synapse-worker.conf",
                 "systemctl restart systemd-sysctl.service",
-                "test \"$(sysctl -n net.ipv4.ip_forward)\" = 1",
+                "sysctl -n net.ipv4.ip_forward | grep -Fxq 1",
                 "test -x /opt/synapse/synapse-worker",
                 "test -x /opt/synapse/synapse-egress-broker",
                 "test -x /opt/synapse/synapse-sandbox-check",
@@ -157,6 +177,7 @@ resource "aws_imagebuilder_component" "worker" {
             action = "ExecuteBash"
             inputs = {
               commands = [
+                "set -euo pipefail",
                 "systemd-run --wait --collect --unit=synapse-image-sandbox-check --property=User=synapse-worker --property=Group=synapse-worker --property=Delegate=yes --property=NoNewPrivileges=yes --property=CapabilityBoundingSet= --property=PrivateTmp=yes --property=PrivateDevices=yes /opt/synapse/synapse-sandbox-check -mode=full -strict",
               ]
             }
@@ -245,6 +266,15 @@ resource "aws_imagebuilder_image" "worker" {
     image_tests_enabled = true
     timeout_minutes     = 60
   }
+
+  # The build host needs its instance-profile permissions and a working NAT path on first boot.
+  depends_on = [
+    aws_iam_role_policy.worker_image_builder_artifact,
+    aws_iam_role_policy_attachment.worker_image_builder,
+    aws_iam_role_policy_attachment.worker_image_builder_ssm,
+    aws_route_table_association.private,
+    aws_route_table_association.public,
+  ]
 }
 
 locals {
