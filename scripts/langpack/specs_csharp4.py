@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 4 (#189). Clean-room, line-detectable — more crypto, LINQ/perf,
 # reserved-exception misuse, globalization, and obsolete-API rules. Same clean-room policy.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

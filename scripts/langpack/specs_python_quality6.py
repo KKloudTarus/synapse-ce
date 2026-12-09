@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .python_rule_defaults import rule as r
+else:
     from python_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.python_rule_defaults import rule as r
 
 
 # Python quality/correctness pack, batch 6: pylint + flake8-simplify comparison idioms. Clean-room.

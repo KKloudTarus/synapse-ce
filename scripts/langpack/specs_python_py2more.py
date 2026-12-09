@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .python_rule_defaults import bug_rule as r
+else:
     from python_rule_defaults import bug_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.python_rule_defaults import bug_rule as r
 
 
 SRC = "https://docs.python.org/3/whatsnew/3.0.html"

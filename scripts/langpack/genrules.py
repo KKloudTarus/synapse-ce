@@ -20,14 +20,20 @@ QUAL_CONST = {"sec": "QualitySecurity", "rel": "QualityReliability", "maint": "Q
 SEV_CONST = {"critical": "SeverityCritical", "high": "SeverityHigh", "medium": "SeverityMedium", "low": "SeverityLow", "info": "SeverityInfo"}
 
 def load_specs():
+    directory = os.path.dirname(os.path.abspath(__file__))
     specs = []
-    for fn in sorted(os.listdir(os.path.dirname(__file__))):
-        if re.match(r"specs_.*\.py$", fn):
-            path = os.path.join(os.path.dirname(__file__), fn)
-            spec = importlib.util.spec_from_file_location(fn[:-3], path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            specs.extend(mod.RULES)
+    # The specs import sibling helpers, including when Python omits the script directory in isolated mode.
+    sys.path.insert(0, directory)
+    try:
+        for fn in sorted(os.listdir(directory)):
+            if re.match(r"specs_.*\.py$", fn):
+                path = os.path.join(directory, fn)
+                spec = importlib.util.spec_from_file_location(fn[:-3], path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                specs.extend(mod.RULES)
+    finally:
+        sys.path.remove(directory)
     return specs
 
 def gostr(s):

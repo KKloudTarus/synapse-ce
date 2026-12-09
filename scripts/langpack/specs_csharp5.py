@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 5 (#189). Clean-room, line-detectable — threading/locking,
 # analyzer-suppression + diagnostics smells, EF/JSON, obsolete threading, reflection/typeof. Clean-room.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

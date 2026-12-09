@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 12 (#189). Clean-room, line-detectable — ORM/ADO SQLi sinks,
 # XXE via XmlTextReader, upload path traversal, redundant ToString, empty-for, ReadLine null-deref.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

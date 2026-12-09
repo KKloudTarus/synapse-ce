@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 3 (#189). Clean-room, line-detectable — auth/JWT/CORS, EF Core
 # injection, legacy deserializers, transport, and correctness/idiom rules. Same clean-room policy.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

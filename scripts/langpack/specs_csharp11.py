@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 11 (#189). Clean-room, line-detectable — zip-slip, crypto-by-name,
 # cert password, async-lambda-in-LINQ bugs, Yoda conditions, string/collection idioms.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [

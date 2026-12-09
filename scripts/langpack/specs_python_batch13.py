@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .python_rule_defaults import rule as r
+else:
     from python_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.python_rule_defaults import rule as r
 
 
 # Python quality pack, batch 13: flake8-simplify / comprehensions / bugbear / pyupgrade / refurb.

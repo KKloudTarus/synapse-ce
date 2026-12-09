@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 2 (#189). Clean-room, line-detectable — TLS/ASP.NET security,
 # reflection/deserialization, and modern-idiom / BCL-misuse smells. Same clean-room policy as batch 1.
-try:
+if __package__:
+    from .csharp_rule_defaults import rule as r
+else:
     from csharp_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.csharp_rule_defaults import rule as r
 
 
 RULES = [
