@@ -57,63 +57,70 @@ nav:
   - Assessment workflows:
       - Project code quality: project-code-quality.md
       - Governed assessments: governed-assessment-workflows.md
-      - Assessment lifecycle operations: assessment-lifecycle-operations.md
       - Vulnerability intelligence: vulnerability-intelligence.md
       - Cloud posture (CSPM): cloud-posture.md
       - Fleet and runtime defense: fleet-blue-team.md
       - AI triage review: ai-triage-review.md
       - Remediation SLA governance: sla-governance.md
   - Operate:
-      - Configuration: configuration.md
-      - Notifications and webhooks: notifications.md
-      - Notification channels: notification-channels.md
-      - Notification content and capture rollout: notification-content.md
-      - Notification event live validation: notification-events-e2e.md
-      - Lifecycle notification delivery: notification-lifecycle-events.md
-      - Notification delivery acceptance: notification-delivery-acceptance.md
-      - SIEM streams: siem-stream.md
-      - Finding ownership and routing: finding-ownership.md
-      - Assessment lifecycle rollout: assessment-lifecycle-operations.md
-      - Identity foundation rollout: identity-foundation-rollout.md
-      - Identity cutover: identity-cutover.md
-      - Certifying an identity provider: identity-provider-certification.md
-      - Identity recovery: identity-recovery.md
-      - Deployment: deployment.md
-      - Background ownership inventory: background-ownership.md
-      - Topology cutover: topology-cutover.md
-      - Capacity and service objectives: capacity-slos.md
-      - Backup, restore, and upgrade: backup-restore-upgrade.md
-      - Fleet agent packaging: fleet-agent-packaging.md
-      - eBPF portability: ebpf-portability.md
-      - Release provenance: release-provenance.md
-      - AI triage evaluation: ai-triage-evaluation.md
+      - Troubleshooting: troubleshooting.md
+      - Deployment and recovery:
+          - Deployment: deployment.md
+          - Configuration: configuration.md
+          - Release provenance: release-provenance.md
+          - Background ownership inventory: background-ownership.md
+          - Topology cutover: topology-cutover.md
+          - Assessment lifecycle rollout: assessment-lifecycle-operations.md
+          - Capacity and service objectives: capacity-slos.md
+          - Backup, restore, and upgrade: backup-restore-upgrade.md
+          - Operations drill evidence: operations-drill-evidence.md
+      - Identity and access:
+          - Identity foundation rollout: identity-foundation-rollout.md
+          - Certifying an identity provider: identity-provider-certification.md
+          - Identity cutover: identity-cutover.md
+          - Identity recovery: identity-recovery.md
+      - Fleet and detection rules:
+          - Fleet agent packaging: fleet-agent-packaging.md
+          - eBPF portability: ebpf-portability.md
+          - Detection RulePack lifecycle: rulepack.md
+      - Notifications and routing:
+          - Finding ownership and routing: finding-ownership.md
+          - Notifications and webhooks: notifications.md
+          - Notification channels: notification-channels.md
+          - Notification content and capture rollout: notification-content.md
+          - Lifecycle notification delivery: notification-lifecycle-events.md
+          - Notification event live validation: notification-events-e2e.md
+          - Notification delivery acceptance: notification-delivery-acceptance.md
+          - Notification event schemas: schemas/events/README.md
+  - Integrate:
+      - Scanning and rules:
+          - CLI: cli.md
+          - Scan coverage: scan-coverage.md
+          - Infrastructure-as-code evaluation: iac-evaluation.md
+          - DAST scanning: dast.md
+          - Code quality rule authoring: code-quality-rules.md
+      - CI and external tools:
+          - CI/CD integrations: integrations.md
+          - Bitbucket webhook review evidence: bitbucket-webhook-evidence.md
+          - MCP integration: mcp-integration.md
+          - SIEM streams: siem-stream.md
+      - Ticketing and publishing:
+          - Ticketing foundation: ticketing-foundation.md
+          - Jira ticketing: jira-ticketing.md
+          - Documentation publishing foundation: docpublish-foundation.md
+          - Governed document publishing: document-publishing.md
+  - Benchmarks and evaluation:
+      - Engine-neutral benchmark core: benchmark-core.md
+      - Trusted benchmark provisioning: trusted-benchmark-provisioning.md
+      - Source-repository benchmark: source-repository-benchmark.md
+      - Benchmark acceptance and retirement: benchmark-acceptance.md
+      - SCA accuracy benchmark: sca-accuracy-benchmark.md
+      - Public SCA diagnostic inputs: sca-public-inputs.md
       - Reachability benchmark: reachability-benchmark-runbook.md
       - Reachability soundness: reachability-soundness.md
-      - SCA accuracy benchmark: sca-accuracy-benchmark.md
-      - Engine-neutral benchmark core: benchmark-core.md
-      - Source-repository benchmark: source-repository-benchmark.md
-      - Public SCA diagnostic inputs: sca-public-inputs.md
-      - Trusted benchmark provisioning: trusted-benchmark-provisioning.md
       - SAST post-triage benchmark: sast-post-triage-benchmark.md
-      - Benchmark acceptance and retirement: benchmark-acceptance.md
       - Code quality benchmark: code-quality-benchmark.md
-      - Operations drill evidence: operations-drill-evidence.md
-      - Detection RulePack lifecycle: rulepack.md
-      - Troubleshooting: troubleshooting.md
-  - Integrate:
-      - CLI: cli.md
-      - Scan coverage: scan-coverage.md
-      - Infrastructure-as-code evaluation: iac-evaluation.md
-      - DAST scanning: dast.md
-      - MCP integration: mcp-integration.md
-      - CI/CD integrations: integrations.md
-      - Ticketing foundation: ticketing-foundation.md
-      - Jira ticketing: jira-ticketing.md
-      - Documentation publishing foundation: docpublish-foundation.md
-      - Governed document publishing: document-publishing.md
-      - Bitbucket webhook review evidence: bitbucket-webhook-evidence.md
-      - Notification event schemas: schemas/events/README.md
-      - Code quality rule authoring: code-quality-rules.md
+      - AI triage evaluation: ai-triage-evaluation.md
   - Architecture and security:
       - Architecture: architecture.md
       - Security model: security.md
