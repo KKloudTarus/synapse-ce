@@ -195,7 +195,7 @@ func BatchMessageV2(b AgentBatchV2) []byte {
 	case 2:
 		return batchMessageV2Legacy(b)
 	case 3:
-		return batchMessageV3(b)
+		return framedDetectionManifestDigest(b, detectionBatchV3Context)
 	default:
 		return nil
 	}
@@ -241,13 +241,22 @@ func batchMessageV2Legacy(b AgentBatchV2) []byte {
 	return h.Sum(nil)
 }
 
-func batchMessageV3(b AgentBatchV2) []byte {
+// DetectionBatchManifestDigest identifies a signed manifest across retries. V2 needs
+// length-framed fields and vector counts for this identity. V3 already signs that encoding.
+func DetectionBatchManifestDigest(b AgentBatchV2) []byte {
+	if b.Version == 2 {
+		return framedDetectionManifestDigest(b, detectionBatchV2Context)
+	}
+	return BatchMessageV2(b)
+}
+
+func framedDetectionManifestDigest(b AgentBatchV2, versionContext string) []byte {
 	refs := append([]DetectionRefV2(nil), b.Detections...)
 	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
 
 	h := sha256.New()
 	write := func(value string) { writeTelemetryCommitField(h, value) }
-	write(detectionBatchV3Context)
+	write(versionContext)
 	write(b.AgentID.String())
 	write(b.EngagementID.String())
 	write(strconv.FormatUint(b.Sequence, 10))

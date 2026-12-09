@@ -460,8 +460,10 @@ func TestIngestV2AcknowledgesDistinctSignedManifestsAfterSequenceReset(t *testin
 	audit := file.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
 	f.svc.audit, f.svc.batchAudit = audit, audit
 	const action = "detection.v2_batch_acknowledged"
+	wantManifests := map[string]bool{}
 	for _, id := range []shared.ID{"d-a", "d-b"} {
 		batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 1, id)
+		wantManifests[fmt.Sprintf("%x", fleetagent.DetectionBatchManifestDigest(batch))] = true
 		result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
 		if err != nil || !slices.Equal(result.SealedRecords, []shared.ID{id}) || (id == "d-b" && !result.Gap.Replay) {
 			t.Fatalf("%s delivery = %+v, err = %v", id, result, err)
@@ -475,16 +477,19 @@ func TestIngestV2AcknowledgesDistinctSignedManifestsAfterSequenceReset(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifests := map[string]bool{}
 	acks := 0
 	for _, e := range entries {
 		if e.Action == action {
 			acks++
-			manifests[e.Metadata["manifest_sha256"]] = true
+			digest := e.Metadata["manifest_sha256"]
+			if !wantManifests[digest] || e.Metadata["idempotency_key"] != action+":"+digest {
+				t.Fatalf("unexpected acknowledgement for manifest %q, key %q", digest, e.Metadata["idempotency_key"])
+			}
+			delete(wantManifests, digest)
 		}
 	}
-	if acks != 2 || len(manifests) != 2 {
-		t.Fatalf("acknowledgements=%d manifests=%v", acks, manifests)
+	if acks != 2 || len(wantManifests) != 0 {
+		t.Fatalf("acknowledgements=%d missing manifests=%v", acks, wantManifests)
 	}
 	report, err := audit.Verify(tctx())
 	if err != nil || !report.Intact {

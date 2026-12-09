@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
 )
 
 type heldDetectionPass struct {
@@ -43,7 +44,7 @@ func (passes detectionPasses) next(t *testing.T, want shared.ID) heldDetectionPa
 		}
 		return pass
 	default:
-		t.Fatalf("no eager detection pass for %q", want)
+		t.Fatalf("no detection pass for %q", want)
 		return heldDetectionPass{}
 	}
 }
@@ -151,6 +152,55 @@ func TestDetectionRepairBoundsConcurrentTenantsAndReusesFreedSlots(t *testing.T)
 		synctest.Wait()
 		runs.schedule(overflow)
 		passes.next(t, "tenant-overflow")
+	})
+}
+
+type repairTenants []shared.ID
+
+func (ids repairTenants) ListTenantIDs(context.Context) ([]shared.ID, error) { return ids, nil }
+
+func TestPeriodicRepairReachesATenantDeferredByEagerSaturation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		tenants := repairTenants{"tenant-a", "tenant-b", "tenant-c", "tenant-d", "tenant-e"}
+		passes := make(detectionPasses, len(tenants))
+		eager := newDetectionReconcileRuns(lifetime, passes)
+		for _, id := range tenants[:4] {
+			eager.schedule(shared.WithTenant(lifetime, id))
+			passes.next(t, id)
+		}
+		eager.schedule(shared.WithTenant(lifetime, tenants[4]))
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatal("the fifth tenant unexpectedly obtained an eager slot")
+		}
+
+		runner, err := detectledger.NewReconciliationRunner(tenants, passes, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		type ownerKey struct{}
+		owner, relinquish := context.WithTimeout(context.WithValue(lifetime, ownerKey{}, "worker"), time.Hour)
+		defer relinquish()
+		go runner.RunPeriodic(owner, time.Second)
+		time.Sleep(time.Second) // first tick in virtual time, while all four eager passes are blocked
+		stalled := passes.next(t, tenants[0])
+		// Leave A blocked. B through E can finish as soon as the periodic sweep reaches them.
+		for _, want := range tenants[1:] {
+			select {
+			case pass := <-passes:
+				if got, _ := shared.TenantFrom(pass.ctx); got != want || pass.ctx.Value(ownerKey{}) != "worker" {
+					t.Fatalf("periodic visit = %q, owner %v; want %q under the worker context", got, pass.ctx.Value(ownerKey{}), want)
+				}
+				close(pass.release)
+			case <-owner.Done():
+				t.Fatalf("deferred %q never received periodic repair: the sweep stalled before %q", tenants[4], want)
+			}
+		}
+		if !errors.Is(stalled.ctx.Err(), context.DeadlineExceeded) || owner.Err() != nil {
+			t.Fatalf("stalled visit = %v, owner = %v; want only the visit to expire", stalled.ctx.Err(), owner.Err())
+		}
 	})
 }
 

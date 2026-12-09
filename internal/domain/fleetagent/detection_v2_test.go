@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -224,6 +225,40 @@ func TestBatchMessageV3RegressionFixture(t *testing.T) {
 	const want = "8c226be71f765f44e77989f48044bb8eec93fdd3958e153ff1881332afa25bea"
 	if got := hex.EncodeToString(BatchMessageV2(batch)); got != want {
 		t.Fatalf("v3 batch message changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestDetectionBatchManifestDigest(t *testing.T) {
+	batch := unsortedBatchV2()
+	legacy := DetectionBatchManifestDigest(batch)
+	// Two members with different causal counts pin the framed V2 audit identity.
+	const want = "1c45e56bc2a7e60d70d46f09d663b291bcb3e09e05dd5d94c9150eacc5abc478"
+	if got := hex.EncodeToString(legacy); got != want {
+		t.Fatalf("V2 manifest digest = %s, want %s", got, want)
+	}
+	slices.Reverse(batch.Detections[0].TelemetryRefs)
+	slices.Reverse(batch.Detections)
+	if got := DetectionBatchManifestDigest(batch); !bytes.Equal(got, legacy) {
+		t.Fatalf("reordering changed the V2 manifest digest to %x", got)
+	}
+	batch.Context, batch.Version = detectionBatchV3Context, 3
+	v3 := DetectionBatchManifestDigest(batch)
+	if bytes.Equal(v3, legacy) {
+		t.Fatal("V2 and V3 manifests have the same digest")
+	}
+	if !bytes.Equal(v3, BatchMessageV2(batch)) {
+		t.Fatalf("V3 manifest digest = %x, want the existing V3 signing digest", v3)
+	}
+}
+
+func TestDetectionBatchManifestDigestBindsCausalReferencesToMembers(t *testing.T) {
+	batch := unsortedBatchV2()
+	original := DetectionBatchManifestDigest(batch)
+	from, to := &batch.Detections[0], &batch.Detections[1]
+	to.TelemetryRefs = append(to.TelemetryRefs, from.TelemetryRefs[1])
+	from.TelemetryRefs = from.TelemetryRefs[:1]
+	if bytes.Equal(original, DetectionBatchManifestDigest(batch)) {
+		t.Fatal("assigning a causal reference to a different detection retained the same manifest digest")
 	}
 }
 

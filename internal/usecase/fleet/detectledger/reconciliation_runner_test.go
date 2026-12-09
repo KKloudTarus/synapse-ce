@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -37,6 +38,7 @@ func (r *pendingDetectionReconcilerStub) ReconcilePendingDetections(ctx context.
 	r.calls = append(r.calls, tenantID)
 	if r.cancel != nil {
 		r.cancel()
+		<-ctx.Done()
 	}
 	if r.done != nil {
 		select {
@@ -119,15 +121,23 @@ func TestReconciliationRunnerContinuesAfterTenantFailureAndSkipsZeroTenant(t *te
 }
 
 func TestReconciliationRunnerHonorsCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	reconciler := &pendingDetectionReconcilerStub{cancel: cancel}
-	runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"tenant-a", "tenant-b"}}, reconciler)
-	if err := runner.RunOnce(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("RunOnce() error = %v, want context.Canceled", err)
-	}
-	if want := []shared.ID{"tenant-a"}; !reflect.DeepEqual(reconciler.calls, want) {
-		t.Fatalf("calls after cancellation = %#v, want %#v", reconciler.calls, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		for _, tenants := range [][]shared.ID{{"tenant-a", "tenant-b"}, {"tenant-a"}} {
+			ctx, cancel := context.WithCancel(t.Context())
+			reconciler := &pendingDetectionReconcilerStub{cancel: cancel}
+			runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: tenants}, reconciler)
+			started := time.Now()
+			if err := runner.RunOnce(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("RunOnce(%v) error = %v, want context.Canceled", tenants, err)
+			}
+			if elapsed := time.Since(started); elapsed != 0 {
+				t.Fatalf("parent cancellation took %v of virtual time to reach the active visit", elapsed)
+			}
+			if want := []shared.ID{"tenant-a"}; !reflect.DeepEqual(reconciler.calls, want) {
+				t.Fatalf("calls after cancellation = %#v, want %#v", reconciler.calls, want)
+			}
+		}
+	})
 }
 
 func TestReconciliationRunnerRejectsCanceledContextBeforeDiscovery(t *testing.T) {

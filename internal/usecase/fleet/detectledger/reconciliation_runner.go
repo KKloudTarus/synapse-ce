@@ -10,6 +10,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+// A stalled tenant must yield the serial sweep so the remaining tenants can repair their detections.
+const tenantReconciliationTimeout = time.Minute
+
 // ReconciliationRunner repairs pending attributed detections within each tenant boundary.
 type ReconciliationRunner struct {
 	tenants    ports.DetectionReconciliationTenantStore
@@ -47,8 +50,9 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			r.log.Debug("detection reconciliation skipped a zero tenant")
 			continue
 		}
-		tenantCtx := shared.WithTenant(ctx, tenantID)
+		tenantCtx, cancel := context.WithTimeout(shared.WithTenant(ctx, tenantID), tenantReconciliationTimeout)
 		completed, err := r.reconciler.ReconcilePendingDetections(tenantCtx)
+		cancel()
 		if err != nil {
 			// A pass that failed on some detections still completed the others.
 			r.log.Error("detection reconciliation failed", "tenant", tenantID, "completed", completed, "err", err)
@@ -58,7 +62,7 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			r.log.Info("pending detections reconciled", "tenant", tenantID, "count", completed)
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // RunPeriodic keeps repair bounded by process cancellation and uses a safe default interval.

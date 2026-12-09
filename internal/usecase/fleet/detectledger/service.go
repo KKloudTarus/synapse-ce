@@ -567,7 +567,7 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 // A sequence may restart. The signed manifest identifies the acknowledgement across retries.
 func (s *Service) acknowledgeBatch(ctx context.Context, batch fleetagent.AgentBatchV2) error {
 	const action = "detection.v2_batch_acknowledged"
-	manifestDigest := hex.EncodeToString(fleetagent.BatchMessageV2(batch))
+	manifestDigest := hex.EncodeToString(fleetagent.DetectionBatchManifestDigest(batch))
 	return s.batchAudit.RecordFirstObservation(ctx, ports.AuditEntry{
 		Actor: batch.AgentID.String(), Action: action, Target: batch.EngagementID.String(), At: s.clock.Now().UTC(),
 		Metadata: map[string]string{
