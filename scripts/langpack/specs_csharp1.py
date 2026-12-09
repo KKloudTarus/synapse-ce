@@ -2,10 +2,10 @@
 # concepts in the .NET code-analysis rules (CAxxxx), StyleCop analyzer categories, .NET secure-coding
 # guidance, and CWE — our own wording, examples, and detection. Flow/type rules (null-flow, IDisposable
 # leak across scopes, async deadlock proof) are AST/dataflow-tier; these are precise line-regex rules.
-if __package__:
-    from .csharp_rule_defaults import rule as r
-else:
-    from csharp_rule_defaults import rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("csharp_rule_defaults.py")))["rule"]
 
 
 RULES = [

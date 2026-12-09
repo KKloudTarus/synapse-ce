@@ -1,7 +1,7 @@
-if __package__:
-    from .python_rule_defaults import rule as r
-else:
-    from python_rule_defaults import rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("python_rule_defaults.py")))["rule"]
 
 
 # Python quality/correctness pack, batch 4: flake8-bugbear + pylint refactor idioms. Clean-room prose.

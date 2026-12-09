@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 5 (#189). Clean-room, line-detectable — threading/locking,
 # analyzer-suppression + diagnostics smells, EF/JSON, obsolete threading, reflection/typeof. Clean-room.
-if __package__:
-    from .csharp_rule_defaults import rule as r
-else:
-    from csharp_rule_defaults import rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("csharp_rule_defaults.py")))["rule"]
 
 
 RULES = [

@@ -1,7 +1,7 @@
-if __package__:
-    from .python_rule_defaults import security_rule as r
-else:
-    from python_rule_defaults import security_rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("python_rule_defaults.py")))["security_rule"]
 
 
 # Python security pack, third batch: process execution, weak crypto, TLS, Django/Flask sinks.

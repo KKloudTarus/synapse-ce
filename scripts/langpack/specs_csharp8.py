@@ -1,9 +1,9 @@
 # C# language-pack rule specs, batch 8 (#189). Clean-room, line-detectable — ASP.NET/CORS/CSP,
 # XXE, DataTable/LDAP injection, LINQ perf, ordering bug, legacy-web smells. Clean-room.
-if __package__:
-    from .csharp_rule_defaults import rule as r
-else:
-    from csharp_rule_defaults import rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("csharp_rule_defaults.py")))["rule"]
 
 
 RULES = [
