@@ -20,8 +20,10 @@ class LangpackGeneratorTest(unittest.TestCase):
             (catalog / "rule_keys.txt").touch()
             env = os.environ.copy()
             env.pop("PYTHONPATH", None)
+            env.pop("PYTHONSAFEPATH", None)
             for cwd, args in (
                 (root, ["-I", "scripts/langpack/genrules.py"]),
+                (root, ["-P", "scripts/langpack/genrules.py"]),
                 (scripts, ["-m", "langpack.genrules"]),
             ):
                 with self.subTest(args=args):
