@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 test_root=$(mktemp -d)
 export test_root
@@ -8,7 +9,7 @@ anchor="$test_root/trust/source/anchors/synapse-private-ca.pem"
 bundle="$test_root/trust/extracted/pem/tls-ca-bundle.pem"
 mkdir -p -- "$(dirname -- "$anchor")" "$(dirname -- "$bundle")" "$test_root/stage"
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Image trust fixture' \
-  -keyout /dev/null -out "$test_root/input.pem" 2>/dev/null
+  -keyout "$test_root/fixture.key" -out "$test_root/input.pem" 2>/dev/null
 digest=$(sha256sum "$test_root/input.pem" | cut -d' ' -f1)
 printf 'previous trust anchor\n' >"$test_root/original"
 cp "$test_root/original" "$anchor"
@@ -48,5 +49,10 @@ cmp "$test_root/input.pem" "$anchor" && cmp "$anchor" "$bundle" || fail "the ver
 
 cp "$test_root/original" "$anchor"
 rm -- "$bundle"
+cp "$test_root/input.pem" "$test_root/public.pem"
+cat "$test_root/public.pem" "$test_root/fixture.key" >"$test_root/input.pem"
+expect_rejected "$(sha256sum "$test_root/input.pem" | cut -d' ' -f1)" "a certificate bundled with its key"
+cat "$test_root/public.pem" "$test_root/public.pem" >"$test_root/input.pem"
+expect_rejected "$(sha256sum "$test_root/input.pem" | cut -d' ' -f1)" "multiple certificates"
 printf 'malformed certificate\n' >"$test_root/input.pem"
 expect_rejected "$(sha256sum "$test_root/input.pem" | cut -d' ' -f1)" "a pinned malformed certificate"
