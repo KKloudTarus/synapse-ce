@@ -1,19 +1,7 @@
-CC = "commentOnlyLine"
+from pathlib import Path
+from runpy import run_path
 
-
-def r(**k):
-    k.setdefault("lang", "java")
-    k.setdefault("owasp", "")
-    k.setdefault("effort", 15)
-    k.setdefault("tags", ["sast", "java"])
-    k.setdefault("cat_desc", k["desc"])
-    k.setdefault("skip", CC)
-    k.setdefault("type", "smell")
-    k.setdefault("qual", "maint")
-    k.setdefault("sev", "low")
-    k.setdefault("cwe", "")
-    return k
-
+r = run_path(str(Path(__file__).with_name("java_rule_defaults.py")))["quality_rule"]
 
 # Java quality pack: modules removed from the JDK (Java 11-17). The imports no longer resolve
 # from the JDK; several require a replacement dependency or a different technology.
