@@ -515,6 +515,10 @@ func TestIngestV2CorrelatesCompletedMembersWhenAnotherAdmissionCannotBeRead(t *t
 	if !errors.Is(err, shared.ErrNotFound) || !errors.As(err, &internal) || !slices.Equal(result.SealedRecords, []shared.ID{"d-a"}) || !result.CorrelationScheduled || f.audit.has("detection.v2_batch_acknowledged") {
 		t.Fatalf("partial result = %+v, err = %v", result, err)
 	}
+	pending, auditErr := f.provenance.ListPendingFleetAudits(tctx())
+	if auditErr != nil || len(pending) != 1 || pending[0].Entry.Action != "detection.reconciliation_deferred" {
+		t.Fatalf("first failure reading an admitted item = %+v, err = %v", pending, auditErr)
+	}
 	if got := correlations()["eng-1"]; got != batch.AgentID.String() {
 		t.Fatalf("correlation actor = %q", got)
 	}

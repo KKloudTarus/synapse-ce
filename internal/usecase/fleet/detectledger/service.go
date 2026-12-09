@@ -530,12 +530,12 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 			break
 		}
 		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
-		if err != nil {
-			failures.add(fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err))
-			continue
+		if err == nil && !found {
+			err = shared.ErrNotFound
 		}
-		if !found {
-			failures.add(fmt.Errorf("read admitted v2 detection %s: %w", item.ID, shared.ErrNotFound))
+		if err != nil {
+			readErr := fmt.Errorf("read admitted v2 detection %s: %w", item.ID, err)
+			failures.add(s.deferReconciliation(ctx, tenantID, batch.EngagementID, item.ID, readErr))
 			continue
 		}
 		switch state.Status {
@@ -580,26 +580,33 @@ func (s *Service) acknowledgeBatch(ctx context.Context, batch fleetagent.AgentBa
 
 func (s *Service) reconcileDetection(ctx context.Context, state detectionprovenance.Current) (bool, shared.ID, error) {
 	completed, evidenceID, err := s.advanceDetection(ctx, state)
-	if err == nil || ctx.Err() != nil {
-		return completed, evidenceID, err
+	if err != nil {
+		err = s.deferReconciliation(ctx, state.TenantID, state.EngagementID, state.DetectionID, err)
+	}
+	return completed, evidenceID, err
+}
+
+func (s *Service) deferReconciliation(ctx context.Context, tenantID, engagementID, detectionID shared.ID, cause error) error {
+	if ctx.Err() != nil {
+		return cause
 	}
 	// Keep the first actual failure for this detection in the existing tenant-scoped fleet audit
 	// outbox. Its independent delivery continues after the detection or its originating batch completes.
 	const action = "detection.reconciliation_deferred"
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(state.DetectionID)))
-	key := action + ":" + state.EngagementID.String() + ":" + digest
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(detectionID)))
+	key := action + ":" + engagementID.String() + ":" + digest
 	queueErr := s.provenance.QueueReconciliationAudit(ctx, ports.FleetAuditIntent{
 		ID: key, Entry: ports.AuditEntry{
-			Actor: "system:detection-reconcile", Action: action, Target: state.EngagementID.String(), At: s.clock.Now().UTC(),
-			Metadata: map[string]string{"idempotency_key": key, "engagement": state.EngagementID.String(), "detection_id_sha256": digest},
+			Actor: "system:detection-reconcile", Action: action, Target: engagementID.String(), At: s.clock.Now().UTC(),
+			Metadata: map[string]string{"idempotency_key": key, "engagement": engagementID.String(), "detection_id_sha256": digest},
 		},
 	})
-	s.log.WarnContext(ctx, "pending detection reconciliation failed", "tenant", state.TenantID,
-		"engagement", state.EngagementID, "detection_id_sha256", digest, "audit_queued", queueErr == nil)
+	s.log.WarnContext(ctx, "pending detection reconciliation failed", "tenant", tenantID,
+		"engagement", engagementID, "detection_id_sha256", digest, "audit_queued", queueErr == nil)
 	if queueErr != nil {
-		return false, "", errors.Join(err, fmt.Errorf("queue detection reconciliation failure audit: %w", queueErr))
+		return errors.Join(cause, fmt.Errorf("queue detection reconciliation failure audit: %w", queueErr))
 	}
-	return false, "", err
+	return cause
 }
 
 // advanceDetection completes pending provenance once its original causal telemetry is durable.
