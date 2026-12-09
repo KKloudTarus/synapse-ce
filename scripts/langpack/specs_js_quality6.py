@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .js_rule_defaults import rule as r
+else:
     from js_rule_defaults import rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.js_rule_defaults import rule as r
 
 # JS/TS quality pack, batch 6: array-method idioms, DOM, deprecated globals, Promise misuse.
 RULES = [
