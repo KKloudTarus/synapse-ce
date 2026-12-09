@@ -23,20 +23,12 @@ func failReads(t *testing.T, unreadable map[string]error) {
 	t.Helper()
 	original := walkDir
 	t.Cleanup(func() { walkDir = original })
-	var target string
-	walkDir = func(root string, fn fs.WalkDirFunc) error {
-		if target == "" {
-			target = root // the first walk starts at the target
-		}
-		return original(root, func(path string, d fs.DirEntry, err error) error {
+	walkDir = func(tree fs.FS, start string, fn fs.WalkDirFunc) error {
+		return original(tree, start, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d == nil || !d.IsDir() {
 				return fn(path, d, err)
 			}
-			rel, relErr := filepath.Rel(target, path)
-			if relErr != nil {
-				return fn(path, d, nil)
-			}
-			readErr, fails := unreadable[filepath.ToSlash(rel)]
+			readErr, fails := unreadable[path]
 			if !fails {
 				return fn(path, d, nil)
 			}
@@ -463,9 +455,9 @@ func TestDoctorUsesVerifiedChartMetadata(t *testing.T) {
 	original := walkDir
 	t.Cleanup(func() { walkDir = original })
 	swapped := false
-	walkDir = func(start string, visit fs.WalkDirFunc) error {
-		return original(start, func(path string, entry fs.DirEntry, err error) error {
-			if path == chart && err == nil {
+	walkDir = func(tree fs.FS, start string, visit fs.WalkDirFunc) error {
+		return original(tree, start, func(path string, entry fs.DirEntry, err error) error {
+			if path == "Chart.yaml" && err == nil {
 				entry = replacedChartEntry{entry, func() {
 					if !swapped {
 						if err := os.Rename(replacement, chart); err != nil {
@@ -484,5 +476,40 @@ func TestDoctorUsesVerifiedChartMetadata(t *testing.T) {
 	}
 	if got := dimension(report, "misconfig"); !swapped || got.Status != StatusPartial || !strings.Contains(strings.ToLower(got.NextStep), "helm") {
 		t.Fatalf("swapped=%t, misconfig=%+v", swapped, got)
+	}
+}
+
+func TestProbeKeepsItsOpenedRootDuringBothWalks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows pins an open directory in place")
+	}
+	root := filepath.Join(t.TempDir(), "checkout")
+	writeFile(t, filepath.Join(root, "package.json"), `{"workspaces":["dist"]}`)
+	writeFile(t, filepath.Join(root, "bun.lock"), "{}")
+	writeFile(t, filepath.Join(root, "dist", "bun.lockb"), "data")
+	writeFile(t, filepath.Join(root, "dist", "package-lock.json"), "{}")
+
+	// Simulate a checkout rotation. Both passes must use the directory doctor opened.
+	old := root + "-previous"
+	original := walkDir
+	t.Cleanup(func() { walkDir = original })
+	calls := 0
+	walkDir = func(tree fs.FS, start string, visit fs.WalkDirFunc) error {
+		if calls == 0 {
+			if err := os.Rename(root, old); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(root, "requirements.txt"), "")
+			writeFile(t, filepath.Join(root, "dist", "Cargo.lock"), "")
+		}
+		calls++
+		return original(tree, start, visit)
+	}
+	rep, err := Probe(t.Context(), root, Options{LookPath: fakeLookPath(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !hasMarker(rep.Inventory.Markers, "package.json") || !hasMarker(rep.Inventory.Markers, "package-lock.json") || len(rep.Inventory.Markers) != 3 || len(rep.Inventory.unreadBunLockfiles) != 0 {
+		t.Fatalf("walks=%d, inventory=%+v", calls, rep.Inventory)
 	}
 }

@@ -15,7 +15,10 @@ type secretPattern struct {
 	repl string
 }
 
-const credentialKey = `(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)`
+const (
+	credentialKey       = `(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)`
+	credentialFlagLabel = `--?(?:` + credentialKey + `|auth)`
+)
 
 // secretPatterns is the curated, low-false-positive set applied to allowed string values. It targets the
 // structured ways secrets appear on a command line — keyed assignments (incl. underscore/dash-joined
@@ -33,7 +36,7 @@ var secretPatterns = []secretPattern{
 	// "--password X" form. The space-separated form where the value is a SEPARATE argv element is handled
 	// cross-element by RedactArgv. A bare "-p" short flag remains deliberately absent here because it is
 	// globally ambiguous; RedactArgv handles glued -pPASSWORD only when argv[0] is a MySQL/MariaDB client.
-	{regexp.MustCompile(`(?i)(^|\s)(--?(?:password|passwd|pwd|token|secret|api[-_]?key|auth)[=: ]\s*)([^\s"']+)`), `${1}${2}` + RedactionPlaceholder},
+	{regexp.MustCompile(`(?i)(^|\s)(` + credentialFlagLabel + `[=: ]\s*)([^\s"']+)`), `${1}${2}` + RedactionPlaceholder},
 	// connection string credentials: scheme://user:PASSWORD@host  → redact only the password
 	{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^\s:/@]+:)([^\s:/@]+)(@)`), `${1}` + RedactionPlaceholder + `${3}`},
 	// bearer tokens
@@ -46,7 +49,7 @@ var secretPatterns = []secretPattern{
 
 // A path can use punctuation as a delimiter or include a quoted or bracketed key.
 // Match the end of the key so compound names such as keyStorePassword are covered.
-var filenameAssignment = regexp.MustCompile(`(?i)(?:` + credentialKey + `[\s\p{Z}\p{Pe}\p{Pi}\p{Pf}"'\x60]*[=:]|--?(?:` + credentialKey + `|auth)[\s\p{Z}]+)[\s\p{Z}]*`)
+var filenameAssignment = regexp.MustCompile(`(?i)(?:(?:` + credentialKey + `|` + credentialFlagLabel + `)[\s\p{Z}\p{Pe}\p{Pi}\p{Pf}"'\x60]*[=:]|` + credentialFlagLabel + `[\p{Pe}\p{Pi}\p{Pf}"'\x60]*[\s\p{Z}]+)[\s\p{Z}]*`)
 
 // HasUnredactedFilenameAssignment reports whether a scrubbed filename still carries a
 // value after a credential label. Only the exact placeholder can safely end the value.
@@ -58,7 +61,7 @@ func HasUnredactedFilenameAssignment(s string) bool {
 // credentialFlag matches an argv element that is EXACTLY a credential-passing flag with no inline value, so
 // the FOLLOWING argv element (its value) must be redacted — this catches the very common space-separated
 // `--password secret` form that a per-element scan cannot see (each element scanned in isolation).
-var credentialFlag = regexp.MustCompile(`(?i)^--?(?:password|passwd|pwd|token|secret|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)$`)
+var credentialFlag = regexp.MustCompile(`(?i)^` + credentialFlagLabel + `$`)
 
 // IsCredentialFlag reports whether an argv element is a lone credential flag whose next element is a value
 // to redact.

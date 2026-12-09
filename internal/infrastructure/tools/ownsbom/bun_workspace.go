@@ -2,9 +2,13 @@ package ownsbom
 
 import (
 	"encoding/json"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 )
 
 // maxWorkspaceAncestors bounds the walk from a bun.lockb's directory toward the scan root.
@@ -21,18 +25,37 @@ const maxWorkspaceAncestors = 64
 // and one glob matches dir's path relative to it. Globs use path.Match, plus a trailing "/**" for any
 // depth. A negated glob ("!...") matches nothing.
 func BunBinaryLockfileCovered(root, dir string, hasTextLock func(dir string) bool) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
 	if hasTextLock(dir) {
 		return true
 	}
-	root = filepath.Clean(root)
-	dir = filepath.Clean(dir)
-	if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
 		return false
+	}
+	defer func() { _ = tree.Close() }()
+	return BunBinaryLockfileCoveredAt(tree, rel, func(parent string) bool {
+		return hasTextLock(filepath.Join(root, parent))
+	})
+}
+
+// BunBinaryLockfileCoveredAt checks a relative directory using the same root that
+// discovered its lockfiles. The callback receives directories relative to that root.
+func BunBinaryLockfileCoveredAt(root *os.Root, dir string, hasTextLock func(string) bool) bool {
+	dir = filepath.Clean(dir)
+	if !filepath.IsLocal(dir) {
+		return false
+	}
+	if hasTextLock(dir) {
+		return true
 	}
 	cur := dir
 	for range maxWorkspaceAncestors {
 		parent := filepath.Dir(cur)
-		if cur == root || parent == cur {
+		if cur == "." || parent == cur {
 			return false
 		}
 		cur = parent
@@ -43,7 +66,7 @@ func BunBinaryLockfileCovered(root, dir string, hasTextLock func(dir string) boo
 		if err != nil {
 			continue
 		}
-		if workspacesMatch(bunWorkspaceGlobs(filepath.Join(cur, "package.json")), filepath.ToSlash(rel)) {
+		if workspacesMatch(bunWorkspaceGlobs(root, filepath.Join(cur, "package.json")), filepath.ToSlash(rel)) {
 			return true
 		}
 	}
@@ -51,15 +74,24 @@ func BunBinaryLockfileCovered(root, dir string, hasTextLock func(dir string) boo
 }
 
 // bunWorkspaceGlobs reads the workspaces globs of a package.json, or nil when it has none or is unreadable.
-func bunWorkspaceGlobs(pkgJSON string) []string {
-	content, ok := readManifestFile(pkgJSON)
-	if !ok {
+func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
+	info, err := root.Lstat(pkgJSON)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
+		return nil
+	}
+	f, err := fssecurity.OpenWalkFile(root, pkgJSON, info)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	content, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+	if err != nil || len(content) > maxManifestBytes {
 		return nil
 	}
 	var manifest struct {
 		Workspaces json.RawMessage `json:"workspaces"`
 	}
-	if json.Unmarshal(content, &manifest) != nil || len(manifest.Workspaces) == 0 {
+	if json.Unmarshal(decodeManifestText(content), &manifest) != nil || len(manifest.Workspaces) == 0 {
 		return nil
 	}
 	var globs []string

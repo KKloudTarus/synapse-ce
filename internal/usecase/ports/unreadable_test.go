@@ -105,6 +105,14 @@ func TestDisplayPathWithholdsDelimitedAssignments(t *testing.T) {
 		"src/‘credential’ : " + private,
 		"src/?token=!?$&",
 		"src/log?--token " + private,
+		"src/--auth=" + private,
+		"src/notes|--AUTH:" + private + " second word",
+		"src/--auth\t" + private,
+		"src/‘--auth’ " + private,
+		"s/\"--auth\" " + private,
+		"config/--access-key=" + private,
+		"s/" + strings.Repeat("x", 245) + "/--auth=" + private,
+		"src/--auth=[redacted] trailing value",
 		"src/mixed?token=" + private + ";password=[redacted]",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -115,7 +123,7 @@ func TestDisplayPathWithholdsDelimitedAssignments(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"src/export?tokenizer=public", "ops+password-policy.md", "status[team]=public", "docs/★login-help"} {
+	for _, name := range []string{"src/export?tokenizer=public", "ops+password-policy.md", "scripts/--authorize=feature", "docs/auth=method", "status[team]=public", "docs/★login-help"} {
 		if got := DisplayPath(name); got != name || NormalizeDisplayPath(got) != name {
 			t.Errorf("ordinary name %q changed to %q", name, got)
 		}

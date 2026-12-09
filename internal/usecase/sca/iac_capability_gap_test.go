@@ -300,6 +300,7 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 	const secret = "synthetic-sensitive-value"
 	gap.Add(path)
 	gap.Add("ops/summary?token=" + secret + ".txt")
+	gap.Add("ops/--auth=" + secret + ".cfg")
 	gap.Add("ops/token=public " + secret + "/more")
 	gap.Add(`ops/token="synthetic-sensitive-value with spaces"/config`)
 	gap.Add(`ops/{"nested":[{"token":"synthetic-sensitive-value with spaces"}]}/config`)
