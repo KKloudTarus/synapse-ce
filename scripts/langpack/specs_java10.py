@@ -1,7 +1,7 @@
-if __package__:
-    from .java_rule_defaults import security_rule as r
-else:
-    from java_rule_defaults import security_rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("java_rule_defaults.py")))["security_rule"]
 
 # Java security pack, framework families: Spring Security (CSRF/CORS), Jackson / SnakeYAML / SpEL
 # (deserialization + expression injection), JJWT, Guava hashing, JCA key generation. Concept origins
