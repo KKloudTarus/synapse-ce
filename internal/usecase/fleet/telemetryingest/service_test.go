@@ -462,8 +462,9 @@ type recordingCoverageReconciler struct {
 
 type detectionRepairFunc func(context.Context) (int, error)
 
-func (f detectionRepairFunc) ReconcilePendingDetections(ctx context.Context) (int, error) {
-	return f(ctx)
+func (f detectionRepairFunc) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+	completed, err := f(ctx)
+	return completed, after, err
 }
 
 func (r *recordingCoverageReconciler) ReconcileCoverage(_ context.Context, request ports.CoverageReconcileRequest) error {

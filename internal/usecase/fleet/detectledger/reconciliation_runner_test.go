@@ -30,10 +30,10 @@ type pendingDetectionReconcilerStub struct {
 	done   chan struct{}
 }
 
-func (r *pendingDetectionReconcilerStub) ReconcilePendingDetections(ctx context.Context) (int, error) {
+func (r *pendingDetectionReconcilerStub) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
 	tenantID, ok := shared.TenantFrom(ctx)
 	if !ok {
-		return 0, errors.New("missing tenant context")
+		return 0, after, errors.New("missing tenant context")
 	}
 	r.calls = append(r.calls, tenantID)
 	if r.cancel != nil {
@@ -47,9 +47,9 @@ func (r *pendingDetectionReconcilerStub) ReconcilePendingDetections(ctx context.
 		}
 	}
 	if tenantID == r.fail {
-		return 0, errors.New("reconcile failure")
+		return 0, after, errors.New("reconcile failure")
 	}
-	return 1, nil
+	return 1, ports.PendingCursor{}, nil
 }
 
 func testDetectionReconciliationLogger() *slog.Logger {
@@ -107,6 +107,75 @@ func TestReconciliationRunnerReturnsTenantDiscoveryFailure(t *testing.T) {
 	if err := runner.RunOnce(context.Background()); !errors.Is(err, want) {
 		t.Fatalf("RunOnce() error = %v, want discovery failure", err)
 	}
+}
+
+type pendingVisitFunc func(context.Context, ports.PendingCursor) (int, ports.PendingCursor, error)
+
+func (f pendingVisitFunc) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+	return f(ctx, after)
+}
+
+func TestReconciliationRunnerKeepsPositionsOnlyForDiscoveredTenants(t *testing.T) {
+	tenants := &detectionTenantStoreStub{tenants: []shared.ID{"a", "b"}}
+	seen := map[shared.ID]ports.PendingCursor{}
+	runner := newDetectionReconciliationRunner(t, tenants, pendingVisitFunc(func(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+		id, _ := shared.TenantFrom(ctx)
+		seen[id] = after
+		return 0, ports.PendingCursor{EngagementID: id, DetectionID: "partial"}, context.DeadlineExceeded
+	}))
+	visit := func() {
+		t.Helper()
+		clear(seen)
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visit()
+	tenants.err = errors.New("discovery unavailable")
+	if err := runner.RunOnce(t.Context()); !errors.Is(err, tenants.err) {
+		t.Fatal(err)
+	}
+	tenants.err = nil
+	tenants.tenants = []shared.ID{"b"}
+	visit()
+	b := ports.PendingCursor{EngagementID: "b", DetectionID: "partial"}
+	if !reflect.DeepEqual(seen, map[shared.ID]ports.PendingCursor{"b": b}) {
+		t.Fatalf("visit after discovery recovered = %+v, want B's continuation", seen)
+	}
+	tenants.tenants = []shared.ID{"a", "b"}
+	visit()
+	if !reflect.DeepEqual(seen, map[shared.ID]ports.PendingCursor{"a": {}, "b": b}) {
+		t.Fatalf("rediscovered tenant A should start fresh while B resumes: %+v", seen)
+	}
+}
+
+func TestReconciliationRunnerCancelsAnOverlappingSweepWhileTheOwnerContinues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := 0
+		runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"a"}}, pendingVisitFunc(func(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+			calls++
+			select {
+			case <-release:
+				return 1, ports.PendingCursor{}, nil
+			case <-ctx.Done():
+				return 0, after, ctx.Err()
+			}
+		}))
+		owner := make(chan error, 1)
+		go func() { owner <- runner.RunOnce(t.Context()) }()
+		synctest.Wait()
+		ctx, stop := context.WithCancel(t.Context())
+		waiter := make(chan error, 1)
+		go func() { waiter <- runner.RunOnce(ctx) }()
+		synctest.Wait()
+		stop()
+		err := <-waiter
+		close(release)
+		if ownerErr := <-owner; ownerErr != nil || !errors.Is(err, context.Canceled) || calls != 1 {
+			t.Fatalf("owner %v, waiter %v, visits %d; want the owner alone to complete", ownerErr, err, calls)
+		}
+	})
 }
 
 func TestReconciliationRunnerContinuesAfterTenantFailureAndSkipsZeroTenant(t *testing.T) {

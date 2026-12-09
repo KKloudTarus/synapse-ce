@@ -798,37 +798,49 @@ func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) 
 	}
 }
 
-// ReconcilePendingDetections repairs every pending detection in the tenant bound to ctx. It is safe
-// to call after each durable telemetry commit and during tenant-scoped startup/background repair.
-// A detection that fails does not stop the pass: the rest are still reconciled, and the failures are
-// returned after them.
+// ReconcilePendingDetections runs a full pass starting at the first pending detection in the tenant.
 func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
+	completed, _, err := s.ResumePendingDetections(ctx, ports.PendingCursor{})
+	return completed, err
+}
+
+// ResumePendingDetections pages through one tenant's pending rows. A failed or interrupted attempt
+// takes its turn in the scan; its durable row remains pending until a later visit can complete it.
+func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.PendingCursor) (int, ports.PendingCursor, error) {
 	if s.provenance == nil || s.telemetry == nil {
-		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
+		return 0, cursor, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
 	}
 	completed := 0
 	var failures reconcileFailures
 	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
-	var cancelled, listErr error
-	var cursor ports.PendingCursor
+	// Completed rows leave the pending list, so correlate them even when the visit is interrupted.
+	defer func() {
+		for engagementID, tenantID := range touched {
+			s.scheduleCorrelation(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, 1)
+		}
+	}()
 	pageSize := s.pendingPageSize()
-paging:
+	firstPage := true
 	for {
-		// The pending detections are read a page at a time: each row carries its durable input, so the whole
-		// backlog of a tenant is never held at once. A detection completed or failed here does not move the
-		// cursor, which sits on the last row read.
+		if err := ctx.Err(); err != nil {
+			return completed, cursor, err
+		}
 		page, err := s.provenance.ListPending(ctx, cursor, pageSize)
 		if err != nil {
-			listErr = fmt.Errorf("list pending detection provenance: %w", err)
-			break
+			return completed, cursor, fmt.Errorf("list pending detection provenance: %w", err)
 		}
+		// The interrupted row may have been the last row, including at an exact page boundary.
+		// An empty first read past that row leaves the whole visit available to retry the prefix.
+		if firstPage && len(page) == 0 && cursor != (ports.PendingCursor{}) {
+			cursor = ports.PendingCursor{}
+			continue
+		}
+		firstPage = false
 		for _, state := range page {
 			if err := ctx.Err(); err != nil {
-				// Stop advancing, but still correlate the engagements this pass already completed: the next
-				// pass no longer lists them as pending.
-				cancelled = err
-				break paging
+				return completed, cursor, err
 			}
+			cursor = ports.PendingCursor{EngagementID: state.EngagementID, DetectionID: state.DetectionID}
 			wasCompleted, _, err := s.reconcileDetection(ctx, state)
 			if err != nil {
 				failures.add(err)
@@ -840,24 +852,12 @@ paging:
 			}
 		}
 		if len(page) < pageSize {
-			break
+			if err := ctx.Err(); err != nil {
+				return completed, cursor, err
+			}
+			return completed, ports.PendingCursor{}, failures.err()
 		}
-		last := page[len(page)-1]
-		cursor = ports.PendingCursor{EngagementID: last.EngagementID, DetectionID: last.DetectionID}
 	}
-	// A detection completed here is as durable as one sealed at ingest, so it gets the same correlation
-	// pass; without it an incident would wait for the next batch that happens to seal something. A failed
-	// detection does not cancel it: the next pass no longer sees a completed detection as pending.
-	for engagementID, tenantID := range touched {
-		s.scheduleCorrelation(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, 1)
-	}
-	if cancelled != nil {
-		return completed, cancelled
-	}
-	if listErr != nil {
-		return completed, listErr
-	}
-	return completed, failures.err()
 }
 
 // defaultPendingPageSize is how many pending detections ReconcilePendingDetections and ReconcilePending

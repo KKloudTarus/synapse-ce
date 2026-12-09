@@ -7,8 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -164,4 +167,105 @@ func TestReconcilePendingDetectionsReportsAFirstPageFailure(t *testing.T) {
 	if !errors.Is(err, errSpyList) || completed != 0 {
 		t.Fatalf("completed = %d, err = %v; want 0 and the read's failure", completed, err)
 	}
+}
+
+// Two slow rows together need more time than a tenant visit. Other rows are ready.
+type timedTelemetry struct {
+	slow map[shared.ID]bool
+	seen []shared.ID
+}
+
+func (r *timedTelemetry) ResolveTelemetryReferences(ctx context.Context, _, _ shared.ID, _ string, refs []fleetagent.TelemetryReference) (ports.TelemetryReferenceStatus, error) {
+	id := refs[0].EventID
+	r.seen = append(r.seen, id)
+	if r.slow[id] {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(35 * time.Second):
+			return ports.TelemetryReferencesMissing, nil
+		}
+	}
+	return ports.TelemetryReferencesDurable, nil
+}
+
+func TestPeriodicRepairResumesAfterInterruptedDetectionAndWraps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"a", "b", "c", "d", "e"}, "eng-2": {"f"}, "eng-3": {"g"}})
+		f.svc.pendingPage = 2
+		resolver := &timedTelemetry{slow: map[shared.ID]bool{"event-b": true, "event-c": true, "event-d": true, "event-e": true}}
+		f.svc.telemetry = resolver
+		correlations, _ := recordCorrelations(f.svc)
+		periodic := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"t1"}}, f.svc)
+		visit := func() {
+			t.Helper()
+			resolver.seen = nil
+			if err := periodic.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		visit()
+		if !slices.Equal(resolver.seen, []shared.ID{"event-a", "event-b", "event-c"}) ||
+			f.status(t, "eng-1", "a") != detectionprovenance.StatusComplete || correlations()["eng-1"] != "system:detection-reconcile" {
+			t.Fatalf("interrupted visit attempted %v; want the completed first row correlated", resolver.seen)
+		}
+		visit()
+		if !slices.Equal(resolver.seen, []shared.ID{"event-d", "event-e"}) {
+			t.Fatalf("second visit attempted %v; want the next two slow rows", resolver.seen)
+		}
+		visit()
+		if !slices.Equal(resolver.seen, []shared.ID{"event-f", "event-g"}) ||
+			f.status(t, "eng-3", "g") != detectionprovenance.StatusComplete || correlations()["eng-3"] != "system:detection-reconcile" {
+			t.Fatalf("third visit attempted %v; want the two ready rows after the slow prefix", resolver.seen)
+		}
+		clear(resolver.slow)
+		visit()
+		if !slices.Equal(resolver.seen, []shared.ID{"event-b", "event-c", "event-d", "event-e"}) ||
+			f.status(t, "eng-1", "b") != detectionprovenance.StatusComplete || f.status(t, "eng-1", "c") != detectionprovenance.StatusComplete {
+			t.Fatalf("wrapped visit attempted %v; want both earlier pending detections", resolver.seen)
+		}
+	})
+}
+
+func TestResumePendingDetectionsRetriesAFailedPageWithoutSkippingRows(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"a", "b"}, "eng-2": {"a", "b"}})
+	f.svc.pendingPage = 2
+	spy := f.spy(2)
+	f.telemetry.set(ports.TelemetryReferencesDurable, nil)
+
+	want := ports.PendingCursor{EngagementID: "eng-1", DetectionID: "b"}
+	n, next, err := f.svc.ResumePendingDetections(tctx(), ports.PendingCursor{})
+	if n != 2 || next != want || !errors.Is(err, errSpyList) {
+		t.Fatalf("failed second page = %d completed, next %+v, %v; want 2 and the last attempted row", n, next, err)
+	}
+	spy.failOn = 3
+	n, next, err = f.svc.ResumePendingDetections(tctx(), next)
+	if n != 0 || next != want || !errors.Is(err, errSpyList) {
+		t.Fatalf("failed page retry = %d completed, next %+v, %v; want the same cursor", n, next, err)
+	}
+	n, next, err = f.svc.ResumePendingDetections(tctx(), next)
+	if n != 2 || next != (ports.PendingCursor{}) || err != nil || f.status(t, "eng-2", "a") != detectionprovenance.StatusComplete {
+		t.Fatalf("recovered page = %d completed, next %+v, %v; want both rows complete and a wrapped cursor", n, next, err)
+	}
+}
+
+func TestResumePendingDetectionsWrapsAnEmptyTailAtAnExactPageBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng": {"a", "b"}})
+		f.svc.pendingPage = 2
+		slow := &timedTelemetry{slow: map[shared.ID]bool{"event-a": true, "event-b": true}}
+		f.svc.telemetry = slow
+		ctx, cancel := context.WithTimeout(tctx(), time.Minute)
+		defer cancel()
+		n, next, err := f.svc.ResumePendingDetections(ctx, ports.PendingCursor{})
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) || next != (ports.PendingCursor{EngagementID: "eng", DetectionID: "b"}) {
+			t.Fatalf("visit until deadline = %d completed, next %+v, %v", n, next, err)
+		}
+		clear(slow.slow)
+		n, next, err = f.svc.ResumePendingDetections(tctx(), next)
+		if n != 2 || next != (ports.PendingCursor{}) || err != nil {
+			t.Fatalf("visit starting past the last row = %d completed, next %+v, %v; want both earlier rows retried", n, next, err)
+		}
+	})
 }

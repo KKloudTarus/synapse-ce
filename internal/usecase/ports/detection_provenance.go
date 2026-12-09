@@ -46,7 +46,10 @@ const MaxPendingPage = 1000
 
 // PendingDetectionReconciler repairs attributed detections after their referenced telemetry becomes durable.
 type PendingDetectionReconciler interface {
-	ReconcilePendingDetections(ctx context.Context) (int, error)
+	// ResumePendingDetections starts strictly after the cursor for the tenant in ctx. On interruption
+	// the returned cursor is the last attempted row; a page read failure leaves its rows unattempted.
+	// A zero cursor marks the end of the backlog, so the next visit retries earlier pending rows.
+	ResumePendingDetections(ctx context.Context, after PendingCursor) (completed int, next PendingCursor, err error)
 }
 
 // DetectionReconciliationTenantStore enumerates tenant scopes for startup and background repair.

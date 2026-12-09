@@ -14,23 +14,26 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 type heldDetectionPass struct {
 	ctx     context.Context
+	after   ports.PendingCursor
 	release chan struct{}
 }
 
 type detectionPasses chan heldDetectionPass
 
-func (passes detectionPasses) ReconcilePendingDetections(ctx context.Context) (int, error) {
-	pass := heldDetectionPass{ctx: ctx, release: make(chan struct{})}
+func (passes detectionPasses) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+	pass := heldDetectionPass{ctx: ctx, after: after, release: make(chan struct{})}
 	passes <- pass
 	select {
 	case <-pass.release:
-		return 1, nil
+		return 1, ports.PendingCursor{}, nil
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		tenantID, _ := shared.TenantFrom(ctx)
+		return 0, ports.PendingCursor{EngagementID: tenantID, DetectionID: "interrupted"}, ctx.Err()
 	}
 }
 
@@ -219,7 +222,17 @@ func TestDetectionRepairTimesOutAStuckPass(t *testing.T) {
 			t.Fatalf("stuck pass ended with %v, want deadline exceeded", pass.ctx.Err())
 		}
 		runs.schedule(request)
-		passes.next(t, tenant)
+		retry := passes.next(t, tenant)
+		want := ports.PendingCursor{EngagementID: tenant, DetectionID: "interrupted"}
+		if retry.after != want {
+			t.Fatalf("eager visit after an idle worker timed out started at %+v, want %+v", retry.after, want)
+		}
+		close(retry.release)
+		synctest.Wait()
+		runs.schedule(request)
+		if wrapped := passes.next(t, tenant); wrapped.after != (ports.PendingCursor{}) {
+			t.Fatalf("eager pass after reaching the end started at %+v, want a fresh scan", wrapped.after)
+		}
 	})
 }
 
@@ -245,6 +258,39 @@ func TestDetectionRepairRecoversFromPanicAndRedactsPassDiagnostics(t *testing.T)
 		}
 		if calls != 2 || !strings.Contains(logs.String(), "panicked") || !strings.Contains(logs.String(), "failed") || strings.Contains(logs.String(), private) {
 			t.Fatalf("recovery made %d calls and logged %q", calls, logs.String())
+		}
+	})
+}
+
+func TestEagerDetectionRepairRetainsOnlyRecentTenantPositions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		passes := make(detectionPasses, 1)
+		runs := newDetectionReconcileRuns(lifetime, passes)
+		var tenants []shared.ID
+		for i := range maxEagerDetectionTenants + 1 {
+			id := shared.ID(fmt.Sprintf("tenant-%d", i))
+			tenants = append(tenants, id)
+			runs.schedule(shared.WithTenant(lifetime, id))
+			if pass := passes.next(t, id); pass.after != (ports.PendingCursor{}) {
+				t.Fatalf("first pass for %q received %+v", id, pass.after)
+			}
+			time.Sleep(eagerDetectionTimeout)
+			synctest.Wait()
+		}
+		for i, id := range tenants {
+			runs.schedule(shared.WithTenant(lifetime, id))
+			pass := passes.next(t, id)
+			var want ports.PendingCursor
+			if i > 0 {
+				want = ports.PendingCursor{EngagementID: id, DetectionID: "interrupted"}
+			}
+			if pass.after != want {
+				t.Fatalf("resume for %q after idle = %+v, want %+v", id, pass.after, want)
+			}
+			close(pass.release)
+			synctest.Wait()
 		}
 	})
 }

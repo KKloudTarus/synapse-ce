@@ -3,6 +3,7 @@ package telemetryingest
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,6 +22,14 @@ type detectionReconcileRuns struct {
 
 	mu      sync.Mutex
 	tenants map[shared.ID]bool // one worker per entry; true when a post-commit pass is pending
+	// Recent interrupted visits can resume on another submission after their workers have exited.
+	// Keep at most one saved position per eager slot. Periodic repair tracks every discovered tenant.
+	saved []eagerDetectionCursor
+}
+
+type eagerDetectionCursor struct {
+	tenant shared.ID
+	after  ports.PendingCursor
 }
 
 func newDetectionReconcileRuns(lifetime context.Context, reconciler ports.PendingDetectionReconciler) *detectionReconcileRuns {
@@ -43,15 +52,29 @@ func (r *detectionReconcileRuns) schedule(request context.Context) {
 	}
 	r.tenants[tenantID] = true
 	if !running {
-		go r.drain(tenantID)
+		var cursor ports.PendingCursor
+		for i, saved := range r.saved {
+			if saved.tenant == tenantID {
+				cursor = saved.after
+				r.saved = slices.Delete(r.saved, i, i+1)
+				break
+			}
+		}
+		go r.drain(tenantID, cursor)
 	}
 }
 
-func (r *detectionReconcileRuns) drain(tenantID shared.ID) {
+func (r *detectionReconcileRuns) drain(tenantID shared.ID, cursor ports.PendingCursor) {
 	ctx := shared.WithTenant(r.lifetime, tenantID)
 	for {
 		r.mu.Lock()
 		if !r.tenants[tenantID] || ctx.Err() != nil {
+			if cursor != (ports.PendingCursor{}) && ctx.Err() == nil {
+				if len(r.saved) == maxEagerDetectionTenants {
+					r.saved = slices.Delete(r.saved, 0, 1)
+				}
+				r.saved = append(r.saved, eagerDetectionCursor{tenant: tenantID, after: cursor})
+			}
 			delete(r.tenants, tenantID)
 			r.mu.Unlock()
 			return
@@ -59,20 +82,23 @@ func (r *detectionReconcileRuns) drain(tenantID shared.ID) {
 		r.tenants[tenantID] = false
 		r.mu.Unlock()
 
-		r.run(ctx)
+		cursor = r.run(ctx, cursor)
 	}
 }
 
-func (r *detectionReconcileRuns) run(parent context.Context) {
+func (r *detectionReconcileRuns) run(parent context.Context, after ports.PendingCursor) (next ports.PendingCursor) {
 	ctx, cancel := context.WithTimeout(parent, eagerDetectionTimeout)
 	defer cancel()
 	// A reconciler may include private detection details in either an error or a panic.
 	defer func() {
 		if recover() != nil {
+			next = after
 			slog.ErrorContext(ctx, "eager detection reconciliation panicked")
 		}
 	}()
-	if _, err := r.reconciler.ReconcilePendingDetections(ctx); err != nil && ctx.Err() == nil {
+	_, next, err := r.reconciler.ResumePendingDetections(ctx, after)
+	if err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "eager detection reconciliation failed")
 	}
+	return next
 }

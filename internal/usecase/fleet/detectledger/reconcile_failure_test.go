@@ -219,8 +219,8 @@ func TestReconcilePendingDetectionsStopsWhenCanceled(t *testing.T) {
 
 type partialReconciler struct{}
 
-func (partialReconciler) ReconcilePendingDetections(context.Context) (int, error) {
-	return 2, errTelemetryStore
+func (partialReconciler) ResumePendingDetections(context.Context, ports.PendingCursor) (int, ports.PendingCursor, error) {
+	return 2, ports.PendingCursor{}, errTelemetryStore
 }
 
 // A pass that failed on some detections still completed others, and the runner's log says how many.
@@ -545,14 +545,20 @@ func TestReconcilePendingDetectionsCorrelatesBeforeReturningCancellation(t *test
 	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-b": context.Canceled})
 	f.telemetry.onFail = cancel
 
-	completed, err := f.svc.ReconcilePendingDetections(ctx)
-	if !errors.Is(err, context.Canceled) || completed != 1 {
-		t.Fatalf("completed = %d, err = %v; want 1 and canceled", completed, err)
+	completed, next, err := f.svc.ResumePendingDetections(ctx, ports.PendingCursor{})
+	want := ports.PendingCursor{EngagementID: "eng-2", DetectionID: "d-b"}
+	if !errors.Is(err, context.Canceled) || completed != 1 || next != want {
+		t.Fatalf("completed = %d, next = %+v, err = %v; want 1 and cancellation after d-b", completed, next, err)
 	}
 	if got := f.status(t, "eng-3", "d-c"); got != detectionprovenance.StatusPending {
 		t.Fatalf("d-c = %s, want pending: the pass stopped at the cancellation", got)
 	}
 	if actor, ok := snapshot()["eng-1"]; !ok || actor != "system:detection-reconcile" {
 		t.Fatalf("eng-1 not correlated after the cancel (actor %q)", actor)
+	}
+	completed, next, err = f.svc.ResumePendingDetections(tctx(), next)
+	if completed != 1 || next != (ports.PendingCursor{}) || err != nil ||
+		f.status(t, "eng-2", "d-b") != detectionprovenance.StatusPending || snapshot()["eng-3"] != "system:detection-reconcile" {
+		t.Fatalf("visit resumed after parent cancellation = %d completed, next %+v, %v; want only d-c completed and correlated", completed, next, err)
 	}
 }
