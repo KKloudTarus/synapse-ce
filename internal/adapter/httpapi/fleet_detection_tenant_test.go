@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -98,7 +100,8 @@ func TestIngestDetectionsReportsReconcileFailureOnlyToTheOwningBatch(t *testing.
 		t.Fatal(err)
 	}
 	detSvc.SetEngagementOwnership(detectionEngagements(t, "default", "eng-1"))
-	rt := &Router{log: discardLog()}
+	var requestLog bytes.Buffer
+	rt := &Router{log: slog.New(slog.NewJSONHandler(&requestLog, nil))}
 	rt.SetFleet(agentSvc, workSvc, func() time.Time { return time.Now().UTC() }, "")
 	rt.SetFleetDetectionIngest(detSvc)
 	h := rt.fleet.handler()
@@ -125,6 +128,14 @@ func TestIngestDetectionsReportsReconcileFailureOnlyToTheOwningBatch(t *testing.
 	w = fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", tokenB, bodyB, true)
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), agentB.String()) {
 		t.Errorf("agent B's exact retry: %d %s, want a generic 500", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"request failed", "reconcile batch detections", "failed_detections"} {
+		if !strings.Contains(requestLog.String(), want) {
+			t.Fatalf("request log missing %q", want)
+		}
+	}
+	if strings.Contains(requestLog.String(), "telemetry of agent") || strings.Contains(requestLog.String(), agentB.String()) {
+		t.Fatal("request log contains the resolver's private details")
 	}
 }
 
