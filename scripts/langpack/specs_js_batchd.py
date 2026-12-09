@@ -1,7 +1,7 @@
-if __package__:
-    from .js_rule_defaults import rule as r
-else:
-    from js_rule_defaults import rule as r
+from pathlib import Path
+from runpy import run_path
+
+r = run_path(str(Path(__file__).with_name("js_rule_defaults.py")))["rule"]
 
 # JS/TS quality pack: correctness idioms + Node removed APIs.
 RULES = [
