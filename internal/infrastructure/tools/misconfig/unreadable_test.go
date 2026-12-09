@@ -89,6 +89,43 @@ func TestScanConfigsReportFailsOnUnreadableRoot(t *testing.T) {
 	}
 }
 
+func TestScanConfigsReportNamesUnreadableRenderDescriptors(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"app/Chart.yaml":             "apiVersion: v2\nname: app\nversion: 1.0.0\n",
+		"base/Kustomization":         "resources: []\n",
+		"overlay/kustomization.yaml": "resources: []\n",
+		"site/kustomization.yml":     "",
+		"app/charts/sub/Chart.yaml":  "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+		"pod.yaml":                   privilegedPod,
+	})
+	wanted := []string{"app/Chart.yaml", "base/Kustomization", "overlay/kustomization.yaml", "site/kustomization.yml"}
+	for _, rel := range wanted {
+		makeUnreadable(t, filepath.Join(root, rel))
+	}
+	makeUnreadable(t, filepath.Join(root, "app/charts/sub/Chart.yaml"))
+	for name, scanner := range map[string]*Scanner{
+		"rendering disabled": New(),
+		"rendering fails":    New().WithHelmRunner(failingRunner{}).WithKustomizeRunner(failingRunner{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := scanner.ScanConfigsReport(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Unreadable.Total != len(wanted) || !slices.Equal(report.Unreadable.Paths, wanted) {
+				t.Errorf("unreadable = %+v, want %q", report.Unreadable, wanted)
+			}
+			if report.UnrenderedCharts != 1 || report.UnassessedInputs != 3 {
+				t.Errorf("unrendered charts = %d, unassessed overlays = %d", report.UnrenderedCharts, report.UnassessedInputs)
+			}
+			if hits := countRule(report.Findings, "kubernetes-privileged"); len(hits) != 1 || hits[0].File != "pod.yaml" {
+				t.Errorf("privileged pod findings = %+v", hits)
+			}
+		})
+	}
+}
+
 func TestConfigClassificationIgnoresCheckoutName(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "nginx-project")
 	writeTree(t, root, map[string]string{

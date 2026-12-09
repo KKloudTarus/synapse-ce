@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -121,6 +122,11 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	if err != nil {
 		return ports.MisconfigScanReport{}, fmt.Errorf("resolve scan root: %w", err)
 	}
+	tree, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return ports.MisconfigScanReport{}, fmt.Errorf("open scan root: %w", err)
+	}
+	defer func() { _ = tree.Close() }()
 	var out []ports.MisconfigRawFinding
 	var kubernetes k8sScanResult
 	// Kustomize (opt-in, like Helm): render each ROOT kustomization and scan the output. A manifest is
@@ -240,23 +246,17 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		// A Helm chart (Chart.yaml) is rendered as a whole via `helm template` and its output scanned with
 		// the Kubernetes rules – the raw templates carry Go-template directives and are not valid YAML.
 		// Skip a Chart.yaml bundled under a parent chart's charts/ dir (the parent render covers the subchart).
-		if d.Name() == "Chart.yaml" {
-			rel, _ := filepath.Rel(root, path)
-			if IsHelmChartRoot(rel) && count < maxFiles {
-				count++
-				relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
-				result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
-				out = append(out, result.findings...)
-				result.findings = nil
-				mergeK8sScanResult(&kubernetes, result)
-			}
+		rel := filepath.ToSlash(relUnder(root, path))
+		isChart := d.Name() == "Chart.yaml"
+		if isChart && !IsHelmChartRoot(rel) {
 			return nil
 		}
-		if IsKustomizationName(d.Name()) {
+		isKustomization := IsKustomizationName(d.Name())
+		if isKustomization {
 			kustomizationsSeen++
 		}
-		rel := filepath.ToSlash(relUnder(root, path))
-		if !ReadsFile(absRoot, rel) {
+		raw := !isChart && ReadsFile(absRoot, rel)
+		if !isChart && !isKustomization && !raw {
 			return nil
 		}
 		if count >= maxFiles {
@@ -264,20 +264,19 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			return filepath.SkipAll
 		}
 		count++
-		info, e := d.Info()
+		data, e := readConfigInput(tree, rel, d, raw, isChart || isKustomization)
 		if e != nil {
-			unreadable.Add(relUnder(root, path))
+			unreadable.Add(rel)
+		}
+		if isChart {
+			relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
+			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
+			out = append(out, result.findings...)
+			result.findings = nil
+			mergeK8sScanResult(&kubernetes, result)
 			return nil
 		}
-		if !ReadsSize(info.Size()) {
-			return nil
-		}
-		data, e := os.ReadFile(path)
-		if e != nil {
-			unreadable.Add(relUnder(root, path))
-			return nil
-		}
-		if isBinary(data) {
+		if e != nil || len(data) == 0 || isBinary(data) {
 			return nil
 		}
 
@@ -387,6 +386,32 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		UnassessedReasons:  unassessedReasons,
 		Unreadable:         unreadable,
 	}, nil
+}
+
+// readConfigInput checks effective access to every render descriptor, including those the
+// raw scan skips. When the raw scan needs content, it reads from the same regular file.
+func readConfigInput(tree *os.Root, rel string, entry fs.DirEntry, raw, descriptor bool) ([]byte, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return nil, err
+	}
+	raw = raw && ReadsSize(info.Size())
+	if !raw && !descriptor {
+		return nil, nil
+	}
+	f, err := fssecurity.OpenWalkFile(tree, rel, info)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if !raw {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if len(data) > maxFileBytes {
+		return nil, err
+	}
+	return data, err
 }
 
 // relUnder is path relative to root for a report, or path itself when it does not sit under root.
