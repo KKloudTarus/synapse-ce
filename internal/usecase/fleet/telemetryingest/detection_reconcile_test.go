@@ -1,386 +1,296 @@
 package telemetryingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-type recordedPass struct {
-	tenant    shared.ID
-	cancelled bool
+type heldDetectionPass struct {
+	ctx     context.Context
+	after   ports.PendingCursor
+	release chan struct{}
 }
 
-// passRecorder is a tenant pass that records each run. Pass n waits for holds[n] to close, or for its
-// context to end, and then returns n as its completed count.
-type passRecorder struct {
-	mu      sync.Mutex
-	passes  []recordedPass
-	holds   map[int]chan struct{}
-	panicOn int
-	err     error
-	started chan int
-}
+type detectionPasses chan heldDetectionPass
 
-func newPassRecorder(holds ...int) *passRecorder {
-	r := &passRecorder{holds: map[int]chan struct{}{}, started: make(chan int, 256)}
-	for _, n := range holds {
-		r.holds[n] = make(chan struct{})
-	}
-	return r
-}
-
-func (r *passRecorder) ReconcilePendingDetections(ctx context.Context) (int, error) {
-	tenantID, _ := shared.TenantFrom(ctx)
-	r.mu.Lock()
-	r.passes = append(r.passes, recordedPass{tenant: tenantID})
-	n := len(r.passes)
-	hold, panicOn, err := r.holds[n], r.panicOn, r.err
-	r.mu.Unlock()
-	r.started <- n
-	if n == panicOn {
-		panic("reconciler bug")
-	}
-	if hold != nil {
-		select {
-		case <-hold:
-		case <-ctx.Done():
-			r.mu.Lock()
-			r.passes[n-1].cancelled = true
-			r.mu.Unlock()
-			return 0, ctx.Err()
-		}
-	}
-	return n, err
-}
-
-func (r *passRecorder) release(n int) { close(r.holds[n]) }
-
-func (r *passRecorder) snapshot() []recordedPass {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]recordedPass(nil), r.passes...)
-}
-
-func (r *passRecorder) waitStarted(t *testing.T, want int) {
-	t.Helper()
+func (passes detectionPasses) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+	pass := heldDetectionPass{ctx: ctx, after: after, release: make(chan struct{})}
+	passes <- pass
 	select {
-	case n := <-r.started:
-		if n != want {
-			t.Fatalf("pass %d started, want pass %d", n, want)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("pass %d did not start", want)
+	case <-pass.release:
+		return 1, ports.PendingCursor{}, nil
+	case <-ctx.Done():
+		tenantID, _ := shared.TenantFrom(ctx)
+		return 0, ports.PendingCursor{EngagementID: tenantID, DetectionID: "interrupted"}, ctx.Err()
 	}
 }
 
-// scheduledWaiters is how many batches wait for the tenant's scheduled pass.
-func (r *detectionReconcileRuns) scheduledWaiters(tenantID shared.ID) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if runs := r.tenants[tenantID]; runs != nil && runs.next != nil {
-		return runs.next.waiters
-	}
-	return 0
-}
-
-func (r *detectionReconcileRuns) idle() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.tenants) == 0
-}
-
-func eventually(t *testing.T, what string, cond func() bool) {
+func (passes detectionPasses) next(t *testing.T, want shared.ID) heldDetectionPass {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting until %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-type reconcileOutcome struct {
-	completed int
-	err       error
-}
-
-func reconcileAsync(r *detectionReconcileRuns, ctx context.Context) <-chan reconcileOutcome {
-	out := make(chan reconcileOutcome, 1)
-	go func() {
-		completed, err := r.reconcile(ctx)
-		out <- reconcileOutcome{completed: completed, err: err}
-	}()
-	return out
-}
-
-func receive(t *testing.T, ch <-chan reconcileOutcome) reconcileOutcome {
-	t.Helper()
+	synctest.Wait()
 	select {
-	case got := <-ch:
-		return got
-	case <-time.After(10 * time.Second):
-		t.Fatal("reconcile did not return")
-		return reconcileOutcome{}
-	}
-}
-
-func tenantCtx(id shared.ID) context.Context { return shared.WithTenant(context.Background(), id) }
-
-// A burst of batches that arrives while a pass runs costs one more pass, not one per batch, and every
-// batch of the burst is served by that later pass: the running one may have read their detections before
-// their telemetry was durable.
-func TestDetectionReconcileRunsCoalescesABurstIntoOneMorePass(t *testing.T) {
-	const burst = 64
-	rec := newPassRecorder(1)
-	runs := newDetectionReconcileRuns(rec)
-	first := reconcileAsync(runs, tenantCtx(tenant))
-	rec.waitStarted(t, 1)
-
-	outcomes := make([]<-chan reconcileOutcome, burst)
-	for i := range outcomes {
-		outcomes[i] = reconcileAsync(runs, tenantCtx(tenant))
-	}
-	eventually(t, "the burst waits for the scheduled pass", func() bool { return runs.scheduledWaiters(tenant) == burst })
-	rec.release(1)
-
-	if got := receive(t, first); got.err != nil || got.completed != 1 {
-		t.Fatalf("first batch = %+v, want the result of pass 1", got)
-	}
-	for i, ch := range outcomes {
-		if got := receive(t, ch); got.err != nil || got.completed != 2 {
-			t.Fatalf("batch %d of the burst = %+v, want the result of pass 2", i, got)
+	case pass := <-passes:
+		if got, ok := shared.TenantFrom(pass.ctx); !ok || got != want {
+			t.Fatalf("pass tenant = %q, want %q", got, want)
 		}
-	}
-	if passes := rec.snapshot(); len(passes) != 2 {
-		t.Fatalf("passes = %d for %d batches, want 2", len(passes), burst+1)
-	}
-	eventually(t, "the tenant's runner exits", runs.idle)
-}
-
-// Batches that arrive one after another each get a pass of their own: there is nothing to share.
-func TestDetectionReconcileRunsRunsAPassPerSequentialBatch(t *testing.T) {
-	rec := newPassRecorder()
-	runs := newDetectionReconcileRuns(rec)
-	for want := 1; want <= 3; want++ {
-		if completed, err := runs.reconcile(tenantCtx(tenant)); err != nil || completed != want {
-			t.Fatalf("batch %d = %d, %v; want pass %d", want, completed, err, want)
-		}
+		return pass
+	default:
+		t.Fatalf("no detection pass for %q", want)
+		return heldDetectionPass{}
 	}
 }
 
-// Every batch that waited for a pass gets that pass's failure, so each agent learns that its detections
-// are not reconciled yet and retries.
-func TestDetectionReconcileRunsGivesEveryWaiterThePassFailure(t *testing.T) {
-	rec := newPassRecorder(1)
-	rec.err = errors.New("telemetry store unavailable")
-	runs := newDetectionReconcileRuns(rec)
-	first := reconcileAsync(runs, tenantCtx(tenant))
-	rec.waitStarted(t, 1)
-	waiters := []<-chan reconcileOutcome{reconcileAsync(runs, tenantCtx(tenant)), reconcileAsync(runs, tenantCtx(tenant)), reconcileAsync(runs, tenantCtx(tenant))}
-	eventually(t, "three batches wait", func() bool { return runs.scheduledWaiters(tenant) == 3 })
-	rec.release(1)
-
-	if got := receive(t, first); !errors.Is(got.err, rec.err) {
-		t.Fatalf("first batch err = %v, want the pass failure", got.err)
-	}
-	for i, ch := range waiters {
-		if got := receive(t, ch); !errors.Is(got.err, rec.err) || got.completed != 2 {
-			t.Fatalf("waiter %d = %+v, want pass 2's failure", i, got)
-		}
-	}
-}
-
-// Tenants never share a pass. A pass runs under the tenant of the batches that wait for it, and a tenant
-// whose pass is slow does not hold up another tenant.
-func TestDetectionReconcileRunsKeepsTenantsApart(t *testing.T) {
-	const tenantA, tenantB = shared.ID("tenant-a"), shared.ID("tenant-b")
-	rec := newPassRecorder(1)
-	runs := newDetectionReconcileRuns(rec)
-	slowA := reconcileAsync(runs, tenantCtx(tenantA))
-	rec.waitStarted(t, 1)
-	nextA := reconcileAsync(runs, tenantCtx(tenantA))
-	eventually(t, "tenant A schedules a pass", func() bool { return runs.scheduledWaiters(tenantA) == 1 })
-
-	// Tenant A's pass is still held; B's batch neither joins it nor waits for it.
-	if got := receive(t, reconcileAsync(runs, tenantCtx(tenantB))); got.err != nil || got.completed != 2 {
-		t.Fatalf("tenant B = %+v, want its own pass 2 while A's pass runs", got)
-	}
-	if got := runs.scheduledWaiters(tenantA); got != 1 {
-		t.Fatalf("tenant A's scheduled pass has %d waiters, want 1: B must not join it", got)
-	}
-	rec.release(1)
-	if got := receive(t, slowA); got.err != nil || got.completed != 1 {
-		t.Fatalf("tenant A's first batch = %+v, want pass 1", got)
-	}
-	if got := receive(t, nextA); got.err != nil || got.completed != 3 {
-		t.Fatalf("tenant A's second batch = %+v, want pass 3", got)
-	}
-	passes := rec.snapshot()
-	want := []shared.ID{tenantA, tenantB, tenantA}
-	if len(passes) != len(want) {
-		t.Fatalf("passes = %+v, want %v", passes, want)
-	}
-	for i, pass := range passes {
-		if pass.tenant != want[i] {
-			t.Fatalf("pass %d ran under tenant %q, want %q", i+1, pass.tenant, want[i])
-		}
-	}
-}
-
-// A batch without a tenant asks for nothing: there is no tenant pass to run.
-func TestDetectionReconcileRunsNeedsATenant(t *testing.T) {
-	rec := newPassRecorder()
-	runs := newDetectionReconcileRuns(rec)
-	if _, err := runs.reconcile(context.Background()); !errors.Is(err, shared.ErrValidation) {
-		t.Fatalf("err = %v, want validation", err)
-	}
-	if passes := rec.snapshot(); len(passes) != 0 || !runs.idle() {
-		t.Fatalf("passes = %+v, idle = %t; want none", passes, runs.idle())
-	}
-}
-
-// A running pass whose only batch went away is cancelled, as the pass of a cancelled request was before,
-// and the tenant's next batch gets a pass of its own.
-func TestDetectionReconcileRunsCancelsARunningPassNobodyWaitsFor(t *testing.T) {
-	rec := newPassRecorder(1)
-	runs := newDetectionReconcileRuns(rec)
-	ctx, cancel := context.WithCancel(tenantCtx(tenant))
-	gone := reconcileAsync(runs, ctx)
-	rec.waitStarted(t, 1)
-	cancel()
-	if got := receive(t, gone); !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("cancelled batch = %+v, want its cancellation", got)
-	}
-	eventually(t, "the abandoned pass ends", runs.idle)
-	if passes := rec.snapshot(); len(passes) != 1 || !passes[0].cancelled {
-		t.Fatalf("passes = %+v, want pass 1 cancelled", passes)
-	}
-	if completed, err := runs.reconcile(tenantCtx(tenant)); err != nil || completed != 2 {
-		t.Fatalf("next batch = %d, %v; want pass 2", completed, err)
-	}
-}
-
-// A scheduled pass whose only batch went away never starts.
-func TestDetectionReconcileRunsDropsAScheduledPassNobodyWaitsFor(t *testing.T) {
-	rec := newPassRecorder(1)
-	runs := newDetectionReconcileRuns(rec)
-	first := reconcileAsync(runs, tenantCtx(tenant))
-	rec.waitStarted(t, 1)
-	ctx, cancel := context.WithCancel(tenantCtx(tenant))
-	gone := reconcileAsync(runs, ctx)
-	eventually(t, "the batch waits for the scheduled pass", func() bool { return runs.scheduledWaiters(tenant) == 1 })
-	cancel()
-	if got := receive(t, gone); !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("cancelled batch = %+v, want its cancellation", got)
-	}
-	rec.release(1)
-	if got := receive(t, first); got.err != nil || got.completed != 1 {
-		t.Fatalf("first batch = %+v, want pass 1", got)
-	}
-	eventually(t, "the runner exits", runs.idle)
-	if passes := rec.snapshot(); len(passes) != 1 {
-		t.Fatalf("passes = %+v, want the abandoned pass never started", passes)
-	}
-}
-
-// One batch going away does not cancel the pass for the batches still waiting for it.
-func TestDetectionReconcileRunsKeepsAPassOthersWaitFor(t *testing.T) {
-	rec := newPassRecorder(1, 2)
-	runs := newDetectionReconcileRuns(rec)
-	first := reconcileAsync(runs, tenantCtx(tenant))
-	rec.waitStarted(t, 1)
-	ctx, cancel := context.WithCancel(tenantCtx(tenant))
-	defer cancel()
-	// The batch that goes away schedules the pass, so the pass must not inherit its cancellation.
-	gone := reconcileAsync(runs, ctx)
-	eventually(t, "the first batch schedules the pass", func() bool { return runs.scheduledWaiters(tenant) == 1 })
-	stays := reconcileAsync(runs, tenantCtx(tenant))
-	eventually(t, "two batches wait", func() bool { return runs.scheduledWaiters(tenant) == 2 })
-	rec.release(1)
-	receive(t, first)
-	rec.waitStarted(t, 2)
-	cancel()
-	if got := receive(t, gone); !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("cancelled batch = %+v, want its cancellation", got)
-	}
-	rec.release(2)
-	if got := receive(t, stays); got.err != nil || got.completed != 2 {
-		t.Fatalf("remaining batch = %+v, want pass 2 to finish", got)
-	}
-	if passes := rec.snapshot(); len(passes) != 2 || passes[1].cancelled {
-		t.Fatalf("passes = %+v, want pass 2 not cancelled", passes)
-	}
-}
-
-// A pass that panics fails its batches instead of ending the process, and the tenant's next batch runs.
-func TestDetectionReconcileRunsTurnsAPanicIntoAnError(t *testing.T) {
-	rec := newPassRecorder()
-	rec.panicOn = 1
-	runs := newDetectionReconcileRuns(rec)
-	_, err := runs.reconcile(tenantCtx(tenant))
-	if err == nil || !strings.Contains(err.Error(), "panicked: reconciler bug") || !strings.Contains(err.Error(), "ReconcilePendingDetections") {
-		t.Fatalf("err = %v, want the panic and its stack as an error", err)
-	}
-	for _, class := range []error{shared.ErrValidation, shared.ErrForbidden, shared.ErrConflict, shared.ErrNotFound, shared.ErrSaturated} {
-		if errors.Is(err, class) {
-			t.Fatalf("the panic error wraps %v; it must reach the HTTP layer as an internal error", class)
-		}
-	}
-	if completed, err := runs.reconcile(tenantCtx(tenant)); err != nil || completed != 2 {
-		t.Fatalf("next batch = %d, %v; want pass 2", completed, err)
-	}
-}
-
-// #1822 end to end: telemetry batches committed while a reconciliation pass runs share the next pass. All
-// of them are accepted and every one of them waited for a pass that started after its commit.
 func TestIngestCoalescesDetectionReconciliationAcrossConcurrentBatches(t *testing.T) {
-	const batches = 8 // the stream's optimistic retry budget allows 8 concurrent writers
-	h := newHarness(t)
-	rec := newPassRecorder(1)
-	h.svc.SetDetectionReconciler(rec)
-
-	first := make(chan error, 1)
-	go func() {
-		_, err := h.svc.Ingest(h.ctx, "agent-1", h.signedBatch(1, 1, 0, "e1"))
-		first <- err
-	}()
-	rec.waitStarted(t, 1)
-
-	var wg sync.WaitGroup
-	errs := make([]error, batches-1)
-	for i := range errs {
-		seq := uint64(i + 2)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, errs[i] = h.svc.Ingest(h.ctx, "agent-1", h.signedBatch(1, seq, seq-1, shared.ID(fmt.Sprintf("e%d", seq))))
-		}()
-	}
-	eventually(t, "every later batch waits for the scheduled pass", func() bool {
-		return h.svc.detections.scheduledWaiters(tenant) == batches-1
-	})
-	rec.release(1)
-	if err := <-first; err != nil {
-		t.Fatalf("first batch: %v", err)
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("batch %d: %v", i+2, err)
+	synctest.Test(t, func(t *testing.T) {
+		const batches = 8 // the stream's optimistic retry budget allows 8 concurrent writers
+		h := newHarness(t)
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		passes := make(detectionPasses, batches)
+		h.svc.SetDetectionReconciler(lifetime, passes)
+		if _, err := h.svc.Ingest(h.ctx, "agent-1", h.signedBatch(1, 1, 0, "e1")); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if passes := rec.snapshot(); len(passes) != 2 {
-		t.Fatalf("reconciliation passes = %d for %d batches, want 2", len(passes), batches)
-	}
-	if state, err := h.transport.StreamState(h.ctx, "agent-1", h.stream, 1); err != nil || state.Contiguous != batches {
-		t.Fatalf("stream state = %+v, %v; want ACK %d", state, err, batches)
-	}
+		first := passes.next(t, tenant)
+
+		var wg sync.WaitGroup
+		for seq := uint64(2); seq <= batches; seq++ {
+			batch := h.signedBatch(1, seq, seq-1, shared.ID(fmt.Sprintf("e%d", seq)))
+			wg.Go(func() {
+				if got, err := h.svc.Ingest(h.ctx, "agent-1", batch); err != nil || !got.Accepted {
+					t.Errorf("batch %d = %+v, %v", seq, got, err)
+				}
+			})
+		}
+		wg.Wait()
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatalf("%d passes started while the first was blocked", len(passes))
+		}
+		if state, err := h.transport.StreamState(h.ctx, "agent-1", h.stream, 1); err != nil || state.Contiguous != batches {
+			t.Fatalf("stream state = %+v, %v; want ACK %d", state, err, batches)
+		}
+
+		close(first.release)
+		second := passes.next(t, tenant)
+		close(second.release)
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatalf("%d extra passes after the post-commit pass", len(passes))
+		}
+	})
+}
+
+func TestDetectionRepairUsesTheServiceLifetimeAndOnlyTheRequestTenant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		passes := make(detectionPasses, 4)
+		runs := newDetectionReconcileRuns(lifetime, passes)
+		runs.schedule(context.Background())
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatal("a request without a tenant scheduled detection repair")
+		}
+
+		type requestKey struct{}
+		request, finish := context.WithCancel(context.WithValue(context.Background(), requestKey{}, "agent-credential"))
+		defer finish()
+		tenantA := shared.WithTenant(request, "tenant-a")
+		runs.schedule(tenantA)
+		a := passes.next(t, "tenant-a")
+		finish()
+		if a.ctx.Err() != nil || a.ctx.Value(requestKey{}) != nil {
+			t.Fatal("background repair inherited the requesting agent's cancellation or credentials")
+		}
+
+		runs.schedule(shared.WithTenant(context.Background(), "tenant-b"))
+		b := passes.next(t, "tenant-b")
+		runs.schedule(tenantA)
+		stop()
+		synctest.Wait()
+		if !errors.Is(a.ctx.Err(), context.Canceled) || !errors.Is(b.ctx.Err(), context.Canceled) || len(passes) != 0 {
+			t.Fatalf("shutdown left active or queued passes: A %v, B %v, queued %d", a.ctx.Err(), b.ctx.Err(), len(passes))
+		}
+		runs.schedule(tenantA)
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatal("a pass started after shutdown")
+		}
+	})
+}
+
+func TestDetectionRepairBoundsConcurrentTenantsAndReusesFreedSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		passes := make(detectionPasses, maxEagerDetectionTenants+1)
+		runs := newDetectionReconcileRuns(lifetime, passes)
+		var active []heldDetectionPass
+		for i := range maxEagerDetectionTenants {
+			tenantID := shared.ID(fmt.Sprintf("tenant-%d", i))
+			runs.schedule(shared.WithTenant(context.Background(), tenantID))
+			active = append(active, passes.next(t, tenantID))
+		}
+		overflow := shared.WithTenant(context.Background(), "tenant-overflow")
+		runs.schedule(overflow)
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatal("a saturated scheduler started another tenant's pass")
+		}
+
+		close(active[0].release)
+		synctest.Wait()
+		runs.schedule(overflow)
+		passes.next(t, "tenant-overflow")
+	})
+}
+
+type repairTenants []shared.ID
+
+func (ids repairTenants) ListTenantIDs(context.Context) ([]shared.ID, error) { return ids, nil }
+
+func TestPeriodicRepairReachesATenantDeferredByEagerSaturation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		tenants := repairTenants{"tenant-a", "tenant-b", "tenant-c", "tenant-d", "tenant-e"}
+		passes := make(detectionPasses, len(tenants))
+		eager := newDetectionReconcileRuns(lifetime, passes)
+		for _, id := range tenants[:4] {
+			eager.schedule(shared.WithTenant(lifetime, id))
+			passes.next(t, id)
+		}
+		eager.schedule(shared.WithTenant(lifetime, tenants[4]))
+		synctest.Wait()
+		if len(passes) != 0 {
+			t.Fatal("the fifth tenant unexpectedly obtained an eager slot")
+		}
+
+		runner, err := detectledger.NewReconciliationRunner(tenants, passes, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		type ownerKey struct{}
+		owner, relinquish := context.WithTimeout(context.WithValue(lifetime, ownerKey{}, "worker"), time.Hour)
+		defer relinquish()
+		go runner.RunPeriodic(owner, time.Second)
+		time.Sleep(time.Second) // first tick in virtual time, while all four eager passes are blocked
+		stalled := passes.next(t, tenants[0])
+		// Leave A blocked. B through E can finish as soon as the periodic sweep reaches them.
+		for _, want := range tenants[1:] {
+			select {
+			case pass := <-passes:
+				if got, _ := shared.TenantFrom(pass.ctx); got != want || pass.ctx.Value(ownerKey{}) != "worker" {
+					t.Fatalf("periodic visit = %q, owner %v; want %q under the worker context", got, pass.ctx.Value(ownerKey{}), want)
+				}
+				close(pass.release)
+			case <-owner.Done():
+				t.Fatalf("deferred %q never received periodic repair: the sweep stalled before %q", tenants[4], want)
+			}
+		}
+		if !errors.Is(stalled.ctx.Err(), context.DeadlineExceeded) || owner.Err() != nil {
+			t.Fatalf("stalled visit = %v, owner = %v; want only the visit to expire", stalled.ctx.Err(), owner.Err())
+		}
+	})
+}
+
+func TestDetectionRepairTimesOutAStuckPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		passes := make(detectionPasses, 2)
+		runs := newDetectionReconcileRuns(lifetime, passes)
+		request := shared.WithTenant(context.Background(), tenant)
+		runs.schedule(request)
+		pass := passes.next(t, tenant)
+		time.Sleep(eagerDetectionTimeout) // virtual time inside synctest
+		synctest.Wait()
+		if !errors.Is(pass.ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("stuck pass ended with %v, want deadline exceeded", pass.ctx.Err())
+		}
+		runs.schedule(request)
+		retry := passes.next(t, tenant)
+		want := ports.PendingCursor{EngagementID: tenant, DetectionID: "interrupted"}
+		if retry.after != want {
+			t.Fatalf("eager visit after an idle worker timed out started at %+v, want %+v", retry.after, want)
+		}
+		close(retry.release)
+		synctest.Wait()
+		runs.schedule(request)
+		if wrapped := passes.next(t, tenant); wrapped.after != (ports.PendingCursor{}) {
+			t.Fatalf("eager pass after reaching the end started at %+v, want a fresh scan", wrapped.after)
+		}
+	})
+}
+
+func TestDetectionRepairRecoversFromPanicAndRedactsPassDiagnostics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
+		const private = "agent-2 private detection"
+		calls := 0
+		runs := newDetectionReconcileRuns(t.Context(), detectionRepairFunc(func(context.Context) (int, error) {
+			calls++
+			if calls == 1 {
+				panic(private)
+			}
+			return 0, errors.New(private)
+		}))
+		ctx := shared.WithTenant(context.Background(), tenant)
+		for range 2 {
+			runs.schedule(ctx)
+			synctest.Wait()
+		}
+		if calls != 2 || !strings.Contains(logs.String(), "panicked") || !strings.Contains(logs.String(), "failed") || strings.Contains(logs.String(), private) {
+			t.Fatalf("recovery made %d calls and logged %q", calls, logs.String())
+		}
+	})
+}
+
+func TestEagerDetectionRepairRetainsOnlyRecentTenantPositions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		passes := make(detectionPasses, 1)
+		runs := newDetectionReconcileRuns(lifetime, passes)
+		var tenants []shared.ID
+		for i := range maxEagerDetectionTenants + 1 {
+			id := shared.ID(fmt.Sprintf("tenant-%d", i))
+			tenants = append(tenants, id)
+			runs.schedule(shared.WithTenant(lifetime, id))
+			if pass := passes.next(t, id); pass.after != (ports.PendingCursor{}) {
+				t.Fatalf("first pass for %q received %+v", id, pass.after)
+			}
+			time.Sleep(eagerDetectionTimeout)
+			synctest.Wait()
+		}
+		for i, id := range tenants {
+			runs.schedule(shared.WithTenant(lifetime, id))
+			pass := passes.next(t, id)
+			var want ports.PendingCursor
+			if i > 0 {
+				want = ports.PendingCursor{EngagementID: id, DetectionID: "interrupted"}
+			}
+			if pass.after != want {
+				t.Fatalf("resume for %q after idle = %+v, want %+v", id, pass.after, want)
+			}
+			close(pass.release)
+			synctest.Wait()
+		}
+	})
 }

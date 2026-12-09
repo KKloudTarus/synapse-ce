@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
@@ -458,20 +460,11 @@ type recordingCoverageReconciler struct {
 	fail     error
 }
 
-type recordingDetectionReconciler struct {
-	calls int
-	fail  error
-}
+type detectionRepairFunc func(context.Context) (int, error)
 
-func (r *recordingDetectionReconciler) ReconcilePendingDetections(ctx context.Context) (int, error) {
-	if _, ok := shared.TenantFrom(ctx); !ok {
-		return 0, errors.New("missing tenant context")
-	}
-	r.calls++
-	if r.fail != nil {
-		return 0, r.fail
-	}
-	return 1, nil
+func (f detectionRepairFunc) ResumePendingDetections(ctx context.Context, after ports.PendingCursor) (int, ports.PendingCursor, error) {
+	completed, err := f(ctx)
+	return completed, after, err
 }
 
 func (r *recordingCoverageReconciler) ReconcileCoverage(_ context.Context, request ports.CoverageReconcileRequest) error {
@@ -861,38 +854,63 @@ func TestIngestSensorStateAuditFailureIsRepairedByExactRetry(t *testing.T) {
 	}
 }
 
-func TestIngestRepairsPendingDetectionsAfterDurableTelemetryOnExactRetry(t *testing.T) {
-	h := newHarness(t)
-	reconciler := &recordingDetectionReconciler{fail: errors.New("detection reconciliation unavailable")}
-	h.svc.SetDetectionReconciler(reconciler)
-	batch := h.signedBatch(1, 1, 0, "e1")
+func TestIngestAcknowledgesDurableTelemetryWhileAnotherAgentsDetectionIsBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		replay bool
+	}{
+		{"first delivery", false},
+		{"exact replay", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				batch := h.signedBatch(1, 1, 0, "e1")
+				if tc.replay {
+					if _, err := h.svc.Ingest(h.ctx, "agent-1", batch); err != nil {
+						t.Fatal(err)
+					}
+				}
+				refs := []fleetagent.TelemetryReference{{
+					StreamID: h.stream, Epoch: 1, Sequence: 1, EventID: "e1", Digest: batch.Manifest.Events[0].Digest,
+				}}
+				release := make(chan struct{})
+				var status ports.TelemetryReferenceStatus
+				var readErr error
+				h.svc.SetDetectionReconciler(t.Context(), detectionRepairFunc(func(ctx context.Context) (int, error) {
+					status, readErr = h.transport.ResolveTelemetryReferences(ctx, "agent-1", "asset-1", h.policyDigest, refs)
+					<-release
+					return 1, fmt.Errorf("%w: agent-2 private detection reference", shared.ErrForbidden)
+				}))
 
-	if _, err := h.svc.Ingest(h.ctx, "agent-1", batch); err == nil {
-		t.Fatal("post-persistence detection reconciliation failure must be surfaced")
-	}
-	if reconciler.calls != 1 {
-		t.Fatalf("reconciliation calls after first ingest = %d, want 1", reconciler.calls)
-	}
-	if state, err := h.transport.StreamState(h.ctx, "agent-1", h.stream, 1); err != nil || state.Contiguous != 1 {
-		t.Fatalf("durable stream state after reconciliation failure = %+v, %v; want ACK 1", state, err)
-	}
-	if n, err := h.transport.CountBatchEvents(h.ctx, "agent-1", h.stream, 1, 1); err != nil || n != 1 {
-		t.Fatalf("durable event count after reconciliation failure = %d, %v; want 1", n, err)
-	}
-
-	reconciler.fail = nil
-	result, err := h.svc.Ingest(h.ctx, "agent-1", batch)
-	if err != nil {
-		t.Fatalf("exact retry must repair pending detections: %v", err)
-	}
-	if !result.Duplicate || result.Accepted || result.ACK != 1 {
-		t.Fatalf("repair retry result = %+v, want duplicate ACK 1", result)
-	}
-	if reconciler.calls != 2 {
-		t.Fatalf("reconciliation calls after repair = %d, want 2", reconciler.calls)
-	}
-	if n, err := h.transport.CountBatchEvents(h.ctx, "agent-1", h.stream, 1, 1); err != nil || n != 1 {
-		t.Fatalf("event count after repair retry = %d, %v; want exactly one", n, err)
+				var got IngestResult
+				var err error
+				acked := make(chan struct{})
+				go func() {
+					got, err = h.svc.Ingest(h.ctx, "agent-1", batch)
+					close(acked)
+				}()
+				synctest.Wait()
+				select {
+				case <-acked:
+				default:
+					t.Error("telemetry ACK waited for another agent's detection")
+				}
+				close(release)
+				<-acked
+				synctest.Wait()
+				want := IngestResult{Accepted: !tc.replay, Duplicate: tc.replay, ACK: 1, Provenance: ProvenanceAcknowledged}
+				if err != nil || got != want {
+					t.Errorf("telemetry ACK = %+v, %v; want %+v", got, err, want)
+				}
+				if status != ports.TelemetryReferencesDurable || readErr != nil {
+					t.Fatalf("eager detection repair resolved retained telemetry as %q, %v", status, readErr)
+				}
+				if n, err := h.transport.CountBatchEvents(h.ctx, "agent-1", h.stream, 1, 1); err != nil || n != 1 {
+					t.Fatalf("stored events = %d, %v; want 1", n, err)
+				}
+			})
+		})
 	}
 }
 
@@ -1000,14 +1018,17 @@ func TestIngestReconcilesInferredGapHistoryAndRepairsAfterCoverageFailure(t *tes
 	coverage.fail = errors.New("coverage append unavailable")
 	last := h.signedBatch(1, 3, 2, "e3")
 	h.retimeBatch(&last, h.now.Add(11*time.Minute), h.now.Add(12*time.Minute))
-	if _, err := h.svc.Ingest(h.ctx, "agent-1", last); err == nil {
-		t.Fatal("coverage failure after durable gap resolution must be surfaced")
+	if _, err := h.svc.Ingest(h.ctx, "agent-1", last); !errors.Is(err, coverage.fail) {
+		t.Fatalf("own coverage failure after durable gap resolution = %v, want %v", err, coverage.fail)
 	}
 	if state, err := h.transport.StreamState(h.ctx, "agent-1", h.stream, 1); err != nil || state.Contiguous != 4 {
 		t.Fatalf("source state after coverage failure = %+v, %v; want durable ACK 4", state, err)
 	}
 	if gaps, err := h.transport.ListGaps(h.ctx, "agent-1", h.stream); err != nil || len(gaps) != 0 {
 		t.Fatalf("resolved source gap after coverage failure = %#v, %v; want none open", gaps, err)
+	}
+	if _, err := h.svc.Ingest(h.ctx, "agent-1", last); !errors.Is(err, coverage.fail) {
+		t.Fatalf("exact replay with own coverage still unavailable = %v, want %v", err, coverage.fail)
 	}
 
 	coverage.reset()

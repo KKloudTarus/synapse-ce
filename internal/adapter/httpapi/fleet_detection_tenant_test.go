@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -78,11 +80,7 @@ func (r *multiKeyResolver) register(t *testing.T, agentID shared.ID) (string, ed
 	return key.KeyID, priv
 }
 
-// The reconciliation pass a batch triggers also repairs the other agents' pending detections of the
-// engagement. When one of those fails, the agent that sent the batch must not receive that failure as a
-// 4xx: the message names the other agent, and the shipper treats a 403 as a rejected signing key and a
-// 4xx as terminal for its own batch (#1825). It gets a retryable 5xx with a generic body.
-func TestIngestDetectionsHidesAnotherAgentsReconcileFailure(t *testing.T) {
+func TestIngestDetectionsReportsReconcileFailureOnlyToTheOwningBatch(t *testing.T) {
 	agentSvc, err := fleetagentuc.NewService(memory.NewFleetAgentStore(), ftAudit{}, ftClock{}, &ftIDs{})
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +100,8 @@ func TestIngestDetectionsHidesAnotherAgentsReconcileFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	detSvc.SetEngagementOwnership(detectionEngagements(t, "default", "eng-1"))
-	rt := &Router{log: discardLog()}
+	var requestLog bytes.Buffer
+	rt := &Router{log: slog.New(slog.NewJSONHandler(&requestLog, nil))}
 	rt.SetFleet(agentSvc, workSvc, func() time.Time { return time.Now().UTC() }, "")
 	rt.SetFleetDetectionIngest(detSvc)
 	h := rt.fleet.handler()
@@ -120,11 +119,23 @@ func TestIngestDetectionsHidesAnotherAgentsReconcileFailure(t *testing.T) {
 
 	telemetry.failFor(agentB)
 	w := fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", tokenA, signedDetectionBodyFor(t, agentA, "eng-1", keyA, privA, 1), true)
-	if w.Code < 500 {
-		t.Errorf("another agent's reconcile failure reached agent A as %d %s, want a retryable 5xx", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Errorf("agent A's batch: %d %s, want 200", w.Code, w.Body.String())
 	}
 	if strings.Contains(w.Body.String(), agentB.String()) {
 		t.Errorf("agent A's response names agent B: %s", w.Body.String())
+	}
+	w = fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", tokenB, bodyB, true)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), agentB.String()) {
+		t.Errorf("agent B's exact retry: %d %s, want a generic 500", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"request failed", "reconcile batch detections", "failed_detections"} {
+		if !strings.Contains(requestLog.String(), want) {
+			t.Fatalf("request log missing %q", want)
+		}
+	}
+	if strings.Contains(requestLog.String(), "telemetry of agent") || strings.Contains(requestLog.String(), agentB.String()) {
+		t.Fatal("request log contains the resolver's private details")
 	}
 }
 

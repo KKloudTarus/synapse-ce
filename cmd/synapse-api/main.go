@@ -1971,11 +1971,9 @@ func main() {
 	// the operator surface uses, so the agent sees exactly what a human analyst sees.
 	var agentIncidentSvc *incidentuc.Service
 	var responseRunner *responseuc.ReconciliationRunner
-	// In Postgres mode all three repositories embed one *FleetAuditRepository over the
-	// single fleet_audit_intents table, so registering all three would sweep the same
-	// rows three times. In memory mode each store owns a private map and must be swept
+	// In Postgres mode the fleet repositories share one fleet_audit_intents table. In memory mode each store owns a private map and must be swept
 	// on its own.
-	fleetAuditStores := []ports.FleetAuditIntentStore{privacyPolicyStore, telemetryTransportStore, sensorStateStore, responseVerificationStore, responseObserverBindingStore}
+	fleetAuditStores := []ports.FleetAuditIntentStore{privacyPolicyStore, telemetryTransportStore, sensorStateStore, responseVerificationStore, responseObserverBindingStore, detectionProvenanceStore}
 	if cfg.DBDSN != "" {
 		fleetAuditStores = []ports.FleetAuditIntentStore{privacyPolicyStore}
 	}
@@ -3402,9 +3400,6 @@ func main() {
 			}
 			detectSvc, detectionRunner = ledger.Service, ledger.Runner
 			router.SetFleetDetectionIngest(detectSvc)
-			if telemetrySvc != nil {
-				telemetrySvc.SetDetectionReconciler(detectSvc)
-			}
 			// Data governance (#635): legal hold, subject-access export and on-demand erasure over the
 			// detection projection this ledger owns. All three existed down to the migration and the
 			// dashboard tab, and no composition root ever built them, so the Data Governance tab could
@@ -3831,6 +3826,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if telemetrySvc != nil && detectSvc != nil {
+		telemetrySvc.SetDetectionReconciler(ctx, detectSvc)
+	}
 	if developmentTicketRunner != nil {
 		// topology: id=loop:ticket-runner-dev
 		go developmentTicketRunner.Run(ctx)

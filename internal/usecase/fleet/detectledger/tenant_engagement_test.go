@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -195,25 +195,30 @@ func TestIngestRefusesEveryBatchWithoutAnEngagementCheck(t *testing.T) {
 	}
 }
 
-// The reconciliation pass of a batch also repairs older pending detections of the engagement, which other
-// agents may have sent. When one of those fails, the error that reaches the batch's agent is marked
-// internal, so the HTTP layer answers a generic 500 instead of a 4xx carrying the other detection's cause
-// (#1825). In process the cause is kept.
-func TestIngestV2ReturnsAnotherDetectionsReconcileFailureAsInternal(t *testing.T) {
+func TestIngestV2ReturnsItsOwnReconcileFailureOnDeliveryAndRetry(t *testing.T) {
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a"}})
-	foreign := fmt.Errorf("%w: telemetry of agent:2 is not readable", shared.ErrForbidden)
-	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": foreign})
+	own := fmt.Errorf("%w: telemetry unavailable for this detection", shared.ErrForbidden)
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore, "event-d-b": own})
+	snapshot, _ := recordCorrelations(f.svc)
 
-	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b")
-	_, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
-	var internal interface{ InternalOnly() }
-	if !errors.As(err, &internal) {
-		t.Fatalf("err = %v, want it marked internal", err)
+	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-b", "d-c")
+	for attempt := 1; attempt <= 2; attempt++ {
+		result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+		var internal interface{ InternalOnly() }
+		if !errors.As(err, &internal) || !errors.Is(err, own) || errors.Is(err, errTelemetryStore) {
+			t.Fatalf("attempt %d: err = %v, want only the batch's failure marked internal", attempt, err)
+		}
+		if attempt == 1 && (!slices.Equal(result.SealedRecords, []shared.ID{"d-c"}) || snapshot()["eng-1"] != batch.AgentID.String()) {
+			t.Fatalf("first delivery did not seal and correlate d-c: %+v", result)
+		}
+		if attempt == 2 && (!slices.Equal(result.Skipped, []shared.ID{"d-c"}) || len(result.SealedRecords) != 0) {
+			t.Fatalf("retry did not skip the completed detection: %+v", result)
+		}
 	}
-	if !errors.Is(err, foreign) {
-		t.Fatalf("err = %v, want the cause kept for in-process callers", err)
+	f.telemetry.set(ports.TelemetryReferencesDurable, map[string]error{"event-d-a": errTelemetryStore})
+	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
+	if err != nil || !slices.Equal(result.SealedRecords, []shared.ID{"d-b"}) || !slices.Equal(result.Skipped, []shared.ID{"d-c"}) {
+		t.Fatalf("retry after recovery = %+v, err = %v", result, err)
 	}
-	if got := f.status(t, "eng-1", "d-b"); got != detectionprovenance.StatusComplete {
-		t.Fatalf("d-b = %s, want complete despite d-a's failure", got)
-	}
+	f.svc.WaitCorrelation()
 }

@@ -12,6 +12,10 @@ import (
 // The caller supplies complete domain transitions; implementations enforce tenant isolation and
 // idempotency on the transition sequence.
 type DetectionProvenanceStore interface {
+	FleetAuditIntentStore
+	// QueueReconciliationAudit retains the first failure observation for the given key, including its
+	// timestamp. Repeated observations must match all other fields, even after delivery.
+	QueueReconciliationAudit(ctx context.Context, intent FleetAuditIntent) error
 	AdmitPending(ctx context.Context, current detectionprovenance.Current, received detectionprovenance.Transition) error
 	AppendTransition(ctx context.Context, transition detectionprovenance.Transition) error
 	Current(ctx context.Context, engagementID, detectionID shared.ID) (detectionprovenance.Current, bool, error)
@@ -42,7 +46,11 @@ const MaxPendingPage = 1000
 
 // PendingDetectionReconciler repairs attributed detections after their referenced telemetry becomes durable.
 type PendingDetectionReconciler interface {
-	ReconcilePendingDetections(ctx context.Context) (int, error)
+	// ResumePendingDetections starts strictly after the cursor for the tenant in ctx. An incomplete
+	// row interrupted after earlier attempts is retried first on the next visit. An interrupted first
+	// row yields until wrap. Page read failures preserve the starting cursor for that page.
+	// A zero cursor starts a new scan at the beginning of the backlog.
+	ResumePendingDetections(ctx context.Context, after PendingCursor) (completed int, next PendingCursor, err error)
 }
 
 // DetectionReconciliationTenantStore enumerates tenant scopes for startup and background repair.
