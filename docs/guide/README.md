@@ -65,7 +65,7 @@ architectural boundaries that keep execution auditable.
 | [External CI/CD integrations](integrations.md) | Jenkins onboarding, provider-neutral architecture, polling operations, correlation, and security boundaries |
 | [SIEM streams](siem-stream.md) | Deliver security events to an external SIEM |
 | [Jira ticketing](jira-ticketing.md) | Connect a Jira destination and track finding tickets |
-| [Governed document publishing](document-publishing.md) | Publish stored reports to Confluence, Drive, SharePoint, OneDrive, or S3 |
+| [Governed document publishing](document-publishing.md) | Publish stored reports to Confluence, Drive, SharePoint, OneDrive, or S3, and publish PDF snapshots to Notion manually |
 | [Code quality rule authoring](code-quality-rules.md) | Clean-room rule packs, schemas, references, and golden coverage |
 
 ## Benchmarks and evaluation
