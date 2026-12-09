@@ -96,6 +96,19 @@ func (r *LegalHoldRepository) IsHeld(ctx context.Context, engagementID shared.ID
 	return held, err
 }
 
+func (r *LegalHoldRepository) HasHoldHistory(ctx context.Context, engagementID shared.ID) (bool, error) {
+	tenant, err := requireLegalHoldTenant(ctx)
+	if err != nil {
+		return false, err
+	}
+	var known bool
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM legal_holds WHERE tenant_id=$1 AND engagement_id=$2)`,
+			tenant.String(), engagementID.String()).Scan(&known)
+	})
+	return known, err
+}
+
 func (r *LegalHoldRepository) ListActive(ctx context.Context) ([]legalhold.Hold, error) {
 	tenant, err := requireLegalHoldTenant(ctx)
 	if err != nil {

@@ -21,7 +21,8 @@ func (f *fakeExporter) Export(_ context.Context, actor string, eng shared.ID) (p
 
 func TestPrivacyExportRBACAndScoping(t *testing.T) {
 	f := &fakeExporter{}
-	rt := &Router{log: discardLog(), incidents: &fakeIncidentStore{}, privacyExport: f}
+	rt := newFleetEngagementRouter(t, "eng-9")
+	rt.SetPrivacyExport(f)
 	mux := rt.routes()
 
 	// consultant cannot export (governance read → PermReview).

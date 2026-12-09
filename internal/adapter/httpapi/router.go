@@ -448,7 +448,7 @@ func (rt *Router) authorize(action authz.Action, h http.HandlerFunc) http.Handle
 // as the matched handler, so r.PathValue("id") is populated.
 func (rt *Router) withEngTenant(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, err := rt.eng.Get(r.Context(), shared.ID(TenantFrom(r.Context())), shared.ID(r.PathValue("id"))); err != nil {
+		if err := rt.eng.RequireVisible(r.Context(), shared.ID(TenantFrom(r.Context())), shared.ID(r.PathValue("id"))); err != nil {
 			writeError(w, rt.log, err)
 			return
 		}
@@ -766,10 +766,10 @@ func (rt *Router) routes() *http.ServeMux {
 			// from the authenticated principal.
 			mux.HandleFunc("POST /api/v1/fleet/incidents/{id}/risk/reassess", rt.authz(userdom.PermOperate, rt.reassessIncidentRisk))
 		}
-		if rt.incidentCorrelator != nil {
+		if rt.incidentCorrelator != nil && rt.eng != nil {
 			// Correlation (#594 C2/C3): fold the engagement's sealed detections into incidents (auto-scoring
 			// each when tri-score is wired). Operator action (creates incidents), actor from the principal.
-			mux.HandleFunc("POST /api/v1/fleet/engagements/{id}/correlate", rt.authz(userdom.PermOperate, rt.correlateEngagement))
+			mux.HandleFunc("POST /api/v1/fleet/engagements/{id}/correlate", rt.authz(userdom.PermOperate, rt.withEngTenant(rt.correlateEngagement)))
 		}
 		if rt.endpointProcesses != nil {
 			// B5 per-host running-process projection (#594): report the processes running on a host asset
@@ -797,20 +797,22 @@ func (rt *Router) routes() *http.ServeMux {
 			// Legal hold (#635): place/release a hold on an engagement's data (exempts it from retention
 			// expiry) and list active holds. Place/release = PermReview (a governance/compliance decision);
 			// list = PermView. Actor + tenant are server-side.
-			mux.HandleFunc("PUT /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.placeLegalHold))
-			mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.releaseLegalHold))
+			if rt.eng != nil {
+				mux.HandleFunc("PUT /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.withEngTenant(rt.placeLegalHold)))
+				mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.releaseLegalHold))
+			}
 			mux.HandleFunc("GET /api/v1/fleet/legal-holds", rt.authz(userdom.PermView, rt.listLegalHolds))
 		}
-		if rt.privacyExport != nil {
+		if rt.privacyExport != nil && rt.eng != nil {
 			// Data-subject / DPO export (#635): the governance data the control plane holds for one
 			// engagement (detections + active legal holds). Read-only + audited; a governance read → PermReview.
-			mux.HandleFunc("GET /api/v1/fleet/engagements/{id}/privacy-export", rt.authz(userdom.PermReview, rt.exportEngagementData))
+			mux.HandleFunc("GET /api/v1/fleet/engagements/{id}/privacy-export", rt.authz(userdom.PermReview, rt.withEngTenant(rt.exportEngagementData)))
 		}
-		if rt.dataPurge != nil {
+		if rt.dataPurge != nil && rt.eng != nil {
 			// On-demand data deletion / right-to-erasure (#635): purge ALL of an engagement's detection
 			// projection now (legal-hold-checked, audited, chain preserved). Destructive + a governance
 			// decision → PermReview; a reason is required. Actor + tenant are server-side.
-			mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/detection-data", rt.authz(userdom.PermReview, rt.purgeEngagementData))
+			mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/detection-data", rt.authz(userdom.PermReview, rt.withEngTenant(rt.purgeEngagementData)))
 		}
 		if rt.desiredCapabilities != nil {
 			// Desired-vs-observed (#633): declare the capabilities an asset SHOULD have (PermOperate),

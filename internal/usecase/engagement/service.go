@@ -397,6 +397,32 @@ func (s *Service) Get(ctx context.Context, tenantID, id shared.ID) (*domain.Enga
 	return s.repo.GetByIDInTenant(ctx, tenantID, id)
 }
 
+// RequireVisible checks ownership without loading the engagement's targets when the store supports it.
+func (s *Service) RequireVisible(ctx context.Context, tenantID, id shared.ID) error {
+	if checker, ok := s.repo.(ports.EngagementTenantChecker); ok {
+		visible, err := checker.EngagementInTenant(ctx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return shared.ErrNotFound
+		}
+		return nil
+	}
+	_, err := s.Get(ctx, tenantID, id)
+	return err
+}
+
+// InternalContextInTenant distinguishes owned internal contexts for releasing pre-existing holds.
+// Repositories without the classification probe retain their normal tenant-scoped visibility.
+func (s *Service) InternalContextInTenant(ctx context.Context, tenantID, id shared.ID) (bool, error) {
+	if reader, ok := s.repo.(ports.EngagementContextReader); ok {
+		return reader.InternalContextInTenant(ctx, tenantID, id)
+	}
+	_, err := s.Get(ctx, tenantID, id)
+	return false, err
+}
+
 // List returns engagements for a tenant (zero tenant = all, single-tenant mode).
 func (s *Service) List(ctx context.Context, tenantID shared.ID) ([]*domain.Engagement, error) {
 	return s.repo.List(ctx, tenantID)

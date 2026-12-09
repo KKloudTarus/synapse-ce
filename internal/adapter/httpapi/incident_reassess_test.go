@@ -88,7 +88,8 @@ func (f *fakeCorrelator) CorrelateEngagement(_ context.Context, actor string, en
 func TestCorrelateEngagementRBACAndActor(t *testing.T) {
 	// readonly is forbidden (creates incidents → PermOperate); consultant is allowed + actor is the principal.
 	f := &fakeCorrelator{}
-	rt := &Router{log: discardLog(), incidents: &fakeIncidentStore{}, incidentCorrelator: f}
+	rt := newFleetEngagementRouter(t, "eng-7")
+	rt.SetIncidentCorrelator(f)
 	mux := rt.routes()
 
 	if rec := incidentReq(mux, "readonly", http.MethodPost, "/api/v1/fleet/engagements/eng-1/correlate", ""); rec.Code != http.StatusForbidden {

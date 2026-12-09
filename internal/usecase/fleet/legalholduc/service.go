@@ -75,6 +75,11 @@ func (s *Service) IsHeld(ctx context.Context, engagementID shared.ID) (bool, err
 	return s.store.IsHeld(ctx, engagementID)
 }
 
+// HasHoldHistory reports whether the tenant ever placed a hold on this engagement.
+func (s *Service) HasHoldHistory(ctx context.Context, engagementID shared.ID) (bool, error) {
+	return s.store.HasHoldHistory(ctx, engagementID)
+}
+
 // ListActive returns the tenant's active holds.
 func (s *Service) ListActive(ctx context.Context) ([]legalhold.Hold, error) {
 	return s.store.ListActive(ctx)

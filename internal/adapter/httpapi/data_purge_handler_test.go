@@ -21,7 +21,8 @@ func (f *fakePurger) Purge(_ context.Context, eng shared.ID, actor, reason strin
 
 func TestDataPurgeRBACAndScoping(t *testing.T) {
 	f := &fakePurger{}
-	rt := &Router{log: discardLog(), incidents: &fakeIncidentStore{}, dataPurge: f}
+	rt := newFleetEngagementRouter(t, "eng-9")
+	rt.SetDataPurge(f)
 	mux := rt.routes()
 
 	// consultant cannot purge (destructive governance decision → PermReview).

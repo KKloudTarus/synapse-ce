@@ -91,6 +91,16 @@ func (s *LegalHoldStore) IsHeld(ctx context.Context, engagementID shared.ID) (bo
 	return false, nil
 }
 
+func (s *LegalHoldStore) HasHoldHistory(ctx context.Context, engagementID shared.ID) (bool, error) {
+	tenant, err := s.tenant(ctx)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.rows[tenant][engagementID]) > 0, nil
+}
+
 func (s *LegalHoldStore) ListActive(ctx context.Context) ([]legalhold.Hold, error) {
 	tenant, err := s.tenant(ctx)
 	if err != nil {

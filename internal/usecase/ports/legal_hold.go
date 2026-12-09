@@ -19,6 +19,8 @@ type LegalHoldStore interface {
 	Release(ctx context.Context, engagementID shared.ID, releasedBy string, at time.Time) error
 	// IsHeld reports whether the engagement currently has an ACTIVE hold (tenant-scoped).
 	IsHeld(ctx context.Context, engagementID shared.ID) (bool, error)
+	// HasHoldHistory includes released holds so an interrupted release remains retryable.
+	HasHoldHistory(ctx context.Context, engagementID shared.ID) (bool, error)
 	// ListActive returns the tenant's currently-active holds.
 	ListActive(ctx context.Context) ([]legalhold.Hold, error)
 }

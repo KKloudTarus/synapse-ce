@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -57,6 +58,21 @@ func TestEngagementInTenantAnswersOnlyForTheTenantsVisibleEngagements(t *testing
 			got, err := repo.EngagementInTenant(ctx, fixture.tenant, tc.engagement)
 			if err != nil || got != tc.want {
 				t.Fatalf("EngagementInTenant(%s) = %v, %v; want %v", tc.engagement, got, err, tc.want)
+			}
+			internal, err := repo.InternalContextInTenant(ctx, fixture.tenant, tc.engagement)
+			switch tc.engagement {
+			case shared.ID(projectContext), shared.ID(hostContext):
+				if err != nil || !internal {
+					t.Fatalf("owned internal context: internal=%t err=%v", internal, err)
+				}
+			case fixture.engagement:
+				if err != nil || internal {
+					t.Fatalf("owned engagement: internal=%t err=%v", internal, err)
+				}
+			default:
+				if !errors.Is(err, shared.ErrNotFound) {
+					t.Fatalf("foreign or missing engagement: got %v, want not found", err)
+				}
 			}
 		})
 	}
