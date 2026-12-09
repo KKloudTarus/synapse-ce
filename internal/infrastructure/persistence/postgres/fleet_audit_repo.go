@@ -61,6 +61,12 @@ func (r *FleetAuditRepository) insertFleetAudit(ctx context.Context, intent port
 // insertFleetAuditTx makes a normalized fleet-audit intent durable within a caller-owned
 // tenant transaction. It keeps the mutation and its delivery obligation inseparable.
 func insertFleetAuditTx(ctx context.Context, tx pgx.Tx, tenantID shared.ID, intent ports.FleetAuditIntent, metadata []byte) error {
+	return storeFleetAuditTx(ctx, tx, tenantID, intent, metadata, false)
+}
+
+// A recurring failure observation keeps its first timestamp. Mutation obligations require an exact
+// timestamp too. Both reject any other difference under the same tenant and key.
+func storeFleetAuditTx(ctx context.Context, tx pgx.Tx, tenantID shared.ID, intent ports.FleetAuditIntent, metadata []byte, firstObservation bool) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO fleet_audit_intents
 		(tenant_id,intent_id,actor,action,target,metadata,occurred_at)
 		VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,intent_id) DO NOTHING`,
@@ -81,7 +87,7 @@ func insertFleetAuditTx(ctx context.Context, tx pgx.Tx, tenantID shared.ID, inte
 		return fmt.Errorf("read fleet audit intention collision: %w", err)
 	}
 	if actor != intent.Entry.Actor || action != intent.Entry.Action || target != intent.Entry.Target ||
-		!at.Equal(intent.Entry.At) || !metadataEqual {
+		(!firstObservation && !at.Equal(intent.Entry.At)) || !metadataEqual {
 		return fmt.Errorf("%w: fleet audit intention id is already committed to different content", shared.ErrConflict)
 	}
 	return nil

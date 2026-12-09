@@ -1094,7 +1094,7 @@ func TestIngestV2SuccessAuditFailureExactRetryRepairsOneLine(t *testing.T) {
 	if len(result.SealedRecords) != 0 || len(result.Skipped) != 1 {
 		t.Fatalf("attributed audit repair retry result=%+v, want one skipped record", result)
 	}
-	keyID := detectionBatchAuditKey("detection.v2_batch_acknowledged", batch.AgentID, batch.EngagementID, batch.Sequence)
+	keyID := fmt.Sprintf("detection.v2_batch_acknowledged:%x", fleetagent.BatchMessageV2(batch))
 	if got := audit.recordedOnce(keyID); got != 1 {
 		t.Fatalf("repaired attributed success audit lines=%d, want one", got)
 	}

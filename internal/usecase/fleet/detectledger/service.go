@@ -509,17 +509,10 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 	}
 
 	result := IngestResult{EngagementID: batch.EngagementID, Gap: gap}
-	wasComplete := make(map[shared.ID]bool, len(items))
 	for _, item := range items {
 		if item.Detection.AgentID != batch.AgentID {
 			return result, fmt.Errorf("%w: v2 detection %s belongs to agent %s, not %s", shared.ErrForbidden, item.ID, item.Detection.AgentID, batch.AgentID)
 		}
-		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
-		if err != nil {
-			return result, fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err)
-		}
-		wasComplete[item.ID] = found && state.Status == detectionprovenance.StatusComplete
-
 		pendingInput, err := (fleetagent.PendingDetectionV2{Batch: batch, Item: item}).Canonical()
 		if err != nil {
 			return result, fmt.Errorf("canonicalize pending v2 detection %s: %w", item.ID, err)
@@ -528,63 +521,89 @@ func (s *Service) IngestV2(ctx context.Context, authAgentID shared.ID, batch fle
 			return result, err
 		}
 	}
-	// Admission verifies exact replays. The keys in wasComplete therefore identify this signed batch,
-	// including its previously admitted pending items.
-	completed, deferred, reconcileErr := s.reconcilePending(ctx, batch.EngagementID, wasComplete)
-	manifestDigest := hex.EncodeToString(fleetagent.BatchMessageV2(batch))
-	if deferred > 0 {
-		err := s.recordBatchObservation(ctx, "detection.reconciliation_deferred", "system:detection-reconcile", batch, manifestDigest)
-		s.log.WarnContext(ctx, "pending detections deferred to reconciliation", "tenant", tenantID, "engagement", batch.EngagementID,
-			"sequence", batch.Sequence, "deferred", deferred, "audit_recorded", err == nil)
-	}
+	// Admission has checked every item against the signed manifest and the retained input on replay.
+	// Point reads keep another detection's resolver and the engagement's backlog off this request.
+	var failures reconcileFailures
 	for _, item := range items {
-		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
-		if err != nil {
-			reconcileErr = fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err)
+		if err := ctx.Err(); err != nil {
+			failures.add(err)
 			break
 		}
-		if !found || state.Status != detectionprovenance.StatusComplete {
+		state, found, err := s.provenance.Current(ctx, batch.EngagementID, item.ID)
+		if err != nil {
+			failures.add(fmt.Errorf("read v2 detection %s provenance: %w", item.ID, err))
 			continue
 		}
-		if wasComplete[item.ID] {
-			result.Skipped = append(result.Skipped, item.ID)
-		} else {
-			result.SealedRecords = append(result.SealedRecords, item.ID)
+		if !found {
+			failures.add(fmt.Errorf("read admitted v2 detection %s: %w", item.ID, shared.ErrNotFound))
+			continue
 		}
-		result.EvidenceIDs = append(result.EvidenceIDs, state.EvidenceID)
+		switch state.Status {
+		case detectionprovenance.StatusComplete:
+			result.Skipped = append(result.Skipped, item.ID)
+			result.EvidenceIDs = append(result.EvidenceIDs, state.EvidenceID)
+		case detectionprovenance.StatusPending:
+			completed, evidenceID, err := s.reconcileDetection(ctx, state)
+			if err != nil {
+				failures.add(err)
+				continue
+			}
+			if completed {
+				result.SealedRecords = append(result.SealedRecords, item.ID)
+				result.EvidenceIDs = append(result.EvidenceIDs, evidenceID)
+			}
+		}
 	}
-	if len(result.SealedRecords) > 0 {
-		result.CorrelationScheduled = s.scheduleCorrelation(ctx, batch.AgentID.String(), batch.EngagementID, len(result.SealedRecords))
-	} else {
-		// The pass can finish older detections, or the result read can fail after sealing.
-		// Neither case adds a detection to this batch's result.
-		s.scheduleCorrelation(ctx, "system:detection-reconcile", batch.EngagementID, completed)
+	result.CorrelationScheduled = s.scheduleCorrelation(ctx, batch.AgentID.String(), batch.EngagementID, len(result.SealedRecords))
+	if err := failures.err(); err != nil {
+		return result, internalError{op: "reconcile batch detections", cause: err}
 	}
-	if reconcileErr != nil {
-		return result, internalError{op: "reconcile pending detections", cause: reconcileErr}
-	}
-	if err := s.recordBatchObservation(ctx, "detection.v2_batch_acknowledged", batch.AgentID.String(), batch, manifestDigest); err != nil {
+	if err := s.acknowledgeBatch(ctx, batch); err != nil {
 		return result, internalError{op: "audit attributed detection batch acknowledgement", cause: err}
 	}
 	return result, nil
 }
 
-// Batch observations describe the signed manifest. A repeated delivery can run at a different time
-// and repair a different set of pending detections. The first observation owns the timestamp.
-func (s *Service) recordBatchObservation(ctx context.Context, action, actor string, batch fleetagent.AgentBatchV2, manifestDigest string) error {
+// A sequence may restart. The signed manifest identifies the acknowledgement across retries.
+func (s *Service) acknowledgeBatch(ctx context.Context, batch fleetagent.AgentBatchV2) error {
+	const action = "detection.v2_batch_acknowledged"
+	manifestDigest := hex.EncodeToString(fleetagent.BatchMessageV2(batch))
 	return s.batchAudit.RecordFirstObservation(ctx, ports.AuditEntry{
-		Actor: actor, Action: action, Target: batch.EngagementID.String(), At: s.clock.Now().UTC(),
+		Actor: batch.AgentID.String(), Action: action, Target: batch.EngagementID.String(), At: s.clock.Now().UTC(),
 		Metadata: map[string]string{
 			"engagement": batch.EngagementID.String(), "sequence": fmt.Sprint(batch.Sequence),
-			"idempotency_key": detectionBatchAuditKey(action, batch.AgentID, batch.EngagementID, batch.Sequence),
+			"idempotency_key": action + ":" + manifestDigest,
 			"manifest_sha256": manifestDigest, "detections": fmt.Sprint(len(batch.Detections)),
 		},
 	})
 }
 
-// ReconcilePending advances pending v2 provenance only when the original transport coordinates are now
-// durably present. It never rewrites a sealed envelope and deliberately cannot invent a missing commitment.
 func (s *Service) reconcileDetection(ctx context.Context, state detectionprovenance.Current) (bool, shared.ID, error) {
+	completed, evidenceID, err := s.advanceDetection(ctx, state)
+	if err == nil || ctx.Err() != nil {
+		return completed, evidenceID, err
+	}
+	// Keep the first actual failure for this detection in the existing tenant-scoped fleet audit
+	// outbox. Its independent delivery continues after the detection or its originating batch completes.
+	const action = "detection.reconciliation_deferred"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(state.DetectionID)))
+	key := action + ":" + state.EngagementID.String() + ":" + digest
+	queueErr := s.provenance.QueueReconciliationAudit(ctx, ports.FleetAuditIntent{
+		ID: key, Entry: ports.AuditEntry{
+			Actor: "system:detection-reconcile", Action: action, Target: state.EngagementID.String(), At: s.clock.Now().UTC(),
+			Metadata: map[string]string{"idempotency_key": key, "engagement": state.EngagementID.String(), "detection_id_sha256": digest},
+		},
+	})
+	s.log.WarnContext(ctx, "pending detection reconciliation failed", "tenant", state.TenantID,
+		"engagement", state.EngagementID, "detection_id_sha256", digest, "audit_queued", queueErr == nil)
+	if queueErr != nil {
+		return false, "", errors.Join(err, fmt.Errorf("queue detection reconciliation failure audit: %w", queueErr))
+	}
+	return false, "", err
+}
+
+// advanceDetection completes pending provenance once its original causal telemetry is durable.
+func (s *Service) advanceDetection(ctx context.Context, state detectionprovenance.Current) (bool, shared.ID, error) {
 	history, err := s.provenance.ListTransitions(ctx, state.EngagementID, state.DetectionID)
 	if err != nil {
 		return false, "", fmt.Errorf("list provenance for detection %s: %w", state.DetectionID, err)
@@ -732,44 +751,33 @@ func (s *Service) reconcileDetection(ctx context.Context, state detectionprovena
 // ReconcilePending reconciles the pending detections of one engagement. A detection that fails does
 // not stop the pass: the rest are still reconciled, and the failures are returned after them.
 //
-// Every v2 batch runs it, so it reads the engagement's pending detections a page at a time and never the
-// complete ones, which are most of an engagement's history and carry their durable input too.
+// The repair pass pages through pending rows, each of which carries its original input.
 func (s *Service) ReconcilePending(ctx context.Context, engagementID shared.ID) (int, error) {
-	completed, _, err := s.reconcilePending(ctx, engagementID, nil)
-	return completed, err
-}
-
-// A nil batch reports every failure. With a batch, only its detection IDs contribute to the returned
-// error. Unrelated failures are counted for operator diagnostics and remain pending for repair.
-func (s *Service) reconcilePending(ctx context.Context, engagementID shared.ID, batch map[shared.ID]bool) (completed, deferred int, err error) {
 	if s.provenance == nil || s.telemetry == nil {
-		return 0, 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
+		return 0, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
 	}
 	if engagementID.IsZero() {
-		return 0, 0, fmt.Errorf("%w: reconciliation requires an engagement", shared.ErrValidation)
+		return 0, fmt.Errorf("%w: reconciliation requires an engagement", shared.ErrValidation)
 	}
+	completed := 0
 	var failures reconcileFailures
 	var after shared.ID
 	pageSize := s.pendingPageSize()
 	for {
 		page, err := s.provenance.ListEngagementPending(ctx, engagementID, after, pageSize)
 		if err != nil {
-			return completed, deferred, fmt.Errorf("list pending detection provenance: %w", err)
+			return completed, fmt.Errorf("list pending detection provenance: %w", err)
 		}
 		for _, state := range page {
 			if err := ctx.Err(); err != nil {
-				return completed, deferred, err
+				return completed, err
 			}
 			wasCompleted, _, err := s.reconcileDetection(ctx, state)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return completed, deferred, ctxErr
+					return completed, ctxErr
 				}
-				if _, member := batch[state.DetectionID]; batch == nil || member {
-					failures.add(err)
-				} else {
-					deferred++
-				}
+				failures.add(err)
 				continue
 			}
 			if wasCompleted {
@@ -777,7 +785,7 @@ func (s *Service) reconcilePending(ctx context.Context, engagementID shared.ID, 
 			}
 		}
 		if len(page) < pageSize {
-			return completed, deferred, failures.err()
+			return completed, failures.err()
 		}
 		after = page[len(page)-1].DetectionID
 	}
@@ -873,16 +881,27 @@ func (f *reconcileFailures) add(err error) {
 	f.count++
 }
 
-// err returns nil, the one failure as it was so callers classify it as before, or the first failure
-// with how many more there were, so a large backlog does not produce an unbounded message.
+// Keep the first cause for classification and bound the message when several detections fail.
 func (f *reconcileFailures) err() error {
-	switch f.count {
-	case 0:
+	if f.count == 0 {
 		return nil
-	case 1:
-		return f.first
 	}
-	return fmt.Errorf("%w (and %d more pending detections could not be reconciled)", f.first, f.count-1)
+	return f
+}
+
+func (f *reconcileFailures) Error() string {
+	if f.count == 1 {
+		return f.first.Error()
+	}
+	return fmt.Sprintf("%v (and %d more pending detections could not be reconciled)", f.first, f.count-1)
+}
+
+func (f *reconcileFailures) Unwrap() error { return f.first }
+
+// The periodic runner logs this summary. Individual diagnostics already identify the failed
+// detections by digest; resolver errors may contain stored telemetry or signing-key details.
+func (f *reconcileFailures) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int("failed_detections", f.count))
 }
 
 // ReconciliationRunner repairs pending detection provenance across every persisted tenant.

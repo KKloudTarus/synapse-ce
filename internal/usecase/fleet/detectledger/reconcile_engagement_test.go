@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
@@ -67,10 +66,8 @@ func (s *engagementPagingSpy) sizes() []int {
 	return out
 }
 
-// A v2 batch reads its own engagement's pending detections a page at a time, each page after the last row
-// of the one before, and nothing of the engagement's history or of another engagement. The older pending
-// detection of the engagement is still reconciled with the batch's own.
-func TestIngestV2ReadsOnlyItsEngagementsPendingDetections(t *testing.T) {
+// Delivery and redelivery read only the signed detection IDs, even when other pending work is ready.
+func TestIngestV2DoesNotListTheEngagementBacklog(t *testing.T) {
 	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-a", "d-b"}, "eng-2": {"d-c"}})
 	f.svc.pendingPage = 2
 	spy := f.engagementSpy(t, 0)
@@ -84,22 +81,17 @@ func TestIngestV2ReadsOnlyItsEngagementsPendingDetections(t *testing.T) {
 	if !slices.Equal(result.SealedRecords, []shared.ID{"d-d"}) {
 		t.Fatalf("sealed = %v, want d-d", result.SealedRecords)
 	}
-	if got := spy.cursors(); !slices.Equal(got, []shared.ID{"", "d-b"}) {
-		t.Fatalf("page cursors = %v, want [\"\" d-b]", got)
+	if replay, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items); err != nil || !slices.Equal(replay.Skipped, []shared.ID{"d-d"}) {
+		t.Fatalf("redelivery = %+v, err = %v", replay, err)
 	}
-	if got := spy.sizes(); !slices.Equal(got, []int{2, 1}) {
-		t.Fatalf("page sizes = %v, want [2 1]", got)
-	}
-	for _, read := range spy.reads {
-		if read.engagement != "eng-1" || read.limit != 2 {
-			t.Fatalf("read = %+v, want eng-1 pages of 2", read)
-		}
+	if len(spy.reads) != 0 {
+		t.Fatalf("ingest paged unrelated detections: %+v", spy.reads)
 	}
 	for _, d := range []struct {
 		engagement, detection shared.ID
 		want                  detectionprovenance.Status
 	}{
-		{"eng-1", "d-a", detectionprovenance.StatusComplete}, {"eng-1", "d-b", detectionprovenance.StatusComplete},
+		{"eng-1", "d-a", detectionprovenance.StatusPending}, {"eng-1", "d-b", detectionprovenance.StatusPending},
 		{"eng-1", "d-d", detectionprovenance.StatusComplete}, {"eng-2", "d-c", detectionprovenance.StatusPending},
 	} {
 		if got := f.status(t, d.engagement, d.detection); got != d.want {
@@ -155,39 +147,6 @@ func TestReconcilePendingStopsAtTheFirstShortPage(t *testing.T) {
 				t.Fatalf("page sizes = %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-// When a later page cannot be read, what the earlier pages completed stays completed and is counted, and
-// the pass reports that it could not finish. A v2 batch still collects its own completed detection.
-func TestIngestV2KeepsWhatItCompletedWhenALaterPageCannotBeRead(t *testing.T) {
-	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"d-b", "d-c"}})
-	f.svc.pendingPage = 2
-	snapshot, _ := recordCorrelations(f.svc)
-	spy := f.engagementSpy(t, 2)
-	f.telemetry.set(ports.TelemetryReferencesDurable, nil)
-
-	batch, items := signedV2BatchOf(t, f.priv, f.key, "eng-1", 2, "d-a")
-	result, err := f.svc.IngestV2(tctx(), batch.AgentID, batch, items)
-	if !errors.Is(err, errSpyList) || !strings.Contains(err.Error(), "list pending detection provenance") {
-		t.Fatalf("err = %v, want the page read's failure", err)
-	}
-	if len(spy.reads) != 2 {
-		t.Fatalf("reads = %+v, want the pass to stop at the failed one", spy.reads)
-	}
-	if !slices.Equal(result.SealedRecords, []shared.ID{"d-a"}) {
-		t.Fatalf("sealed = %v, want d-a, which the first page completed", result.SealedRecords)
-	}
-	if _, ok := snapshot()["eng-1"]; !ok {
-		t.Fatal("eng-1 was not correlated although d-a completed")
-	}
-	if got := f.status(t, "eng-1", "d-c"); got != detectionprovenance.StatusPending {
-		t.Fatalf("d-c = %s, want pending: its page was never read", got)
-	}
-
-	f.engagementSpy(t, 1)
-	if completed, err := f.svc.ReconcilePending(tctx(), "eng-1"); !errors.Is(err, errSpyList) || completed != 0 {
-		t.Fatalf("a first page failure: completed = %d, err = %v; want 0 and the read's failure", completed, err)
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 )
 
 // DetectionProvenanceRepository retains the current read projection and append-only transition facts.
-type DetectionProvenanceRepository struct{ pool *pgxpool.Pool }
+type DetectionProvenanceRepository struct{ *FleetAuditRepository }
 
 var _ ports.DetectionProvenanceStore = (*DetectionProvenanceRepository)(nil)
 
@@ -23,7 +23,21 @@ func NewDetectionProvenanceRepository(pool *pgxpool.Pool) (*DetectionProvenanceR
 	if pool == nil {
 		return nil, fmt.Errorf("%w: detection provenance repository requires a database pool", shared.ErrValidation)
 	}
-	return &DetectionProvenanceRepository{pool: pool}, nil
+	return &DetectionProvenanceRepository{&FleetAuditRepository{pool: pool}}, nil
+}
+
+func (r *DetectionProvenanceRepository) QueueReconciliationAudit(ctx context.Context, intent ports.FleetAuditIntent) error {
+	tenant, err := requireProvenanceTenant(ctx)
+	if err != nil {
+		return err
+	}
+	intent, metadata, err := validateFleetAuditIntent(intent)
+	if err != nil {
+		return err
+	}
+	return WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return storeFleetAuditTx(ctx, tx, tenant, intent, metadata, true)
+	})
 }
 
 func requireProvenanceTenant(ctx context.Context) (shared.ID, error) {

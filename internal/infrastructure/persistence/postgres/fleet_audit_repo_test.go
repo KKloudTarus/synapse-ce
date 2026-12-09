@@ -133,6 +133,44 @@ func TestNewFleetAuditRepositoryRequiresPool(t *testing.T) {
 	}
 }
 
+func TestDetectionReconciliationObservationsShareTheFleetOutbox(t *testing.T) {
+	f := newFleetAuditFixture(t)
+	provenance, err := NewDetectionProvenanceRepository(f.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeper := f.repo(t)
+	id := "detection.reconciliation_deferred:first"
+	expected := ports.FleetAuditIntent{ID: id, Entry: ports.AuditEntry{
+		Action: "detection.reconciliation_deferred", Actor: "system:detection-reconcile", Target: "eng-1", At: f.at,
+		Metadata: map[string]string{"idempotency_key": id},
+	}}
+	if err := provenance.QueueReconciliationAudit(f.ctx, expected); err != nil {
+		t.Fatal(err)
+	}
+	retry := expected
+	retry.Entry.At = f.at.Add(time.Minute)
+	if err := provenance.QueueReconciliationAudit(f.ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := sweeper.ListPendingFleetAudits(f.ctx); err != nil || len(pending) != 1 || !ports.SameFleetAuditIntent(expected, pending[0]) {
+		t.Fatalf("sweep after retry = %+v, err = %v", pending, err)
+	}
+	if err := sweeper.AcknowledgeFleetAudit(f.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := provenance.QueueReconciliationAudit(f.ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := sweeper.ListPendingFleetAudits(f.ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("sweep after delivery = %+v, err = %v", pending, err)
+	}
+	retry.Entry.Actor = "other"
+	if err := provenance.QueueReconciliationAudit(f.ctx, retry); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("conflicting observation = %v", err)
+	}
+}
+
 // The insert must return the EXACT payload that became durable, because the caller
 // audits the returned value. A nanosecond-carrying candidate must come back
 // microsecond-normalized, or an immediate delivery and a restart-time delivery

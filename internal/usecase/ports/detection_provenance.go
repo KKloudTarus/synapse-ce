@@ -12,6 +12,10 @@ import (
 // The caller supplies complete domain transitions; implementations enforce tenant isolation and
 // idempotency on the transition sequence.
 type DetectionProvenanceStore interface {
+	FleetAuditIntentStore
+	// QueueReconciliationAudit retains the first failure observation for the given key, including its
+	// timestamp. Repeated observations must match all other fields, even after delivery.
+	QueueReconciliationAudit(ctx context.Context, intent FleetAuditIntent) error
 	AdmitPending(ctx context.Context, current detectionprovenance.Current, received detectionprovenance.Transition) error
 	AppendTransition(ctx context.Context, transition detectionprovenance.Transition) error
 	Current(ctx context.Context, engagementID, detectionID shared.ID) (detectionprovenance.Current, bool, error)

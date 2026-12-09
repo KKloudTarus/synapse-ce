@@ -1971,11 +1971,9 @@ func main() {
 	// the operator surface uses, so the agent sees exactly what a human analyst sees.
 	var agentIncidentSvc *incidentuc.Service
 	var responseRunner *responseuc.ReconciliationRunner
-	// In Postgres mode all three repositories embed one *FleetAuditRepository over the
-	// single fleet_audit_intents table, so registering all three would sweep the same
-	// rows three times. In memory mode each store owns a private map and must be swept
+	// In Postgres mode the fleet repositories share one fleet_audit_intents table. In memory mode each store owns a private map and must be swept
 	// on its own.
-	fleetAuditStores := []ports.FleetAuditIntentStore{privacyPolicyStore, telemetryTransportStore, sensorStateStore, responseVerificationStore, responseObserverBindingStore}
+	fleetAuditStores := []ports.FleetAuditIntentStore{privacyPolicyStore, telemetryTransportStore, sensorStateStore, responseVerificationStore, responseObserverBindingStore, detectionProvenanceStore}
 	if cfg.DBDSN != "" {
 		fleetAuditStores = []ports.FleetAuditIntentStore{privacyPolicyStore}
 	}
