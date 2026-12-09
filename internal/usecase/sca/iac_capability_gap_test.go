@@ -299,6 +299,7 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 	const path = "ops/blocked-\U0001f680-file"
 	const secret = "synthetic-sensitive-value"
 	gap.Add(path)
+	gap.Add("ops/summary?token=" + secret + ".txt")
 	gap.Add("ops/token=public " + secret + "/more")
 	gap.Add(`ops/token="synthetic-sensitive-value with spaces"/config`)
 	gap.Add(`ops/{"nested":[{"token":"synthetic-sensitive-value with spaces"}]}/config`)
@@ -308,7 +309,7 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 	}
 	stored, err := svc.LatestResult(ctx, "e1")
 	if err != nil || bytes.Contains(stored, []byte(secret)) {
-		t.Fatalf("stored scan leaked a quoted credential or failed to load: %v", err)
+		t.Fatalf("stored scan leaked a credential or failed to load: %v", err)
 	}
 	docs := reportuc.NewService(engagements, findings, nil, nil, reportinfra.NewRenderer(), svc, clock, "test")
 	docs.RegisterFormat(reportuc.FormatHTML, reportinfra.NewHTMLRenderer())
@@ -351,7 +352,7 @@ func TestUnreadablePathsReachDocumentExports(t *testing.T) {
 				}
 			}
 			if bytes.Contains(body, []byte(secret)) {
-				t.Fatalf("%s leaked a quoted credential", format)
+				t.Fatalf("%s leaked a credential", format)
 			}
 			if !bytes.Contains(body, []byte(wantPath)) {
 				t.Fatalf("%s omitted the unreadable path", format)

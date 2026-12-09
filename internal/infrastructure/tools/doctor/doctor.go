@@ -421,7 +421,9 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 				truncated, walkTruncated, exhausted = true, true, true
 				return filepath.SkipAll
 			}
-			info, err := probeRegularFile(rootDir, rel)
+			readsConfig := misconfigReads(filepath.Dir(rel))
+			isChart := readsConfig && misconfig.IsHelmChartRoot(rel)
+			info, requiresHelm, err := probeRegularFile(rootDir, rel, isChart)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				recordGap(rel, false, info)
 			}
@@ -430,13 +432,9 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 			}
 			name := d.Name()
 			lower := strings.ToLower(name)
-			if misconfigReads(filepath.Dir(rel)) {
-				if misconfig.IsHelmChartRoot(rel) && !misconfig.IsHelmLibraryChart(path) {
-					helmInput = true
-				}
-				if misconfig.IsKustomizationName(name) {
-					kustomizeInput = true
-				}
+			helmInput = helmInput || requiresHelm
+			if readsConfig && misconfig.IsKustomizationName(name) {
+				kustomizeInput = true
 			}
 			if !buildOutput {
 				if lang := languageFor(name); lang != "" {
@@ -520,18 +518,22 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 	}, nil
 }
 
-// probeRegularFile checks the current user's read access without loading file contents. A
-// concurrent replacement cannot open outside the target or block doctor on a named pipe.
-func probeRegularFile(root *os.Root, rel string) (fs.FileInfo, error) {
+// probeRegularFile checks effective read access. Only chart candidates need content, and
+// their metadata is read from the same confined descriptor whose identity was checked.
+func probeRegularFile(root *os.Root, rel string, isChart bool) (fs.FileInfo, bool, error) {
 	info, err := root.Lstat(rel)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := fssecurity.OpenWalkFile(root, rel, info)
 	if err != nil {
-		return info, err
+		return info, false, err
 	}
-	return info, f.Close()
+	var library bool
+	if isChart {
+		library, err = misconfig.ReadHelmLibraryChart(f)
+	}
+	return info, isChart && !library, errors.Join(err, f.Close())
 }
 
 // walkDir is filepath.WalkDir. Tests replace it to make a directory fail to read without depending on file

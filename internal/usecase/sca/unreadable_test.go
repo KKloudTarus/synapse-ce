@@ -398,7 +398,7 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 	ctx := context.Background()
 	previous := ScanResult{Findings: []finding.Finding{{ID: "retained", DedupKey: "sast:retained", Kind: finding.KindSAST}},
 		UnreadableCoverage: []UnreadableCoverage{
-			{Pass: "secrets", UnreadablePaths: ports.UnreadablePaths{Total: 3, Paths: []string{"src/secret-input.py", `{"outer":{"token":"private sample"}}`, "/private/cache-root"}}},
+			{Pass: "secrets", UnreadablePaths: ports.UnreadablePaths{Total: 4, Paths: []string{"src/secret-input.py", `{"outer":{"token":"private sample"}}`, "/private/cache-root", "config/snapshot?token=retained-private-value"}}},
 			{Pass: "inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"obsolete-inventory-path"}}},
 			{Pass: "image_inventory", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"image/etc/manifest"}}},
 			{Pass: "unknown-pass", UnreadablePaths: ports.UnreadablePaths{Total: 1, Paths: []string{"unknown-private-name"}}},
@@ -438,7 +438,7 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, output := range []string{string(stored), strings.Join(result.SourceWarnings, "\n"), strings.Join(insight.CoverageWarnings, "\n")} {
-			for _, private := range []string{"obsolete-inventory-path", "stale-raw-name", "obsolete-raw-name", "unproven-path", "unknown-private-name", "private sample", "/private/cache-root"} {
+			for _, private := range []string{"retained-private-value", "obsolete-inventory-path", "stale-raw-name", "obsolete-raw-name", "unproven-path", "unknown-private-name", "private sample", "/private/cache-root"} {
 				if strings.Contains(output, private) {
 					t.Fatalf("rescan %d retained private field %q", i, private)
 				}
@@ -449,7 +449,7 @@ func TestLicensesRescanRegeneratesRetainedUnreadableWarnings(t *testing.T) {
 				}
 			}
 		}
-		for _, warning := range []string{"the secret scan could not read 3 path(s)", "code-quality analysis could not read 2 path(s)", "secret scan incomplete or truncated", "other producer diagnostic"} {
+		for _, warning := range []string{"the secret scan could not read 4 path(s)", "code-quality analysis could not read 2 path(s)", "secret scan incomplete or truncated", "other producer diagnostic"} {
 			if n := strings.Count(strings.Join(result.SourceWarnings, "\n"), warning); n != 1 {
 				t.Fatalf("rescan %d: %q occurs %d times", i, warning, n)
 			}

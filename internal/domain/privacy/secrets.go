@@ -15,6 +15,8 @@ type secretPattern struct {
 	repl string
 }
 
+const credentialKey = `(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)`
+
 // secretPatterns is the curated, low-false-positive set applied to allowed string values. It targets the
 // structured ways secrets appear on a command line — keyed assignments (incl. underscore/dash-joined
 // env-style keys like DB_PASSWORD / aws_secret_access_key), CLI credential flags (incl. mysql-style -p),
@@ -26,7 +28,7 @@ var secretPatterns = []secretPattern{
 	// aws_secret_access_key:), so the lead delimiter is a captured class (start | space | quote | separator |
 	// _ | -) that is preserved in the replacement rather than a \b (which does not break between '_' and a
 	// letter and would miss the canonical env-var-as-argv form).
-	{regexp.MustCompile(`(?i)(^|[\s"'=:,;/\\._-])((?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|secret[-_]?key|auth[-_]?token|client[-_]?secret|credential)\s*[=:]\s*)([^\s"']+)`), `${1}${2}` + RedactionPlaceholder},
+	{regexp.MustCompile(`(?i)(^|[\s"'=:,;/\\._-])(` + credentialKey + `\s*[=:]\s*)([^\s"']+)`), `${1}${2}` + RedactionPlaceholder},
 	// CLI credential flags with an INLINE value: --password=X, --token:X, and the single-token
 	// "--password X" form. The space-separated form where the value is a SEPARATE argv element is handled
 	// cross-element by RedactArgv. A bare "-p" short flag remains deliberately absent here because it is
@@ -40,6 +42,17 @@ var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), RedactionPlaceholder},
 	// PEM private key block (single or multi-line)
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`), RedactionPlaceholder},
+}
+
+// A path can use punctuation as a delimiter or include a quoted or bracketed key.
+// Match the end of the key so compound names such as keyStorePassword are covered.
+var filenameAssignment = regexp.MustCompile(`(?i)(?:` + credentialKey + `[\s\p{Z}\p{Pe}\p{Pi}\p{Pf}"'\x60]*[=:]|--?(?:` + credentialKey + `|auth)[\s\p{Z}]+)[\s\p{Z}]*`)
+
+// HasUnredactedFilenameAssignment reports whether a scrubbed filename still carries a
+// value after a credential label. Only the exact placeholder can safely end the value.
+func HasUnredactedFilenameAssignment(s string) bool {
+	match := filenameAssignment.FindStringIndex(s)
+	return match != nil && match[1] < len(s) && s[match[1]:] != RedactionPlaceholder
 }
 
 // credentialFlag matches an argv element that is EXACTLY a credential-passing flag with no inline value, so

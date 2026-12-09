@@ -91,3 +91,33 @@ func TestDisplayPathWithholdsCredentialBearingObjectNames(t *testing.T) {
 		t.Fatalf("benign object lost: %q", got)
 	}
 }
+
+func TestDisplayPathWithholdsDelimitedAssignments(t *testing.T) {
+	const private = "synthetic-private-value"
+	for _, name := range []string{
+		"src/export?token=" + private + ".txt",
+		"src/data&api_key=" + private,
+		"prefix+secret:" + private + " value",
+		"state[password]=" + private,
+		"src/notes#client_secret=" + private,
+		"src/config|keyStorePassword=" + private,
+		"src/config★access_key=" + private,
+		"src/‘credential’ : " + private,
+		"src/?token=!?$&",
+		"src/log?--token " + private,
+		"src/mixed?token=" + private + ";password=[redacted]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, got := range []string{DisplayPath(name), NormalizeDisplayPath(name)} {
+				if got != "(path withheld)" && (!strings.HasSuffix(got, "[redacted]") || strings.Contains(got, private)) {
+					t.Errorf("unsafe assignment survived: %q", got)
+				}
+			}
+		})
+	}
+	for _, name := range []string{"src/export?tokenizer=public", "ops+password-policy.md", "status[team]=public", "docs/★login-help"} {
+		if got := DisplayPath(name); got != name || NormalizeDisplayPath(got) != name {
+			t.Errorf("ordinary name %q changed to %q", name, got)
+		}
+	}
+}

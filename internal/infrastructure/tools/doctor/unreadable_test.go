@@ -329,6 +329,7 @@ func TestProbeReadabilityUsesTheFilesEachScannerReads(t *testing.T) {
 	}{
 		{"src/locked.py", "data", []string{"sast", "secret", "code-quality"}},
 		{"infra/locked.yaml", "data", []string{"sast", "secret", "code-quality", "misconfig"}},
+		{"chart/Chart.yaml", "type: library\n", []string{"sast", "secret", "code-quality", "misconfig"}},
 		{".vscode/package-lock.json", "data", []string{"sast", "secret", "misconfig"}},
 		{"dist/package-lock.json", "data", []string{"sca"}},
 		{"dist/locked.txt", "data", nil},
@@ -437,5 +438,51 @@ func TestProbeUnreadableKustomizationIsARenderGap(t *testing.T) {
 	got := dimension(rep, "misconfig")
 	if got.Status != StatusPartial || !strings.Contains(got.Reason, "Kustomization") {
 		t.Fatalf("unreadable renderer descriptor: %+v", got)
+	}
+}
+
+type replacedChartEntry struct {
+	fs.DirEntry
+	replace func()
+}
+
+func (d replacedChartEntry) Name() string {
+	d.replace()
+	return d.DirEntry.Name()
+}
+
+func TestDoctorUsesVerifiedChartMetadata(t *testing.T) {
+	root := t.TempDir()
+	chart := filepath.Join(root, "Chart.yaml")
+	writeFile(t, chart, "type: application\n")
+	replacement := filepath.Join(t.TempDir(), "replacement.yaml")
+	writeFile(t, replacement, "type: library\n")
+
+	// Swap two ordinary local files after the access probe. The replacement must not
+	// erase the renderer requirement for the chart doctor already opened.
+	original := walkDir
+	t.Cleanup(func() { walkDir = original })
+	swapped := false
+	walkDir = func(start string, visit fs.WalkDirFunc) error {
+		return original(start, func(path string, entry fs.DirEntry, err error) error {
+			if path == chart && err == nil {
+				entry = replacedChartEntry{entry, func() {
+					if !swapped {
+						if err := os.Rename(replacement, chart); err != nil {
+							t.Fatal(err)
+						}
+						swapped = true
+					}
+				}}
+			}
+			return visit(path, entry, err)
+		})
+	}
+	report, err := Probe(t.Context(), root, Options{LookPath: fakeLookPath(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dimension(report, "misconfig"); !swapped || got.Status != StatusPartial || !strings.Contains(strings.ToLower(got.NextStep), "helm") {
+		t.Fatalf("swapped=%t, misconfig=%+v", swapped, got)
 	}
 }

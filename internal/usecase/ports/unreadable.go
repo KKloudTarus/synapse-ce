@@ -67,6 +67,9 @@ func formatDisplayPath(s string) string {
 		}
 	}
 	s = privacy.ScrubSecretPatterns(s)
+	if privacy.HasUnredactedFilenameAssignment(s) {
+		return "(path withheld)"
+	}
 	// A filename has no field boundary after an assignment. A suffix can be the rest of a
 	// passphrase, including in historical names that already contain a redaction marker.
 	if _, tail, found := strings.Cut(s, privacy.RedactionPlaceholder); found && tail != "" {
