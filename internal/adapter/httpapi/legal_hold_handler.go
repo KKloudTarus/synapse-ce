@@ -15,6 +15,7 @@ import (
 type legalHoldService interface {
 	Place(ctx context.Context, actor string, engagementID shared.ID, reason string) (legalhold.Hold, error)
 	Release(ctx context.Context, actor string, engagementID shared.ID) error
+	HasHoldHistory(ctx context.Context, engagementID shared.ID) (bool, error)
 	ListActive(ctx context.Context) ([]legalhold.Hold, error)
 }
 
@@ -42,7 +43,26 @@ func (rt *Router) placeLegalHold(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rt *Router) releaseLegalHold(w http.ResponseWriter, r *http.Request) {
-	if err := rt.legalHolds.Release(incidentTenantContext(r), PrincipalFrom(r.Context()), shared.ID(r.PathValue("id"))); err != nil {
+	ctx, id := incidentTenantContext(r), shared.ID(r.PathValue("id"))
+	internal, err := rt.eng.InternalContextInTenant(ctx, fleetTenant(ctx), id)
+	if err != nil {
+		writeError(w, rt.log, err)
+		return
+	}
+	// A tenant may finish or retry a release on an internal context it previously held.
+	// Its hold history survives release, including a retry after an audit failure.
+	if internal {
+		known, err := rt.legalHolds.HasHoldHistory(ctx, id)
+		if err != nil {
+			writeError(w, rt.log, err)
+			return
+		}
+		if !known {
+			writeError(w, rt.log, shared.ErrNotFound)
+			return
+		}
+	}
+	if err := rt.legalHolds.Release(ctx, PrincipalFrom(ctx), id); err != nil {
 		writeError(w, rt.log, err)
 		return
 	}

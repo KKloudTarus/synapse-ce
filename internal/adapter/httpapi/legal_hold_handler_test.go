@@ -24,6 +24,7 @@ func (f *fakeLegalHolds) Release(_ context.Context, _ string, eng shared.ID) err
 	f.released = eng
 	return nil
 }
+func (f *fakeLegalHolds) HasHoldHistory(context.Context, shared.ID) (bool, error) { return false, nil }
 func (f *fakeLegalHolds) ListActive(context.Context) ([]legalhold.Hold, error) {
 	return []legalhold.Hold{{EngagementID: "eng-1"}}, nil
 }

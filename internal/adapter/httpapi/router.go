@@ -799,7 +799,7 @@ func (rt *Router) routes() *http.ServeMux {
 			// list = PermView. Actor + tenant are server-side.
 			if rt.eng != nil {
 				mux.HandleFunc("PUT /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.withEngTenant(rt.placeLegalHold)))
-				mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.withEngTenant(rt.releaseLegalHold)))
+				mux.HandleFunc("DELETE /api/v1/fleet/engagements/{id}/legal-hold", rt.authz(userdom.PermReview, rt.releaseLegalHold))
 			}
 			mux.HandleFunc("GET /api/v1/fleet/legal-holds", rt.authz(userdom.PermView, rt.listLegalHolds))
 		}

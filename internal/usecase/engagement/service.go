@@ -413,6 +413,16 @@ func (s *Service) RequireVisible(ctx context.Context, tenantID, id shared.ID) er
 	return err
 }
 
+// InternalContextInTenant distinguishes owned internal contexts for releasing pre-existing holds.
+// Repositories without the classification probe retain their normal tenant-scoped visibility.
+func (s *Service) InternalContextInTenant(ctx context.Context, tenantID, id shared.ID) (bool, error) {
+	if reader, ok := s.repo.(ports.EngagementContextReader); ok {
+		return reader.InternalContextInTenant(ctx, tenantID, id)
+	}
+	_, err := s.Get(ctx, tenantID, id)
+	return false, err
+}
+
 // List returns engagements for a tenant (zero tenant = all, single-tenant mode).
 func (s *Service) List(ctx context.Context, tenantID shared.ID) ([]*domain.Engagement, error) {
 	return s.repo.List(ctx, tenantID)

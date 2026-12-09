@@ -14,3 +14,9 @@ import (
 type EngagementTenantChecker interface {
 	EngagementInTenant(ctx context.Context, tenantID, id shared.ID) (bool, error)
 }
+
+// EngagementContextReader classifies a tenant-owned engagement without loading its scope.
+// Missing and foreign IDs return shared.ErrNotFound.
+type EngagementContextReader interface {
+	InternalContextInTenant(ctx context.Context, tenantID, id shared.ID) (bool, error)
+}
