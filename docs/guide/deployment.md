@@ -377,8 +377,9 @@ key and SHA-256 digest, worker runtime-secret ARN, private authority DNS/certifi
 Do not put secret payloads, AWS credentials, machine tokens, or private signing seeds in Terraform inputs or
 state.
 
-The AMI build verifies the RPM and systemd units, then runs `/opt/synapse/synapse-sandbox-check -mode=startup
--strict` as the `synapse-worker` service identity with delegated cgroup v2 and an empty capability set. Do not
+The AMI build checks the RPM digest, verifies the private CA digest before installing the certificate,
+and validates the systemd units. It then runs `/opt/synapse/synapse-sandbox-check -mode=full -strict`
+as the `synapse-worker` service identity with delegated cgroup v2 and an empty capability set. Do not
 route claims to an image that fails this check. The worker service has no sudo or capabilities; only the separate
 root broker has the narrowly bounded namespace/firewall capabilities required by its typed protocol.
 

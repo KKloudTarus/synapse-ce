@@ -1,0 +1,12 @@
+set -euo pipefail
+
+staged=$(mktemp)
+trap 'rm -f -- "$staged"' EXIT
+aws s3 cp "${trust_anchor_uri}" "$staged"
+printf '%s  %s\n' "${trust_anchor_sha256}" "$staged" | sha256sum -c -
+openssl x509 -in "$staged" -noout
+
+anchor=/etc/pki/ca-trust/source/anchors/synapse-private-ca.pem
+install -m 0644 -- "$staged" "$anchor"
+update-ca-trust extract
+openssl verify -CAfile /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem "$anchor"

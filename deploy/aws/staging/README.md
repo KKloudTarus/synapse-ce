@@ -24,6 +24,9 @@ For a new AWS account, the stack's data-key policy requires the account-wide
 
 1. Stage the release RPM and the **public certificate** of the private CA in an existing private S3
    bucket in `aws_region`. Encrypt both objects with the same regional customer-managed KMS key.
+   Choose a bucket name outside the `ec2imagebuilder` prefix, which AWS reserves in the build role's
+   managed read policy. With an external store configured, the role also denies reads of other
+   same-account objects, including ISO files that the managed policy would otherwise allow.
    Use immutable release keys and record the SHA-256 of each file. The artifact bucket and key stay
    under their owner's control. Verify the bucket region, public-access blocks and object encryption
    there. Its policies must permit the stack's `<name>-staging-worker-image-builder` role to read those
@@ -88,8 +91,10 @@ terraform apply -var-file=staging.tfvars \
 ```
 
 Upload both pinned files to their configured keys in `evidence_bucket_name`, then complete the
-untargeted zero-capacity apply, database and secret setup, and activation above. A change of source
-bucket or component content on a published image needs a new `worker_image_definition_version`.
+untargeted zero-capacity apply, database and secret setup, and activation above. If this stack already
+published an image, increase `worker_image_definition_version` before applying the updated validation
+steps, even when the bucket, package version and digests stay the same. Image Builder component and
+recipe versions are immutable. Changing the source bucket also requires a new definition version.
 
 The December 2026 AWS drill used the targeted evidence-bucket bootstrap in `ap-southeast-1`. The
 external-bucket, zero-capacity bootstrap has mocked Terraform plan coverage and awaits an AWS drill.

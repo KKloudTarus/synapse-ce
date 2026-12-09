@@ -135,6 +135,24 @@ data "aws_iam_policy_document" "worker_image_builder_artifact" {
     resources = local.worker_artifact_object_arns
   }
 
+  # EC2InstanceProfileForImageBuilder also allows GetObject on ISO files in any same-account bucket.
+  # AWS-owned component buckets live in separate accounts and still use the service policy.
+  dynamic "statement" {
+    for_each = var.worker_image_artifact_store[*]
+    content {
+      sid           = "DenyOtherSameAccountImageInputs"
+      effect        = "Deny"
+      actions       = ["s3:GetObject"]
+      not_resources = local.worker_artifact_object_arns
+
+      condition {
+        test     = "StringEquals"
+        variable = "s3:ResourceAccount"
+        values   = [data.aws_caller_identity.current.account_id]
+      }
+    }
+  }
+
   statement {
     sid       = "DecryptPinnedWorkerPackage"
     effect    = "Allow"

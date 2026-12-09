@@ -46,6 +46,11 @@ run "default_region_plans" {
     condition     = var.worker_image_artifact_store == null && aws_autoscaling_group.worker.desired_capacity == 1 && aws_autoscaling_group.worker.min_size == 1
     error_message = "Existing configurations must default to the stack's artifact source and one serving worker."
   }
+
+  assert {
+    condition     = !contains([for statement in data.aws_iam_policy_document.worker_image_builder_artifact.statement : statement.sid], "DenyOtherSameAccountImageInputs")
+    error_message = "The external-store read restriction must preserve the existing evidence-bucket configuration."
+  }
 }
 
 # Another region plans once every regional input names it (#1816), and the group ARN the worker policies
@@ -208,20 +213,27 @@ run "prepare_artifacts_before_the_first_host" {
 
   assert {
     condition = alltrue([
-      for command in [
+      for fragment in [
         "aws s3 cp 's3://synapse-test-release-artifacts/${var.worker_package_s3_key}' /tmp/synapse-worker.rpm",
         "printf '%s  %s\\n' '${var.worker_package_sha256}' /tmp/synapse-worker.rpm | sha256sum -c -",
-        "aws s3 cp 's3://synapse-test-release-artifacts/${var.worker_trust_anchor_s3_key}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem",
-        "printf '%s  %s\\n' '${var.worker_trust_anchor_sha256}' /etc/pki/ca-trust/source/anchors/synapse-private-ca.pem | sha256sum -c -",
-      ] : contains(flatten([for phase in yamldecode(aws_imagebuilder_component.worker.data).phases : [for step in phase.steps : step.inputs.commands]]), command)
+        "aws s3 cp \"s3://synapse-test-release-artifacts/${var.worker_trust_anchor_s3_key}\" \"$staged\"",
+        "printf '%s  %s\\n' \"${var.worker_trust_anchor_sha256}\" \"$staged\" | sha256sum -c -",
+      ] : strcontains(join("\n", flatten([for phase in yamldecode(aws_imagebuilder_component.worker.data).phases : [for step in phase.steps : step.inputs.commands]])), fragment)
     ])
     error_message = "The component must fetch and SHA-256-verify both configured objects."
   }
 
   assert {
+    condition = alltrue(flatten([for phase in yamldecode(aws_imagebuilder_component.worker.data).phases : [
+      for step in phase.steps : startswith(join("\n", step.inputs.commands), "set -euo pipefail\n")
+    ]]))
+    error_message = "Every build and validation script must stop on its first failed command or pipeline."
+  }
+
+  assert {
     condition = {
       for statement in data.aws_iam_policy_document.worker_image_builder_artifact.statement :
-      statement.sid => { effect = statement.effect, actions = statement.actions, resources = statement.resources }
+      statement.sid => { effect = statement.effect, actions = statement.actions, resources = statement.resources } if statement.effect == "Allow"
       } == {
       ReadPinnedWorkerPackage = {
         effect  = "Allow"
@@ -234,6 +246,18 @@ run "prepare_artifacts_before_the_first_host" {
       DecryptPinnedWorkerPackage = { effect = "Allow", actions = toset(["kms:Decrypt"]), resources = toset([var.worker_image_artifact_store.kms_key_arn]) }
     }
     error_message = "The artifact policy must grant two object reads and decrypt on the selected key."
+  }
+
+  assert {
+    condition = one([
+      for statement in data.aws_iam_policy_document.worker_image_builder_artifact.statement : (
+        statement.effect == "Deny" && statement.actions == toset(["s3:GetObject"]) &&
+        statement.not_resources == toset(local.worker_artifact_object_arns) &&
+        one(statement.condition).test == "StringEquals" && one(statement.condition).variable == "s3:ResourceAccount" &&
+        toset(one(statement.condition).values) == toset(["111122223333"])
+      ) if statement.sid == "DenyOtherSameAccountImageInputs"
+    ])
+    error_message = "Every other same-account object, including ISO files allowed by the AWS service policy, must be denied."
   }
 
   assert {
@@ -286,6 +310,19 @@ run "artifact_store_rejects_a_bucket_path" {
   variables {
     worker_image_artifact_store = {
       bucket      = "synapse-test-release-artifacts/*"
+      kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
+    }
+  }
+
+  expect_failures = [var.worker_image_artifact_store]
+}
+
+run "artifact_store_rejects_image_builder_service_bucket_names" {
+  command = plan
+
+  variables {
+    worker_image_artifact_store = {
+      bucket      = "ec2imagebuilder-company-releases"
       kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
     }
   }

@@ -260,6 +260,11 @@ variable "worker_image_artifact_store" {
     )
     error_message = "Provide a plain S3 bucket name and an exact KMS key ARN in aws_region."
   }
+
+  validation {
+    condition     = var.worker_image_artifact_store == null ? true : !can(regex("^ec2imagebuilder", var.worker_image_artifact_store.bucket))
+    error_message = "Choose an artifact bucket outside the ec2imagebuilder prefix. The Image Builder service policy grants reads throughout that namespace."
+  }
 }
 
 variable "worker_package_s3_key" {

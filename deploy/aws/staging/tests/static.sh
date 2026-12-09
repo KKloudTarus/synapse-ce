@@ -67,8 +67,9 @@ perl -0777 -ne 'if (/resource\s+"aws_security_group"\s+"worker"\s*\{(.*?)\n\}/s)
 
 grep -Fq 'vpc_zone_identifier       = [for subnet in aws_subnet.worker : subnet.id]' worker.tf || fail "worker ASG must use dedicated private subnets"
 grep -Fq 'CapabilityBoundingSet=' worker.tf || fail "AMI conformance must preserve the empty capability set"
-grep -Fq 'update-ca-trust extract' worker.tf || fail "AMI must install the pinned private trust anchor"
-grep -Fq 'worker_trust_anchor_sha256' worker.tf || fail "AMI must verify the private trust anchor digest"
+grep -Fq 'templatefile("${path.module}/scripts/install-trust-anchor.sh.tftpl"' worker.tf ||
+  fail "AMI must use the tested private trust anchor installer"
+bash tests/image-trust.sh
 # The default bucket and key are provider-computed, so a first-apply mock plan cannot resolve their ARNs.
 grep -Eq 'worker_artifact_bucket += var.worker_image_artifact_store == null \? aws_s3_bucket\.evidence\.id :' worker.tf ||
   fail "without an external artifact store, Image Builder must read the staging evidence bucket"
