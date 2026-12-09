@@ -109,7 +109,7 @@ func TestConfigClassificationIgnoresCheckoutName(t *testing.T) {
 }
 
 func TestNginxDirectoryScanRoot(t *testing.T) {
-	for _, name := range []string{"sites-enabled", "sites-available", "conf.d", "nginx"} {
+	for _, name := range []string{"sites-enabled", "sites-available", "conf.d", "nginx", filepath.Join("sites-enabled", "tenant-a")} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), name)
 			writeTree(t, root, map[string]string{"example": "server {\n ssl_protocols TLSv1;\n}\n"})
