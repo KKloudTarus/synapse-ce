@@ -46,9 +46,10 @@ const MaxPendingPage = 1000
 
 // PendingDetectionReconciler repairs attributed detections after their referenced telemetry becomes durable.
 type PendingDetectionReconciler interface {
-	// ResumePendingDetections starts strictly after the cursor for the tenant in ctx. On interruption
-	// the returned cursor is the last attempted row; a page read failure leaves its rows unattempted.
-	// A zero cursor marks the end of the backlog, so the next visit retries earlier pending rows.
+	// ResumePendingDetections starts strictly after the cursor for the tenant in ctx. An incomplete
+	// row interrupted after earlier attempts is retried first on the next visit. An interrupted first
+	// row yields until wrap. Page read failures preserve the starting cursor for that page.
+	// A zero cursor starts a new scan at the beginning of the backlog.
 	ResumePendingDetections(ctx context.Context, after PendingCursor) (completed int, next PendingCursor, err error)
 }
 

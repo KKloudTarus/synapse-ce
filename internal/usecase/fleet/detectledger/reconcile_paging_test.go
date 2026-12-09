@@ -171,19 +171,24 @@ func TestReconcilePendingDetectionsReportsAFirstPageFailure(t *testing.T) {
 
 // Two slow rows together need more time than a tenant visit. Other rows are ready.
 type timedTelemetry struct {
-	slow map[shared.ID]bool
-	seen []shared.ID
+	slow    map[shared.ID]ports.TelemetryReferenceStatus
+	blocked shared.ID
+	seen    []shared.ID
 }
 
 func (r *timedTelemetry) ResolveTelemetryReferences(ctx context.Context, _, _ shared.ID, _ string, refs []fleetagent.TelemetryReference) (ports.TelemetryReferenceStatus, error) {
 	id := refs[0].EventID
 	r.seen = append(r.seen, id)
-	if r.slow[id] {
+	if id == r.blocked {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if status, ok := r.slow[id]; ok {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-time.After(35 * time.Second):
-			return ports.TelemetryReferencesMissing, nil
+			return status, nil
 		}
 	}
 	return ports.TelemetryReferencesDurable, nil
@@ -193,7 +198,10 @@ func TestPeriodicRepairResumesAfterInterruptedDetectionAndWraps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"a", "b", "c", "d", "e"}, "eng-2": {"f"}, "eng-3": {"g"}})
 		f.svc.pendingPage = 2
-		resolver := &timedTelemetry{slow: map[shared.ID]bool{"event-b": true, "event-c": true, "event-d": true, "event-e": true}}
+		resolver := &timedTelemetry{slow: map[shared.ID]ports.TelemetryReferenceStatus{
+			"event-b": ports.TelemetryReferencesMissing, "event-c": ports.TelemetryReferencesMissing,
+			"event-d": ports.TelemetryReferencesMissing, "event-e": ports.TelemetryReferencesMissing,
+		}}
 		f.svc.telemetry = resolver
 		correlations, _ := recordCorrelations(f.svc)
 		periodic := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"t1"}}, f.svc)
@@ -211,13 +219,17 @@ func TestPeriodicRepairResumesAfterInterruptedDetectionAndWraps(t *testing.T) {
 			t.Fatalf("interrupted visit attempted %v; want the completed first row correlated", resolver.seen)
 		}
 		visit()
-		if !slices.Equal(resolver.seen, []shared.ID{"event-d", "event-e"}) {
-			t.Fatalf("second visit attempted %v; want the next two slow rows", resolver.seen)
+		if !slices.Equal(resolver.seen, []shared.ID{"event-c", "event-d"}) {
+			t.Fatalf("second visit attempted %v; want a fresh attempt for c before d", resolver.seen)
 		}
 		visit()
-		if !slices.Equal(resolver.seen, []shared.ID{"event-f", "event-g"}) ||
+		if !slices.Equal(resolver.seen, []shared.ID{"event-d", "event-e"}) {
+			t.Fatalf("third visit attempted %v; want a fresh attempt for d before e", resolver.seen)
+		}
+		visit()
+		if !slices.Equal(resolver.seen, []shared.ID{"event-e", "event-f", "event-g"}) ||
 			f.status(t, "eng-3", "g") != detectionprovenance.StatusComplete || correlations()["eng-3"] != "system:detection-reconcile" {
-			t.Fatalf("third visit attempted %v; want the two ready rows after the slow prefix", resolver.seen)
+			t.Fatalf("fourth visit attempted %v; want the two ready rows after the slow prefix", resolver.seen)
 		}
 		clear(resolver.slow)
 		visit()
@@ -254,18 +266,78 @@ func TestResumePendingDetectionsWrapsAnEmptyTailAtAnExactPageBoundary(t *testing
 	synctest.Test(t, func(t *testing.T) {
 		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng": {"a", "b"}})
 		f.svc.pendingPage = 2
-		slow := &timedTelemetry{slow: map[shared.ID]bool{"event-a": true, "event-b": true}}
+		slow := &timedTelemetry{slow: map[shared.ID]ports.TelemetryReferenceStatus{
+			"event-a": ports.TelemetryReferencesMissing, "event-b": ports.TelemetryReferencesMissing,
+		}}
 		f.svc.telemetry = slow
 		ctx, cancel := context.WithTimeout(tctx(), time.Minute)
 		defer cancel()
 		n, next, err := f.svc.ResumePendingDetections(ctx, ports.PendingCursor{})
-		if n != 0 || !errors.Is(err, context.DeadlineExceeded) || next != (ports.PendingCursor{EngagementID: "eng", DetectionID: "b"}) {
-			t.Fatalf("visit until deadline = %d completed, next %+v, %v", n, next, err)
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) || next != (ports.PendingCursor{EngagementID: "eng", DetectionID: "a"}) {
+			t.Fatalf("visit interrupted at b = %d completed, next %+v, %v; want a fresh visit for b", n, next, err)
 		}
+		slow.blocked = "event-b"
+		ctx, cancelFresh := context.WithTimeout(tctx(), time.Minute)
+		defer cancelFresh()
+		n, next, err = f.svc.ResumePendingDetections(ctx, next)
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) || next != (ports.PendingCursor{EngagementID: "eng", DetectionID: "b"}) {
+			t.Fatalf("b stalled throughout its fresh visit = %d completed, next %+v, %v; want to advance past b", n, next, err)
+		}
+		slow.blocked = ""
 		clear(slow.slow)
 		n, next, err = f.svc.ResumePendingDetections(tctx(), next)
 		if n != 2 || next != (ports.PendingCursor{}) || err != nil {
 			t.Fatalf("visit starting past the last row = %d completed, next %+v, %v; want both earlier rows retried", n, next, err)
+		}
+	})
+}
+
+func TestPeriodicRepairGivesAnInterruptedReadyRowAFreshVisit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"a"}, "eng-2": {"b"}, "eng-3": {"c"}})
+		f.svc.pendingPage = 1
+		resolver := &timedTelemetry{slow: map[shared.ID]ports.TelemetryReferenceStatus{
+			"event-a": ports.TelemetryReferencesMissing, "event-b": ports.TelemetryReferencesDurable,
+		}}
+		f.svc.telemetry = resolver
+		correlations, _ := recordCorrelations(f.svc)
+		runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"t1"}}, f.svc)
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(resolver.seen, []shared.ID{"event-a", "event-b"}) || f.status(t, "eng-2", "b") != detectionprovenance.StatusPending {
+			t.Fatalf("first visit attempted %v; want B interrupted after A used 35 seconds", resolver.seen)
+		}
+		resolver.seen = nil
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(resolver.seen, []shared.ID{"event-b", "event-c"}) || f.status(t, "eng-2", "b") != detectionprovenance.StatusComplete ||
+			f.status(t, "eng-3", "c") != detectionprovenance.StatusComplete || correlations()["eng-2"] != "system:detection-reconcile" {
+			t.Fatalf("second visit attempted %v; want B to get its 35 seconds, complete and correlate before C", resolver.seen)
+		}
+	})
+}
+
+func TestPeriodicRepairAdvancesPastAStuckFirstRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng": {"a", "b", "c"}})
+		resolver := &timedTelemetry{blocked: "event-a"}
+		f.svc.telemetry = resolver
+		runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"t1"}}, f.svc)
+		for range 2 {
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(resolver.seen, []shared.ID{"event-a", "event-b", "event-c"}) ||
+			f.status(t, "eng", "a") != detectionprovenance.StatusPending || f.status(t, "eng", "b") != detectionprovenance.StatusComplete ||
+			f.status(t, "eng", "c") != detectionprovenance.StatusComplete {
+			t.Fatalf("two visits with A permanently blocked attempted %v; want B and C complete", resolver.seen)
+		}
+		resolver.blocked = ""
+		if err := runner.RunOnce(t.Context()); err != nil || f.status(t, "eng", "a") != detectionprovenance.StatusComplete {
+			t.Fatalf("wrap after A recovered = %v; want A complete", err)
 		}
 	})
 }

@@ -804,8 +804,8 @@ func (s *Service) ReconcilePendingDetections(ctx context.Context) (int, error) {
 	return completed, err
 }
 
-// ResumePendingDetections pages through one tenant's pending rows. A failed or interrupted attempt
-// takes its turn in the scan; its durable row remains pending until a later visit can complete it.
+// ResumePendingDetections pages through one tenant's pending rows. An interrupted row gets a fresh
+// visit. If it still cannot finish as the first attempt, it yields to the remaining rows until wrap.
 func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.PendingCursor) (int, ports.PendingCursor, error) {
 	if s.provenance == nil || s.telemetry == nil {
 		return 0, cursor, fmt.Errorf("%w: attributed detection reconciliation is not enabled", shared.ErrValidation)
@@ -821,6 +821,7 @@ func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.Pend
 	}()
 	pageSize := s.pendingPageSize()
 	firstPage := true
+	attempted := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return completed, cursor, err
@@ -840,8 +841,12 @@ func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.Pend
 			if err := ctx.Err(); err != nil {
 				return completed, cursor, err
 			}
-			cursor = ports.PendingCursor{EngagementID: state.EngagementID, DetectionID: state.DetectionID}
 			wasCompleted, _, err := s.reconcileDetection(ctx, state)
+			if ctxErr := ctx.Err(); ctxErr != nil && attempted && !wasCompleted {
+				return completed, cursor, ctxErr
+			}
+			attempted = true
+			cursor = ports.PendingCursor{EngagementID: state.EngagementID, DetectionID: state.DetectionID}
 			if err != nil {
 				failures.add(err)
 				continue
