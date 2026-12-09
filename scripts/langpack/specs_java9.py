@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import security_rule as r
+else:
     from java_rule_defaults import security_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import security_rule as r
 
 # Java security pack: precise crypto / TLS / deserialization / injection / cookie / file-permission
 # sink patterns. Each rule keys off a specific API call plus a literal argument so the regex is

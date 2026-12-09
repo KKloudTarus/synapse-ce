@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import quality_rule as r
+else:
     from java_rule_defaults import quality_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import quality_rule as r
 
 RULES = [
     r(id="java-gson-jsonparser-instance", title="new JsonParser().parse()", desc="Instance JsonParser.parse is deprecated.",

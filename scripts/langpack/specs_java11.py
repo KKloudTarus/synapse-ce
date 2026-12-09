@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import security_rule as r
+else:
     from java_rule_defaults import security_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import security_rule as r
 
 # Java pack: bare-transform cipher defaults + Spring/TLS config, plus two precise correctness rules.
 # Concept origins cited (CWE, OWASP, find-sec-bugs, PMD, framework docs); prose authored clean-room.

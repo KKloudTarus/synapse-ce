@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import quality_rule as r
+else:
     from java_rule_defaults import quality_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import quality_rule as r
 
 # Java quality pack: obsolete JEE/EJB2 patterns and EOL SOAP/REST frameworks.
 RULES = [

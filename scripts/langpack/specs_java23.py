@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import security_rule as r
+else:
     from java_rule_defaults import security_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import security_rule as r
 
 RULES = [
     r(id="java-securerandom-time-seed", type="hotspot", qual="sec", sev="medium", cwe="CWE-337", owasp="A02:2021",

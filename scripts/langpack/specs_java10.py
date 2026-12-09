@@ -1,7 +1,7 @@
-try:
+if __package__:
+    from .java_rule_defaults import security_rule as r
+else:
     from java_rule_defaults import security_rule as r
-except ModuleNotFoundError:
-    from scripts.langpack.java_rule_defaults import security_rule as r
 
 # Java security pack, framework families: Spring Security (CSRF/CORS), Jackson / SnakeYAML / SpEL
 # (deserialization + expression injection), JJWT, Guava hashing, JCA key generation. Concept origins
