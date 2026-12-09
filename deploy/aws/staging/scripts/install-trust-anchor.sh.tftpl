@@ -12,6 +12,10 @@ if [[ $(grep -cF -- '-----BEGIN ' "$staged") != 1 || $(grep -cF -- '-----END ' "
   exit 1
 fi
 openssl x509 -in "$staged" -outform PEM -out "$public"
+if ! openssl x509 -in "$public" -noout -ext basicConstraints | grep -Eq '^[[:space:]]*CA:TRUE([,[:space:]]|$)'; then
+  printf 'The trust anchor must be a CA certificate.\n' >&2
+  exit 1
+fi
 
 anchor=/etc/pki/ca-trust/source/anchors/synapse-private-ca.pem
 install -m 0644 -- "$public" "$anchor"
