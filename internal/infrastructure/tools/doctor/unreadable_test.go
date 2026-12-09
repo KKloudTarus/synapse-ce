@@ -415,3 +415,27 @@ func TestDoctorChecksExtensionlessNginxSiteAtScanRoot(t *testing.T) {
 		t.Fatalf("extensionless Nginx site: %+v", got)
 	}
 }
+
+func TestProbeUnreadableKustomizationIsARenderGap(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Kustomization")
+	if err := os.WriteFile(path, []byte("resources: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("test requires effective denial of read access")
+	}
+	rep, err := Probe(t.Context(), root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dimension(rep, "misconfig")
+	if got.Status != StatusPartial || !strings.Contains(got.Reason, "Kustomization") {
+		t.Fatalf("unreadable renderer descriptor: %+v", got)
+	}
+}

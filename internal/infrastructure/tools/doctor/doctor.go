@@ -344,7 +344,8 @@ func inventory(ctx context.Context, root string, opts Options) (Inventory, error
 		if readsDir(dir, ownsbom.SkipDir) && (isDir || markers[name] != "" || name == "bun.lockb" || reg.MatchesPath(rel)) {
 			unreadableSCA.add(display)
 		}
-		if misconfigReads(dir) && (isDir || misconfig.ReadsFile(root, rel) && (info == nil || misconfig.ReadsSize(info.Size()) || misconfig.IsHelmChartRoot(rel))) {
+		if misconfigReads(dir) && (isDir || misconfig.IsKustomizationName(filepath.Base(rel)) || misconfig.IsHelmChartRoot(rel) ||
+			misconfig.ReadsFile(root, rel) && (info == nil || misconfig.ReadsSize(info.Size()))) {
 			unreadableRender.add(display)
 		}
 		if readsDir(dir, sast.SkipDir) && (isDir || !sast.SkipFile(rel) && (info == nil || sast.ReadsSize(rel, info.Size()))) {
