@@ -153,7 +153,10 @@ func TestRuntimeReachLoopCapsObservedSetAndDeclaresTruncation(t *testing.T) {
 
 	// Wait for a report that declares truncation. An early tick can ship before every buffered event has
 	// drained (the cap not yet reached), so poll for the truncated report rather than asserting on the first.
-	deadline := time.After(3 * time.Second)
+	// The truncated report needs at least two serial ships, each collecting up to maxObservedLoads paths;
+	// under a loaded full-suite run that took over 3s. The poll returns as soon as the report lands, so
+	// the generous deadline only bounds a real failure.
+	deadline := time.After(30 * time.Second)
 	var truncatedRep *runtimereach.Report
 	for truncatedRep == nil {
 		for _, rep := range api.runtimeReportsSnapshot() {
