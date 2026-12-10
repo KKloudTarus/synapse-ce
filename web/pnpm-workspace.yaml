@@ -23,3 +23,7 @@ overrides:
 # satisfied it with 8.0.1 while jsdom took 8.1.0 and every jsdom construction threw
 # "this.parser.tokenizer.flushCharacters is not a function", killing all 217 test files.
   parse5: "8.1.0"
+# @tailwindcss/typography 0.5.20 (latest) pins postcss-selector-parser 6.0.10, which parses flat
+# selectors in quadratic time (GHSA alert: CPU exhaustion, fixed in 6.1.5). 6.1.6 is the patched
+# 6.x line with the same API.
+  "postcss-selector-parser@<6.1.5": "6.1.6"
