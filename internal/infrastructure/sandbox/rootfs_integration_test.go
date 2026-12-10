@@ -21,10 +21,7 @@ func TestSandboxHidesHostSecrets(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip("bwrap not installed")
 	}
-	sb, err := sandbox.NewRunner(30*time.Second, 8<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 30*time.Second, 8<<20, 1<<30, 256)
 	home := os.Getenv("HOME")
 	if home == "" {
 		home = "/root"

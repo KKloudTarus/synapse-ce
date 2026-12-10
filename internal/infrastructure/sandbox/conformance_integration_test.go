@@ -24,10 +24,7 @@ func TestSandboxConformanceRunnerLive(t *testing.T) {
 			t.Skipf("%s not installed", binary)
 		}
 	}
-	runner, err := sandbox.NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	runner := sandbox.NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	work := t.TempDir()
 	hiddenDir := t.TempDir()
 	hidden := filepath.Join(hiddenDir, "not-bound")

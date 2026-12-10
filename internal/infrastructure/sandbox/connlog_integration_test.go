@@ -27,10 +27,7 @@ func TestSandboxEgressConnectLog(t *testing.T) {
 			t.Skipf("%s not installed", bin)
 		}
 	}
-	sb, err := sandbox.NewRunner(60*time.Second, 16<<20, 1<<30, 512)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 60*time.Second, 16<<20, 1<<30, 512)
 	app, err := egress.NewApplier()
 	if err != nil {
 		t.Skipf("egress applier unavailable: %v", err)

@@ -25,10 +25,7 @@ func TestCredentialLeakChannels(t *testing.T) {
 			t.Skipf("%s not installed", b)
 		}
 	}
-	sb, err := sandbox.NewRunner(30*time.Second, 16<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 30*time.Second, 16<<20, 1<<30, 256)
 	c, _ := vault.NewCipher(make([]byte, 32))
 	mv := vault.NewMemoryVault(c, nil)
 	const secret = "S3CR3T_TOKEN_DEADBEEF"

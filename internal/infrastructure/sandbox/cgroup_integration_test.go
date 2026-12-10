@@ -47,10 +47,7 @@ func TestCgroupContainsBombs(t *testing.T) {
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
 		t.Skip("cgroup v2 not mounted")
 	}
-	sb, err := sandbox.NewRunner(30*time.Second, 8<<20, 1<<30, 512)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 30*time.Second, 8<<20, 1<<30, 512)
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "bomb.c"), []byte(bombC), 0o644)
 	bomb := filepath.Join(dir, "bomb")
