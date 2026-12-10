@@ -23,10 +23,7 @@ func TestBinaryIntegrityRefusesTamper(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip("bwrap not installed")
 	}
-	sb, err := sandbox.NewRunner(20*time.Second, 8<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 20*time.Second, 8<<20, 1<<30, 256)
 	sb.SetBinaryRegistry(binregistry.New(nil, true))
 
 	dir := t.TempDir()
@@ -48,7 +45,7 @@ func TestBinaryIntegrityRefusesTamper(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Second run must be refused with an integrity error (before exec).
-	_, err = sb.Run(ctx, ports.ToolSpec{Name: tool, Workdir: dir})
+	_, err := sb.Run(ctx, ports.ToolSpec{Name: tool, Workdir: dir})
 	if !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("a replaced binary must be REFUSED, got %v", err)
 	}
@@ -62,10 +59,7 @@ func TestBinaryIntegrityExecutesResolvedSymlinkTarget(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip("bwrap not installed")
 	}
-	sb, err := sandbox.NewRunner(20*time.Second, 8<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 20*time.Second, 8<<20, 1<<30, 256)
 	sb.SetBinaryRegistry(binregistry.New(nil, true))
 
 	dir := t.TempDir()

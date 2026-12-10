@@ -46,10 +46,7 @@ func TestSeccompDeniesDangerousSyscalls(t *testing.T) {
 			t.Skipf("%s not installed", b)
 		}
 	}
-	sb, err := sandbox.NewRunner(60*time.Second, 8<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 60*time.Second, 8<<20, 1<<30, 256)
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "probe.c"), []byte(seccompProbeC), 0o644)
 	probe := filepath.Join(dir, "probe")
@@ -84,10 +81,7 @@ func TestSeccompAllowsRealTool(t *testing.T) {
 			t.Skipf("%s not installed", b)
 		}
 	}
-	sb, err := sandbox.NewRunner(120*time.Second, 32<<20, 1<<30, 512)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 120*time.Second, 32<<20, 1<<30, 512)
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "package-lock.json"),
 		[]byte(`{"name":"t","version":"1.0.0","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.4"}}}`), 0o644)

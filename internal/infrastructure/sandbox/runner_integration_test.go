@@ -33,10 +33,7 @@ func TestSandboxIsolationLive(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available for the probe")
 	}
-	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	r := NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	work := t.TempDir()
 	probe := `
 set +e
@@ -82,10 +79,7 @@ func TestSandboxCapNetRawGranted(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
-	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	r := NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	res, err := r.Run(context.Background(), ports.ToolSpec{
 		Name:   "bash",
 		Args:   []string{"-c", "grep CapEff /proc/self/status"},
@@ -124,10 +118,7 @@ func TestSandboxSecretInjection(t *testing.T) {
 	if err := mv.Put(tenantCtx, "eng1", "TOK", []byte("INJECTED_SECRET")); err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	r := NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	r.SetVault(mv)
 
 	work := t.TempDir()
@@ -194,10 +185,7 @@ func TestSandboxEgressEnforced(t *testing.T) {
 	if err != nil {
 		t.Skipf("egress applier unavailable: %v", err)
 	}
-	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	r := NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	r.SetEgress(app)
 	_ = exec.Command("sudo", "ip", "netns", "del", "syn1").Run() // defensive pre-clean (idx starts at 1)
 
@@ -250,10 +238,7 @@ func TestSandboxEgressDomainPinning(t *testing.T) {
 	if err != nil {
 		t.Skipf("egress applier unavailable: %v", err)
 	}
-	r, err := NewRunner(30*time.Second, 1<<20, 256<<20, 128)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	r := NewLiveRunnerForTest(t, 30*time.Second, 1<<20, 256<<20, 128)
 	r.SetEgress(app)
 	for _, ns := range []string{"syn1", "syn2", "syn3"} {
 		_ = exec.Command("sudo", "ip", "netns", "del", ns).Run()

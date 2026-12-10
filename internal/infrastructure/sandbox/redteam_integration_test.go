@@ -131,10 +131,7 @@ func TestRedTeamIsolated(t *testing.T) {
 	defer os.Remove("/root/.ssh/redteam_canary")
 	os.Setenv("REDTEAM_HOSTENV", "leakme")
 	os.Setenv("SYNAPSE_VAULT_MASTER_KEY", "0000000000000000000000000000000000000000000000000000000000000000")
-	sb, err := sandbox.NewRunner(60*time.Second, 64<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 60*time.Second, 64<<20, 1<<30, 256)
 	res, err := sb.Run(context.Background(), ports.ToolSpec{Name: bin, Workdir: filepath.Dir(bin)})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -147,10 +144,7 @@ func TestRedTeamIsolated(t *testing.T) {
 
 func TestRedTeamEgress(t *testing.T) {
 	bin := buildRedteam(t)
-	sb, err := sandbox.NewRunner(60*time.Second, 64<<20, 1<<30, 256)
-	if err != nil {
-		t.Skipf("sandbox unavailable: %v", err)
-	}
+	sb := sandbox.NewLiveRunnerForTest(t, 60*time.Second, 64<<20, 1<<30, 256)
 	app, err := egress.NewApplier()
 	if err != nil {
 		t.Skipf("egress unavailable: %v", err)
