@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -80,14 +81,30 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 		report.TruncationReasons = append(report.TruncationReasons, reason)
 	}
 	var out []sbom.Component
-	seen := map[string]bool{} // dedup within this catalog by PURL
-	var curPath string        // the evidence file of the component(s) being added, for layer attribution
+	seen := map[string]int{} // PURL to component index
+	extraLocations := 0
+	var curPath string // the evidence file of the component(s) being added, for layer attribution
 	add := func(c sbom.Component, ok bool, readErr error) {
 		if readErr != nil {
 			report.Unreadable++
 			return
 		}
-		if !ok || seen[c.PURL] {
+		if !ok {
+			return
+		}
+		if i, exists := seen[c.PURL]; exists {
+			// WalkDir visits each file once, so repeat sightings in one binary are consecutive for this PURL.
+			paths := out[i].Locations
+			if len(paths) == 0 || paths[len(paths)-1] == curPath {
+				return
+			}
+			// Bound repeated copies independently so they cannot crowd out new package identities.
+			if extraLocations >= maxComponents {
+				noteTruncation("the installed-package location cap was reached, so later executable paths were omitted")
+				return
+			}
+			out[i].Locations = append(paths, curPath)
+			extraLocations++
 			return
 		}
 		if len(out) >= maxComponents {
@@ -95,7 +112,10 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 			return
 		}
 		c.Location = curPath // the on-disk artifact, so the component attributes to the layer that wrote it
-		seen[c.PURL] = true
+		if strings.HasPrefix(c.PURL, "pkg:golang/") {
+			c.Locations = []string{curPath}
+		}
+		seen[c.PURL] = len(out)
 		out = append(out, c)
 	}
 	files := 0
@@ -153,6 +173,9 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 		}
 		return nil
 	})
+	for i := range out {
+		slices.Sort(out[i].Locations)
+	}
 	report.Components = out
 	if walkErr != nil { // the only non-nil walk error is context cancellation (entry errors are skipped)
 		return report, walkErr
