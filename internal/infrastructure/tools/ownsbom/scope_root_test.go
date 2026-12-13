@@ -26,6 +26,8 @@ importers:
 packages:
   axios@1.6.0:
     resolution: {integrity: sha512-x}
+snapshots:
+  axios@1.6.0: {}
 `,
 	"go.mod":           "module example.com/app\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n",
 	"requirements.txt": "django==3.2.0\n",

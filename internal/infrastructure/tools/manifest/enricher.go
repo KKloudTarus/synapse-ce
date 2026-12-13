@@ -72,14 +72,6 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 				// so a pinned direct dependency is captured when the resolver can't run.
 				gradleComps = append(gradleComps, ownsbom.ParseBuildGradleDeps(data)...)
 			}
-		case "pnpm-lock.yaml":
-			if data := read(path); data != nil {
-				for k, v := range parsePnpmScopes(data) {
-					if cur, ok := pnpmScopes[k]; !ok || scopeRank(v) > scopeRank(cur) {
-						pnpmScopes[k] = v
-					}
-				}
-			}
 		}
 		// Integrity: a lockfile carries per-artifact digests that Syft omits from its CycloneDX output. Run
 		// the SHARED owned parser for this lockfile (reuse, not a second catalog implementation) and index its
@@ -88,6 +80,9 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 			if data := read(path); data != nil {
 				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data, Root: dir})
 				if perr == nil {
+					if name == "pnpm-lock.yaml" && doc.Source != "ownsbom" {
+						collectPnpmScopes(pnpmScopes, comps, data)
+					}
 					for _, c := range comps {
 						if len(c.Checksums) == 0 {
 							continue
@@ -210,6 +205,9 @@ func refineScopes(doc *sbom.SBOM, scopes map[string]string) int {
 	refined := 0
 	for i := range doc.Components {
 		c := &doc.Components[i]
+		if c.PURL != "" && !strings.HasPrefix(c.PURL, "pkg:npm/") {
+			continue
+		}
 		s, ok := scopes[c.Name+"@"+c.Version]
 		if !ok {
 			continue

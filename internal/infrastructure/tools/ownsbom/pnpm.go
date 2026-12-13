@@ -1,271 +1,273 @@
 package ownsbom
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"fmt"
-	"sort"
+	"iter"
+	"maps"
+	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// Pnpm is the owned pnpm parser – npm-ecosystem packages resolved by pnpm. It reads the
-// FULL resolved set from pnpm-lock.yaml's top-level `packages:` map, whose keys encode each package's
-// name@version. The key format varies by lockfile version – v5 `/name/version`, v6 `/name@version(peers)`,
-// v9 `name@version` (peers moved to `snapshots:`) – all handled. Rather than pull in a YAML library (the
-// owned parsers stay vendor-neutral + dependency-light), it scans for the `packages:` block and reads its
-// indent-2 key lines (values, at deeper indent, are ignored – only the keys carry the identity we need).
-//
-// Dependency EDGES are emitted from each package's `dependencies:`/`optionalDependencies:` sub-maps, which
-// live in the `packages:` block (v5/v6) or the `snapshots:` block (v9). Each edge is package→package,
-// resolved against the emitted-component index (resolution-as-filter: an edge is kept only when both
-// endpoints are emitted components), matching npm.go. There is no synthetic project-root node, so a direct
-// (top-level) dependency is simply one nothing else depends on (see sbom.PathToRoot); the `importers:` block
-// is not turned into edges here (it would need the root node). Scope is the manifest path's base scope; the
-// per-workspace dev/prod refinement (pnpm hoists all workspaces into one root lock) is applied post-SBOM by
-// the manifest enricher's pnpm pass, which runs regardless of the SBOM producer.
+// Pnpm reads package coordinates from packages and follows the exact peer contexts
+// in snapshots (v9) or packages (v5/v6) before folding them onto those coordinates.
 type Pnpm struct{}
 
-// Ecosystem identifies this parser's package ecosystem (pnpm resolves npm packages).
 func (Pnpm) Ecosystem() string { return "npm" }
-
-// Markers are the lockfile basenames Pnpm claims.
 func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 
-type pnpmRawDep struct {
+type pnpmDep struct {
 	key      string
 	optional bool
 }
 
-// pnpmRawEdge is one package's accumulated dependency keys, resolved to PURLs after the full scan (so a
-// forward reference to a package defined later in the file still resolves).
-type pnpmRawEdge struct {
-	parent string       // the package/snapshot key spec (edge source)
-	deps   []pnpmRawDep // resolved dependency keys with per-edge optionality
+// Iterate the lock's mappings directly. Decoding a large packages map into a Go
+// map with yaml.v3 compares each key with every previous key.
+func pnpmFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return func(yield func(string, *yaml.Node) bool) {
+		if node == nil || node.Kind != yaml.MappingNode {
+			return
+		}
+		for i := 0; i < len(node.Content); i += 2 {
+			if !yield(node.Content[i].Value, node.Content[i+1]) {
+				return
+			}
+		}
+	}
 }
 
-// Parse extracts the resolved npm packages from a pnpm-lock.yaml `packages:` block as npm components, and the
-// dependency edges from every package's `dependencies:`/`optionalDependencies:` sub-map (in `packages:` for
-// v5/v6, in `snapshots:` for v9).
+func pnpmField(node *yaml.Node, name string) *yaml.Node {
+	for key, value := range pnpmFields(node) {
+		if key == name {
+			return value
+		}
+	}
+	return nil
+}
+
+// A resolved value is a version or the real package ID behind an alias.
+// Only the part before the first peer group can identify an alias.
+func pnpmDepKey(name, value string) string {
+	value = strings.TrimPrefix(value, "npm:")
+	bare, _, _ := strings.Cut(value, "(")
+	if name == "" || strings.Contains(bare, ":") {
+		return ""
+	}
+	if i := strings.LastIndexByte(bare, '@'); i > 0 {
+		// A legacy v5 version_peer@version must not be mistaken for an alias.
+		if prefix, _, ok := strings.Cut(bare, "_"); ok && sbom.IsResolvedVersion(prefix) {
+			return ""
+		}
+		name, value = bare[:i], value[i+1:]
+		bare = bare[i+1:]
+	}
+	if !sbom.IsResolvedVersion(bare) || strings.Contains(bare, "_") {
+		return ""
+	}
+	return name + "@" + value
+}
+
+func pnpmCoordinate(key string) string {
+	coord, _, _ := strings.Cut(key, "(")
+	return coord
+}
+
+func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
+	var deps []pnpmDep
+	for name, row := range pnpmFields(pnpmField(node, field)) {
+		if row.Kind == yaml.MappingNode {
+			row = pnpmField(row, "version")
+		}
+		if row == nil || row.Kind != yaml.ScalarNode {
+			continue
+		}
+		if key := pnpmDepKey(name, row.Value); key != "" {
+			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies"})
+		}
+	}
+	return deps
+}
+
 func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	baseScope := in.PathScope()
+	var doc yaml.Node
+	if err := yaml.Unmarshal(in.Content, &doc); err != nil {
+		return nil, nil, fmt.Errorf("parse pnpm-lock.yaml: %w", err)
+	}
+	if len(doc.Content) == 0 {
+		return nil, nil, nil
+	}
+	root := doc.Content[0]
+	base := in.PathScope()
 	set := newComponentSet()
-	purlByKey := map[string]string{} // "name@version" → PURL: the emitted-component index for edge resolution
-
-	section := ""           // current top-level section
-	var cur *sbom.Component // current component (packages section only), held so its integrity (SRI) attaches
-	curKey := ""            // current package/snapshot key spec (edge source), set in packages AND snapshots
-	inDeps := false         // inside a dependencies:/optionalDependencies: sub-block
-	depsOptional := false   // whether the current dependency sub-block is optionalDependencies
-	var curDeps []pnpmRawDep
-	var rawEdges []pnpmRawEdge
-
-	// flush completes the current package block: emit its component (packages only), index it, and record its
-	// accumulated edge. Called on the next indent-2 key, a new section, and EOF.
-	flush := func() {
-		if cur != nil {
-			set.add(*cur)
-			purlByKey[cur.Name+"@"+cur.Version] = cur.PURL
-			cur = nil
-		}
-		if curKey != "" && len(curDeps) > 0 {
-			rawEdges = append(rawEdges, pnpmRawEdge{parent: curKey, deps: curDeps})
-		}
-		curKey, curDeps, inDeps, depsOptional = "", nil, false, false
-	}
-
-	sc := bufio.NewScanner(bytes.NewReader(in.Content))
-	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
-	for sc.Scan() {
-		raw := sc.Text()
-		if strings.TrimSpace(raw) == "" || strings.HasPrefix(strings.TrimSpace(raw), "#") {
-			continue // blank/comment lines don't delimit sections (pnpm-lock blank-separates entries)
-		}
-		if !indented(raw) { // a col-0 line: a new top-level section.
-			flush()
-			section = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ":"))
-			continue
-		}
-		// Components come only from `packages:`; edges from the dependency sub-maps in `packages:` (v5/v6) and
-		// `snapshots:` (v9). Other sections (importers/settings/…) carry no package→package edges.
-		if section != "packages" && section != "snapshots" {
-			continue
-		}
-		line := strings.TrimSpace(raw)
-		switch leadingIndent(raw) {
-		case 2:
-			// An indent-2 key line: the previous package's block is complete.
-			flush()
-			if !strings.HasSuffix(line, ":") {
-				continue
-			}
-			spec := strings.Trim(strings.TrimSuffix(line, ":"), `'"`) // the package key, unquoted (scoped keys quote)
-			name, version, ok := pnpmSpecNameVersion(spec)
-			if !ok {
-				continue
-			}
-			curKey = spec
-			if section == "packages" { // the sole source of components
-				purlName := name
-				if strings.HasPrefix(purlName, "@") {
-					purlName = "%40" + purlName[1:] // PURL spec: scoped @ → %40 (matches the npm/yarn parsers)
-				}
-				cur = &sbom.Component{
-					Name:     name,
-					Version:  version,
-					PURL:     "pkg:npm/" + purlName + "@" + version,
-					Location: in.Path,
-					Scope:    baseScope,
-				}
-			}
-		case 4:
-			// A sub-key of the current package: dependencies:/optionalDependencies: open a deps block; any
-			// other sub-key (resolution:/engines:/…) closes it, and may carry the integrity (tamper evidence).
-			key := strings.TrimSuffix(line, ":")
-			inDeps = key == "dependencies" || key == "optionalDependencies"
-			depsOptional = inDeps && key == "optionalDependencies"
-			if !inDeps && cur != nil && cur.Checksums == nil {
-				if v := pnpmIntegrityFromLine(raw); v != "" {
-					cur.Checksums = parseSubresourceIntegrity(v)
-				}
-			}
-		default: // indent >= 6: a dep entry inside a deps block, or a block-form integrity line
-			if inDeps && curKey != "" {
-				if dk, ok := pnpmDepKey(line); ok {
-					curDeps = append(curDeps, pnpmRawDep{key: dk, optional: depsOptional})
-				}
-			} else if cur != nil && cur.Checksums == nil {
-				if v := pnpmIntegrityFromLine(raw); v != "" {
-					cur.Checksums = parseSubresourceIntegrity(v)
-				}
-			}
-		}
-	}
-	flush() // the last package in the file
-	if err := sc.Err(); err != nil {
-		return nil, nil, fmt.Errorf("scan pnpm-lock.yaml: %w", err)
-	}
-	return set.components(), pnpmResolveEdges(rawEdges, purlByKey, baseScope), nil
-}
-
-// pnpmDepKey parses one dependency entry line from a `dependencies:`/`optionalDependencies:` sub-map into the
-// "name@version" component key it targets. The value takes one of two forms after its `(peers…)` suffix and
-// any `npm:` prefix are stripped: a bare resolved version, in which case the target is `<mapKey>@<version>`;
-// or a full `name@version` package id (an ALIAS, where the map key is only the local import name), in which
-// case the target is that package. A value that is a range, a `link:`/`file:` path, or otherwise not a
-// resolved version/package id yields ok=false and is dropped by the resolution-as-filter.
-//
-// A v5 `_<peers>` value form is not decoded: any value containing `_` is dropped, so a v5 peer-suffixed value
-// (whose peer part can itself contain `@`) is never misread as an alias package id. That makes this path emit
-// a safe missed edge for such legacy values, never a wrong edge. v6/v9, which use the `(peers)` form, are full.
-func pnpmDepKey(line string) (string, bool) {
-	i := strings.IndexByte(line, ':')
-	if i <= 0 {
-		return "", false
-	}
-	val := strings.Trim(strings.TrimSpace(line[i+1:]), `'"`)
-	val = strings.TrimPrefix(val, "npm:") // an npm: alias value is the real package id
-	if j := strings.IndexByte(val, '('); j >= 0 {
-		val = val[:j] // drop the (peers) suffix (v6/v9)
-	}
-	if val == "" {
-		return "", false
-	}
-	// A v5 peer suffix is `_<peers>` (which may contain '@'); a bare resolved version and a v6/v9 value never
-	// contain '_'. Dropping any '_'-bearing value keeps a v5 peer value from being misread as an alias
-	// package id, so this path never emits a wrong edge — a v5 peer-suffixed value is a safe missed edge.
-	if strings.IndexByte(val, '_') >= 0 {
-		return "", false
-	}
-	if strings.LastIndexByte(val, '@') > 0 {
-		// The value carries its own version separator → it is a package id (alias); it IS the target.
-		tn, tv, ok := pnpmSpecNameVersion(val)
-		if !ok {
-			return "", false
-		}
-		return tn + "@" + tv, true
-	}
-	name := strings.Trim(strings.TrimSpace(line[:i]), `'"`)
-	if name == "" || !sbom.IsResolvedVersion(val) {
-		return "", false
-	}
-	return name + "@" + val, true
-}
-
-// pnpmResolveEdges turns raw dependency keys into sbom.Dependency records resolved against the emitted
-// component index. Required/optional metadata is retained even when peer-context snapshot variants collapse
-// to the same component Ref; if the same target is seen as both required and optional, required wins.
-func pnpmResolveEdges(rawEdges []pnpmRawEdge, purlByKey map[string]string, scope string) []sbom.Dependency {
-	var order []string
-	targetOptional := map[string]map[string]bool{} // Ref -> target PURL -> optional
-	for _, re := range rawEdges {
-		pn, pv, ok := pnpmSpecNameVersion(re.parent)
+	purls := map[string]string{}
+	packages := pnpmField(root, "packages")
+	for spec, row := range pnpmFields(packages) {
+		name, version, ok := pnpmSpecNameVersion(spec)
 		if !ok {
 			continue
 		}
-		ref := purlByKey[pn+"@"+pv]
-		if ref == "" {
-			continue // source not emitted (e.g. snapshot without a packages entry)
+		purl := "pkg:npm/" + strings.Replace(name, "@", "%40", 1) + "@" + version
+		c := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: base}
+		if token := pnpmField(pnpmField(row, "resolution"), "integrity"); token != nil {
+			c.Checksums = parseSubresourceIntegrity(token.Value)
 		}
-		if targetOptional[ref] == nil {
-			targetOptional[ref] = map[string]bool{}
-			order = append(order, ref)
+		set.add(c)
+		purls[name+"@"+version] = purl
+	}
+	snapshots := pnpmField(root, "snapshots")
+	if version := pnpmField(root, "lockfileVersion"); snapshots == nil && version != nil {
+		major, _, _ := strings.Cut(version.Value, ".")
+		if major == "5" || major == "6" {
+			snapshots = packages
 		}
-		for _, dep := range re.deps {
-			target := purlByKey[dep.key]
-			if target == "" || target == ref {
+	}
+	graph := map[string][]pnpmDep{}
+	for spec, row := range pnpmFields(snapshots) {
+		name, version, ok := pnpmSpecNameVersion(spec)
+		if !ok || purls[name+"@"+version] == "" {
+			continue
+		}
+		key := strings.TrimPrefix(spec, "/")
+		if strings.HasSuffix(key, "/"+version) { // v5 stores /name/version
+			key = name + "@" + version
+		}
+		if _, dup := graph[key]; dup {
+			return nil, nil, fmt.Errorf("duplicate pnpm snapshot at line %d", row.Line)
+		}
+		graph[key] = append(pnpmDeps(row, "dependencies"), pnpmDeps(row, "optionalDependencies")...)
+	}
+	scopes := pnpmScopes(ctx, root, graph, base)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	byCoord := map[string]string{}
+	for key, scope := range scopes {
+		coord := pnpmCoordinate(key)
+		if previous, ok := byCoord[coord]; ok {
+			scope = sbom.MergeScope(previous, scope)
+		}
+		byCoord[coord] = scope
+	}
+	for i, c := range set.comps {
+		coord := c.Name + "@" + c.Version
+		if scope := byCoord[coord]; scope != "" {
+			set.comps[i].Scope = scope
+		} else if scopes != nil {
+			set.comps[i].Scope = sbom.ScopeUnknown
+			producerNotesFrom(ctx).add("pnpm " + coord + " has no path from an importer, scope unknown")
+		}
+	}
+	return set.components(), pnpmResolveEdges(graph, purls, scopes, base), nil
+}
+
+// A key is queued only when an importer supplies a stronger scope. Even in a
+// cycle a snapshot is expanded at most twice (development, then production).
+func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep, base string) map[string]string {
+	scopes := map[string]string{}
+	var queue []string
+	visit := func(dep pnpmDep, scope string) {
+		key := dep.key
+		if _, ok := graph[key]; !ok {
+			kind := "dependency"
+			if dep.optional {
+				kind = "optional dependency"
+			}
+			producerNotesFrom(ctx).add("pnpm " + kind + " " + key + " has no matching snapshot, scope unknown")
+			scopes[key] = sbom.ScopeUnknown
+			return
+		}
+		if old := scopes[key]; old == "" || sbom.MergeScope(old, scope) != old {
+			scopes[key] = scope
+			queue = append(queue, key)
+		}
+	}
+	// The lock's own location still counts. Within it, each importer's declared
+	// dependency kind is authoritative, including a workspace named "docs".
+	start := func(importer *yaml.Node) {
+		for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
+			scope := base
+			if field == "devDependencies" && base == sbom.ScopeProduction {
+				scope = sbom.ScopeDevelopment
+			}
+			for _, dep := range pnpmDeps(importer, field) {
+				visit(dep, scope)
+			}
+		}
+	}
+	if importers := pnpmField(root, "importers"); importers != nil {
+		for _, importer := range pnpmFields(importers) {
+			start(importer)
+		}
+	} else {
+		start(root)
+		if len(scopes) == 0 && pnpmField(root, "dependencies") == nil && pnpmField(root, "devDependencies") == nil && pnpmField(root, "optionalDependencies") == nil {
+			return nil // Only a lock with no importer information can use all snapshot rows.
+		}
+	}
+	for i := 0; i < len(queue) && ctx.Err() == nil; i++ {
+		key := queue[i]
+		for _, dep := range graph[key] {
+			visit(dep, scopes[key])
+		}
+	}
+	return scopes
+}
+
+// Collapse peer variants only after attributing each outgoing edge to its
+// source snapshot. Required wins over optional within the same scope.
+func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]string, base string) []sbom.Dependency {
+	targets := map[string]map[string]npmEdgeMeta{}
+	for key, deps := range graph {
+		ref := purls[pnpmCoordinate(key)]
+		scope := scopes[key]
+		if scope == "" {
+			if scopes != nil {
+				continue // no importer selected this peer context
+			}
+			scope = base // older locks may have no importer declarations
+		}
+		for _, dep := range deps {
+			target := purls[pnpmCoordinate(dep.key)]
+			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
-			old, exists := targetOptional[ref][target]
-			if !exists {
-				targetOptional[ref][target] = dep.optional
-				continue
+			if targets[ref] == nil {
+				targets[ref] = map[string]npmEdgeMeta{}
 			}
-			if old && !dep.optional {
-				targetOptional[ref][target] = false
+			meta := npmEdgeMeta{scope: scope, optional: dep.optional}
+			if prev, ok := targets[ref][target]; ok {
+				// A dev-only requirement cannot make an optional production path mandatory.
+				if prev.scope == scope {
+					meta.optional = prev.optional && dep.optional
+				} else if sbom.MergeScope(prev.scope, scope) == prev.scope {
+					continue
+				}
 			}
+			targets[ref][target] = meta
 		}
 	}
 	var edges []sbom.Dependency
-	for _, ref := range order {
-		var required, optional []string
-		for target, isOptional := range targetOptional[ref] {
-			if isOptional {
-				optional = append(optional, target)
-			} else {
-				required = append(required, target)
+	for _, ref := range slices.Sorted(maps.Keys(targets)) {
+		groups := map[npmEdgeMeta]int{}
+		for _, target := range slices.Sorted(maps.Keys(targets[ref])) {
+			meta := targets[ref][target]
+			i, ok := groups[meta]
+			if !ok {
+				i = len(edges)
+				groups[meta] = i
+				edges = append(edges, sbom.Dependency{Ref: ref, Scope: meta.scope, Optional: meta.optional})
 			}
-		}
-		sort.Strings(required)
-		sort.Strings(optional)
-		if len(required) > 0 {
-			edges = append(edges, sbom.Dependency{Ref: ref, DependsOn: required, Scope: scope})
-		}
-		if len(optional) > 0 {
-			edges = append(edges, sbom.Dependency{Ref: ref, DependsOn: optional, Scope: scope, Optional: true})
+			edges[i].DependsOn = append(edges[i].DependsOn, target)
 		}
 	}
 	return edges
-}
-
-// pnpmIntegrityFromLine extracts the Subresource Integrity value from a pnpm-lock resolution line, inline
-// (`resolution: {integrity: sha512-...}`) or block (`integrity: sha512-...`). Returns "" when the line carries
-// no integrity token. The value stops at the next inline-map key (`,`) or the map close (`}`).
-func pnpmIntegrityFromLine(raw string) string {
-	i := strings.Index(raw, "integrity:")
-	if i < 0 {
-		return ""
-	}
-	v := raw[i+len("integrity:"):]
-	if j := strings.IndexAny(v, ",}"); j >= 0 {
-		v = v[:j]
-	}
-	return strings.Trim(v, ` '"`)
 }
 
 // pnpmSpecNameVersion splits a pnpm-lock `packages:` key into (name, version), across lockfile versions:
