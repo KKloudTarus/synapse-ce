@@ -584,6 +584,10 @@ func (s *Service) ListArtifacts(ctx context.Context, engagementID shared.ID) ([]
 	if err != nil {
 		return nil, fmt.Errorf("list evidence: %w", err)
 	}
+	return artifactMetadata(items), nil
+}
+
+func artifactMetadata(items []evdom.Evidence) []ports.EvidenceArtifact {
 	var out []ports.EvidenceArtifact
 	for _, it := range items {
 		// An imported link's blob is not served (ArtifactForEngagement), so it is not an exhibit either:
@@ -603,7 +607,7 @@ func (s *Service) ListArtifacts(ctx context.Context, engagementID shared.ID) ([]
 			Size:     p.Size,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // ArtifactBytes returns a captured artifact's bytes, engagement-scoped and

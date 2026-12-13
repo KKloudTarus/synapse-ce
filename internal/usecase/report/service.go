@@ -177,7 +177,8 @@ type loaded struct {
 	findings    []finding.Finding
 	insight     ports.ReportInsight
 	retests     map[shared.ID][]finding.Retest // per-finding retest history (retest reports only)
-	images      []ports.ReportImage            // evidence image exhibits (when the exhibits section is wanted)
+	exhibits    exhibitSelection
+	artifacts   ports.ReportEvidenceProvider
 	generatedAt time.Time
 }
 
@@ -229,7 +230,12 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	if insight.HasScan && !insight.ScanTime.IsZero() {
 		generatedAt = insight.ScanTime
 	}
-	return loaded{eng: eng, findings: findings, insight: insight, generatedAt: generatedAt.UTC()}, nil
+	artifacts := insight.VerifiedExhibits
+	insight.VerifiedExhibits = nil
+	if artifacts == nil {
+		artifacts = s.evidence
+	}
+	return loaded{eng: eng, findings: findings, insight: insight, artifacts: artifacts, generatedAt: generatedAt.UTC()}, nil
 }
 
 // Generate renders the engagement's PDF report from stored data and returns the
@@ -309,7 +315,7 @@ func (s *Service) Render(ctx context.Context, tenantID, engagementID shared.ID, 
 	// Evidence image exhibits: fetch the captured screenshots only when the section is
 	// included and a provider is configured.
 	if want[SectionExhibits] && s.evidence != nil {
-		l.images, err = s.loadExhibits(ctx, engagementID)
+		l.exhibits, err = loadExhibits(ctx, engagementID, l.artifacts)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -387,7 +393,7 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 		case SectionEvidence:
 			sec, ok = evidenceSection(l.insight)
 		case SectionExhibits:
-			sec, ok = exhibitsSection(l.images)
+			sec, ok = exhibitsSection(l.exhibits)
 		}
 		if ok {
 			sections = append(sections, sec)
@@ -426,47 +432,51 @@ func (s *Service) loadRetests(ctx context.Context, engagementID shared.ID, findi
 	return out, nil
 }
 
-// loadExhibits fetches the engagement's captured image artifacts (chain order) and
-// returns the raster ones as report images, bounded by the deterministic caps. Each
-// exhibit's bytes are re-verified against its sha by the vault read path; non-image or
-// oversized artifacts are skipped. A purely additive section – never fails the report.
-func (s *Service) loadExhibits(ctx context.Context, engagementID shared.ID) ([]ports.ReportImage, error) {
-	arts, err := s.evidence.ListArtifacts(ctx, engagementID)
+type exhibitSelection struct {
+	images  []ports.ReportImage
+	omitted []string
+}
+
+// Eligibility depends on verified bytes, even for artifacts past the embed limits.
+func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.ReportEvidenceProvider) (exhibitSelection, error) {
+	arts, err := provider.ListArtifacts(ctx, engagementID)
 	if err != nil {
-		return nil, fmt.Errorf("list evidence artifacts: %w", err)
+		return exhibitSelection{}, fmt.Errorf("list evidence artifacts: %w", err)
 	}
-	var images []ports.ReportImage
+	var selection exhibitSelection
 	total := 0
 	for _, a := range arts {
-		if len(images) >= maxExhibitImages {
-			break
+		if err := ctx.Err(); err != nil {
+			return exhibitSelection{}, err
 		}
 		if a.Size > maxExhibitBytes {
 			continue
 		}
-		data, err := s.evidence.ArtifactBytes(ctx, engagementID, a.SHA256)
+		data, err := provider.ArtifactBytes(ctx, engagementID, a.SHA256)
 		if err != nil {
-			continue // a tampered/missing blob is skipped, not fatal to the report
+			return exhibitSelection{}, fmt.Errorf("read evidence exhibit: %w", err)
 		}
 		if len(data) > maxExhibitBytes {
 			continue
-		}
-		if total+len(data) > maxExhibitTotalBytes {
-			break // total budget reached – stop adding (deterministic: first-N in order)
 		}
 		mime, ok := rasterMIME(data)
 		if !ok {
 			continue // only embed raster images (no SVG/HTML/other)
 		}
+		// Keep the first eligible prefix in chain order, even if a later, smaller image would fit.
+		if len(selection.omitted) > 0 || len(selection.images) >= maxExhibitImages || total+len(data) > maxExhibitTotalBytes {
+			selection.omitted = append(selection.omitted, exhibitCaption(a))
+			continue
+		}
 		total += len(data)
-		images = append(images, ports.ReportImage{
+		selection.images = append(selection.images, ports.ReportImage{
 			Caption: exhibitCaption(a),
 			MIME:    mime,
 			Data:    data,
 			SHA256:  a.SHA256,
 		})
 	}
-	return images, nil
+	return selection, ctx.Err()
 }
 
 // rasterMIME reports the image MIME if data is an allowed raster format. SVG is
@@ -486,32 +496,26 @@ func rasterMIME(data []byte) (string, bool) {
 	}
 }
 
-// exhibitCaption builds a human caption for an exhibit, ending with the short sha so a
-// reader can tie it back to the evidence chain.
+// Stored filenames may use either path separator, regardless of the report host.
 func exhibitCaption(a ports.EvidenceArtifact) string {
-	label := nonEmpty(a.Filename, nonEmpty(a.Note, a.Kind))
-	if label == "" {
-		label = "Evidence artifact"
-	}
-	short := a.SHA256
-	if len(short) > 12 {
-		short = short[:12]
-	}
-	return label + "  ·  sha256 " + short
+	name := a.Filename[strings.LastIndexAny(a.Filename, `/\`)+1:]
+	return nonEmpty(name, "Evidence artifact") + "  ·  sha256 " + a.SHA256
 }
 
-// exhibitsSection renders the captured image exhibits as a gallery. Each image is
-// captioned with its source + chain sha (so it is verifiable against the ledger).
-// Omitted when there are no embeddable images.
-func exhibitsSection(images []ports.ReportImage) (ports.ReportSection, bool) {
-	if len(images) == 0 {
+func exhibitsSection(selection exhibitSelection) (ports.ReportSection, bool) {
+	shown, omitted := len(selection.images), len(selection.omitted)
+	if shown+omitted == 0 {
 		return ports.ReportSection{}, false
 	}
-	return ports.ReportSection{
+	sec := ports.ReportSection{
 		Heading:    "Evidence Exhibits",
-		Paragraphs: []string{"Captured evidence below. Each exhibit carries the SHA-256 under which it is sealed in the engagement's evidence chain, so it can be verified against the ledger."},
-		Images:     images,
-	}, true
+		Paragraphs: []string{fmt.Sprintf("Showing %d of %d eligible images. Each SHA-256 identifies an artifact in the evidence ledger.", shown, shown+omitted)},
+		Images:     selection.images,
+	}
+	for i, ref := range selection.omitted {
+		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Omitted image %d of %d due to report limits  ·  %s", i+1, omitted, ref))
+	}
+	return sec, true
 }
 
 // sectionSet returns the set of section keys to include. An empty selection falls

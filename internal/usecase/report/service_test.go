@@ -562,11 +562,21 @@ func TestExhibitsRespectTotalByteBudget(t *testing.T) {
 	copy(big, tinyPNG) // PNG magic up front → sniffs as image/png
 	const n = 40       // 40 x ~5 MiB = ~200 MiB logical, over the 128 MiB total budget
 	ev := fakeEvidence{bytesBySHA: map[string][]byte{}}
+	fit := maxExhibitTotalBytes / len(big)
 	for i := 0; i < n; i++ {
+		if i == fit {
+			// A non-image larger than the remaining budget must not displace a small image.
+			ev.bytesBySHA["text"] = big[8:]
+			ev.bytesBySHA["small"] = tinyPNG
+			ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{SHA256: "text"}, ports.EvidenceArtifact{SHA256: "small"})
+		}
 		sha := fmt.Sprintf("sha%02d", i)
 		ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{Kind: "screenshot", Filename: sha + ".png", SHA256: sha, Size: len(big)})
 		ev.bytesBySHA[sha] = big
 	}
+	// Once an eligible image exceeds the budget, smaller images cannot jump ahead of it.
+	ev.bytesBySHA["last"] = tinyPNG
+	ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{SHA256: "last"})
 	svc, cap := newServiceFull(ports.ReportInsight{}, sampleFindings(), nil, ev)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeExternal}); err != nil {
 		t.Fatalf("render: %v", err)
@@ -575,13 +585,13 @@ func TestExhibitsRespectTotalByteBudget(t *testing.T) {
 	if sec == nil {
 		t.Fatal("expected an Evidence Exhibits section")
 	}
-	// 25 x ~5 MiB fits under 128 MiB; the 26th would exceed it → capped well below n.
-	want := maxExhibitTotalBytes / len(big)
-	if len(sec.Images) != want {
-		t.Fatalf("total-byte budget should cap embedding at %d images, got %d", want, len(sec.Images))
+	if len(sec.Images) != fit+1 || sec.Images[fit].SHA256 != "small" {
+		t.Fatalf("expected %d large images followed by the small one, got %d images", fit, len(sec.Images))
 	}
-	if len(sec.Images) >= n {
-		t.Error("budget did not bound the embedded images")
+	disclosure := strings.Join(sec.Paragraphs, "\n")
+	if !strings.Contains(disclosure, fmt.Sprintf("Showing %d of %d eligible images.", fit+1, n+2)) ||
+		!strings.Contains(disclosure, fmt.Sprintf("sha256 sha%02d", fit)) || !strings.Contains(disclosure, "sha256 last") {
+		t.Errorf("incorrect byte-budget disclosure: %s", disclosure)
 	}
 }
 
