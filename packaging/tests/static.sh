@@ -38,7 +38,7 @@ grep -Fq 'synapse-egress-broker.service' packaging/nfpm-worker.yaml
 # AWS drill): the package ships the drop-in and the AMI build proves it applies.
 grep -Fxq 'net.ipv4.ip_forward = 1' packaging/sysctl/90-synapse-worker.conf
 grep -Fq 'dst: /usr/lib/sysctl.d/90-synapse-worker.conf' packaging/nfpm-worker.yaml
-grep -Fq 'test \"$(sysctl -n net.ipv4.ip_forward)\" = 1' deploy/aws/staging/worker.tf
+python3 -I packaging/tests/forwarding.py
 grep -Fq 'synapse-worker-sandbox-check.service' packaging/nfpm-worker.yaml
 grep -Fq 'synapse-egress-broker' packaging/scripts/build-worker-package.sh
 grep -Fq 'User=root' packaging/systemd/synapse-egress-broker.service
