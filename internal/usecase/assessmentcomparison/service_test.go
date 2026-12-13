@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,69 @@ func TestServiceGeneratesReplaysAndSupersedesComparison(t *testing.T) {
 	}
 	if len(harness.audit.entries) == 0 || len(harness.observer.entries) == 0 {
 		t.Fatalf("missing audit or observer records: audit=%d observer=%d", len(harness.audit.entries), len(harness.observer.entries))
+	}
+}
+
+func TestComparisonUsesActiveReviewAction(t *testing.T) {
+	h := newComparisonHarness(t)
+	ctx := t.Context()
+	baseline, current := h.snapshotsByNumber[2].ID, h.snapshotsByNumber[3].ID
+	project := func() preparedProjection {
+		t.Helper()
+		prepared, err := h.service.prepare(ctx, h.tenantID, baseline, current, assessmentcomparison.ModeLifecycle, 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prepared
+	}
+	build := func(projection preparedProjection) assessmentcomparison.Comparison {
+		t.Helper()
+		items, err := h.service.buildItems(ctx, projection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assessmentcomparison.Comparison{Items: items}
+	}
+	appendDecision := func(id shared.ID, action findinglineage.OverrideAction, prior shared.ID, version int64) {
+		t.Helper()
+		event, err := findinglineage.NewOverrideEvent(findinglineage.OverrideEvent{
+			TenantID: h.tenantID, CycleID: h.cycleID, ID: id, Action: action,
+			SourceObservationID: "observation-new-current", SourceIdentityID: "new", TargetIdentityID: "fixed",
+			Actor: "reviewer", Reason: "reviewed pair", ExpectedVersion: version - 1, Version: version,
+			PriorEventID: prior, CreatedAt: h.clock.Now().Add(time.Duration(version) * time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, applied, err := h.lineage.AppendOverrideCAS(ctx, event); err != nil || !applied {
+			t.Fatalf("apply review %s: applied %v, error %v", id, applied, err)
+		}
+	}
+	appendDecision("separate", findinglineage.OverrideUnlink, "", 1)
+	first := project()
+	separate := build(first)
+	source, target := comparisonItem(t, separate, "new"), comparisonItem(t, separate, "fixed")
+	if source.CurrentObservationID != "observation-new-current" || !source.BaselineObservationID.IsZero() ||
+		target.BaselineObservationID != "observation-fixed-baseline" || !target.CurrentObservationID.IsZero() {
+		t.Fatalf("unlinked pair changed source or target: %+v %+v", source, target)
+	}
+	confirmed := comparisonItem(t, separate, "override-target")
+	if confirmed.CurrentObservationID != "observation-override-source-current" || confirmed.BaselineObservationID != "observation-override-target-baseline" {
+		t.Fatalf("unrelated confirmation changed: %+v", confirmed)
+	}
+	appendDecision("join", findinglineage.OverrideConfirm, "separate", 2)
+	joined := build(project())
+	pair := comparisonItem(t, joined, "fixed")
+	if len(joined.Items) != len(separate.Items)-1 || pair.BaselineObservationID != target.BaselineObservationID || pair.CurrentObservationID != source.CurrentObservationID {
+		t.Fatalf("later confirmation did not combine just the reviewed pair: %+v", joined.Items)
+	}
+	if !reflect.DeepEqual(confirmed, comparisonItem(t, joined, "override-target")) || !reflect.DeepEqual(separate, build(first)) {
+		t.Fatal("another pair or the earlier projection changed")
+	}
+	invalid := project()
+	invalid.overrides[current] = append(invalid.overrides[current], findinglineage.OverrideEvent{Action: findinglineage.OverrideUnlink, SourceObservationID: "absent", TargetIdentityID: "fixed"})
+	if _, err := h.service.buildItems(ctx, invalid); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("missing override source: %v", err)
 	}
 }
 

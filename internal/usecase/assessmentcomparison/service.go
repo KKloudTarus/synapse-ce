@@ -571,7 +571,9 @@ func (service *Service) buildItems(ctx context.Context, prepared preparedProject
 		for _, observation := range observations {
 			identityID := observation.IdentityID
 			if event, ok := overrides[observation.ID]; ok {
-				identityID = event.TargetIdentityID
+				if event.Action != findinglineage.OverrideUnlink {
+					identityID = event.TargetIdentityID
+				}
 				delete(overrides, observation.ID)
 			}
 			state.observations[identityID] = append(state.observations[identityID], observation)
