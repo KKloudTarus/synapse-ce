@@ -182,8 +182,8 @@ func (s *Service) Workloads(ctx context.Context, tenantID shared.ID) ([]Workload
 	for _, a := range assets {
 		byID[a.ID] = a
 	}
-	// workload id -> the image assets it depends on
-	imagesOf := make(map[shared.ID][]*asset.Asset)
+	// Multiple sources can observe the same workload-image pair.
+	imagesOf := make(map[shared.ID]map[shared.ID]*asset.Asset)
 	for _, e := range edges {
 		if e.Kind != asset.EdgeDependsOn {
 			continue
@@ -192,7 +192,10 @@ func (s *Service) Workloads(ctx context.Context, tenantID shared.ID) ([]Workload
 		if from == nil || to == nil || from.Kind != asset.KindWorkload || to.Kind != asset.KindImage {
 			continue
 		}
-		imagesOf[from.ID] = append(imagesOf[from.ID], to)
+		if imagesOf[from.ID] == nil {
+			imagesOf[from.ID] = make(map[shared.ID]*asset.Asset)
+		}
+		imagesOf[from.ID][to.ID] = to
 	}
 	out := make([]WorkloadOrigin, 0)
 	for _, a := range assets {
@@ -207,7 +210,7 @@ func (s *Service) Workloads(ctx context.Context, tenantID shared.ID) ([]Workload
 			ServiceAccount: a.Attributes["service_account"],
 		}
 		for _, img := range imagesOf[a.ID] {
-			wo.Images = append(wo.Images, WorkloadImage{Ref: img.Attributes["image"], Digest: img.Name})
+			wo.Images = append(wo.Images, WorkloadImage{Ref: img.Attributes["image"], Digest: img.Key})
 		}
 		sort.Slice(wo.Images, func(i, j int) bool { return wo.Images[i].Digest < wo.Images[j].Digest })
 		out = append(out, wo)
