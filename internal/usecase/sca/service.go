@@ -128,7 +128,8 @@ type Service struct {
 	pythonTaint                      ports.TaintScanner                    // optional Python semantic value-flow → gated CapSAST proposals
 	jsTaint                          ports.TaintScanner                    // optional JavaScript/TypeScript semantic value-flow → gated CapSAST proposals
 	javaTaint                        ports.TaintScanner                    // optional Java semantic value-flow → gated CapSAST proposals
-	graphResolver                    ports.DependencyGraphResolver         // optional transitive-edge resolver (Go via `go mod graph`)
+	graphResolver                    ports.DependencyGraphResolver         // optional Go build list and graph resolver
+	goToolchainUnavailable           bool                                  // failed the startup probe
 	mavenResolver                    ports.MavenResolver                   // optional Maven transitive-tree resolver (`mvn dependency:tree` when it also implements ports.MavenGraphResolver, else `dependency:list`)
 	gradleResolver                   ports.GradleResolver                  // optional Gradle transitive-tree resolver (`gradle dependencies`)
 	npmResolver                      ports.NPMResolver                     // optional npm resolver (`npm install --package-lock-only`) for a lockfile-less package.json
@@ -1026,10 +1027,13 @@ func (s *Service) taintSelected(configured bool, pick func(TaintSelection) bool)
 	return pick(*s.taintSelection), s.taintSelection.Supported
 }
 
-// SetGraphResolver configures the optional transitive-edge resolver (Go via `go mod graph`). nil ⇒
+// SetGraphResolver configures the optional Go build list and graph resolver. nil ⇒
 // no resolved Go edges. Best-effort + opt-in: a non-Go target / no module cache / tool error adds no edges
 // and never fails the scan. A setter keeps NewService call sites unchanged.
 func (s *Service) SetGraphResolver(r ports.DependencyGraphResolver) { s.graphResolver = r }
+
+// SetGoToolchainUnavailable records a failed startup probe without scheduling a failing tool run.
+func (s *Service) SetGoToolchainUnavailable() { s.goToolchainUnavailable = true }
 
 // SetJVMReachability configures the optional coarse JVM class-reachability tagger. nil ⇒ no
 // reachability tagging (components keep an empty/unknown verdict).
@@ -3956,9 +3960,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			trace.succeed(step, "JVM reachability tagged", map[string]int{"components": countComponents(doc), "tagged": n})
 		}
 	}
-	// Resolve transitive Go dependency EDGES via `go mod graph`, best-effort + opt-in: go.mod has no
-	// edge graph, so this adds pkg:golang edges between existing components. A non-Go target / no module
-	// cache / tool error adds nothing and never fails the scan (mirrors the other best-effort tool hooks).
+	// Resolve Go's build list and module graph offline. A failed or skipped resolution keeps the manifest.
 	if !opts.NoBuildExecution && s.graphResolver != nil {
 		step = trace.start(stageSBOM, "dependency-graph", "graph-resolver", "Resolve dependency graph edges", map[string]int{"components": countComponents(doc)})
 		resolved, rerr := s.graphResolver.ResolveEdges(ctx, ws.Dir, doc)
@@ -3966,6 +3968,18 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			trace.fail(step, rerr)
 		} else {
 			trace.succeed(step, "Dependency graph resolution completed", map[string]int{"components": countComponents(doc), "resolved_edges": resolved})
+		}
+	}
+	if doc != nil && doc.GoModuleGraph == sbom.GoGraphManifestOnly {
+		switch {
+		case opts.NoBuildExecution:
+			doc.GoModuleGraph = sbom.GoGraphDisabled
+		case s.goToolchainUnavailable:
+			doc.GoModuleGraph = sbom.GoGraphUnavailable
+		case s.graphResolver == nil:
+			doc.GoModuleGraph = sbom.GoGraphDisabled
+		default:
+			doc.GoModuleGraph = sbom.GoGraphIncomplete
 		}
 	}
 	// Capture each JAR's artifact SHA-1 from the workspace (Syft computes it but omits it from CycloneDX),
@@ -3987,6 +4001,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// Maven, once its full tree is resolved (mvn dependency:list), is no longer an under-reporting
 	// unresolved ecosystem – drop it from the completeness signal so the scan reads as complete.
 	unresolvedEco := ws.UnresolvedEcosystems
+	if doc != nil && doc.GoModuleGraph != "" && doc.GoModuleGraph != sbom.GoGraphComplete {
+		unresolvedEco = append(slices.Clone(unresolvedEco), "go")
+		producerWarnings = append(producerWarnings, "Go module graph "+doc.GoModuleGraph+". Only manifest inventory is available for Go dependencies.")
+	}
 	// A successful Maven/Gradle resolution produces the FULL versioned tree – a complete resolving
 	// source, equivalent to a lockfile. Drop the ecosystem from the unresolved set AND record a synthetic
 	// lockfile marker so completeness reads the scan as confident (no "transitive tree unresolved" or
@@ -6355,6 +6373,9 @@ func unresolvedRemediation(unresolvedEco []string) string {
 		return false
 	}
 	var tips []string
+	if has("go") {
+		tips = append(tips, "Go – enable the Go module graph resolver with a local toolchain and a populated module cache")
+	}
 	if has("maven") {
 		tips = append(tips, "Maven has no lockfile – scan a BUILT artifact (`mvn package`, then scan the produced JAR or `target/`), "+
 			"or resolve the tree first (`mvn dependency:copy-dependencies -DoutputDirectory=target/deps`) and scan that directory")

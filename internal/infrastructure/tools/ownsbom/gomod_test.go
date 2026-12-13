@@ -40,6 +40,9 @@ func TestGoModParse(t *testing.T) {
 	got := map[string]string{}
 	for _, c := range comps {
 		got[c.Name] = c.Version
+		if c.GoModule == nil || c.GoModule.Selected || c.GoModule.Requirement != c.Version || c.GoModule.Indirect != (c.Name == "golang.org/x/sync") {
+			t.Errorf("declaration for %s: %+v", c.Name, c.GoModule)
+		}
 		if !strings.HasPrefix(c.PURL, "pkg:golang/") || c.PURL != "pkg:golang/"+c.Name+"@"+c.Version {
 			t.Errorf("PURL %q malformed for %s@%s", c.PURL, c.Name, c.Version)
 		}

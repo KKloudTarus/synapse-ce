@@ -298,6 +298,46 @@ func (r *countingBuildResolver) ResolveEdges(context.Context, string, *sbom.SBOM
 	return 0, nil
 }
 
+type goModuleWorkspace struct{}
+
+func (goModuleWorkspace) Acquire(context.Context, ports.AcquireRequest) (*ports.Workspace, error) {
+	return &ports.Workspace{Dir: "/go-project", Lockfiles: []string{"go.sum"}, Cleanup: func() error { return nil }}, nil
+}
+
+func TestGoModuleGraphOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, want string
+		missing, disabled  bool
+	}{
+		{"disabled", sbom.GoGraphManifestOnly, sbom.GoGraphDisabled, false, false},
+		{"missing tool at startup", sbom.GoGraphManifestOnly, sbom.GoGraphUnavailable, true, false},
+		{"no execution", sbom.GoGraphManifestOnly, sbom.GoGraphDisabled, false, true},
+		{"partial cache", sbom.GoGraphIncomplete, sbom.GoGraphIncomplete, false, false},
+		{"complete without internal edges", sbom.GoGraphComplete, sbom.GoGraphComplete, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, goModuleWorkspace{}, &fakeAudit{}, &fakeDetector{})
+			svc.sbomGen = staticSBOM{doc: &sbom.SBOM{
+				GoModuleGraph: tc.status, Components: []sbom.Component{{Name: "example.org/leaf", Version: "v1.0.0", PURL: "pkg:golang/example.org/leaf@v1.0.0"}},
+			}}
+			if tc.missing {
+				svc.SetGoToolchainUnavailable()
+			}
+			if tc.disabled {
+				svc.SetGraphResolver(&countingBuildResolver{})
+			}
+			res, err := svc.ScanWithOptions(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, ScanOptions{Mode: ScanModeLicenses, NoBuildExecution: tc.disabled})
+			if err != nil {
+				t.Fatal(err)
+			}
+			confident := tc.want == sbom.GoGraphComplete
+			if res.SBOM.GoModuleGraph != tc.want || res.Completeness.Confident != confident || len(res.SBOM.Components) != 1 || (!confident && !strings.Contains(strings.Join(res.SourceWarnings, " "), "Go module graph "+tc.want)) {
+				t.Fatalf("graph %q, completeness %+v, warnings %v", res.SBOM.GoModuleGraph, res.Completeness, res.SourceWarnings)
+			}
+		})
+	}
+}
+
 func TestNoBuildExecutionSkipsBuildSystemResolvers(t *testing.T) {
 	repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
 	svc := newSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{})

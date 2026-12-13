@@ -12,7 +12,7 @@ import (
 
 // GoMod is the owned Go-ecosystem parser: it reads go.mod `require` directives – both the
 // block form `require (…)` and the single-line `require <path> <version>` – into golang components,
-// dropping the trailing `// indirect` comment. go.mod alone carries no full edge graph (that needs
+// preserving the original version and `// indirect` marker. go.mod alone carries no full edge graph (that needs
 // `go mod graph`), so this emits components only – the dependency graph + direct/
 // transitive proof come later. Hand-parsed (no third-party module library) to keep the producer
 // vendor-neutral and dependency-light.
@@ -59,10 +59,8 @@ func (GoMod) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 // addModule parses one `<path> <version> [// indirect]` requirement and records a golang component
 // carrying the manifest location + scope (the set dedups by PURL).
 func addModule(line, location, scope string, set *componentSet) {
-	if i := strings.Index(line, "//"); i >= 0 {
-		line = strings.TrimSpace(line[:i]) // drop the trailing comment (e.g. "// indirect")
-	}
-	f := strings.Fields(line)
+	requirement, comment, _ := strings.Cut(line, "//")
+	f := strings.Fields(requirement)
 	if len(f) < 2 {
 		return
 	}
@@ -72,5 +70,9 @@ func addModule(line, location, scope string, set *componentSet) {
 	if path == "" || !strings.HasPrefix(version, "v") {
 		return
 	}
-	set.add(sbom.Component{Name: path, Version: version, PURL: "pkg:golang/" + path + "@" + version, Location: location, Scope: scope})
+	comment = strings.TrimSpace(comment)
+	set.add(sbom.Component{
+		Name: path, Version: version, PURL: "pkg:golang/" + path + "@" + version, Location: location, Scope: scope,
+		GoModule: &sbom.GoModule{Requirement: version, Indirect: comment == "indirect" || strings.HasPrefix(comment, "indirect;")},
+	})
 }

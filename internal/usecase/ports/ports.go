@@ -1943,8 +1943,8 @@ type CorrelatedTaintScanner interface {
 // but in the module cache, read via `go mod graph`. Unlike SBOMEnricher (pure file reads), an
 // implementation MAY run a sandboxed tool. Best-effort: the SCA pipeline calls it post-SBOM; a non-matching
 // or un-resolvable target (no module cache, not a Go project) adds no edges and never fails the scan.
-// Returns the number of edges (DependsOn targets) added. Implementations must add edges ONLY between
-// components already in the SBOM (no phantom edges).
+// Returns the number of edges (DependsOn targets) added. A resolver may add components justified by
+// the selected build list. Every edge must reference components in the resulting document.
 type DependencyGraphResolver interface {
 	ResolveEdges(ctx context.Context, dir string, doc *sbom.SBOM) (int, error)
 }

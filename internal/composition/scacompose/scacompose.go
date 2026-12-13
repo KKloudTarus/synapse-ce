@@ -413,7 +413,9 @@ func Configure(svc *scauc.Service, cfg config.Config, sb *sandbox.Runner, log *s
 			log.Warn("go mod graph runs UNSANDBOXED (SCA sandbox off; dev only)")
 		}
 		svc.SetGraphResolver(gmg)
-		log.Info("Go transitive-edge resolution ENABLED (go mod graph; best-effort, sandboxed when available)")
+		log.Info("Go module graph resolution ENABLED (offline, sandboxed when available)")
+	} else if cfg.GoModGraphEnabled {
+		svc.SetGoToolchainUnavailable()
 	}
 	// Maven full-tree resolution (`mvn dependency:list`): resolves managed versions + the transitive tree
 	// a from-source pom.xml scan can't, so Maven projects stop under-reporting. HIGHER RISK than go mod
@@ -776,7 +778,7 @@ func goToolchainPresent(goBin string, log *slog.Logger) bool {
 	}
 	if _, err := exec.LookPath(bin); err != nil {
 		log.Info("Go transitive-edge resolution DISABLED: no Go toolchain on PATH; "+
-			"pkg:golang dependency edges will be direct-only (set SYNAPSE_GOMODGRAPH_ENABLED=false to silence, "+
+			"only declared Go requirements will be available (set SYNAPSE_GOMODGRAPH_ENABLED=false to silence, "+
 			"or install Go and set SYNAPSE_GO_BIN)", "go_bin", bin)
 		return false
 	}
