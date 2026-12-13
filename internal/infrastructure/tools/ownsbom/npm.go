@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"sort"
 	"strings"
 
@@ -23,11 +24,6 @@ const maxNPMNestDepth = 1000
 // as a fallback (COMPONENTS ONLY – v1 edge resolution over the nested tree is a legacy-format follow-up;
 // v1 is npm <7, pre-2020). Resolved versions AND the dev/prod scope come straight from the lock, so no
 // companion package.json read is needed. Pure JSON parsing, no third-party library, vendor-neutral.
-//
-// Limitation (honest deferral): a LOCAL workspace/`link` package in a monorepo (a bare non-node_modules
-// path like "packages/lib", plus its versionless "link": true symlink entry under node_modules) is not
-// emitted as a component – so its outgoing edges are omitted too. This matches the workspace-blind
-// convention of the yarn parser + the Syft path; precise monorepo workspace edges are a follow-up.
 type NPM struct{}
 
 // Ecosystem identifies this parser's package ecosystem.
@@ -48,6 +44,9 @@ type npmV1Dep struct {
 // dependency-range maps name this package's direct deps; the RESOLVED version of each is found by walking
 // the install path (npm's hoisting – see resolveNpmDep), not from these ranges.
 type npmV3Pkg struct {
+	Name                 string            `json:"name"`
+	Link                 bool              `json:"link"`
+	Resolved             string            `json:"resolved"`
 	Version              string            `json:"version"`
 	Dev                  bool              `json:"dev"`
 	Integrity            string            `json:"integrity"`
@@ -100,25 +99,42 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 	}
 
 	if len(lock.Packages) > 0 { // lockfileVersion 2/3 – flat + complete
-		// Pass 1: emit components + index install-path -> PURL (the root project, path "", is not a dep).
+		paths := make([]string, 0, len(lock.Packages))
+		for slot := range lock.Packages {
+			paths = append(paths, slot)
+		}
+		sort.Strings(paths)
+
+		// A link is an install slot. Only its locked target owns dependencies.
 		pathPURL := make(map[string]string, len(lock.Packages))
-		for path, p := range lock.Packages {
-			if name := npmNameFromPath(path); name != "" {
-				pathPURL[path] = add(name, p.Version, p.Integrity, p.Dev)
+		for _, slot := range paths {
+			name := npmNameFromPath(slot)
+			if name == "" {
+				continue
 			}
+			p := lock.Packages[slot]
+			owner := slot
+			if p.Link {
+				owner = strings.TrimPrefix(p.Resolved, "./")
+				if !fs.ValidPath(owner) || owner == "." || strings.ContainsAny(owner, ":\\") || npmNameFromPath(owner) != "" {
+					continue
+				}
+				p = lock.Packages[owner]
+				name = strings.TrimSpace(p.Name)
+			}
+			if p.Link || name == "" || strings.TrimSpace(p.Version) == "" {
+				continue
+			}
+			ref := add(name, p.Version, p.Integrity, p.Dev)
+			pathPURL[owner], pathPURL[slot] = ref, ref
 		}
 		// Pass 2: resolve each package's direct deps to PURLs via npm's nearest-wins hoisting. Edge scope and
 		// optionality stay attached to the relationship; records are split when one source has mixed metadata.
-		paths := make([]string, 0, len(lock.Packages))
-		for path := range lock.Packages {
-			paths = append(paths, path)
-		}
-		sort.Strings(paths)
 		var edges []sbom.Dependency
 		for _, path := range paths {
 			ref, ok := pathPURL[path]
-			if !ok {
-				continue // root project / unnamed – not a component, so no edges from it
+			if !ok || lock.Packages[path].Link {
+				continue
 			}
 			sourceScope := prodScope
 			if lock.Packages[path].Dev {
@@ -145,7 +161,8 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 				// come from the declaration that wins the edge (runtime over dev, required over optional),
 				// matching mergeNPMEdgeMeta, so the emitted edge never reports a lower-priority declaration's
 				// range. Ties keep the first (deterministic: npmEdgeSpecs is name-sorted).
-				if dep.rangeStr != "" {
+				// Resolved slot ownership does not depend on a file path or authenticated URL.
+				if dep.rangeStr != "" && !strings.ContainsAny(dep.rangeStr, "/\\:") {
 					if p, ok := targetRangePrio[t]; !ok || npmEdgeRangePrio(dep) > p {
 						targetRange[t] = dep.rangeStr
 						targetRangePrio[t] = npmEdgeRangePrio(dep)
@@ -298,8 +315,12 @@ func resolveNpmDep(fromPath, depName string, packages map[string]npmV3Pkg) strin
 		}
 		if idx := strings.LastIndex(cur, "/node_modules/"); idx >= 0 {
 			cur = cur[:idx] // step out to the parent install context
+		} else if strings.HasPrefix(cur, "node_modules/") {
+			cur = ""
+		} else if i := strings.LastIndexByte(cur, '/'); i >= 0 {
+			cur = cur[:i] // also check slots hoisted to a workspace's parent directory
 		} else {
-			cur = "" // cur was a root-level node_modules/<pkg>; next iteration tries the root
+			cur = ""
 		}
 	}
 }
@@ -310,8 +331,17 @@ func resolveNpmDep(fromPath, depName string, packages map[string]npmV3Pkg) strin
 func npmNameFromPath(p string) string {
 	const nm = "node_modules/"
 	i := strings.LastIndex(p, nm)
-	if i < 0 {
+	if i < 0 || i > 0 && p[i-1] != '/' || !fs.ValidPath(p) || strings.ContainsAny(p, ":\\") {
 		return ""
 	}
-	return p[i+len(nm):]
+	name := p[i+len(nm):]
+	if strings.HasPrefix(name, "@") {
+		scope, base, ok := strings.Cut(name, "/")
+		if !ok || scope == "@" || strings.Contains(base, "/") {
+			return ""
+		}
+	} else if strings.Contains(name, "/") {
+		return ""
+	}
+	return name
 }
