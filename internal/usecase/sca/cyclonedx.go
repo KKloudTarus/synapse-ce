@@ -34,11 +34,13 @@ type cdxOutMetadata struct {
 
 // cdxOutTools uses the CycloneDX 1.5+ tools-as-components form (the legacy tools array is deprecated).
 type cdxOutTools struct {
-	Components []cdxOutComponent `json:"components"`
+	Components []cdxOutComponent   `json:"components"`
+	Services   []sbom.EvidenceTool `json:"services,omitempty"`
 }
 
 type cdxOutComponent struct {
 	Type       string           `json:"type"`
+	Group      string           `json:"group,omitempty"`
 	BOMRef     string           `json:"bom-ref,omitempty"`
 	Name       string           `json:"name"`
 	Version    string           `json:"version,omitempty"`
@@ -46,7 +48,7 @@ type cdxOutComponent struct {
 	Scope      string           `json:"scope,omitempty"` // required|excluded|"" (never optional) – see cdxScope
 	Supplier   *cdxOutOrg       `json:"supplier,omitempty"`
 	Licenses   []cdxOutLicense  `json:"licenses,omitempty"`
-	Hashes     []cdxOutHash     `json:"hashes,omitempty"`
+	Hashes     []cdxHash        `json:"hashes,omitempty"`
 	Evidence   *cdxOutEvidence  `json:"evidence,omitempty"`
 	Properties []cdxOutProperty `json:"properties,omitempty"`
 }
@@ -55,25 +57,12 @@ type cdxOutOrg struct {
 	Name string `json:"name"`
 }
 
-// cdxOutEvidence carries how Synapse identified a component: identity (the coordinate + technique) and
-// occurrences (where it was found). It projects stored facts only – no fabricated signals.
 type cdxOutEvidence struct {
-	Identity    []cdxOutIdentity   `json:"identity,omitempty"`
-	Occurrences []cdxOutOccurrence `json:"occurrences,omitempty"`
+	Identity    []sbom.IdentityEvidence `json:"identity,omitempty"`
+	Occurrences []cdxOccurrence         `json:"occurrences,omitempty"`
 }
 
-type cdxOutIdentity struct {
-	Field   string                 `json:"field"` // e.g. "purl"
-	Methods []cdxOutIdentityMethod `json:"methods,omitempty"`
-}
-
-type cdxOutIdentityMethod struct {
-	Technique  string  `json:"technique"`
-	Confidence float64 `json:"confidence"` // 0..1
-	Value      string  `json:"value,omitempty"`
-}
-
-type cdxOutOccurrence struct {
+type cdxOccurrence struct {
 	Location string `json:"location"`
 }
 
@@ -93,7 +82,7 @@ type cdxOutLicenseID struct {
 	Name string `json:"name,omitempty"`
 }
 
-type cdxOutHash struct {
+type cdxHash struct {
 	Alg     string `json:"alg"`
 	Content string `json:"content"`
 }
@@ -140,7 +129,24 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 	if doc == nil {
 		return out
 	}
-	comps := append([]sbom.Component(nil), doc.Components...)
+	toolRefs := make(map[string]string, len(doc.DeclaredTools)+len(doc.DeclaredToolRefs))
+	for i, tool := range doc.DeclaredTools {
+		ref := fmt.Sprintf("synapse:tool:%d", i)
+		toolRefs[tool.Ref] = ref
+		if tool.Type == "" {
+			tool.Ref = ref
+			out.Metadata.Tools.Services = append(out.Metadata.Tools.Services, tool)
+			continue
+		}
+		out.Metadata.Tools.Components = append(out.Metadata.Tools.Components, cdxOutComponent{
+			Type: tool.Type, BOMRef: ref, Group: tool.Group, Name: tool.Name, Version: tool.Version, PURL: tool.PURL,
+		})
+	}
+	comps := make([]sbom.Component, len(doc.Components), len(doc.Components)+1)
+	copy(comps, doc.Components)
+	if doc.DeclaredSubject != nil {
+		comps = append(comps, *doc.DeclaredSubject)
+	}
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {
 			return comps[i].Name < comps[j].Name
@@ -154,6 +160,7 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 			Type:       "library",
 			BOMRef:     ref,
 			Name:       c.Name,
+			Group:      c.DeclaredGroup,
 			Version:    c.Version,
 			PURL:       c.PURL,
 			Scope:      cdxScope(c.Scope),
@@ -167,19 +174,61 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 		if sup := sbom.SupplierOr(c.Supplier, c.PURL); sup != "" {
 			cc.Supplier = &cdxOutOrg{Name: sup}
 		}
-		out.Components = append(out.Components, cc)
-		if id := sbom.ComponentID(c.Name, c.Version, c.PURL); id != "" {
-			refs[id] = ref
+		if c.DeclaredType != "" {
+			cc.Type = c.DeclaredType
+		}
+		if c.DeclaredGroup != "" && strings.HasPrefix(c.PURL, "pkg:maven/") {
+			cc.Name = strings.TrimPrefix(c.Name, c.DeclaredGroup+":")
+		}
+		if c.MetadataSubject {
+			cc.BOMRef = out.Metadata.Component.BOMRef
+			out.Metadata.Component = new(cc)
+		} else {
+			out.Components = append(out.Components, cc)
+		}
+		if id := c.DependencyID(); id != "" {
+			refs[id] = cc.BOMRef
+		}
+	}
+	for ref, node := range doc.DeclaredToolRefs {
+		toolRefs[ref] = refs[node]
+	}
+	if len(toolRefs) > 0 {
+		cdxBindEvidenceTools(out.Metadata.Component, toolRefs)
+		for i := range out.Components {
+			cdxBindEvidenceTools(&out.Components[i], toolRefs)
 		}
 	}
 	out.Dependencies = cdxDependencies(doc.Dependencies, refs, out.Metadata.Component.BOMRef)
 	return out
 }
 
-// cdxBOMRef is a stable, unique reference for a component. A PURL already is one (and is what the stored
-// dependency edges key on), so it is used directly; a component with no PURL gets a synthesized ref.
+// A tool can point forward to another package. Bind after every bom-ref is
+// known and copy the changed slices so a second export sees the original IDs.
+func cdxBindEvidenceTools(c *cdxOutComponent, refs map[string]string) {
+	if c.Evidence == nil {
+		return
+	}
+	ids := slices.Clone(c.Evidence.Identity)
+	for i := range ids {
+		var tools []string
+		for _, ref := range ids[i].Tools {
+			if key, local := refs[ref]; local {
+				if key == "" {
+					continue
+				}
+				ref = key
+			}
+			tools = append(tools, ref)
+		}
+		ids[i].Tools = tools
+	}
+	c.Evidence.Identity = ids
+}
+
+// A distinct PURL is its own reference. Other nodes need a document-local key.
 func cdxBOMRef(c sbom.Component, i int) string {
-	if c.PURL != "" {
+	if c.PURL != "" && c.DependencyRef == "" {
 		return c.PURL
 	}
 	return fmt.Sprintf("synapse:comp:%d:%s", i, hash12(c.Name+"@"+c.Version))
@@ -231,24 +280,28 @@ func cdxScope(scope string) string {
 	}
 }
 
-// cdxEvidence projects how Synapse identified a component: an occurrence at its Location, and – only for a
-// source-tree component (no container LayerID) with a PURL – a purl identity via the manifest-analysis
-// technique at full confidence. Every producer sets a source component's Location to the manifest/lockfile it
-// was read from, so the coordinate is a deterministic manifest read (not a guess), which is why confidence is
-// 1. An image-layer component (LayerID set) was cataloged from a layer by other means, so it gets the
-// occurrence fact WITHOUT an unfounded manifest-analysis claim. A component with no Location gets no evidence.
-// Returns nil when there is nothing to assert. (When per-technique image cataloging lands, derive the
-// technique for LayerID-bearing components rather than omitting identity.)
+// Imported locations are assertions. Only a locally observed source manifest supports
+// inferring manifest-analysis at full confidence.
 func cdxEvidence(c sbom.Component) *cdxOutEvidence {
+	if supplied := c.DeclaredEvidence; supplied != nil {
+		if len(supplied.Locations) == 0 && len(supplied.Identity) == 0 {
+			return nil
+		}
+		ev := &cdxOutEvidence{Identity: supplied.Identity}
+		for _, loc := range supplied.Locations {
+			ev.Occurrences = append(ev.Occurrences, cdxOccurrence{Location: loc})
+		}
+		return ev
+	}
 	loc := strings.TrimSpace(c.Location)
 	if loc == "" {
 		return nil
 	}
-	ev := &cdxOutEvidence{Occurrences: []cdxOutOccurrence{{Location: loc}}}
+	ev := &cdxOutEvidence{Occurrences: []cdxOccurrence{{Location: loc}}}
 	if c.PURL != "" && c.LayerID == "" {
-		ev.Identity = []cdxOutIdentity{{
+		ev.Identity = []sbom.IdentityEvidence{{
 			Field:   "purl",
-			Methods: []cdxOutIdentityMethod{{Technique: "manifest-analysis", Confidence: 1, Value: c.PURL}},
+			Methods: []sbom.IdentityMethod{{Technique: "manifest-analysis", Confidence: new(1.0), Value: new(c.PURL)}},
 		}}
 	}
 	return ev
@@ -308,13 +361,19 @@ var cdxHashAlgorithms = map[string]string{
 	"MD5": "MD5",
 }
 
-// cdxHashes renders a component's integrity digests as CycloneDX hashes: the legacy SHA1 field plus any
-// Checksums entry, validated + normalized to lowercase hex through the shared domain gate (so the export
-// accepts exactly what the quality scorer counts), then mapped to the CycloneDX algorithm vocabulary.
-// Deterministic: one entry per algorithm, sorted; algorithms outside the CycloneDX enum are dropped.
-func cdxHashes(c sbom.Component) []cdxOutHash {
+// Local digests use one canonical hex value per algorithm. Declared digests passed
+// validation at import and retain their original order, spelling and multiplicity.
+func cdxHashes(c sbom.Component) []cdxHash {
+	var out []cdxHash
+	if supplied := c.DeclaredEvidence; supplied != nil {
+		for _, ck := range supplied.Hashes {
+			if alg, ok := cdxHashAlgorithms[ck.Algorithm]; ok {
+				out = append(out, cdxHash{Alg: alg, Content: ck.Value})
+			}
+		}
+		return out
+	}
 	seen := map[string]bool{}
-	var out []cdxOutHash
 	add := func(alg, val string) {
 		name, hexVal, ok := sbom.CanonicalHexDigest(alg, val)
 		if !ok {
@@ -325,7 +384,7 @@ func cdxHashes(c sbom.Component) []cdxOutHash {
 			return
 		}
 		seen[cdxAlg] = true
-		out = append(out, cdxOutHash{Alg: cdxAlg, Content: hexVal})
+		out = append(out, cdxHash{Alg: cdxAlg, Content: hexVal})
 	}
 	if c.SHA1 != "" {
 		add("SHA1", c.SHA1)

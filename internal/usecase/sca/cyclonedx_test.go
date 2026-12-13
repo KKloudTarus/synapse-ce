@@ -134,9 +134,12 @@ func TestCDXEvidenceScopeAndProperties(t *testing.T) {
 	if prod.Evidence == nil || len(prod.Evidence.Occurrences) != 1 || prod.Evidence.Occurrences[0].Location != "package.json" {
 		t.Fatalf("prod occurrences = %+v", prod.Evidence)
 	}
-	if len(prod.Evidence.Identity) != 1 || prod.Evidence.Identity[0].Field != "purl" || len(prod.Evidence.Identity[0].Methods) != 1 ||
-		prod.Evidence.Identity[0].Methods[0].Technique != "manifest-analysis" || prod.Evidence.Identity[0].Methods[0].Confidence != 1 {
-		t.Errorf("prod identity = %+v", prod.Evidence.Identity)
+	if len(prod.Evidence.Identity) != 1 || prod.Evidence.Identity[0].Field != "purl" || len(prod.Evidence.Identity[0].Methods) != 1 {
+		t.Fatalf("prod identity = %+v", prod.Evidence.Identity)
+	}
+	method := prod.Evidence.Identity[0].Methods[0]
+	if method.Technique != "manifest-analysis" || method.Confidence == nil || *method.Confidence != 1 || method.Value == nil || *method.Value != prod.PURL {
+		t.Errorf("prod method = %+v", method)
 	}
 	if len(prod.Properties) != 1 || prod.Properties[0].Name != "synapse:reachability" || prod.Properties[0].Value != "reachable" {
 		t.Errorf("prod properties = %+v", prod.Properties)

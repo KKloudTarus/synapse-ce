@@ -69,6 +69,12 @@ type SBOM struct {
 	Components       []Component
 	Dependencies     []Dependency // edges of the dependency graph (by component identity)
 
+	// A subject without a package identity stays outside the inventory.
+	DeclaredSubject *Component     `json:",omitempty"`
+	DeclaredTools   []EvidenceTool `json:",omitempty"`
+	// DeclaredToolRefs binds identity evidence to existing graph nodes.
+	DeclaredToolRefs map[string]string `json:",omitempty"`
+
 	// GoModuleGraph records the result for the root go.mod, including successful graphs with no internal edges.
 	GoModuleGraph string `json:",omitempty"`
 
@@ -130,6 +136,12 @@ type Component struct {
 	// one (mirrors LicenseSource/LicenseConfidence). Empty when Supplier is empty.
 	SupplierSource string `json:",omitempty"`
 
+	DeclaredGroup   string `json:",omitempty"`
+	DeclaredType    string `json:",omitempty"`
+	MetadataSubject bool   `json:",omitempty"`
+	// DependencyRef disambiguates imported nodes that share a package identity.
+	DependencyRef string `json:",omitempty"`
+
 	// License provenance: where the license data came from and, when it
 	// is still unknown, why – so coverage is explainable + audit-ready.
 	LicenseSource     string // "sbom" | "registry" | "local-file" | "" (unknown)
@@ -187,6 +199,42 @@ type Component struct {
 	// alongside SHA1 (which is a single legacy hex form); empty when the source records none. Emitted as
 	// SPDX package checksums on export.
 	Checksums []Checksum `json:",omitempty"`
+
+	// DeclaredEvidence is supplied by the importing client. It does not establish a local path or verify artifact bytes.
+	DeclaredEvidence *DeclaredEvidence `json:",omitempty"`
+}
+
+// DeclaredEvidence keeps the author's component assertions separate from local observations.
+type DeclaredEvidence struct {
+	Hashes    []Checksum         `json:"hashes,omitempty"`
+	Locations []string           `json:"locations,omitempty"`
+	Identity  []IdentityEvidence `json:"identity,omitempty"`
+}
+
+// EvidenceTool identifies a tool the author credits for component identification.
+type EvidenceTool struct {
+	Ref     string `json:"bom-ref"`
+	Type    string `json:"type,omitempty"` // Empty for a service.
+	Group   string `json:"group,omitempty"`
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	PURL    string `json:"purl,omitempty"`
+}
+
+// IdentityEvidence attributes the methods and their conclusions to one component field.
+type IdentityEvidence struct {
+	Field          string           `json:"field"`
+	Confidence     *float64         `json:"confidence,omitempty"`
+	ConcludedValue *string          `json:"concludedValue,omitempty"`
+	Methods        []IdentityMethod `json:"methods,omitempty"`
+	Tools          []string         `json:"tools,omitempty"`
+}
+
+// IdentityMethod records a technique's own confidence, including an explicit zero.
+type IdentityMethod struct {
+	Technique  string   `json:"technique"`
+	Confidence *float64 `json:"confidence"`
+	Value      *string  `json:"value,omitempty"`
 }
 
 // Checksum is one integrity digest of a component artifact. Algorithm is an SPDX-style name (SHA1, SHA256,
@@ -674,6 +722,14 @@ func ProductionReachable(deps []Dependency) map[string]bool {
 		out[node] = set[ScopeProduction]
 	}
 	return out
+}
+
+// DependencyID returns the graph node for this component, including older stored records.
+func (c *Component) DependencyID() string {
+	if c.DependencyRef != "" {
+		return c.DependencyRef
+	}
+	return ComponentID(c.Name, c.Version, c.PURL)
 }
 
 // ComponentID is the stable identity of a component for the dependency graph and

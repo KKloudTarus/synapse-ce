@@ -278,6 +278,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		if parser.Ecosystem() == "go" && path == filepath.Join(targetRef, "go.mod") {
 			goGraph = sbom.GoGraphManifestOnly
 		}
+		// Reserve room for a full manifest before copying its components into the inventory.
+		comps = slices.Grow(comps, len(pcomps))
 		for _, c := range pcomps {
 			id := sbom.ComponentID(c.Name, c.Version, c.PURL)
 			if i, dup := index[id]; dup {

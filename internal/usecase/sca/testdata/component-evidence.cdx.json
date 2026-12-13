@@ -1,0 +1,141 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "garden",
+      "bom-ref": "garden"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "stem",
+      "version": "1",
+      "purl": "pkg:npm/stem@1",
+      "bom-ref": "pkg:npm/stem@1",
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "one/stem.bundle"
+          },
+          {
+            "location": "two/stem.bundle"
+          },
+          {
+            "location": "one/stem.bundle"
+          }
+        ],
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.6,
+            "concludedValue": "stem",
+            "methods": [
+              {
+                "technique": "filename",
+                "confidence": 0,
+                "value": "stem.bundle"
+              },
+              {
+                "technique": "binary-analysis",
+                "confidence": 0.6
+              }
+            ],
+            "tools": [
+              "urn:cdx:8da42d54-b1dd-440d-8f09-207f0cd26114/1#reader"
+            ]
+          },
+          {
+            "field": "version",
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.25,
+                "value": "v1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "library",
+      "name": "bud",
+      "version": "2",
+      "purl": "pkg:npm/bud@2",
+      "bom-ref": "pkg:npm/bud@2",
+      "hashes": [
+        {
+          "alg": "SHA-1",
+          "content": "dddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "two/bud.bundle"
+          }
+        ]
+      }
+    },
+    {
+      "type": "library",
+      "name": "petal",
+      "version": "3",
+      "purl": "pkg:npm/petal@3",
+      "bom-ref": "pkg:npm/petal@3",
+      "evidence": {
+        "identity": [
+          {
+            "field": "purl",
+            "methods": [
+              {
+                "technique": "source-code-analysis",
+                "confidence": 0.85,
+                "value": "pkg:npm/petal@3"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "library",
+      "name": "rootlet",
+      "version": "1",
+      "purl": "pkg:npm/rootlet@1",
+      "bom-ref": "pkg:npm/rootlet@1"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:npm/stem@1",
+      "dependsOn": [
+        "pkg:npm/bud@2"
+      ]
+    },
+    {
+      "ref": "pkg:npm/stem@1",
+      "dependsOn": [
+        "pkg:npm/petal@3"
+      ]
+    }
+  ]
+}

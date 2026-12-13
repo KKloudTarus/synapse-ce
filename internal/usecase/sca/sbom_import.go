@@ -1,11 +1,13 @@
 package sca
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,15 +54,7 @@ func (s *Service) importSBOM(ctx context.Context, actor string, tenantID, engage
 	if target == "" {
 		target = "imported-sbom"
 	}
-	doc := &sbom.SBOM{
-		TargetRef:        target,
-		Source:           "imported-cyclonedx",
-		GeneratorVersion: parsed.GeneratorVersion,
-		Components:       comps,
-		Dependencies:     parsed.Dependencies,
-		Raw:              append([]byte(nil), data...),
-		Audit:            shared.Audit{CreatedAt: now, UpdatedAt: now},
-	}
+	doc := parsed.document(target, now, data)
 	resolved := 0
 	for _, c := range comps {
 		if sbom.IsResolvedVersion(c.Version) {
@@ -159,11 +153,16 @@ func (s *Service) ImportedSBOMMetadata(ctx context.Context, tenantID, engagement
 // ---- minimal CycloneDX JSON parser (components only) ----
 
 type parsedCycloneDX struct {
-	SpecVersion      string
-	TargetRef        string
-	GeneratorVersion string
-	Components       []sbom.Component
-	Dependencies     []sbom.Dependency
+	SpecVersion string
+	sbom.SBOM
+}
+
+func (p parsedCycloneDX) document(target string, created time.Time, raw []byte) *sbom.SBOM {
+	p.TargetRef = target
+	p.Source = "imported-cyclonedx"
+	p.Raw = append([]byte(nil), raw...)
+	p.Audit = shared.Audit{CreatedAt: created, UpdatedAt: created}
+	return &p.SBOM
 }
 
 type cdxBOM struct {
@@ -176,17 +175,24 @@ type cdxBOM struct {
 		Tools     json.RawMessage `json:"tools"`
 		Component cdxComponent    `json:"component"`
 	} `json:"metadata"`
-	Components   []cdxComponent  `json:"components"`
-	Dependencies []cdxDependency `json:"dependencies"`
+	// Growing a slice of pointers avoids repeatedly copying the full component and evidence fields.
+	Components   []*cdxComponent     `json:"components"`
+	Services     []sbom.EvidenceTool `json:"services"`
+	Dependencies []cdxDependency     `json:"dependencies"`
 }
 
 type cdxComponent struct {
-	Group    string `json:"group"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	PURL     string `json:"purl"`
-	BOMRef   string `json:"bom-ref"`
+	Group    string    `json:"group"`
+	Type     string    `json:"type"`
+	Name     string    `json:"name"`
+	Version  string    `json:"version"`
+	PURL     string    `json:"purl"`
+	BOMRef   string    `json:"bom-ref"`
+	Hashes   []cdxHash `json:"hashes"`
+	Evidence struct {
+		Occurrences []cdxOccurrence `json:"occurrences"`
+		Identity    cdxIdentities   `json:"identity"`
+	} `json:"evidence"`
 	Scope    string `json:"scope"` // CycloneDX scope: required|optional|excluded
 	Supplier struct {
 		Name string `json:"name"`
@@ -244,42 +250,225 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	if len(bom.Components) == 0 {
 		return parsedCycloneDX{}, fmt.Errorf("%w: CycloneDX document has no components", shared.ErrValidation)
 	}
-	out := make([]sbom.Component, 0, len(bom.Components)+1)
-	if metadataComponentHasIdentity(bom.Metadata.Component) {
-		if comp, ok := cdxComponentToDomain(bom.Metadata.Component); ok {
-			comp.FirstParty = true
-			out = append(out, comp)
+	doc := parsedCycloneDX{SpecVersion: bom.SpecVersion}
+	doc.TargetRef = bom.Metadata.Component.Name
+	doc.GeneratorVersion = cdxGeneratorVersion(bom.Metadata.Tools)
+	doc.Components = make([]sbom.Component, 0, len(bom.Components)+1)
+
+	// Only declared references can resolve an edge. Older producers omitted bom-ref
+	// and used the package identity itself in their dependency rows.
+	refs := make(map[string]string)
+	legacy := make(map[string]string)
+	ids := make(map[string]bool, len(bom.Components))
+	tools, knownTools := cdxEvidenceTools(bom.Metadata.Tools, bom.Services)
+	nextID := 0
+	add := func(c *cdxComponent, subject bool) {
+		if c == nil {
+			return
+		}
+		comp, ok := cdxComponentToDomain(*c)
+		if !ok {
+			return
+		}
+		if c.Type != "library" && validCDXComponentType(c.Type) {
+			comp.DeclaredType = c.Type
+		}
+		comp.FirstParty = subject
+		ref := c.BOMRef
+		packageIdentity := !subject || metadataComponentHasIdentity(*c)
+		comp.MetadataSubject = subject && (c.Type == "application" || !packageIdentity && validCDXComponentType(c.Type))
+		if !packageIdentity {
+			if !comp.MetadataSubject {
+				if ref != "" {
+					refs[ref] = ""
+				}
+				return
+			}
+			comp.DependencyRef = ref
+		}
+		canonical := comp.DependencyID()
+		id := canonical
+		// A second node may share a PURL or name@version with the first.
+		// Never collapse its edges into a self-reference.
+		for ids[id] {
+			id = "synapse:node:" + strconv.Itoa(nextID)
+			nextID++
+			comp.DependencyRef = id
+		}
+		ids[id] = true
+		if ref != "" {
+			if _, tool := tools[ref]; tool {
+				tools[ref] = nil
+				id = ""
+			}
+			if _, duplicate := refs[ref]; duplicate {
+				id = ""
+			}
+			refs[ref] = id
+		} else if knownTools && len(bom.Dependencies) != 0 && !comp.MetadataSubject {
+			if _, duplicate := legacy[canonical]; duplicate {
+				id = ""
+			}
+			legacy[canonical] = id
+		}
+		if packageIdentity {
+			doc.Components = append(doc.Components, comp)
+		} else {
+			doc.DeclaredSubject = new(comp)
 		}
 	}
+	subject := &bom.Metadata.Component
+	add(subject, true)
 	for _, c := range bom.Components {
-		if comp, ok := cdxComponentToDomain(c); ok {
-			out = append(out, comp)
-		}
+		add(c, false)
 	}
-	if len(out) == 0 {
+	if len(doc.Components) == 0 {
 		return parsedCycloneDX{}, fmt.Errorf("%w: no named components in the SBOM", shared.ErrValidation)
 	}
-	deps := make([]sbom.Dependency, 0, len(bom.Dependencies))
+	// The upload limit is 32 MiB. A short local reference can expand to a
+	// long PURL each time it is serialized in the normalized result or export.
+	budget := int64(32<<20) - cdxAttributeTools(&doc.SBOM, tools, refs)
+	// Top-level services share the declaration limit with metadata tools.
+	toolBudget := cdxMaxToolsBytes
+	for _, tool := range doc.DeclaredTools {
+		toolBudget -= len(tool.Ref) + len(tool.Type) + len(tool.Name) + len(tool.Group) + len(tool.Version) + len(tool.PURL)
+		if toolBudget < 0 {
+			return parsedCycloneDX{}, fmt.Errorf("%w: referenced CycloneDX tool identities exceed 64 KiB", shared.ErrValidation)
+		}
+	}
+	// Explicit declarations take precedence over a legacy package name.
+	for key, id := range legacy {
+		_, declared := refs[key]
+		_, tool := tools[key]
+		if !declared && !tool {
+			refs[key] = id
+		}
+	}
+	var root string
+	if subject.Type == "application" && strings.TrimSpace(subject.Name) != "" {
+		root = refs[subject.BOMRef]
+	}
+	doc.Dependencies = make([]sbom.Dependency, 0, len(bom.Dependencies))
 	for _, d := range bom.Dependencies {
-		ref := strings.TrimSpace(d.Ref)
+		ref := refs[d.Ref]
 		if ref == "" {
 			continue
 		}
+		budget -= int64(len(ref))
 		dependsOn := make([]string, 0, len(d.DependsOn))
-		for _, dep := range d.DependsOn {
-			if dep = strings.TrimSpace(dep); dep != "" {
-				dependsOn = append(dependsOn, dep)
+		for _, child := range d.DependsOn {
+			if id := refs[child]; id != "" {
+				budget -= int64(len(id))
+				dependsOn = append(dependsOn, id)
 			}
 		}
-		deps = append(deps, sbom.Dependency{Ref: ref, DependsOn: dependsOn})
+		doc.Dependencies = append(doc.Dependencies, sbom.Dependency{Ref: ref, ProjectRoot: ref == root, DependsOn: dependsOn})
 	}
-	return parsedCycloneDX{
-		SpecVersion:      bom.SpecVersion,
-		TargetRef:        bom.Metadata.Component.Name,
-		GeneratorVersion: cdxGeneratorVersion(bom.Metadata.Tools),
-		Components:       out,
-		Dependencies:     deps,
-	}, nil
+	if budget < 0 {
+		return parsedCycloneDX{}, fmt.Errorf("%w: expanded CycloneDX references exceed 32 MiB", shared.ErrValidation)
+	}
+	return doc, nil
+}
+
+func validCDXComponentType(kind string) bool {
+	switch kind {
+	case "application", "framework", "library", "container", "platform", "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model", "data", "cryptographic-asset":
+		return true
+	}
+	return false
+}
+
+// A local identity tool must have one named declaration. External BOM-Links
+// remain valid outside the document and require no local declaration.
+func cdxEvidenceTools(raw json.RawMessage, services []sbom.EvidenceTool) (map[string]*sbom.EvidenceTool, bool) {
+	var tools struct {
+		Components []sbom.EvidenceTool `json:"components"`
+		Services   []sbom.EvidenceTool `json:"services"`
+	}
+	// JSONB may change whitespace. Apply the declaration limit to the compact
+	// object, and do not guess legacy package aliases when its IDs are unknown.
+	known := true
+	if len(raw) > 0 && raw[0] == '{' {
+		if len(raw) > cdxMaxToolsBytes {
+			var compact bytes.Buffer
+			if json.Compact(&compact, raw) == nil {
+				raw = compact.Bytes()
+			}
+		}
+		if len(raw) > cdxMaxToolsBytes || json.Unmarshal(raw, &tools) != nil {
+			tools.Components, tools.Services = nil, nil
+			known = false
+		}
+	}
+	refs := make(map[string]*sbom.EvidenceTool, len(tools.Components)+len(tools.Services)+len(services))
+	add := func(t *sbom.EvidenceTool, valid bool) {
+		if t.Ref == "" {
+			return
+		}
+		if _, duplicate := refs[t.Ref]; duplicate || !valid || strings.TrimSpace(t.Name) == "" {
+			refs[t.Ref] = nil
+			return
+		}
+		refs[t.Ref] = t
+	}
+	for i := range tools.Components {
+		t := &tools.Components[i]
+		add(t, validCDXComponentType(t.Type))
+	}
+	// Reserve service IDs even when no identity credits the service.
+	for _, list := range [][]sbom.EvidenceTool{tools.Services, services} {
+		for i := range list {
+			t := &list[i]
+			add(t, t.Type == "" && t.PURL == "")
+		}
+	}
+	return refs, known
+}
+
+// Resolve exact, document-local IDs before adding legacy dependency aliases.
+// Component links use the same expansion budget as dependency edges.
+func cdxAttributeTools(doc *sbom.SBOM, tools map[string]*sbom.EvidenceTool, refs map[string]string) int64 {
+	var expanded int64
+	attribute := func(ev *sbom.DeclaredEvidence) {
+		if ev == nil {
+			return
+		}
+		for i := range ev.Identity {
+			id := &ev.Identity[i]
+			resolved := id.Tools[:0]
+			for _, ref := range id.Tools {
+				if tool, declared := tools[ref]; declared {
+					if tool == nil {
+						continue
+					}
+					if tool.Ref != "" {
+						doc.DeclaredTools = append(doc.DeclaredTools, *tool)
+						tool.Ref = "" // Already recorded for this document.
+					}
+				} else if node, declared := refs[ref]; declared {
+					if node == "" {
+						continue
+					}
+					if doc.DeclaredToolRefs == nil {
+						doc.DeclaredToolRefs = make(map[string]string)
+					}
+					doc.DeclaredToolRefs[ref] = node
+					expanded += int64(len(node))
+				} else if !strings.HasPrefix(ref, "urn:cdx:") {
+					continue
+				}
+				resolved = append(resolved, ref)
+			}
+			id.Tools = resolved
+		}
+	}
+	if doc.DeclaredSubject != nil {
+		attribute(doc.DeclaredSubject.DeclaredEvidence)
+	}
+	for i := range doc.Components {
+		attribute(doc.Components[i].DeclaredEvidence)
+	}
+	return expanded
 }
 
 func metadataComponentHasIdentity(c cdxComponent) bool {
@@ -294,7 +483,8 @@ func cdxComponentToDomain(c cdxComponent) (sbom.Component, bool) {
 	if c.Group != "" && strings.HasPrefix(c.PURL, "pkg:maven/") {
 		name = c.Group + ":" + c.Name
 	}
-	comp := sbom.Component{Name: name, Version: c.Version, PURL: c.PURL}
+	comp := sbom.Component{Name: name, Version: c.Version, PURL: c.PURL, DeclaredGroup: c.Group}
+	comp.DeclaredEvidence = cdxDeclaredEvidence(c)
 	// Preserve the client's declared supplier (NTIA element, tagged "declared" as it is untrusted client input);
 	// else derive it from the PURL namespace ("derived").
 	comp.Supplier, comp.SupplierSource = sbom.SupplierWithSource(c.Supplier.Name, c.PURL)
@@ -318,6 +508,65 @@ func cdxComponentToDomain(c cdxComponent) (sbom.Component, bool) {
 		comp.LicenseConfidence = "declared"
 	}
 	return comp, true
+}
+
+// CycloneDX 1.5 supplies a single object. 1.6 also accepts an array.
+type cdxIdentities []sbom.IdentityEvidence
+
+func (ids *cdxIdentities) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '{' {
+		var id sbom.IdentityEvidence
+		if err := json.Unmarshal(data, &id); err != nil {
+			return err
+		}
+		*ids = cdxIdentities{id}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]sbom.IdentityEvidence)(ids))
+}
+
+func cdxDeclaredEvidence(c cdxComponent) *sbom.DeclaredEvidence {
+	if len(c.Hashes)+len(c.Evidence.Occurrences)+len(c.Evidence.Identity) == 0 {
+		return nil
+	}
+	var ev sbom.DeclaredEvidence
+	for _, h := range c.Hashes {
+		// Only exact CycloneDX algorithm names and hexadecimal values qualify. The shared gate also accepts SRI.
+		name, digest, ok := sbom.CanonicalHexDigest(h.Alg, h.Content)
+		if ok && cdxHashAlgorithms[name] == h.Alg && strings.EqualFold(h.Content, digest) {
+			ev.Hashes = append(ev.Hashes, sbom.Checksum{Algorithm: name, Value: h.Content})
+		}
+	}
+	seen := map[string]bool{}
+	for _, occ := range c.Evidence.Occurrences {
+		if strings.TrimSpace(occ.Location) != "" && !seen[occ.Location] {
+			seen[occ.Location] = true
+			ev.Locations = append(ev.Locations, occ.Location)
+		}
+	}
+	for _, id := range c.Evidence.Identity {
+		switch id.Field {
+		case "group", "name", "version", "purl", "cpe", "omniborId", "swhid", "swid", "hash":
+		default:
+			continue
+		}
+		if id.Confidence != nil && (*id.Confidence < 0 || *id.Confidence > 1) {
+			id.Confidence = nil
+		}
+		id.Methods = slices.DeleteFunc(id.Methods, func(m sbom.IdentityMethod) bool {
+			switch m.Technique {
+			case "source-code-analysis", "binary-analysis", "manifest-analysis", "ast-fingerprint", "hash-comparison", "instrumentation", "dynamic-analysis", "filename", "attestation", "other":
+				return m.Confidence == nil || *m.Confidence < 0 || *m.Confidence > 1
+			default:
+				return true
+			}
+		})
+		ev.Identity = append(ev.Identity, id)
+	}
+	if len(ev.Hashes)+len(ev.Locations)+len(ev.Identity) == 0 {
+		return nil
+	}
+	return &ev
 }
 
 // cdxMaxToolsBytes bounds the raw metadata.tools value before parsing: a real tools list is a handful of
