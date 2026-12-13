@@ -46,3 +46,16 @@ func TestLocalNoticeEvidenceSurvivesExport(t *testing.T) {
 		t.Fatalf("lost attribution %+v", evidence)
 	}
 }
+
+func TestNoticeExpressionRetainsItsScope(t *testing.T) {
+	for _, expr := range []string{"Apache-2.0 OR MIT", "MIT AND ISC", "GPL-2.0-only WITH Classpath-exception-2.0"} {
+		c := sbom.Component{Licenses: []sbom.License{{SPDXID: expr}}, LicenseEvidence: []sbom.LicenseEvidence{{Expression: expr}}}
+		if choices := cdxLicenses(c); len(choices) != 1 || choices[0].Expression != expr || choices[0].License != nil {
+			t.Fatalf("lost explicit relationship %+v", choices)
+		}
+		c.LicenseEvidence[0].Scope = "lib/*"
+		if choices := cdxLicenses(c); len(choices) != 1 || choices[0].Expression != "" || choices[0].License.Name != expr {
+			t.Fatalf("scoped expression became a package grant %+v", choices)
+		}
+	}
+}

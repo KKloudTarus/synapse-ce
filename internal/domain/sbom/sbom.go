@@ -691,6 +691,11 @@ type LicenseEvidence struct {
 	Source     string
 	Path       string
 	Confidence float64 `json:",omitempty"`
+	Scope      string  `json:",omitempty"`
+	Expression string  `json:",omitempty"`
+	StartLine  int     `json:",omitempty"`
+	EndLine    int     `json:",omitempty"`
+	Ambiguous  bool    `json:",omitempty"`
 }
 
 // License describes a detected license and its policy risk category.
