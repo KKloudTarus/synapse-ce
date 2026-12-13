@@ -118,6 +118,8 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 	}
 
 	if len(lock.Packages) > 0 { // lockfileVersion 2/3 – flat + complete
+		// Bound the initial reservation because install slots can alias the same package.
+		set.comps = make([]sbom.Component, 0, min(len(lock.Packages), 1024))
 		paths := make([]string, 0, len(lock.Packages))
 		for slot := range lock.Packages {
 			paths = append(paths, slot)

@@ -1972,7 +1972,7 @@ func indexComponentDependencies(doc *sbom.SBOM) map[string]componentDependency {
 	}
 	index := make(map[string]componentDependency, len(doc.Components))
 	for _, c := range doc.Components {
-		index[sbom.ComponentID(c.Name, c.Version, c.PURL)] = componentDependency{}
+		index[c.DependencyID()] = componentDependency{}
 	}
 	for _, d := range doc.Dependencies {
 		parent, isComponent := index[d.Ref]
@@ -2002,7 +2002,7 @@ func componentDependencyEvidence(dependencies map[string]componentDependency, co
 			return "PACKAGED_JAR", "CONFIRMED_PACKAGED"
 		}
 	}
-	dependency := dependencies[sbom.ComponentID(component.Name, component.Version, component.PURL)]
+	dependency := dependencies[component.DependencyID()]
 	if dependency.hasComponentParent && !dependency.projectDeclared {
 		return "RESOLVED_TRANSITIVE", "CONFIRMED_DEPENDENCY"
 	}
@@ -2824,16 +2824,8 @@ func (s *Service) loadImportedSBOM(ctx context.Context, engagementID shared.ID, 
 	if strings.TrimSpace(target) == "" {
 		target = importedsbom.DefaultFilename
 	}
-	doc := &sbom.SBOM{
-		ID:               record.ID,
-		TargetRef:        target,
-		Source:           "imported-cyclonedx",
-		GeneratorVersion: parsed.GeneratorVersion,
-		Components:       parsed.Components,
-		Dependencies:     parsed.Dependencies,
-		Raw:              append([]byte(nil), record.RawJSON...),
-		Audit:            shared.Audit{CreatedAt: record.CreatedAt, UpdatedAt: record.CreatedAt},
-	}
+	doc := parsed.document(target, record.CreatedAt, record.RawJSON)
+	doc.ID = record.ID
 	return record, doc, true, nil
 }
 
