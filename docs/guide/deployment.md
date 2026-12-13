@@ -346,6 +346,19 @@ Rollback runs backwards and never enables the legacy and control owners together
 
 ### Native package role on install and upgrade
 
+Older worker packages disable all three units during an upgrade. Their removal hook runs before
+the new package can recover the previous choices. For the first upgrade from an affected version,
+plan downtime and run the following command as root from the new checkout. Supply the verified
+local DEB or RPM file.
+
+```sh
+sh packaging/scripts/upgrade-worker-package.sh /path/to/verified/synapse-worker.deb
+```
+
+The command records which units are enabled before invoking the package manager and restores
+lost enablement. Check each unit's running state separately and start the services you need.
+Use the normal package manager for clean installs and later upgrades.
+
 The native package is the execution artifact. Its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
 `SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. The file is
 `config|noreplace`: rpm and dpkg keep a `worker.env` the operator edited and replace one that was never edited.

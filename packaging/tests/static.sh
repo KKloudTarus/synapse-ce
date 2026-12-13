@@ -6,6 +6,8 @@ cd -- "$root"
 
 bash -n packaging/scripts/build-worker-package.sh packaging/scripts/render-worker-runtime-env.sh
 sh -n packaging/scripts/worker-preinstall.sh packaging/scripts/worker-preremove.sh packaging/scripts/worker-postremove.sh
+sh packaging/tests/worker-removal.sh
+sh packaging/tests/worker-upgrade.sh
 grep -Fq 'install -d -o root -g root -m 0755 /run/netns' packaging/scripts/worker-preinstall.sh
 
 grep -Fq 'User=synapse-worker' packaging/systemd/synapse-worker.service
