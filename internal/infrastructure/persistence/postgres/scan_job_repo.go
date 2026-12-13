@@ -39,6 +39,58 @@ const (
 func NewScanJobStore(pool *pgxpool.Pool) *ScanJobStore { return &ScanJobStore{pool: pool} }
 
 var _ ports.ScanJobStore = (*ScanJobStore)(nil)
+var _ ports.HostScanReader = (*ScanJobStore)(nil)
+
+// LatestHostScans reads the active queue once for the fleet. The queue generates its own
+// ID, so the scan identity comes from job.id. Retry can refund attempts but keeps the fence.
+func (r *ScanJobStore) LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*ports.HostScan, error) {
+	out := make(map[shared.ID]*ports.HostScan, len(engagementIDs))
+	err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `WITH latest AS MATERIALIZED (
+			SELECT e.id AS engagement_id, j.*
+			FROM engagements e
+			CROSS JOIN LATERAL (
+				SELECT id,status,stage,error,started_at,finished_at
+				FROM scan_jobs WHERE engagement_id=e.id
+				ORDER BY started_at DESC,id DESC LIMIT 1
+			) j
+			WHERE e.tenant_id=$1 AND e.host_asset_id IS NOT NULL AND e.id=ANY($2::text[])
+		), active AS MATERIALIZED (
+			-- Only job.id is read. Its key and generated hex value are ASCII.
+			-- LATIN1 maps every nonzero byte, even in a damaged UTF-8 payload.
+			SELECT CASE WHEN position(decode('00','hex') IN payload)>0 THEN NULL
+					WHEN pg_input_is_valid(convert_from(payload,'LATIN1'),'jsonb')
+					THEN convert_from(payload,'LATIN1')::jsonb #>> '{job,id}' END AS scan_id,
+				CASE WHEN status='claimed' AND claimed_until>statement_timestamp()
+						THEN CASE WHEN claim_fence>1 THEN 'reclaimed' ELSE 'claimed' END
+					WHEN status='claimed' OR attempts>0 OR claim_fence>0 THEN 'retry'
+					ELSE 'queued' END AS queue_state
+			FROM jobs
+			WHERE tenant_id=$1 AND kind='sca' AND status IN ('queued','claimed')
+				AND EXISTS (SELECT 1 FROM latest WHERE status='running')
+		)
+		SELECT l.engagement_id,l.id,l.status,l.stage,COALESCE(l.error,''),l.started_at,l.finished_at,
+			CASE WHEN l.status='running' THEN COALESCE(a.queue_state,'unavailable') ELSE '' END
+		FROM latest l LEFT JOIN active a ON l.status='running' AND a.scan_id=l.id`, tenantID.String(), idsToStrings(engagementIDs))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id shared.ID
+			var scan ports.HostScan
+			if err := rows.Scan(&id, &scan.ID, &scan.Status, &scan.Stage, &scan.Error, &scan.StartedAt, &scan.FinishedAt, &scan.QueueState); err != nil {
+				return err
+			}
+			out[id] = &scan
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read latest host scans: %w", err)
+	}
+	return out, nil
+}
 
 func (r *ScanJobStore) CreateRunning(ctx context.Context, j ports.ScanJob) error {
 	if err := validatePostgresScanJobPurpose(j.Purpose); err != nil {

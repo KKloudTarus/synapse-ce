@@ -44,10 +44,12 @@ import { mapFinding } from './findings'
 
 function mapHostScan(raw: any): HostScan | null {
   if (!raw) return null
+  const { status, queue_state: queueState } = raw
   return {
     jobId: raw.job_id ?? '',
-    status: (raw.status ?? 'running') as HostScan['status'],
-    stage: raw.stage ?? '',
+    status: status === 'running' || status === 'succeeded' || status === 'failed' ? status : 'unavailable',
+    queueState: queueState === undefined || queueState === 'queued' || queueState === 'retry' || queueState === 'claimed' || queueState === 'reclaimed' ? queueState : 'unavailable',
+    stage: typeof raw.stage === 'string' ? raw.stage.trim() : '',
     error: raw.error ?? '',
     startedAt: raw.started_at ?? null,
     finishedAt: raw.finished_at ?? null,

@@ -1,12 +1,17 @@
 import { Pill, cn } from '../ui'
 
 /** Every scan state a host or engagement row can be in. Workflow, not risk. */
-export type ScanState = 'none' | 'unrecorded' | 'pending' | 'running' | 'succeeded' | 'failed'
+export type ScanState = 'none' | 'unrecorded' | 'pending' | 'queued' | 'retry' | 'starting' | 'reclaimed' | 'running' | 'succeeded' | 'failed' | 'unavailable'
 
 export const SCAN_STATE_LABEL: Record<ScanState, string> = {
   none: 'No package inventory',
   unrecorded: 'Packages not recorded',
   pending: 'Scan pending',
+  queued: 'Waiting for worker',
+  retry: 'Retry queued',
+  starting: 'Starting scan',
+  reclaimed: 'Retry claimed',
+  unavailable: 'Status unavailable',
   running: 'Scanning',
   succeeded: 'Scanned',
   failed: 'Scan failed',
@@ -17,6 +22,11 @@ const SCAN_STATE_CLASS: Record<ScanState, string> = {
   none: 'bg-secondary text-tertiary',
   unrecorded: 'bg-warning-primary text-warning-primary',
   pending: 'bg-secondary text-secondary',
+  queued: 'bg-secondary text-secondary',
+  retry: 'bg-secondary text-secondary',
+  starting: 'bg-brand-primary text-brand-secondary',
+  reclaimed: 'bg-brand-primary text-brand-secondary',
+  unavailable: 'bg-secondary text-tertiary',
   running: 'bg-brand-primary text-brand-secondary',
   succeeded: 'bg-success-primary text-success-primary',
   failed: 'bg-error-primary text-error-primary',

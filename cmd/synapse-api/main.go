@@ -3283,6 +3283,11 @@ func main() {
 			if summaries, ok := findingRepo.(ports.FindingSummaryReader); ok {
 				hvSvc.SetFindingSummaries(summaries)
 			}
+			if toolExecution == config.ToolExecutionDispatchOnly || scaWorker != nil {
+				if reader, ok := scanJobStore.(ports.HostScanReader); ok {
+					hvSvc.SetQueuedScans(reader)
+				}
+			}
 			hiSvc.SetVulnerabilityRecorder(hvSvc)
 			router.SetHostVulnerabilities(hvSvc)
 			router.SetFleetHostInventory(hiSvc)

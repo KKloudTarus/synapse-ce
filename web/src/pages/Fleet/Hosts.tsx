@@ -73,7 +73,7 @@ const COLUMNS: Column<HostRow>[] = [
       return (
         <span
           className={cn('font-mono text-sm tabular-nums', n ? 'text-secondary' : 'text-quaternary')}
-          title={degraded ? 'A package database on this host could not be read; the list is incomplete.' : r.packages ? 'Recorded and scanned' : n ? 'Reported by the agent, not recorded' : 'The agent sent no package list'}
+          title={degraded ? 'A package database on this host could not be read; the list is incomplete.' : r.packages ? 'Package inventory recorded' : n ? 'Reported by the agent, not recorded' : 'The agent sent no package list'}
         >
           {n ? n.toLocaleString() : 'none'}{degraded ? <span className="text-warning-primary"> ·incomplete</span> : null}
         </span>

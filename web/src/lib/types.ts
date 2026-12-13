@@ -2281,7 +2281,8 @@ export interface FleetAgentRow {
 // internal/adapter/httpapi/host_vulnerability_handler.go.
 export interface HostScan {
   jobId: string
-  status: 'running' | 'succeeded' | 'failed'
+  status: 'running' | 'succeeded' | 'failed' | 'unavailable'
+  queueState?: 'queued' | 'retry' | 'claimed' | 'reclaimed' | 'unavailable'
   stage: string
   error: string
   startedAt: string | null
