@@ -90,17 +90,15 @@ func parseDpkgFragments(ctx context.Context, rootfsDir, namespace, tag string, e
 			} else {
 				invalid = true
 			}
-			// A status.d fragment usually omits Status entirely, so the installed state is assumed.
-			// A fragment that WRITES the field has to write a readable one: dpkg's status is three
-			// words (want, error flag, state), and only "install ok installed" yields a component.
-			// An empty or malformed value would otherwise be dropped by dpkgExtract and leave no
-			// trace, which reports an unassessed package as an absent one.
-			if _, exists := fields["Status"]; !exists {
-				fields["Status"] = "install ok installed"
-			} else if len(strings.Fields(cleanField(fields["Status"]))) != 3 {
-				invalid = true
+			// Only an omitted Status implies installation in a distroless fragment.
+			state := "installed"
+			if status, exists := fields["Status"]; exists {
+				state = dpkgState(status)
+				if state == "" {
+					invalid = true
+				}
 			}
-			return dpkgExtract(fields)
+			return dpkgPackage(fields, state)
 		}
 		location := filepath.Join(rootfsDir, dpkgStatusDir, entry.Name())
 		components, err := parseOSDBReader(ctx, bytes.NewReader(data), location, dpkgFieldKeys, extract, "deb", namespace, tag)

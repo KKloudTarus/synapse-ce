@@ -45,8 +45,10 @@ func Collect(ctx context.Context, root string) (hostinventory.HostInventory, err
 	inv.Facts = collectFacts(root, &inv)
 
 	res, err := ospkg.New().Catalog(ctx, root)
-	if err != nil {
-		return hostinventory.HostInventory{}, fmt.Errorf("hostinv: catalog packages: %w", err) // context cancellation only
+	if errors.Is(err, ospkg.ErrInvalidDpkgStatus) {
+		inv.AddIssue(hostinventory.CoverageUnreadableDB, err.Error())
+	} else if err != nil {
+		return hostinventory.HostInventory{}, fmt.Errorf("hostinv: catalog packages: %w", err)
 	}
 	inv.Packages = res.Components
 	addPackageCoverage(root, &inv)
