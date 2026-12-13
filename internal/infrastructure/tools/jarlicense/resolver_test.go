@@ -131,14 +131,38 @@ func TestResolveLeavesSingleLicenseAlone(t *testing.T) {
 	}
 }
 
+func TestJARNoticeKeepsScopedGrants(t *testing.T) {
+	dir := t.TempDir()
+	writeJAR(t, dir, "blue.jar", map[string]string{
+		"META-INF/maven/org.example/blue/pom.properties": pomProps("org.example", "blue", "1.0"),
+		"META-INF/LICENSE": "Files: lib/core.java\nSPDX-License-Identifier: MIT\nFiles: helpers/*\nSPDX-License-Identifier: Apache-2.0\n",
+	})
+	cs := []sbom.Component{{Name: "blue", Version: "1.0", PURL: "pkg:maven/org.example/blue@1.0"}}
+	n := New().Resolve(t.Context(), dir, cs)
+	c := cs[0]
+	if n != 1 || len(c.Licenses) != 2 || len(c.LicenseEvidence) != 2 || c.LicenseConfidence != "review" {
+		t.Fatalf("lost compound notice %+v", c)
+	}
+	want := map[string]string{"lib/core.java": "MIT", "helpers/*": "Apache-2.0"}
+	for _, e := range c.LicenseEvidence {
+		if e.Path != "blue.jar!META-INF/LICENSE" || e.Value != want[e.Scope] || e.Expression != "" || e.StartLine == 0 || e.EndLine < e.StartLine {
+			t.Fatalf("grant attribution %+v", e)
+		}
+		delete(want, e.Scope)
+	}
+	if len(want) != 0 {
+		t.Fatal(want)
+	}
+}
+
 func TestResolveFromJARLicenseText(t *testing.T) {
 	dir := t.TempDir()
 	writeJAR(t, dir, "grpc-core-1.62.2.jar", map[string]string{
 		"META-INF/maven/io.grpc/grpc-core/pom.properties": pomProps("io.grpc", "grpc-core", "1.62.2"),
 		"META-INF/LICENSE": mitText,
 	})
-	// Component has no license and even a mis-derived group — matched by artifact@version.
-	comps := []sbom.Component{{Name: "grpc-core", Version: "1.62.2", PURL: "pkg:maven/io.grpc.internal/grpc-core@1.62.2"}}
+	// The group is part of the Maven identity.
+	comps := []sbom.Component{{Name: "grpc-core", Version: "1.62.2", PURL: "pkg:maven/io.grpc/grpc-core@1.62.2"}}
 	if n := New().Resolve(context.Background(), dir, comps); n != 1 {
 		t.Fatalf("resolved = %d, want 1", n)
 	}
@@ -194,5 +218,96 @@ func TestResolveNestedSpringBootJAR(t *testing.T) {
 	}
 	if len(comps[0].Licenses) == 0 || comps[0].Licenses[0].SPDXID != "MIT" {
 		t.Fatalf("nested license = %+v, want MIT", comps[0].Licenses)
+	}
+}
+
+func TestResolveBindsGroupAndVersion(t *testing.T) {
+	dir := t.TempDir()
+	for _, group := range []string{"org.good", "org.other"} {
+		base := "META-INF/maven/" + group + "/blue/"
+		writeJAR(t, dir, group+".jar", map[string]string{base + "pom.properties": pomProps(group, "blue", "1.0"), base + "pom.xml": pomXML("MIT")})
+	}
+	comps := []sbom.Component{
+		{Name: "blue", Version: "1.0", PURL: "pkg:maven/org.missing/blue@1.0"},
+		{Name: "blue", Version: "1.0", PURL: "pkg:npm/blue@1.0"},
+		{Name: "blue", Version: "1.0"},
+		{Name: "org.good:blue", Version: "2.0"},
+		{Name: "org.good:blue", Version: "1.0", PURL: "pkg:maven/org.good/blue@1.0"},
+	}
+	if n := New().Resolve(context.Background(), dir, comps); n != 1 {
+		t.Fatalf("resolved %d: %+v", n, comps)
+	}
+	for _, c := range comps[:4] {
+		if len(c.Licenses) > 0 {
+			t.Errorf("mismatched license: %+v", c)
+		}
+	}
+	c := comps[4]
+	if len(c.LicenseEvidence) != 1 || c.LicenseEvidence[0].Path != "org.good.jar!META-INF/maven/org.good/blue/pom.xml" || c.LicenseEvidence[0].Value != "MIT" {
+		t.Errorf("evidence = %+v", c)
+	}
+}
+
+func readTestJAR(t *testing.T, entries map[string]string) (sbom.Component, error) {
+	t.Helper()
+	dir := t.TempDir()
+	writeJAR(t, dir, "blue.jar", entries)
+	z, err := zip.OpenReader(filepath.Join(dir, "blue.jar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = z.Close() }()
+	return Read(t.Context(), &z.Reader, "blue.jar")
+}
+
+func TestReadBundleLicenseAlongsidePOM(t *testing.T) {
+	const linked = `MIT;link="https://example.org/a"`
+	for _, tc := range []struct {
+		name, bundle, confidence string
+		wantLicenses             int
+	}{
+		{"matching link", linked, "declared", 1},
+		{"comma in link", `MIT;link="https://example.org/a,b"`, "declared", 1},
+		{"additional clause", linked + ",GPL-3.0-only", "review", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := readTestJAR(t, map[string]string{
+				"META-INF/maven/org.example/blue/pom.xml": "<project><parent><groupId>org.example</groupId><version>1.2</version></parent><artifactId>blue</artifactId><licenses><license><name>MIT</name></license></licenses></project>",
+				"META-INF/MANIFEST.MF":                    "Bundle-License: " + tc.bundle + "\r\n",
+			})
+			if err != nil || c.PURL != "pkg:maven/org.example/blue@1.2" {
+				t.Fatalf("inherited coordinates = %q, error = %v", c.PURL, err)
+			}
+			if c.LicenseConfidence != tc.confidence || len(c.Licenses) != tc.wantLicenses || len(c.LicenseEvidence) != 2 || c.LicenseEvidence[0].Value != "MIT" {
+				t.Fatalf("declarations = %+v", c)
+			}
+			if e := c.LicenseEvidence[1]; e.Path != "blue.jar!META-INF/MANIFEST.MF" || e.Value != tc.bundle || e.Ambiguous != (tc.confidence == "review") {
+				t.Fatalf("bundle evidence = %+v", e)
+			}
+		})
+	}
+}
+
+func TestReadRejectsRepeatedPOMCoordinates(t *testing.T) {
+	const group = "<groupId>org.example</groupId>"
+	const artifact = "<artifactId>blue</artifactId>"
+	const version = "<version>1.2</version>"
+	for _, tc := range []struct{ name, coordinates string }{
+		{"version", group + artifact + "<version>2.0</version>" + version},
+		{"group", "<groupId>other</groupId>" + group + artifact + version},
+		{"artifact", group + "<artifactId>other</artifactId>" + artifact + version},
+		{"parent version", artifact + "<parent>" + group + "<version>2.0</version>" + version + "</parent>"},
+		{"parent group", artifact + "<parent><groupId>other</groupId>" + group + version + "</parent>"},
+		{"parent artifact", artifact + "<parent>" + group + "<artifactId>a</artifactId><artifactId>b</artifactId>" + version + "</parent>"},
+		{"two parents", artifact + "<parent>" + group + "</parent><parent>" + version + "</parent>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := readTestJAR(t, map[string]string{
+				"META-INF/maven/org.example/blue/pom.xml": "<project>" + tc.coordinates + "<licenses><license><name>MIT</name></license></licenses></project>",
+			})
+			if err != errIdentity || c.PURL != "" || len(c.Licenses) != 0 {
+				t.Fatalf("ambiguous identity resolved to %+v, error = %v", c, err)
+			}
+		})
 	}
 }

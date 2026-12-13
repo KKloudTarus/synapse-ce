@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -36,7 +37,7 @@ const (
 	// 0.12.0: GitHub Actions `uses:` references in workflows and composite actions are components (#1665). A
 	// cached SBOM would not carry them.
 	// 0.13.0: retain Go requirement provenance and the root module graph status.
-	ownsbomVersion = "ownsbom/0.19.0"
+	ownsbomVersion = "ownsbom/0.20.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -100,9 +101,10 @@ type Registry struct {
 }
 
 var (
-	_ ports.SBOMGenerator        = (*Registry)(nil)
-	_ ports.SBOMWarningReporter  = (*Registry)(nil)
-	_ ports.SBOMProducerIdentity = (*Registry)(nil)
+	_ ports.RootFSManifestGenerator = (*Registry)(nil)
+	_ ports.SBOMGenerator           = (*Registry)(nil)
+	_ ports.SBOMWarningReporter     = (*Registry)(nil)
+	_ ports.SBOMProducerIdentity    = (*Registry)(nil)
 )
 
 // SBOMProducerIdentity identifies the registry, but Maven resolution can depend on external state. A tree with
@@ -112,8 +114,10 @@ var (
 func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string, bool, error) {
 	cacheable := true
 	var unreadable ports.UnreadablePaths
-	err := r.walkManifests(ctx, dir, &unreadable, true, func(path string, _ EcosystemParser) error {
-		if strings.EqualFold(filepath.Base(path), "pom.xml") {
+	err := r.walkManifests(ctx, dir, &unreadable, true, func(path string, parser EcosystemParser) error {
+		// Package warnings describe skipped inputs and are not persisted in the cache.
+		_, archive := parser.(packaged)
+		if archive || strings.EqualFold(filepath.Base(path), "pom.xml") {
 			cacheable = false
 			return fs.SkipAll
 		}
@@ -195,7 +199,8 @@ func DefaultRegistryWith(opts RegistryOptions) (*Registry, error) {
 	}
 	reg, err := New(GoMod{}, NPM{}, Yarn{}, Pnpm{}, Bun{}, PyPI{}, Poetry{}, Pipfile{}, UV{}, Cargo{},
 		Maven{Fetcher: opts.MavenPOMFetcher, Build: build}, Gradle{}, GradleLockfile{}, BuildGradle{}, Gem{}, Composer{}, NuGet{},
-		NuGetAssets{}, Swift{}, Dart{}, Elixir{}, Conda{}, Renv{}, Julia{}, Conan{}, GitHubActions{})
+		NuGetAssets{}, Swift{}, Dart{}, Elixir{}, Conda{}, Renv{}, Julia{}, Conan{}, GitHubActions{},
+		packaged("npm"), packaged("pypi"), packaged("maven"))
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +216,17 @@ func (r *Registry) MarkerEcosystems() map[string]string {
 		out[marker] = parser.Ecosystem()
 	}
 	return out
+}
+
+// GenerateRootFSManifests leaves installed packages and archives to the
+// image cataloger. A separate release scan uses the full registry.
+func (r *Registry) GenerateRootFSManifests(ctx context.Context, root string) (*sbom.SBOM, error) {
+	manifests := *r
+	manifests.byPath = slices.DeleteFunc(slices.Clone(r.byPath), func(parser EcosystemParser) bool {
+		_, release := parser.(packaged)
+		return release
+	})
+	return manifests.Generate(ctx, root)
 }
 
 // Generate walks the target directory, parses every recognized manifest with its EcosystemParser, and
@@ -251,8 +267,11 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			unreadable.Add(relToTarget(targetRef, path))
 			return nil
 		}
+		if _, archive := parser.(packaged); !archive {
+			content = decodeManifestText(content)
+		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: decodeManifestText(content), Root: targetRef, workspaces: workspaces})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -375,6 +394,9 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 			return nil
 		}
 		if fi.Size() > maxManifestBytes {
+			if _, archive := parser.(packaged); archive {
+				return skipped(path)
+			}
 			return fmt.Errorf("%w: manifest %s is %d bytes (> %d cap)", shared.ErrValidation, ports.DisplayPath(relToTarget(targetRef, path)), fi.Size(), maxManifestBytes)
 		}
 		if manifests++; manifests > maxManifests {

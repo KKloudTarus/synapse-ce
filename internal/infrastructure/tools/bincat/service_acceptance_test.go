@@ -126,6 +126,34 @@ func TestServiceInstalledCatalogBoundsAcceptance(t *testing.T) {
 	}
 }
 
+func TestImageManifestPassHonorsInstalledBounds(t *testing.T) {
+	for _, prefix := range []string{"", "site-packages"} {
+		for _, bound := range []string{"files", "components"} {
+			t.Run(filepath.Join(prefix, bound), func(t *testing.T) {
+				root := t.TempDir()
+				for _, name := range []string{"alpha", "beta"} {
+					d := filepath.Join(root, prefix, name+"-1.0.dist-info")
+					if err := os.MkdirAll(d, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(d, "METADATA"), []byte("Name: "+name+"\nVersion: 1.0\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if bound == "files" {
+					withBounds(t, 1, 100)
+				} else {
+					withBounds(t, 100, 1)
+				}
+				got := catalogAcceptanceScan(t, root)
+				if got.SBOM == nil || len(got.SBOM.Components) != 1 || got.SBOM.Components[0].Name != "alpha" || got.Completeness.Confident {
+					t.Fatal("installed limit was lost", got.SBOM)
+				}
+			})
+		}
+	}
+}
+
 func TestServiceInstalledCatalogUnreadableAcceptance(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX mode bits cannot stage read denial on Windows")

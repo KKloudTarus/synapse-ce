@@ -91,7 +91,7 @@ func (n *producerNotes) lines() []string {
 	defer n.mu.Unlock()
 	out := append([]string(nil), n.list...)
 	if n.dropped > 0 {
-		out = append(out, fmt.Sprintf("%d further Maven resolution notes were not listed", n.dropped))
+		out = append(out, fmt.Sprintf("%d further inventory notes were not listed", n.dropped))
 	}
 	return out
 }

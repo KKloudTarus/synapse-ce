@@ -386,7 +386,8 @@ func ComputeLicenseCoverage(comps []Component) LicenseCoverage {
 	}
 	if c.Total > 0 {
 		c.Pct = float64(c.Detected) / float64(c.Total) * 100
-	} else {
+	} else if len(comps) > 0 {
+		// Only first-party components were found. An empty inventory proves no coverage.
 		c.Pct = 100
 	}
 	return c

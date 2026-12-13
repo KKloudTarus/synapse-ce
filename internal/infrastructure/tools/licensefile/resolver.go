@@ -201,7 +201,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 				continue
 			}
 			for _, g := range grants {
-				recordGrant(c, rel, g)
+				g.Record(c, rel)
 			}
 			if missing && len(c.Licenses) > 0 {
 				assigned[i] = true
@@ -219,6 +219,8 @@ func allowNameMatch(c *sbom.Component) bool {
 	switch kind {
 	case "pkg:golang", "pkg:apk", "pkg:rpm", "pkg:deb":
 		return false
+	case "pkg:pypi", "pkg:maven", "pkg:npm":
+		return len(c.NPMInstallPaths) > 0 || c.UnknownReason == ""
 	}
 	return true
 }
@@ -245,37 +247,6 @@ func installedManifest(root *os.Root, file string, c *sbom.Component) bool {
 		c.DeclareLicense(sbom.LicenseSourceManifest, file, value)
 	}
 	return true
-}
-
-func recordGrant(c *sbom.Component, rel string, g licensetext.Grant) {
-	c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{
-		Value: g.SPDXID, Source: sbom.LicenseSourceLicenseFile, Path: rel, Confidence: g.Confidence,
-		Scope: g.Scope, Expression: g.Expression, StartLine: g.StartLine, EndLine: g.EndLine, Ambiguous: g.Ambiguous,
-	})
-	if strings.EqualFold(path.Ext(rel), ".docs") {
-		return
-	}
-	id := g.SPDXID
-	if g.Expression != "" {
-		id = g.Expression
-	}
-	if !slices.ContainsFunc(c.Licenses, func(l sbom.License) bool { return l.SPDXID == id || l.Name == id }) {
-		c.Licenses = append(c.Licenses, sbom.License{SPDXID: id, Name: id})
-	}
-	if c.LicenseSource == "" {
-		c.LicenseSource = sbom.LicenseSourceLicenseFile
-	}
-	if c.LicenseConfidencePct == 0 {
-		c.LicenseConfidencePct = g.Confidence
-		if c.LicenseConfidence != "review" {
-			c.LicenseConfidence = "declared"
-		}
-	}
-	c.LicenseConfidencePct = min(c.LicenseConfidencePct, g.Confidence)
-	if len(c.Licenses) > 1 || g.Ambiguous || g.Scope != "" {
-		c.LicenseConfidence = "review"
-	}
-	c.UnknownReason = ""
 }
 
 // matchComponents maps a license file (path relative to the workspace) to component

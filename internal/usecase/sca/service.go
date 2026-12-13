@@ -3799,7 +3799,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if doc != nil && doc.Source == "ownsbom" && ws.RootFS != "" && ws.RootFS != ws.Dir {
 		before := countComponents(doc)
 		step = trace.start(stageSBOM, "rootfs-manifest-catalog", "ownsbom-rootfs", "Catalog image rootfs manifests", map[string]int{"components": before})
-		if rootDoc, rerr := s.sbomGen.Generate(ctx, ws.RootFS); rerr != nil {
+		generate := s.sbomGen.Generate
+		if manifests, ok := s.sbomGen.(ports.RootFSManifestGenerator); ok && s.instCataloger != nil {
+			generate = manifests.GenerateRootFSManifests
+		}
+		if rootDoc, rerr := generate(ctx, ws.RootFS); rerr != nil {
 			trace.fail(step, rerr)
 			inventoryPassIncomplete = true
 		} else if rootDoc != nil {
