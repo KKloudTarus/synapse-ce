@@ -1716,7 +1716,8 @@ func countComponents(doc *sbom.SBOM) int {
 
 // mergeComponents adds owned rootfs-cataloged components (OS packages from dpkg/apk, plus installed Go/Python
 // packages) not already present, so owned cataloging fills the gap under the owned producer WITHOUT
-// duplicating what the generator already cataloged from the image. The dedup key is PURL-type + lowercased
+// duplicating what the generator already cataloged from the image. Go uses its case-sensitive PURL.
+// For other packages the dedup key is PURL-type + lowercased
 // name@version + arch: including the type prevents a same name@version component in a DIFFERENT ecosystem
 // (which a hostile image could plant) from masking another's advisories, and including the arch keeps a
 // multiarch pair (libc6:amd64 + :i386, same version) distinct – while still matching the generator's own
@@ -1726,7 +1727,11 @@ func mergeComponents(doc *sbom.SBOM, extra []sbom.Component) int {
 		return 0
 	}
 	key := func(c sbom.Component) string {
-		return purlType(c.PURL) + "|" + strings.ToLower(c.Name) + "@" + c.Version + "|" + purlArch(c.PURL)
+		kind := purlType(c.PURL)
+		if kind == "golang" {
+			return c.PURL
+		}
+		return kind + "|" + strings.ToLower(c.Name) + "@" + c.Version + "|" + purlArch(c.PURL)
 	}
 	type originEvidence struct {
 		verified   sbom.Component
@@ -1758,6 +1763,14 @@ func mergeComponents(doc *sbom.SBOM, extra []sbom.Component) int {
 		if indices, exists := have[k]; exists {
 			admitted := false
 			for _, i := range indices {
+				dst := &doc.Components[i]
+				if len(c.GoBinaryOccurrences) > 0 && purlType(c.PURL) == "golang" && dst.DeclaredEvidence == nil && c.DeclaredEvidence == nil {
+					// Locations can coincide only after rebasing. Collapse them with the layer join.
+					dst.GoBinaryOccurrences = append(dst.GoBinaryOccurrences, c.GoBinaryOccurrences...)
+					if dst.Location == "" && dst.LayerID == "" {
+						dst.Location = c.Location
+					}
+				}
 				if evidence.hasSigned && evidence.hasUnknown {
 					// Two installed RPM headers claim the same package identity but
 					// only one proves base origin. Neither may borrow its proof.
@@ -4083,6 +4096,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// Mark the project's own modules first-party, so advisories matched
 	// against their unresolvable versions become historical, not actionable.
 	sbom.ClassifyFirstParty(doc.Components, ws.LocalModules)
+	// Finalize image paths before a partial result or a license audit can retain the extraction root.
+	stampOwnedLayerIDs(ws, doc)
 	attempt.SBOM = doc
 	attempt.Completeness = computeCompleteness(doc, lockfiles, unresolvedEco)
 	if sbomGenErr != nil {
@@ -4436,7 +4451,6 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	}
 	// Container-image layer attribution (Epic D): join each vuln to the layer that introduced
 	// its component, and classify base vs application layers. No-op for non-image scans.
-	stampOwnedLayerIDs(ws, doc)
 	attributeImageLayers(result.Image, doc, result.Vulnerabilities)
 	// Capture the OS distribution from the SBOM's OS-package PURLs and flag it if End-of-Life
 	// (no security updates) as of the scan time – a posture signal for container/host scans (Epic E).
@@ -6447,12 +6461,19 @@ func unresolvedRemediation(unresolvedEco []string) string {
 // internally), one with no Location, one whose Location is not under the rootfs, or one whose file is unmapped
 // is left unchanged, so this only fills the gap the owned path leaves and never overrides a stronger source.
 func stampOwnedLayerIDs(ws *ports.Workspace, doc *sbom.SBOM) {
-	if ws == nil || doc == nil || ws.RootFS == "" || len(ws.RootFSLayers) == 0 {
+	if ws == nil || doc == nil || ws.RootFS == "" {
 		return
+	}
+	if ws.Image != nil && doc.TargetRef == ws.Dir {
+		doc.TargetRef = ws.Image.Reference
 	}
 	prefix := ws.RootFS + string(os.PathSeparator)
 	for i := range doc.Components {
 		c := &doc.Components[i]
+		if len(c.GoBinaryOccurrences) > 0 {
+			stampGoBinaryLocations(c, prefix, ws.RootFSLayers)
+			continue
+		}
 		if c.LayerID != "" || c.Location == "" || !strings.HasPrefix(c.Location, prefix) {
 			continue
 		}
@@ -6460,6 +6481,46 @@ func stampOwnedLayerIDs(ws *ports.Workspace, doc *sbom.SBOM) {
 			c.LayerID = id
 		}
 	}
+}
+
+// Only observed files join to layers. The extractor can retain keys for deleted files.
+func stampGoBinaryLocations(c *sbom.Component, prefix string, layers map[string]string) {
+	imagePath := func(location string) string {
+		if rel, ok := strings.CutPrefix(location, prefix); ok {
+			return "/" + filepath.ToSlash(rel)
+		}
+		return location
+	}
+	if rel, ok := strings.CutPrefix(c.Location, prefix); ok && c.LayerID == "" {
+		c.LayerID = layers[filepath.ToSlash(rel)]
+	}
+	c.Location = imagePath(c.Location)
+	paths := make([]string, 0, len(c.Locations)+1+len(c.GoBinaryOccurrences))
+	if c.Location != "" {
+		paths = append(paths, c.Location)
+	}
+	for _, loc := range c.Locations {
+		if loc != "" {
+			paths = append(paths, imagePath(loc))
+		}
+	}
+	for i := range c.GoBinaryOccurrences {
+		file := &c.GoBinaryOccurrences[i]
+		if rel, ok := strings.CutPrefix(file.Location, prefix); ok {
+			rel = filepath.ToSlash(rel)
+			file.Location = "/" + rel
+			file.LayerID = layers[rel]
+		}
+		paths = append(paths, file.Location)
+	}
+	slices.Sort(paths)
+	c.Locations = slices.Compact(paths)
+	slices.SortStableFunc(c.GoBinaryOccurrences, func(a, b sbom.GoBinaryOccurrence) int {
+		return strings.Compare(a.Location, b.Location)
+	})
+	c.GoBinaryOccurrences = slices.CompactFunc(c.GoBinaryOccurrences, func(a, b sbom.GoBinaryOccurrence) bool {
+		return a.Location == b.Location
+	})
 }
 
 func attributeImageLayers(img *sbom.ImageInfo, doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {

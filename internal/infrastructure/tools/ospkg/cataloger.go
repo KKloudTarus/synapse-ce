@@ -108,7 +108,7 @@ func (Cataloger) Catalog(ctx context.Context, rootfsDir string) (ports.OSPackage
 		return ports.OSPackageResult{}, err
 	}
 	if len(comps) > 0 {
-		res.Components = append(res.Components, comps...)
+		res.Components = comps
 		if debTag == "" {
 			res.DistroResolved = false
 		}
