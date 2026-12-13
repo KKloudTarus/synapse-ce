@@ -1,0 +1,23 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {"type": "library", "name": "id-only", "version": "1.0.0", "purl": "pkg:generic/id-only@1.0.0", "scope": "required", "licenses": [{"license": {"id": "MIT"}}]},
+    {"type": "library", "name": "id-and-url", "version": "1.0.0", "purl": "pkg:generic/id-and-url@1.0.0", "scope": "excluded", "licenses": [{"license": {"id": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0"}}]},
+    {"type": "library", "name": "name-only", "version": "1.0.0", "purl": "pkg:generic/name-only@1.0.0", "scope": "optional", "licenses": [{"license": {"name": "Community terms"}}]},
+    {"type": "library", "name": "name-and-url", "version": "1.0.0", "purl": "pkg:generic/name-and-url@1.0.0", "licenses": [{"license": {"name": "Research terms", "url": "https://example.org/license/research"}}]},
+    {"type": "library", "name": "two-ids", "version": "1.0.0", "purl": "pkg:generic/two-ids@1.0.0", "scope": "optional", "licenses": [{"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}]},
+    {"type": "library", "name": "expression-or", "version": "1.0.0", "purl": "pkg:generic/expression-or@1.0.0", "scope": "excluded", "licenses": [{"expression": "MIT OR Apache-2.0"}]},
+    {"type": "library", "name": "expression-and", "version": "1.0.0", "purl": "pkg:generic/expression-and@1.0.0", "scope": "required", "licenses": [{"expression": "BSD-3-Clause AND ISC"}]},
+    {"type": "library", "name": "expression-with", "version": "1.0.0", "purl": "pkg:generic/expression-with@1.0.0", "licenses": [{"expression": "Apache-2.0 WITH LLVM-exception"}]},
+    {"type": "library", "name": "literal-expression", "version": "1.0.0", "purl": "pkg:generic/literal-expression@1.0.0", "scope": "excluded", "licenses": [{"license": {"name": "MIT OR Apache-2.0"}}]},
+    {"type": "library", "name": "literal-url", "version": "1.0.0", "purl": "pkg:generic/literal-url@1.0.0", "licenses": [{"license": {"name": "https://example.org/license/research"}}]},
+    {"type": "library", "name": "mixed-choices", "version": "1.0.0", "purl": "pkg:generic/mixed-choices@1.0.0", "scope": "optional", "licenses": [{"license": {"id": "ISC"}}, {"license": {"name": "Alternative terms"}}]},
+    {"type": "library", "name": "id-control", "version": "1.0.0", "purl": "pkg:generic/id-control@1.0.0", "scope": "required", "licenses": [{"license": {"id": "BSD-3-Clause"}}]},
+    {"type": "library", "name": "empty-required", "version": "1.0.0", "purl": "pkg:generic/empty-required@1.0.0", "scope": "required"},
+    {"type": "library", "name": "empty-excluded", "version": "1.0.0", "purl": "pkg:generic/empty-excluded@1.0.0", "scope": "excluded"},
+    {"type": "library", "name": "empty-optional", "version": "1.0.0", "purl": "pkg:generic/empty-optional@1.0.0", "scope": "optional"},
+    {"type": "library", "name": "empty-unspecified", "version": "1.0.0", "purl": "pkg:generic/empty-unspecified@1.0.0"}
+  ]
+}

@@ -136,11 +136,14 @@ type Component struct {
 	// one (mirrors LicenseSource/LicenseConfidence). Empty when Supplier is empty.
 	SupplierSource string `json:",omitempty"`
 
+	// Imported declarations remain independent of license normalization and scope classification.
 	DeclaredGroup   string `json:",omitempty"`
 	DeclaredType    string `json:",omitempty"`
 	MetadataSubject bool   `json:",omitempty"`
 	// DependencyRef disambiguates imported nodes that share a package identity.
-	DependencyRef string `json:",omitempty"`
+	DependencyRef    string          `json:",omitempty"`
+	DeclaredLicenses []LicenseChoice `json:",omitempty"`
+	DeclaredScope    string          `json:",omitempty"`
 
 	// License provenance: where the license data came from and, when it
 	// is still unknown, why – so coverage is explainable + audit-ready.
@@ -755,6 +758,14 @@ type LicenseEvidence struct {
 	StartLine  int     `json:",omitempty"`
 	EndLine    int     `json:",omitempty"`
 	Ambiguous  bool    `json:",omitempty"`
+}
+
+// LicenseChoice is one declared expression or a license identified by ID or name, with an optional URL.
+type LicenseChoice struct {
+	SPDXID     string `json:",omitempty"`
+	Name       string `json:",omitempty"`
+	URL        string `json:",omitempty"`
+	Expression string `json:",omitempty"`
 }
 
 // License describes a detected license and its policy risk category.
