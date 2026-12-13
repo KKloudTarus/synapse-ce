@@ -90,8 +90,12 @@ func (s *FleetAgentStore) Heartbeat(_ context.Context, tenantID, id shared.ID, p
 	if capabilities != nil {
 		a.Capabilities = append([]string(nil), capabilities...)
 	}
-	a.LastSeenAt = now
-	a.Audit.UpdatedAt = now
+	if now.After(a.LastSeenAt) {
+		a.LastSeenAt = now
+	}
+	if now.After(a.Audit.UpdatedAt) {
+		a.Audit.UpdatedAt = now
+	}
 	return nil
 }
 

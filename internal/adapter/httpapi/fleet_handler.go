@@ -927,6 +927,11 @@ func (f *fleetRouter) clusterInventory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, f.log, err)
 		return
 	}
+	// An unchanged snapshot is still contact. Only credit it once the sync succeeds.
+	if err := f.agents.Heartbeat(r.Context(), agent, fleetagentuc.HeartbeatInput{}); err != nil {
+		writeError(w, f.log, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]int{
 		"assets": res.Assets, "edges": res.Edges, "coverage_gaps": len(res.Gaps),
 	})
