@@ -82,6 +82,10 @@ func TestIntroducedBy(t *testing.T) {
 }
 
 func TestIsDirect(t *testing.T) {
+	shared := []Dependency{{Ref: "parent", DependsOn: []string{"shared"}}, {Ref: "project", ProjectRoot: true, DependsOn: []string{"shared"}}}
+	if !IsDirect(shared, map[string]bool{"parent": true, "shared": true}, "shared") {
+		t.Fatal("shared project declaration lost direct ownership")
+	}
 	// Rootless native model: a, b, c are all real components; a is a graph root (direct).
 	deps := []Dependency{
 		{Ref: "a", DependsOn: []string{"b"}},

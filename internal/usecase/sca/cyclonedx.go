@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -170,7 +171,7 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 			refs[id] = ref
 		}
 	}
-	out.Dependencies = cdxDependencies(doc.Dependencies, refs)
+	out.Dependencies = cdxDependencies(doc.Dependencies, refs, out.Metadata.Component.BOMRef)
 	return out
 }
 
@@ -185,21 +186,29 @@ func cdxBOMRef(c sbom.Component, i int) string {
 
 // cdxDependencies maps domain component IDs onto emitted CycloneDX bom-refs, including synthesized refs
 // for components without a PURL. Unknown endpoints are dropped so a bom-ref never dangles. Deterministic: sorted.
-func cdxDependencies(deps []sbom.Dependency, refs map[string]string) []cdxOutDependency {
-	var out []cdxOutDependency
+func cdxDependencies(deps []sbom.Dependency, refs map[string]string, root string) []cdxOutDependency {
+	// CycloneDX has one row per parent, even when a parser splits by scope or optionality.
+	children := make(map[string][]string)
 	for _, d := range deps {
-		ref, exists := refs[d.Ref]
-		if !exists {
+		ref := refs[d.Ref]
+		if d.ProjectRoot && d.Ref != "" {
+			ref = root
+		}
+		if ref == "" {
 			continue
 		}
-		var on []string
+		on := children[ref]
 		for _, t := range d.DependsOn {
 			if target, exists := refs[t]; exists {
 				on = append(on, target)
 			}
 		}
+		children[ref] = on
+	}
+	var out []cdxOutDependency
+	for ref, on := range children {
 		sort.Strings(on)
-		out = append(out, cdxOutDependency{Ref: ref, DependsOn: on})
+		out = append(out, cdxOutDependency{Ref: ref, DependsOn: slices.Compact(on)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	return out

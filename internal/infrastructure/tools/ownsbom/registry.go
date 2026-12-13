@@ -36,7 +36,7 @@ const (
 	// 0.12.0: GitHub Actions `uses:` references in workflows and composite actions are components (#1665). A
 	// cached SBOM would not carry them.
 	// 0.13.0: retain Go requirement provenance and the root module graph status.
-	ownsbomVersion = "ownsbom/0.17.0"
+	ownsbomVersion = "ownsbom/0.18.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -57,7 +57,8 @@ type ParseInput struct {
 	// Root is the scan target directory. A parser that looks above Dir for build configuration (Maven's
 	// .mvn/maven.config) stops here. Empty means "do not look above Dir". Scope classification measures Path
 	// from here too (PathScope).
-	Root string
+	Root       string
+	workspaces map[npmWorkspace]bool
 }
 
 // PathScope classifies the manifest's scope from the part of Path below Root. Parsers classify through it
@@ -225,6 +226,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var comps []sbom.Component
 	var deps []sbom.Dependency
 	var goGraph string
+	workspaces := make(map[npmWorkspace]bool)
+	nestedRoots := make(map[int]string)
 	index := map[string]int{} // component identity -> position in comps
 	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
 	notes := &producerNotes{}
@@ -248,7 +251,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			unreadable.Add(relToTarget(targetRef, path))
 			return nil
 		}
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: filepath.Dir(path), Path: path, Content: decodeManifestText(content), Root: targetRef})
+		dir := filepath.Dir(path)
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: decodeManifestText(content), Root: targetRef, workspaces: workspaces})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -275,11 +279,25 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			c.Supplier, c.SupplierSource = sbom.SupplierWithSource(c.Supplier, c.PURL)
 			comps = append(comps, c)
 		}
+		if dir != filepath.Clean(targetRef) {
+			for i, row := range pdeps {
+				if row.ProjectRoot {
+					nestedRoots[len(deps)+i] = dir
+				}
+			}
+		}
 		deps = append(deps, pdeps...)
 		return nil
 	})
 	if walkErr != nil {
 		return nil, walkErr
+	}
+	// A nested manifest can describe an installed workspace. Resolve owners
+	// after the walk so a parent lock sorted later can identify that workspace.
+	for i, dir := range nestedRoots {
+		if workspaces[npmWorkspace{dir, deps[i].Ref}] {
+			deps[i].ProjectRoot = false
+		}
 	}
 	return &sbom.SBOM{
 		TargetRef:        targetRef,
