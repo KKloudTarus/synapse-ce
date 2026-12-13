@@ -128,6 +128,18 @@ func TestChainResolvesOSBeforeRegistry(t *testing.T) {
 	}
 }
 
+func TestInstalledAPKDoesNotBorrowDistributionAliases(t *testing.T) {
+	comps := []sbom.Component{
+		{Name: "busybox", PURL: "pkg:apk/alpine/busybox@1", Location: "lib/apk/db/installed"},
+		{Name: "busybox", PURL: "pkg:apk/alpine/busybox@2", Location: "lib/apk/db/installed"},
+	}
+	comps[1].DeclareLicense(sbom.LicenseSourceOSMetadata, "lib/apk/db/installed", "MIT OR ISC")
+	out := NewOSMetadata().Enrich(context.Background(), comps)
+	if len(out[0].Licenses) != 0 || out[0].UnknownReason != sbom.ReasonNoLicenseDeclared || len(out[1].Licenses) != 1 || out[1].Licenses[0].RawValue != "MIT OR ISC" {
+		t.Fatal(out)
+	}
+}
+
 func TestOSMetadataMatchesTrivyRestrictedLicensePairs(t *testing.T) {
 	cases := map[string][]string{
 		"adduser":              {"GPL-2.0-only", "GPL-2.0-or-later"},

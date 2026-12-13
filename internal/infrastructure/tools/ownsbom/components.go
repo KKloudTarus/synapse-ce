@@ -25,6 +25,7 @@ func (s *componentSet) add(c sbom.Component) {
 		return
 	}
 	if i, dup := s.seen[c.PURL]; dup {
+		s.comps[i].MergeLicenseData(c)
 		s.comps[i].Scope = sbom.MergeScope(s.comps[i].Scope, c.Scope)
 		return
 	}

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -48,6 +50,7 @@ type npmV1Dep struct {
 // dependency-range maps name this package's direct deps; the RESOLVED version of each is found by walking
 // the install path (npm's hoisting – see resolveNpmDep), not from these ranges.
 type npmV3Pkg struct {
+	License              json.RawMessage   `json:"license"`
 	Name                 string            `json:"name"`
 	Link                 bool              `json:"link"`
 	Resolved             string            `json:"resolved"`
@@ -94,14 +97,23 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 		}
 		return "pkg:npm/" + purlName + "@" + version
 	}
-	add := func(name, version, integrity string, dev bool) string {
+	manifest := relToTarget(in.Root, in.Path)
+	add := func(name, version, integrity string, dev bool, slot string, license json.RawMessage) string {
 		name = strings.TrimSpace(name)
 		scope := prodScope
 		if dev {
 			scope = sbom.ScopeDevelopment
 		}
 		purl := npmPURL(name, version)
-		set.add(sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope, Checksums: parseSubresourceIntegrity(integrity)})
+		c := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope, Checksums: parseSubresourceIntegrity(integrity)}
+		if slot != "" {
+			c.NPMInstallPaths = []string{path.Join(path.Dir(manifest), slot)}
+			var value string
+			if len(license) > 0 && json.Unmarshal(license, &value) == nil {
+				c.DeclareLicense(sbom.LicenseSourceManifest, manifest, value)
+			}
+		}
+		set.add(c)
 		return purl
 	}
 
@@ -127,12 +139,18 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 					continue
 				}
 				p = lock.Packages[owner]
+			}
+			// The dependency name of an alias identifies its slot, not the installed package.
+			if owner != slot || p.Name != "" {
 				name = strings.TrimSpace(p.Name)
+				if !validNPMName(name) {
+					continue
+				}
 			}
 			if p.Link || name == "" || strings.TrimSpace(p.Version) == "" {
 				continue
 			}
-			ref := add(name, p.Version, p.Integrity, p.Dev)
+			ref := add(name, p.Version, p.Integrity, p.Dev, owner, p.License)
 			pathPURL[owner], pathPURL[slot] = ref, ref
 			if slot != owner && in.workspaces != nil {
 				in.workspaces[npmWorkspace{filepath.Join(in.Dir, owner), ref}] = true
@@ -218,7 +236,7 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 			return fmt.Errorf("%w: package-lock.json nesting exceeds %d levels", shared.ErrValidation, maxNPMNestDepth)
 		}
 		for name, d := range deps {
-			add(name, d.Version, d.Integrity, d.Dev)
+			add(name, d.Version, d.Integrity, d.Dev, "", nil)
 			if err := walk(d.Dependencies, depth+1); err != nil {
 				return err
 			}
@@ -338,6 +356,19 @@ func resolveNpmDep(fromPath, depName string, packages map[string]npmV3Pkg) strin
 		}
 	}
 }
+
+func validNPMName(name string) bool {
+	if strings.HasPrefix(name, "@") {
+		scope, base, ok := strings.Cut(name[1:], "/")
+		if !ok || !packageName.MatchString(scope) {
+			return false
+		}
+		name = base
+	}
+	return packageName.MatchString(name)
+}
+
+var packageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 // npmNameFromPath turns a lockfileVersion-2/3 `packages` key into a package name: "node_modules/foo" ->
 // "foo", "node_modules/@scope/bar" -> "@scope/bar", a nested ".../node_modules/b" -> "b" (the last

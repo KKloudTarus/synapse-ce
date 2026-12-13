@@ -139,7 +139,9 @@ type Component struct {
 	LicenseConfidencePct float64
 	// LicenseEvidence retains the original, package-bound sources independently of policy normalization.
 	LicenseEvidence []LicenseEvidence `json:",omitempty"`
-	UnknownReason   string            // UnknownReason* when no license resolved
+	// NPMInstallPaths binds local package.json and notices to the exact locked copies.
+	NPMInstallPaths []string `json:",omitempty"`
+	UnknownReason   string   // UnknownReason* when no license resolved
 
 	// Provenance classification: is this the project's own module
 	// (first-party) vs an external dependency (third-party). First-party modules

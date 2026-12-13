@@ -10,12 +10,13 @@
 // node_modules/<pkg>/LICENSE, vendor/<mod>/LICENSE, packages/<pkg>/LICENSE, etc. →
 // the enclosing dependency. Go notices require the exact vendored module path and version.
 //
-// Deterministic, offline, read-only, best-effort, and bounded. It only fills components
-// that still have NO license (never overwrites declared/registry data).
+// The offline walk fills missing licenses and compares npm declarations with local evidence.
 package licensefile
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -46,15 +47,14 @@ func New() *Resolver { return &Resolver{} }
 
 var _ ports.LicenseFileResolver = (*Resolver)(nil)
 
-// Resolve walks wsDir for license files and fills the license of any component that still
-// has none and matches a file by directory. Returns the number of components resolved.
+// Resolve returns the number of previously unlicensed components resolved by this walk.
 func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Component) int {
 	if strings.TrimSpace(wsDir) == "" {
 		return 0
 	}
 	need := false
 	for i := range comps {
-		if len(comps[i].Licenses) == 0 {
+		if len(comps[i].Licenses) == 0 || len(comps[i].NPMInstallPaths) != 0 {
 			need = true
 			break
 		}
@@ -74,9 +74,17 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 	}
 	defer func() { _ = root.Close() }()
 	goModules := goNoticeIndex(root, comps)
+	npmDirs := make(map[string]int)
 	var firstParty []int
 	for i := range comps {
-		if n := strings.ToLower(strings.TrimSpace(comps[i].Name)); n != "" && !strings.HasPrefix(comps[i].PURL, "pkg:golang/") {
+		for _, dir := range comps[i].NPMInstallPaths {
+			if prev, ok := npmDirs[dir]; ok && prev != i {
+				npmDirs[dir] = -1
+			} else {
+				npmDirs[dir] = i
+			}
+		}
+		if n := strings.ToLower(strings.TrimSpace(comps[i].Name)); n != "" && allowNameMatch(&comps[i]) {
 			if _, ok := byName[n]; ok {
 				ambiguous[n] = true
 			} else {
@@ -101,6 +109,34 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 			if skipDir[d.Name()] {
 				return filepath.SkipDir
 			}
+			if len(npmDirs) != 0 && p != wsDir {
+				rel, err := filepath.Rel(wsDir, p)
+				if err != nil {
+					return nil
+				}
+				dir := filepath.ToSlash(rel)
+				i, ok := npmDirs[dir]
+				if !ok && path.Dir(dir) == "packages" {
+					i, ok = lookup(byName, ambiguous, path.Base(dir))
+					ok = ok && comps[i].Name == path.Base(dir) && slices.Contains(comps[i].NPMInstallPaths, "node_modules/"+comps[i].Name)
+				}
+				if ok && i >= 0 {
+					if count >= maxFiles {
+						return filepath.SkipAll
+					}
+					count++
+					c := &comps[i]
+					missing := len(c.Licenses) == 0
+					if !installedManifest(root, dir+"/package.json", c) {
+						npmDirs[dir] = -1
+					} else {
+						npmDirs[dir] = i
+						if missing && len(c.Licenses) > 0 {
+							resolved++
+						}
+					}
+				}
+			}
 			return nil
 		}
 		// Only regular files: a symlink named LICENSE could redirect the read outside the
@@ -123,18 +159,27 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		}
 		rel = filepath.ToSlash(rel)
 		var targets []int
-		if file, vendor := strings.CutPrefix(rel, "vendor/"); vendor && (goModules != nil || strings.Contains(file, "/") && strings.Contains(strings.SplitN(file, "/", 2)[0], ".")) {
+		i, npm := npmDirs[path.Dir(rel)]
+		if npm {
+			if i < 0 {
+				return nil
+			}
+			targets = []int{i}
+		} else if file, vendor := strings.CutPrefix(rel, "vendor/"); vendor && (goModules != nil || strings.Contains(file, "/") && strings.Contains(strings.SplitN(file, "/", 2)[0], ".")) {
 			if i, ok := goModules[path.Dir(file)]; ok && i >= 0 {
 				targets = []int{i}
 			}
 		} else {
 			targets = matchComponents(rel, byName, ambiguous, firstParty)
+			if len(targets) == 1 && len(comps[targets[0]].NPMInstallPaths) != 0 {
+				return nil
+			}
 		}
 		if len(targets) == 0 {
 			return nil
 		}
 		// Skip the read+classify entirely unless a target still needs a license.
-		needAny := false
+		needAny := npm
 		for _, i := range targets {
 			if len(comps[i].Licenses) == 0 || assigned[i] {
 				needAny = true
@@ -151,13 +196,14 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		grants := licensetext.Grants(readCapped(root, rel, info), 0)
 		for _, i := range targets {
 			c := &comps[i]
-			if len(c.Licenses) > 0 && !assigned[i] {
+			missing := len(c.Licenses) == 0
+			if !missing && !assigned[i] && !npm {
 				continue
 			}
 			for _, g := range grants {
 				recordGrant(c, rel, g)
 			}
-			if len(c.Licenses) > 0 && !assigned[i] {
+			if missing && len(c.Licenses) > 0 {
 				assigned[i] = true
 				resolved++
 			}
@@ -165,6 +211,40 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		return nil
 	})
 	return resolved
+}
+
+// A directory basename cannot establish ownership for a separate package database or release.
+func allowNameMatch(c *sbom.Component) bool {
+	kind, _, _ := strings.Cut(c.PURL, "/")
+	switch kind {
+	case "pkg:golang", "pkg:apk", "pkg:rpm", "pkg:deb":
+		return false
+	}
+	return true
+}
+
+// An installed manifest, when present, must confirm the locked package before
+// its declaration or its adjacent notices can be attributed to that slot.
+func installedManifest(root *os.Root, file string, c *sbom.Component) bool {
+	info, err := root.Lstat(file)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	var pkg struct {
+		Name, Version string
+		License       json.RawMessage
+	}
+	if json.Unmarshal(readCapped(root, file, info), &pkg) != nil || pkg.Name != c.Name || pkg.Version != c.Version {
+		return false
+	}
+	var value string
+	if len(pkg.License) > 0 && json.Unmarshal(pkg.License, &value) == nil {
+		c.DeclareLicense(sbom.LicenseSourceManifest, file, value)
+	}
+	return true
 }
 
 func recordGrant(c *sbom.Component, rel string, g licensetext.Grant) {
@@ -179,13 +259,17 @@ func recordGrant(c *sbom.Component, rel string, g licensetext.Grant) {
 	if g.Expression != "" {
 		id = g.Expression
 	}
-	if !slices.ContainsFunc(c.Licenses, func(l sbom.License) bool { return l.SPDXID == id }) {
+	if !slices.ContainsFunc(c.Licenses, func(l sbom.License) bool { return l.SPDXID == id || l.Name == id }) {
 		c.Licenses = append(c.Licenses, sbom.License{SPDXID: id, Name: id})
 	}
-	c.LicenseSource = sbom.LicenseSourceLicenseFile
+	if c.LicenseSource == "" {
+		c.LicenseSource = sbom.LicenseSourceLicenseFile
+	}
 	if c.LicenseConfidencePct == 0 {
 		c.LicenseConfidencePct = g.Confidence
-		c.LicenseConfidence = "declared"
+		if c.LicenseConfidence != "review" {
+			c.LicenseConfidence = "declared"
+		}
 	}
 	c.LicenseConfidencePct = min(c.LicenseConfidencePct, g.Confidence)
 	if len(c.Licenses) > 1 || g.Ambiguous || g.Scope != "" {

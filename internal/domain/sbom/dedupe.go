@@ -1,5 +1,11 @@
 package sbom
 
+import (
+	"slices"
+	"strings"
+	"unicode"
+)
+
 // DedupeComponents collapses duplicate component entries for the SAME package into one, unioning
 // their license data. SBOM generators (notably Syft) routinely emit the same package as several
 // components from different evidence sources – e.g. one entry carrying the resolved license and a
@@ -55,7 +61,7 @@ func componentIdentity(c Component) string {
 // and order-preserving, except for the scope (and the Location that records it), which MergeScope
 // decides.
 func mergeComponents(dst, src Component) Component {
-	dst.Licenses = unionLicenses(dst.Licenses, src.Licenses)
+	dst.MergeLicenseData(src)
 	dst.Locations = uniqueSorted(append(append(append([]string(nil), dst.Locations...), dst.Location), append(append([]string(nil), src.Locations...), src.Location)...))
 	if dst.CPE == "" {
 		dst.CPE = src.CPE
@@ -77,22 +83,6 @@ func mergeComponents(dst, src Component) Component {
 	if dst.LayerID == "" {
 		dst.LayerID = src.LayerID
 	}
-	// License provenance follows the license data: if dst had none and src supplied some, adopt
-	// src's source/confidence and clear the "unknown" reason so it isn't reported as unresolved.
-	if dst.LicenseSource == "" {
-		dst.LicenseSource = src.LicenseSource
-	}
-	if dst.LicenseConfidence == "" {
-		dst.LicenseConfidence = src.LicenseConfidence
-	}
-	if dst.LicenseConfidencePct == 0 {
-		dst.LicenseConfidencePct = src.LicenseConfidencePct
-	}
-	if len(dst.Licenses) > 0 {
-		dst.UnknownReason = ""
-	} else if dst.UnknownReason == "" {
-		dst.UnknownReason = src.UnknownReason
-	}
 	// Supplier + its provenance move together so the source label always describes the value it accompanies.
 	if dst.Supplier == "" {
 		dst.Supplier = src.Supplier
@@ -109,6 +99,51 @@ func mergeComponents(dst, src Component) Component {
 	// First-party is a true OR: if either evidence source identifies it as the project's own module.
 	dst.FirstParty = dst.FirstParty || src.FirstParty
 	return dst
+}
+
+// DeclareLicense keeps the original package statement separate from policy normalization.
+func (dst *Component) DeclareLicense(source, file, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 4096 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return
+	}
+	evidence := LicenseEvidence{Value: value, Source: source, Path: file}
+	if strings.Contains(value, " OR ") || strings.Contains(value, " AND ") || strings.Contains(value, " WITH ") {
+		evidence.Expression = value
+	}
+	dst.MergeLicenseData(Component{
+		Licenses:        []License{{Name: value, RawValue: value}},
+		LicenseEvidence: []LicenseEvidence{evidence},
+		LicenseSource:   source, LicenseConfidence: "declared",
+	})
+}
+
+// MergeLicenseData combines the sources for two observations of one package identity.
+func (dst *Component) MergeLicenseData(src Component) {
+	dst.NPMInstallPaths = append(dst.NPMInstallPaths, src.NPMInstallPaths...)
+	dst.Licenses = unionLicenses(dst.Licenses, src.Licenses)
+	for _, e := range src.LicenseEvidence {
+		if !slices.Contains(dst.LicenseEvidence, e) {
+			dst.LicenseEvidence = append(dst.LicenseEvidence, e)
+		}
+	}
+	if dst.LicenseSource == "" || dst.LicenseSource == LicenseSourceLicenseFile && src.LicenseSource == LicenseSourceManifest {
+		dst.LicenseSource = src.LicenseSource
+	}
+	if dst.LicenseConfidence == "" || dst.LicenseConfidence == "unknown" {
+		dst.LicenseConfidence = src.LicenseConfidence
+	}
+	if src.LicenseConfidence == "review" || len(dst.LicenseEvidence) > 0 && len(dst.Licenses) > 1 {
+		dst.LicenseConfidence = "review"
+	}
+	if dst.LicenseConfidencePct == 0 {
+		dst.LicenseConfidencePct = src.LicenseConfidencePct
+	}
+	if len(dst.Licenses) > 0 {
+		dst.UnknownReason = ""
+	} else if dst.UnknownReason == "" {
+		dst.UnknownReason = src.UnknownReason
+	}
 }
 
 // unionLicenses concatenates two license lists, dropping duplicates (by SPDXID, else Name).
