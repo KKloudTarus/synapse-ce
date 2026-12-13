@@ -4,31 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// Bun is the owned Bun parser: npm-ecosystem packages resolved by Bun's own installer. It reads the
-// FULL resolved set from bun.lock's top-level "packages" map.
-//
-// bun.lock is JSON with two relaxations Bun's writer emits and encoding/json rejects: trailing commas
-// before a closing brace or bracket, and // line comments. Rather than take a JSONC dependency (the
-// owned parsers stay vendor-neutral and dependency-light, as pnpm.go says of YAML), the relaxations are
-// removed by a string-aware pass before the standard decoder runs.
-//
-// Each packages entry is an array whose FIRST element is the resolved "name@version" spec, and whose
-// THIRD element, when present, is an object carrying that package's own dependency maps. Components come
-// from the first element; dependency EDGES come from the third, resolved against the emitted-component
-// index exactly as npm.go and pnpm.go do (resolution-as-filter: an edge is kept only when both endpoints
-// are emitted components). There is no synthetic project-root node, so a direct dependency is one nothing
-// else depends on, matching the other npm-family parsers.
-//
-// A workspace entry, a "catalog:" reference and a "workspace:*" reference carry no resolved version and
-// are deliberately not components: emitting them would put an unversioned row in the inventory that no
-// advisory can match, which reads as coverage the scan does not have.
+// Bun reads the text lock's physical package tree. Its keys are install paths,
+// including aliases, while each record's first element identifies the package.
 type Bun struct{}
 
 // Ecosystem identifies this parser's package ecosystem (Bun resolves npm packages).
@@ -47,6 +32,8 @@ type bunPackageEntry []json.RawMessage
 
 // bunDependencyMaps is the third array element: the package's own dependency maps.
 type bunDependencyMaps struct {
+	Unresolved           []string          `json:"unresolved"`
+	OptionalPeers        []string          `json:"optionalPeers"`
 	Dependencies         map[string]string `json:"dependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
 	PeerDependencies     map[string]string `json:"peerDependencies"`
@@ -71,97 +58,115 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	}
 	baseScope := in.PathScope()
 	set := newComponentSet()
-	purlByName := map[string]string{} // package name → PURL: the emitted-component index for edge resolution
-	type rawEdge struct {
-		parent string
-		child  string
-	}
-	var edges []rawEdge
-
-	names := make([]string, 0, len(lock.Packages))
-	for name := range lock.Packages {
-		names = append(names, name)
-	}
-	sort.Strings(names) // deterministic output regardless of map order
-
-	for _, key := range names {
+	slots := make(map[string]map[string]string)
+	paths := slices.Sorted(maps.Keys(lock.Packages))
+	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		parent, name := splitBunSlot(key)
+		if slots[parent] == nil {
+			slots[parent] = make(map[string]string)
+		}
+		slots[parent][name] = "" // even a local package shadows a hoisted registry copy
 		entry := lock.Packages[key]
-		if len(entry) == 0 {
+		var spec string
+		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
 			continue
 		}
-		var spec string
-		if err := json.Unmarshal(entry[0], &spec); err != nil {
-			continue // a shape we do not model contributes nothing rather than a wrong component
-		}
-		name, version, ok := bunSpecNameVersion(spec)
+		pkgName, version, ok := bunSpecNameVersion(spec)
 		if !ok {
 			continue
 		}
-		purlName := name
-		if strings.HasPrefix(purlName, "@") {
-			purlName = "%40" + purlName[1:] // PURL spec: scoped @ → %40 (matches the npm/yarn/pnpm parsers)
-		}
-		purl := "pkg:npm/" + purlName + "@" + version
-		set.add(sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: baseScope})
-		purlByName[name] = purl
+		ref := lockedNPMPURL(pkgName, version)
+		slots[parent][name] = ref
+		set.add(sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope})
+	}
 
-		if len(entry) < 3 {
+	var links lockedLinks
+	for _, key := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		parent, name := splitBunSlot(key)
+		entry, from := lock.Packages[key], slots[parent][name]
+		if from == "" || len(entry) < 3 {
 			continue
 		}
 		var deps bunDependencyMaps
 		if err := json.Unmarshal(entry[2], &deps); err != nil {
-			continue // the dependency object is optional; a shape we cannot read costs edges, never components
+			continue
 		}
-		for _, m := range []map[string]string{deps.Dependencies, deps.OptionalDependencies, deps.PeerDependencies} {
-			for child := range m {
-				edges = append(edges, rawEdge{parent: name, child: child})
+		// Index the visible levels once per parent so a long path is never
+		// copied for every request. The first installed key wins.
+		var levels []map[string]string
+		path := key
+		for depth := 0; ; depth++ {
+			if depth > maxNPMNestDepth {
+				return nil, nil, fmt.Errorf("%w: bun.lock nesting exceeds %d levels", shared.ErrValidation, maxNPMNestDepth)
+			}
+			if children := slots[path]; children != nil {
+				levels = append(levels, children)
+			}
+			if path == "" {
+				break
+			}
+			path, _ = splitBunSlot(path)
+		}
+		unresolved := make(map[string]bool, len(deps.Unresolved))
+		for _, name := range deps.Unresolved {
+			unresolved[name] = true
+		}
+		optionalPeers := make(map[string]bool, len(deps.OptionalPeers))
+		for _, name := range deps.OptionalPeers {
+			optionalPeers[name] = true
+		}
+		for i, requests := range []map[string]string{deps.Dependencies, deps.OptionalDependencies, deps.PeerDependencies} {
+			for name, rng := range requests {
+				kind := lockedKind(i)
+				if kind == lockedPeer && optionalPeers[name] {
+					kind = lockedOptionalPeer
+				}
+				var to string
+				if !unresolved[name] {
+					for _, children := range levels {
+						if target, found := children[name]; found {
+							to = target
+							break
+						}
+					}
+				}
+				links.add(from, to, rng, kind)
 			}
 		}
 	}
-
-	comps := set.components()
-	seen := map[string]bool{}
-	var out []sbom.Dependency
-	for _, e := range edges {
-		from, okFrom := purlByName[e.parent]
-		to, okTo := purlByName[e.child]
-		if !okFrom || !okTo || from == to {
-			continue // resolution-as-filter: an edge to something not emitted is not an edge
-		}
-		key := from + "\x00" + to
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, sbom.Dependency{Ref: from, DependsOn: []string{to}})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Ref != out[j].Ref {
-			return out[i].Ref < out[j].Ref
-		}
-		return out[i].DependsOn[0] < out[j].DependsOn[0]
-	})
-	return comps, out, nil
+	return set.components(), links.dependencies(ctx, "bun.lock", baseScope), nil
 }
 
-// bunSpecNameVersion splits a resolved "name@version" spec. The name may be scoped and therefore start
-// with its own @, so the LAST @ separates the two. A spec with no version, which is what a workspace or
-// catalog reference looks like, is rejected rather than emitted unversioned.
+// splitBunSlot removes exactly one package name, keeping @scope/name together.
+func splitBunSlot(key string) (parent, name string) {
+	i := strings.LastIndexByte(key, '/')
+	if i >= 0 {
+		j := strings.LastIndexByte(key[:i], '/')
+		if strings.HasPrefix(key[j+1:i], "@") {
+			i = j
+		}
+	}
+	if i < 0 {
+		return "", key
+	}
+	return key[:i], key[i+1:]
+}
+
+// A workspace or protocol target may contain another @ inside the reference.
 func bunSpecNameVersion(spec string) (name, version string, ok bool) {
 	spec = strings.TrimSpace(spec)
-	at := strings.LastIndex(spec, "@")
-	if at <= 0 || at == len(spec)-1 {
+	name = lockedNPMName(spec)
+	if name == "" {
 		return "", "", false
 	}
-	name, version = spec[:at], spec[at+1:]
-	if name == "" || version == "" {
-		return "", "", false
-	}
-	// A workspace or catalog protocol is a reference, not a resolved version.
-	if strings.Contains(version, ":") {
+	version = spec[len(name)+1:]
+	if version == "" || strings.ContainsAny(version, ":@/") {
 		return "", "", false
 	}
 	return name, version, true

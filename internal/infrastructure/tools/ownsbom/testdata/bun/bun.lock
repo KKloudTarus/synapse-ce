@@ -1,0 +1,24 @@
+{
+  "lockfileVersion": 2,
+  "packages": {
+    "@site/app": ["@site/app@1.0.0", "", {
+      "dependencies": { "@lib/core": "^1", "old": "npm:@lib/core@1.0.0", "wrapper": "^1" },
+      "optionalDependencies": { "debug": "^99", "missing": "*", "@lib/core": "*" },
+      "peerDependencies": { "@lib/core": "^1.1" },
+      "unresolved": ["debug"]
+    }],
+    "@site/app/@lib/core": ["@lib/core@1.1.0", "", { "dependencies": { "leaf": "^2" } }],
+    "@site/app/leaf": ["leaf@2.0.0", "", {}],
+    "@site/app/wrapper": ["wrapper@1.0.0", "", { "peerDependencies": { "@lib/core": "^1" }, "optionalPeers": ["@lib/core"] }],
+    "old": ["@lib/core@1.0.0", "", { "dependencies": { "leaf": "^1" } }],
+    "@lib/core": ["@lib/core@1.0.0", "", { "dependencies": { "leaf": "^1" } }],
+    "other": ["other@2.0.0", "", {
+      "dependencies": { "@lib/core": "^1", "wrapper": "^1" },
+      "optionalDependencies": { "debug": "^4" }
+    }],
+    "other/missing": ["missing@1.0.0", "", {}],
+    "wrapper": ["wrapper@1.0.0", "", { "peerDependencies": { "@lib/core": "^1" } }],
+    "leaf": ["leaf@1.0.0", "", {}],
+    "debug": ["debug@4.0.0", "", {}]
+  }
+}

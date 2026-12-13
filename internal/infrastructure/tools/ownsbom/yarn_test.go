@@ -3,6 +3,7 @@ package ownsbom
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -133,13 +134,12 @@ func TestYarnBerry(t *testing.T) {
 			t.Errorf("%s must not be emitted as a component", notPkg)
 		}
 	}
-	// Berry `version: x` + `name@npm:range`, and an ALIASED `name@npm:other@range` -> the alias name (the
-	// name Yarn installs it under), with a CLEAN PURL (not the protocol-target garbage the LAST-@ split gave)
+	// The locator supplies a stable package name even when only the alias requested it.
 	if byName["lodash"].Version != "4.17.21" || byName["@types/node"].Version != "20.10.0" {
 		t.Fatalf("berry parse wrong: %+v", byName)
 	}
-	if c := byName["webpack-cli"]; c.Version != "4.10.0" || c.PURL != "pkg:npm/webpack-cli@4.10.0" {
-		t.Errorf("aliased webpack-cli = %+v, want 4.10.0 / pkg:npm/webpack-cli@4.10.0", c)
+	if c := byName["@scope/forked-webpack-cli"]; c.Version != "4.10.0" || c.PURL != "pkg:npm/%40scope/forked-webpack-cli@4.10.0" {
+		t.Errorf("aliased webpack-cli = %+v, want 4.10.0 / pkg:npm/%%40scope/forked-webpack-cli@4.10.0", c)
 	}
 	if len(comps) != 3 {
 		t.Fatalf("want 3 packages (workspace root excluded), got %d: %+v", len(comps), comps)
@@ -279,5 +279,60 @@ func TestYarnParseDepHostileLines(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("a tab-indented dependencies: block must still resolve edges, got %+v", deps)
+	}
+}
+
+func TestYarnClassicAliasUsesInstalledPackage(t *testing.T) {
+	const lock = `parent@^1:
+  version "1.0.0"
+  dependencies:
+    alias "npm:@scope/real@^2"
+
+"alias@npm:@scope/real@^2":
+  version "2.0.0"
+`
+	_, deps, err := Yarn{}.Parse(context.Background(), ParseInput{Path: "yarn.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 1 || deps[0].Ref != "pkg:npm/parent@1.0.0" || !slices.Equal(deps[0].DependsOn, []string{"pkg:npm/%40scope/real@2.0.0"}) {
+		t.Fatalf("alias did not select the locked package: %+v", deps)
+	}
+}
+
+func TestYarnVirtualLocatorsAndConflictingDescriptors(t *testing.T) {
+	const lock = `"app@npm:^1":
+  version: 1.0.0
+  resolution: "app@npm:1.0.0"
+  dependencies:
+    plugin: "virtual:second#npm:2.1.0"
+    ambiguous: "npm:^2"
+
+"plugin@virtual:first#npm:^2":
+  version: 2.0.0
+  resolution: "plugin@virtual:first#npm:2.0.0"
+
+"plugin@virtual:second#npm:^2":
+  version: 2.1.0
+  resolution: "plugin@virtual:second#npm:2.1.0"
+
+"ambiguous@npm:^2":
+  version: 2.0.0
+  resolution: "ambiguous@npm:2.0.0"
+
+"ambiguous@npm:^2":
+  version: 2.1.0
+  resolution: "ambiguous@npm:2.1.0"
+`
+	notes := &producerNotes{}
+	_, deps, err := Yarn{}.Parse(withProducerNotes(context.Background(), notes), ParseInput{Path: "yarn.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 1 || !slices.Equal(deps[0].DependsOn, []string{"pkg:npm/plugin@2.1.0"}) {
+		t.Fatalf("want only the exact virtual locator, got %+v", deps)
+	}
+	if !slices.Equal(notes.lines(), []string{"yarn.lock: unresolved dependencies (ordinary 1, optional 0, peer 0)"}) {
+		t.Fatalf("ambiguous descriptor not reported: %v", notes.lines())
 	}
 }
