@@ -442,7 +442,13 @@ func (r *FindingRepository) ListByEngagement(ctx context.Context, engagementID s
 		if ra, rb := shared.SeverityRank(a.Severity), shared.SeverityRank(b.Severity); ra != rb {
 			return ra > rb
 		}
-		return a.Title < b.Title
+		if a.Title != b.Title {
+			return a.Title < b.Title
+		}
+		if a.DedupKey != b.DedupKey {
+			return a.DedupKey < b.DedupKey
+		}
+		return a.ID < b.ID
 	})
 	return out, nil
 }

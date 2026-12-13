@@ -21,6 +21,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/report/narrative"
 )
 
 // Section keys the report builder can select/order. The canonical order below is
@@ -30,7 +31,7 @@ import (
 const (
 	SectionEngagement  = "engagement"  // engagement summary (client, dates, prepared-by)
 	SectionScope       = "scope"       // scope statement + authorization window
-	SectionMethodology = "methodology" // what was performed + standards + ordering
+	SectionMethodology = "methodology" // stored activity and inputs
 	SectionSummary     = "summary"     // executive summary (narrative posture)
 	SectionRemediation = "remediation" // retest / remediation status (retest reports)
 	SectionRisk        = "risk"        // risk overview (severity + priority breakdown)
@@ -50,11 +51,7 @@ var sectionOrder = []string{
 	SectionRemediation, SectionRisk, SectionTop, SectionFindings, SectionDetails, SectionCompliance, SectionScan, SectionEvidence, SectionExhibits,
 }
 
-// Report types frame the deliverable: each picks a title, an
-// executive-summary posture line, a methodology narrative, and a default section set.
-// The underlying finding data is identical – only the framing + selection differ, so
-// nothing is invented. TypeRetest additionally surfaces real retest
-// verdicts in a Remediation Status section.
+// Profiles select headings and sections. Only stored records describe activity.
 const (
 	TypeSCA      = "sca"      // dependency / SCA report (the default, current behavior)
 	TypeExternal = "external" // external / perimeter assessment
@@ -65,10 +62,8 @@ const (
 // reportProfile is the per-type framing. Empty title falls back to the engagement
 // name; sections is the default section set when a request names none.
 type reportProfile struct {
-	title       string
-	posture     string   // leading line in the executive summary
-	methodology []string // methodology narrative (the common standards lines are appended)
-	sections    []string // default section selection + order for this type
+	title    string
+	sections []string
 }
 
 // fullSections is the SCA/default section set. The retest-only remediation section
@@ -87,34 +82,13 @@ var assessmentSections = []string{
 }
 
 var reportProfiles = map[string]reportProfile{
-	TypeSCA: {
-		title:    "",
-		sections: fullSections,
-	},
-	TypeExternal: {
-		title:   "External Security Assessment",
-		posture: "This report presents the results of an authorized EXTERNAL assessment of the client's internet-facing attack surface within the stated scope.",
-		methodology: []string{
-			"External assessment: testing was conducted from an external (internet) vantage against the in-scope perimeter – reconnaissance of exposed assets, identification of externally-reachable services, and analysis of the resulting findings. No internal network position was assumed.",
-		},
-		sections: assessmentSections,
-	},
-	TypeInternal: {
-		title:   "Internal Network Assessment",
-		posture: "This report presents the results of an authorized INTERNAL assessment conducted from a position inside the client's network within the stated scope.",
-		methodology: []string{
-			"Internal assessment: testing was conducted from an authenticated/internal network position against the in-scope assets – enumeration of internal services and exposure, and analysis of the resulting findings. The starting position reflects an assumed-breach or insider scenario as agreed in scope.",
-		},
-		sections: assessmentSections,
-	},
+	TypeSCA:      {sections: fullSections},
+	TypeExternal: {title: "External Security Assessment", sections: assessmentSections},
+	TypeInternal: {title: "Internal Network Assessment", sections: assessmentSections},
 	TypeRetest: {
-		title:   "Remediation Retest Report",
-		posture: "This report verifies remediation of previously-reported findings; each finding's current retest verdict is summarized below.",
-		methodology: []string{
-			"Retest: each previously-reported finding was re-tested to confirm whether the underlying issue has been remediated. Verdicts are remediated (fix confirmed), still vulnerable (issue reproduced), or not reproducible (could not be confirmed). No new findings are introduced by a retest.",
-		},
+		title: "Remediation Retest Report",
 		sections: []string{
-			SectionEngagement, SectionScope, SectionSummary, SectionRemediation,
+			SectionEngagement, SectionScope, SectionMethodology, SectionSummary, SectionRemediation,
 			SectionRisk, SectionFindings, SectionEvidence, SectionExhibits,
 		},
 	},
@@ -296,6 +270,9 @@ func (s *Service) BuildEngagementPublication(ctx context.Context, tenantID, enga
 func highestSeverity(findings []finding.Finding) shared.Severity {
 	var highest shared.Severity
 	for _, item := range findings {
+		if item.Class == finding.ClassFirstPartyHistoric || item.Status.PagerTerminal() {
+			continue
+		}
 		if shared.SeverityRank(item.Severity) > shared.SeverityRank(highest) {
 			highest = item.Severity
 		}
@@ -375,6 +352,8 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 
 	// An explicit section request wins; otherwise use the type's default set.
 	want := sectionSet(opts.Sections, profile.sections)
+	current, historical := narrative.SplitFindings(findings)
+	open := narrative.OpenFindings(current)
 	var sections []ports.ReportSection
 	for _, key := range sectionOrder {
 		if !want[key] {
@@ -388,21 +367,21 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 		case SectionScope:
 			sec, ok = scopeSection(l.eng)
 		case SectionMethodology:
-			sec, ok = methodologySection(profile, l.insight)
+			sec, ok = ports.ReportSection{Heading: "Methodology", Paragraphs: narrative.Methodology(findings, l.insight)}, true
 		case SectionSummary:
-			sec, ok = summarySection(profile, findings, l.insight)
+			sec, ok = summarySection(open, l.insight)
 		case SectionRemediation:
 			sec, ok = remediationSection(findings, l.retests)
 		case SectionRisk:
-			sec, ok = riskOverviewSection(findings)
+			sec, ok = riskOverviewSection(open)
 		case SectionTop:
-			sec, ok = topFindingsSection(findings)
+			sec, ok = topFindingsSection(open)
 		case SectionFindings:
-			sec, ok = findingsSection(findings)
+			sec, ok = findingsSection(current)
 		case SectionDetails:
-			sec, ok = detailsSection(findings)
+			sec, ok = detailsSection(current)
 		case SectionCompliance:
-			sec, ok = complianceSection(findings)
+			sec, ok = complianceSection(current)
 		case SectionScan:
 			sec, ok = scanSection(l.insight)
 		case SectionEvidence:
@@ -412,6 +391,13 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 		}
 		if ok {
 			sections = append(sections, sec)
+		}
+		if len(historical) > 0 && (key == SectionFindings || key == SectionDetails && !want[SectionFindings]) {
+			history := ports.ReportSection{Heading: fmt.Sprintf("First-party historical advisories (%d) – informational", len(historical))}
+			for _, f := range historical {
+				history.Paragraphs = append(history.Paragraphs, f.ID.String()+" – "+f.Title)
+			}
+			sections = append(sections, history)
 		}
 	}
 
@@ -568,28 +554,18 @@ func engagementSection(eng *engagement.Engagement, insight ports.ReportInsight, 
 	row("Engagement", eng.Name)
 	row("Client", eng.Client)
 	row("Status", titleCase(string(eng.Status)))
-	row("Authorization window", authorizationWindow(eng))
+	row("Authorization window", narrative.AuthorizationWindow(eng))
 	if insight.HasScan && insight.ScanTarget != "" {
 		row("Primary target", insight.ScanTarget)
 	}
 	row("Report date", at.Format("2006-01-02 15:04 UTC"))
 	row("Prepared by", "Synapse "+version)
-	sec := ports.ReportSection{
-		Heading: "Engagement Summary",
-		Paragraphs: []string{
-			"This report documents the results of an authorized security assessment conducted under the scope and authorization window stated below. It is intended for the named client and their designated recipients.",
-		},
-		Table: tbl,
-	}
-	return sec, true
+	return ports.ReportSection{Heading: "Engagement Summary", Table: tbl}, true
 }
 
-// scopeSection states exactly what was authorized for testing – the legal + technical
-// boundary of the engagement. Always present.
+// Scope records describe the engagement boundaries without attesting to execution.
 func scopeSection(eng *engagement.Engagement) (ports.ReportSection, bool) {
 	sec := ports.ReportSection{Heading: "Scope Statement"}
-	sec.Paragraphs = append(sec.Paragraphs,
-		"Testing was authorized only against the in-scope targets listed below, within the stated authorization window. Out-of-scope assets were excluded by policy.")
 	tbl := &ports.ReportTable{Headers: []string{"Disposition", "Type", "Target"}}
 	for _, t := range eng.Scope.InScope {
 		tbl.Rows = append(tbl.Rows, []string{"In scope", string(t.Kind), t.Value})
@@ -602,34 +578,7 @@ func scopeSection(eng *engagement.Engagement) (ports.ReportSection, bool) {
 	} else {
 		sec.Table = tbl
 	}
-	sec.Paragraphs = append(sec.Paragraphs, "Authorization window: "+authorizationWindow(eng)+".")
-	return sec, true
-}
-
-// methodologySection describes what was performed and to which standards – so a
-// client (or an auditor) can judge coverage. Deterministic, derived from the scan
-// insight; no narrative is invented.
-func methodologySection(profile reportProfile, insight ports.ReportInsight) (ports.ReportSection, bool) {
-	sec := ports.ReportSection{Heading: "Methodology"}
-	// A typed report leads with its own methodology narrative; the SCA/default report
-	// derives the narrative from whether a scan ran.
-	if len(profile.methodology) > 0 {
-		sec.Paragraphs = append(sec.Paragraphs, profile.methodology...)
-	} else if insight.HasScan {
-		sec.Paragraphs = append(sec.Paragraphs,
-			"Software Composition Analysis (SCA): the target's source was acquired into an isolated workspace (never executed), an SBOM was generated, and its components were correlated against vulnerability advisories. Findings are de-duplicated per advisory+component+version.")
-		sec.Paragraphs = append(sec.Paragraphs,
-			"Detection sources were correlated (OSV and Grype); a finding confirmed by more than one source is treated as higher confidence.")
-	} else {
-		sec.Paragraphs = append(sec.Paragraphs,
-			"Findings in this report were recorded manually by the assessment team against the authorized scope.")
-	}
-	sec.Paragraphs = append(sec.Paragraphs,
-		"Risk priority orders remediation by CISA KEV (known exploited) first, then EPSS exploitation probability weighted by CVSS – not by raw CVSS alone.")
-	sec.Paragraphs = append(sec.Paragraphs,
-		"Standards: CycloneDX 1.7 and SPDX 3.0 (SBOM), SARIF 2.1 (findings), OpenVEX/CSAF (exploitability), CISA KEV and FIRST EPSS (prioritization).")
-	sec.Paragraphs = append(sec.Paragraphs,
-		"Every recorded artifact is sealed into a per-engagement hash chain (chain of custody); this report is templated from that stored data with no AI in the report path.")
+	sec.Paragraphs = append(sec.Paragraphs, "Authorization window: "+narrative.AuthorizationWindow(eng)+".")
 	return sec, true
 }
 
@@ -642,7 +591,7 @@ func remediationSection(findings []finding.Finding, retests map[shared.ID][]find
 		return ports.ReportSection{}, false
 	}
 	tbl := &ports.ReportTable{Headers: []string{"ID", "Finding", "Severity", "Retest verdict", "Re-tested"}}
-	var remediated, stillVuln, notRepro, retested int
+	var remediated, stillVuln, notRepro, retested, unresolved int
 	for _, f := range findings {
 		rs := retests[f.ID]
 		if len(rs) == 0 {
@@ -658,12 +607,19 @@ func remediationSection(findings []finding.Finding, retests map[shared.ID][]find
 			remediated++
 		case finding.RetestStillVulnerable:
 			stillVuln++
+			if f.Class != finding.ClassFirstPartyHistoric && !f.Status.PagerTerminal() {
+				unresolved++
+			}
 		case finding.RetestNotReproducible:
 			notRepro++
 		}
+		label := nonEmpty(f.Title, "Untitled finding")
+		if f.Class == finding.ClassFirstPartyHistoric {
+			label += " (historical, informational)"
+		}
 		tbl.Rows = append(tbl.Rows, []string{
 			string(f.ID),
-			nonEmpty(f.Title, "Untitled finding"),
+			label,
 			titleCase(string(f.Severity)),
 			retestVerdictLabel(latest.Outcome),
 			latest.At.UTC().Format("2006-01-02"),
@@ -679,8 +635,8 @@ func remediationSection(findings []finding.Finding, retests map[shared.ID][]find
 		},
 		Table: tbl,
 	}
-	if stillVuln > 0 {
-		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("%d finding(s) remain exploitable and require further remediation.", stillVuln))
+	if unresolved > 0 {
+		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("%d finding(s) remain exploitable and require further remediation.", unresolved))
 	}
 	return sec, true
 }
@@ -702,13 +658,10 @@ func retestVerdictLabel(o finding.RetestOutcome) string {
 // summarySection is the narrative executive summary (posture in prose + headline
 // numbers). The severity table lives in the Risk Overview so narrative and data are
 // not conflated.
-func summarySection(profile reportProfile, findings []finding.Finding, insight ports.ReportInsight) (ports.ReportSection, bool) {
+func summarySection(findings []finding.Finding, insight ports.ReportInsight) (ports.ReportSection, bool) {
 	sec := ports.ReportSection{Heading: "Executive Summary"}
-	if profile.posture != "" {
-		sec.Paragraphs = append(sec.Paragraphs, profile.posture)
-	}
 	sec.Paragraphs = append(sec.Paragraphs, executivePosture(findings, insight))
-	sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("This report covers %d finding(s) for the engagement.", len(findings)))
+	sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Open findings in this report: %d.", len(findings)))
 	if insight.HasScan {
 		conf := "preliminary"
 		if insight.Confident {
@@ -770,9 +723,8 @@ func topFindingsSection(findings []finding.Finding) (ports.ReportSection, bool) 
 		})
 	}
 	return ports.ReportSection{
-		Heading:    "Top Findings",
-		Paragraphs: []string{"The findings below are ordered by risk priority (CISA KEV, then EPSS × CVSS) – address them first."},
-		Table:      tbl,
+		Heading: "Top Findings",
+		Table:   tbl,
 	}, true
 }
 
@@ -909,7 +861,7 @@ func scanSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
 			sec.Paragraphs = append(sec.Paragraphs, insight.CompletenessNote)
 		}
 		sec.Paragraphs = append(sec.Paragraphs, insight.CoverageWarnings...)
-		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Reproducibility score: %d/100.", insight.ReproScore))
+		sec.Paragraphs = append(sec.Paragraphs, narrative.Reproducibility(insight)...)
 		if insight.VulnDBSnapshot != "" {
 			sec.Paragraphs = append(sec.Paragraphs, "Vulnerability DB snapshot: "+insight.VulnDBSnapshot)
 		}
@@ -955,52 +907,12 @@ func evidenceSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
 	return sec, true
 }
 
-// authorizationWindow renders the engagement's legal testing window (UTC dates).
-func authorizationWindow(eng *engagement.Engagement) string {
-	const layout = "2006-01-02"
-	from, to := "open", "open"
-	if eng.AuthorizedFrom != nil {
-		from = eng.AuthorizedFrom.UTC().Format(layout)
-	}
-	if eng.AuthorizedTo != nil {
-		to = eng.AuthorizedTo.UTC().Format(layout)
-	}
-	return from + " → " + to
-}
-
 // executivePosture is the one-line risk verdict, derived from the (filtered) findings
 // and the scan confidence.
 func executivePosture(findings []finding.Finding, insight ports.ReportInsight) string {
 	counts := severityCounts(findings)
 	crit, high := counts[shared.SeverityCritical], counts[shared.SeverityHigh]
-	coverage := reportEngineCoverage(insight)
-	incompleteCoverage := insight.HasScan && !coverage.Complete()
-	mixedResults := insight.HasScan && insight.IncludesPreviousResults
-	qualifier := ""
-	if incompleteCoverage {
-		qualifier = fmt.Sprintf(" Required-engine coverage is %s (%d/%d completed), so these findings are a lower bound.", coverage.Status, coverage.Completed, coverage.Required)
-	} else if mixedResults {
-		qualifier = " This report includes retained findings from a previous result; current required-engine coverage does not establish whole-assessment coverage."
-	}
-	switch {
-	case crit > 0:
-		return fmt.Sprintf("Overall posture: HIGH RISK – %d critical and %d high-severity finding(s) require prompt remediation.%s", crit, high, qualifier)
-	case high > 0:
-		return fmt.Sprintf("Overall posture: ELEVATED RISK – %d high-severity finding(s) should be remediated.%s", high, qualifier)
-	case incompleteCoverage || mixedResults:
-		return fmt.Sprintf("Overall posture: INCONCLUSIVE – %d finding(s) were identified, but %s; treat the result as indicative.", len(findings), reportCoverageLimitation(coverage, mixedResults))
-	case len(findings) > 0:
-		return "Overall posture: LOW RISK – findings were identified, none critical or high."
-	default:
-		return "Overall posture: no findings at or above the reporting threshold were identified."
-	}
-}
-
-func reportCoverageLimitation(coverage scanrun.EngineCoverage, mixedResults bool) string {
-	if mixedResults {
-		return "the result includes retained findings from a previous execution and current coverage does not establish whole-assessment coverage"
-	}
-	return fmt.Sprintf("required-engine coverage is %s (%d/%d completed)", coverage.Status, coverage.Completed, coverage.Required)
+	return narrative.Posture(crit, high, len(findings), insight)
 }
 
 // reportEngineCoverage derives the aggregate from canonical outcomes rather than

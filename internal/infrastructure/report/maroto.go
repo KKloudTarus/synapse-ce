@@ -25,6 +25,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/report/narrative"
 )
 
 // gofpdf assigns font/image object ids by Go map-iteration order unless
@@ -67,20 +68,20 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		text.NewCol(6, "Client: "+nonEmpty(eng.Client, "–"), props.Text{Size: 9}),
 		text.NewCol(6, "Status: "+nonEmpty(string(eng.Status), "–"), props.Text{Size: 9, Color: gray()}))
 	m.AddRow(5,
-		text.NewCol(6, "Authorization window: "+authWindow(eng), props.Text{Size: 9, Color: gray()}),
+		text.NewCol(6, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}),
 		text.NewCol(6, "Report date: "+at.Format("2006-01-02 15:04 UTC"), props.Text{Size: 9, Color: gray()}))
-	m.AddRow(5, text.NewCol(12, "Prepared by Synapse "+version+" – authorized security testing only.", props.Text{Size: 8, Color: gray()}))
+	m.AddRow(5, text.NewCol(12, "Prepared by Synapse "+version, props.Text{Size: 8, Color: gray()}))
 
-	// Split actionable third-party findings from first-party historical advisories
-	// Only third-party findings count toward risk posture + remediation.
-	thirdParty, historical := splitByClass(findings)
-	crit, high := severityOf(thirdParty, "critical"), severityOf(thirdParty, "high")
+	// Historical advisories stay separate from remediation items.
+	current, historical := narrative.SplitFindings(findings)
+	open := narrative.OpenFindings(current)
+	crit, high := severityOf(open, "critical"), severityOf(open, "high")
 
 	// Finding quality – shown BEFORE any vulnerability count so the headline numbers
 	// are never misread (a flood of stale first-party advisories is not "criticals").
 	section(m, "Finding quality")
 	m.AddRow(5,
-		text.NewCol(4, fmt.Sprintf("Third-party findings: %d", len(thirdParty)), props.Text{Size: 9, Style: fontstyle.Bold}),
+		text.NewCol(4, fmt.Sprintf("Findings: %d", len(current)), props.Text{Size: 9, Style: fontstyle.Bold}),
 		text.NewCol(4, fmt.Sprintf("First-party historical advisories: %d", len(historical)), props.Text{Size: 9, Color: gray()}),
 		text.NewCol(4, fmt.Sprintf("Dependency confidence: %s", confidenceWord(insight)), props.Text{Size: 9}))
 	if insight.HasScan {
@@ -113,18 +114,18 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		}
 	}
 
-	// Executive summary – posture in one line + third-party headline numbers.
+	// Executive summary – posture in one line + headline numbers.
 	section(m, "Executive summary")
-	m.AddRow(10, text.NewCol(12, executivePosture(crit, high, len(thirdParty), insight), props.Text{Size: 10}))
+	m.AddAutoRow(text.NewCol(12, narrative.Posture(crit, high, len(open), insight), props.Text{Size: 10}))
 	m.AddRow(5,
-		text.NewCol(4, fmt.Sprintf("Third-party findings: %d", len(thirdParty)), props.Text{Size: 9, Style: fontstyle.Bold}),
+		text.NewCol(4, fmt.Sprintf("Open findings: %d", len(open)), props.Text{Size: 9, Style: fontstyle.Bold}),
 		text.NewCol(4, fmt.Sprintf("Critical: %d", crit), props.Text{Size: 9, Style: fontstyle.Bold, Color: sevColor("critical")}),
 		text.NewCol(4, fmt.Sprintf("High: %d", high), props.Text{Size: 9, Style: fontstyle.Bold, Color: sevColor("high")}))
 
-	// Top remediation priorities – what to fix first (third-party only).
-	if len(thirdParty) > 0 {
+	// Top remediation priorities – what to fix first.
+	if len(open) > 0 {
 		section(m, "Top remediation priorities")
-		for i, f := range thirdParty {
+		for i, f := range open {
 			if i >= 5 {
 				break
 			}
@@ -150,29 +151,18 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	for _, t := range eng.Scope.OutOfScope {
 		m.AddRow(5, text.NewCol(12, "  out  "+string(t.Kind)+"   "+t.Value, props.Text{Size: 9, Color: gray()}))
 	}
-	m.AddRow(5, text.NewCol(12, "Authorization window: "+authWindow(eng), props.Text{Size: 9, Color: gray()}))
+	m.AddRow(5, text.NewCol(12, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}))
 
-	// Methodology – what was performed + standards + ordering, so a client/auditor can
-	// judge coverage. Deterministic static text + scan-derived flags.
 	section(m, "Methodology")
-	if insight.HasScan {
-		m.AddRow(10, text.NewCol(12,
-			"Software Composition Analysis: the target was acquired into an isolated workspace (never executed), an SBOM was generated, and components were correlated against vulnerability advisories (OSV + Grype) and de-duplicated per advisory+component+version.",
-			props.Text{Size: 8, Color: gray()}))
-	} else {
-		m.AddRow(6, text.NewCol(12,
-			"Findings were recorded manually by the assessment team against the authorized scope.",
-			props.Text{Size: 8, Color: gray()}))
+	for _, paragraph := range narrative.Methodology(findings, insight) {
+		m.AddAutoRow(text.NewCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
 	}
-	m.AddRow(8, text.NewCol(12,
-		"Risk priority orders remediation by CISA KEV first, then EPSS × CVSS – not raw CVSS. Standards: CycloneDX 1.7 + SPDX 3.0, SARIF 2.1, OpenVEX/CSAF, KEV + EPSS. Every artifact is sealed into a per-engagement hash chain.",
-		props.Text{Size: 8, Color: gray()}))
 
-	// Severity summary (third-party only).
-	section(m, "Third-party findings by severity")
-	counts := severityCounts(thirdParty)
+	// Severity summary.
+	section(m, "Findings by severity")
+	counts := severityCounts(current)
 	if len(counts) == 0 {
-		m.AddRow(5, text.NewCol(12, "No actionable third-party findings at or above the threshold.", props.Text{Size: 9, Color: gray()}))
+		m.AddRow(5, text.NewCol(12, "No current findings are included in this report.", props.Text{Size: 9, Color: gray()}))
 	}
 	for _, c := range counts {
 		m.AddRow(5,
@@ -180,32 +170,23 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 			text.NewCol(9, fmt.Sprintf("%d", c.n), props.Text{Size: 9}))
 	}
 
-	// Detection sources summary – third-party findings only.
-	if ds := detectionSummary(thirdParty); ds.total > 0 {
-		section(m, "Detection sources")
-		m.AddRow(5,
-			text.NewCol(6, fmt.Sprintf("Findings with advisories: %d", ds.total), props.Text{Size: 9}),
-			text.NewCol(6, fmt.Sprintf("High-confidence (multi-source): %d", ds.highConf), props.Text{Size: 9}))
-		m.AddRow(5,
-			text.NewCol(4, fmt.Sprintf("Detected by OSV: %d", ds.osv), props.Text{Size: 9, Color: gray()}),
-			text.NewCol(4, fmt.Sprintf("Detected by Grype: %d", ds.grype), props.Text{Size: 9, Color: gray()}),
-			text.NewCol(4, fmt.Sprintf("Correlated by both: %d", ds.correlated), props.Text{Size: 9, Color: gray()}))
-	}
-
-	// Findings detail (third-party, actionable).
-	if len(thirdParty) > 0 {
-		section(m, "Third-party findings")
+	// Findings detail.
+	if len(current) > 0 {
+		section(m, "Findings")
 		m.AddRow(6,
 			text.NewCol(2, "SEVERITY", hdr()),
 			text.NewCol(6, "FINDING", hdr()),
 			text.NewCol(2, "STATUS", hdr()),
 			text.NewCol(2, "RISK", hdr()))
-		for _, f := range thirdParty {
+		for _, f := range current {
 			title := f.Title
+			if f.ID != "" {
+				title = f.ID.String() + " – " + title
+			}
 			if f.KEV {
 				title += "  [KEV]"
 			}
-			m.AddRow(6,
+			m.AddAutoRow(
 				text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
 				text.NewCol(6, title, props.Text{Size: 8}),
 				text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
@@ -217,16 +198,12 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	// are matched against the project's own unversioned modules and cannot be
 	// confirmed; they are NOT remediation items.
 	if len(historical) > 0 {
-		section(m, fmt.Sprintf("First-party historical advisories (%d) – informational, not actionable", len(historical)))
+		section(m, fmt.Sprintf("First-party historical advisories (%d) – informational", len(historical)))
 		m.AddRow(6, text.NewCol(12,
-			"Matched against the project's own modules (no resolvable version). Shown for completeness; excluded from risk counts.",
+			"These records concern the project's own modules without a resolvable version. Current risk counts exclude them.",
 			props.Text{Size: 8, Color: gray()}))
-		for i, f := range historical {
-			if i >= 15 {
-				m.AddRow(5, text.NewCol(12, fmt.Sprintf("  … and %d more", len(historical)-15), props.Text{Size: 8, Color: gray()}))
-				break
-			}
-			m.AddRow(5, text.NewCol(12, "  "+f.Title, props.Text{Size: 8, Color: gray()}))
+		for _, f := range historical {
+			m.AddAutoRow(text.NewCol(12, "  "+f.ID.String()+"  "+f.Title, props.Text{Size: 8, Color: gray()}))
 		}
 	}
 
@@ -248,13 +225,11 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		if insight.IncludesPreviousResults {
 			m.AddAutoRow(text.NewCol(12, "This report includes retained findings from a previous result. Required-engine coverage applies only to the current execution and does not establish whole-assessment coverage.", props.Text{Size: 8, Color: gray()}))
 		}
-		note := insight.CompletenessNote
-		if note == "" {
-			note = "Dependency versions resolved with confidence."
-		}
 		if len(insight.CoverageWarnings) == 0 {
-			m.AddAutoRow(text.NewCol(12, pdfCoverageText(note), props.Text{Size: 9, Color: gray()}))
-		} else if err := addCoverageNotes(m, append([]string{note}, insight.CoverageWarnings...)); err != nil {
+			if insight.CompletenessNote != "" {
+				m.AddAutoRow(text.NewCol(12, pdfCoverageText(insight.CompletenessNote), props.Text{Size: 9, Color: gray()}))
+			}
+		} else if err := addCoverageNotes(m, append([]string{insight.CompletenessNote}, insight.CoverageWarnings...)); err != nil {
 			return nil, err
 		}
 		if outcomes := reportEngineOutcomes(insight.EngineOutcomes); len(outcomes) > 0 {
@@ -289,25 +264,25 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		}
 
 		// Reproducibility.
-		section(m, "Reproducibility")
-		m.AddRow(5, text.NewCol(12, fmt.Sprintf("Reproducibility score: %d%%", insight.ReproScore), props.Text{Size: 9, Style: fontstyle.Bold}))
-		if len(insight.PinnedInputs) > 0 {
-			m.AddRow(5, text.NewCol(12, "Pinned: "+strings.Join(insight.PinnedInputs, ", "), props.Text{Size: 8, Color: gray()}))
-		}
-		if len(insight.UnpinnedInputs) > 0 {
-			m.AddRow(5, text.NewCol(12, "Live (unpinned): "+strings.Join(insight.UnpinnedInputs, ", "), props.Text{Size: 8, Color: gray()}))
+		if inputs := narrative.Reproducibility(insight); len(inputs) > 0 {
+			section(m, "Reproducibility")
+			m.AddRow(5, text.NewCol(12, inputs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
+			for _, line := range inputs[1:] {
+				m.AddAutoRow(text.NewCol(12, line, props.Text{Size: 8, Color: gray()}))
+			}
 		}
 		if insight.GrypeDBVersion != "" {
 			m.AddRow(5, text.NewCol(12, "Grype DB: "+insight.GrypeDBVersion, props.Text{Size: 8, Color: gray()}))
 		}
-		m.AddRow(5, text.NewCol(12, "Vuln DB snapshot: "+nonEmpty(insight.VulnDBSnapshot, "–"), props.Text{Size: 8, Color: gray()}))
+		if insight.VulnDBSnapshot != "" {
+			m.AddRow(5, text.NewCol(12, "Vuln DB snapshot: "+insight.VulnDBSnapshot, props.Text{Size: 8, Color: gray()}))
+		}
 	}
 
 	// Footer / provenance note.
 	section(m, "")
 	m.AddRow(10, text.NewCol(12,
 		"Templated from stored data – no AI is in the report path. "+
-			"Findings are ordered by risk priority (CISA KEV, then EPSS x CVSS). "+
 			"The delivered PDF is sealed with a SHA-256 returned at download.",
 		props.Text{Size: 7, Align: align.Center, Color: gray()}))
 
@@ -440,19 +415,6 @@ func priorityLine(counts map[int]int) string {
 	return strings.Join(parts, "   ")
 }
 
-// splitByClass partitions findings into actionable third-party and first-party
-// historical advisories, preserving the (already risk-sorted) order.
-func splitByClass(findings []finding.Finding) (thirdParty, historical []finding.Finding) {
-	for _, f := range findings {
-		if f.Class == finding.ClassFirstPartyHistoric {
-			historical = append(historical, f)
-		} else {
-			thirdParty = append(thirdParty, f)
-		}
-	}
-	return thirdParty, historical
-}
-
 // severityOf counts findings of a given severity.
 func severityOf(findings []finding.Finding, sev shared.Severity) int {
 	n := 0
@@ -462,35 +424,6 @@ func severityOf(findings []finding.Finding, sev shared.Severity) int {
 		}
 	}
 	return n
-}
-
-// executivePosture is the one-line risk verdict for the executive summary.
-func executivePosture(crit, high, total int, insight ports.ReportInsight) string {
-	coverage := reportEngineCoverage(insight)
-	incompleteCoverage := insight.HasScan && !coverage.Complete()
-	mixedResults := insight.HasScan && insight.IncludesPreviousResults
-	qualifier := ""
-	if incompleteCoverage {
-		qualifier = fmt.Sprintf(" Required-engine coverage is %s (%d/%d completed), so these findings are a lower bound.", coverage.Status, coverage.Completed, coverage.Required)
-	} else if mixedResults {
-		qualifier = " This report includes retained findings from a previous result; current required-engine coverage does not establish whole-assessment coverage."
-	}
-	switch {
-	case crit > 0:
-		return fmt.Sprintf("This project is at HIGH RISK: %d critical and %d high-severity findings require prompt remediation.%s", crit, high, qualifier)
-	case high > 0:
-		return fmt.Sprintf("This project has ELEVATED RISK: %d high-severity findings should be remediated.%s", high, qualifier)
-	case incompleteCoverage || mixedResults:
-		limitation := fmt.Sprintf("required-engine coverage is %s (%d/%d completed)", coverage.Status, coverage.Completed, coverage.Required)
-		if mixedResults {
-			limitation = "the result includes retained findings from a previous execution and current coverage does not establish whole-assessment coverage"
-		}
-		return fmt.Sprintf("This project has an INCONCLUSIVE result: %d findings were identified, but %s.", total, limitation)
-	case total > 0:
-		return fmt.Sprintf("This project has LOW RISK: %d findings, none critical or high.", total)
-	default:
-		return "No findings at or above the promotion threshold were identified."
-	}
 }
 
 func reportEngineCoverage(insight ports.ReportInsight) scanrun.EngineCoverage {
@@ -520,42 +453,6 @@ func confidenceWord(insight ports.ReportInsight) string {
 		return "high"
 	}
 	return "partial"
-}
-
-type detSummary struct{ total, osv, grype, correlated, highConf int }
-
-// detectionSummary tallies which sources detected each finding + confidence, for
-// the report's Detection sources section (deterministic; counts only).
-func detectionSummary(findings []finding.Finding) detSummary {
-	var s detSummary
-	for _, f := range findings {
-		if len(f.Sources) == 0 {
-			continue
-		}
-		s.total++
-		osv, grype := false, false
-		for _, src := range f.Sources {
-			switch src {
-			case "osv":
-				osv = true
-			case "grype":
-				grype = true
-			}
-		}
-		if osv {
-			s.osv++
-		}
-		if grype {
-			s.grype++
-		}
-		if osv && grype {
-			s.correlated++
-		}
-		if f.Confidence == "high" || f.Confidence == "very_high" {
-			s.highConf++
-		}
-	}
-	return s
 }
 
 // severityCounts returns the non-zero severity tallies in fixed display order
@@ -595,18 +492,6 @@ func statusText(s finding.Status) string {
 		}
 	}
 	return string(out)
-}
-
-func authWindow(eng *engagement.Engagement) string {
-	const layout = "2006-01-02"
-	from, to := "open", "open"
-	if eng.AuthorizedFrom != nil {
-		from = eng.AuthorizedFrom.UTC().Format(layout)
-	}
-	if eng.AuthorizedTo != nil {
-		to = eng.AuthorizedTo.UTC().Format(layout)
-	}
-	return from + " → " + to
 }
 
 func nonEmpty(s, fallback string) string {

@@ -6663,11 +6663,6 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 			EngineCoverage:          coverage,
 			ExecutionMode:           res.ExecutionMode,
 			IncludesPreviousResults: res.IncludesPreviousResults,
-			ReproScore:              res.Manifest.ReproScore,
-			PinnedInputs:            res.Manifest.PinnedInputs,
-			UnpinnedInputs:          res.Manifest.UnpinnedInputs,
-			VulnDBSnapshot:          res.VulnDBSnapshot,
-			GrypeDBVersion:          res.Manifest.GrypeDBVersion,
 
 			ThirdPartyFindings:   res.FindingQuality.ThirdParty,
 			FirstPartyHistorical: res.FindingQuality.FirstPartyHistorical,
@@ -6681,6 +6676,7 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 			ExampleTest:          res.FindingQuality.ExampleTest,
 			PriorityCounts:       res.FindingQuality.ByPriority,
 		}
+		projectReportInputs(&ins, &res)
 	}
 	// Always verify the evidence chain – recon-only and manual engagements seal
 	// evidence too. A verification ERROR fails closed (not silently read as "no
@@ -6697,6 +6693,79 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 		ins.EvidenceKeyID = ev.Attestation.KeyID
 	}
 	return ins, nil
+}
+
+var reportGrypeSchema = regexp.MustCompile(`^schema-v?[0-9]+(\.[0-9]+)*$`)
+
+func reportGrypeVersion(version string) bool {
+	schema, built, ok := strings.Cut(version, "@")
+	if !ok || len(version) > 80 || !reportGrypeSchema.MatchString(schema) {
+		return false
+	}
+	_, valid := parseFlexibleDate(built)
+	return valid
+}
+
+// The manifest lists potential inputs even on runs that never used them.
+// Only a successful source step can establish current execution. Grype can
+// silently skip a run, so it also needs a recorded version or a positive result.
+func projectReportInputs(ins *ports.ReportInsight, res *ScanResult) {
+	outcomes, err := scanrun.CanonicalEngineOutcomes(res.EngineOutcomes)
+	if err != nil || !slices.ContainsFunc(outcomes, func(o scanrun.EngineOutcome) bool {
+		return o.Engine == "sca" && o.Execution != scanrun.EngineNotRun
+	}) {
+		return
+	}
+	for _, name := range res.Manifest.PinnedInputs {
+		if slices.Contains(ins.PinnedInputs, name) {
+			continue
+		}
+		switch name {
+		case sbomGeneratorKey, "kev-catalog", "epss", "correlation", "sbom":
+			ins.PinnedInputs = append(ins.PinnedInputs, name)
+		}
+	}
+	for _, event := range res.DebugEvents {
+		if event.Stage != stageVulns || event.Tool != event.Step || event.Status != ports.ScanDebugSucceeded || event.Counts["components"] <= 0 || slices.Contains(ins.DetectionSources, event.Tool) {
+			continue
+		}
+		switch event.Tool {
+		case "advisory-store":
+			if res.Manifest.ToolVersions["advisory-store-db"] == "" && res.ToolVersions["advisory-store-db"] == "" && event.Counts["raw_findings"] <= 0 {
+				continue
+			}
+		case "grype":
+			pinned := reportGrypeVersion(res.Manifest.GrypeDBVersion)
+			if !pinned && res.ToolVersions["grype"] == "" && res.Manifest.ToolVersions["grype"] == "" && event.Counts["raw_findings"] <= 0 {
+				continue
+			}
+			if pinned {
+				ins.GrypeDBVersion = res.Manifest.GrypeDBVersion
+				ins.PinnedInputs = append(ins.PinnedInputs, "grype-db")
+			} else {
+				ins.UnpinnedInputs = append(ins.UnpinnedInputs, "grype-db")
+			}
+		case "osv":
+			// A successful step with only distribution packages or no PURLs issued no query.
+			if event.Counts["raw_findings"] <= 0 && (res.SBOM == nil || !slices.ContainsFunc(res.SBOM.Components, func(c sbom.Component) bool {
+				return c.PURL != "" && !isOSPackagePURL(c.PURL)
+			})) {
+				continue
+			}
+			ins.UnpinnedInputs = append(ins.UnpinnedInputs, "osv.dev")
+			if value, ok := strings.CutPrefix(res.VulnDBSnapshot, "osv.dev@"); ok {
+				if _, err := time.Parse(time.RFC3339, value); err == nil {
+					ins.VulnDBSnapshot = res.VulnDBSnapshot
+				}
+			}
+		default:
+			continue
+		}
+		ins.DetectionSources = append(ins.DetectionSources, event.Tool)
+	}
+	if total := len(ins.PinnedInputs) + len(ins.UnpinnedInputs); total > 0 {
+		ins.ReproScore = len(ins.PinnedInputs) * 100 / total
+	}
 }
 
 // reportCoverageWarnings selects the existing persisted coverage messages for report
