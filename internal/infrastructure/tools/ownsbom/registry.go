@@ -35,7 +35,8 @@ const (
 	// development scope, and with it the old exit code.
 	// 0.12.0: GitHub Actions `uses:` references in workflows and composite actions are components (#1665). A
 	// cached SBOM would not carry them.
-	ownsbomVersion = "ownsbom/0.12.0"
+	// 0.13.0: retain Go requirement provenance and the root module graph status.
+	ownsbomVersion = "ownsbom/0.13.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -223,6 +224,7 @@ func (r *Registry) MarkerEcosystems() map[string]string {
 func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, error) {
 	var comps []sbom.Component
 	var deps []sbom.Dependency
+	var goGraph string
 	index := map[string]int{} // component identity -> position in comps
 	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
 	notes := &producerNotes{}
@@ -250,9 +252,17 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
+		if parser.Ecosystem() == "go" && path == filepath.Join(targetRef, "go.mod") {
+			goGraph = sbom.GoGraphManifestOnly
+		}
 		for _, c := range pcomps {
 			id := sbom.ComponentID(c.Name, c.Version, c.PURL)
 			if i, dup := index[id]; dup {
+				// A nested go.mod can sort before the root and declare the same
+				// release indirectly. The build list resolves the root requirement.
+				if c.GoModule != nil && path == filepath.Join(targetRef, "go.mod") {
+					comps[i].GoModule, comps[i].Location = c.GoModule, path
+				}
 				// The first copy stays the component, but not its scope: the walk reached its manifest first
 				// because of the directory names, which says nothing about how the dependency is used. Location
 				// follows the scope, since it names the manifest the scope came from.
@@ -277,6 +287,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		GeneratorVersion: ownsbomVersion,
 		Components:       comps,
 		Dependencies:     deps,
+		GoModuleGraph:    goGraph,
 		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
 		Unreadable:       unreadable.Paths,
 		UnreadableTotal:  unreadable.Total,

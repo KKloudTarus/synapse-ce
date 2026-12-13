@@ -1,38 +1,26 @@
-// Package gomodgraph resolves the transitive dependency EDGES of a Go module by shelling out to
-// `go mod graph` via argv and mapping its module-graph output onto the SBOM's existing golang
-// components. go.mod alone carries only the (flattened) requirement list – not the edge graph – and the
-// transitive graph lives in the module cache, which `go mod graph` reads; so an owned, no-exec parse cannot
-// produce edges. This adapter fills that gap as a best-effort, post-SBOM enrichment.
-//
-// SAFETY: `go mod graph` only READS go.mod files (from the workspace + module cache) – it does NOT compile
-// the target (unlike govulncheck/taint), so it is low-risk; it still runs sandbox-confined when a runner is
-// set (the module dir bound READ-ONLY, GOPROXY=off so it never reaches the network – cache-only, fail-fast
-// offline; GOTOOLCHAIN=local so a hostile `toolchain` directive can never trigger a toolchain fetch+exec).
-// It is BEST-EFFORT: a non-Go target, an un-resolvable graph (no module cache), or any tool error
-// adds NO edges and never fails the scan. Edges are RESOLUTION-AS-FILTER: an edge is emitted only when BOTH
-// endpoints are already golang components in the SBOM, so a `go mod graph` line for an unselected module
-// version (the graph lists every version considered by MVS) is dropped – never a phantom edge.
+// Package gomodgraph projects Go's offline module selection and requirements onto an SBOM.
 package gomodgraph
 
 import (
-	"bufio"
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
-	"sort"
+	"path/filepath"
+	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/toolrunner"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// Resolver runs `go mod graph` to add Go dependency edges to an SBOM. bin is the go executable (path/name).
+// Resolver runs Go metadata commands only. Neither command loads or builds target packages.
 type Resolver struct {
 	bin    string
-	runner ports.ToolRunner // optional; when set, go mod graph runs inside the sandbox
+	runner ports.ToolRunner
 }
 
 // New returns a resolver using the given go binary (defaults to "go" in PATH).
@@ -43,177 +31,188 @@ func New(bin string) *Resolver {
 	return &Resolver{bin: bin}
 }
 
-// WithRunner runs `go mod graph` through a ToolRunner (the SandboxRunner) instead of a bare os/exec. The
-// module dir is bound READ-ONLY; `go mod graph` reads the module cache (HOME/go/pkg/mod in the sandbox's
-// ephemeral env) – binding a populated cache offline is an operational follow-up shared with
-// govulncheck, so until then a sandboxed run is best-effort (no cache ⇒ no edges, never a false graph).
+// WithRunner confines both commands to the same read-only module directory.
 func (r *Resolver) WithRunner(runner ports.ToolRunner) *Resolver { r.runner = runner; return r }
 
 var _ ports.DependencyGraphResolver = (*Resolver)(nil)
 
-// ResolveEdges runs `go mod graph` over dir and adds the resolved Go dependency edges to doc, in place.
-// It no-ops (0, nil) when doc has no golang components (not a Go target – nothing to resolve, and the tool
-// would be pointless). Returns the number of edges (DependsOn entries) added. Best-effort: a tool error is
-// returned for the caller to log+ignore; doc is left unchanged on error.
+const goPURL = "pkg:golang/"
+
+// ResolveEdges commits the selection and graph together. If either command fails, the
+// manifest inventory remains usable and the outcome differs from a verified empty graph.
 func (r *Resolver) ResolveEdges(ctx context.Context, dir string, doc *sbom.SBOM) (int, error) {
-	if doc == nil {
+	if doc == nil || doc.GoModuleGraph == "" && !slices.ContainsFunc(doc.Components, func(c sbom.Component) bool { return strings.HasPrefix(c.PURL, goPURL) }) {
 		return 0, nil
 	}
-	have := make(map[string]bool) // existing golang component PURLs – the resolution-as-filter set
-	for _, c := range doc.Components {
-		if strings.HasPrefix(c.PURL, "pkg:golang/") {
-			have[c.PURL] = true
+	// Never let go search a parent of the target for a module.
+	if info, err := os.Lstat(filepath.Join(dir, "go.mod")); err != nil || !info.Mode().IsRegular() {
+		if doc.GoModuleGraph == "" && errors.Is(err, os.ErrNotExist) {
+			return 0, nil // a Go binary or vendored component is not a module root
 		}
+		doc.GoModuleGraph = sbom.GoGraphIncomplete
+		return 0, errors.New("root go.mod unavailable")
 	}
-	if len(have) == 0 {
-		return 0, nil // not a Go project (or no resolved go components) – don't run the tool
-	}
-	out, err := r.run(ctx, dir)
+	doc.GoModuleGraph = sbom.GoGraphIncomplete
+	selected, edges, err := r.selection(ctx, dir)
 	if err != nil {
-		return 0, fmt.Errorf("go mod graph %q: %w", dir, err)
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+			doc.GoModuleGraph = sbom.GoGraphUnavailable
+		}
+		return 0, err
 	}
-	// Group resolved edges by source PURL (resolution-as-filter: both endpoints must be real components).
-	byRef := make(map[string]map[string]bool)
-	for _, e := range parseModGraph(out) {
-		from, to := modTokenToPURL(e.from), modTokenToPURL(e.to)
-		if from == "" || to == "" || from == to || !have[from] || !have[to] {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	addSelected(doc, dir, selected)
+	doc.GoModuleGraph = sbom.GoGraphComplete
+	return mergeEdges(doc, edges), nil
+}
+
+// Each parent must match the selected release exactly. Each child version is
+// a minimum, so only its path identifies the module in the selected build list.
+func (r *Resolver) selection(ctx context.Context, dir string) (map[string]string, map[string]map[string]string, error) {
+	list, err := r.run(ctx, dir, "list", "-m", "-mod=readonly", "-f", "{{.Path}} {{.Version}}", "all")
+	if err != nil {
+		return nil, nil, fmt.Errorf("go list -m: %w", err)
+	}
+	selected := make(map[string]string)
+	var root string
+	for line := range strings.Lines(string(list)) {
+		fields := strings.Fields(line)
+		if root == "" && len(fields) == 1 {
+			root = fields[0]
 			continue
 		}
-		if byRef[from] == nil {
-			byRef[from] = make(map[string]bool)
+		if root == "" || len(fields) != 2 || selected[fields[0]] != "" || fields[0] == root || !strings.HasPrefix(fields[1], "v") {
+			return nil, nil, errors.New("invalid Go build list")
 		}
-		byRef[from][to] = true
+		selected[fields[0]] = fields[1]
 	}
-	return mergeEdges(doc, byRef), nil
-}
-
-// containmentEnv is the offline/containment environment applied on BOTH the sandboxed and direct paths:
-// GOPROXY=off (cache-only, never the network) + GOTOOLCHAIN=local (use the running toolchain only – a
-// hostile go.mod `toolchain` directive can never trigger a fetch+exec). The module dir is bound read-only
-// and `go mod graph` does not write, so the default -mod=readonly is correct (NEVER -mod=mod, which would
-// permit writes against the read-only mount + a network go.sum sync).
-var containmentEnv = []string{"GOPROXY=off", "GOTOOLCHAIN=local"}
-
-// run executes `go -C <dir> mod graph` (sandboxed when a runner is set, else direct os/exec), returning the
-// raw graph text. The `-C dir` global flag makes it cwd-independent (Go 1.20+); argv only, no shell. On the
-// sandboxed path `dir` is both the `-C` target AND a ReadOnlyPaths bind (no Workdir), so the tool reaches it.
-func (r *Resolver) run(ctx context.Context, dir string) ([]byte, error) {
-	args := []string{"-C", dir, "mod", "graph"}
-	if r.runner != nil {
-		res, err := r.runner.Run(ctx, ports.ToolSpec{
-			Name: r.bin, Args: args,
-			ReadOnlyPaths: []string{dir}, // the module is read-only; go mod graph never writes it
-			Env:           containmentEnv,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("sandboxed: %w: %s", err, truncate(string(res.Stderr), 300))
-		}
-		if res.ExitCode != 0 {
-			return nil, fmt.Errorf("exit %d: %s", res.ExitCode, truncate(string(res.Stderr), 300))
-		}
-		return res.Stdout, nil
+	if root == "" {
+		return nil, nil, errors.New("missing Go build list")
 	}
-	// Direct exec is the dev path; production runs via WithRunner. Trusts the pinned/hash-verified go binary
-	// (parity with the govulncheck/syft adapters). The containment env is applied here too (append wins on
-	// duplicate keys) so the offline/no-toolchain-switch posture holds on the dev path, not just sandboxed.
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, r.bin, args...)
-	cmd.Env = append(os.Environ(), containmentEnv...)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	graph, err := r.run(ctx, dir, "mod", "graph")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", err, truncate(stderr.String(), 300))
+		return nil, nil, fmt.Errorf("go mod graph: %w", err)
 	}
-	return out, nil
-}
-
-// modEdge is one `go mod graph` line: a requiring module → a required module, each a raw `path@version`
-// token (the main module appears with NO @version).
-type modEdge struct{ from, to string }
-
-// parseModGraph parses `go mod graph` output: each non-empty line is exactly two space-separated module
-// tokens (`from to`). Malformed lines are skipped. The testable core (no exec).
-func parseModGraph(data []byte) []modEdge {
-	var out []modEdge
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
+	edges := make(map[string]map[string]string)
+	for line := range strings.Lines(string(graph)) {
+		f := strings.Fields(line)
 		if len(f) != 2 {
+			return nil, nil, errors.New("invalid Go requirement graph")
+		}
+		parent, pv, _ := strings.Cut(f[0], "@")
+		child, minimum, _ := strings.Cut(f[1], "@")
+		if (pv == "" && f[0] != root) || minimum == "" || parent == "" || child == "" {
+			return nil, nil, errors.New("invalid Go requirement")
+		}
+		if pv == "" || selected[parent] != pv || selected[child] == "" || parent == child {
 			continue
 		}
-		out = append(out, modEdge{from: f[0], to: f[1]})
+		from, to := goPURL+f[0], goPURL+child+"@"+selected[child]
+		if edges[from] == nil {
+			edges[from] = make(map[string]string)
+		}
+		edges[from][to] = minimum
 	}
-	return out
+	return selected, edges, nil
 }
 
-// modTokenToPURL converts a `go mod graph` module token (`path@version`) to its golang PURL. A token with
-// no `@` is the MAIN module (the root) – not a dependency component – and maps to "" (skipped). Module
-// paths cannot contain `@`, so the single `@` cleanly splits path from version.
-func modTokenToPURL(token string) string {
-	at := strings.IndexByte(token, '@')
-	if at <= 0 || at == len(token)-1 {
-		return "" // main module (no @), or a malformed token with an empty path/version
+func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
+	manifest := filepath.Join(dir, "go.mod")
+	have := make(map[string]int, len(selected))
+	components := doc.Components[:0]
+	for i := range doc.Components {
+		c := &doc.Components[i]
+		token, goModule := strings.CutPrefix(c.PURL, goPURL)
+		name, version, _ := strings.Cut(token, "@")
+		resolved := selected[name]
+		declared := c.GoModule != nil && c.GoModule.Requirement != "" && filepath.Clean(c.Location) == manifest
+		if goModule && resolved != "" && (version == resolved || declared) {
+			var facts sbom.GoModule
+			if declared {
+				facts = *c.GoModule
+			}
+			facts.Selected = true
+			c.GoModule = &facts
+			if version != resolved {
+				c.Version, c.PURL = resolved, goPURL+name+"@"+resolved
+			}
+			// A raised root requirement can coincide with an already cataloged nested release.
+			if prev, exists := have[name]; exists {
+				if declared {
+					components[prev] = *c
+				}
+				continue
+			}
+			have[name] = len(components)
+		}
+		components = append(components, *c)
 	}
-	return "pkg:golang/" + token[:at] + "@" + token[at+1:]
+	doc.Components = components
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if _, ok := have[name]; ok {
+			continue
+		}
+		version := selected[name]
+		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true}}
+		c.Supplier, c.SupplierSource = sbom.SupplierWithSource("", c.PURL)
+		doc.Components = append(doc.Components, c)
+	}
 }
 
-// mergeEdges merges the resolved per-source edge sets into doc.Dependencies (in place), deterministically.
-// It folds into an existing Dependency with the same Ref (so it composes with any edges another parser
-// already emitted) and appends a new Dependency otherwise; new sources are appended in sorted Ref order.
-// Returns the count of NEW DependsOn targets added.
-func mergeEdges(doc *sbom.SBOM, byRef map[string]map[string]bool) int {
-	if len(byRef) == 0 {
-		return 0
-	}
-	idx := make(map[string]int, len(doc.Dependencies)) // Ref -> index in doc.Dependencies
+// Preserve existing dependency rows and add each selected pair only once.
+func mergeEdges(doc *sbom.SBOM, edges map[string]map[string]string) int {
+	idx := make(map[string]int)
 	for i, d := range doc.Dependencies {
-		idx[d.Ref] = i
+		if d.Scope == "" && !d.Optional {
+			idx[d.Ref] = i
+		}
 	}
 	added := 0
-	refs := make([]string, 0, len(byRef))
-	for ref := range byRef {
-		refs = append(refs, ref)
-	}
-	sort.Strings(refs)
-	for _, ref := range refs {
-		targets := sortedKeys(byRef[ref])
-		if i, ok := idx[ref]; ok {
-			existing := make(map[string]bool, len(doc.Dependencies[i].DependsOn))
-			for _, t := range doc.Dependencies[i].DependsOn {
-				existing[t] = true
-			}
-			for _, t := range targets {
-				if !existing[t] {
-					doc.Dependencies[i].DependsOn = append(doc.Dependencies[i].DependsOn, t)
-					added++
-				}
-			}
-			continue
+	for _, ref := range slices.Sorted(maps.Keys(edges)) {
+		i, ok := idx[ref]
+		if !ok {
+			i = len(doc.Dependencies)
+			doc.Dependencies = append(doc.Dependencies, sbom.Dependency{Ref: ref})
 		}
-		doc.Dependencies = append(doc.Dependencies, sbom.Dependency{Ref: ref, DependsOn: targets})
-		idx[ref] = len(doc.Dependencies) - 1
-		added += len(targets)
+		d := &doc.Dependencies[i]
+		if d.RequestedRanges == nil {
+			d.RequestedRanges = make(map[string]string)
+		}
+		existing := make(map[string]bool, len(d.DependsOn))
+		for _, to := range d.DependsOn {
+			existing[to] = true
+		}
+		for _, to := range slices.Sorted(maps.Keys(edges[ref])) {
+			if !existing[to] {
+				d.DependsOn = append(d.DependsOn, to)
+				added++
+			}
+			d.RequestedRanges[to] = edges[ref][to]
+		}
 	}
 	return added
 }
 
-func sortedKeys(set map[string]bool) []string {
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
+func (r *Resolver) run(ctx context.Context, dir string, command ...string) ([]byte, error) {
+	// GONOPROXY can bypass GOPROXY for private modules. Ignore user flags and
+	// enclosing workspaces, and prevent both VCS lookups and toolchain switches.
+	env := []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOVCS=*:off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTELEMETRY=off"}
+	runner := r.runner
+	if runner == nil {
+		runner = toolrunner.NewExecRunner(0, 0)
+		env = append(os.Environ(), env...)
 	}
-	sort.Strings(out)
-	return out
-}
-
-// truncate caps a diagnostic string at n bytes without splitting a UTF-8 rune (mirrors the govulncheck adapter).
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+	res, err := runner.Run(ctx, ports.ToolSpec{Name: r.bin, Args: append([]string{"-C", dir}, command...), ReadOnlyPaths: []string{dir}, Env: env})
+	if err != nil {
+		return nil, fmt.Errorf("run Go metadata command: %w", err)
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("offline metadata unavailable (exit %d)", res.ExitCode)
 	}
-	return s[:n] + "…"
+	if res.Truncated || res.TimedOut {
+		return nil, errors.New("incomplete Go metadata output")
+	}
+	return res.Stdout, nil
 }

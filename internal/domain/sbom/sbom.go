@@ -69,6 +69,9 @@ type SBOM struct {
 	Components       []Component
 	Dependencies     []Dependency // edges of the dependency graph (by component identity)
 
+	// GoModuleGraph records the result for the root go.mod, including successful graphs with no internal edges.
+	GoModuleGraph string `json:",omitempty"`
+
 	// Raw is the generator's original SBOM document (e.g. CycloneDX JSON from Syft),
 	// kept so a downstream detector (Grype) consumes the EXACT SBOM rather than a
 	// lossy reconstruction. Not persisted or serialized (json:"-").
@@ -91,6 +94,22 @@ type SBOM struct {
 	Audit shared.Audit
 }
 
+const (
+	GoGraphManifestOnly = "manifest-only"
+	GoGraphComplete     = "complete"
+	GoGraphIncomplete   = "incomplete"
+	GoGraphUnavailable  = "unavailable"
+	GoGraphDisabled     = "disabled"
+)
+
+// GoModule separates a go.mod requirement from membership in the selected module list.
+// Selection alone does not establish that any package was compiled.
+type GoModule struct {
+	Requirement string `json:",omitempty"` // original minimum, empty for a selection without a root declaration
+	Indirect    bool   `json:",omitempty"` // the require directive has a // indirect comment
+	Selected    bool
+}
+
 // Component is a single dependency / package.
 type Component struct {
 	Name     string
@@ -98,6 +117,7 @@ type Component struct {
 	PURL     string // package URL (purl spec)
 	CPE      string `json:",omitempty"` // authoritative CPE 2.3 identifier from the SBOM producer
 	Licenses []License
+	GoModule *GoModule `json:",omitempty"`
 
 	// Supplier is the entity that supplies the component (a Maven groupId, an npm scope, a GitHub org, a
 	// package registry) – the NTIA "supplier name" minimum SBOM element. Captured from the producer/imported
