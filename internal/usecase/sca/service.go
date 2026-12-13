@@ -479,9 +479,9 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	if err != nil {
 		return &sbom.SBOM{}, false, err
 	}
-	// An inventory that missed an unreadable directory is a lower bound and is never cached, even when the
-	// identity walk found the tree readable a moment earlier.
-	if cacheEligible && doc.UnreadableTotal == 0 {
+	// Generation warnings are intentionally absent from cache entries. Regenerate
+	// unresolved locks so subsequent scans still explain the missing relationships.
+	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
 		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan

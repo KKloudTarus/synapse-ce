@@ -89,3 +89,22 @@ func TestBunMarkerDoesNotClaimTheBinaryLockfile(t *testing.T) {
 		}
 	}
 }
+
+func TestBunOnlyResolvesInstalledChildren(t *testing.T) {
+	const lock = `{"packages":{
+		"parent": ["parent@1.0.0","",{"dependencies":{"lib":"^1","sibling/child":"^1","other":"^1"}}],
+		"parent/lib": ["lib@workspace:packages/lib"],
+		"lib": ["lib@1.0.0"],
+		"parent/sibling/child": ["child@1.0.0"],
+		"sibling/child": ["child@2.0.0"],
+		"parent/other": ["other@file:../@org/package"],
+		"other": ["other@1.0.0"]
+	}}`
+	components, deps, err := Bun{}.Parse(context.Background(), ParseInput{Path: "bun.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 0 || len(components) != 5 {
+		t.Fatalf("an unversioned slot or an unrelated nested path entered the graph: %+v, %+v", deps, components)
+	}
+}

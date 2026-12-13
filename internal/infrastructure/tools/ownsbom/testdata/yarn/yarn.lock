@@ -1,0 +1,57 @@
+__metadata:
+  version: 8
+
+"app@npm:^1":
+  version: 1.0.0
+  resolution: "app@npm:1.0.0"
+  dependencies:
+    "@lib/core": "npm:^1"
+    legacy: "npm:@lib/core@1.0.0"
+    debug: "npm:^99"
+    missing: "npm:*"
+  dependenciesMeta:
+    debug:
+      optional: true
+    missing:
+      optional: true
+
+"other@npm:^2":
+  version: 2.0.0
+  resolution: "other@npm:2.0.0"
+  dependencies:
+    "@lib/core": "npm:^1"
+    debug: "npm:^4"
+    pinned: "npm:^2"
+  dependenciesMeta:
+    debug:
+      optional: true
+  peerDependencies:
+    missing: "*"
+
+"@lib/core@npm:^1":
+  version: 1.1.0
+  resolution: "@lib/core@npm:1.1.0"
+  dependencies:
+    leaf: "npm:^2"
+
+"legacy@npm:@lib/core@1.0.0, @lib/core@npm:~1.0":
+  version: 1.0.0
+  resolution: "@lib/core@npm:1.0.0"
+  dependencies:
+    leaf: "npm:^1"
+
+"leaf@npm:^1":
+  version: 1.0.0
+  resolution: "leaf@npm:1.0.0"
+
+"leaf@npm:^2":
+  version: 2.0.0
+  resolution: "leaf@npm:2.0.0"
+
+"debug@npm:^4":
+  version: 4.0.0
+  resolution: "debug@npm:4.0.0"
+
+"pinned@npm:2.1.0":
+  version: 2.1.0
+  resolution: "pinned@npm:2.1.0"
