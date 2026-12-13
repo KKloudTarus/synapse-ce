@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,8 +139,10 @@ func TestWorkloadsMapsWorkloadsToImages(t *testing.T) {
 	if _, err := svc.UpsertAsset(ctx, "actor", UpsertAssetInput{TenantID: "t1", Kind: asset.KindHost, Key: "host/vm-1", Name: "vm-1"}); err != nil {
 		t.Fatalf("host: %v", err)
 	}
-	if err := svc.UpsertEdge(ctx, "actor", EdgeInput{TenantID: "t1", From: wl.ID, To: img.ID, Kind: asset.EdgeDependsOn, Provenance: "obs", Confidence: asset.EdgeObserved}); err != nil {
-		t.Fatalf("edge: %v", err)
+	for _, source := range []shared.ID{"obs1", "obs2"} {
+		if err := svc.UpsertEdge(ctx, "actor", EdgeInput{TenantID: "t1", From: wl.ID, To: img.ID, Kind: asset.EdgeDependsOn, Provenance: source, Confidence: asset.EdgeObserved}); err != nil {
+			t.Fatalf("edge: %v", err)
+		}
 	}
 
 	got, err := svc.Workloads(ctx, "t1")
@@ -155,5 +158,59 @@ func TestWorkloadsMapsWorkloadsToImages(t *testing.T) {
 	}
 	if len(w.Images) != 1 || w.Images[0].Digest != "sha256:img1" || w.Images[0].Ref != "registry/checkout:1.4" {
 		t.Fatalf("expected the depended-on image, got %+v", w.Images)
+	}
+	edges, err := svc.ListEdges(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edges) != 2 || edges[0].Provenance != "obs1" || edges[1].Provenance != "obs2" {
+		t.Fatalf("expected both source observations, got %+v", edges)
+	}
+}
+
+func TestWorkloadsDistinguishesSharedImagesAndNamesAcrossNamespaces(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	upsert := func(in UpsertAssetInput) shared.ID {
+		t.Helper()
+		in.TenantID = "t1"
+		a, err := svc.UpsertAsset(ctx, "actor", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	const ref = "registry/checkout:latest"
+	sharedImage := upsert(UpsertAssetInput{Kind: asset.KindImage, Key: "sha256:bbb", Name: ref, Attributes: map[string]string{"image": ref}})
+	otherImage := upsert(UpsertAssetInput{Kind: asset.KindImage, Key: "sha256:aaa", Name: ref, Attributes: map[string]string{"image": ref}})
+	workload := func(ns string) shared.ID {
+		return upsert(UpsertAssetInput{
+			Kind: asset.KindWorkload, Key: "prod/" + ns + "/Deployment/checkout", Name: "checkout",
+			Attributes: map[string]string{"namespace": ns, "controller_kind": "Deployment"},
+		})
+	}
+	shop, preview := workload("shop"), workload("preview")
+	observe := func(wl, img, source shared.ID) {
+		t.Helper()
+		if err := svc.UpsertEdge(ctx, "actor", EdgeInput{TenantID: "t1", From: wl, To: img, Kind: asset.EdgeDependsOn, Provenance: source, Confidence: asset.EdgeObserved}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(shop, sharedImage, "obs1")
+	observe(shop, sharedImage, "obs2")
+	observe(preview, sharedImage, "obs1")
+	observe(shop, otherImage, "obs1")
+
+	got, err := svc.Workloads(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Namespace != "preview" || got[1].Namespace != "shop" {
+		t.Fatalf("expected one checkout per namespace, got %+v", got)
+	}
+	common := WorkloadImage{Ref: ref, Digest: "sha256:bbb"}
+	if !slices.Equal(got[0].Images, []WorkloadImage{common}) ||
+		!slices.Equal(got[1].Images, []WorkloadImage{{Ref: ref, Digest: "sha256:aaa"}, common}) {
+		t.Fatalf("expected distinct images ordered by digest per workload, got %+v", got)
 	}
 }
