@@ -59,8 +59,13 @@ func (s *Scanner) Scan(_ context.Context, doc *sbom.SBOM) ([]ports.LicenseFindin
 	byLicense := map[string]*agg{}
 	var order []string
 	for ci := range doc.Components {
-		entries := normalizeComponentLicenses(doc.Components[ci].Licenses)
-		doc.Components[ci].Licenses = entries
+		c := &doc.Components[ci]
+		entries := normalizeComponentLicenses(c.Licenses, len(c.LicenseEvidence) > 0)
+		// Splitting a package statement into IDs does not establish a choice between them.
+		if len(c.LicenseEvidence) > 0 && len(entries) > 1 {
+			c.LicenseConfidence = "review"
+		}
+		c.Licenses = entries
 		for _, l := range entries {
 			key := licenseKey(l)
 			if key == "" {
@@ -111,7 +116,7 @@ func licenseKey(l sbom.License) string {
 	return strings.TrimSpace(l.Name)
 }
 
-func normalizeComponentLicenses(in []sbom.License) []sbom.License {
+func normalizeComponentLicenses(in []sbom.License, keepUnresolved bool) []sbom.License {
 	if len(in) == 0 {
 		return nil
 	}
@@ -127,12 +132,15 @@ func normalizeComponentLicenses(in []sbom.License) []sbom.License {
 		if raw == "" {
 			continue
 		}
-		// A bare list of licenses (no SPDX operator) — e.g. a Maven <licenses> block — means
-		// the recipient MAY choose any one (OR), so list them SEPARATELY (one entry each)
-		// rather than fabricating an "AND" that wrongly inflates the obligation/severity.
+		// Keep separate IDs when a list has no explicit SPDX operator.
 		parts := []string{raw}
 		if list := splitLicenseList(raw); len(list) > 1 {
-			parts = list
+			if _, known := licenseAliases[normalizeName(raw)]; !known {
+				parts = list
+				if isLicenseMetadataSuffix(parts[len(parts)-1]) {
+					parts = parts[:len(parts)-1]
+				}
+			}
 		}
 		for _, part := range parts {
 			key := canonicalLicenseKey(part)
@@ -156,7 +164,7 @@ func normalizeComponentLicenses(in []sbom.License) []sbom.License {
 	}
 	out := make([]sbom.License, 0, len(entries))
 	for _, e := range entries {
-		if hasResolved && e.category == sbom.LicenseUnknown {
+		if !keepUnresolved && hasResolved && e.category == sbom.LicenseUnknown {
 			continue
 		}
 		out = append(out, e.lic)

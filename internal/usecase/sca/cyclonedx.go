@@ -276,12 +276,14 @@ func cdxLicenses(c sbom.Component) []cdxOutLicense {
 	var out []cdxOutLicense
 	for _, l := range c.Licenses {
 		// CycloneDX permits either one expression or a list of named/identified licenses.
-		if l.SPDXID != "" && strings.ContainsAny(l.SPDXID, " ()") {
-			if len(c.Licenses) == 1 && slices.ContainsFunc(c.LicenseEvidence, func(e sbom.LicenseEvidence) bool {
-				return e.Expression == l.SPDXID && e.Scope == "" && !e.Ambiguous
-			}) {
-				return []cdxOutLicense{{Expression: l.SPDXID}}
+		if len(c.Licenses) == 1 {
+			for _, e := range c.LicenseEvidence {
+				if e.Expression != "" && (e.Expression == l.RawValue || e.Expression == l.SPDXID) && e.Scope == "" && !e.Ambiguous {
+					return []cdxOutLicense{{Expression: e.Expression}}
+				}
 			}
+		}
+		if l.SPDXID != "" && strings.ContainsAny(l.SPDXID, " ()") {
 			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: l.SPDXID}})
 			continue
 		}

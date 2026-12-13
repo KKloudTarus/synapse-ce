@@ -1919,6 +1919,15 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 			if rawLicense == "" {
 				rawLicense = licenseKeyForAudit(lic)
 			}
+			source := c.LicenseSource
+			for _, e := range c.LicenseEvidence {
+				if e.Source != "" && (e.Value == rawLicense || e.Expression == rawLicense) {
+					source = e.Source
+					if source == sbom.LicenseSourceManifest {
+						break
+					}
+				}
+			}
 			out = append(out, ComponentLicenseAudit{
 				Component:          c.Name,
 				Version:            c.Version,
@@ -1939,7 +1948,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 				PolicyRuleID:       policyRuleID,
 				RecommendedChoice:  recommendedChoice,
 				SelectionReason:    selectionReason,
-				Source:             c.LicenseSource,
+				Source:             source,
 				Confidence:         c.LicenseConfidence,
 				UnknownReason:      c.UnknownReason,
 			})

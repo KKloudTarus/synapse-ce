@@ -45,6 +45,15 @@ var _ ports.LicenseEnricher = (*OSMetadata)(nil)
 func (OSMetadata) Enrich(_ context.Context, comps []sbom.Component) []sbom.Component {
 	for i := range comps {
 		c := &comps[i]
+		// An installed apk record has its own declaration field. A missing field
+		// cannot be recovered from an unrelated distribution's package aliases.
+		if strings.HasPrefix(c.PURL, "pkg:apk/") && c.Location != "" {
+			if len(c.Licenses) == 0 {
+				c.UnknownReason = sbom.ReasonNoLicenseDeclared
+				c.LicenseConfidence = "unknown"
+			}
+			continue
+		}
 		if len(c.Licenses) > 0 && !onlyUnresolvedLicenseEvidence(c.Licenses) {
 			continue
 		}

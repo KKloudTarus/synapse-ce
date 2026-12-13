@@ -154,7 +154,7 @@ func (Cataloger) Catalog(ctx context.Context, rootfsDir string) (ports.OSPackage
 			return ports.OSPackageResult{}, err
 		}
 		if len(comps) > 0 {
-			res.Components = append(res.Components, comps...)
+			res.Components = append(res.Components, sbom.DedupeComponents(comps)...)
 			if apkTag == "" {
 				res.DistroResolved = false
 			}
@@ -286,7 +286,7 @@ var rpmMatchableIDs = map[string]bool{"rhel": true, "redhat": true, "rocky": tru
 // stanza with millions of distinct junk keys cannot grow the per-stanza map (keeps memory O(1) per stanza).
 var (
 	dpkgFieldKeys = map[string]bool{"Package": true, "Status": true, "Version": true, "Architecture": true, "Source": true}
-	apkFieldKeys  = map[string]bool{"P": true, "V": true, "A": true, "o": true}
+	apkFieldKeys  = map[string]bool{"P": true, "V": true, "A": true, "o": true, "L": true}
 )
 
 // dpkgState validates the requested action and error flag, then returns the current
@@ -461,6 +461,13 @@ func parseOSDBReader(ctx context.Context, reader io.Reader, path string, fieldKe
 		if name, version, arch, upstream, ok := extract(cur); ok {
 			if c, ok := osComponent(typ, namespace, name, version, arch, tag, upstream); ok {
 				c.Location = path // the package DB's path, so the component attributes to the DB's image layer
+				if typ == "apk" {
+					rel := apkDBPath
+					if strings.HasSuffix(filepath.ToSlash(path), "/"+apkUsrDBPath) || filepath.ToSlash(path) == apkUsrDBPath {
+						rel = apkUsrDBPath
+					}
+					c.DeclareLicense(sbom.LicenseSourceOSMetadata, rel, cur["L"])
+				}
 				out = append(out, c)
 			}
 		}

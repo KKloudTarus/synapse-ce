@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/license"
 )
 
 func TestLocalNoticeEvidenceSurvivesExport(t *testing.T) {
@@ -57,5 +58,72 @@ func TestNoticeExpressionRetainsItsScope(t *testing.T) {
 		if choices := cdxLicenses(c); len(choices) != 1 || choices[0].Expression != "" || choices[0].License.Name != expr {
 			t.Fatalf("scoped expression became a package grant %+v", choices)
 		}
+	}
+}
+
+func TestUnjoinedDeclarationRequiresReview(t *testing.T) {
+	for _, value := range []string{"MIT, GPL-3.0-only", "MIT; GPL-3.0-only", "MIT, LicenseRef-Proprietary", "MIT; Proprietary terms", `MIT;link="https://example.org/a",GPL-3.0-only`} {
+		c := sbom.Component{Name: "sample", PURL: "pkg:npm/sample@1", Version: "1"}
+		c.DeclareLicense(sbom.LicenseSourceManifest, "package-lock.json", value)
+		doc := &sbom.SBOM{Components: []sbom.Component{c}}
+		lics, err := license.New().Scan(t.Context(), doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audit := buildComponentLicenseAudit(doc, lics)
+		if len(audit) != 2 || doc.Components[0].LicenseConfidence != "review" || doc.Components[0].LicenseEvidence[0].Value != value {
+			t.Fatalf("missing evidence or review status for %q", value)
+		}
+		for _, row := range audit {
+			if row.DetectedExpression != "" || row.RecommendedChoice != "" || row.EffectiveSeverity != "unknown" {
+				t.Fatalf("unsupported choice for %q: %+v", value, row)
+			}
+		}
+	}
+}
+
+func TestPackageDeclarationsSurviveNormalizationAndExport(t *testing.T) {
+	for _, file := range []string{"package-lock.json", "lib/apk/db/installed"} {
+		var c sbom.Component
+		c.DeclareLicense(sbom.LicenseSourceManifest, file, "MIT OR Apache-2.0")
+		for _, normalized := range []bool{false, true} {
+			if normalized {
+				c.Licenses[0].SPDXID = "MIT OR Apache-2.0"
+			}
+			got := cdxLicenses(c)
+			if len(got) != 1 || got[0].Expression != "MIT OR Apache-2.0" || got[0].License != nil {
+				t.Fatalf("%s, normalized %v: %+v", file, normalized, got)
+			}
+		}
+		c.DeclareLicense(sbom.LicenseSourceManifest, "alternate/package.json", "ISC")
+		if got := cdxLicenses(c); len(got) != 2 || got[0].Expression != "" || got[0].License.Name != "MIT OR Apache-2.0" || c.LicenseConfidence != "review" {
+			t.Fatalf("conflicting evidence %+v", c)
+		}
+	}
+}
+
+func TestCompleteLicenseNameSurvivesNormalization(t *testing.T) {
+	var c sbom.Component
+	c.DeclareLicense(sbom.LicenseSourceManifest, "pom.xml", "Apache License, Version 2.0")
+	doc := &sbom.SBOM{Components: []sbom.Component{c}}
+	got, err := license.New().Scan(t.Context(), doc)
+	if err != nil || len(got) != 1 || got[0].License != "Apache-2.0" || doc.Components[0].LicenseConfidence != "declared" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestLicenseAuditUsesIndividualSources(t *testing.T) {
+	c := sbom.Component{Name: "sample", Version: "1.0.0", PURL: "pkg:npm/sample@1.0.0"}
+	c.DeclareLicense(sbom.LicenseSourceManifest, "package-lock.json", "Apache License, Version 2.0")
+	c.Licenses = append(c.Licenses, sbom.License{SPDXID: "MIT"})
+	c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{Source: sbom.LicenseSourceLicenseFile, Path: "node_modules/sample/LICENSE", Value: "MIT"})
+	doc := &sbom.SBOM{Components: []sbom.Component{c}}
+	findings, err := license.New().Scan(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := buildComponentLicenseAudit(doc, findings)
+	if len(rows) != 2 || rows[0].License != "Apache-2.0" || rows[0].Source != sbom.LicenseSourceManifest || rows[1].License != "MIT" || rows[1].Source != sbom.LicenseSourceLicenseFile || rows[1].Confidence != "review" || rows[1].RecommendedChoice != "" {
+		t.Fatalf("wrong policy or evidence %+v", rows)
 	}
 }
