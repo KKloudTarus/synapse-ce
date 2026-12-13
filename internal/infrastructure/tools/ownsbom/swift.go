@@ -1,20 +1,20 @@
 package ownsbom
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// Swift is the owned Swift Package Manager parser: it reads Package.resolved – the pinned
-// dependency set – into swift components. It handles both the v1 layout (`object.pins[]`, each with a
-// `package` name) and the v2/v3 layout (top-level `pins[]`, each with an `identity`); the resolved version
-// is `state.version`. Components only; vendor-neutral (stdlib encoding/json). PURL uses the package identity
-// (the canonical source-location form is a later refinement).
+// Swift reads release and revision pins from Swift Package Manager's Package.resolved.
 type Swift struct{}
 
 // Ecosystem identifies this parser's package ecosystem.
@@ -32,16 +32,18 @@ type swiftResolved struct {
 }
 
 type swiftPin struct {
-	Identity string `json:"identity"` // v2/v3 name (lowercased repo identity)
-	Package  string `json:"package"`  // v1 name
-	State    struct {
-		Version string `json:"version"`
+	Identity      string `json:"identity"` // v2/v3 name (lowercased repo identity)
+	Package       string `json:"package"`  // v1 name
+	Location      string `json:"location"`
+	RepositoryURL string `json:"repositoryURL"`
+	State         struct {
+		Version  string `json:"version"`
+		Revision string `json:"revision"`
+		Branch   string `json:"branch"`
 	} `json:"state"`
 }
 
-// Parse extracts the pinned Swift packages. The package name is the v2/v3 `identity` or, failing that, the
-// v1 `package`; the version is `state.version` (a branch/revision pin with no version is skipped – not
-// version-matchable). Sorted by PURL for determinism; deduped by the shared componentSet.
+// Parse uses the literal commit for a revision-only pin. A branch alone is not a pinned dependency.
 func (Swift) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -57,18 +59,32 @@ func (Swift) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	scope := in.PathScope()
 	set := newComponentSet()
 	for _, p := range pins {
-		name := strings.TrimSpace(p.Identity)
-		if name == "" {
-			name = strings.TrimSpace(p.Package)
-		}
-		version := strings.TrimSpace(p.State.Version)
+		name := cmp.Or(strings.TrimSpace(p.Identity), strings.TrimSpace(p.Package))
+		revision := lockedRevision(p.State.Revision)
+		version := cmp.Or(strings.TrimSpace(p.State.Version), revision)
 		if name == "" || version == "" {
-			continue // a branch/revision pin with no resolved version is not version-matchable
+			continue
+		}
+		coordinate := url.PathEscape(name)
+		q := url.Values{}
+		if u := lockOrigin(cmp.Or(p.Location, p.RepositoryURL), true); u != nil {
+			coordinate = u.Host + strings.TrimSuffix(strings.ToLower(u.EscapedPath()), ".git")
+			q.Set("vcs_url", u.String())
+		}
+		if revision != "" {
+			q.Set("revision", revision)
+			if validGitPath(p.State.Branch) {
+				q.Set("branch", p.State.Branch)
+			}
+		}
+		purl := "pkg:swift/" + coordinate + "@" + url.PathEscape(version)
+		if len(q) > 0 {
+			purl += "?" + q.Encode()
 		}
 		set.add(sbom.Component{
 			Name:     name,
 			Version:  version,
-			PURL:     "pkg:swift/" + name + "@" + version,
+			PURL:     purl,
 			Location: in.Path,
 			Scope:    scope,
 		})
@@ -76,4 +92,50 @@ func (Swift) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom
 	comps := set.components()
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL })
 	return comps, nil, nil
+}
+
+var gitObjectID = regexp.MustCompile(`^[a-fA-F0-9]{4,64}$`)
+
+func lockedRevision(raw string) string {
+	if rev := strings.TrimSpace(raw); gitObjectID.MatchString(rev) {
+		return rev
+	}
+	return ""
+}
+
+func validGitPath(s string) bool {
+	return s != "." && fs.ValidPath(s) && !strings.ContainsAny(s, "\\:@?#%&=;\r\n\t") && !strings.HasPrefix(s, "~")
+}
+
+// lockOrigin retains the remote coordinates only. Userinfo, query strings, fragments and local
+// checkouts from SwiftPM and Pub lockfiles must never become part of package identity.
+func lockOrigin(raw string, git bool) *url.URL {
+	raw = strings.TrimSpace(raw)
+	if git {
+		raw = strings.TrimPrefix(raw, "git+")
+		if !strings.Contains(raw, "://") {
+			// Git also accepts the scp spelling user@host:owner/repository.
+			user, remote, ok := strings.Cut(raw, "@")
+			host, path, colon := strings.Cut(remote, ":")
+			if !ok || !colon || strings.ContainsAny(user+host, "/\\@?#:") {
+				return nil
+			}
+			raw = "ssh://" + host + "/" + path
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return nil
+	}
+	if u.Scheme != "https" && u.Scheme != "http" && !(git && (u.Scheme == "ssh" || u.Scheme == "git")) {
+		return nil
+	}
+	path := strings.TrimRight(u.Path, "/")
+	if (git || path != "") && !validGitPath(strings.TrimPrefix(path, "/")) {
+		return nil
+	}
+	if git && u.Scheme != "git" {
+		u.Scheme = "git+" + u.Scheme
+	}
+	return &url.URL{Scheme: u.Scheme, Host: strings.ToLower(u.Host), Path: path}
 }

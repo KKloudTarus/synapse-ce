@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -15,8 +17,7 @@ import (
 // Dart is the owned Dart/Flutter parser: it reads pubspec.lock – the resolved package set –
 // into pub components. pubspec.lock is YAML; under the `packages:` map each indent-2 key is a package whose
 // indent-4 fields include `version:` and `dependency:` ("direct dev" ⇒ development scope, else production).
-// Hand-parsed (a small indented subset – no YAML library, vendor-neutral); deeper-indented `description:`
-// sub-maps are ignored by matching fields at EXACTLY indent 4.
+// The nested description records the hosted registry or Git checkout selected by the resolver.
 //
 // pubspec.lock records NO inter-package edges (only a per-package `dependency:` direct/transitive flag), so
 // the resolved transitive tree is not recoverable from the lockfile alone. The strongest sound edges come
@@ -41,28 +42,29 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	baseScope := in.PathScope()
 	set := newComponentSet()
 
-	inPackages := false
+	inPackages, inDescription := false, false
 	var name, version, source string
+	var description dartDescription
 	dev := false
 	flush := func() {
-		// Skip SDK pseudo-packages (flutter, flutter_test, sky_engine, …): `pub` emits them with
-		// source: sdk + version "0.0.0"; they are not pub.dev registry packages, so emitting them would be a
-		// phantom component (mirrors NuGet's Project-ref skip + Yarn's workspace skip).
-		if name != "" && version != "" && source != "sdk" {
+		// SDK and local path dependencies are not external Pub packages.
+		if name != "" && version != "" && (source == "" || source == "hosted" || source == "git") {
 			scope := baseScope
 			if dev {
 				scope = sbom.ScopeDevelopment
 			}
-			set.add(sbom.Component{Name: name, Version: version, PURL: "pkg:pub/" + name + "@" + version, Location: in.Path, Scope: scope})
+			purl := "pkg:pub/" + name + "@" + version + description.qualifiers(source)
+			set.add(sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope})
 		}
 		name, version, source, dev = "", "", "", false
+		description, inDescription = dartDescription{}, false
 	}
 
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
 		raw := sc.Text()
-		trimmed := strings.TrimSpace(stripInlineComment(raw))
+		trimmed := strings.TrimSpace(stripYAMLComment(raw))
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
@@ -74,13 +76,22 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 		case inPackages && indent == 2 && strings.HasSuffix(trimmed, ":"):
 			flush() // a new package key
 			name = strings.TrimSuffix(trimmed, ":")
-		case inPackages && indent == 4 && name != "": // direct fields only (indent-6 description sub-map ignored)
+		case inPackages && indent == 4 && name != "":
+			inDescription = trimmed == "description:"
 			if v, ok := yamlScalar(trimmed, "version:"); ok {
 				version = v
 			} else if d, ok := yamlScalar(trimmed, "dependency:"); ok {
 				dev = strings.Contains(d, "dev") // "direct dev" ⇒ dev; "direct main"/"transitive" ⇒ prod
 			} else if s, ok := yamlScalar(trimmed, "source:"); ok {
-				source = s // "sdk" ⇒ a Flutter SDK pseudo-package, dropped in flush()
+				source = s
+			}
+		case inDescription && indent == 6:
+			if v, ok := yamlScalar(trimmed, "url:"); ok {
+				description.url = v
+			} else if v, ok := yamlScalar(trimmed, "resolved-ref:"); ok {
+				description.revision = lockedRevision(v)
+			} else if v, ok := yamlScalar(trimmed, "path:"); ok {
+				description.path = strings.TrimSuffix(v, "/")
 			}
 		}
 	}
@@ -101,6 +112,41 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	sort.Slice(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
 	return comps, deps, nil
 }
+
+type dartDescription struct {
+	url, revision, path string
+}
+
+func (d dartDescription) qualifiers(source string) string {
+	switch source {
+	case "hosted":
+		u := lockOrigin(d.url, false)
+		if u != nil && (u.Path != "" || (u.Host != "pub.dev" && u.Host != "pub.dartlang.org")) {
+			return "?hosted_url=" + url.QueryEscape(u.String())
+		}
+	case "git":
+		u := lockOrigin(d.url, true)
+		if u == nil {
+			// Keep the source distinct from pub.dev even if no remote URL can be shared.
+			if d.revision != "" {
+				return "?revision=" + d.revision + "&source=git"
+			}
+			return "?source=git"
+		}
+		vcs := u.String()
+		if d.revision != "" {
+			vcs += "@" + d.revision
+		}
+		if validGitPath(d.path) {
+			vcs += "#" + d.path
+		}
+		return "?vcs_url=" + url.QueryEscape(vcs)
+	}
+	return ""
+}
+
+// A source mapping can contain local paths or private URL fields. Retain only version constraints.
+var dartConstraint = regexp.MustCompile(`^(any|[<>=^ 0-9]*[0-9][0-9A-Za-z.+<>= -]*)$`)
 
 // dartRootEdges reads the companion pubspec.yaml and returns root→direct-dependency edges. The project root
 // is a SYNTHETIC graph node (not added as a component): sbom.IsDirect deliberately treats a non-component
@@ -147,6 +193,9 @@ func dartRootEdges(dir string, lockIndex map[string]string, baseScope string) []
 		kv := strings.SplitN(trimmed, ":", 2)
 		key := strings.TrimSpace(kv[0])
 		rng := strings.Trim(strings.TrimSpace(kv[1]), `"'`) // "" when the value is a nested map (sdk/git dep)
+		if !dartConstraint.MatchString(rng) {
+			rng = ""
+		}
 		t, resolved := lockIndex[key]
 		if !resolved {
 			continue // an unresolved dep (sdk pseudo, path/git, or absent from the lock) is not a sound edge

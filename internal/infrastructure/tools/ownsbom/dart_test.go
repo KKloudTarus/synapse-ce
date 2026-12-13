@@ -2,6 +2,11 @@ package ownsbom
 
 import (
 	"context"
+	"encoding/json"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -49,8 +54,7 @@ func TestDartParse(t *testing.T) {
 	if _, ok := byName["flutter"]; ok {
 		t.Error("a source: sdk pseudo-package (flutter) must be skipped, not emitted as pkg:pub/flutter@0.0.0")
 	}
-	// http (direct main) → production; its version comes from the indent-4 `version:`, NOT the indent-6
-	// `description:` sub-map (which must be ignored – no phantom "name"/"url" packages either).
+	// Public registry packages retain their ordinary Pub identity.
 	if c := byName["http"]; c.PURL != "pkg:pub/http@0.13.5" || c.Scope == sbom.ScopeDevelopment {
 		t.Errorf("http should be a production package at 0.13.5: %+v", c)
 	}
@@ -65,9 +69,159 @@ func TestDartParse(t *testing.T) {
 	}
 }
 
+func TestDartOriginsUseOnlyResolvedDescription(t *testing.T) {
+	const lock = `packages:
+  private:
+    description:
+      url: "https://reader:discard@PUB.example:8443/team/?key=discard#ignore"
+    source: hosted
+    version: "1.0.0"
+  plugin:
+    dependency: "direct dev"
+    description:
+      path: packages/plugin
+      ref: main
+      resolved-ref: "0123456789abcdef0123456789abcdef01234567"
+      url: 'https://reader:discard@git.example/Team/Plugins.git?key=discard#ignore'
+    source: git
+    version: "1.0.0"
+  old:
+    description:
+      url: https://pub.dartlang.org/
+    source: hosted
+    version: "1.0.0"
+  clean:
+    description:
+      url: https://pub.dev
+    other:
+      url: https://ignored.example
+    source: hosted
+    version: "1.0.0"
+  local:
+    description:
+      path: ../checkout
+    source: path
+    version: "1.0.0"
+`
+	comps, _, err := Dart{}.Parse(context.Background(), ParseInput{Path: "pubspec.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"private": "?hosted_url=" + url.QueryEscape("https://pub.example:8443/team"),
+		"plugin":  "?vcs_url=" + url.QueryEscape("git+https://git.example/Team/Plugins.git@0123456789abcdef0123456789abcdef01234567#packages/plugin"),
+		"old":     "",
+		"clean":   "",
+	}
+	if len(comps) != len(want) {
+		t.Fatalf("wrong external inventory: %+v", comps)
+	}
+	for _, c := range comps {
+		suffix, ok := want[c.Name]
+		if !ok || c.PURL != "pkg:pub/"+c.Name+"@1.0.0"+suffix || (c.Scope == sbom.ScopeDevelopment) != (c.Name == "plugin") {
+			t.Errorf("unexpected source or scope: %+v", c)
+		}
+	}
+}
+
+func TestDartGitDoesNotExposeCheckoutsOrGuessPins(t *testing.T) {
+	const lock = `packages:
+  plugin:
+    source: git
+    description:
+      path: ../private/checkout
+      ref: main
+      url: https://git.example/team/repo
+    version: "2.0.0"
+  other:
+    source: git
+    description:
+      url: file:///private/checkout
+      resolved-ref: abcdef1
+    version: "2.0.0"
+`
+	comps, _, err := Dart{}.Parse(context.Background(), ParseInput{Path: "pubspec.lock", Content: []byte(lock)})
+	if err != nil || len(comps) != 2 {
+		t.Fatalf("wanted both packages: %+v, %v", comps, err)
+	}
+	for _, c := range comps {
+		base, query, _ := strings.Cut(c.PURL, "?")
+		q, err := url.ParseQuery(query)
+		if err != nil || base != "pkg:pub/"+c.Name+"@2.0.0" ||
+			(c.Name == "plugin" && q.Get("vcs_url") != "git+https://git.example/team/repo") ||
+			(c.Name == "other" && (q.Get("source") != "git" || q.Get("revision") != "abcdef1" || q.Has("vcs_url"))) {
+			t.Errorf("unexpected source or revision: %+v", c)
+		}
+	}
+}
+
+func TestDartInlineSourcesAreNotVersionConstraints(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "pubspec.lock"), pubspecLockFixture)
+	mustWrite(t, filepath.Join(dir, "pubspec.yaml"), `name: app
+dependencies:
+  http: {git: {url: https://discard@git.example/team/http.git?extra=discard}}
+  meta: ">=1.0.0 <2.0.0"
+dev_dependencies:
+  lints: {hosted: https://discard.example/packages}
+`)
+	reg, err := New(Dart{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := reg.Generate(context.Background(), dir)
+	if err != nil || len(doc.Dependencies) != 2 || len(doc.Dependencies[0].DependsOn)+len(doc.Dependencies[1].DependsOn) != 3 {
+		t.Fatalf("missing resolved links %v", err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil || strings.Contains(string(raw), "discard") {
+		t.Fatalf("inline source in native document or marshal error %v", err)
+	}
+	if rangeOf(doc.Dependencies, "pkg:pub/app", "pkg:pub/meta@1.8.0") != ">=1.0.0 <2.0.0" {
+		t.Fatal("ordinary constraint lost")
+	}
+}
+
 func TestDartParseEmpty(t *testing.T) {
 	comps, _, err := Dart{}.Parse(context.Background(), ParseInput{Path: "pubspec.lock", Content: []byte("# empty\nsdks:\n  dart: \">=2.0.0\"\n")})
 	if err != nil || len(comps) != 0 {
 		t.Errorf("a lock with no packages block → no components, no error; got %d, err=%v", len(comps), err)
+	}
+}
+
+func TestDartDistinctRevisionsAcrossCheckouts(t *testing.T) {
+	reg, err := New(Dart{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"app", "test"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(t.TempDir(), dir)
+			for subdir, revision := range map[string]string{"a": "abcdef1", "b": "abcdef2", "c": "abcdef1"} {
+				sub := filepath.Join(root, subdir)
+				if err := os.MkdirAll(sub, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, filepath.Join(sub, "pubspec.lock"), `packages:
+  kit:
+    source: git
+    description:
+      url: git://git.example/team/kit
+      resolved-ref: `+revision+`
+    version: "1.0.0"
+`)
+			}
+			doc, err := reg.Generate(context.Background(), root)
+			if err != nil || len(doc.Components) != 2 {
+				t.Fatalf("want two distinct revisions: %+v, %v", doc, err)
+			}
+			for i, rev := range []string{"abcdef1", "abcdef2"} {
+				want := "pkg:pub/kit@1.0.0?vcs_url=" + url.QueryEscape("git://git.example/team/kit@"+rev)
+				if c := doc.Components[i]; c.PURL != want || c.Scope != sbom.ScopeProduction {
+					t.Errorf("unexpected package from %s: %+v", dir, c)
+				}
+			}
+		})
 	}
 }
