@@ -137,7 +137,9 @@ type Component struct {
 	// LicenseConfidencePct is the license-text match coverage (0..100) when the license was
 	// recovered by classifying a LICENSE file (source=local-file); 0 for other sources.
 	LicenseConfidencePct float64
-	UnknownReason        string // UnknownReason* when no license resolved
+	// LicenseEvidence retains the original, package-bound sources independently of policy normalization.
+	LicenseEvidence []LicenseEvidence `json:",omitempty"`
+	UnknownReason   string            // UnknownReason* when no license resolved
 
 	// Provenance classification: is this the project's own module
 	// (first-party) vs an external dependency (third-party). First-party modules
@@ -681,6 +683,14 @@ func ComponentID(name, version, purl string) string {
 		return name + "@" + version
 	}
 	return name
+}
+
+// LicenseEvidence locates a license statement relative to the inventory root.
+type LicenseEvidence struct {
+	Value      string
+	Source     string
+	Path       string
+	Confidence float64 `json:",omitempty"`
 }
 
 // License describes a detected license and its policy risk category.

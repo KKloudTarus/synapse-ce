@@ -260,6 +260,12 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 	if r := strings.TrimSpace(c.Reachability); r != "" {
 		props = append(props, cdxOutProperty{Name: "synapse:reachability", Value: r})
 	}
+	for _, item := range c.LicenseEvidence {
+		b, err := json.Marshal(item)
+		if err == nil {
+			props = append(props, cdxOutProperty{Name: "synapse:license:evidence", Value: string(b)})
+		}
+	}
 	return props
 }
 
