@@ -8,7 +8,7 @@
 // a license file at the workspace root → the project's own (FIRST-PARTY) components,
 // not every dependency declared in the root manifest (that would mis-license deps);
 // node_modules/<pkg>/LICENSE, vendor/<mod>/LICENSE, packages/<pkg>/LICENSE, etc. →
-// the enclosing dependency, by directory name.
+// the enclosing dependency. Go notices require the exact vendored module path and version.
 //
 // Deterministic, offline, read-only, best-effort, and bounded. It only fills components
 // that still have NO license (never overwrites declared/registry data).
@@ -19,11 +19,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensetext"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -65,9 +68,15 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 	// (the project itself) – never to dependencies, which carry their own licenses.
 	byName := map[string]int{}
 	ambiguous := map[string]bool{}
+	root, err := os.OpenRoot(wsDir)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = root.Close() }()
+	goModules := goNoticeIndex(root, comps)
 	var firstParty []int
 	for i := range comps {
-		if n := strings.ToLower(strings.TrimSpace(comps[i].Name)); n != "" {
+		if n := strings.ToLower(strings.TrimSpace(comps[i].Name)); n != "" && !strings.HasPrefix(comps[i].PURL, "pkg:golang/") {
 			if _, ok := byName[n]; ok {
 				ambiguous[n] = true
 			} else {
@@ -80,6 +89,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 	}
 
 	resolved, count := 0, 0
+	assigned := map[int]bool{}
 	_ = filepath.WalkDir(wsDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -111,14 +121,22 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		if relErr != nil {
 			return nil
 		}
-		targets := matchComponents(rel, byName, ambiguous, firstParty)
+		rel = filepath.ToSlash(rel)
+		var targets []int
+		if file, vendor := strings.CutPrefix(rel, "vendor/"); vendor && (goModules != nil || strings.Contains(file, "/") && strings.Contains(strings.SplitN(file, "/", 2)[0], ".")) {
+			if i, ok := goModules[path.Dir(file)]; ok && i >= 0 {
+				targets = []int{i}
+			}
+		} else {
+			targets = matchComponents(rel, byName, ambiguous, firstParty)
+		}
 		if len(targets) == 0 {
 			return nil
 		}
 		// Skip the read+classify entirely unless a target still needs a license.
 		needAny := false
 		for _, i := range targets {
-			if len(comps[i].Licenses) == 0 {
+			if len(comps[i].Licenses) == 0 || assigned[i] {
 				needAny = true
 				break
 			}
@@ -126,21 +144,36 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		if !needAny {
 			return nil
 		}
-		id, confidence, ok := licensetext.Classify(readCapped(p), 0)
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		id, confidence, ok := licensetext.Classify(readCapped(root, rel, info), 0)
 		if !ok {
 			return nil
 		}
 		for _, i := range targets {
 			c := &comps[i]
-			if len(c.Licenses) > 0 {
+			if len(c.Licenses) > 0 && !assigned[i] {
 				continue
 			}
-			c.Licenses = []sbom.License{{SPDXID: id, Name: id}}
+			c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{Value: id, Source: sbom.LicenseSourceLicenseFile, Path: rel, Confidence: confidence})
+			// A documentation grant is evidence, but does not license the package code.
+			if strings.EqualFold(filepath.Ext(d.Name()), ".docs") || slices.ContainsFunc(c.Licenses, func(existing sbom.License) bool { return existing.SPDXID == id }) {
+				continue
+			}
+			c.Licenses = append(c.Licenses, sbom.License{SPDXID: id, Name: id})
 			c.LicenseSource = sbom.LicenseSourceLicenseFile
 			c.LicenseConfidence = "declared"
-			c.LicenseConfidencePct = confidence
+			if !assigned[i] {
+				resolved++
+				assigned[i] = true
+				c.LicenseConfidencePct = confidence
+			} else {
+				c.LicenseConfidencePct = min(c.LicenseConfidencePct, confidence)
+				c.LicenseConfidence = "review"
+			}
 			c.UnknownReason = ""
-			resolved++
 		}
 		return nil
 	})
@@ -199,14 +232,17 @@ func isLicenseFileName(name string) bool {
 	return false
 }
 
-func readCapped(path string) []byte {
-	f, err := os.Open(path)
+func readCapped(root *os.Root, rel string, info fs.FileInfo) []byte {
+	if info.Size() > maxLicenseBytes {
+		return nil
+	}
+	f, err := fssecurity.OpenWalkFile(root, rel, info)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxLicenseBytes))
-	if err != nil {
+	data, err := io.ReadAll(io.LimitReader(f, maxLicenseBytes+1))
+	if err != nil || len(data) > maxLicenseBytes {
 		return nil
 	}
 	return data

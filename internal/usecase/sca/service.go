@@ -1869,6 +1869,9 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 		licenses = uniqueStrings(licenses)
 		expression := strings.Join(licenses, " OR ")
 		recommendedChoice, effectiveSeverity, policyRuleID, selectionReason := componentLicensePolicy(licenses, policy)
+		if c.LicenseConfidence == "review" {
+			expression, recommendedChoice, effectiveSeverity, policyRuleID, selectionReason = "", "", "unknown", "LIC-UNKNOWN", "Review distinct local notices before applying a license choice"
+		}
 		locations := componentLocations(c)
 		dependencyType, evidenceStatus := componentDependencyEvidence(doc.Dependencies, componentIDs, c, locations)
 		versionStatus := vulnerability.VersionResolved
