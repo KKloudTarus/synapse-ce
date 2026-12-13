@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import type { Incident, IncidentState } from '../../lib/types'
 import { Button, Card, SevBadge, cn } from '../../components/ui'
@@ -78,6 +78,47 @@ const FILTERS: { value: StateFilter; label: string }[] = [
   ...INCIDENT_STATE_OPTIONS.map((s) => ({ value: s, label: incidentStateLabel(s) })),
 ]
 
+function IncidentSource({ empty }: { empty: boolean }) {
+  // The navigation cache treats a failed catalog request as enabled and keeps it until reload.
+  const catalog = useFetch(() => api.listCapabilities())
+  const detection = catalog.data?.find((c) => c.key === 'fleet_detection_ingest')?.enabled
+  const telemetry = catalog.data?.find((c) => c.key === 'fleet_telemetry_ingest')?.enabled
+  const coverage = useFetch(() => api.fleetCoverageSummary(), { enabled: detection === true })
+
+  if (catalog.loading || coverage.loading) return <OperationalState title="Checking Fleet status" />
+  if (detection === undefined || coverage.error) {
+    return (
+      <OperationalState
+        tone="error"
+        title={coverage.error ? 'Could not load Fleet coverage' : 'Could not verify detection ingest'}
+        detail="Recorded incidents may not reflect current activity. Check Fleet status for coverage gaps."
+        action={<Button variant="secondary" onClick={coverage.error ? coverage.refetch : catalog.refetch}>Retry Fleet status</Button>}
+      />
+    )
+  }
+  if (!detection) {
+    return (
+      <OperationalState
+        title="Detection ingest is disabled"
+        detail="Fleet cannot receive new runtime detections. Only previously recorded incidents can appear here."
+      />
+    )
+  }
+  if (!coverage.data) return <OperationalState title="Checking Fleet status" />
+
+  const verdicts = coverage.data.rowsByVerdict
+  const total = Object.values(verdicts).reduce((sum, count) => sum + count, 0)
+  const assessment = total
+    ? `Fleet coverage is ${verdicts.covered ?? 0} of ${total} assessed asset and capability pairs.`
+    : 'Fleet has no coverage assessments.'
+  return (
+    <OperationalState
+      title={empty ? 'No incidents recorded' : 'Fleet status'}
+      detail={`Detection ingest is enabled. ${telemetry === false ? 'Telemetry ingest is disabled. ' : ''}${assessment}`}
+    />
+  )
+}
+
 export function Incidents() {
   const navigate = useNavigate()
   const [filter, setFilter] = useState<StateFilter>('all')
@@ -85,25 +126,31 @@ export function Incidents() {
   // chip counts describe the whole set while the table shows the selection.
   const { data, loading, error, refetch } = useFetch(() => api.listIncidents({ limit: PAGE_LIMIT }), { deps: [] })
 
-  const all = data?.incidents ?? null
-  const rows = all ? (filter === 'all' ? all : all.filter((r) => r.state === filter)) : null
-  const strip = summarize(all ?? [])
-  const lastUpdate = (all ?? []).reduce<string>((latest, r) => (r.updatedAt > latest ? r.updatedAt : latest), '')
+  const all = data?.incidents ?? []
+  const rows = filter === 'all' ? all : all.filter((r) => r.state === filter)
+  const hasRecords = all.length > 0
+  const strip = summarize(all)
+  const lastUpdate = all.reduce<string>((latest, r) => (r.updatedAt > latest ? r.updatedAt : latest), '')
 
   return (
     <div className="mx-auto max-w-[1600px] animate-fade-in space-y-5 pb-12">
       <header className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
         <h1 className="text-2xl font-bold tracking-tight text-primary">Incidents</h1>
-        {all && (
+        {hasRecords && (
           <span className="text-xs text-tertiary">
-            {all.length
-              ? `Last incident update ${formatFleetTime(lastUpdate)}${data?.truncated ? ` · showing the ${PAGE_LIMIT} most recent` : ''}`
-              : 'Correlated from runtime detections; none open yet'}
+            Last incident update {formatFleetTime(lastUpdate)}{data?.truncated ? ` · showing the ${PAGE_LIMIT} most recent` : ''}
           </span>
         )}
+        <Link to="/fleet" className="rounded-md text-sm font-medium text-brand-secondary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-bg">
+          View Fleet coverage
+        </Link>
       </header>
 
-      {all && (
+      <Card bodyClass="p-0">
+        <IncidentSource empty={data?.incidents.length === 0} />
+      </Card>
+
+      {hasRecords && (
         <MetricStrip ariaLabel="Incident summary">
           <Metric label="Open" value={strip.open} tone={strip.open ? 'high' : 'muted'} hint="new, open, reopened" />
           <Metric label="Critical unresolved" value={strip.critical} tone="critical" hint="critical severity, not resolved or closed" />
@@ -112,11 +159,24 @@ export function Incidents() {
         </MetricStrip>
       )}
 
-      <Card bodyClass="p-0">
+      {!data && (
+        <Card bodyClass="p-0">
+          {error ? (
+            <OperationalState
+              tone="error"
+              title="Could not load incidents"
+              detail={error}
+              meta={[`observed ${new Date().toISOString()}`]}
+              onRetry={refetch}
+            />
+          ) : loading && <TableSkeleton rows={6} columns={COLUMNS.length} />}
+        </Card>
+      )}
+      {hasRecords && <Card bodyClass="p-0">
         <div className="flex flex-wrap items-center gap-3 border-b border-secondary px-4 py-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label="Filter incidents by state">
             {FILTERS.map((f) => {
-              const n = f.value === 'all' ? all?.length ?? 0 : strip.byState[f.value] ?? 0
+              const n = f.value === 'all' ? all.length : strip.byState[f.value] ?? 0
               return (
                 <button
                   key={f.value}
@@ -129,29 +189,17 @@ export function Incidents() {
                   )}
                 >
                   {f.label}
-                  {all && <span className="ml-1 font-mono tabular-nums opacity-70">{n}</span>}
+                  <span className="ml-1 font-mono tabular-nums opacity-70">{n}</span>
                 </button>
               )
             })}
           </div>
-          {rows && (
-            <span className="ml-auto font-mono text-xs tabular-nums text-quaternary">
-              {rows.length === 1 ? '1 incident' : `${rows.length} incidents`}
-            </span>
-          )}
+          <span className="ml-auto font-mono text-xs tabular-nums text-quaternary">
+            {rows.length === 1 ? '1 incident' : `${rows.length} incidents`}
+          </span>
         </div>
 
-        {error ? (
-          <OperationalState
-            tone="error"
-            title="Could not load incidents"
-            detail={error}
-            meta={[`observed ${new Date().toISOString()}`]}
-            onRetry={refetch}
-          />
-        ) : loading && !all ? (
-          <TableSkeleton rows={6} columns={COLUMNS.length} />
-        ) : rows && rows.length > 0 ? (
+        {rows.length > 0 ? (
           <VirtualTable
             items={rows}
             columns={COLUMNS}
@@ -161,21 +209,15 @@ export function Incidents() {
             maxHeightClass="max-h-[70vh]"
             tableMinWidthClass="min-w-[78rem]"
           />
-        ) : filter === 'all' ? (
+        ) : filter !== 'all' ? (
           <OperationalState
-            title="No active incidents"
-            detail="Detections from enrolled agents are correlated automatically as they arrive; an incident opens here when related detections cross the promotion threshold. Agent health and detection coverage are on the Fleet page."
-            action={<Button variant="secondary" onClick={() => navigate('/fleet')}>Open fleet coverage</Button>}
-          />
-        ) : (
-          <OperationalState
-            title={`No ${incidentStateLabel(filter as IncidentState).toLowerCase()} incidents`}
-            detail="No incident is in this state."
-            meta={all && all.length ? [`${all.length} ${all.length === 1 ? 'incident' : 'incidents'} in other states`] : undefined}
+            title={`No ${incidentStateLabel(filter).toLowerCase()} incidents${data?.truncated ? ' among the most recent records' : ''}`}
+            detail={data?.truncated ? 'Older incidents may match this filter.' : 'No incident is in this state.'}
+            meta={[`${all.length} ${all.length === 1 ? 'incident' : 'incidents'} in other states`]}
             action={<Button variant="secondary" onClick={() => setFilter('all')}>Show all</Button>}
           />
-        )}
-      </Card>
+        ) : null}
+      </Card>}
     </div>
   )
 }
