@@ -498,9 +498,10 @@ func TestExtractOCIRootFSAttributionMatchesImageInfo(t *testing.T) {
 // attribution (its files stay unmapped) while the layer still extracts and other layers attribute normally.
 func TestExtractOCIRootFSAttributionEmptyDiffIDSkipsLayer(t *testing.T) {
 	layout := t.TempDir()
+	old := addLayer(t, layout, true, []layerEntry{reg("base.txt", "old")})
 	l0 := addLayer(t, layout, true, []layerEntry{reg("base.txt", "b")})
 	l1 := addLayer(t, layout, true, []layerEntry{reg("top.txt", "t")})
-	finishLayoutWithDiffIDs(t, layout, []string{l0, l1}, []string{"", "sha256:layer1"}) // layer0 has no diff_id
+	finishLayoutWithDiffIDs(t, layout, []string{old, l0, l1}, []string{"sha256:old", "", "sha256:layer1"}) // layer0 has no diff_id
 
 	dest := filepath.Join(t.TempDir(), "rootfs")
 	layers, err := extractOCIRootFS(context.Background(), layout, dest, MaxWorkspaceBytes)

@@ -28,10 +28,13 @@ type catalogAcceptanceAudit struct{}
 
 func (catalogAcceptanceAudit) Record(context.Context, ports.AuditEntry) error { return nil }
 
-type catalogAcceptanceAcquirer struct{ dir, root string }
+type catalogAcceptanceAcquirer struct {
+	dir, root string
+	layers    map[string]string
+}
 
 func (a catalogAcceptanceAcquirer) Acquire(context.Context, ports.AcquireRequest) (*ports.Workspace, error) {
-	return &ports.Workspace{Dir: a.dir, RootFS: a.root, Image: &sbom.ImageInfo{}, Cleanup: func() error { return nil }}, nil
+	return &ports.Workspace{Dir: a.dir, RootFS: a.root, RootFSLayers: a.layers, Image: &sbom.ImageInfo{}, Cleanup: func() error { return nil }}, nil
 }
 
 type catalogAcceptanceDetector struct{}
@@ -41,6 +44,11 @@ func (catalogAcceptanceDetector) Detect(context.Context, string) ([]ports.Detect
 }
 
 func catalogAcceptanceScan(t *testing.T, root string) *sca.ScanResult {
+	t.Helper()
+	return catalogAcceptanceScanWithLayers(t, root, nil)
+}
+
+func catalogAcceptanceScanWithLayers(t *testing.T, root string, layers map[string]string) *sca.ScanResult {
 	t.Helper()
 	ctx := context.Background()
 	e, err := engagement.New("e1", "", "test", "", time.Unix(0, 0).UTC())
@@ -58,7 +66,7 @@ func catalogAcceptanceScan(t *testing.T, root string) *sca.ScanResult {
 	}
 	svc := sca.NewService(repo, nil, nil, nil, nil, nil, nil, nil, ports.Provenance{},
 		catalogAcceptanceClock{}, catalogAcceptanceAudit{}, shared.SeverityHigh, 0,
-		catalogAcceptanceAcquirer{dir: t.TempDir(), root: root}, catalogAcceptanceDetector{}, registry,
+		catalogAcceptanceAcquirer{dir: t.TempDir(), root: root, layers: layers}, catalogAcceptanceDetector{}, registry,
 		nil, nil, license.New(), nil)
 	svc.SetInstalledPackageCataloger(Cataloger{})
 	result, err := svc.Scan(ctx, "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
@@ -152,6 +160,25 @@ func TestImageManifestPassHonorsInstalledBounds(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestServiceInstalledGoCatalogBoundsAcceptance(t *testing.T) {
+	root := t.TempDir()
+	data := moduleELF(t, "dep\texample.org/alpha\tv1.0.0\ndep\texample.org/beta\tv2.0.0\n")
+	if err := os.WriteFile(filepath.Join(root, "app"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withBounds(t, 10, 1)
+	result := catalogAcceptanceScan(t, root)
+	if result.SBOM == nil || len(result.SBOM.Components) != 1 || result.SBOM.Components[0].PURL != "pkg:golang/example.org/alpha@v1.0.0" {
+		t.Fatalf("bounded Go inventory: %+v", result.SBOM)
+	}
+	for _, outcome := range result.EngineOutcomes {
+		if outcome.Engine == "inventory" && outcome.Coverage == scanrun.CoveragePartial && outcome.Reason == scanrun.ReasonAnalysisIncomplete && !result.Completeness.Confident && strings.Contains(strings.Join(result.SourceWarnings, " "), "component cap") {
+			return
+		}
+	}
+	t.Fatalf("bounded Go scan: inventory=%+v warnings=%q", result.EngineOutcomes, result.SourceWarnings)
 }
 
 func TestServiceInstalledCatalogUnreadableAcceptance(t *testing.T) {

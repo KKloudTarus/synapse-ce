@@ -171,6 +171,8 @@ type Component struct {
 	Scope     string
 	Location  string
 	Locations []string
+	// GoBinaryOccurrences binds each embedded module observation to its executable.
+	GoBinaryOccurrences []GoBinaryOccurrence `json:",omitempty"`
 
 	// LayerID is the container-image layer (its uncompressed diff_id digest, e.g.
 	// "sha256:…") that introduced this component, recovered from Syft's
@@ -205,6 +207,14 @@ type Component struct {
 
 	// DeclaredEvidence is supplied by the importing client. It does not establish a local path or verify artifact bytes.
 	DeclaredEvidence *DeclaredEvidence `json:",omitempty"`
+}
+
+// GoBinaryOccurrence keeps the Go module sum separate from the digest of the file containing it.
+type GoBinaryOccurrence struct {
+	Location         string `json:"location"`
+	LayerID          string `json:"layerDiffID,omitempty"`
+	ExecutableSHA256 string `json:"executableSHA256,omitempty"`
+	ModuleH1         string `json:"moduleH1,omitempty"`
 }
 
 // DeclaredEvidence keeps the author's component assertions separate from local observations.

@@ -293,6 +293,13 @@ func cdxEvidence(c sbom.Component) *cdxOutEvidence {
 		}
 		return ev
 	}
+	if len(c.GoBinaryOccurrences) > 0 {
+		ev := &cdxOutEvidence{}
+		for _, location := range c.Locations {
+			ev.Occurrences = append(ev.Occurrences, cdxOccurrence{Location: location})
+		}
+		return ev
+	}
 	loc := strings.TrimSpace(c.Location)
 	if loc == "" {
 		return nil
@@ -313,6 +320,13 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 	var props []cdxOutProperty
 	if r := strings.TrimSpace(c.Reachability); r != "" {
 		props = append(props, cdxOutProperty{Name: "synapse:reachability", Value: r})
+	}
+	// CycloneDX occurrence locations have no layer or file digest fields.
+	for _, file := range c.GoBinaryOccurrences {
+		b, err := json.Marshal(file)
+		if err == nil {
+			props = append(props, cdxOutProperty{Name: "synapse:go:binary", Value: string(b)})
+		}
 	}
 	for _, item := range c.LicenseEvidence {
 		b, err := json.Marshal(item)

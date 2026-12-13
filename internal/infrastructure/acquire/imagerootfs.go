@@ -199,11 +199,15 @@ func (x *rootfsExtractor) applyTar(tr *tar.Reader) error {
 			if x.total > x.maxBytes {
 				return fmt.Errorf("%w: image rootfs exceeds the %d-byte cap", shared.ErrValidation, x.maxBytes)
 			}
-			if x.layers != nil && x.curDiffID != "" {
+			if x.layers != nil {
 				// Attribute the file to the current layer. Last writer wins, so a file replaced by a higher
 				// layer is credited to that higher layer, matching the squashed view producers read.
 				rel := filepath.ToSlash(strings.TrimPrefix(target, x.dest+string(os.PathSeparator)))
-				x.layers[rel] = x.curDiffID
+				if x.curDiffID == "" {
+					delete(x.layers, rel)
+				} else {
+					x.layers[rel] = x.curDiffID
+				}
 			}
 		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
 			// Omit the entry itself, but a displaced lower file must not remain in the inventory.

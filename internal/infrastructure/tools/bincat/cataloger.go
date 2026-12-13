@@ -16,7 +16,10 @@ package bincat
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -84,39 +87,37 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 	seen := map[string]int{} // PURL to component index
 	extraLocations := 0
 	var curPath string // the evidence file of the component(s) being added, for layer attribution
-	add := func(c sbom.Component, ok bool, readErr error) {
+	add := func(c sbom.Component, ok bool, readErr error) bool {
 		if readErr != nil {
 			report.Unreadable++
-			return
+			return true
 		}
 		if !ok {
-			return
+			return true
 		}
 		if i, exists := seen[c.PURL]; exists {
 			// WalkDir visits each file once, so repeat sightings in one binary are consecutive for this PURL.
-			paths := out[i].Locations
-			if len(paths) == 0 || paths[len(paths)-1] == curPath {
-				return
+			files := out[i].GoBinaryOccurrences
+			if len(files) == 0 || files[len(files)-1].Location == curPath {
+				return true
 			}
 			// Bound repeated copies independently so they cannot crowd out new package identities.
 			if extraLocations >= maxComponents {
 				noteTruncation("the installed-package location cap was reached, so later executable paths were omitted")
-				return
+				return true
 			}
-			out[i].Locations = append(paths, curPath)
+			out[i].GoBinaryOccurrences = append(files, c.GoBinaryOccurrences...)
 			extraLocations++
-			return
+			return true
 		}
 		if len(out) >= maxComponents {
 			noteTruncation("the installed-package component cap was reached, so later packages were not cataloged")
-			return
+			return false
 		}
 		c.Location = curPath // the on-disk artifact, so the component attributes to the layer that wrote it
-		if strings.HasPrefix(c.PURL, "pkg:golang/") {
-			c.Locations = []string{curPath}
-		}
 		seen[c.PURL] = len(out)
 		out = append(out, c)
+		return true
 	}
 	files := 0
 	walkErr := filepath.WalkDir(rootfsDir, func(path string, d fs.DirEntry, err error) error {
@@ -162,19 +163,27 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 				break
 			}
 			if binary {
-				components, err := goBinaryComponents(path)
+				err := goBinaryComponents(ctx, path, func(c sbom.Component) bool {
+					return add(c, true, nil)
+				})
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if err != nil {
 					report.Unreadable++
-				}
-				for _, c := range components {
-					add(c, true, nil)
 				}
 			}
 		}
 		return nil
 	})
 	for i := range out {
-		slices.Sort(out[i].Locations)
+		c := &out[i]
+		slices.SortFunc(c.GoBinaryOccurrences, func(a, b sbom.GoBinaryOccurrence) int {
+			return strings.Compare(a.Location, b.Location)
+		})
+		for _, file := range c.GoBinaryOccurrences {
+			c.Locations = append(c.Locations, file.Location)
+		}
 	}
 	report.Components = out
 	if walkErr != nil { // the only non-nil walk error is context cancellation (entry errors are skipped)
@@ -223,59 +232,85 @@ func pythonComponent(path string) (sbom.Component, bool, error) {
 	return sbom.Component{Name: name, Version: version, PURL: "pkg:pypi/" + name + "@" + version, Scope: sbom.ScopeProduction}, true, nil
 }
 
-// goBinaryComponents reads a Go binary's resolved main module and dependencies from build info.
-// A non-Go file yields nothing; filesystem failures remain inventory coverage gaps.
-func goBinaryComponents(path string) (comps []sbom.Component, readErr error) {
-	// A crafted ELF/PE/Mach-O can PANIC the stdlib debug/* parsers (malformed header counts/offsets turn into
-	// index/slice-bounds panics, not errors). Recover so one poisoned binary in an untrusted image contributes
-	// nothing – preserving the best-effort contract – rather than unwinding out of the walk and crashing the
-	// scan worker.
+// Limit recovery to the standard library parsers of potentially malformed executable headers.
+func readBuildInfo(f *os.File) (info *debug.BuildInfo, err error) {
 	defer func() {
 		if recover() != nil {
-			comps = nil
+			info = nil
 		}
 	}()
-	bi, err := buildinfo.ReadFile(path)
-	if err != nil {
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			return nil, err
-		}
-		return nil, nil
-	}
-	if bi == nil {
-		return nil, nil
-	}
-	return buildInfoComponents(bi), nil
+	return buildinfo.Read(f)
 }
 
-// buildInfoComponents maps a Go binary's build info to pkg:golang components: the main module (when it carries
-// a resolved version – a source build records "(devel)", which is filtered) and every dependency, following a
-// replacement. Pure, so it is unit-tested with a synthetic BuildInfo (a go-test binary omits its dep graph).
-func buildInfoComponents(bi *debug.BuildInfo) []sbom.Component {
-	var out []sbom.Component
-	addMod := func(modPath, version string) {
-		if !validGoModule(modPath) || !resolvedGoVersion(version) {
-			return
+// Visit one module at a time so a binary with many dependencies cannot bypass the catalog cap.
+func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Component) bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
+	defer stop()
+	bi, err := readBuildInfo(f)
+	if err != nil || bi == nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return err
 		}
-		out = append(out, sbom.Component{
-			Name: modPath, Version: version,
-			PURL:  "pkg:golang/" + modPath + "@" + version,
-			Scope: sbom.ScopeProduction,
+		return nil
+	}
+	// buildinfo uses ReadAt. Stream the same descriptor once, only for a binary with a resolved module.
+	var digest string
+	var readErr error
+	buildInfoComponents(bi, func(c sbom.Component) bool {
+		if digest == "" && readErr == nil {
+			h := sha256.New()
+			if _, readErr = io.Copy(h, f); readErr == nil {
+				digest = hex.EncodeToString(h.Sum(nil))
+			}
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		file := &c.GoBinaryOccurrences[0]
+		file.Location, file.ExecutableSHA256 = path, digest
+		return emit(c)
+	})
+	return readErr
+}
+
+func buildInfoComponents(bi *debug.BuildInfo, emit func(sbom.Component) bool) {
+	addMod := func(mod *debug.Module) bool {
+		if mod == nil {
+			return true
+		}
+		if mod.Replace != nil {
+			mod = mod.Replace
+		}
+		if !validGoModule(mod.Path) || !resolvedGoVersion(mod.Version) {
+			return true
+		}
+		var file sbom.GoBinaryOccurrence
+		if encoded, ok := strings.CutPrefix(mod.Sum, "h1:"); ok && len(encoded) == base64.StdEncoding.EncodedLen(sha256.Size) {
+			if data, err := base64.StdEncoding.Strict().DecodeString(encoded); err == nil && len(data) == sha256.Size {
+				file.ModuleH1 = mod.Sum
+			}
+		}
+		return emit(sbom.Component{
+			Name: mod.Path, Version: mod.Version,
+			PURL:                "pkg:golang/" + mod.Path + "@" + mod.Version,
+			Scope:               sbom.ScopeProduction,
+			GoBinaryOccurrences: []sbom.GoBinaryOccurrence{file},
 		})
 	}
-	addMod(bi.Main.Path, bi.Main.Version)
-	for _, dep := range bi.Deps {
-		if dep == nil {
-			continue
-		}
-		mod := dep
-		if dep.Replace != nil { // a replaced dependency ships as its replacement
-			mod = dep.Replace
-		}
-		addMod(mod.Path, mod.Version)
+	if !addMod(&bi.Main) {
+		return
 	}
-	return out
+	for _, dep := range bi.Deps {
+		if !addMod(dep) {
+			return
+		}
+	}
 }
 
 // looksLikeBinary cheaply pre-checks the executable magic (ELF / PE / Mach-O) so the buildinfo read is
