@@ -45,7 +45,7 @@ type cdxOutComponent struct {
 	Name       string           `json:"name"`
 	Version    string           `json:"version,omitempty"`
 	PURL       string           `json:"purl,omitempty"`
-	Scope      string           `json:"scope,omitempty"` // required|excluded|"" (never optional) – see cdxScope
+	Scope      string           `json:"scope,omitempty"`
 	Supplier   *cdxOutOrg       `json:"supplier,omitempty"`
 	Licenses   []cdxOutLicense  `json:"licenses,omitempty"`
 	Hashes     []cdxHash        `json:"hashes,omitempty"`
@@ -71,7 +71,7 @@ type cdxOutProperty struct {
 	Value string `json:"value"`
 }
 
-// cdxOutLicense is a CycloneDX license choice: an SPDX id when known, else a free-text name (mutually exclusive).
+// A CycloneDX choice contains one expression or one license.
 type cdxOutLicense struct {
 	License    *cdxOutLicenseID `json:"license,omitempty"`
 	Expression string           `json:"expression,omitempty"`
@@ -80,6 +80,7 @@ type cdxOutLicense struct {
 type cdxOutLicenseID struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
+	URL  string `json:"url,omitempty"`
 }
 
 type cdxHash struct {
@@ -163,7 +164,7 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 			Group:      c.DeclaredGroup,
 			Version:    c.Version,
 			PURL:       c.PURL,
-			Scope:      cdxScope(c.Scope),
+			Scope:      cdxScope(c.Scope, c.DeclaredScope),
 			Licenses:   cdxLicenses(c),
 			Hashes:     cdxHashes(c),
 			Evidence:   cdxEvidence(c),
@@ -264,12 +265,11 @@ func cdxDependencies(deps []sbom.Dependency, refs map[string]string, root string
 	return out
 }
 
-// cdxScope maps a domain component scope to the CycloneDX component.scope enum. Production code is required
-// (runtime); development and the non-shipping background scopes (test/example/fixture/benchmark/docs) are
-// excluded from the deployed artifact – this lets a consumer deprioritize dev-only vulnerabilities. It is the
-// inverse of the import mapping in sbom.ClassifyScope ("required"->production, "excluded"->development).
-// Unknown/unset yields "" so no scope is asserted.
-func cdxScope(scope string) string {
+// Explicit import scopes take precedence over the local production and development mapping.
+func cdxScope(scope, declared string) string {
+	if declared != "" {
+		return declared
+	}
 	switch {
 	case scope == sbom.ScopeProduction:
 		return "required"
@@ -323,10 +323,18 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 	return props
 }
 
-// cdxLicenses renders a component's licenses as CycloneDX license choices: an SPDX id when known, else a
-// free-text name. Empty when the component has no license (CDX omits the array rather than asserting one).
+// Preserve imported choices in source order even when policy interprets them differently.
 func cdxLicenses(c sbom.Component) []cdxOutLicense {
 	var out []cdxOutLicense
+	for _, choice := range c.DeclaredLicenses {
+		if choice.Expression != "" {
+			return []cdxOutLicense{{Expression: choice.Expression}}
+		}
+		out = append(out, cdxOutLicense{License: &cdxOutLicenseID{ID: choice.SPDXID, Name: choice.Name, URL: choice.URL}})
+	}
+	if len(out) != 0 {
+		return out
+	}
 	for _, l := range c.Licenses {
 		// CycloneDX permits either one expression or a list of named/identified licenses.
 		if len(c.Licenses) == 1 {

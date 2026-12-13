@@ -200,10 +200,10 @@ func TestCycloneDXImportedApplicationAndTools(t *testing.T) {
 				t.Fatal(err)
 			}
 			app := doc.Metadata.Component
-			if len(doc.Components) != 1 || app.Name != "shop" || app.Type != "application" || len(app.Hashes) != 1 || app.Hashes[0].Content != digest {
+			if len(doc.Components) != 1 || app.Name != "shop" || app.Type != "application" || app.Scope != "optional" || len(app.Hashes) != 1 || app.Hashes[0].Content != digest {
 				t.Errorf("application lost its declarations or became a package: %s", out)
 			}
-			if tc.firstParty && (app.PURL != "pkg:npm/shop@2.0.0" || app.Version != "2.0.0") {
+			if tc.firstParty && (app.PURL != "pkg:npm/shop@2.0.0" || app.Version != "2.0.0" || len(app.Licenses) != 1 || app.Licenses[0].Expression != "MIT OR ISC") {
 				t.Errorf("versioned application %+v", app)
 			}
 			tools := doc.Metadata.Tools.Components

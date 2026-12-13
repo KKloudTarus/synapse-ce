@@ -475,6 +475,28 @@ func metadataComponentHasIdentity(c cdxComponent) bool {
 	return strings.TrimSpace(c.PURL) != "" || strings.TrimSpace(c.Version) != "" || len(c.Licenses) > 0
 }
 
+// Invalid combinations fall back to the existing best-effort license interpretation.
+func cdxDeclaredLicenses(c cdxComponent) []sbom.LicenseChoice {
+	var choices []sbom.LicenseChoice
+	for _, choice := range c.Licenses {
+		l := choice.License
+		switch {
+		case choice.Expression != "":
+			if len(c.Licenses) != 1 || l.ID != "" || l.Name != "" || l.URL != "" {
+				return nil
+			}
+			return []sbom.LicenseChoice{{Expression: choice.Expression}}
+		case l.ID != "" && l.Name == "" && !strings.ContainsAny(l.ID, " ()"):
+			choices = append(choices, sbom.LicenseChoice{SPDXID: l.ID, URL: l.URL})
+		case l.Name != "" && l.ID == "":
+			choices = append(choices, sbom.LicenseChoice{Name: l.Name, URL: l.URL})
+		default:
+			return nil
+		}
+	}
+	return choices
+}
+
 func cdxComponentToDomain(c cdxComponent) (sbom.Component, bool) {
 	if strings.TrimSpace(c.Name) == "" {
 		return sbom.Component{}, false
@@ -491,6 +513,11 @@ func cdxComponentToDomain(c cdxComponent) (sbom.Component, bool) {
 	// No on-disk location for an imported component; the CycloneDX scope still
 	// classifies dev/excluded (excluded -> development).
 	comp.Scope = sbom.ClassifyScope("", "", c.Scope)
+	switch c.Scope {
+	case "required", "optional", "excluded":
+		comp.DeclaredScope = c.Scope
+	}
+	comp.DeclaredLicenses = cdxDeclaredLicenses(c)
 	for _, lc := range c.Licenses {
 		switch {
 		case lc.License.ID != "":
