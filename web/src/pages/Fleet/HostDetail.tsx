@@ -160,26 +160,38 @@ function VulnerabilitiesBody({ host }: { host: HostVulnerabilities }) {
       />
     )
   }
+  let scanStatus = null
+  if (state === 'failed') {
+    scanStatus = (
+      <OperationalState
+        tone="error"
+        title="The last scan failed"
+        detail={host.lastScan?.error || 'The pipeline reported an error. The next inventory sync retries the scan.'}
+        meta={[host.lastScan?.startedAt ? `requested ${formatFleetTime(host.lastScan.startedAt)}` : '', host.lastScan?.jobId ? `job ${host.lastScan.jobId}` : ''].filter(Boolean)}
+      />
+    )
+  } else if (state !== 'succeeded') {
+    const [title, detail] = {
+      pending: ['Scan pending', 'The package inventory is recorded. No scan job has been reported yet.'],
+      queued: ['Scan queued', 'The scan is waiting for a worker.'],
+      retry: ['Scan retry queued', 'The next attempt is waiting for a worker.'],
+      starting: ['Worker assigned', 'A worker has claimed the scan and is preparing to start.'],
+      reclaimed: ['Worker assigned to retry', 'A worker holds the retry. The last reported stage may be from the previous attempt.'],
+      running: ['Scan in progress', host.lastScan?.stage === 'scanning vulnerabilities'
+        ? 'The recorded packages are being matched against advisories.'
+        : 'A worker is processing the recorded package inventory.'],
+      unavailable: ['Scan status unavailable', 'The latest job has no confirmed progress information.'],
+    }[state]
+    scanStatus = (
+      <OperationalState
+        title={title}
+        detail={detail}
+        meta={[host.recordedAt ? `recorded ${formatFleetTime(host.recordedAt)}` : '', state === 'running' ? `stage ${host.lastScan?.stage}` : '', state === 'reclaimed' && host.lastScan?.stage ? `last reported stage ${host.lastScan.stage}` : ''].filter(Boolean)}
+      />
+    )
+  }
   if (host.findings.length === 0) {
-    if (state === 'pending' || state === 'running') {
-      return (
-        <OperationalState
-          title={state === 'running' ? 'Scan in progress' : 'Scan pending'}
-          detail={`${host.packages.toLocaleString()} recorded packages are being matched against advisories.`}
-          meta={[host.recordedAt ? `recorded ${formatFleetTime(host.recordedAt)}` : '', host.lastScan ? `stage ${host.lastScan.stage}` : ''].filter(Boolean)}
-        />
-      )
-    }
-    if (state === 'failed') {
-      return (
-        <OperationalState
-          tone="error"
-          title="The last scan failed"
-          detail={host.lastScan?.error || 'The pipeline reported an error. The next inventory sync retries the scan.'}
-          meta={[host.lastScan ? `started ${formatFleetTime(host.lastScan.startedAt ?? '')}` : '', host.lastScan ? `job ${host.lastScan.jobId}` : ''].filter(Boolean)}
-        />
-      )
-    }
+    if (scanStatus) return scanStatus
     return (
       <OperationalState
         tone="success"
@@ -196,6 +208,7 @@ function VulnerabilitiesBody({ host }: { host: HostVulnerabilities }) {
   const unrated = host.findings.length - RATED.reduce((n, s) => n + (bySeverity[s] ?? 0), 0)
   return (
     <>
+      {scanStatus}
       <div className="flex flex-wrap items-center gap-3 border-b border-secondary px-4 py-3">
         <div className="relative min-w-[14rem] flex-1">
           <SearchSm className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-quaternary" />
@@ -719,7 +732,7 @@ export function HostDetail() {
           <Fact label="kernel" value={a.kernel ?? ''} mono />
           <Fact label="agent" value={a.reporting_agent_id ?? ''} mono />
           {a.cloud_instance && <Fact label="instance" value={a.cloud_instance} mono />}
-          {host.lastScan && <Fact label="last scan" value={formatFleetTime(host.lastScan.finishedAt ?? host.lastScan.startedAt ?? '')} />}
+          {host.lastScan && <Fact label={host.lastScan.finishedAt ? 'last scan' : 'scan requested'} value={formatFleetTime(host.lastScan.finishedAt ?? host.lastScan.startedAt ?? '')} />}
         </div>
       </header>
 

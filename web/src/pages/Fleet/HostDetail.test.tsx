@@ -134,15 +134,103 @@ describe('HostDetail', () => {
     expect(screen.getByRole('tab', { name: /Packages\s*427/ })).toBeInTheDocument()
   })
 
-  it('distinguishes a running scan from a clean result', async () => {
-    vi.mocked(api.hostVulnerabilities).mockResolvedValue({ ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage: 'vulnerabilities' } })
+  it('shows a queued job as waiting even with a start timestamp, including after reload', async () => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage: 'queued', finishedAt: null },
+    })
+    for (let visit = 0; visit < 2; visit++) {
+      const { unmount } = renderPage()
+      expect(await screen.findByText('Waiting for worker')).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(/waiting for a worker/i)
+      expect(screen.queryByText(/Scanning|Scan in progress|being matched|last scan/i)).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it.each([
+    ['queued', 'Waiting for worker'],
+    ['retry', 'Retry queued'],
+  ] as const)('uses queue state %s over a previous matching stage and keeps earlier findings visible', async (queueState, label) => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, lastScan: { ...host.lastScan!, status: 'running', stage: 'scanning vulnerabilities', queueState, finishedAt: null },
+    })
+    renderPage()
+    expect(await screen.findByText('CVE-2024-0001')).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/waiting for a worker/i)
+    expect(screen.queryByText(/scanning|being matched/i)).not.toBeInTheDocument()
+    expect(screen.queryByTitle(/scanning vulnerabilities/i)).not.toBeInTheDocument()
+  })
+
+  it('shows that a worker claimed the job before the first pipeline stage', async () => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage: 'queued', queueState: 'claimed', finishedAt: null },
+    })
+    renderPage()
+    expect(await screen.findByText('Starting scan')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/worker has claimed/i)
+    expect(screen.queryByText(/waiting for|being matched|stage queued/i)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['generating SBOM', undefined, false],
+    ['scanning vulnerabilities', 'claimed', true],
+    ['deriving findings', 'claimed', false],
+  ] as const)('shows progress for the worker stage %s', async (stage, queueState, matching) => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage, queueState, finishedAt: null },
+    })
+    renderPage()
+    expect(await screen.findByText('Scanning')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Scan in progress')
+    expect(screen.getByRole('status')).toHaveTextContent(stage)
+    expect(!!screen.queryByText(/being matched against advisories/)).toBe(matching)
+  })
+
+  it.each([
+    ['reclaimed', 'Retry claimed'],
+    ['unavailable', 'Status unavailable'],
+  ] as const)('does not present a retained stage as active matching when delivery is %s', async (queueState, label) => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage: 'scanning vulnerabilities', queueState, finishedAt: null },
+    })
+    renderPage()
+    expect(await screen.findByText(label)).toBeInTheDocument()
+    expect(screen.queryByText(/being matched|Scan in progress|^Scanning$/i)).not.toBeInTheDocument()
+    expect(screen.queryByTitle(/scanning vulnerabilities/i)).not.toBeInTheDocument()
+    if (queueState === 'reclaimed') expect(screen.getByRole('status')).toHaveTextContent(/last reported stage/i)
+  })
+
+  it('keeps missing scan information distinct from progress and clean results', async () => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({ ...host, findings: [], lastScan: null })
     const { unmount } = renderPage()
-    expect(await screen.findByText('Scan in progress')).toBeInTheDocument()
+    expect(await screen.findByRole('status')).toHaveTextContent('Scan pending')
+    expect(screen.queryByText(/being matched|No vulnerable OS packages found/)).not.toBeInTheDocument()
     unmount()
 
-    vi.mocked(api.hostVulnerabilities).mockResolvedValue({ ...host, findings: [], summary: { ...host.summary, total: 0, critical: 0, fixable: 0, kev: 0 } })
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'running', stage: '', finishedAt: null },
+    })
+    renderPage()
+    expect(await screen.findByText('Status unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Scan status unavailable')
+    expect(screen.queryByText(/being matched|No vulnerable OS packages found/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a terminal failure even if the last stage was queued', async () => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({
+      ...host, findings: [], lastScan: { ...host.lastScan!, status: 'failed', stage: 'queued', queueState: 'retry', error: 'Queue unavailable' },
+    })
+    renderPage()
+    expect(await screen.findByText('Scan failed')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Queue unavailable')
+  })
+
+  it('shows a clean result for a completed scan with no findings', async () => {
+    vi.mocked(api.hostVulnerabilities).mockResolvedValue({ ...host, findings: [], lastScan: { ...host.lastScan!, queueState: 'claimed' }, summary: { ...host.summary, total: 0, critical: 0, fixable: 0, kev: 0 } })
     renderPage()
     expect(await screen.findByText('No vulnerable OS packages found')).toBeInTheDocument()
+    expect(screen.getByText('Scanned')).toBeInTheDocument()
   })
 
   it('lists the recorded packages on the Packages tab', async () => {

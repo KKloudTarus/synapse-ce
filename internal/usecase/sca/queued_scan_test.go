@@ -32,6 +32,26 @@ func queuedScanFixture(t *testing.T) (*Service, *deferredScanQueue, *memory.Scan
 	s.SetQueue(q)
 	return s, q, jobs, acq, shared.WithTenant(context.Background(), "tenant")
 }
+
+func TestQueuePayloadCarriesHostScanID(t *testing.T) {
+	s, q, _, _, ctx := queuedScanFixture(t)
+	job, err := s.StartScanWithOptions(ctx, "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}, ScanOptions{})
+	if err != nil || len(q.payloads) != 1 {
+		t.Fatalf("enqueue: %v, %d deliveries", err, len(q.payloads))
+	}
+	// The PostgreSQL host projection joins the queue to scan_jobs on this exact JSON path.
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(q.payloads[0], &payload); err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(payload["job"], &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["id"] != job.ID || job.ID == "" {
+		t.Fatal("missing scan identifier at job.id")
+	}
+}
 func TestQueuedWebhookScansWaitForRunningSlotAndExecuteAllRefs(t *testing.T) {
 	s, q, jobs, acq, ctx := queuedScanFixture(t)
 	var ids []string

@@ -78,6 +78,7 @@ type Service struct {
 	scanner     SBOMScanner
 	imported    ports.ImportedSBOMStore
 	jobs        ports.ScanJobStore
+	queuedScans ports.HostScanReader
 	ids         ports.IDGenerator
 	clock       ports.Clock
 	audit       ports.AuditLogger
@@ -86,6 +87,9 @@ type Service struct {
 // SetFindingSummaries wires the aggregate read Hosts uses to count findings per context in one query
 // instead of loading every context's finding rows.
 func (s *Service) SetFindingSummaries(r ports.FindingSummaryReader) { s.summaries = r }
+
+// SetQueuedScans enables lease-aware status only for deployments that dispatch host jobs.
+func (s *Service) SetQueuedScans(r ports.HostScanReader) { s.queuedScans = r }
 
 var _ hostinventory.VulnerabilityRecorder = (*Service)(nil)
 
@@ -305,7 +309,7 @@ type HostVulnerabilities struct {
 	EngagementID shared.ID // zero when the host has never reported packages
 	Packages     int
 	RecordedAt   time.Time
-	LastScan     *ports.ScanJob
+	LastScan     *ports.HostScan
 	Summary      Summary
 	Findings     []finding.Finding
 }
@@ -316,7 +320,7 @@ type HostSummary struct {
 	EngagementID shared.ID
 	Packages     int
 	RecordedAt   time.Time
-	LastScan     *ports.ScanJob
+	LastScan     *ports.HostScan
 	Summary      Summary
 }
 
@@ -345,11 +349,11 @@ func (s *Service) Vulnerabilities(ctx context.Context, tenantID, assetID shared.
 	if rec, ok := recs[eng.ID]; ok {
 		out.Packages, out.RecordedAt = rec.ComponentCount, rec.CreatedAt
 	}
-	if job, err := s.jobs.LatestForEngagement(ctx, eng.ID); err == nil {
-		out.LastScan = &job
-	} else if !errors.Is(err, shared.ErrNotFound) {
+	jobs, err := s.latestHostScans(ctx, tenantID, []shared.ID{eng.ID})
+	if err != nil {
 		return nil, fmt.Errorf("load latest host vulnerability scan: %w", err)
 	}
+	out.LastScan = jobs[eng.ID]
 	list, err := s.findings.List(ctx, eng.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list host vulnerabilities: %w", err)
@@ -438,7 +442,7 @@ func (s *Service) Hosts(ctx context.Context, tenantID shared.ID) ([]HostSummary,
 
 	metadata := map[shared.ID]importedsbom.Metadata{}
 	summaries := map[shared.ID]Summary{}
-	jobs := map[shared.ID]ports.ScanJob{}
+	var jobs map[shared.ID]*ports.HostScan
 	if len(engagementIDs) > 0 {
 		if metadata, err = s.imported.MetadataByEngagements(ctx, tenantID, engagementIDs); err != nil {
 			return nil, fmt.Errorf("load recorded host packages: %w", err)
@@ -446,7 +450,7 @@ func (s *Service) Hosts(ctx context.Context, tenantID shared.ID) ([]HostSummary,
 		if summaries, err = s.summarize(ctx, engagementIDs); err != nil {
 			return nil, err
 		}
-		if jobs, err = s.jobs.LatestForEngagements(ctx, engagementIDs); err != nil {
+		if jobs, err = s.latestHostScans(ctx, tenantID, engagementIDs); err != nil {
 			return nil, fmt.Errorf("load latest host vulnerability scans: %w", err)
 		}
 	}
@@ -460,10 +464,7 @@ func (s *Service) Hosts(ctx context.Context, tenantID shared.ID) ([]HostSummary,
 				row.Packages, row.RecordedAt = rec.ComponentCount, rec.CreatedAt
 			}
 			row.Summary = summaries[eng.ID]
-			if job, ok := jobs[eng.ID]; ok {
-				j := job
-				row.LastScan = &j
-			}
+			row.LastScan = jobs[eng.ID]
 		}
 		out = append(out, row)
 	}
@@ -479,6 +480,22 @@ func (s *Service) Hosts(ctx context.Context, tenantID shared.ID) ([]HostSummary,
 		}
 		return out[i].Asset.Name < out[j].Asset.Name
 	})
+	return out, nil
+}
+
+func (s *Service) latestHostScans(ctx context.Context, tenantID shared.ID, ids []shared.ID) (map[shared.ID]*ports.HostScan, error) {
+	if s.queuedScans != nil {
+		return s.queuedScans.LatestHostScans(ctx, tenantID, ids)
+	}
+	// Inline execution has no durable queue claim.
+	jobs, err := s.jobs.LatestForEngagements(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[shared.ID]*ports.HostScan, len(jobs))
+	for id, j := range jobs {
+		out[id] = &ports.HostScan{ID: j.ID, Status: j.Status, Stage: j.Stage, Error: j.Error, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
+	}
 	return out, nil
 }
 

@@ -11920,6 +11920,16 @@ components:
         job_id: {type: string}
         status: {type: string, enum: [running, succeeded, failed]}
         stage: {type: string}
+        queue_state:
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
+          description: >-
+            For a running scan, queued means waiting for the first worker, retry means
+            waiting after a previous claim or an expired lease, and claimed means a
+            worker holds the first live lease. A reclaimed job has a new worker lease
+            and its last reported stage may belong to a prior attempt. Unavailable
+            means there is no active delivery for a running job on a queued deployment.
+            Omitted for terminal scans and inline execution.
         error: {type: string}
         started_at: {type: string, format: date-time}
         finished_at: {type: string, format: date-time}

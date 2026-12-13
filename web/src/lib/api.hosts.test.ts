@@ -30,6 +30,25 @@ describe('fleet host vulnerabilities', () => {
     expect(hosts[1].summary.total).toBe(0)
   })
 
+  it('reads durable queue state on both routes without inventing progress from missing values', async () => {
+    const scan = { job_id: 'job-1', status: 'running', stage: 'scanning vulnerabilities', queue_state: 'retry' }
+    const waiting = { ...row, last_scan: scan }
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [
+      waiting,
+      { ...row, last_scan: { stage: 'scanning vulnerabilities' } },
+      { ...row, last_scan: { ...scan, status: 'unknown' } },
+      { ...row, last_scan: { ...scan, queue_state: 'unknown' } },
+    ] } as Response)
+    const hosts = await api.listHosts()
+    expect(hosts[0].lastScan).toMatchObject({ status: 'running', stage: scan.stage, queueState: 'retry' })
+    expect(hosts[1].lastScan?.status).toBe('unavailable')
+    expect(hosts[2].lastScan?.status).toBe('unavailable')
+    expect(hosts[3].lastScan?.queueState).toBe('unavailable')
+
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => waiting } as Response)
+    expect((await api.hostVulnerabilities('asset-1')).lastScan).toEqual(hosts[0].lastScan)
+  })
+
   it('maps the recorded package inventory', async () => {
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
       asset_id: 'asset-1', engagement_id: 'ctx-1', recorded_at: '2026-09-05T09:00:00Z',

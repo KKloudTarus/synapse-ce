@@ -77,6 +77,17 @@ describe('Hosts', () => {
     expect(screen.getByText(/Last package set recorded/)).toBeInTheDocument()
   })
 
+  it('shows the worker wait in the list even when the host already has findings', async () => {
+    vi.mocked(api.listHosts).mockResolvedValue([{
+      ...scanned, lastScan: { ...scanned.lastScan!, status: 'running', stage: 'queued', finishedAt: null },
+    }])
+    renderPage()
+    expect(await screen.findByText('Waiting for worker')).toBeInTheDocument()
+    expect(screen.queryByText('Scanning')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Recorded and scanned')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('With findings: 1')).toBeInTheDocument()
+  })
+
   it('filters by state and by search', async () => {
     vi.mocked(api.listHosts).mockResolvedValue([scanned, quiet])
     renderPage()

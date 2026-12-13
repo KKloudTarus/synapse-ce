@@ -1130,6 +1130,22 @@ type ImportedSBOMStore interface {
 	MetadataByEngagements(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]importedsbom.Metadata, error)
 }
 
+// HostScan is the latest scan shown on a host. QueueState is absent for inline and terminal scans.
+type HostScan struct {
+	ID         string     `json:"job_id"`
+	Status     ScanStatus `json:"status"`
+	Stage      string     `json:"stage"`
+	QueueState string     `json:"queue_state,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// HostScanReader reads each host's latest scan and durable queue state in one snapshot.
+type HostScanReader interface {
+	LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*HostScan, error)
+}
+
 // VulnerabilitySummary counts the advisory-backed findings of one engagement by severity.
 type VulnerabilitySummary struct {
 	Total    int `json:"total"`

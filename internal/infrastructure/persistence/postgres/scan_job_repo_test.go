@@ -69,6 +69,86 @@ func TestScanJobStorePersistsDebugEvents(t *testing.T) {
 	}
 }
 
+func TestLatestHostScansQueueState(t *testing.T) {
+	ctx, pool := setupTestDB(t)
+	store := NewScanJobStore(pool)
+	const tenant = shared.ID("fleet")
+	ctx = shared.WithTenant(ctx, tenant)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tenants (id,name) VALUES ('fleet','Fleet'), ('other','Other');
+		INSERT INTO fleet_assets (id,tenant_id,kind,"key",name) VALUES
+			('one','fleet','host','one','one'), ('two','fleet','host','two','two'), ('three','other','host','three','three');
+		INSERT INTO engagements (id,tenant_id,name,host_asset_id) VALUES
+			('a','fleet','a','one'), ('b','fleet','b','two'), ('c','other','c','three');
+		INSERT INTO scan_jobs (id,engagement_id,target,kind,status,stage,started_at) VALUES
+			('old','a','one','imported-sbom','succeeded','done',now()-interval '1 day'),
+			('new','a','one','imported-sbom','running','queued',now()),
+			('inline','b','two','imported-sbom','running','matching',now()),
+			('foreign','c','three','imported-sbom','running','queued',now());
+		INSERT INTO jobs (id,tenant_id,kind,payload) VALUES
+			('wrong-tenant','other','sca','{"job":{"id":"inline"}}'),
+			('wrong-kind','fleet','other','{"job":{"id":"inline"}}'),
+			('legacy','fleet','sca','malformed'),
+			('invalid-utf8','fleet','sca',decode('ff','hex')),
+			('nul-byte','fleet','sca',decode('00','hex')),
+			('unreadable','fleet','sca',convert_to('{"job":{"id":"inline"},"note":"\u0000"}','UTF8')),
+			('delivery','fleet','sca',convert_to('{"tenant_id":"fleet","engagement_id":"a","actor":"opérateur","job":{"id":"new","engagement_id":"a"}}','UTF8'));
+		UPDATE jobs SET available_at=now()+interval '1 day' WHERE id<>'delivery';`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(status ports.ScanStatus, stage, want string) {
+		t.Helper()
+		all, err := store.LatestHostScans(ctx, tenant, []shared.ID{"a", "b", "c"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 2 || all["b"] == nil || all["b"].QueueState != "unavailable" || all["c"] != nil {
+			t.Fatalf("unexpected host scans: %+v", all)
+		}
+		if got := all["a"]; got == nil || got.ID != "new" || got.Status != status || got.Stage != stage || got.QueueState != want {
+			t.Fatalf("latest scan = %+v, want %s/%s/%q", got, status, stage, want)
+		}
+	}
+	check(ports.ScanRunning, "queued", "queued")
+	q := NewJobQueue(pool, nil)
+	claim, err := q.Claim(ctx, time.Hour, "sca")
+	if err != nil || claim == nil || claim.ID != "delivery" {
+		t.Fatalf("claim delivery: %+v, %v", claim, err)
+	}
+	check(ports.ScanRunning, "queued", "claimed")
+	if _, err := pool.Exec(ctx, `UPDATE scan_jobs SET stage='matching' WHERE id='new'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Retry(ctx, claim.ID, claim.Fence, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(ports.ScanRunning, "matching", "retry")
+	claim, err = q.Claim(ctx, time.Hour, "sca")
+	if err != nil || claim == nil || claim.ID != "delivery" {
+		t.Fatalf("reclaim delivery: %+v, %v", claim, err)
+	}
+	check(ports.ScanRunning, "matching", "reclaimed")
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET claimed_until=now()-interval '1 minute' WHERE id='delivery'`); err != nil {
+		t.Fatal(err)
+	}
+	check(ports.ScanRunning, "matching", "retry")
+	if err := q.Fail(ctx, claim.ID, claim.Fence, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	check(ports.ScanRunning, "matching", "retry")
+	// A dead letter can reach its final state before the scan does.
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET status='failed' WHERE id='delivery'`); err != nil {
+		t.Fatal(err)
+	}
+	check(ports.ScanRunning, "matching", "unavailable")
+	for _, status := range []ports.ScanStatus{ports.ScanFailed, ports.ScanSucceeded} {
+		if _, err := pool.Exec(ctx, `UPDATE scan_jobs SET status=$1, stage='done', finished_at=now() WHERE id='new'`, status); err != nil {
+			t.Fatal(err)
+		}
+		check(status, "done", "")
+	}
+}
+
 func TestScanJobStoreLatestProjectAnalysisExcludesBoundedSourceJobs(t *testing.T) {
 	ctx, pool := setupTestDB(t)
 	tenant, engagementID := shared.ID("purpose-tenant"), shared.ID("purpose-engagement")

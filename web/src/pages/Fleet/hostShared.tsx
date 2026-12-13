@@ -38,12 +38,21 @@ export function hostDegraded(row: Pick<HostRow, 'asset'>): boolean {
  *   the inventory response and audit log carry the reason). This is the state a bare "no packages"
  *   badge used to hide behind while the host card said 427.
  * - `pending`: a set is recorded and no scan job exists yet.
- * - `running` | `succeeded` | `failed`: the latest scan job.
+ * - The latest job takes precedence over package counts.
  */
 export type HostScanState = ScanState
 
+function recordedScanState(scan: HostScan): HostScanState {
+  if (scan.status !== 'running') return scan.status
+  // A retry can retain the previous attempt's stage. A new claim can still have the initial queued stage.
+  if (scan.queueState && scan.queueState !== 'claimed') return scan.queueState
+  if (scan.stage && scan.stage !== 'queued') return 'running'
+  if (scan.queueState === 'claimed') return 'starting'
+  return scan.stage === 'queued' ? 'queued' : 'unavailable'
+}
+
 export function hostScanState(row: Pick<HostRow, 'engagementId' | 'lastScan' | 'packages' | 'asset'>): HostScanState {
-  if (row.lastScan) return row.lastScan.status
+  if (row.lastScan) return recordedScanState(row.lastScan)
   if (row.engagementId && row.packages > 0) return 'pending'
   const reported = Number(row.asset.attributes.packages ?? '0') || 0
   return reported > 0 ? 'unrecorded' : 'none'
@@ -51,13 +60,13 @@ export function hostScanState(row: Pick<HostRow, 'engagementId' | 'lastScan' | '
 
 export function HostScanBadge({ row }: { row: Pick<HostRow, 'engagementId' | 'lastScan' | 'packages' | 'asset'> }) {
   const state = hostScanState(row)
-  const title = row.lastScan?.error || (row.lastScan ? `Stage: ${row.lastScan.stage}` : undefined)
+  const title = state === 'running' ? `Stage: ${row.lastScan?.stage}` : state === 'failed' ? row.lastScan?.error : undefined
   return <ScanStatusPill state={state} title={title} />
 }
 
 export function scanLabel(scan: HostScan | null): string {
   if (!scan) return SCAN_STATE_LABEL.none
-  return SCAN_STATE_LABEL[scan.status]
+  return SCAN_STATE_LABEL[recordedScanState(scan)]
 }
 
 export function scanStateLabel(state: HostScanState): string {
