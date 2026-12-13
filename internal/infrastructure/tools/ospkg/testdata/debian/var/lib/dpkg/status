@@ -1,0 +1,41 @@
+Package: ordinary
+Status: install ok installed
+Architecture: amd64
+Version: 1.0-1
+Maintainer: Fixture <fixture@example.org>
+Description: Ordinary installation
+
+Package: held
+Status: hold ok installed
+Architecture: arm64
+Version: 2.0-2
+Maintainer: Fixture <fixture@example.org>
+Description: Held installation
+
+Package: pending-removal
+Status: deinstall ok installed
+Architecture: amd64
+Version: 3.0-3
+Maintainer: Fixture <fixture@example.org>
+Description: Selected for removal
+
+Package: pending-purge
+Status: purge ok installed
+Architecture: all
+Version: 4.0-4
+Maintainer: Fixture <fixture@example.org>
+Description: Selected for purging
+
+Package: residual
+Status: deinstall ok config-files
+Architecture: amd64
+Version: 5.0-5
+Maintainer: Fixture <fixture@example.org>
+Description: Removed with configuration remaining
+
+Package: absent
+Status: purge ok not-installed
+Architecture: amd64
+Version: 6.0-6
+Maintainer: Fixture <fixture@example.org>
+Description: No installed files

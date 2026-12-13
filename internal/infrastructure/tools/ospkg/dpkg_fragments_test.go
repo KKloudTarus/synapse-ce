@@ -41,11 +41,7 @@ func TestCatalogDpkgFragmentsWithoutStatusDatabase(t *testing.T) {
 	}
 }
 
-// A fragment that writes an unreadable Status must not vanish. dpkgExtract keeps only
-// "install ok installed", so an empty or malformed status produced no component and no error:
-// the package left the inventory and the scan still reported a confident, complete result. A
-// genuinely uninstalled package is different and is still excluded in silence, because its
-// status is readable and says so.
+// A malformed Status must surface a coverage error. A readable noninstalled state can be skipped.
 func TestCatalogDpkgFragmentsRejectUnreadableStatus(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status  string
@@ -55,8 +51,15 @@ func TestCatalogDpkgFragmentsRejectUnreadableStatus(t *testing.T) {
 		"empty status":    {status: "Status:\n", wantErr: true},
 		"one word":        {status: "Status: installed\n", wantErr: true},
 		"two words":       {status: "Status: install ok\n", wantErr: true},
+		"invalid want":    {status: "Status: noinstall ok installed\n", wantErr: true},
+		"invalid flag":    {status: "Status: install error installed\n", wantErr: true},
+		"invalid state":   {status: "Status: install ok installed-extra\n", wantErr: true},
+		"trailing word":   {status: "Status: install ok installed extra\n", wantErr: true},
 		"absent status":   {status: "", want: 2},
 		"installed":       {status: "Status: install ok installed\n", want: 2},
+		"held":            {status: "Status: hold ok installed\n", want: 2},
+		"pending purge":   {status: "Status: purge ok installed\n", want: 2},
+		"unpacked":        {status: "Status: install ok unpacked\n", want: 1},
 		"deinstalled":     {status: "Status: deinstall ok config-files\n", want: 1},
 		"never installed": {status: "Status: purge ok not-installed\n", want: 1},
 	} {

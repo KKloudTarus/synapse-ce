@@ -2,8 +2,10 @@ package ospkg
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +80,57 @@ func TestCatalogDebian(t *testing.T) {
 	}
 }
 
+func TestCatalogDebianInstalledState(t *testing.T) {
+	res, err := New().Catalog(context.Background(), "testdata/debian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// dpkg-query --admindir=testdata/debian/var/lib/dpkg -W -f='${Package} ${Version} ${Architecture} ${db:Status-Status}\n'
+	want := []string{
+		"pkg:deb/debian/held@2.0-2?arch=arm64&distro=debian-12",
+		"pkg:deb/debian/ordinary@1.0-1?arch=amd64&distro=debian-12",
+		"pkg:deb/debian/pending-purge@4.0-4?arch=all&distro=debian-12",
+		"pkg:deb/debian/pending-removal@3.0-3?arch=amd64&distro=debian-12",
+	}
+	var got []string
+	for _, c := range res.Components {
+		got = append(got, c.PURL)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("installed packages = %v, want %v", got, want)
+	}
+}
+
+func TestDpkgState(t *testing.T) {
+	for _, tc := range []struct {
+		status, want string
+	}{
+		{"unknown ok installed", "installed"},
+		{"install reinstreq installed", "installed"},
+		{"hold   ok  installed", "installed"},
+		{"HOLD\tok\tinstalled", "installed"},
+		{"install ok unpacked", "unpacked"},
+		{"install ok half-installed", "half-installed"},
+		{"install ok half-configured", "half-configured"},
+		{"install ok triggers-awaited", "triggers-awaited"},
+		{"install ok triggers-pending", "triggers-pending"},
+		{"", ""},
+		{"install ok", ""},
+		{"noinstall ok installed", ""},
+		{"install broken installed", ""},
+		{"install ok installed-extra", ""},
+		{"install ok installed extra", ""},
+		{"install\u00a0ok installed", ""},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			if got := dpkgState(tc.status); got != tc.want {
+				t.Errorf("dpkgState(%q) = %q, want %q", tc.status, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCatalogAlpine(t *testing.T) {
 	rootfs := writeRootfs(t, map[string]string{
 		"etc/os-release":       "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.18.12\n",
@@ -149,8 +202,8 @@ func TestCatalogEncodesHostileFields(t *testing.T) {
 			"Package: good\nStatus: install ok installed\nVersion: 2.0\nArchitecture: amd64\n",
 	})
 	res, err := New().Catalog(context.Background(), rootfs)
-	if err != nil {
-		t.Fatalf("catalog: %v", err)
+	if !errors.Is(err, ErrInvalidDpkgStatus) {
+		t.Fatalf("expected partial inventory for the invalid name, got %v", err)
 	}
 	by := byName(res.Components)
 	if _, ok := by["nul\x00name"]; ok {

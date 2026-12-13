@@ -14,6 +14,7 @@ package ospkg
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -74,6 +75,9 @@ func New() *Cataloger { return &Cataloger{} }
 
 var _ ports.OSPackageCataloger = (*Cataloger)(nil)
 
+// ErrInvalidDpkgStatus marks partial inventory. Other readable stanzas are still cataloged.
+var ErrInvalidDpkgStatus = errors.New(dpkgDBPath + ": missing or malformed package status or identity")
+
 // Catalog reads the OS-package databases under rootfsDir. A database error returns
 // any components already collected and an error for the caller's strictness policy.
 func (Cataloger) Catalog(ctx context.Context, rootfsDir string) (ports.OSPackageResult, error) {
@@ -90,6 +94,14 @@ func (Cataloger) Catalog(ctx context.Context, rootfsDir string) (ports.OSPackage
 	debNS, debTag := "debian", ""
 	if debianFamilyIDs[id] && versionID != "" {
 		debNS, debTag = id, id+"-"+versionID
+	}
+	var dpkgErr error
+	dpkgExtract := func(fields map[string]string) (string, string, string, string, bool) {
+		state := dpkgState(fields["Status"])
+		if state == "" || state == "installed" && (cleanField(fields["Package"]) == "" || cleanField(fields["Version"]) == "") {
+			dpkgErr = ErrInvalidDpkgStatus
+		}
+		return dpkgPackage(fields, state)
 	}
 	comps, err := parseOSDB(ctx, filepath.Join(rootfsDir, dpkgDBPath), dpkgFieldKeys, dpkgExtract, "deb", debNS, debTag)
 	if err != nil {
@@ -244,7 +256,7 @@ func (Cataloger) Catalog(ctx context.Context, rootfsDir string) (ports.OSPackage
 	if len(res.Components) == 0 && id != "" {
 		res.InventoryWarning = fmt.Sprintf("OS packages were not inventoried for distro %s: no supported package database yielded installed packages; OS vulnerability coverage is incomplete", id)
 	}
-	return res, nil
+	return res, dpkgErr
 }
 
 // knownUnsupportedRPMIDs are rpm-family os-release IDs Synapse RECOGNIZES but deliberately does not match
@@ -277,11 +289,37 @@ var (
 	apkFieldKeys  = map[string]bool{"P": true, "V": true, "A": true, "o": true}
 )
 
-// dpkgExtract pulls (name, version, arch, upstream) from a dpkg stanza; only "install ok installed" is
-// present. upstream is the deb PURL "upstream=" value derived from the "Source:" field (see
-// dpkgSourceQualifier) so a binary whose SOURCE package name differs still matches its source-keyed advisory.
-func dpkgExtract(f map[string]string) (name, version, arch, upstream string, ok bool) {
-	if !strings.Contains(f["Status"], "install ok installed") {
+// dpkgState validates the requested action and error flag, then returns the current
+// package state. An empty result distinguishes malformed records from removed packages.
+func dpkgState(status string) string {
+	var words [3]string
+	n := 0
+	for word := range strings.FieldsFuncSeq(status, func(r rune) bool { return r == ' ' || r == '\t' }) {
+		if n == len(words) || !isCleanToken(word) {
+			return ""
+		}
+		words[n] = strings.ToLower(word)
+		n++
+	}
+	if n != 3 || (words[1] != "ok" && words[1] != "reinstreq") {
+		return ""
+	}
+	switch words[0] {
+	case "unknown", "install", "hold", "deinstall", "purge":
+	default:
+		return ""
+	}
+	switch words[2] {
+	case "not-installed", "config-files", "half-installed", "unpacked", "half-configured",
+		"triggers-awaited", "triggers-pending", "installed":
+		return words[2]
+	default:
+		return ""
+	}
+}
+
+func dpkgPackage(f map[string]string, state string) (name, version, arch, upstream string, ok bool) {
+	if state != "installed" {
 		return "", "", "", "", false
 	}
 	name, version, arch = f["Package"], f["Version"], f["Architecture"]
