@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -25,6 +26,9 @@ const maxNPMNestDepth = 1000
 // v1 is npm <7, pre-2020). Resolved versions AND the dev/prod scope come straight from the lock, so no
 // companion package.json read is needed. Pure JSON parsing, no third-party library, vendor-neutral.
 type NPM struct{}
+
+// A package with the same name and version elsewhere is not evidence of a workspace link.
+type npmWorkspace struct{ dir, ref string }
 
 // Ecosystem identifies this parser's package ecosystem.
 func (NPM) Ecosystem() string { return "npm" }
@@ -85,6 +89,9 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 		if strings.HasPrefix(purlName, "@") {
 			purlName = "%40" + purlName[1:] // PURL spec: scoped @ → %40 (matches the npm/yarn parsers)
 		}
+		if version == "" {
+			return "pkg:npm/" + purlName
+		}
 		return "pkg:npm/" + purlName + "@" + version
 	}
 	add := func(name, version, integrity string, dev bool) string {
@@ -127,23 +134,30 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 			}
 			ref := add(name, p.Version, p.Integrity, p.Dev)
 			pathPURL[owner], pathPURL[slot] = ref, ref
+			if slot != owner && in.workspaces != nil {
+				in.workspaces[npmWorkspace{filepath.Join(in.Dir, owner), ref}] = true
+			}
 		}
 		// Pass 2: resolve each package's direct deps to PURLs via npm's nearest-wins hoisting. Edge scope and
 		// optionality stay attached to the relationship; records are split when one source has mixed metadata.
 		var edges []sbom.Dependency
 		for _, path := range paths {
-			ref, ok := pathPURL[path]
-			if !ok || lock.Packages[path].Link {
+			pkg := lock.Packages[path]
+			ref := pathPURL[path]
+			if path == "" && strings.TrimSpace(pkg.Name) != "" {
+				ref = npmPURL(strings.TrimSpace(pkg.Name), strings.TrimSpace(pkg.Version))
+			}
+			if ref == "" || pkg.Link {
 				continue
 			}
 			sourceScope := prodScope
-			if lock.Packages[path].Dev {
+			if pkg.Dev {
 				sourceScope = sbom.ScopeDevelopment
 			}
 			targetMeta := make(map[string]npmEdgeMeta)
 			targetRange := make(map[string]string)
 			targetRangePrio := make(map[string]int)
-			for _, dep := range npmEdgeSpecs(lock.Packages[path], sourceScope) {
+			for _, dep := range npmEdgeSpecs(pkg, sourceScope) {
 				tp := resolveNpmDep(path, dep.name, lock.Packages)
 				if tp == "" {
 					continue
@@ -191,7 +205,7 @@ func (NPM) Parse(_ context.Context, in ParseInput) ([]sbom.Component, []sbom.Dep
 			for _, key := range keys {
 				on := groups[key]
 				sort.Strings(on)
-				edges = append(edges, sbom.Dependency{Ref: ref, DependsOn: on, Scope: key.scope, Optional: key.optional, RequestedRanges: rangesFor(on, targetRange)})
+				edges = append(edges, sbom.Dependency{Ref: ref, ProjectRoot: path == "", DependsOn: on, Scope: key.scope, Optional: key.optional, RequestedRanges: rangesFor(on, targetRange)})
 			}
 		}
 		return set.components(), edges, nil

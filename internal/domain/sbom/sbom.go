@@ -400,8 +400,10 @@ func ComputeLicenseCoverage(comps []Component) LicenseCoverage {
 type Dependency struct {
 	Ref       string
 	DependsOn []string
-	Scope     string `json:",omitempty"`
-	Optional  bool   `json:",omitempty"`
+	// ProjectRoot marks only a manifest's synthetic parent. Unknown refs cannot establish ownership.
+	ProjectRoot bool   `json:",omitempty"`
+	Scope       string `json:",omitempty"`
+	Optional    bool   `json:",omitempty"`
 	// RequestedRanges records, per DependsOn target (keyed by the same identity string used in DependsOn),
 	// the version constraint the parent DECLARED for it (e.g. "^1.2.0", ">=1.4,<2", "~> 5.0"), alongside the
 	// resolved version the target's component carries (D3.8). It contextualizes remediation: a direct-bump
@@ -459,17 +461,9 @@ func PathToRoot(deps []Dependency, target string) []string {
 	return []string{target} // only reachable via a cycle; report the package itself
 }
 
-// IsDirect reports whether target is a DIRECT (top-level) dependency: it is present in the dependency graph
-// and no real COMPONENT depends on it. componentIDs is the set of emitted component ids (ComponentID of each
-// SBOM component); a dependent that is NOT a component is a synthetic project-root node (the metadata
-// component of an imported CycloneDX SBOM, say), and it does not make target transitive.
-//
-// This single rule is correct for both graph shapes the scanner produces: the native lockfile parsers emit
-// NO synthetic root node, so a direct dependency is a graph root (nothing depends on it); an imported SBOM
-// carries a project-root node, so a direct dependency's only dependent is that root. A naive "path length
-// <= 2" rule mislabels a depth-1 transitive (a dependency of a direct dependency) as direct in the rootless
-// case; a naive "no dependents" rule mislabels an imported direct dependency (child of the project root) as
-// transitive. Checking "no COMPONENT dependent" handles both. A target absent from the graph is not direct.
+// IsDirect honors an explicit declaration even when another component also needs
+// the target. Otherwise retain the legacy rule for rootless and imported graphs:
+// the target must appear in the graph with no component depending on it.
 func IsDirect(deps []Dependency, componentIDs map[string]bool, target string) bool {
 	inGraph := false
 	hasComponentDependent := false
@@ -479,6 +473,9 @@ func IsDirect(deps []Dependency, componentIDs map[string]bool, target string) bo
 		}
 		for _, on := range d.DependsOn {
 			if on == target {
+				if d.ProjectRoot && d.Ref != "" {
+					return true
+				}
 				inGraph = true
 				if componentIDs[d.Ref] {
 					hasComponentDependent = true

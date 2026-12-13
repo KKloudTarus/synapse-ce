@@ -257,6 +257,11 @@ func TestDartEmitsRootEdges(t *testing.T) {
 		t.Fatalf("want 3 components, got %d: %+v", len(comps), comps)
 	}
 	root, httpP, testP, pathP := "pkg:pub/myapp@0.1.0", "pkg:pub/http@0.13.5", "pkg:pub/test@1.20.0", "pkg:pub/path@1.8.0"
+	for _, row := range deps {
+		if !row.ProjectRoot || row.Ref != root {
+			t.Fatalf("unmarked project dependency %+v", row)
+		}
+	}
 	em := edgeMap(deps)
 	on := em[root]
 	if len(on) != 2 || !containsStr(on, httpP) || !containsStr(on, testP) {

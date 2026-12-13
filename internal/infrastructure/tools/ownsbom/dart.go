@@ -228,7 +228,7 @@ func dartRootEdges(dir string, lockIndex map[string]string, baseScope string) []
 	var edges []sbom.Dependency
 	if len(prod) > 0 {
 		sort.Strings(prod)
-		edges = append(edges, sbom.Dependency{Ref: root, DependsOn: prod, Scope: baseScope, RequestedRanges: rangesFor(prod, prodByTarget)})
+		edges = append(edges, sbom.Dependency{Ref: root, ProjectRoot: true, DependsOn: prod, Scope: baseScope, RequestedRanges: rangesFor(prod, prodByTarget)})
 	}
 	if len(dev) > 0 {
 		filteredDev := dev[:0]
@@ -239,7 +239,7 @@ func dartRootEdges(dir string, lockIndex map[string]string, baseScope string) []
 		}
 		if len(filteredDev) > 0 {
 			sort.Strings(filteredDev)
-			edges = append(edges, sbom.Dependency{Ref: root, DependsOn: filteredDev, Scope: sbom.ScopeDevelopment, RequestedRanges: rangesFor(filteredDev, devByTarget)})
+			edges = append(edges, sbom.Dependency{Ref: root, ProjectRoot: true, DependsOn: filteredDev, Scope: sbom.ScopeDevelopment, RequestedRanges: rangesFor(filteredDev, devByTarget)})
 		}
 	}
 	return edges
