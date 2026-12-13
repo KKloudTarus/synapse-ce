@@ -84,7 +84,8 @@ type cdxOutProperty struct {
 
 // cdxOutLicense is a CycloneDX license choice: an SPDX id when known, else a free-text name (mutually exclusive).
 type cdxOutLicense struct {
-	License *cdxOutLicenseID `json:"license,omitempty"`
+	License    *cdxOutLicenseID `json:"license,omitempty"`
+	Expression string           `json:"expression,omitempty"`
 }
 
 type cdxOutLicenseID struct {
@@ -274,6 +275,16 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 func cdxLicenses(c sbom.Component) []cdxOutLicense {
 	var out []cdxOutLicense
 	for _, l := range c.Licenses {
+		// CycloneDX permits either one expression or a list of named/identified licenses.
+		if l.SPDXID != "" && strings.ContainsAny(l.SPDXID, " ()") {
+			if len(c.Licenses) == 1 && slices.ContainsFunc(c.LicenseEvidence, func(e sbom.LicenseEvidence) bool {
+				return e.Expression == l.SPDXID && e.Scope == "" && !e.Ambiguous
+			}) {
+				return []cdxOutLicense{{Expression: l.SPDXID}}
+			}
+			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: l.SPDXID}})
+			continue
+		}
 		switch {
 		case l.SPDXID != "":
 			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{ID: l.SPDXID}})

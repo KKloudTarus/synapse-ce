@@ -148,36 +148,50 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		id, confidence, ok := licensetext.Classify(readCapped(root, rel, info), 0)
-		if !ok {
-			return nil
-		}
+		grants := licensetext.Grants(readCapped(root, rel, info), 0)
 		for _, i := range targets {
 			c := &comps[i]
 			if len(c.Licenses) > 0 && !assigned[i] {
 				continue
 			}
-			c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{Value: id, Source: sbom.LicenseSourceLicenseFile, Path: rel, Confidence: confidence})
-			// A documentation grant is evidence, but does not license the package code.
-			if strings.EqualFold(filepath.Ext(d.Name()), ".docs") || slices.ContainsFunc(c.Licenses, func(existing sbom.License) bool { return existing.SPDXID == id }) {
-				continue
+			for _, g := range grants {
+				recordGrant(c, rel, g)
 			}
-			c.Licenses = append(c.Licenses, sbom.License{SPDXID: id, Name: id})
-			c.LicenseSource = sbom.LicenseSourceLicenseFile
-			c.LicenseConfidence = "declared"
-			if !assigned[i] {
-				resolved++
+			if len(c.Licenses) > 0 && !assigned[i] {
 				assigned[i] = true
-				c.LicenseConfidencePct = confidence
-			} else {
-				c.LicenseConfidencePct = min(c.LicenseConfidencePct, confidence)
-				c.LicenseConfidence = "review"
+				resolved++
 			}
-			c.UnknownReason = ""
 		}
 		return nil
 	})
 	return resolved
+}
+
+func recordGrant(c *sbom.Component, rel string, g licensetext.Grant) {
+	c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{
+		Value: g.SPDXID, Source: sbom.LicenseSourceLicenseFile, Path: rel, Confidence: g.Confidence,
+		Scope: g.Scope, Expression: g.Expression, StartLine: g.StartLine, EndLine: g.EndLine, Ambiguous: g.Ambiguous,
+	})
+	if strings.EqualFold(path.Ext(rel), ".docs") {
+		return
+	}
+	id := g.SPDXID
+	if g.Expression != "" {
+		id = g.Expression
+	}
+	if !slices.ContainsFunc(c.Licenses, func(l sbom.License) bool { return l.SPDXID == id }) {
+		c.Licenses = append(c.Licenses, sbom.License{SPDXID: id, Name: id})
+	}
+	c.LicenseSource = sbom.LicenseSourceLicenseFile
+	if c.LicenseConfidencePct == 0 {
+		c.LicenseConfidencePct = g.Confidence
+		c.LicenseConfidence = "declared"
+	}
+	c.LicenseConfidencePct = min(c.LicenseConfidencePct, g.Confidence)
+	if len(c.Licenses) > 1 || g.Ambiguous || g.Scope != "" {
+		c.LicenseConfidence = "review"
+	}
+	c.UnknownReason = ""
 }
 
 // matchComponents maps a license file (path relative to the workspace) to component
