@@ -1,0 +1,33 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {"component": {"type": "application", "name": "store", "bom-ref": "storefront"}},
+  "components": [
+    {
+      "type": "library", "name": "checkout", "version": "1", "purl": "pkg:npm/checkout@1", "bom-ref": "orders",
+      "scope": "optional", "supplier": {"name": "Example"},
+      "licenses": [{"expression": "MIT OR Apache-2.0"}],
+      "hashes": [{"alg": "SHA-256", "content": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+      "evidence": {
+        "occurrences": [{"location": "app/package.json"}, {"location": "lib/package.json"}],
+        "identity": [{"field": "name", "methods": [{"technique": "manifest-analysis", "confidence": 0.75, "value": "checkout"}]}]
+      }
+    },
+    {
+      "type": "library", "name": "cart", "version": "2", "purl": "pkg:npm/cart@2", "bom-ref": "cart",
+      "scope": "required", "licenses": [{"license": {"id": "MIT", "url": "https://example.org/mit"}}]
+    },
+    {
+      "type": "library", "name": "tax", "version": "3", "purl": "pkg:npm/tax@3", "bom-ref": "pkg:npm/tax@3",
+      "scope": "excluded", "licenses": [{"license": {"name": "MIT OR Apache-2.0", "url": "https://example.org/custom"}}]
+    },
+    {"type": "library", "name": "detached", "version": "4", "purl": "pkg:npm/detached@4", "bom-ref": "separate"}
+  ],
+  "dependencies": [
+    {"ref": "orders", "dependsOn": ["cart"]},
+    {"ref": "orders", "dependsOn": ["pkg:npm/tax@3", "cart"]},
+    {"ref": "cart", "dependsOn": ["pkg:npm/tax@3"]},
+    {"ref": "storefront", "dependsOn": ["orders"]}
+  ]
+}
