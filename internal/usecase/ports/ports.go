@@ -1453,6 +1453,8 @@ type ReportInsight struct {
 	EvidenceIntact          bool
 	EvidenceHead            string
 	EvidenceCount           int
+	// VerifiedExhibits is scoped to this verified head and consumed before rendering.
+	VerifiedExhibits ReportEvidenceProvider `json:"-"`
 	// EvidenceAttested + EvidenceKeyID describe the chain-head origin attestation
 	// when Attested, the head is signed (ed25519) by the key with this id.
 	EvidenceAttested bool

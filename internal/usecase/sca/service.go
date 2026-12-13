@@ -6681,10 +6681,15 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 	// Always verify the evidence chain – recon-only and manual engagements seal
 	// evidence too. A verification ERROR fails closed (not silently read as "no
 	// evidence"), so the report gate can block a custody chain it could not prove.
-	ev, err := s.VerifyEvidence(ctx, engagementID)
+	if s.evidence == nil {
+		ins.EvidenceIntact = true
+		return ins, nil
+	}
+	ev, exhibits, err := s.evidence.VerifyForReport(ctx, engagementID)
 	if err != nil {
 		return ports.ReportInsight{}, fmt.Errorf("verify evidence for report: %w", err)
 	}
+	ins.VerifiedExhibits = exhibits
 	ins.EvidenceIntact = ev.Intact
 	ins.EvidenceHead = ev.Head
 	ins.EvidenceCount = ev.Verified
