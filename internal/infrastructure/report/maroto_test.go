@@ -18,6 +18,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/report/narrative"
 )
 
 func sampleEngagement() *engagement.Engagement {
@@ -72,13 +73,13 @@ func TestRenderEmptyFindings(t *testing.T) {
 
 func TestPDFPostureQualifiesIncompleteEngineCoverage(t *testing.T) {
 	partial := ports.ReportInsight{HasScan: true, EngineCoverage: scanrun.EngineCoverage{Status: scanrun.CoverageComplete, Required: 3, Completed: 3}, EngineOutcomes: []scanrun.EngineOutcome{{Engine: "sast", Execution: scanrun.EngineTimedOut, Coverage: scanrun.CoveragePartial, Reason: scanrun.ReasonDeadlineExceeded, Required: true}}}
-	if got := executivePosture(0, 1, 1, partial); !bytes.Contains([]byte(got), []byte("ELEVATED RISK")) || !bytes.Contains([]byte(got), []byte("lower bound")) {
+	if got := narrative.Posture(0, 1, 1, partial); !bytes.Contains([]byte(got), []byte("ELEVATED RISK")) || !bytes.Contains([]byte(got), []byte("lower bound")) {
 		t.Fatalf("high-risk partial posture = %q", got)
 	}
-	if got := executivePosture(0, 0, 0, partial); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) {
+	if got := narrative.Posture(0, 0, 0, partial); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) {
 		t.Fatalf("zero-finding partial posture = %q", got)
 	}
-	if got := executivePosture(0, 0, 1, ports.ReportInsight{HasScan: true, EngineCoverage: scanrun.EngineCoverage{Status: scanrun.CoverageComplete, Required: 2, Completed: 2}}); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) {
+	if got := narrative.Posture(0, 0, 1, ports.ReportInsight{HasScan: true, EngineCoverage: scanrun.EngineCoverage{Status: scanrun.CoverageComplete, Required: 2, Completed: 2}}); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) {
 		t.Fatalf("historical unknown posture = %q", got)
 	}
 }
@@ -216,10 +217,10 @@ func TestPDFPostureQualifiesMixedCurrentAndRetainedResults(t *testing.T) {
 			{Engine: "licenses", Execution: scanrun.EngineCompleted, Coverage: scanrun.CoverageComplete, Required: true},
 		},
 	}
-	if got := executivePosture(0, 0, 1, insight); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) || !bytes.Contains([]byte(got), []byte("previous execution")) {
+	if got := narrative.Posture(0, 0, 1, insight); !bytes.Contains([]byte(got), []byte("INCONCLUSIVE")) || !bytes.Contains([]byte(got), []byte("previous execution")) {
 		t.Fatalf("mixed low-risk PDF posture = %q", got)
 	}
-	if got := executivePosture(0, 1, 1, insight); !bytes.Contains([]byte(got), []byte("ELEVATED RISK")) || !bytes.Contains([]byte(got), []byte("whole-assessment")) {
+	if got := narrative.Posture(0, 1, 1, insight); !bytes.Contains([]byte(got), []byte("ELEVATED RISK")) || !bytes.Contains([]byte(got), []byte("whole-assessment")) {
 		t.Fatalf("mixed high-risk PDF posture = %q", got)
 	}
 	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), nil, insight, time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC), "v1")

@@ -208,8 +208,8 @@ func TestRenderDeliverableSections(t *testing.T) {
 		EvidenceCount: 3, EvidenceIntact: true, EvidenceHead: "abc123", EvidenceAttested: true, EvidenceKeyID: "deadbeefcafe0000",
 	}
 	findings := []finding.Finding{
-		{ID: "sca:1", Title: "RCE in libfoo", Severity: shared.SeverityCritical, Status: finding.StatusConfirmed, Priority: 1, KEV: true},
-		{ID: "manual:1", Title: "Stored XSS", Severity: shared.SeverityHigh, Status: finding.StatusOpen, Priority: 3},
+		{ID: "sca:1", Kind: finding.KindSCA, Title: "RCE in libfoo", Severity: shared.SeverityCritical, Status: finding.StatusConfirmed, Priority: 1, KEV: true},
+		{ID: "manual:1", Kind: finding.KindManual, Title: "Stored XSS", Severity: shared.SeverityHigh, Status: finding.StatusOpen, Priority: 3},
 	}
 	svc, cap := newService(insight, findings)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML}); err != nil {
@@ -386,11 +386,8 @@ func TestExternalReportFramesAndDropsScanSection(t *testing.T) {
 	if findSection(cap.last, "Scan & SBOM Insight") != nil {
 		t.Error("external assessment must not include the SCA scan section")
 	}
-	if !sectionMentions(cap.last, "Executive Summary", "EXTERNAL") {
-		t.Error("external posture line missing from the executive summary")
-	}
-	if !sectionMentions(cap.last, "Methodology", "external (internet) vantage") {
-		t.Error("external methodology narrative missing")
+	if sectionMentions(cap.last, "Methodology", "external (internet) vantage") || sectionMentions(cap.last, "Executive Summary", "authorized EXTERNAL") {
+		t.Error("report selection must not imply an external test")
 	}
 }
 
@@ -402,8 +399,47 @@ func TestInternalReportFraming(t *testing.T) {
 	if cap.last.Title != "Internal Network Assessment" {
 		t.Errorf("internal report title = %q", cap.last.Title)
 	}
-	if !sectionMentions(cap.last, "Executive Summary", "INTERNAL") {
-		t.Error("internal posture line missing")
+	if sectionMentions(cap.last, "Executive Summary", "authorized INTERNAL") {
+		t.Error("report selection must not imply an internal test")
+	}
+}
+
+func TestReportProfilesDoNotImplyWork(t *testing.T) {
+	for _, kind := range []string{TypeSCA, TypeExternal, TypeInternal, TypeRetest} {
+		svc, cap := newService(ports.ReportInsight{}, nil)
+		if _, _, _, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML, Type: kind}); err != nil {
+			t.Fatal(err)
+		}
+		if !sectionMentions(cap.last, "Methodology", "Manual findings in this report: 0") || !sectionMentions(cap.last, "Methodology", "No scan result is recorded.") {
+			t.Errorf("%s omitted the stored activity", kind)
+		}
+		for _, section := range cap.last.Sections {
+			for _, claim := range []string{"testing was conducted", "verifies remediation", "was re-tested", "authorized security assessment", "the reporting threshold"} {
+				if sectionMentions(cap.last, section.Heading, claim) {
+					t.Errorf("%s invented %q", kind, claim)
+				}
+			}
+		}
+	}
+}
+
+func TestReportCountsOnlyIncludedManualRecords(t *testing.T) {
+	findings := []finding.Finding{
+		{ID: "manual:legacy", Status: finding.StatusConfirmed},
+		{ID: "hidden", Kind: finding.KindManual, Status: finding.StatusConfirmed, ProposedBy: "machine"},
+		{ID: "manual", Kind: finding.KindManual, Status: finding.StatusOpen},
+	}
+	svc, cap := newService(ports.ReportInsight{}, findings)
+	for _, tc := range []struct {
+		status string
+		count  string
+	}{{"confirmed", "0"}, {"open", "1"}} {
+		if _, _, _, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML, Statuses: []string{tc.status}}); err != nil {
+			t.Fatal(err)
+		}
+		if !sectionMentions(cap.last, "Methodology", "Manual findings in this report: "+tc.count) {
+			t.Errorf("%s manual count should be %s", tc.status, tc.count)
+		}
 	}
 }
 
@@ -429,6 +465,9 @@ func TestRetestReportSurfacesRemediationVerdicts(t *testing.T) {
 	if cap.last.Title != "Remediation Retest Report" {
 		t.Errorf("retest report title = %q", cap.last.Title)
 	}
+	if sectionMentions(cap.last, "Executive Summary", "HIGH RISK") || sectionMentions(cap.last, "Executive Summary", "prompt remediation") {
+		t.Error("remediated critical record still drives current risk")
+	}
 	tbl := findTable(cap.last, "Remediation Status")
 	if tbl == nil {
 		t.Fatal("retest report must have a Remediation Status section")
@@ -446,6 +485,31 @@ func TestRetestReportSurfacesRemediationVerdicts(t *testing.T) {
 	}
 	if !sectionMentions(cap.last, "Remediation Status", "remain exploitable") {
 		t.Error("retest must flag still-vulnerable findings")
+	}
+}
+
+func TestRetestReportPreservesHistoricalVerdicts(t *testing.T) {
+	when := time.Date(2026, 6, 21, 0, 0, 0, 0, time.UTC)
+	fs := []finding.Finding{
+		{ID: "past", Title: "Historical advisory", Class: finding.ClassFirstPartyHistoric, Severity: shared.SeverityCritical, Status: finding.StatusOpen},
+		{ID: "recent", Title: "Current record", Severity: shared.SeverityLow, Status: finding.StatusConfirmed},
+	}
+	history := map[shared.ID][]finding.Retest{
+		"past":   {{FindingID: "past", Outcome: finding.RetestStillVulnerable, At: when}},
+		"recent": {{FindingID: "recent", Outcome: finding.RetestRemediated, At: when}},
+	}
+	for _, n := range []int{1, 2} {
+		svc, cap := newServiceWithRetests(ports.ReportInsight{}, fs[:n], history)
+		if _, _, _, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML, Type: TypeRetest}); err != nil {
+			t.Fatal(err)
+		}
+		table := findTable(cap.last, "Remediation Status")
+		if table == nil || len(table.Rows) != n || table.Rows[0][0] != "past" || table.Rows[0][3] != "Still vulnerable" || table.Rows[0][4] != "2026-06-21" || !strings.Contains(table.Rows[0][1], "informational") {
+			t.Fatalf("historical verdict missing: %+v", table)
+		}
+		if sectionMentions(cap.last, "Executive Summary", "HIGH RISK") || sectionMentions(cap.last, "Remediation Status", "remain exploitable") {
+			t.Fatal("historical verdict presented as current risk")
+		}
 	}
 }
 
