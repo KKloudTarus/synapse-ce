@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
 	dci "github.com/KKloudTarus/synapse-ce/internal/domain/clusterinventory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	dhi "github.com/KKloudTarus/synapse-ce/internal/domain/hostinventory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/worksign"
@@ -17,13 +19,20 @@ import (
 	hostinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/hostinventory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetagentuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetwork"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // setupFleetWithIngest builds the fleet transport plus a real cluster-inventory ingest use case
 // backed by an in-memory asset store, so an ingest actually persists assets.
 func setupFleetWithIngest(t *testing.T) (http.Handler, *fleetagentuc.Service, *memory.AssetStore) {
 	t.Helper()
-	agentSvc, err := fleetagentuc.NewService(memory.NewFleetAgentStore(), ftAudit{}, ftClock{}, &ftIDs{})
+	rt, agents, store := newFleetIngestRouter(t, ftClock{}, ftAudit{})
+	return rt.handler(), agents, store
+}
+
+func newFleetIngestRouter(t *testing.T, clock ports.Clock, audit ports.AuditLogger) (*fleetRouter, *fleetagentuc.Service, *memory.AssetStore) {
+	t.Helper()
+	agentSvc, err := fleetagentuc.NewService(memory.NewFleetAgentStore(), ftAudit{}, clock, &ftIDs{})
 	if err != nil {
 		t.Fatalf("agent svc: %v", err)
 	}
@@ -40,7 +49,7 @@ func setupFleetWithIngest(t *testing.T) (http.Handler, *fleetagentuc.Service, *m
 	if err != nil {
 		t.Fatalf("asset svc: %v", err)
 	}
-	ciSvc, err := clusterinventoryuc.NewService(assetSvc, ftAudit{}, ftClock{})
+	ciSvc, err := clusterinventoryuc.NewService(assetSvc, audit, clock)
 	if err != nil {
 		t.Fatalf("cluster inventory svc: %v", err)
 	}
@@ -53,7 +62,7 @@ func setupFleetWithIngest(t *testing.T) (http.Handler, *fleetagentuc.Service, *m
 	rt.SetFleetAdmin(agentSvc)
 	rt.SetFleetClusterInventory(ciSvc)
 	rt.SetFleetHostInventory(hiSvc)
-	return rt.fleet.handler(), agentSvc, store
+	return rt.fleet, agentSvc, store
 }
 
 func enrolAgentToken(t *testing.T, h http.Handler, agentSvc *fleetagentuc.Service) string {
@@ -86,6 +95,56 @@ func sampleClusterSnapshot() dci.Snapshot {
 			}},
 		}},
 	}
+}
+
+type clusterGapAudit struct {
+	ftAudit
+	err error
+}
+
+func (a *clusterGapAudit) Record(context.Context, ports.AuditEntry) error { return a.err }
+
+type failedContact struct{ fleetAgentService }
+
+func (failedContact) Heartbeat(context.Context, *fleetagent.Agent, fleetagentuc.HeartbeatInput) error {
+	return errors.New("contact write failed")
+}
+
+func TestClusterInventoryRefreshesOnlyAfterAcceptance(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	clock := &fixedClock{t: start}
+	audit := &clusterGapAudit{}
+	rt, agents, _ := newFleetIngestRouter(t, clock, audit)
+	h := rt.handler()
+	token := enrolAgentToken(t, h, agents)
+	report := func(minute int, snap dci.Snapshot, wantCode, wantSeen int) {
+		t.Helper()
+		clock.t = start.Add(time.Duration(minute) * time.Minute)
+		w := fleetCall(h, http.MethodPost, "/api/v1/fleet/inventory/cluster", token, snap, true)
+		if w.Code != wantCode {
+			t.Fatalf("minute %d: got HTTP %d, want %d", minute, w.Code, wantCode)
+		}
+		a, err := agents.Authenticate(t.Context(), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := start.Add(time.Duration(wantSeen) * time.Minute)
+		if !a.LastSeenAt.Equal(want) || !a.Audit.UpdatedAt.Equal(want) || a.Platform != "kubernetes" {
+			t.Fatalf("minute %d: last seen %v, updated %v, platform %q, want %v and kubernetes", minute, a.LastSeenAt, a.Audit.UpdatedAt, a.Platform, want)
+		}
+	}
+	snap := sampleClusterSnapshot()
+	report(11, snap, http.StatusOK, 11)
+	report(16, snap, http.StatusOK, 16)
+	report(12, snap, http.StatusOK, 16)
+	report(20, dci.Snapshot{}, http.StatusBadRequest, 16)
+	audit.err = errors.New("gap audit failed")
+	report(24, snap, http.StatusInternalServerError, 16)
+	audit.err = nil
+	rt.agents = failedContact{agents}
+	report(28, snap, http.StatusInternalServerError, 16)
+	rt.agents = agents
+	report(30, snap, http.StatusOK, 30)
 }
 
 func TestClusterInventoryIngestPersists(t *testing.T) {

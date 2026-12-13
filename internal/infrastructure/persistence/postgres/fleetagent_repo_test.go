@@ -87,6 +87,16 @@ func TestFleetAgentRepository(t *testing.T) {
 	if got.AgentVersion != "0.2.0" || len(got.Capabilities) != 2 {
 		t.Fatalf("heartbeat did not update: %+v", got)
 	}
+	if err := repo.Heartbeat(ctx, "ft", "ag1", "", "", "", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.GetAgent(ctx, "ft", "ag1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.LastSeenAt.Equal(now.Add(time.Minute)) || !got.Audit.UpdatedAt.Equal(got.LastSeenAt) || got.AgentVersion != "0.2.0" || len(got.Capabilities) != 2 {
+		t.Fatalf("late contact changed freshness or metadata: %v %v %q %v", got.LastSeenAt, got.Audit.UpdatedAt, got.AgentVersion, got.Capabilities)
+	}
 	if err := repo.Revoke(ctx, "ft", "ag1", "op", "test", now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}

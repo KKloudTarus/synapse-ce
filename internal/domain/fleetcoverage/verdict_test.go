@@ -95,6 +95,10 @@ func TestIsFresh(t *testing.T) {
 
 func TestAgentStateFrom(t *testing.T) {
 	now := time.Unix(1_000_000, 0).UTC()
+	if AgentStateFrom(now, now.Add(10*time.Minute), 10*time.Minute, false, false) != AgentHealthy ||
+		AgentStateFrom(now, now.Add(10*time.Minute+time.Nanosecond), 10*time.Minute, false, false) != AgentStale {
+		t.Error("contact becomes stale only after the configured cutoff")
+	}
 	if got := AgentStateFrom(now, now, time.Hour, true, false); got != AgentRevoked {
 		t.Errorf("revoked must dominate, got %q", got)
 	}

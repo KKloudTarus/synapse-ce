@@ -92,6 +92,11 @@ GET  /api/v1/fleet/agents                 operator view
 GET  /api/v1/fleet/agents/{id}
 ```
 
+Each authenticated cluster snapshot that the server successfully persists refreshes the collector's
+last contact, even if the inventory is unchanged. The server uses its acceptance time and keeps the
+latest contact across reports and heartbeats. Rejected reports and failed writes do not refresh it.
+With the default cutoff, a collector becomes stale after more than ten minutes without contact.
+
 Configure a host agent with `SYNAPSE_AGENT_ROOT` (filesystem root to inventory), `SYNAPSE_AGENT_NAME`, and
 `SYNAPSE_AGENT_STATE_DIR`. Protect the state directory: it holds the agent credential and offline buffer,
 including the telemetry WAL under `telemetry-spool/`.

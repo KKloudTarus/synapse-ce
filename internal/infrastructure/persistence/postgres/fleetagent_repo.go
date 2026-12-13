@@ -110,8 +110,8 @@ func (r *FleetAgentRepository) Heartbeat(ctx context.Context, tenantID, id share
 				os_version = COALESCE(NULLIF($4,''), os_version),
 				agent_version = COALESCE(NULLIF($5,''), agent_version),
 				capabilities = COALESCE($6, capabilities),
-				last_seen_at = $7,
-				updated_at = $7
+				last_seen_at = GREATEST(last_seen_at, $7),
+				updated_at = GREATEST(updated_at, $7)
 			WHERE tenant_id=$1 AND id=$2`,
 			tenantID.String(), id.String(), platform, osVersion, agentVersion, caps, now)
 		if e != nil {
