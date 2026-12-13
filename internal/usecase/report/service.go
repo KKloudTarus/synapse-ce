@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -176,7 +177,7 @@ type loaded struct {
 	eng         *engagement.Engagement
 	findings    []finding.Finding
 	insight     ports.ReportInsight
-	retests     map[shared.ID][]finding.Retest // per-finding retest history (retest reports only)
+	retests     map[shared.ID]finding.Retest // latest verdict per selected finding
 	exhibits    exhibitSelection
 	artifacts   ports.ReportEvidenceProvider
 	generatedAt time.Time
@@ -302,12 +303,11 @@ func (s *Service) Render(ctx context.Context, tenantID, engagementID shared.ID, 
 	if err != nil {
 		return nil, "", "", err
 	}
-	// Resolve the section set once so we only fetch what the report will show.
+	// Apply the status filter after the publishability gate and before fetching verdicts.
+	l.findings = filterByStatus(l.findings, opts.Statuses)
 	want := sectionSet(opts.Sections, profileFor(opts.Type).sections)
-	// A retest report surfaces real retest verdicts – fetch them only for that type so
-	// the other reports cost no extra queries.
-	if opts.Type == TypeRetest && s.retests != nil {
-		l.retests, err = s.loadRetests(ctx, engagementID, l.findings)
+	if opts.Type == TypeRetest && want[SectionRemediation] && s.retests != nil {
+		l.retests, err = s.loadLatestRetests(ctx, engagementID, l.findings)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -340,10 +340,7 @@ func contentTypeFor(format string) string {
 
 // buildDocument assembles the format-agnostic report from the loaded data + options.
 func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
-	// l.findings is already publishability-gated by load() (via ListPublishableByEngagement),
-	// so it holds only promotable findings for every format. Here we only
-	// apply the optional status filter on top of that gate.
-	findings := filterByStatus(l.findings, opts.Statuses)
+	findings := l.findings
 	profile := profileFor(opts.Type)
 
 	title := strings.TrimSpace(opts.Title)
@@ -416,20 +413,50 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 	}
 }
 
-// loadRetests fetches the per-finding retest history for the engagement, keyed by
-// finding id, preserving the repository's append order (deterministic output).
-func (s *Service) loadRetests(ctx context.Context, engagementID shared.ID, findings []finding.Finding) (map[shared.ID][]finding.Retest, error) {
-	out := make(map[shared.ID][]finding.Retest, len(findings))
-	for _, f := range findings {
-		rs, err := s.retests.ListByEngagementFinding(ctx, engagementID, f.ID)
-		if err != nil {
-			return nil, fmt.Errorf("load retests for %s: %w", f.ID, err)
+// Remediation needs only the last entry from each selected finding's history.
+func (s *Service) loadLatestRetests(ctx context.Context, engagementID shared.ID, findings []finding.Finding) (map[shared.ID]finding.Retest, error) {
+	out := make(map[shared.ID]finding.Retest)
+	if reader, ok := s.retests.(ports.ReportRetestReader); ok {
+		for batch := range slices.Chunk(findings, 1000) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			ids := make([]shared.ID, len(batch))
+			for i := range batch {
+				ids[i] = batch[i].ID
+			}
+			latest, err := reader.LatestReportRetests(ctx, engagementID, ids)
+			if err != nil {
+				return nil, fmt.Errorf("load latest retests: %w", err)
+			}
+			for _, id := range ids {
+				verdict, ok := latest[id]
+				if !ok {
+					continue
+				}
+				if verdict.EngagementID != engagementID || verdict.FindingID != id {
+					return nil, fmt.Errorf("%w: mismatched retest scope", shared.ErrValidation)
+				}
+				out[id] = verdict
+			}
 		}
-		if len(rs) > 0 {
-			out[f.ID] = rs
+		return out, ctx.Err()
+	}
+	// Preserve the repository's own tie order for history-only adapters.
+	for i := range findings {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		id := findings[i].ID
+		history, err := s.retests.ListByEngagementFinding(ctx, engagementID, id)
+		if err != nil {
+			return nil, fmt.Errorf("load retests for %s: %w", id, err)
+		}
+		if len(history) > 0 {
+			out[id] = history[len(history)-1]
 		}
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 type exhibitSelection struct {
@@ -586,25 +613,18 @@ func scopeSection(eng *engagement.Engagement) (ports.ReportSection, bool) {
 	return sec, true
 }
 
-// remediationSection summarizes the latest retest verdict per finding (retest
-// reports). Built from real retest history; omitted when there is none. The latest
-// retest per finding is the last record (append order), so the verdict reflects the
-// most recent re-test.
-func remediationSection(findings []finding.Finding, retests map[shared.ID][]finding.Retest) (ports.ReportSection, bool) {
+// remediationSection keeps findings in report order and omits tester names and free-form notes.
+func remediationSection(findings []finding.Finding, retests map[shared.ID]finding.Retest) (ports.ReportSection, bool) {
 	if len(retests) == 0 {
 		return ports.ReportSection{}, false
 	}
 	tbl := &ports.ReportTable{Headers: []string{"ID", "Finding", "Severity", "Retest verdict", "Re-tested"}}
 	var remediated, stillVuln, notRepro, retested, unresolved int
 	for _, f := range findings {
-		rs := retests[f.ID]
-		if len(rs) == 0 {
+		latest, ok := retests[f.ID]
+		if !ok {
 			continue
 		}
-		// The latest retest (append-order: oldest-first) is the current verdict. Tester
-		// and Note are intentionally omitted from this client deliverable – Note is
-		// free-form operator text and the verdict + date are what the customer needs.
-		latest := rs[len(rs)-1]
 		retested++
 		switch latest.Outcome {
 		case finding.RetestRemediated:
