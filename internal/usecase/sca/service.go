@@ -1855,10 +1855,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 		policy[f.License] = f
 	}
 	out := make([]ComponentLicenseAudit, 0, len(doc.Components))
-	componentIDs := make(map[string]bool, len(doc.Components))
-	for _, c := range doc.Components {
-		componentIDs[sbom.ComponentID(c.Name, c.Version, c.PURL)] = true
-	}
+	dependencies := indexComponentDependencies(doc)
 	for _, c := range doc.Components {
 		licenses := make([]string, 0, len(c.Licenses))
 		for _, current := range c.Licenses {
@@ -1873,7 +1870,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 			expression, recommendedChoice, effectiveSeverity, policyRuleID, selectionReason = "", "", "unknown", "LIC-UNKNOWN", "Review distinct local notices before applying a license choice"
 		}
 		locations := componentLocations(c)
-		dependencyType, evidenceStatus := componentDependencyEvidence(doc.Dependencies, componentIDs, c, locations)
+		dependencyType, evidenceStatus := componentDependencyEvidence(dependencies, c, locations)
 		versionStatus := vulnerability.VersionResolved
 		if !sbom.IsResolvedVersion(c.Version) {
 			versionStatus = vulnerability.VersionUnresolved
@@ -1961,7 +1958,41 @@ func componentLocations(component sbom.Component) []string {
 	return uniqueStrings(append(append([]string(nil), component.Locations...), component.Location))
 }
 
-func componentDependencyEvidence(dependencies []sbom.Dependency, componentIDs map[string]bool, component sbom.Component, locations []string) (string, string) {
+type componentDependency struct {
+	inGraph            bool
+	hasComponentParent bool
+	projectDeclared    bool
+}
+
+// PathToRoot returns a nonempty path for every graph member, even in a rootless
+// cycle. IsDirect counts only parents that are components in this inventory.
+func indexComponentDependencies(doc *sbom.SBOM) map[string]componentDependency {
+	if len(doc.Dependencies) == 0 {
+		return nil
+	}
+	index := make(map[string]componentDependency, len(doc.Components))
+	for _, c := range doc.Components {
+		index[sbom.ComponentID(c.Name, c.Version, c.PURL)] = componentDependency{}
+	}
+	for _, d := range doc.Dependencies {
+		parent, isComponent := index[d.Ref]
+		if isComponent {
+			parent.inGraph = true
+			index[d.Ref] = parent
+		}
+		for _, id := range d.DependsOn {
+			if child, ok := index[id]; ok {
+				child.inGraph = true
+				child.projectDeclared = child.projectDeclared || d.ProjectRoot && d.Ref != ""
+				child.hasComponentParent = child.hasComponentParent || isComponent
+				index[id] = child
+			}
+		}
+	}
+	return index
+}
+
+func componentDependencyEvidence(dependencies map[string]componentDependency, component sbom.Component, locations []string) (string, string) {
 	if component.FirstParty {
 		return "INTERNAL_MODULE", "INTERNAL_SOURCE"
 	}
@@ -1971,12 +2002,12 @@ func componentDependencyEvidence(dependencies []sbom.Dependency, componentIDs ma
 			return "PACKAGED_JAR", "CONFIRMED_PACKAGED"
 		}
 	}
-	id := sbom.ComponentID(component.Name, component.Version, component.PURL)
-	if sbom.IsDirect(dependencies, componentIDs, id) {
-		return "DECLARED_DIRECT", "CONFIRMED_DEPENDENCY"
-	}
-	if len(sbom.PathToRoot(dependencies, id)) > 0 {
+	dependency := dependencies[sbom.ComponentID(component.Name, component.Version, component.PURL)]
+	if dependency.hasComponentParent && !dependency.projectDeclared {
 		return "RESOLVED_TRANSITIVE", "CONFIRMED_DEPENDENCY"
+	}
+	if dependency.inGraph {
+		return "DECLARED_DIRECT", "CONFIRMED_DEPENDENCY"
 	}
 	return "UNVERIFIED_INVENTORY", "UNVERIFIED_INVENTORY"
 }
