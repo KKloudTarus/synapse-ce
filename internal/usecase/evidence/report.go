@@ -29,13 +29,19 @@ func (s *Service) VerifyForReport(ctx context.Context, engagementID shared.ID) (
 		return Report{}, nil, err
 	}
 	tenant, _ := shared.TenantFrom(ctx)
-	return rep, &reportArtifacts{vault: s, tenant: tenant, engagement: engagementID, artifacts: artifactMetadata(rep.Items)}, nil
+	artifacts := artifactMetadata(rep.Items)
+	members := make(map[string]struct{}, len(artifacts))
+	for _, item := range artifacts {
+		members[item.SHA256] = struct{}{}
+	}
+	return rep, &reportArtifacts{vault: s, tenant: tenant, engagement: engagementID, artifacts: artifacts, members: members}, nil
 }
 
 type reportArtifacts struct {
 	vault              *Service
 	tenant, engagement shared.ID
 	artifacts          []ports.EvidenceArtifact
+	members            map[string]struct{}
 }
 
 func (r *reportArtifacts) checkScope(ctx context.Context, engagementID shared.ID) error {
@@ -57,8 +63,11 @@ func (r *reportArtifacts) ArtifactBytes(ctx context.Context, engagementID shared
 	if err := r.checkScope(ctx, engagementID); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(r.artifacts, func(a ports.EvidenceArtifact) bool { return a.SHA256 == digest }) {
+	if _, ok := r.members[digest]; !ok {
 		return nil, shared.ErrNotFound
 	}
-	return r.vault.ArtifactForEngagement(ctx, engagementID, digest)
+	if r.vault.blobs == nil || !isSHA256Hex(digest) {
+		return nil, fmt.Errorf("%w: invalid artifact reference or unavailable storage", shared.ErrValidation)
+	}
+	return r.vault.readArtifact(ctx, digest)
 }

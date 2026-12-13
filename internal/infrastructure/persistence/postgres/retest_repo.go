@@ -105,3 +105,10 @@ func (r *RetestRepository) LatestByEngagementFindings(ctx context.Context, engag
 }
 
 var _ ports.RetestLatestReader = (*RetestRepository)(nil)
+
+// ListByEngagementFinding breaks timestamp ties by ascending ID.
+func (r *RetestRepository) LatestReportRetests(ctx context.Context, engagementID shared.ID, ids []shared.ID) (map[shared.ID]finding.Retest, error) {
+	return r.LatestByEngagementFindings(ctx, engagementID, ids)
+}
+
+var _ ports.ReportRetestReader = (*RetestRepository)(nil)

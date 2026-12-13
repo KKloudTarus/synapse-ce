@@ -622,6 +622,12 @@ type RetestRepository interface {
 	ListByEngagementFinding(ctx context.Context, engagementID, findingID shared.ID) ([]finding.Retest, error)
 }
 
+// ReportRetestReader returns the last entry in each repository history for up
+// to 1,000 findings. Equal timestamps retain the adapter's historical tie order.
+type ReportRetestReader interface {
+	LatestReportRetests(context.Context, shared.ID, []shared.ID) (map[shared.ID]finding.Retest, error)
+}
+
 // PromotionCommand bundles every input the store needs to atomically construct,
 // validate, and persist a PromotionEvent plus the matching finding mutation.
 // The store derives AfterFindingVersion from FindingVersion and Effect, and

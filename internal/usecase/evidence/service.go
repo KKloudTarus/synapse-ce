@@ -681,6 +681,11 @@ func (s *Service) ArtifactForEngagement(ctx context.Context, engagementID shared
 	if !referenced {
 		return nil, fmt.Errorf("%w: artifact is not in this engagement's chain", shared.ErrNotFound)
 	}
+	return s.readArtifact(ctx, sha256hex)
+}
+
+// Both the standalone and snapshot paths establish membership before fetching bytes.
+func (s *Service) readArtifact(ctx context.Context, sha256hex string) ([]byte, error) {
 	data, err := s.blobs.Get(ctx, sha256hex)
 	if err != nil {
 		return nil, fmt.Errorf("get artifact: %w", err)

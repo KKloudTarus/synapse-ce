@@ -57,6 +57,16 @@ func (r *RetestRepository) ListByEngagementFinding(ctx context.Context, engageme
 }
 
 func (r *RetestRepository) LatestByEngagementFindings(ctx context.Context, engagementID shared.ID, findingIDs []shared.ID) (map[shared.ID]finding.Retest, error) {
+	return r.latest(ctx, engagementID, findingIDs, false)
+}
+
+// ListByEngagementFinding preserves insertion order at equal timestamps.
+func (r *RetestRepository) LatestReportRetests(ctx context.Context, engagementID shared.ID, ids []shared.ID) (map[shared.ID]finding.Retest, error) {
+	tenantID, _ := shared.TenantFrom(ctx)
+	return r.latest(shared.WithTenant(ctx, tenantID), engagementID, ids, true)
+}
+
+func (r *RetestRepository) latest(ctx context.Context, engagementID shared.ID, findingIDs []shared.ID, appendOrder bool) (map[shared.ID]finding.Retest, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +89,7 @@ func (r *RetestRepository) LatestByEngagementFindings(ctx context.Context, engag
 			continue
 		}
 		previous, exists := out[value.FindingID]
-		if !exists || value.At.After(previous.At) || value.At.Equal(previous.At) && value.ID > previous.ID {
+		if !exists || value.At.After(previous.At) || value.At.Equal(previous.At) && (appendOrder || value.ID > previous.ID) {
 			out[value.FindingID] = value
 		}
 	}
@@ -87,3 +97,4 @@ func (r *RetestRepository) LatestByEngagementFindings(ctx context.Context, engag
 }
 
 var _ ports.RetestLatestReader = (*RetestRepository)(nil)
+var _ ports.ReportRetestReader = (*RetestRepository)(nil)
