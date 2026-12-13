@@ -5,11 +5,13 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -149,6 +151,8 @@ func (x *rootfsExtractor) applyLayer(blob string) error {
 // applyTar extracts one layer's tar stream onto dest with OCI whiteout semantics, reusing the hardened
 // per-entry logic (safeJoin, copyCapped, symlink/special-file omission). Counters accumulate across layers.
 func (x *rootfsExtractor) applyTar(tr *tar.Reader) error {
+	// Whiteouts affect only lower layers. Track this tar's paths even when diff IDs are absent or repeated.
+	current := map[string]bool{filepath.Clean(x.dest): false}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -163,7 +167,7 @@ func (x *rootfsExtractor) applyTar(tr *tar.Reader) error {
 		}
 		base := filepath.Base(hdr.Name)
 		if strings.HasPrefix(base, whiteoutPrefix) { // a whiteout marker deletes, it is not a real file
-			if err := x.applyWhiteout(hdr.Name, base); err != nil {
+			if err := x.applyWhiteout(hdr.Name, base, current); err != nil {
 				return err
 			}
 			continue
@@ -174,17 +178,11 @@ func (x *rootfsExtractor) applyTar(tr *tar.Reader) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			// A later layer may put a directory where a lower layer wrote a regular file; drop the file first.
-			if fi, e := os.Lstat(target); e == nil && !fi.IsDir() {
-				if err := os.RemoveAll(target); err != nil {
-					return fmt.Errorf("replace file with dir: %w", err)
-				}
-			}
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := makeLayerDir(target, current); err != nil {
 				return fmt.Errorf("mkdir: %w", err)
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := makeLayerDir(filepath.Dir(target), current); err != nil {
 				return fmt.Errorf("mkdir: %w", err)
 			}
 			// The reverse: a later layer replaces a directory a lower layer created; drop the dir first.
@@ -207,26 +205,69 @@ func (x *rootfsExtractor) applyTar(tr *tar.Reader) error {
 				rel := filepath.ToSlash(strings.TrimPrefix(target, x.dest+string(os.PathSeparator)))
 				x.layers[rel] = x.curDiffID
 			}
+		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			// Omit the entry itself, but a displaced lower file must not remain in the inventory.
+			if _, present := current[target]; !present {
+				if err := removeLower(target, false, current); err != nil {
+					return err
+				}
+			}
+			continue
 		default:
-			// symlink / hardlink / device / fifo: skipped (a link could redirect a later read/write outside dest).
+			continue
+		}
+		if err := recordLayerPath(current, target, maxArchiveEntries); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// applyWhiteout removes what a ".wh." marker deletes. ".wh..wh..opq" clears the marker's parent directory's
-// lower-layer contents (opaque, via clearDir which removes children only – never the directory itself, so a
-// root-level opaque marker cannot delete dest). ".wh.<name>" removes <name> in that directory; a name that
-// resolves to ""/"."/".." is not a valid whiteout target and is skipped, so a crafted marker can neither
-// delete the assembled-tree root nor (with safeJoin) escape it.
-func (x *rootfsExtractor) applyWhiteout(name, base string) error {
+// Bound implicit directories as well as tar entries. The root is already in current.
+func recordLayerPath(current map[string]bool, target string, limit int) error {
+	for p := target; ; p = filepath.Dir(p) {
+		if _, known := current[p]; known {
+			return nil
+		}
+		if len(current)-1 >= limit {
+			return fmt.Errorf("%w: image layer exceeds the %d-path cap", shared.ErrValidation, limit)
+		}
+		current[p] = false
+	}
+}
+
+// A layer can replace a lower file with a directory without listing the directory
+// in the tar. Its whiteout may follow the first child.
+func makeLayerDir(dir string, current map[string]bool) error {
+	err := os.MkdirAll(dir, 0o755)
+	if err == nil {
+		return nil
+	}
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, known := current[p]; known || filepath.Dir(p) == p {
+			return err
+		}
+		if fi, statErr := os.Lstat(p); statErr == nil {
+			if !fi.Mode().IsRegular() {
+				return err
+			}
+			if removeErr := os.Remove(p); removeErr != nil {
+				return fmt.Errorf("replace file with dir: %w", removeErr)
+			}
+			return os.MkdirAll(dir, 0o755)
+		}
+	}
+}
+
+// An opaque marker keeps its parent, including at the root of the assembled tree.
+func (x *rootfsExtractor) applyWhiteout(name, base string, current map[string]bool) error {
 	dir := filepath.Dir(name)
 	if base == whiteoutOpaque {
 		parent, err := safeJoin(x.dest, dir)
 		if err != nil {
 			return err
 		}
-		return clearDir(parent)
+		return removeLower(parent, true, current)
 	}
 	victim := strings.TrimPrefix(base, whiteoutPrefix)
 	if victim == "" || victim == "." || victim == ".." {
@@ -236,23 +277,40 @@ func (x *rootfsExtractor) applyWhiteout(name, base string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(target); err != nil {
-		return fmt.Errorf("apply whiteout: %w", err)
-	}
-	return nil
+	return removeLower(target, false, current)
 }
 
-// clearDir removes the direct children of dir (opaque whiteout) without removing dir itself. A missing dir is
-// not an error (the opaque layer can precede the directory's creation in the assembly order).
-func clearDir(dir string) error {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
+// Presence in current protects a path. A true value means its subtree has already been cleared.
+func removeLower(target string, opaque bool, current map[string]bool) error {
+	cleared, keep := current[target]
+	if !opaque && !keep {
+		if err := os.RemoveAll(target); err != nil && !errors.Is(err, syscall.ENOTDIR) {
+			return fmt.Errorf("apply whiteout: %w", err)
+		}
 		return nil
 	}
+	if cleared {
+		return nil
+	}
+	info, err := os.Lstat(target)
+	// A whiteout below a lower regular file can precede that file's replacement.
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect whiteout directory: %w", err)
+	}
+	ents, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read whiteout directory: %w", err)
+	}
 	for _, e := range ents {
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			return fmt.Errorf("clear opaque dir: %w", err)
+		if err := removeLower(filepath.Join(target, e.Name()), false, current); err != nil {
+			return err
 		}
+	}
+	if keep {
+		current[target] = true
 	}
 	return nil
 }
