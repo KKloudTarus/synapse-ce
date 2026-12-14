@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -512,7 +513,7 @@ func decodeExec(host shared.ID, raw []byte, epoch time.Time) (detection.Event, b
 	if e.PID == 0 || e.Start == 0 {
 		return detection.Event{}, false
 	}
-	now := kernelOccurredAt(epoch, e.Ktime)
+	at, fromKernel := kernelOccurredAt(epoch, e.Ktime)
 	var args []string
 	if a := cstr(e.Arg1[:]); a != "" {
 		args = append(args, a)
@@ -527,7 +528,7 @@ func decodeExec(host shared.ID, raw []byte, epoch time.Time) (detection.Event, b
 		comm = filepath.Base(path)
 	}
 	return detection.Event{
-		Class: detection.ClassProcess, At: now, Host: host,
+		Class: detection.ClassProcess, At: at, AtFromKernel: fromKernel, Host: host,
 		Process: &detection.ProcessEvent{Kind: kind, PID: int(e.PID), StartTimeNanos: e.Start, UID: int(e.UID), Comm: comm, Path: path, Args: args},
 	}, true
 }
@@ -545,9 +546,9 @@ func decodeFile(host shared.ID, raw []byte, epoch time.Time) (detection.Event, b
 	if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e) != nil {
 		return detection.Event{}, false
 	}
-	now := kernelOccurredAt(epoch, e.Ktime)
+	at, fromKernel := kernelOccurredAt(epoch, e.Ktime)
 	return detection.Event{
-		Class: detection.ClassFile, At: now, Host: host,
+		Class: detection.ClassFile, At: at, AtFromKernel: fromKernel, Host: host,
 		File: &detection.FileEvent{PID: int(e.PID), Comm: cstr(e.Comm[:]), Path: cstr(e.Filename[:]), Op: "open"},
 	}, true
 }
@@ -566,9 +567,9 @@ func decodePriv(host shared.ID, raw []byte, epoch time.Time) (detection.Event, b
 	if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e) != nil {
 		return detection.Event{}, false
 	}
-	now := kernelOccurredAt(epoch, e.Ktime)
+	at, fromKernel := kernelOccurredAt(epoch, e.Ktime)
 	return detection.Event{
-		Class: detection.ClassPrivilege, At: now, Host: host,
+		Class: detection.ClassPrivilege, At: at, AtFromKernel: fromKernel, Host: host,
 		Privilege: &detection.PrivilegeEvent{PID: int(e.PID), Comm: cstr(e.Comm[:]), ToUID: int(e.ToUID), Kind: cstr(e.Kind[:])},
 	}, true
 }
@@ -588,7 +589,7 @@ func decodeNet(host shared.ID, raw []byte, epoch time.Time) (detection.Event, bo
 	if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e) != nil {
 		return detection.Event{}, false
 	}
-	now := kernelOccurredAt(epoch, e.Ktime)
+	at, fromKernel := kernelOccurredAt(epoch, e.Ktime)
 	proto := "tcp"
 	if e.Proto == 17 {
 		proto = "udp"
@@ -596,7 +597,7 @@ func decodeNet(host shared.ID, raw []byte, epoch time.Time) (detection.Event, bo
 	var ipb [4]byte
 	binary.BigEndian.PutUint32(ipb[:], ntohl(e.DAddr))
 	return detection.Event{
-		Class: detection.ClassNetwork, At: now, Host: host,
+		Class: detection.ClassNetwork, At: at, AtFromKernel: fromKernel, Host: host,
 		Network: &detection.NetworkEvent{
 			PID: int(e.PID), Comm: cstr(e.Comm[:]), Proto: proto,
 			RemoteAddr: netip.AddrFrom4(ipb).String(), RemotePort: int(e.DPort), Direction: "egress",
@@ -623,14 +624,13 @@ func captureKtimeEpoch() time.Time {
 	return time.Now().UTC().Add(-mono)
 }
 
-// kernelOccurredAt maps a kernel monotonic timestamp (ns since boot) to wall-clock using the boot epoch.
-// It fails safe: if the epoch was not captured or the record carries no kernel timestamp, it returns the
-// current userspace time so an event is never stamped with a bogus (near-zero) instant.
-func kernelOccurredAt(epoch time.Time, ktimeNs uint64) time.Time {
-	if epoch.IsZero() || ktimeNs == 0 {
-		return time.Now().UTC()
+// kernelOccurredAt reports whether At came from the kernel. Detection still needs a
+// userspace time when the epoch is missing or the offset cannot fit in time.Duration.
+func kernelOccurredAt(epoch time.Time, ktimeNs uint64) (time.Time, bool) {
+	if epoch.IsZero() || ktimeNs == 0 || ktimeNs > math.MaxInt64 {
+		return time.Now().UTC(), false
 	}
-	return epoch.Add(time.Duration(ktimeNs)).UTC()
+	return epoch.Add(time.Duration(ktimeNs)).UTC(), true
 }
 
 // cstr trims a fixed C char array at its first NUL and returns the Go string.
