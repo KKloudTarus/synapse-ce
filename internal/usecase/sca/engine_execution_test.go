@@ -44,7 +44,7 @@ func TestUnavailableDetectionProvenanceCannotEstablishCompleteCoverage(t *testin
 			var result *ScanResult
 			var err error
 			if imported {
-				result, err = svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, "")
+				result, err = svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{})
 			} else {
 				result, err = svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
 			}
@@ -63,7 +63,7 @@ func TestImportedSBOMWithoutDetectionSourcesHasIncompleteSCACoverage(t *testing.
 	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
 	svc.sources = nil
 	doc := &sbom.SBOM{TargetRef: "myrepo", Components: []sbom.Component{{Name: "pkg", Version: "1.0.0"}}}
-	result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, "")
+	result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestImportedScanFailurePreservesCompletedAndIncompleteInventory(t *testing.
 			failure := errors.New("license scanner unavailable")
 			svc.licScan = failingLicenseScanner{err: failure}
 			doc := &sbom.SBOM{TargetRef: "myrepo", Components: []sbom.Component{{Name: "pkg", Version: version}}}
-			result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, "")
+			result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{})
 			if !errors.Is(err, failure) || result == nil || result.SBOM != doc {
 				t.Fatalf("lost imported inventory: result=%+v err=%v", result, err)
 			}
@@ -361,7 +361,7 @@ func TestDetectionInterruptionRetainsEarlierSourceFindings(t *testing.T) {
 			var result *ScanResult
 			var err error
 			if imported {
-				result, err = svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Unix(0, 0).UTC(), importedsbom.Record{TargetRef: "myrepo"}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, "")
+				result, err = svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Unix(0, 0).UTC(), importedsbom.Record{TargetRef: "myrepo"}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{})
 			} else {
 				result, err = svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
 			}
@@ -414,7 +414,7 @@ func TestImportedSealFailureReturnsCompletedEngineFacts(t *testing.T) {
 	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, clock, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
 	svc.evidence = vault
 	doc := &sbom.SBOM{TargetRef: "myrepo", Components: []sbom.Component{{Name: "pkg", Version: "1", PURL: "pkg:npm/pkg@1"}}}
-	result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", clock.t, importedsbom.Record{TargetRef: "myrepo"}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, "evidence")
+	result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", clock.t, importedsbom.Record{TargetRef: "myrepo"}, doc, ScanOptions{Mode: ScanModeFull}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{ID: "evidence", Target: "myrepo", Kind: "imported-sbom"})
 	if err == nil || result == nil {
 		t.Fatalf("seal failure result=%+v err=%v", result, err)
 	}

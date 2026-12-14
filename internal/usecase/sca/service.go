@@ -1538,6 +1538,8 @@ const (
 )
 
 type ScanOptions struct {
+	// Admission sets the digest from the stored artifact before dispatch.
+	ImportedSBOMSHA256 string `json:"imported_sbom_sha256,omitempty"`
 	// Authenticated SCM metadata persisted through the internal queue.
 	WebhookContext *projectanalysis.CIContext `json:"webhook_context,omitempty"`
 	Mode           string                     `json:"mode"`
@@ -2261,19 +2263,17 @@ func (s *Service) Scan(ctx context.Context, actor string, engagementID shared.ID
 }
 
 func (s *Service) ScanWithOptions(ctx context.Context, actor string, engagementID shared.ID, req ports.AcquireRequest, opts ScanOptions) (*ScanResult, error) {
-	started := s.clock.Now()
-	result, err := s.scanWithOptions(ctx, actor, engagementID, req, opts)
+	job := ports.ScanJob{EngagementID: engagementID.String(), Target: req.Value, Kind: kindOrLocal(req.Kind), StartedAt: s.clock.Now(), DebugEvents: []ports.ScanDebugEvent{}}
+	result, err := s.scanWithOptions(ctx, actor, engagementID, req, opts, &job)
 	if err != nil || s.jobs == nil || s.ids == nil {
 		return result, err
 	}
-	finished := s.clock.Now()
-	// Synchronous callers persist the same successful terminal boundary as
-	// queued scans. PostgreSQL captures the notification inbox in this write.
-	job := ports.ScanJob{ID: s.ids.NewID().String(), EngagementID: engagementID.String(), Target: req.Value, Kind: kindOrLocal(req.Kind), Status: ports.ScanSucceeded, Stage: "done", Progress: 100, StartedAt: started, FinishedAt: &finished, DebugEvents: []ports.ScanDebugEvent{}, EngineOutcomes: scanrun.CloneEngineOutcomes(result.EngineOutcomes), NotificationSnapshot: result.notificationScanSummary(req.Value, kindOrLocal(req.Kind))}
+	// Synchronous callers persist the same successful terminal boundary as queued scans.
+	job.ID = s.ids.NewID().String()
+	s.finishScanJob(&job, s.clock.Now(), result, nil)
 	if req.ProjectSource != nil {
 		job.Purpose = ports.ScanPurposeProjectSource
 	}
-	job.EngineCoverage = scanrun.ComputeEngineCoverage(job.EngineOutcomes)
 	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err = s.jobs.Save(completionCtx, job); err != nil {
@@ -2282,7 +2282,7 @@ func (s *Service) ScanWithOptions(ctx context.Context, actor string, engagementI
 	return result, nil
 }
 
-func (s *Service) scanWithOptions(ctx context.Context, actor string, engagementID shared.ID, req ports.AcquireRequest, opts ScanOptions) (*ScanResult, error) {
+func (s *Service) scanWithOptions(ctx context.Context, actor string, engagementID shared.ID, req ports.AcquireRequest, opts ScanOptions, job *ports.ScanJob) (*ScanResult, error) {
 	var err error
 	opts, err = normalizeScanOptions(s.withDetectionDefault(opts))
 	if err != nil {
@@ -2312,15 +2312,12 @@ func (s *Service) scanWithOptions(ctx context.Context, actor string, engagementI
 			s.observeGateOutcome(err)
 			return nil, err
 		}
-		inventoryTarget := imported.TargetRef
-		if strings.TrimSpace(inventoryTarget) == "" {
-			inventoryTarget = imported.Filename
-		}
-		ctx, err = s.withInventoryAdmission(ctx, engagementID, inventoryTarget, now)
+		job.Target, job.Kind = importedJobIdentity(imported)
+		ctx, err = s.withInventoryAdmission(ctx, engagementID, job.Target, now)
 		if err != nil {
 			return nil, err
 		}
-		result, err := s.runImportedSBOMPipeline(ctx, actor, engagementID, now, imported, doc, opts, func(string, int, []ports.ScanDebugEvent) {}, "")
+		result, err := s.runImportedSBOMPipeline(ctx, actor, engagementID, now, imported, doc, opts, func(string, int, []ports.ScanDebugEvent) {}, job)
 		s.observeSyncTerminal(started, err)
 		return result, err
 	}
@@ -2371,14 +2368,12 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 	if err := s.validateProjectSourceScan(ctx, engagementID, req, opts); err != nil {
 		return ports.ScanJob{}, err
 	}
-	var imported importedsbom.Record
 	req, err = s.pinUploadedSource(ctx, engagementID, req)
 	if err != nil {
 		return ports.ScanJob{}, err
 	}
-	var importedDoc *sbom.SBOM
-	var useImported bool
-	if imported, importedDoc, useImported, err = s.loadImportedSBOMForRequest(ctx, engagementID, req, opts); err != nil {
+	imported, _, useImported, err := s.loadImportedSBOMForRequest(ctx, engagementID, req, opts)
+	if err != nil {
 		return ports.ScanJob{}, err
 	}
 	var now time.Time
@@ -2393,13 +2388,9 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 	}
 	target := req.Value
 	kind := kindOrLocal(req.Kind)
+	opts.ImportedSBOMSHA256 = imported.SHA256
 	if useImported {
-		target = imported.TargetRef
-		if strings.TrimSpace(target) == "" {
-			target = imported.Filename
-		}
-		kind = "imported-sbom"
-		_ = importedDoc // loaded now to fail fast; worker reloads the active artifact when executing.
+		target, kind = importedJobIdentity(imported)
 	}
 	admissionTarget := target
 	admissionCtx, err := s.withInventoryAdmission(ctx, engagementID, admissionTarget, now)
@@ -2782,6 +2773,16 @@ func (s *Service) gateAndAudit(ctx context.Context, actor string, engagementID s
 	})
 }
 
+const importedSBOMKind = "imported-sbom"
+
+func importedJobIdentity(record importedsbom.Record) (target, kind string) {
+	target = record.TargetRef
+	if strings.TrimSpace(target) == "" {
+		target = record.Filename
+	}
+	return target, importedSBOMKind
+}
+
 func (s *Service) gateImportedSBOMAndAudit(ctx context.Context, actor string, engagementID shared.ID, record importedsbom.Record, opts ScanOptions) (time.Time, error) {
 	if s.guard == nil {
 		return time.Time{}, fmt.Errorf("%w: execution guard not configured", shared.ErrValidation)
@@ -2966,10 +2967,18 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		// A Project analysis is published by the recorder; success without it would report a scan the
 		// Project never sees (#1559). Fail before running the pipeline rather than skip the publication.
 		err = errProjectAnalysisPublicationUnavailable
-	} else if imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts); loadErr != nil {
-		err = loadErr
-	} else if ok {
-		result, err = s.runImportedSBOMPipeline(executionCtx, actor, engagementID, now, imported, doc, opts, report, shared.ID(job.ID))
+	} else if job.Kind == importedSBOMKind || opts.ImportedSBOMSHA256 != "" {
+		// The active import can change while waiting. An older job without a digest cannot prove its input.
+		imported, doc, ok, loadErr := s.loadImportedSBOMForRequest(executionCtx, engagementID, req, opts)
+		target, kind := importedJobIdentity(imported)
+		switch {
+		case loadErr != nil:
+			err = loadErr
+		case !ok || opts.ImportedSBOMSHA256 == "" || imported.SHA256 != opts.ImportedSBOMSHA256 || job.Target != target || job.Kind != kind:
+			err = fmt.Errorf("%w: admitted SBOM is no longer available for this scan", shared.ErrConflict)
+		default:
+			result, err = s.runImportedSBOMPipeline(executionCtx, actor, engagementID, now, imported, doc, opts, report, &job)
+		}
 	} else {
 		result, err = s.runPipeline(executionCtx, actor, engagementID, now, req, opts, report, shared.ID(job.ID))
 	}
@@ -3052,7 +3061,8 @@ func (s *Service) finishScanJob(job *ports.ScanJob, fin time.Time, result *ScanR
 
 // runPipeline is the read-only tool chain (acquire -> detect -> SBOM -> vulns ->
 // risk -> licenses -> findings -> persist). report() advances the progress bar.
-func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, engagementID shared.ID, now time.Time, record importedsbom.Record, doc *sbom.SBOM, opts ScanOptions, report func(stage string, pct int, events []ports.ScanDebugEvent), evidenceID shared.ID) (*ScanResult, error) {
+func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, engagementID shared.ID, now time.Time, record importedsbom.Record, doc *sbom.SBOM, opts ScanOptions, report func(stage string, pct int, events []ports.ScanDebugEvent), job *ports.ScanJob) (*ScanResult, error) {
+	evidenceID := shared.ID(job.ID)
 	ownershipSource, err := s.captureImportedOwnershipSource(ctx, actor, engagementID, record.TargetRef)
 	if err != nil {
 		return nil, err
@@ -3282,7 +3292,8 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	defer cancelPublication()
 	ctx = publicationCtx
 	assessmentResult := s.copyAssessmentScanResult(result)
-	result.notificationSummary = notification.NewScanSummary(notificationTargetKey(record.TargetRef, ports.TargetUpload), ports.TargetUpload, result.EngineCoverage.Complete(), assessmentResult.Findings)
+	// Notifications compare admitted jobs. The native run below still identifies the uploaded artifact.
+	result.notificationSummary = notification.NewScanSummary(notificationTargetKey(job.Target, job.Kind), job.Kind, result.EngineCoverage.Complete(), assessmentResult.Findings)
 	if s.results != nil {
 		if previousData, loadErr := s.results.LatestResult(ctx, engagementID); loadErr == nil {
 			var previous ScanResult
