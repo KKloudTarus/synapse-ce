@@ -97,6 +97,47 @@ func TestCycloneDXAmbiguousReferencesDoNotCreateEdges(t *testing.T) {
 	}
 }
 
+func TestCycloneDXSkippedDeclarationsReserveReferences(t *testing.T) {
+	const skipped = `{"name":" ","bom-ref":"reader"}`
+	const named = `{"name":"parser","bom-ref":"reader"}`
+	const service = `"tools":{"services":[{"name":"parser","bom-ref":"reader"}]}`
+	const nested = `{"type":"library","name":"box","components":[{"type":"library","name":"nested","bom-ref":"reader"}]}`
+	large := `"tools":{"services":[{"name":"parser","bom-ref":"reader","description":"` + strings.Repeat("x", cdxMaxToolsBytes) + `"}]}`
+	for _, tc := range []struct{ name, metadata, components string }{
+		{"first", "", skipped + "," + named},
+		{"last", "", named + "," + skipped},
+		{"legacy", "", skipped + `,{"name":"reader"}`},
+		{"subject", `"component":` + skipped, named},
+		{"tool", service, skipped},
+		{"skipped subject and tool", service + `,"component":{"name":"project","bom-ref":"reader"}`, "null"},
+		{"nested and legacy", "", nested + `,{"type":"library","name":"reader"}`},
+		{"nested and explicit", "", named + "," + nested},
+		{"nested and tool", service, nested},
+		{"nested in subject", `"component":` + nested, named},
+		{"oversized tools and explicit", large, named},
+		{"escaped nested ID", "", strings.Replace(nested, "reader", `read\u0065r`, 1) + "," + named},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := parseCycloneDX([]byte(`{"bomFormat":"CycloneDX","specVersion":"1.6",
+				"metadata":{` + tc.metadata + `},"components":[
+				{"name":"app","bom-ref":"a","evidence":{"identity":[{"field":"name","tools":["reader"]}]}},
+				{"name":"utils","bom-ref":"u"},` + tc.components + `],
+				"dependencies":[{"ref":"reader","dependsOn":["a"]},{"ref":"a","dependsOn":["reader","u"]}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []sbom.Dependency{{Ref: "app", DependsOn: []string{"utils"}}}
+			if !reflect.DeepEqual(doc.Dependencies, want) {
+				t.Errorf("dependencies %+v, want %+v", doc.Dependencies, want)
+			}
+			ev := doc.Components[0].DeclaredEvidence
+			if ev == nil || len(ev.Identity) != 1 || len(ev.Identity[0].Tools) != 0 || len(doc.DeclaredTools)+len(doc.DeclaredToolRefs) != 0 {
+				t.Errorf("ambiguous tool attribution: %+v", ev)
+			}
+		})
+	}
+}
+
 func TestCycloneDXDocumentLocalGraph(t *testing.T) {
 	const prefix = `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[`
 	for _, tc := range []struct {
@@ -190,6 +231,21 @@ func TestCycloneDXImportedApplicationAndTools(t *testing.T) {
 			_, reloaded, ok, err := s.loadImportedSBOM(ctx, "e1", ScanOptions{})
 			if err != nil || !ok {
 				t.Fatalf("reload %v: %v", ok, err)
+			}
+			var legacy ScanResult
+			if err := json.Unmarshal([]byte(`{"sbom":{"Source":"imported-cyclonedx"}}`), &legacy); err != nil {
+				t.Fatal(err)
+			}
+			current := &ScanResult{SBOM: reloaded}
+			mergeCachedScanResult(current, legacy, ScanOptions{Mode: ScanModeLicenses})
+			for _, result := range []*ScanResult{res, current, &legacy} {
+				data, err := json.Marshal(result.SBOM)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(data, []byte(`"DependencyResolver":"cyclonedx-local-v1"`)) != (result != &legacy) {
+					t.Fatalf("unexpected resolver version in %s", data)
+				}
 			}
 			again, err := MarshalCycloneDX(reloaded, reloaded.TargetRef, res.scanTime())
 			if err != nil || !bytes.Equal(out, again) {

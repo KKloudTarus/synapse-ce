@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,6 +162,7 @@ type parsedCycloneDX struct {
 func (p parsedCycloneDX) document(target string, created time.Time, raw []byte) *sbom.SBOM {
 	p.TargetRef = target
 	p.Source = "imported-cyclonedx"
+	p.DependencyResolver = "cyclonedx-local-v1"
 	p.Raw = append([]byte(nil), raw...)
 	p.Audit = shared.Audit{CreatedAt: created, UpdatedAt: created}
 	return &p.SBOM
@@ -260,7 +263,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	refs := make(map[string]string)
 	legacy := make(map[string]string)
 	ids := make(map[string]bool, len(bom.Components))
-	tools, knownTools := cdxEvidenceTools(bom.Metadata.Tools, bom.Services)
+	tools := cdxEvidenceTools(bom.Metadata.Tools, bom.Services)
 	nextID := 0
 	add := func(c *cdxComponent, subject bool) {
 		if c == nil {
@@ -279,9 +282,6 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 		comp.MetadataSubject = subject && (c.Type == "application" || !packageIdentity && validCDXComponentType(c.Type))
 		if !packageIdentity {
 			if !comp.MetadataSubject {
-				if ref != "" {
-					refs[ref] = ""
-				}
 				return
 			}
 			comp.DependencyRef = ref
@@ -297,15 +297,8 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 		}
 		ids[id] = true
 		if ref != "" {
-			if _, tool := tools[ref]; tool {
-				tools[ref] = nil
-				id = ""
-			}
-			if _, duplicate := refs[ref]; duplicate {
-				id = ""
-			}
 			refs[ref] = id
-		} else if knownTools && len(bom.Dependencies) != 0 && !comp.MetadataSubject {
+		} else if len(bom.Dependencies) != 0 && !comp.MetadataSubject {
 			if _, duplicate := legacy[canonical]; duplicate {
 				id = ""
 			}
@@ -325,6 +318,9 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	if len(doc.Components) == 0 {
 		return parsedCycloneDX{}, fmt.Errorf("%w: no named components in the SBOM", shared.ErrValidation)
 	}
+	if err := reserveCDXReferences(data, refs, legacy, tools); err != nil {
+		return parsedCycloneDX{}, err
+	}
 	// The upload limit is 32 MiB. A short local reference can expand to a
 	// long PURL each time it is serialized in the normalized result or export.
 	budget := int64(32<<20) - cdxAttributeTools(&doc.SBOM, tools, refs)
@@ -336,13 +332,8 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			return parsedCycloneDX{}, fmt.Errorf("%w: referenced CycloneDX tool identities exceed 64 KiB", shared.ErrValidation)
 		}
 	}
-	// Explicit declarations take precedence over a legacy package name.
 	for key, id := range legacy {
-		_, declared := refs[key]
-		_, tool := tools[key]
-		if !declared && !tool {
-			refs[key] = id
-		}
+		refs[key] = id
 	}
 	var root string
 	if subject.Type == "application" && strings.TrimSpace(subject.Name) != "" {
@@ -370,6 +361,46 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	return doc, nil
 }
 
+// Nested components and omitted tool details still own their IDs. Stream declarations
+// without building a second inventory, tracking only IDs that could actually resolve.
+func reserveCDXReferences(data []byte, refs, legacy map[string]string, tools map[string]*sbom.EvidenceTool) error {
+	if len(refs)+len(legacy)+len(tools) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	dec := jsontext.NewDecoder(bytes.NewBuffer(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	for {
+		kind, index := dec.StackIndex(dec.StackDepth())
+		token, err := dec.ReadToken()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%w: invalid CycloneDX declaration", shared.ErrValidation)
+		}
+		if kind != jsontext.KindBeginObject || index%2 != 0 || token.Kind() != jsontext.KindString ||
+			!strings.EqualFold(token.String(), "bom-ref") || dec.PeekKind() != jsontext.KindString {
+			continue
+		}
+		value, err := dec.ReadToken()
+		if err != nil {
+			return fmt.Errorf("%w: invalid CycloneDX reference", shared.ErrValidation)
+		}
+		ref := value.String()
+		delete(legacy, ref)
+		_, component := refs[ref]
+		_, tool := tools[ref]
+		if !component && !tool {
+			continue
+		}
+		if seen[ref] {
+			delete(refs, ref)
+			tools[ref] = nil
+		}
+		seen[ref] = true
+	}
+}
+
 func validCDXComponentType(kind string) bool {
 	switch kind {
 	case "application", "framework", "library", "container", "platform", "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model", "data", "cryptographic-asset":
@@ -380,14 +411,12 @@ func validCDXComponentType(kind string) bool {
 
 // A local identity tool must have one named declaration. External BOM-Links
 // remain valid outside the document and require no local declaration.
-func cdxEvidenceTools(raw json.RawMessage, services []sbom.EvidenceTool) (map[string]*sbom.EvidenceTool, bool) {
+func cdxEvidenceTools(raw json.RawMessage, services []sbom.EvidenceTool) map[string]*sbom.EvidenceTool {
 	var tools struct {
 		Components []sbom.EvidenceTool `json:"components"`
 		Services   []sbom.EvidenceTool `json:"services"`
 	}
-	// JSONB may change whitespace. Apply the declaration limit to the compact
-	// object, and do not guess legacy package aliases when its IDs are unknown.
-	known := true
+	// JSONB may change whitespace. Apply the declaration limit to the compact object.
 	if len(raw) > 0 && raw[0] == '{' {
 		if len(raw) > cdxMaxToolsBytes {
 			var compact bytes.Buffer
@@ -397,7 +426,6 @@ func cdxEvidenceTools(raw json.RawMessage, services []sbom.EvidenceTool) (map[st
 		}
 		if len(raw) > cdxMaxToolsBytes || json.Unmarshal(raw, &tools) != nil {
 			tools.Components, tools.Services = nil, nil
-			known = false
 		}
 	}
 	refs := make(map[string]*sbom.EvidenceTool, len(tools.Components)+len(tools.Services)+len(services))
@@ -422,7 +450,7 @@ func cdxEvidenceTools(raw json.RawMessage, services []sbom.EvidenceTool) (map[st
 			add(t, t.Type == "" && t.PURL == "")
 		}
 	}
-	return refs, known
+	return refs
 }
 
 // Resolve exact, document-local IDs before adding legacy dependency aliases.

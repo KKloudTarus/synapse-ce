@@ -75,6 +75,9 @@ type SBOM struct {
 	// DeclaredToolRefs binds identity evidence to existing graph nodes.
 	DeclaredToolRefs map[string]string `json:",omitempty"`
 
+	// DependencyResolver identifies the import rules used to resolve document-local references.
+	DependencyResolver string `json:",omitempty"`
+
 	// GoModuleGraph records the result for the root go.mod, including successful graphs with no internal edges.
 	GoModuleGraph string `json:",omitempty"`
 
