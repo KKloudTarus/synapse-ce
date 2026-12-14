@@ -189,6 +189,28 @@ func TestDurableSensorNormalizesAndPersistsBeforeForwarding(t *testing.T) {
 	}
 }
 
+func TestDurableSensorPassesOnlyKernelTimeToNormalizer(t *testing.T) {
+	sensor := mustSensor(t, newFakeSensor(), &captureSpool{})
+	sensor.now = func() time.Time { return adapterNow }
+	event := processEvent()
+	// Keep clock-skew handling in the normalizer, even for a future source time.
+	event.At = adapterNow.Add(time.Nanosecond)
+	for _, fromKernel := range []bool{false, true} {
+		event.AtFromKernel = fromKernel
+		decoded, err := sensor.decoded(event, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want time.Time
+		if fromKernel {
+			want = event.At
+		}
+		if !decoded.ObservedAt.Equal(adapterNow) || !decoded.OccurredAt.Equal(want) {
+			t.Errorf("AtFromKernel=%t: occurred=%v observed=%v", fromKernel, decoded.OccurredAt, decoded.ObservedAt)
+		}
+	}
+}
+
 func TestDurableSensorClassifiesCriticalTelemetryP2NeverShed(t *testing.T) {
 	for _, event := range []detection.Event{fileEvent(), privilegeEvent()} {
 		t.Run(string(event.Class), func(t *testing.T) {

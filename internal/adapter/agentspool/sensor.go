@@ -265,10 +265,10 @@ func (s *DurableSensor) decoded(event detection.Event, sequence uint64) (normali
 		AssetID: s.identity.AssetID, BootID: s.identity.BootID,
 		StreamID: shared.ID(fmt.Sprintf("%s:%s:%s:%s", s.identity.SensorID, s.identity.BootID, s.runID, event.Class)),
 		SensorID: s.identity.SensorID, SensorVersion: s.identity.SensorVersion,
-		// The legacy sensor's Event.At is a userspace decode timestamp, not a
-		// kernel-source timestamp. Leave OccurredAt zero so A1's normalizer
-		// honestly applies its fallback and quality flag instead of relabeling it.
 		Sequence: sequence, ObservedAt: observed,
+	}
+	if event.AtFromKernel {
+		d.OccurredAt = event.At.UTC()
 	}
 	switch event.Class {
 	case detection.ClassProcess:

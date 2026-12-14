@@ -17,6 +17,8 @@ type Event struct {
 	Class Class
 	At    time.Time
 	Host  shared.ID
+	// AtFromKernel is set only when the local decoder converted a kernel timestamp into At.
+	AtFromKernel bool `json:"-"`
 
 	Process   *ProcessEvent
 	Network   *NetworkEvent
