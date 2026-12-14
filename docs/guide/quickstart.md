@@ -141,6 +141,19 @@ engagement. That makes their inventory a first-class, attested artifact. To then
 vulnerabilities against it, run a scan on the engagement with an empty target. Synapse reuses
 the imported SBOM and runs the detection half of the pipeline.
 
+**Check an older CycloneDX import.** Open `GET /api/v1/engagements/{id}/scan` and look for
+`sbom.DependencyResolver`. A value of `cyclonedx-local-v1` means the importer resolved both
+ends of each dependency against the document's own identifiers. It skips ambiguous references
+and keeps explicit application links separate from package links. An absent field on an imported
+result means the resolver version is unknown. Some older results may have lost links.
+
+Export reads the saved graph. To recover missing links, compare the original file's SHA-256
+with `sha256` from `GET /api/v1/engagements/{id}/sbom`. If the active artifact matches, a
+full scan with an empty target reads it again. Otherwise, importing the verified original
+file replaces the active inventory and latest result. Save any result you need first.
+Neither action changes earlier evidence. Compare directed pairs in the new export with the
+original, resolving each file's identifiers separately. Counts alone can hide a changed target.
+
 ## 5. Review
 
 - **Vulnerabilities** are ranked by real risk, not raw CVSS.

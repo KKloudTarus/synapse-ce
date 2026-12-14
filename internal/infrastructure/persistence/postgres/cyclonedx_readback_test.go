@@ -68,6 +68,7 @@ func TestPostgresCycloneDXReadback(t *testing.T) {
 		var result sca.ScanResult
 		check(json.Unmarshal(data, &result))
 		if result.Manifest.SBOMSHA256 != digest || result.SBOM == nil || len(result.SBOM.Raw) != 0 ||
+			result.SBOM.DependencyResolver != "cyclonedx-local-v1" ||
 			!reflect.DeepEqual(result.SBOM.Components, res.SBOM.Components) || !reflect.DeepEqual(result.SBOM.Dependencies, res.SBOM.Dependencies) {
 			t.Fatalf("%s: normalized scan result changed on readback", filename)
 		}
