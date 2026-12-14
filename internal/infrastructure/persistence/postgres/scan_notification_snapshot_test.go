@@ -86,6 +86,17 @@ func TestScanJobTerminalSnapshotUsesEarlierCanonicalBaseline(t *testing.T) {
 	if err != nil || got.Status != ports.ScanSucceeded || got.FinishedAt == nil || !got.FinishedAt.Equal(secondFinished) || got.NotificationSnapshot.BaselineJobID != first.ID || got.NotificationSnapshot.Total != 2 {
 		t.Fatalf("terminal retry replaced captured evidence: %+v, err=%v", got.NotificationSnapshot, err)
 	}
+	snapshotBytes := func() string {
+		t.Helper()
+		var snapshot string
+		if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "SELECT notification_snapshot::text FROM scan_jobs WHERE id=$1", second.ID).Scan(&snapshot)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	frozen := snapshotBytes()
 	// A retry may carry stale, malformed, or oversized worker output. Once the
 	// successful snapshot is frozen it must retain its stored evidence and time.
 	replacement := second
@@ -97,6 +108,9 @@ func TestScanJobTerminalSnapshotUsesEarlierCanonicalBaseline(t *testing.T) {
 	}
 	if err := store.Save(ctx, replacement); err != nil {
 		t.Fatalf("frozen retry rejected replacement payload: %v", err)
+	}
+	if snapshotBytes() != frozen {
+		t.Fatal("stale retry changed the stored notification snapshot")
 	}
 	got, err = store.GetJob(ctx, second.ID)
 	if err != nil || got.FinishedAt == nil || !got.FinishedAt.Equal(secondFinished) || got.NotificationSnapshot.BaselineJobID != first.ID || got.NotificationSnapshot.Total != 2 {
@@ -747,17 +761,46 @@ func TestTerminalScanSnapshotRejectsStoredIdentityMutationAndFailedSeed(t *testi
 
 	store := NewScanJobStore(pool)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	stored := ports.ScanJob{ID: "scan-summary-admission-stored", EngagementID: engagementID, Target: "repo-a", Kind: ports.TargetLocal, Status: ports.ScanRunning, Stage: "queued", StartedAt: at}
-	if err := store.CreateRunning(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
 	finished := at.Add(time.Minute)
-	mutated := stored
-	mutated.Target, mutated.Status, mutated.Stage, mutated.FinishedAt = "repo-b", ports.ScanSucceeded, "done", &finished
-	mutated.NotificationSnapshot = notification.NewScanSummary("repo-b", ports.TargetLocal, true, nil)
-	if err := store.Save(ctx, mutated); !errors.Is(err, shared.ErrValidation) {
-		t.Fatalf("stored identity mutation error = %v, want validation", err)
+	for _, tc := range []struct{ name, target, kind string }{
+		{"target", "another-catalog", "imported-sbom"},
+		{"kind", "catalog", ports.TargetUpload},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := ports.ScanJob{ID: "scan-summary-admission-" + tc.name, EngagementID: engagementID, Target: "catalog", Kind: "imported-sbom", Status: ports.ScanRunning, Stage: "queued", StartedAt: at}
+			if err := store.CreateRunning(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			job.Target, job.Kind = tc.target, tc.kind
+			job.Status, job.Stage, job.FinishedAt = ports.ScanSucceeded, "done", &finished
+			job.NotificationSnapshot = notification.NewScanSummary(tc.target, tc.kind, true, nil)
+			if err := store.Save(ctx, job); !errors.Is(err, shared.ErrValidation) {
+				t.Fatalf("mismatched %s error = %v, want validation", tc.name, err)
+			}
+			stored, err := store.GetJob(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status != ports.ScanRunning || stored.FinishedAt != nil || stored.NotificationSnapshot.TargetKey != "" || stored.Target != "catalog" || stored.Kind != "imported-sbom" {
+				t.Fatalf("rejected write changed admission: %+v", stored)
+			}
+			job.Status, job.Stage, job.Error = ports.ScanFailed, "failed", "execution failed"
+			if err := store.Save(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			var status, snapshot string
+			var finishedAt time.Time
+			if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, "SELECT status,finished_at,notification_snapshot::text FROM scan_jobs WHERE id=$1", job.ID).Scan(&status, &finishedAt, &snapshot)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if status != string(ports.ScanFailed) || !finishedAt.Equal(finished) || snapshot != "{}" {
+				t.Fatalf("failed execution = %s finished=%v snapshot=%s", status, finishedAt, snapshot)
+			}
+		})
 	}
+
 	failed := ports.ScanJob{ID: "scan-summary-admission-failed", EngagementID: engagementID, Target: "repo-c", Kind: ports.TargetLocal, Status: ports.ScanFailed, Stage: "failed", StartedAt: at, FinishedAt: &finished, NotificationSnapshot: notification.NewScanSummary("repo-c", ports.TargetLocal, true, nil)}
 	if err := store.Save(ctx, failed); err != nil {
 		t.Fatal(err)
