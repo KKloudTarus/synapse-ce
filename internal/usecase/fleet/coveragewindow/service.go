@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,13 +63,33 @@ func (s *Service) Compose(ctx context.Context, request ComposeRequest) (sensorst
 	request.Since = canonicalTime(request.Since)
 	request.Until = canonicalTime(request.Until)
 
-	observations, err := s.states.ListCoverageSensorStates(ctx, ports.CoverageSensorStateQuery{
-		AgentID: request.AgentID, AssetID: request.AssetID, HostID: request.HostID,
-		Since: request.Since, Until: request.Until,
+	var stored sensorstate.CoverageWindow
+	err := s.windows.WithCoverageHost(ctx, request.HostID, func(ctx context.Context, tx ports.CoverageComposition) error {
+		observations, err := s.readStates(ctx, request)
+		if err != nil {
+			return err
+		}
+		stored, err = s.compose(ctx, tx, request, observations)
+		return err
 	})
 	if err != nil {
-		return sensorstate.CoverageWindow{}, fmt.Errorf("read coverage sensor states: %w", err)
+		return sensorstate.CoverageWindow{}, err
 	}
+	return stored, nil
+}
+
+func (s *Service) readStates(ctx context.Context, request ComposeRequest) ([]sensorstate.Observation, error) {
+	observations, err := s.states.ListCoverageSensorStates(ctx, ports.CoverageSensorStateQuery(request))
+	if err != nil {
+		return nil, fmt.Errorf("read coverage sensor states: %w", err)
+	}
+	if err := validateSensorStates(request, observations); err != nil {
+		return nil, err
+	}
+	return observations, nil
+}
+
+func (s *Service) compose(ctx context.Context, tx ports.CoverageComposition, request ComposeRequest, observations []sensorstate.Observation) (sensorstate.CoverageWindow, error) {
 	accounting, err := s.batches.QueryTelemetryBatchAccounting(ctx, ports.TelemetryBatchAccountingQuery{
 		AgentID: request.AgentID, AssetID: request.AssetID, Since: request.Since, Until: request.Until,
 	})
@@ -81,7 +102,7 @@ func (s *Service) Compose(ctx context.Context, request ComposeRequest) (sensorst
 	if err != nil {
 		return sensorstate.CoverageWindow{}, fmt.Errorf("read coverage gaps: %w", err)
 	}
-	if err := validateSources(request, observations, accounting, gapFacts); err != nil {
+	if err := validateTransportSources(request, accounting, gapFacts); err != nil {
 		return sensorstate.CoverageWindow{}, err
 	}
 	canonicalizeSources(observations, accounting, gapFacts)
@@ -105,7 +126,7 @@ func (s *Service) Compose(ctx context.Context, request ComposeRequest) (sensorst
 	if err := window.Validate(); err != nil {
 		return sensorstate.CoverageWindow{}, fmt.Errorf("compose coverage window: %w", err)
 	}
-	stored, err := s.windows.AppendCoverageWindow(ctx, window)
+	stored, err := tx.AppendCoverageWindow(ctx, window)
 	if err != nil {
 		return sensorstate.CoverageWindow{}, fmt.Errorf("append coverage window: %w", err)
 	}
@@ -130,8 +151,8 @@ type Reconciler struct {
 }
 
 func NewReconciler(service *Service, interval time.Duration, maxAffectedWindows int) (*Reconciler, error) {
-	if service == nil || interval <= 0 || maxAffectedWindows <= 0 {
-		return nil, fmt.Errorf("%w: coverage reconciler requires a service, positive interval and positive window bound", shared.ErrValidation)
+	if service == nil || interval <= 0 || interval%time.Microsecond != 0 || maxAffectedWindows <= 0 {
+		return nil, fmt.Errorf("%w: coverage reconciler requires a service, positive whole-microsecond interval and positive window bound", shared.ErrValidation)
 	}
 	return &Reconciler{service: service, interval: interval, maxAffectedWindows: maxAffectedWindows}, nil
 }
@@ -143,6 +164,9 @@ func (r *Reconciler) ReconcileCoverage(ctx context.Context, request ports.Covera
 	from := canonicalTime(request.Since)
 	to := canonicalTime(request.Until)
 	windowStart := from.Truncate(r.interval)
+	if !request.SensorReportID.IsZero() {
+		return r.reconcileSensorState(ctx, request, windowStart)
+	}
 
 	// Validate the complete affected range before composing any window. Source
 	// persistence and coverage persistence are intentionally separate, but an
@@ -171,14 +195,80 @@ func (r *Reconciler) ReconcileCoverage(ctx context.Context, request ports.Covera
 	return nil
 }
 
+func (r *Reconciler) reconcileSensorState(ctx context.Context, request ports.CoverageReconcileRequest, origin time.Time) error {
+	observedAt := canonicalTime(request.Since)
+	var more bool
+	err := r.service.windows.WithCoverageHost(ctx, request.HostID, func(ctx context.Context, tx ports.CoverageComposition) error {
+		progress, err := tx.CoverageCarryProgress(ctx, request.SensorReportID, r.interval)
+		if err != nil {
+			return fmt.Errorf("read coverage carry progress: %w", err)
+		}
+		if progress.Complete {
+			return nil
+		}
+		after := progress.Through
+		limit := min(r.maxAffectedWindows, ports.MaxCoverageWindowLimit)
+		var starts []time.Time
+		if after.IsZero() {
+			starts = append(starts, origin)
+			after = origin
+		}
+		successors, err := tx.ListCoverageSuccessors(ctx, request.AgentID, request.AssetID, after, r.interval, limit+1-len(starts))
+		if err != nil {
+			return fmt.Errorf("list coverage successors: %w", err)
+		}
+		starts = append(starts, successors...)
+		for i, start := range starts {
+			if i == limit {
+				more = true
+				break
+			}
+			window := ComposeRequest{
+				AgentID: request.AgentID, AssetID: request.AssetID, HostID: request.HostID,
+				Since: start, Until: start.Add(r.interval),
+			}
+			states, err := r.service.readStates(ctx, window)
+			if err != nil {
+				return err
+			}
+			// A report displaced for every class before this start can never
+			// become the latest pre-window report again at a later start.
+			found := slices.ContainsFunc(states, func(o sensorstate.Observation) bool {
+				return o.ReportID == request.SensorReportID && o.ObservedAt.Equal(observedAt) &&
+					(start.Equal(origin) || o.ObservedAt.Before(start))
+			})
+			if !found {
+				if start.Equal(origin) {
+					return fmt.Errorf("%w: sensor report missing from its coverage window", shared.ErrValidation)
+				}
+				break
+			}
+			if _, err := r.service.compose(ctx, tx, window, states); err != nil {
+				return fmt.Errorf("recompose sensor coverage starting %s: %w", start.Format(time.RFC3339Nano), err)
+			}
+			after = start
+		}
+		if more || !progress.Through.IsZero() {
+			if err := tx.SaveCoverageCarryProgress(ctx, request.SensorReportID, r.interval, ports.CoverageCarryProgress{Through: after, Complete: !more}); err != nil {
+				return fmt.Errorf("save coverage carry progress: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// Return the retry signal only after the page commits. The sender retains
+	// this exact report until the final page is acknowledged.
+	if more {
+		return fmt.Errorf("%w: sensor coverage reconciliation has more windows", shared.ErrSaturated)
+	}
+	return nil
+}
+
 var _ ports.CoverageReconciler = (*Reconciler)(nil)
 
-func validateSources(
-	request ComposeRequest,
-	observations []sensorstate.Observation,
-	accounting []ports.TelemetryBatchAccounting,
-	gaps []ports.CoverageGapFact,
-) error {
+func validateSensorStates(request ComposeRequest, observations []sensorstate.Observation) error {
 	for _, observation := range observations {
 		if err := observation.Validate(); err != nil {
 			return fmt.Errorf("validate coverage sensor state: %w", err)
@@ -188,6 +278,10 @@ func validateSources(
 			return fmt.Errorf("%w: coverage sensor state is outside requested identity or interval", shared.ErrValidation)
 		}
 	}
+	return nil
+}
+
+func validateTransportSources(request ComposeRequest, accounting []ports.TelemetryBatchAccounting, gaps []ports.CoverageGapFact) error {
 	for _, batch := range accounting {
 		if err := batch.Validate(); err != nil {
 			return fmt.Errorf("validate coverage telemetry accounting: %w", err)
