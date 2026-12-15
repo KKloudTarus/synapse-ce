@@ -9,7 +9,7 @@ import (
 // pseudo-version, which SemVer orders below the release 0.0.0.
 const goPseudoFix = "0.0.0-20210101000000-abcdef123456"
 
-// TestOpenStartPrecedesEveryFiniteVersion pins the OSV "introduced":"0" open start (#1991). Each case is a
+// TestOpenStartPrecedesEveryFiniteVersion pins the OSV "introduced":"0" open start. Each case is a
 // before / equal / after comparison against the range's bounds. The "was" column records the verdict the
 // matcher returned when it rewrote the open start to the literal 0.0.0, so the table doubles as the
 // before-and-after comparison: rows where was != want are the disputed decisions.
