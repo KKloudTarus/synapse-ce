@@ -28,7 +28,9 @@ type captureEvidenceRequest struct {
 // An optional Idempotency-Key header makes the capture retryable after a lost response: a repeat
 // with the same key and data returns the original link (200, Idempotency-Replayed: true) without a
 // second record or capture audit event; a repeat with different data under the same key is a 409.
-// The key is validated before the body is decoded or any bytes are stored.
+// A 503 with Retry-After means the key is held by a concurrent request or the capture is not yet
+// audited; the client retries with the same key. The key is validated before the body is decoded
+// or any bytes are stored.
 func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id") // engagement existence + tenant isolation enforced by withEngTenant
 	key, keyed := "", false
@@ -60,6 +62,14 @@ func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 	if keyed {
 		link, replayed, err := rt.evidence.CaptureArtifactOnce(r.Context(), shared.ID(id), PrincipalFrom(r.Context()), key, kind, req.Filename, data, req.Note)
+		if errors.Is(err, evidenceuc.ErrCaptureRetry) {
+			// The key is held by another request or the audit event is not recorded yet. The
+			// client keeps its key and retries; the reason stays in the server log.
+			requestLogger(w, rt.log).Warn("keyed evidence capture not settled", "err", err)
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "capture is not settled yet; retry with the same Idempotency-Key"})
+			return
+		}
 		if errors.Is(err, shared.ErrConflict) {
 			writeJSON(w, http.StatusConflict, errorBody{Error: "Idempotency-Key was already used for a different capture"})
 			return

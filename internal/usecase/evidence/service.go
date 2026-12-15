@@ -38,6 +38,8 @@ type Service struct {
 	notificationTx    ports.IndependentTenantTransactionRunner
 	notifications     ports.NotificationOutbox
 	notificationFacts ports.NotificationLifecycleFactsReader
+	captureLock       ports.RunLocker  // optional; cross-process reservation for keyed captures
+	localCaptureLock  localCaptureLock // in-process reservation when captureLock is nil
 }
 
 // anchorTimeout bounds the per-call wait on the TSA so a slow/down authority never

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
@@ -18,6 +19,48 @@ import (
 
 // MaxCaptureKeyLength bounds a manual capture idempotency key.
 const MaxCaptureKeyLength = 128
+
+// ErrCaptureRetry reports a keyed capture that is not settled: another request with the same key
+// holds the reservation, or the capture audit event is not recorded yet. The caller retries with
+// the same key. A replay then returns the committed link and completes the audit write.
+var ErrCaptureRetry = errors.New("capture not settled; retry with the same idempotency key")
+
+// captureLockPrefix namespaces keyed-capture reservations in a shared run locker.
+const captureLockPrefix = "evidence-capture:"
+
+// SetCaptureLock installs a cross-process reservation for keyed captures (a PostgreSQL advisory
+// lock in production). Without one the service reserves keys within this process only.
+func (s *Service) SetCaptureLock(l ports.RunLocker) { s.captureLock = l }
+
+func (s *Service) captureLocker() ports.RunLocker {
+	if s.captureLock != nil {
+		return s.captureLock
+	}
+	return &s.localCaptureLock
+}
+
+// localCaptureLock is the in-process reservation used when no shared locker is wired.
+type localCaptureLock struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+func (l *localCaptureLock) TryLock(_ context.Context, key string) (func(), bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, busy := l.held[key]; busy {
+		return nil, false, nil
+	}
+	if l.held == nil {
+		l.held = map[string]struct{}{}
+	}
+	l.held[key] = struct{}{}
+	return func() {
+		l.mu.Lock()
+		delete(l.held, key)
+		l.mu.Unlock()
+	}, true, nil
+}
 
 // captureOnceContext domain-separates the reserved evidence id a keyed manual capture derives, so it
 // never collides with SealOnce ids or a caller-chosen reserved id.
@@ -74,6 +117,11 @@ func captureMatches(existing evdom.Evidence, kind, filename, note, blobSHA strin
 // retry with the same data returns that link with replayed=true and appends nothing. A retry with
 // different bytes, kind, filename or note under the same key fails with shared.ErrConflict and
 // leaves the committed link unchanged. Identical bytes under a different key are a new capture.
+//
+// The key is reserved before any bytes are written, so a concurrent request with different data
+// under the same key stores nothing: it gets ErrCaptureRetry and, on retry, ErrConflict. Success
+// is reported only once the capture audit event is recorded; until then the caller gets
+// ErrCaptureRetry and keeps its key. Keyed captures therefore need an idempotent audit log.
 func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.ID, actor, key, kind, filename string, data []byte, note string) (evdom.Evidence, bool, error) {
 	if err := ValidateCaptureKey(key); err != nil {
 		return evdom.Evidence{}, false, err
@@ -87,9 +135,22 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 	if len(data) == 0 {
 		return evdom.Evidence{}, false, fmt.Errorf("%w: artifact is empty", shared.ErrValidation)
 	}
+	// A plain audit log cannot complete on retry an event the first request lost, so a keyed
+	// capture could report success with no audit record. Refuse it as a server misconfiguration.
+	if _, ok := s.audit.(ports.IdempotentAuditLogger); !ok {
+		return evdom.Evidence{}, false, errors.New("keyed evidence capture needs an idempotent audit log")
+	}
 	sum := sha256.Sum256(data)
 	blobSHA := hex.EncodeToString(sum[:])
 	id := captureOnceID(engagementID, actor, key)
+	release, reserved, err := s.captureLocker().TryLock(ctx, captureLockPrefix+id.String())
+	if err != nil {
+		return evdom.Evidence{}, false, fmt.Errorf("reserve capture key: %w", err)
+	}
+	if !reserved {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: another request holds this key", ErrCaptureRetry)
+	}
+	defer release()
 	matches := func(existing evdom.Evidence) bool {
 		return captureMatches(existing, kind, filename, note, blobSHA, len(data), actor)
 	}
@@ -101,7 +162,9 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		if !matches(existing) {
 			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
 		}
-		s.auditCaptureOnce(ctx, engagementID, existing, actor, kind, blobSHA, false)
+		if err := s.auditCaptureOnce(ctx, engagementID, existing, actor, kind, blobSHA); err != nil {
+			return evdom.Evidence{}, false, err
+		}
 		return existing, true, nil
 	}
 	if err := s.blobs.Put(ctx, blobSHA, data); err != nil {
@@ -125,15 +188,17 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		}
 		return evdom.Evidence{}, false, err
 	}
-	s.auditCaptureOnce(ctx, engagementID, link, actor, kind, blobSHA, created)
+	if err := s.auditCaptureOnce(ctx, engagementID, link, actor, kind, blobSHA); err != nil {
+		return evdom.Evidence{}, false, err
+	}
 	return link, !created, nil
 }
 
-// auditCaptureOnce records the capture audit event for a keyed capture. With an idempotent audit
-// log it runs on every request under a key derived from the evidence id and a timestamp taken from
-// the sealed payload, so a retry completes an audit write the first request lost and never adds a
-// second event. Without one it records only when the link was created.
-func (s *Service) auditCaptureOnce(ctx context.Context, engagementID shared.ID, link evdom.Evidence, actor, kind, blobSHA string, created bool) {
+// auditCaptureOnce records the capture audit event for a keyed capture under a key derived from the
+// evidence id and a timestamp taken from the sealed payload, so a retry completes an audit write an
+// earlier request lost and never adds a second event. A failed write returns ErrCaptureRetry, so
+// the caller does not see success before the event exists.
+func (s *Service) auditCaptureOnce(ctx context.Context, engagementID shared.ID, link evdom.Evidence, actor, kind, blobSHA string) error {
 	at := link.CreatedAt.UTC().Truncate(time.Second)
 	var stored artifactPayload
 	if err := json.Unmarshal(link.Content, &stored); err == nil {
@@ -154,13 +219,13 @@ func (s *Service) auditCaptureOnce(ctx context.Context, engagementID shared.ID, 
 		},
 		At: at,
 	}
-	var err error
-	if once, ok := s.audit.(ports.IdempotentAuditLogger); ok {
-		err = once.RecordOnce(ctx, entry)
-	} else if created {
-		err = s.audit.Record(ctx, entry)
+	once, ok := s.audit.(ports.IdempotentAuditLogger)
+	if !ok {
+		return errors.New("keyed evidence capture needs an idempotent audit log")
 	}
-	if err != nil {
+	if err := once.RecordOnce(ctx, entry); err != nil {
 		s.logger().Error("evidence capture not audited", "engagement", engagementID.String(), "err", err)
+		return fmt.Errorf("%w: capture audit event not recorded", ErrCaptureRetry)
 	}
+	return nil
 }

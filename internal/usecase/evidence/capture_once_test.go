@@ -347,8 +347,11 @@ func TestCaptureArtifactOnceRecoversInterruptedAttempts(t *testing.T) {
 			r.store.failBefore, r.store.loseAck, r.audit.fail = c.failBefore, c.loseAck, c.auditFails
 			ctx := context.Background()
 			_, _, firstErr := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
-			if (c.failBefore > 0 || c.loseAck > 0) && firstErr == nil {
+			if firstErr == nil {
 				t.Fatal("an interrupted attempt was reported as successful")
+			}
+			if c.auditFails > 0 && !errors.Is(firstErr, ErrCaptureRetry) {
+				t.Fatalf("audit loss: err = %v, want ErrCaptureRetry", firstErr)
 			}
 			got, replayed, err := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
 			if err != nil {
@@ -368,26 +371,113 @@ func TestCaptureArtifactOnceRecoversInterruptedAttempts(t *testing.T) {
 	}
 }
 
-func TestCaptureArtifactOnceWithoutIdempotentAuditRecordsOnce(t *testing.T) {
+// A plain audit log cannot complete a lost event on retry, so a keyed capture is refused before
+// any bytes are stored or any link is sealed.
+func TestCaptureArtifactOnceRefusesWithoutIdempotentAudit(t *testing.T) {
 	store := newConcurrentEvidenceStore()
-	audit := &capAudit{}
-	svc, err := NewService(store, newLockedBlobs(), audit, fixedClock{t: time.Unix(1000, 0).UTC()}, &randomTestIDs{})
+	blobs := newLockedBlobs()
+	svc, err := NewService(store, blobs, &capAudit{}, fixedClock{t: time.Unix(1000, 0).UTC()}, &randomTestIDs{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for i := 0; i < 3; i++ {
-		if _, _, err := svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), ""); err != nil {
-			t.Fatal(err)
+	if _, _, err := svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), ""); err == nil {
+		t.Fatal("keyed capture without an idempotent audit log succeeded")
+	}
+	if blobs.count() != 0 {
+		t.Fatalf("refused capture stored %d blobs", blobs.count())
+	}
+	if items, _ := store.ListByEngagement(ctx, "eng-1"); len(items) != 0 {
+		t.Fatalf("refused capture sealed %d links", len(items))
+	}
+}
+
+// Success is reported only once the audit event exists. Two lost audit writes give two
+// retryable failures over one committed link; the third request replays it and records the
+// event exactly once.
+func TestCaptureArtifactOnceReportsSuccessOnlyAfterAudit(t *testing.T) {
+	r := newCaptureRig(t)
+	r.audit.fail = 2
+	ctx := context.Background()
+	for attempt := 1; attempt <= 2; attempt++ {
+		_, _, err := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+		if !errors.Is(err, ErrCaptureRetry) {
+			t.Fatalf("attempt %d: err = %v, want ErrCaptureRetry", attempt, err)
+		}
+		if n := r.audit.count("evidence.captured"); n != 0 {
+			t.Fatalf("attempt %d: %d audit events, want 0", attempt, n)
+		}
+		if n := len(r.links(t, "eng-1")); n != 1 {
+			t.Fatalf("attempt %d: %d links, want 1", attempt, n)
 		}
 	}
-	n := 0
-	for _, e := range audit.entries {
-		if e.Action == "evidence.captured" {
-			n++
-		}
+	got, replayed, err := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+	if err != nil || !replayed {
+		t.Fatalf("third attempt: replayed=%v err=%v, want a replay", replayed, err)
 	}
-	if n != 1 {
+	links := r.links(t, "eng-1")
+	if len(links) != 1 || links[0].ID != got.ID {
+		t.Fatalf("ledger %+v, want one link %s", links, got.ID)
+	}
+	if n := r.audit.count("evidence.captured"); n != 1 {
+		t.Fatalf("capture audited %d times, want 1", n)
+	}
+}
+
+// gatedBlobs blocks the first Put until released, holding a request inside its reservation.
+type gatedBlobs struct {
+	*lockedBlobs
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *gatedBlobs) Put(ctx context.Context, key string, data []byte) error {
+	first := false
+	b.once.Do(func() { first = true })
+	if first {
+		close(b.entered)
+		<-b.release
+	}
+	return b.lockedBlobs.Put(ctx, key, data)
+}
+
+// A different payload racing for the same new key stores nothing: it cannot reserve the key
+// while the first request writes, and its retry is a conflict against the committed link.
+func TestCaptureArtifactOnceConflictingConcurrentRequestStoresNothing(t *testing.T) {
+	store := &interruptingStore{concurrentEvidenceStore: newConcurrentEvidenceStore()}
+	blobs := &gatedBlobs{lockedBlobs: newLockedBlobs(), entered: make(chan struct{}), release: make(chan struct{})}
+	audit := &onceAudit{}
+	svc, err := NewService(store, blobs, audit, &stepClock{t: time.Unix(1_700_000_000, 0).UTC()}, &randomTestIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	firstErr := make(chan error, 1)
+	go func() {
+		_, _, err := svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("first"), "")
+		firstErr <- err
+	}()
+	<-blobs.entered
+	_, _, err = svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("second"), "")
+	if !errors.Is(err, ErrCaptureRetry) {
+		t.Fatalf("racing request: err = %v, want ErrCaptureRetry", err)
+	}
+	close(blobs.release)
+	if err := <-firstErr; err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	_, _, err = svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("second"), "")
+	if !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("retry of the racing request: err = %v, want ErrConflict", err)
+	}
+	if n := blobs.count(); n != 1 {
+		t.Fatalf("stored %d blobs, want 1", n)
+	}
+	if items, _ := store.ListByEngagement(ctx, "eng-1"); len(items) != 1 {
+		t.Fatalf("ledger has %d links, want 1", len(items))
+	}
+	if n := audit.count("evidence.captured"); n != 1 {
 		t.Fatalf("capture audited %d times, want 1", n)
 	}
 }
@@ -411,12 +501,19 @@ func TestCaptureArtifactOnceConcurrentRequestsCommitOnce(t *testing.T) {
 	}
 	wg.Wait()
 	winners := 0
+	var committed shared.ID
 	for i := 0; i < workers; i++ {
+		if errors.Is(errs[i], ErrCaptureRetry) {
+			continue // another worker held the reservation; it retries below
+		}
 		if errs[i] != nil {
 			t.Fatalf("worker %d: %v", i, errs[i])
 		}
-		if ids[i] != ids[0] {
-			t.Fatalf("worker %d got %s, want %s", i, ids[i], ids[0])
+		if committed == "" {
+			committed = ids[i]
+		}
+		if ids[i] != committed {
+			t.Fatalf("worker %d got %s, want %s", i, ids[i], committed)
 		}
 		if created[i] {
 			winners++
@@ -424,6 +521,15 @@ func TestCaptureArtifactOnceConcurrentRequestsCommitOnce(t *testing.T) {
 	}
 	if winners != 1 {
 		t.Fatalf("%d workers created the capture, want 1", winners)
+	}
+	for i := 0; i < workers; i++ {
+		if !errors.Is(errs[i], ErrCaptureRetry) {
+			continue
+		}
+		ev, replayed, err := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+		if err != nil || !replayed || ev.ID != committed {
+			t.Fatalf("worker %d retry: id=%s replayed=%v err=%v, want a replay of %s", i, ev.ID, replayed, err, committed)
+		}
 	}
 	if n := len(r.links(t, "eng-1")); n != 1 {
 		t.Fatalf("ledger has %d links, want 1", n)

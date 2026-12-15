@@ -612,6 +612,7 @@ func main() {
 	var vulnerabilityWorker *worker.Worker
 	var reconRunLock ports.RunLocker              // recon run lease (Postgres only); row-lease, no pinned conn
 	var agentRunLock ports.RunLocker              // agent SESSION lock (advisory; cannot expire mid-LLM-loop)
+	var evidenceCaptureLock ports.RunLocker       // keyed evidence capture reservation (advisory, Postgres only)
 	var agentSessionStore ports.AgentSessionStore // agent sessions + transcript
 	var approvalStore ports.ApprovalStore         // durable HITL approval queue
 	var planStore ports.PlanStore                 // agent execution-plan DAG
@@ -846,6 +847,7 @@ func main() {
 		// be shorter than a max-length scan). row-lease: no pinned conn.
 		reconRunLock = postgres.NewLeaseRunLock(pool, ids.NewID().String(), max(cfg.ReconTimeout, cfg.ScanTimeout)+time.Minute)
 		agentRunLock = postgres.NewRunLock(pool) // advisory: held for the agent run, cannot expire mid-loop
+		evidenceCaptureLock = postgres.NewRunLock(pool)
 		agentSessionStore = postgres.NewAgentSessionStore(pool)
 		approvalStore = postgres.NewApprovalStore(pool)
 		planStore = postgres.NewAgentPlanStore(pool)
@@ -1155,6 +1157,10 @@ func main() {
 		os.Exit(1)
 	}
 	evidenceService.SetLogger(log) // surface dropped tamper alerts (not silent)
+	if evidenceCaptureLock != nil {
+		// Reserve a keyed capture across API replicas before its bytes are stored.
+		evidenceService.SetCaptureLock(evidenceCaptureLock)
+	}
 	// Chain-head attestation (audit anchor): one ed25519 signer attests verified
 	// evidence AND audit heads, so both custody chains prove origin, not just integrity.
 	// A configured seed gives a stable key id; an empty seed yields an ephemeral key

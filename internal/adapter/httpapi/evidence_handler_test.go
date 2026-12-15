@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	enguc "github.com/KKloudTarus/synapse-ce/internal/usecase/engagement"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // in-test evidence store + blob store (adapter tests stay infra-free).
@@ -62,10 +64,35 @@ func (b *blobFake) Get(_ context.Context, k string) ([]byte, error) {
 	return d, nil
 }
 
+// onceFakeAudit is an idempotent audit double: RecordOnce dedupes by idempotency_key, and fail
+// makes that many RecordOnce calls fail first.
+type onceFakeAudit struct {
+	fakeAudit
+	fail int
+}
+
+func (f *onceFakeAudit) RecordOnce(ctx context.Context, e ports.AuditEntry) error {
+	if f.fail > 0 {
+		f.fail--
+		return errors.New("audit write lost")
+	}
+	for _, existing := range f.entries {
+		if existing.Metadata["idempotency_key"] != "" && existing.Metadata["idempotency_key"] == e.Metadata["idempotency_key"] {
+			return nil
+		}
+	}
+	return f.Record(ctx, e)
+}
+
 func newEvidenceRouter(t *testing.T) (*Router, *blobFake) {
+	rt, blobs, _ := newEvidenceRouterWithAudit(t)
+	return rt, blobs
+}
+
+func newEvidenceRouterWithAudit(t *testing.T) (*Router, *blobFake, *onceFakeAudit) {
 	t.Helper()
 	repo := newEngRepoFake()
-	audit := &fakeAudit{}
+	audit := &onceFakeAudit{}
 	clock := fixedClock{t: time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)}
 	engSvc := enguc.NewService(repo, clock, engIDs{}, audit)
 	if _, err := engSvc.Create(context.Background(), enguc.CreateInput{Name: "Acme", Client: "Acme"}); err != nil {
@@ -76,7 +103,7 @@ func newEvidenceRouter(t *testing.T) (*Router, *blobFake) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Router{log: discardLog(), eng: engSvc, evidence: evSvc}, blobs
+	return &Router{log: discardLog(), eng: engSvc, evidence: evSvc}, blobs, audit
 }
 
 func TestCaptureEvidenceHandler(t *testing.T) {
@@ -219,6 +246,28 @@ func TestCaptureEvidenceIdempotencyKey(t *testing.T) {
 		}
 		if len(blobs.m) != before {
 			t.Fatalf("conflicting reuse stored a blob")
+		}
+	})
+
+	t.Run("lost audit write is 503 and the same key completes it", func(t *testing.T) {
+		rt, _, audit := newEvidenceRouterWithAudit(t)
+		audit.fail = 1
+		rec := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "Idempotency-Key") {
+			t.Fatalf("lost audit: want 503 with Retry-After naming the key, got %d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+		again := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" {
+			t.Fatalf("retry: code=%d replayed=%q body=%s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+		}
+		n := 0
+		for _, e := range audit.entries {
+			if e.Action == "evidence.captured" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("capture audited %d times, want 1", n)
 		}
 	})
 
