@@ -1511,6 +1511,13 @@ type ReportRenderer interface {
 	Render(ctx context.Context, eng *engagement.Engagement, findings []finding.Finding, insight ReportInsight, generatedAt time.Time, version string) ([]byte, error)
 }
 
+// EvidenceBlocksPublication reports whether the stored evidence verdict forbids publishing
+// a document built from this insight. Only an explicit intact verdict passes, at any record
+// count: an intact empty ledger is publishable, while a failed verdict, or an insight whose
+// provider never verified the chain, blocks even with zero records. Every report and document
+// publication path calls this one predicate so they cannot disagree.
+func (i ReportInsight) EvidenceBlocksPublication() bool { return !i.EvidenceIntact }
+
 // ReportInsightProvider supplies the scan-level report context for an engagement
 // (implemented by the SCA service, which owns the scan result + evidence chain).
 type ReportInsightProvider interface {
