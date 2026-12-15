@@ -62,6 +62,44 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=1 go build -trimpath -o /out/synapse-ast ./cmd/synapse-ast
 
+# The same helper for the bookworm-based `full` image. A binary linked against trixie's glibc 2.41 does
+# not start on bookworm's 2.36, so `full` gets its own build against the glibc it runs on, and the
+# production stage above stays untouched.
+FROM golang:1.27.3-bookworm AS ast-build-full
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=1 go build -trimpath -o /out/synapse-ast ./cmd/synapse-ast
+
+# Pinned Helm and Kustomize for the `full` image's chart and overlay rendering. Each archive is checked
+# against the SHA-256 its project publishes before it is unpacked; a mismatch fails the build.
+FROM debian:bookworm-slim AS iac-render
+ARG TARGETARCH
+ARG HELM_VERSION=v4.3.3
+ARG HELM_SHA256_AMD64=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+ARG HELM_SHA256_ARM64=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+ARG KUSTOMIZE_VERSION=v5.8.3
+ARG KUSTOMIZE_SHA256_AMD64=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+ARG KUSTOMIZE_SHA256_ARM64=9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN set -eu; arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in \
+      amd64) helm_sum="$HELM_SHA256_AMD64"; kustomize_sum="$KUSTOMIZE_SHA256_AMD64" ;; \
+      arm64) helm_sum="$HELM_SHA256_ARM64"; kustomize_sum="$KUSTOMIZE_SHA256_ARM64" ;; \
+      *) echo "no pinned helm/kustomize checksum for $arch" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out /tmp/helm /tmp/kustomize; \
+    curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz" -o /tmp/helm.tar.gz; \
+    echo "${helm_sum}  /tmp/helm.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/helm.tar.gz -C /tmp/helm; \
+    install -m 0755 "/tmp/helm/linux-${arch}/helm" /out/helm; \
+    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${arch}.tar.gz" -o /tmp/kustomize.tar.gz; \
+    echo "${kustomize_sum}  /tmp/kustomize.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/kustomize.tar.gz -C /tmp/kustomize; \
+    install -m 0755 /tmp/kustomize/kustomize /out/kustomize
+
 # Pinned SCA tools are copied as standalone binaries.
 # grype/syft are rebuilt from their release tags with a patched golang.org/x/net: the published
 # anchore images still ship x/net v0.61.0 (CVE-2026-78661) and grype pins brotli v1.2.0
@@ -122,8 +160,14 @@ COPY --from=build /out/synapse-dast-helper /usr/local/bin/synapse-dast-helper
 COPY --from=build /out/synapse-cli /usr/local/bin/synapse-cli
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=grype /grype /usr/local/bin/grype
+# The helpers the CLI's code-quality and IaC engines shell out to. Without them `synapse-cli scan` in
+# this image reported AST complexity, Helm charts and Kustomize overlays as unprocessed inputs.
+COPY --from=ast-build-full /out/synapse-ast /usr/local/bin/synapse-ast
+COPY --from=iac-render /out/helm /usr/local/bin/helm
+COPY --from=iac-render /out/kustomize /usr/local/bin/kustomize
 ENV SYNAPSE_SYFT_BIN=/usr/local/bin/syft \
     SYNAPSE_GRYPE_BIN=/usr/local/bin/grype \
+    SYNAPSE_AST_BIN=/usr/local/bin/synapse-ast \
     SYNAPSE_MVN_BIN=/usr/bin/mvn \
     SYNAPSE_GRADLE_BIN=/usr/local/bin/gradle \
     SYNAPSE_PROJECT_UPLOAD_DIR=/home/synapse/project-uploads \

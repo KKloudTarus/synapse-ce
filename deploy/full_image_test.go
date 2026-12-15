@@ -1,0 +1,165 @@
+package deploy
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// fullHelpers is what the `full` image must carry so `synapse-cli scan` inside it can run the
+// code-quality and IaC engines without host-mounted helpers (#1921): the tree-sitter AST helper, and the
+// Helm and Kustomize renderers for charts and overlays. Each entry names the stage that produces the
+// binary and the path the image installs it at.
+var fullHelpers = []struct {
+	name, stage, source, dest string
+}{
+	{"synapse-ast", "ast-build-full", "/out/synapse-ast", "/usr/local/bin/synapse-ast"},
+	{"helm", "iac-render", "/out/helm", "/usr/local/bin/helm"},
+	{"kustomize", "iac-render", "/out/kustomize", "/usr/local/bin/kustomize"},
+}
+
+var (
+	pinnedVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	sha256Hex     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// debianRelease names the Debian release an image tag is built on, or "" when the tag names none.
+func debianRelease(base string) string {
+	for _, release := range []string{"bullseye", "bookworm", "trixie", "forky"} {
+		if strings.Contains(base, release) {
+			return release
+		}
+	}
+	return ""
+}
+
+// stageArgs returns the default value of every ARG a stage declares.
+func stageArgs(stage dockerStage) map[string]string {
+	args := map[string]string{}
+	for _, instruction := range stage.instructions {
+		rest, ok := strings.CutPrefix(instruction, "ARG ")
+		if !ok {
+			continue
+		}
+		name, value, _ := strings.Cut(strings.TrimSpace(rest), "=")
+		args[name] = value
+	}
+	return args
+}
+
+func TestFullImageShipsItsAnalysisHelpers(t *testing.T) {
+	stages := parseStages(t, "Dockerfile")
+	full, ok := stages["full"]
+	if !ok {
+		t.Fatal("deploy/Dockerfile has no full target")
+	}
+	for _, helper := range fullHelpers {
+		t.Run(helper.name, func(t *testing.T) {
+			found := false
+			for _, instruction := range full.instructions {
+				m := copyFromPattern.FindStringSubmatch(instruction)
+				if m == nil || m[3] != helper.dest {
+					continue
+				}
+				found = true
+				if m[1] != helper.stage || m[2] != helper.source {
+					t.Errorf("full installs %s from %s:%s, want %s:%s", helper.dest, m[1], m[2], helper.stage, helper.source)
+				}
+			}
+			if !found {
+				t.Fatalf("full target does not install %s at %s", helper.name, helper.dest)
+			}
+			if _, ok := stages[helper.stage]; !ok {
+				t.Fatalf("full copies %s from stage %q, which the Dockerfile does not define", helper.name, helper.stage)
+			}
+		})
+	}
+
+	env := ""
+	for _, instruction := range full.instructions {
+		if strings.HasPrefix(instruction, "ENV ") {
+			env += " " + instruction
+		}
+	}
+	if !strings.Contains(env, "SYNAPSE_AST_BIN=/usr/local/bin/synapse-ast") {
+		t.Errorf("full target does not point SYNAPSE_AST_BIN at the helper it ships; ENV: %s", env)
+	}
+}
+
+// TestFullASTHelperMatchesTheFullRuntime guards the glibc contract: synapse-ast is cgo-linked, and a
+// binary built on a newer Debian release than the one it runs on does not start. The production helper
+// stays on its own stage so the production target is unaffected by the full image.
+func TestFullASTHelperMatchesTheFullRuntime(t *testing.T) {
+	stages := parseStages(t, "Dockerfile")
+	full, astFull, production := stages["full"], stages["ast-build-full"], stages["production"]
+	want := debianRelease(full.base)
+	if want == "" {
+		t.Fatalf("cannot read the Debian release of the full base %q", full.base)
+	}
+	if got := debianRelease(astFull.base); got != want {
+		t.Errorf("ast-build-full builds on %q (%s), but full runs on %q (%s)", got, astFull.base, want, full.base)
+	}
+	if !strings.Contains(strings.Join(astFull.instructions, "\n"), "CGO_ENABLED=1 go build -trimpath -o /out/synapse-ast ./cmd/synapse-ast") {
+		t.Error("ast-build-full does not compile ./cmd/synapse-ast with cgo to /out/synapse-ast")
+	}
+	for _, instruction := range production.instructions {
+		m := copyFromPattern.FindStringSubmatch(instruction)
+		if m != nil && strings.HasSuffix(m[3], "/synapse-ast") && m[1] != "ast-build" {
+			t.Errorf("production copies synapse-ast from %q; it must keep its own ast-build stage", m[1])
+		}
+	}
+}
+
+// TestIACRenderersArePinnedAndVerified requires an exact version and a published SHA-256 per
+// architecture for each renderer, and a checksum verification before each archive is unpacked.
+func TestIACRenderersArePinnedAndVerified(t *testing.T) {
+	stage, ok := parseStages(t, "Dockerfile")["iac-render"]
+	if !ok {
+		t.Fatal("deploy/Dockerfile has no iac-render stage")
+	}
+	args := stageArgs(stage)
+	run := ""
+	for _, instruction := range stage.instructions {
+		if strings.HasPrefix(instruction, "RUN ") && strings.Contains(instruction, "sha256sum") {
+			run = instruction
+		}
+	}
+	if run == "" {
+		t.Fatal("iac-render has no RUN step that verifies checksums")
+	}
+	for _, tool := range []string{"HELM", "KUSTOMIZE"} {
+		if v := args[tool+"_VERSION"]; !pinnedVersion.MatchString(v) {
+			t.Errorf("%s_VERSION = %q, want an exact vX.Y.Z", tool, v)
+		}
+		for _, arch := range []string{"AMD64", "ARM64"} {
+			if sum := args[tool+"_SHA256_"+arch]; !sha256Hex.MatchString(sum) {
+				t.Errorf("%s_SHA256_%s = %q, want a 64-character SHA-256", tool, arch, sum)
+			}
+		}
+	}
+	for _, archive := range []string{"/tmp/helm.tar.gz", "/tmp/kustomize.tar.gz"} {
+		verify := strings.Index(run, "  "+archive+"\" | sha256sum -c -")
+		unpack := strings.Index(run, "tar -xzf "+archive)
+		if verify < 0 {
+			t.Errorf("iac-render does not verify %s with sha256sum -c", archive)
+		}
+		if unpack < 0 || (verify >= 0 && unpack < verify) {
+			t.Errorf("iac-render unpacks %s before verifying it", archive)
+		}
+	}
+}
+
+func TestDebianRelease(t *testing.T) {
+	for _, tc := range []struct{ base, want string }{
+		{"debian:bookworm-slim", "bookworm"},
+		{"golang:1.27.3-bookworm", "bookworm"},
+		{"golang:1.27.3-trixie", "trixie"},
+		{"debian:trixie-slim", "trixie"},
+		{"golang:1.27.3-alpine", ""},
+		{"gcr.io/distroless/static-debian12:nonroot", ""},
+	} {
+		if got := debianRelease(tc.base); got != tc.want {
+			t.Errorf("debianRelease(%q) = %q, want %q", tc.base, got, tc.want)
+		}
+	}
+}
