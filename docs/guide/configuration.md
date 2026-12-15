@@ -11,6 +11,13 @@ For tenant relay, provider, threading, and notification test-operation guidance,
 
 Conventions: an empty value means unset, so the built-in default applies. Booleans accept
 `1/0/true/false`. Durations use Go syntax such as `30s`, `10m`, `1h`. Sizes are byte counts.
+Surrounding whitespace is ignored.
+
+Every binary checks the syntax of its boolean, duration and integer settings at startup. A value that
+does not parse, such as `2d` for a duration or `yes` for a boolean, stops the process with an error
+that names each such variable and the syntax it accepts. The error never repeats the value. Earlier
+releases ignored such a value and ran on the default. Range checks, such as a minimum interval, stay
+with the setting that needs them.
 
 ## Reading the enabled set back
 

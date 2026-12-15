@@ -355,6 +355,10 @@ func main() {
 		os.Exit(1)
 	}
 	log := logging.New(cfg.LogLevel)
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		log.Error("invalid setting", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateRemovedSettings(); err != nil {
 		log.Error("removed setting is still configured", "err", err)
 		os.Exit(1)

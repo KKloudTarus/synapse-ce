@@ -898,10 +898,18 @@ type Config struct {
 	MCPToken        string
 	MCPAddr         string
 	MCPEngagementID string
+
+	// malformedSettings lists typed variables Load found set to a value it could not parse, in read
+	// order; ValidateSettingSyntax reports them.
+	malformedSettings []malformedSetting
 }
 
 // Load reads configuration from environment variables with sane defaults.
 func Load() Config {
+	// Every typed read below goes through env, which records a set value that does not parse so
+	// ValidateSettingSyntax can refuse to start on it. These names shadow the package helpers on purpose.
+	env := &envReader{}
+	getbool, getduration, getint, getint64 := env.boolean, env.duration, env.integer, env.integer64
 	maxReauth := getint("SYNAPSE_DAST_MAX_REAUTH", 2)
 	ratePerSec := getint("SYNAPSE_DAST_RATE_PER_SEC", 5)
 	concurrency := getint("SYNAPSE_DAST_CONCURRENCY", 4)
@@ -921,7 +929,7 @@ func Load() Config {
 	if completionTimeout <= 0 {
 		completionTimeout = time.Minute
 	}
-	return Config{
+	cfg := Config{
 		HTTPAddr:                         getenv("SYNAPSE_HTTP_ADDR", ":8080"),
 		MetricsEnabled:                   getbool("SYNAPSE_METRICS_ENABLED", false),
 		MetricsAddr:                      getenv("SYNAPSE_METRICS_ADDR", "127.0.0.1:9090"),
@@ -1283,6 +1291,10 @@ func Load() Config {
 		NotificationChannelPauseThreshold: getint("SYNAPSE_NOTIFICATION_CHANNEL_PAUSE_THRESHOLD", 5),
 		NotificationSLABreachMaxReminders: getint("SYNAPSE_NOTIFICATION_SLA_BREACH_MAX_REMINDERS", 4),
 	}
+	// JVMTier2PointsToEnabled reads this variable lazily; reading it here reports a malformed value at startup.
+	getbool(jvmTier2PointsToEnv, false)
+	cfg.malformedSettings = env.malformed
+	return cfg
 }
 
 // splitList parses a comma-separated env value into a trimmed, non-empty list ("" → nil).
@@ -2338,13 +2350,10 @@ func getenv(key, def string) string {
 	return def
 }
 
+// getbool reads a boolean outside Load, where nothing can report a malformed value; Load reads the same
+// variable through envReader so a typo still fails startup.
 func getbool(key string, def bool) bool {
-	if v, ok := os.LookupEnv(key); ok {
-		if b, err := strconv.ParseBool(v); err == nil {
-			return b
-		}
-	}
-	return def
+	return (&envReader{}).boolean(key, def)
 }
 
 // ResolveScanCacheDir returns the shared scan-cache root, defaulting to the backward-compatible
@@ -2360,31 +2369,113 @@ func (c Config) ResolveScanCacheDir() string {
 	return filepath.Join(base, "synapse-sbom")
 }
 
-func getduration(key string, def time.Duration) time.Duration {
-	if v, ok := os.LookupEnv(key); ok {
-		if d, err := time.ParseDuration(v); err == nil {
-			return d
-		}
-	}
-	return def
+// Setting kinds that envReader parses. Each names the syntax a malformed value is reported against.
+const (
+	settingKindBool     = "true or false (1, t, T, TRUE, True, 0, f, F, FALSE and False are also accepted)"
+	settingKindDuration = "a Go duration such as 90s, 15m or 720h"
+	settingKindInteger  = "a base-10 integer"
+)
+
+// malformedSetting is a variable that was set to a value its kind cannot parse.
+type malformedSetting struct {
+	key  string
+	kind string
 }
 
-func getint(key string, def int) int {
-	if v, ok := os.LookupEnv(key); ok {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
+// envReader reads Load's typed settings. An unset, empty or blank value keeps the default. A set
+// value that does not parse also keeps the default, and envReader records it, so startup can refuse
+// the typo instead of silently running on a value the operator never chose (#2042).
+type envReader struct {
+	malformed []malformedSetting
 }
 
-func getint64(key string, def int64) int64 {
-	if v, ok := os.LookupEnv(key); ok {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			return n
+func (e *envReader) value(key string) (string, bool) {
+	v, ok := os.LookupEnv(key)
+	if !ok {
+		return "", false
+	}
+	v = strings.TrimSpace(v)
+	return v, v != ""
+}
+
+func (e *envReader) reject(key, kind string) {
+	for _, m := range e.malformed {
+		if m.key == key {
+			return
 		}
 	}
-	return def
+	e.malformed = append(e.malformed, malformedSetting{key: key, kind: kind})
+}
+
+func (e *envReader) boolean(key string, def bool) bool {
+	v, ok := e.value(key)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		e.reject(key, settingKindBool)
+		return def
+	}
+	return b
+}
+
+func (e *envReader) duration(key string, def time.Duration) time.Duration {
+	v, ok := e.value(key)
+	if !ok {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		e.reject(key, settingKindDuration)
+		return def
+	}
+	return d
+}
+
+func (e *envReader) integer(key string, def int) int {
+	v, ok := e.value(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		e.reject(key, settingKindInteger)
+		return def
+	}
+	return n
+}
+
+func (e *envReader) integer64(key string, def int64) int64 {
+	v, ok := e.value(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		e.reject(key, settingKindInteger)
+		return def
+	}
+	return n
+}
+
+// ErrMalformedSetting marks a startup failure caused by a typed setting whose value does not parse.
+var ErrMalformedSetting = errors.New("malformed setting")
+
+// ValidateSettingSyntax reports every boolean, duration and integer setting that Load found set to a
+// value it could not parse. Load keeps the default for such a setting, so a process that started anyway
+// would run on a value the operator never chose; each binary's startup calls this and refuses to start.
+// The error names every variable and its accepted syntax, never the value, so a secret pasted into the
+// wrong variable does not reach the log.
+func (c Config) ValidateSettingSyntax() error {
+	if len(c.malformedSettings) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(c.malformedSettings))
+	for _, m := range c.malformedSettings {
+		parts = append(parts, m.key+" must be "+m.kind)
+	}
+	return fmt.Errorf("%w: %s", ErrMalformedSetting, strings.Join(parts, "; "))
 }
 
 var teamsBotGUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
