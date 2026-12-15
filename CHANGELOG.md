@@ -56,6 +56,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
+  at its request budget, wall clock or a refused request kept `incomplete` and its reason in
+  evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
+  phase with its evidence id, state, reason and request counts. An undecodable record reads as
+  `unreadable`, never as complete. Reports without DAST records are unchanged.
+
 - **Go build metadata resolves dependency coverage on its own (#1977).** An image holding only a
   Go executable reported `dependency_resolution` partial with "Only 29 of 29 components have pinned
   versions; some dependencies are unresolved", and failed `--require-complete`. Adding one unrelated

@@ -1486,6 +1486,10 @@ type ReportInsight struct {
 	// path stays LLM-free. Empty unless judgments were accepted.
 	RiskRationales   []RiskRationale
 	CorrelationNotes []CorrelationNote
+	// DASTPhases lists recorded DAST scan phases from the verified chain, oldest first.
+	// DASTPhasesOmitted counts older records left out to bound the report.
+	DASTPhases        []ReportDASTPhase
+	DASTPhasesOmitted int
 }
 
 // RiskRationale is a rendered projection of an ACCEPTED risk-narrative judgment: the closed driver tokens
