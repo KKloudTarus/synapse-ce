@@ -133,16 +133,34 @@ func (v cappedGateVerdict) unsettledConditions() string {
 	return strings.Join(names, ", ")
 }
 
+// openWholeTreeConditions returns the open conditions on a whole-codebase metric. Under --new-code-only
+// only a run without that flag can decide them, whether or not the analysis was also capped.
+func (v cappedGateVerdict) openWholeTreeConditions() string {
+	var names []string
+	for _, cr := range v.unsettled {
+		if wholeTreeMetrics[cr.Condition.Metric] {
+			names = append(names, cr.Condition.String())
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
 // cappedGateNoVerdict is the error a gate returns when a capped or new-code-scoped static analysis leaves
 // it undecided. It is a runtime failure (exit 3): the command could not reach a verdict, and a pass would
-// be unearned.
+// be unearned. Each recovery action that applies is named: completing the analysis for a cap, and running
+// without --new-code-only for an open whole-codebase condition under the scope.
 func cappedGateNoVerdict(v cappedGateVerdict) error {
 	if !v.capped {
 		return fmt.Errorf("quality gate has no verdict: %s, and %d whole-codebase condition(s) could still change with the findings outside the change (%s); run the gate without --new-code-only to decide them",
 			scopedTotalNote, len(v.unsettled), v.unsettledConditions())
 	}
-	return fmt.Errorf("quality gate has no verdict: %s, and %d condition(s) could still change with the findings it did not report (%s); narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
-		cappedSASTNote, len(v.unsettled), v.unsettledConditions())
+	action := "narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes"
+	if wholeTree := v.openWholeTreeConditions(); v.scoped && wholeTree != "" {
+		action += fmt.Sprintf(", and run the gate without --new-code-only to decide the whole-codebase condition(s) (%s), because %s",
+			wholeTree, scopedTotalNote)
+	}
+	return fmt.Errorf("quality gate has no verdict: %s, and %d condition(s) could still change with the findings it did not report (%s); %s",
+		cappedSASTNote, len(v.unsettled), v.unsettledConditions(), action)
 }
 
 // gradeConditionSettled decides a security_rating condition over the grades the missed findings can

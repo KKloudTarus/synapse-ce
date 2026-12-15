@@ -331,3 +331,39 @@ func TestAssessGateScopedToNewCode(t *testing.T) {
 		})
 	}
 }
+
+// A capped and new-code-scoped analysis with an open whole-codebase condition needs both recovery actions:
+// completing the analysis decides the capped new_* conditions, and only a run without --new-code-only
+// decides total_critical. Without an open whole-codebase condition, the scope action is not offered.
+func TestCappedScopedNoVerdictNamesBothActions(t *testing.T) {
+	cond := func(metric string) qualitygate.ConditionResult {
+		return qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: metric, Op: qualitygate.OpLE, Threshold: 0}, Passed: true}
+	}
+	cases := []struct {
+		name      string
+		results   []qualitygate.ConditionResult
+		wantScope bool
+	}{
+		{name: "open total_critical", results: []qualitygate.ConditionResult{
+			cond(qualitygate.MetricNewCritical), cond(qualitygate.MetricTotalCritical)}, wantScope: true},
+		{name: "only new-code conditions open", results: []qualitygate.ConditionResult{cond(qualitygate.MetricNewCritical)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := assessGate(qualitygate.Result{Results: tc.results}, true, true)
+			if !v.noVerdict() {
+				t.Fatalf("verdict %+v, want no verdict", v)
+			}
+			msg := cappedGateNoVerdict(v).Error()
+			if !strings.Contains(msg, "SYNAPSE_SAST_SOURCE_BUDGET_BYTES") {
+				t.Fatalf("no-verdict error lacks the cap action: %s", msg)
+			}
+			if got := strings.Contains(msg, "without --new-code-only"); got != tc.wantScope {
+				t.Fatalf("scope action offered = %v, want %v: %s", got, tc.wantScope, msg)
+			}
+			if tc.wantScope && !strings.Contains(msg, "(total_critical <= 0)") {
+				t.Fatalf("no-verdict error does not name the whole-codebase condition: %s", msg)
+			}
+		})
+	}
+}
