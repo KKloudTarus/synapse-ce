@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { capabilityOperation, historyVisible, loadCapabilities, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
+import { capabilityOperation, catalogOperationHint, catalogOperationOffered, historyVisible, loadCapabilities, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
 import type { Capability, CapabilityOperation } from './types'
 
 // Read-only catalog fixtures for the `dast` operations (GET /api/v1/capabilities).
@@ -68,5 +68,20 @@ describe('capability operations', () => {
     expect(operationHint({ key: 'execution', state: 'available', reason: '' }, 'x')).toBe('')
     expect(operationHint(null, 'x')).toBe('')
     expect(operationHint({ key: 'execution', state: 'unknown', reason: 'something new' }, 'X')).toBe('X is not available here: the server reported it as unavailable.')
+  })
+
+  it('offers nothing while the catalog read is pending, and falls back only once it settles', () => {
+    const unavailable = new Map<string, Capability>([[
+      'dast',
+      { ...base, values: [], planned: false, operations: [{ key: 'execution', state: 'unavailable', reason: 'dispatch_only' }] } as Capability,
+    ]])
+    expect(catalogOperationOffered({ loading: true, index: null }, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint({ loading: true, index: null }, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+      'Checking whether starting a DAST scan is available here.',
+    )
+    expect(catalogOperationOffered({ loading: false, index: null }, 'dast', 'execution')).toBe(true)
+    expect(catalogOperationHint({ loading: false, index: null }, 'dast', 'execution', 'Starting a DAST scan')).toBe('')
+    expect(catalogOperationOffered({ loading: false, index: unavailable }, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint({ loading: false, index: unavailable }, 'dast', 'execution', 'Starting a DAST scan')).toContain('only dispatches work')
   })
 })

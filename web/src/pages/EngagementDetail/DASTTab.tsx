@@ -4,7 +4,7 @@ import { Button, Card, ErrorState, Field, InfoNote, Input, Pill, Select, cn } fr
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
-import { capabilityOperation, operationHint, operationOffered, useCapabilities } from '../../lib/capabilities'
+import { catalogOperationHint, catalogOperationOffered, useCapabilityCatalog } from '../../lib/capabilities'
 import type { DastProposal, DastScanInput, DastScanResult, RuntimeVerifyInput, RuntimeVerifyOutcome } from '../../lib/api'
 import type { Judgment } from '../../lib/types'
 
@@ -220,12 +220,13 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
   const canReview = me?.role === 'admin' || me?.role === 'reviewer'
   const { notify } = useToast()
   // Recorded outcomes stay readable when new work is unavailable; only the actions follow the
-  // routes this server registered (GET /api/v1/capabilities, `dast` operations).
-  const capabilities = useCapabilities()
-  const scanOffered = operationOffered(capabilities, 'dast', 'execution')
-  const scanHint = operationHint(capabilityOperation(capabilities, 'dast', 'execution'), 'Starting a DAST scan')
-  const verifyOffered = operationOffered(capabilities, 'dast', 'verification')
-  const verifyHint = operationHint(capabilityOperation(capabilities, 'dast', 'verification'), 'Runtime verification')
+  // routes this server registered (GET /api/v1/capabilities, `dast` operations). The actions stay
+  // disabled until that read settles, so none is enabled and then withdrawn when it answers.
+  const catalog = useCapabilityCatalog()
+  const scanOffered = catalogOperationOffered(catalog, 'dast', 'execution')
+  const scanHint = catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')
+  const verifyOffered = catalogOperationOffered(catalog, 'dast', 'verification')
+  const verifyHint = catalogOperationHint(catalog, 'dast', 'verification', 'Runtime verification')
 
   const [input, setInput] = useState<DastScanInput>({ target: '', maxPages: 50, maxRequests: 200, ratePerSec: 2, wallClock: '30s' })
   const [proposal, setProposal] = useState<DastProposal | null>(null)

@@ -42,6 +42,7 @@ describe('DASTTab', () => {
 
     renderTab()
     fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: /Propose scan/ }))
 
     expect(await screen.findByText('act-1', { exact: false })).toBeInTheDocument()
@@ -143,9 +144,51 @@ describe('DASTTab', () => {
     vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
     renderTab()
     fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
-    await waitFor(() => expect(api.listCapabilities).toHaveBeenCalled())
-    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled())
     expect(screen.queryByText(/is not available here/)).not.toBeInTheDocument()
+  })
+
+  /** A catalog read the test settles by hand, so the page can be inspected while it is pending. */
+  function deferCatalog() {
+    let settle: (value: unknown) => void = () => {}
+    vi.mocked(api.listCapabilities).mockImplementation(() => new Promise((resolve) => { settle = resolve }) as never)
+    return (value: unknown) => act(async () => { settle(value) })
+  }
+
+  it('keeps propose disabled while the catalog is pending and after it answers unavailable', async () => {
+    const settle = deferCatalog()
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    await waitFor(() => expect(api.me).toHaveBeenCalled())
+    const propose = screen.getByRole('button', { name: /Propose scan/ })
+    expect(propose).toBeDisabled()
+    expect(screen.getByText(/Checking whether starting a DAST scan is available here/)).toBeInTheDocument()
+
+    await settle([
+      { key: 'dast', name: 'Governed DAST', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED', requires: [], values: [], planned: false,
+        operations: [
+          { key: 'history', state: 'available', reason: '' },
+          { key: 'verification', state: 'available', reason: '' },
+          { key: 'execution', state: 'unavailable', reason: 'dispatch_only' },
+        ] },
+    ])
+    expect(await screen.findByText(/Starting a DAST scan is not available here: this API only dispatches work/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    expect(api.proposeDastScan).not.toHaveBeenCalled()
+  })
+
+  it('keeps propose disabled while the catalog is pending, then offers it when no catalog is reported', async () => {
+    const settle = deferCatalog()
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    await waitFor(() => expect(api.me).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+
+    await settle(null)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled())
+    expect(screen.queryByText(/Checking whether/)).not.toBeInTheDocument()
   })
 
   async function launchQueuedProbe() {
@@ -158,6 +201,7 @@ describe('DASTTab', () => {
     fireEvent.click(await screen.findByRole('combobox', { name: 'Judgment to verify' }))
     fireEvent.click(screen.getByRole('option', { name: 'reachability · jud-fixt' }))
     fireEvent.change(screen.getByLabelText('Probe URL'), { target: { value: 'https://example.test/fixture' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose probe/ })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: /Propose probe/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     fireEvent.click(await screen.findByRole('button', { name: /Run probe/ }))

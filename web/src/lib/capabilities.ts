@@ -97,16 +97,48 @@ export function operationHint(operation: CapabilityOperation | null, label: stri
   return `${label} is not available here: ${why}.`
 }
 
-export function useCapabilities(): CapabilityIndex {
-  const [index, setIndex] = useState<CapabilityIndex>(null)
+/**
+ * One catalog read as React state. `loading` stays true until the probe settles, so a caller can
+ * tell "not known yet" from a settled `index` of null (a deployment that reports no catalog).
+ */
+export interface CapabilityCatalog {
+  loading: boolean
+  index: CapabilityIndex
+}
+
+export function useCapabilityCatalog(): CapabilityCatalog {
+  const [catalog, setCatalog] = useState<CapabilityCatalog>({ loading: true, index: null })
   useEffect(() => {
     let live = true
-    loadCapabilities().then((next) => {
-      if (live) setIndex(next)
+    loadCapabilities().then((index) => {
+      if (live) setCatalog({ loading: false, index })
     })
     return () => {
       live = false
     }
   }, [])
-  return index
+  return catalog
+}
+
+/**
+ * The catalog index alone. While the probe is pending it is null, which callers read as "assume
+ * on"; that suits navigation, never an action. Gate actions with `catalogOperationOffered`.
+ */
+export function useCapabilities(): CapabilityIndex {
+  return useCapabilityCatalog().index
+}
+
+/**
+ * Whether an action may be offered from a catalog read. Nothing is offered while the read is
+ * pending, so a control never shows enabled and then disables when the answer arrives. Once it
+ * settles, `operationOffered` decides, including the legacy "no catalog" fallback.
+ */
+export function catalogOperationOffered(catalog: CapabilityCatalog, key: string, op: CapabilityOperationKey): boolean {
+  return !catalog.loading && operationOffered(catalog.index, key, op)
+}
+
+/** The note beside an action that is not offered, including while the catalog read is pending. */
+export function catalogOperationHint(catalog: CapabilityCatalog, key: string, op: CapabilityOperationKey, label: string): string {
+  if (catalog.loading) return `Checking whether ${label.charAt(0).toLowerCase()}${label.slice(1)} is available here.`
+  return operationHint(capabilityOperation(catalog.index, key, op), label)
 }
