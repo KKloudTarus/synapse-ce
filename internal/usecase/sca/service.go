@@ -6228,6 +6228,13 @@ const resolvedTreeSuffix = "-resolved-tree"
 func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) ports.Completeness {
 	total := 0
 	resolved, osPkgs, appTotal, appResolved := 0, 0, 0, 0
+	// Go build metadata (debug/buildinfo) embedded in an executable lists every module linked into that
+	// binary with the exact version it was built from. For those modules it answers what dependency
+	// resolution asks, which versions shipped, as authoritatively as a lockfile, and it does so whether
+	// or not the image also carries an OS package database (#1977). It records no requirement edges, so it
+	// supports versions, not the graph; the notice below says so when the graph is absent.
+	goBuild, goBuildOutsideGraph := 0, 0
+	linked := dependencyGraphNodes(doc.Dependencies)
 	for _, c := range doc.Components {
 		// A GitHub Action a workflow uses is pinned by tag or commit, not by a lockfile, and a SHA pin is
 		// the safest form there is. Counting it here marked a fully locked repository incomplete because its
@@ -6248,6 +6255,12 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		appTotal++ // non-OS (application) dependency
 		if pinned {
 			appResolved++
+			if len(c.GoBinaryOccurrences) > 0 {
+				goBuild++
+				if !linked[c.DependencyID()] {
+					goBuildOutsideGraph++
+				}
+			}
 		}
 	}
 	c := ports.Completeness{Lockfiles: lockfiles, ComponentsTotal: total, ComponentsResolved: resolved}
@@ -6264,13 +6277,22 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// the resolving source so the scan is not mislabeled "INCOMPLETE – provide a lockfile"
 	// (nonsensical for a container).
 	osScan := osPkgs > 0
-	if osScan { // osPackageDB is synthetic – produced only here, so no need to dedup against lockfiles
-		c.Lockfiles = append(append([]string{}, lockfiles...), osPackageDB)
+	// Both sources are synthetic, produced only here, so there is nothing to dedup against lockfiles.
+	if goBuild > 0 {
+		c.Lockfiles = append(append([]string{}, c.Lockfiles...), goBuildMetadata)
 	}
-	// Confident when a resolving source exists (a manifest lockfile, or the OS DB), the APP
-	// components are well-resolved, and no app build system is left unresolved (Gradle/Maven
-	// without a lockfile under-reports that ecosystem's transitive tree – honesty fix).
-	c.Confident = (len(lockfiles) > 0 || osScan) && appRatio >= 0.8 && len(unresolvedEco) == 0
+	if osScan {
+		c.Lockfiles = append(append([]string{}, c.Lockfiles...), osPackageDB)
+	}
+	// Go build metadata vouches only for the modules it records. It makes the scan's resolving source
+	// only when every application component carries it; a pinned PyPI or npm component beside a Go
+	// binary still needs its own lockfile, so one ecosystem's evidence never stands in for another's.
+	goBuildCoversApp := goBuild > 0 && goBuild == appTotal
+	// Confident when a resolving source exists (a manifest lockfile, the OS DB, or Go build metadata for
+	// every application component), the APP components are well-resolved, and no app build system is
+	// left unresolved (Gradle/Maven without a lockfile under-reports that ecosystem's transitive tree –
+	// honesty fix).
+	c.Confident = (len(lockfiles) > 0 || osScan || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
 	for _, source := range lockfiles {
 		if eco, ok := strings.CutSuffix(source, resolvedTreeSuffix); ok {
 			c.ResolvedAtScan = append(c.ResolvedAtScan, eco)
@@ -6309,10 +6331,45 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		c.Warning = fmt.Sprintf("No application lockfile found; only %d of %d application components have pinned versions. "+
 			"Those dependencies are unresolved, so this result is INCOMPLETE for the application – a low vulnerability count does "+
 			"NOT mean clean. Provide a lockfile (package-lock.json, yarn.lock, Gemfile.lock, poetry.lock, go.sum, ...) for a complete scan.", appResolved, appTotal)
+	case resolved == total:
+		// Every version is pinned, so none is unresolved. What is missing is a record of how the
+		// application components were resolved, which is what an operator has to supply.
+		c.Warning = fmt.Sprintf("All %d components have pinned versions, but no lockfile, package database or build "+
+			"metadata records how the %d application component(s) were resolved, so dependencies they pull in may be "+
+			"under-reported.", total, appTotal-goBuild)
 	default:
 		c.Warning = fmt.Sprintf("Only %d of %d components have pinned versions; some dependencies are unresolved and may be under-reported.", resolved, total)
 	}
+	if c.Confident && goBuildOutsideGraph > 0 {
+		c.Warning = strings.TrimSpace(c.Warning + " " + goBuildGraphNotice(goBuildOutsideGraph))
+	}
 	return c
+}
+
+// goBuildMetadata is the synthetic resolving source recorded when Go build metadata embedded in a
+// scanned executable supplied module versions.
+const goBuildMetadata = "go-build-metadata"
+
+// goBuildGraphNotice says what Go build metadata does not record: which module requires which.
+func goBuildGraphNotice(modules int) string {
+	return fmt.Sprintf("Versions for %d Go module(s) come from build metadata embedded in the scanned executables. "+
+		"It records each linked module and its exact version, not which module requires which, so dependency "+
+		"paths for those modules are not reported.", modules)
+}
+
+// dependencyGraphNodes returns every graph node that appears in an edge, as parent or child.
+func dependencyGraphNodes(deps []sbom.Dependency) map[string]bool {
+	nodes := make(map[string]bool)
+	for _, d := range deps {
+		if len(d.DependsOn) == 0 {
+			continue
+		}
+		nodes[d.Ref] = true
+		for _, child := range d.DependsOn {
+			nodes[child] = true
+		}
+	}
+	return nodes
 }
 
 // osPackageDB is the synthetic "resolving source" recorded for a container/OS scan, where the
