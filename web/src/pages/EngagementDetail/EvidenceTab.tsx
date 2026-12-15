@@ -3,6 +3,7 @@ import { Download01, File06, Loading01, ShieldZap, ShieldTick, Upload01 } from '
 import { Button, Card, EmptyState, ErrorState, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
+import { newIdempotencyKey } from '../../lib/api/client'
 import type { EvidenceItem, EvidenceLedger } from '../../lib/types'
 
 export const EVIDENCE_KINDS = ['screenshot', 'http', 'terminal_log', 'pcap', 'artifact']
@@ -54,6 +55,8 @@ export function EvidenceIntegrity({ ledger }: { ledger: EvidenceLedger }) {
   )
 }
 
+type CaptureAttempt = { key: string; engagementId: string; kind: string; note: string; file: File }
+
 export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId: string; onCaptured: () => void }) {
   const [kind, setKind] = useState('screenshot')
   const [note, setNote] = useState('')
@@ -62,6 +65,32 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
   const [err, setErr] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  // One capture attempt keeps one idempotency key, so retrying after a lost response returns the
+  // first record instead of adding a second. Any change to the engagement or the submitted data
+  // starts a new attempt with a new key.
+  const attemptRef = useRef<CaptureAttempt | null>(null)
+
+  function attemptKey(current: Omit<CaptureAttempt, 'key'>): string {
+    const prev = attemptRef.current
+    if (
+      prev &&
+      prev.engagementId === current.engagementId &&
+      prev.kind === current.kind &&
+      prev.note === current.note &&
+      prev.file === current.file
+    ) {
+      return prev.key
+    }
+    const next = { ...current, key: newIdempotencyKey() }
+    attemptRef.current = next
+    return next.key
+  }
+
+  function clearFile() {
+    setFile(null)
+    attemptRef.current = null
+    if (fileRef.current) fileRef.current.value = ''
+  }
 
   async function capture() {
     if (!file) {
@@ -71,11 +100,12 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
     setBusy(true)
     setErr(null)
     try {
+      const trimmed = note.trim()
+      const key = attemptKey({ engagementId, kind, note: trimmed, file })
       const b64 = await fileToBase64(file)
-      await api.captureEvidence(engagementId, kind, file.name, note.trim(), b64)
-      setFile(null)
+      await api.captureEvidence(engagementId, kind, file.name, trimmed, b64, key)
+      clearFile()
       setNote('')
-      if (fileRef.current) fileRef.current.value = ''
       onCaptured()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Capture failed')
@@ -136,8 +166,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation()
-                    setFile(null)
-                    if (fileRef.current) fileRef.current.value = ''
+                    clearFile()
                   }}
                   className="ml-auto shrink-0 rounded p-0.5 text-quaternary hover:text-primary"
                   aria-label="Remove file"

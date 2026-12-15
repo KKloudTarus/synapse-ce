@@ -1,0 +1,166 @@
+package evidence
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// MaxCaptureKeyLength bounds a manual capture idempotency key.
+const MaxCaptureKeyLength = 128
+
+// captureOnceContext domain-separates the reserved evidence id a keyed manual capture derives, so it
+// never collides with SealOnce ids or a caller-chosen reserved id.
+const captureOnceContext = "synapse-evidence-manual-capture:v1"
+
+// ValidateCaptureKey checks a client-supplied idempotency key for a manual capture: 1 to
+// MaxCaptureKeyLength visible ASCII characters. Callers run it before storing any bytes.
+func ValidateCaptureKey(key string) error {
+	if key == "" || len(key) > MaxCaptureKeyLength {
+		return fmt.Errorf("%w: idempotency key must be 1 to %d characters", shared.ErrValidation, MaxCaptureKeyLength)
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return fmt.Errorf("%w: idempotency key must use visible ASCII characters", shared.ErrValidation)
+		}
+	}
+	return nil
+}
+
+// captureOnceID scopes a capture key to one engagement (and so one tenant), one submitter and the
+// manual capture operation. Different submitters or engagements never share a result.
+func captureOnceID(engagementID shared.ID, actor, key string) shared.ID {
+	h := sha256.New()
+	var lenbuf [8]byte
+	write := func(str string) {
+		binary.BigEndian.PutUint64(lenbuf[:], uint64(len(str)))
+		h.Write(lenbuf[:])
+		h.Write([]byte(str))
+	}
+	write(captureOnceContext)
+	write(engagementID.String())
+	write(actor)
+	write(key)
+	return shared.ID(hex.EncodeToString(h.Sum(nil)))
+}
+
+// captureMatches reports whether a committed link is the same manual capture: same submitter,
+// effective kind, filename, note and bytes. The server capture time is ignored, so a retry keeps
+// the first capture time.
+func captureMatches(existing evdom.Evidence, kind, filename, note, blobSHA string, size int, actor string) bool {
+	if !existing.FindingID.IsZero() || existing.Kind != kind || existing.StorageRef != blobSHA || existing.CreatedBy != actor {
+		return false
+	}
+	var stored artifactPayload
+	if err := json.Unmarshal(existing.Content, &stored); err != nil {
+		return false
+	}
+	return stored.Kind == kind && stored.Filename == filename && stored.Note == note &&
+		stored.BlobSHA256 == blobSHA && stored.Size == size
+}
+
+// CaptureArtifactOnce is CaptureArtifact keyed by a client idempotency key. The first request
+// stores the bytes and seals one link under an id derived from (engagement, submitter, key). A
+// retry with the same data returns that link with replayed=true and appends nothing. A retry with
+// different bytes, kind, filename or note under the same key fails with shared.ErrConflict and
+// leaves the committed link unchanged. Identical bytes under a different key are a new capture.
+func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.ID, actor, key, kind, filename string, data []byte, note string) (evdom.Evidence, bool, error) {
+	if err := ValidateCaptureKey(key); err != nil {
+		return evdom.Evidence{}, false, err
+	}
+	if strings.TrimSpace(actor) == "" {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: a keyed capture needs an authenticated submitter", shared.ErrValidation)
+	}
+	if s.blobs == nil {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: artifact storage is not configured", shared.ErrValidation)
+	}
+	if len(data) == 0 {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: artifact is empty", shared.ErrValidation)
+	}
+	sum := sha256.Sum256(data)
+	blobSHA := hex.EncodeToString(sum[:])
+	id := captureOnceID(engagementID, actor, key)
+	matches := func(existing evdom.Evidence) bool {
+		return captureMatches(existing, kind, filename, note, blobSHA, len(data), actor)
+	}
+	// A committed capture is resolved before any bytes are written, so a conflicting reuse
+	// stores nothing.
+	if existing, found, err := s.LookupSealedByID(ctx, engagementID, id); err != nil {
+		return evdom.Evidence{}, false, err
+	} else if found {
+		if !matches(existing) {
+			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
+		}
+		s.auditCaptureOnce(ctx, engagementID, existing, actor, kind, blobSHA, false)
+		return existing, true, nil
+	}
+	if err := s.blobs.Put(ctx, blobSHA, data); err != nil {
+		return evdom.Evidence{}, false, fmt.Errorf("store artifact: %w", err)
+	}
+	payload, err := json.Marshal(artifactPayload{
+		Kind:       kind,
+		Filename:   filename,
+		Note:       note,
+		BlobSHA256: blobSHA,
+		Size:       len(data),
+		CapturedAt: s.clock.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return evdom.Evidence{}, false, fmt.Errorf("marshal artifact payload: %w", err)
+	}
+	link, created, err := s.sealReserved(ctx, id, engagementID, "", kind, payload, blobSHA, actor, matches)
+	if err != nil {
+		if errors.Is(err, shared.ErrConflict) {
+			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
+		}
+		return evdom.Evidence{}, false, err
+	}
+	s.auditCaptureOnce(ctx, engagementID, link, actor, kind, blobSHA, created)
+	return link, !created, nil
+}
+
+// auditCaptureOnce records the capture audit event for a keyed capture. With an idempotent audit
+// log it runs on every request under a key derived from the evidence id and a timestamp taken from
+// the sealed payload, so a retry completes an audit write the first request lost and never adds a
+// second event. Without one it records only when the link was created.
+func (s *Service) auditCaptureOnce(ctx context.Context, engagementID shared.ID, link evdom.Evidence, actor, kind, blobSHA string, created bool) {
+	at := link.CreatedAt.UTC().Truncate(time.Second)
+	var stored artifactPayload
+	if err := json.Unmarshal(link.Content, &stored); err == nil {
+		if parsed, perr := time.Parse(time.RFC3339, stored.CapturedAt); perr == nil {
+			at = parsed.UTC()
+		}
+	}
+	entry := ports.AuditEntry{
+		Actor:  actor,
+		Action: "evidence.captured",
+		Target: engagementID.String(),
+		Metadata: map[string]string{
+			"engagement":      engagementID.String(),
+			"kind":            kind,
+			"blob_sha256":     blobSHA,
+			"evidence_id":     link.ID.String(),
+			"idempotency_key": "evidence.captured:" + link.ID.String(),
+		},
+		At: at,
+	}
+	var err error
+	if once, ok := s.audit.(ports.IdempotentAuditLogger); ok {
+		err = once.RecordOnce(ctx, entry)
+	} else if created {
+		err = s.audit.Record(ctx, entry)
+	}
+	if err != nil {
+		s.logger().Error("evidence capture not audited", "engagement", engagementID.String(), "err", err)
+	}
+}

@@ -46,6 +46,8 @@ tags:
   - name: assessment-comparisons
     description: Immutable ancestry-aware Snapshot comparisons and append-only match review
   - name: findings
+  - name: evidence
+    description: Hash-chained, append-only engagement evidence
   - name: ticketing
     description: Manual links and governed Jira Cloud or Data Center creation
   - name: document-publishing
@@ -97,6 +99,52 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/FindingCommentInput'}}}
       responses:
         '201': {description: Comment created, content: {application/json: {schema: {$ref: '#/components/schemas/FindingComment'}}}}
+  /api/v1/engagements/{id}/evidence:
+    parameters:
+    - $ref: '#/components/parameters/EngagementId'
+    post:
+      tags: [evidence]
+      operationId: captureEvidence
+      summary: Capture a manual artifact into the engagement evidence chain
+      description: >-
+        Operate permission. Stores the bytes content-addressed and appends one sealed, hash-chained
+        link plus one evidence.captured audit event. Send Idempotency-Key to make a retry safe after
+        a lost response: the key is scoped to the engagement, the authenticated submitter and this
+        operation. A repeat with the same key, kind, filename, note and bytes returns the original
+        link with status 200 and Idempotency-Replayed true, keeps the first capture time, and adds no
+        second link or audit event. A repeat with any of those fields changed is a 409 and stores
+        nothing. The key is retained for the life of the evidence record it created. Without the
+        header every request records a separate observation, even for identical bytes.
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Client operation identity, 1 to 128 visible ASCII characters (0x21 to 0x7E). Send it at most once.
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureEvidenceInput'}
+      responses:
+        '201':
+          description: Artifact captured and sealed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvidenceLink'}
+        '200':
+          description: Retry of an earlier keyed capture with identical data; the original link
+          headers:
+            Idempotency-Replayed:
+              description: Present and true when the original capture was replayed.
+              schema: {type: string, enum: ['true']}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvidenceLink'}
+        '400': {description: 'Invalid JSON, invalid base64, empty artifact, or an invalid or repeated Idempotency-Key'}
+        '403': {description: Operate permission required}
+        '404': {description: Engagement not found in the caller tenant}
+        '409': {description: Idempotency-Key was already used for a different capture}
   /api/v1/ticket-mappings:
     parameters:
       - name: scope
@@ -15415,6 +15463,31 @@ components:
         items: {type: array, items: {$ref: '#/components/schemas/NotificationSourceFailure'}}
         next_offset: {type: integer, minimum: 0}
 
+    CaptureEvidenceInput:
+      type: object
+      required: [content_base64]
+      properties:
+        kind: {type: string, description: 'Evidence kind such as screenshot, http, terminal_log; defaults to artifact'}
+        filename: {type: string}
+        note: {type: string}
+        content_base64: {type: string, format: byte, description: Standard base64 of the artifact bytes}
+    EvidenceLink:
+      type: object
+      description: One sealed evidence chain link. Field names follow the stored record.
+      properties:
+        ID: {type: string}
+        EngagementID: {type: string}
+        FindingID: {type: string}
+        Kind: {type: string}
+        Content: {type: string, format: byte, description: 'Sealed payload: kind, filename, note, blob_sha256, size and captured_at'}
+        StorageRef: {type: string, description: sha256 of the stored artifact bytes}
+        Hash: {type: string}
+        PreviousHash: {type: string}
+        CreatedBy: {type: string}
+        CreatedAt: {type: string, format: date-time}
+        HashScheme: {type: integer}
+        Imported: {type: boolean}
+        SealedFindingID: {type: string}
     FindingCommentInput:
       type: object
       required: [body]

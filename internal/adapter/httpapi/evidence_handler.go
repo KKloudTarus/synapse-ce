@@ -4,10 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 )
 
 type captureEvidenceRequest struct {
@@ -21,8 +24,26 @@ type captureEvidenceRequest struct {
 // vault: the bytes are stored content-addressed and a sealed, hash-chained
 // link referencing them by sha256 is appended + audited. Not gated by scope/window
 // – recording an observation is not running a tool.
+//
+// An optional Idempotency-Key header makes the capture retryable after a lost response: a repeat
+// with the same key and data returns the original link (200, Idempotency-Replayed: true) without a
+// second record or capture audit event; a repeat with different data under the same key is a 409.
+// The key is validated before the body is decoded or any bytes are stored.
 func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id") // engagement existence + tenant isolation enforced by withEngTenant
+	key, keyed := "", false
+	if values, present := r.Header[http.CanonicalHeaderKey("Idempotency-Key")]; present {
+		keyed = true
+		if len(values) != 1 {
+			writeJSON(w, http.StatusBadRequest, errorBody{Error: "send at most one Idempotency-Key header"})
+			return
+		}
+		key = strings.TrimSpace(values[0])
+		if err := evidenceuc.ValidateCaptureKey(key); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody{Error: fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters", evidenceuc.MaxCaptureKeyLength)})
+			return
+		}
+	}
 	var req captureEvidenceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: "invalid json body"})
@@ -36,6 +57,24 @@ func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 	kind := req.Kind
 	if kind == "" {
 		kind = "artifact"
+	}
+	if keyed {
+		link, replayed, err := rt.evidence.CaptureArtifactOnce(r.Context(), shared.ID(id), PrincipalFrom(r.Context()), key, kind, req.Filename, data, req.Note)
+		if errors.Is(err, shared.ErrConflict) {
+			writeJSON(w, http.StatusConflict, errorBody{Error: "Idempotency-Key was already used for a different capture"})
+			return
+		}
+		if err != nil {
+			writeError(w, rt.log, err)
+			return
+		}
+		if replayed {
+			w.Header().Set("Idempotency-Replayed", "true")
+			writeJSON(w, http.StatusOK, link)
+			return
+		}
+		writeJSON(w, http.StatusCreated, link)
+		return
 	}
 	link, err := rt.evidence.CaptureArtifact(r.Context(), shared.ID(id), PrincipalFrom(r.Context()), kind, req.Filename, data, req.Note)
 	if err != nil {

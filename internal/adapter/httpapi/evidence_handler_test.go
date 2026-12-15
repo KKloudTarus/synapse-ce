@@ -156,3 +156,108 @@ func TestDownloadArtifactHandler(t *testing.T) {
 		t.Errorf("tampered artifact: want 409, got %d", rec.Code)
 	}
 }
+
+func TestCaptureEvidenceIdempotencyKey(t *testing.T) {
+	encode := func(data, note string) string {
+		return `{"kind":"screenshot","filename":"shot.png","note":"` + note + `","content_base64":"` +
+			base64.StdEncoding.EncodeToString([]byte(data)) + `"}`
+	}
+	post := func(rt *Router, body, actor string, keys ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/engagements/eng-1/evidence", strings.NewReader(body))
+		req.SetPathValue("id", "eng-1")
+		for _, k := range keys {
+			req.Header.Add("Idempotency-Key", k)
+		}
+		if actor != "" {
+			req = withPrincipal(req, actor, "operator")
+		}
+		rec := httptest.NewRecorder()
+		rt.captureEvidence(rec, req)
+		return rec
+	}
+	linkID := func(t *testing.T, rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		var link map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &link); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := link["ID"].(string)
+		return id
+	}
+
+	t.Run("replay returns the first link", func(t *testing.T) {
+		rt, _ := newEvidenceRouter(t)
+		first := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if first.Code != http.StatusCreated || first.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("first: code=%d replayed=%q body=%s", first.Code, first.Header().Get("Idempotency-Replayed"), first.Body.String())
+		}
+		again := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" {
+			t.Fatalf("retry: code=%d replayed=%q body=%s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+		}
+		if linkID(t, again) != linkID(t, first) {
+			t.Fatalf("retry returned %s, want %s", linkID(t, again), linkID(t, first))
+		}
+		items, err := rt.evidence.List(context.Background(), "eng-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("ledger has %d links, want 1", len(items))
+		}
+	})
+
+	t.Run("conflicting reuse is 409 and stores nothing", func(t *testing.T) {
+		rt, blobs := newEvidenceRouter(t)
+		if rec := post(rt, encode("bytes", "n"), "alice", "key-1"); rec.Code != http.StatusCreated {
+			t.Fatalf("first: %d %s", rec.Code, rec.Body.String())
+		}
+		before := len(blobs.m)
+		rec := post(rt, encode("other", "n"), "alice", "key-1")
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Idempotency-Key was already used") {
+			t.Fatalf("conflict: want 409 naming the key, got %d %s", rec.Code, rec.Body.String())
+		}
+		if len(blobs.m) != before {
+			t.Fatalf("conflicting reuse stored a blob")
+		}
+	})
+
+	t.Run("unkeyed requests keep creating links", func(t *testing.T) {
+		rt, _ := newEvidenceRouter(t)
+		for i := 0; i < 2; i++ {
+			if rec := post(rt, encode("bytes", "n"), "alice"); rec.Code != http.StatusCreated {
+				t.Fatalf("unkeyed %d: %d", i, rec.Code)
+			}
+		}
+		items, err := rt.evidence.List(context.Background(), "eng-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("ledger has %d links, want 2", len(items))
+		}
+	})
+
+	invalid := []struct {
+		name string
+		keys []string
+	}{
+		{"empty", []string{""}},
+		{"too long", []string{strings.Repeat("k", evidenceuc.MaxCaptureKeyLength+1)}},
+		{"control character", []string{"key\x01"}},
+		{"non-ascii", []string{"kéy"}},
+		{"repeated header", []string{"a", "b"}},
+	}
+	for _, c := range invalid {
+		t.Run("invalid key "+c.name, func(t *testing.T) {
+			rt, blobs := newEvidenceRouter(t)
+			rec := post(rt, encode("bytes", "n"), "alice", c.keys...)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Idempotency-Key") {
+				t.Fatalf("want 400 naming the header, got %d %s", rec.Code, rec.Body.String())
+			}
+			if len(blobs.m) != 0 {
+				t.Fatalf("an invalid key stored %d blobs", len(blobs.m))
+			}
+		})
+	}
+}

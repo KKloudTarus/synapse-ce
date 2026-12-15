@@ -204,28 +204,28 @@ func reservedEvidenceMatches(existing, requested evdom.Evidence, exactContent bo
 		existing.CreatedBy == requested.CreatedBy
 }
 
-func (s *Service) appendReserved(ctx context.Context, link evdom.Evidence, exactContent bool) (evdom.Evidence, error) {
+func (s *Service) appendReserved(ctx context.Context, link evdom.Evidence, matches func(evdom.Evidence) bool) (evdom.Evidence, bool, error) {
 	if existing, found, err := s.LookupSealedByID(ctx, link.EngagementID, link.ID); err != nil {
-		return evdom.Evidence{}, err
+		return evdom.Evidence{}, false, err
 	} else if found {
-		if reservedEvidenceMatches(existing, link, exactContent) {
-			return existing, nil
+		if matches(existing) {
+			return existing, false, nil
 		}
-		return evdom.Evidence{}, fmt.Errorf("evidence id %s conflicts: %w", link.ID, shared.ErrConflict)
+		return evdom.Evidence{}, false, fmt.Errorf("evidence id %s conflicts: %w", link.ID, shared.ErrConflict)
 	}
 	if err := s.store.Append(ctx, []evdom.Evidence{link}); err != nil {
 		if errors.Is(err, shared.ErrConflict) {
 			if existing, found, lookupErr := s.LookupSealedByID(ctx, link.EngagementID, link.ID); lookupErr == nil && found {
-				if reservedEvidenceMatches(existing, link, exactContent) {
-					return existing, nil
+				if matches(existing) {
+					return existing, false, nil
 				}
-				return evdom.Evidence{}, fmt.Errorf("evidence id %s conflicts: %w", link.ID, shared.ErrConflict)
+				return evdom.Evidence{}, false, fmt.Errorf("evidence id %s conflicts: %w", link.ID, shared.ErrConflict)
 			}
 		}
-		return evdom.Evidence{}, fmt.Errorf("append evidence: %w", err)
+		return evdom.Evidence{}, false, fmt.Errorf("append evidence: %w", err)
 	}
 	s.anchorSealedHead(ctx, link.EngagementID, link.Hash)
-	return link, nil
+	return link, true, nil
 }
 
 // SealForFindingWithID appends a finding-linked evidence link with its caller-
@@ -267,34 +267,44 @@ func sealOnceID(engagementID shared.ID, kind, idempotencyKey string) shared.ID {
 }
 
 func (s *Service) sealRefWithID(ctx context.Context, evidenceID, engagementID, findingID shared.ID, kind string, content []byte, storageRef, createdBy string, exactContent bool) (evdom.Evidence, error) {
+	requested := evdom.Evidence{FindingID: findingID, Kind: kind, Content: content, StorageRef: storageRef, CreatedBy: createdBy}
+	ev, _, err := s.sealReserved(ctx, evidenceID, engagementID, findingID, kind, content, storageRef, createdBy, func(existing evdom.Evidence) bool {
+		return reservedEvidenceMatches(existing, requested, exactContent)
+	})
+	return ev, err
+}
+
+// sealReserved appends one link under a caller-reserved id, re-chaining on head contention.
+// matches decides whether an already-committed link under that id is the same operation; it
+// reports created=false when it returns that existing link and appends nothing.
+func (s *Service) sealReserved(ctx context.Context, evidenceID, engagementID, findingID shared.ID, kind string, content []byte, storageRef, createdBy string, matches func(evdom.Evidence) bool) (evdom.Evidence, bool, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return evdom.Evidence{}, err
+			return evdom.Evidence{}, false, err
 		}
 		if existing, found, err := s.LookupSealedByID(ctx, engagementID, evidenceID); err != nil {
-			return evdom.Evidence{}, err
+			return evdom.Evidence{}, false, err
 		} else if found {
-			requested := evdom.Evidence{FindingID: findingID, Kind: kind, Content: content, StorageRef: storageRef, CreatedBy: createdBy}
-			if reservedEvidenceMatches(existing, requested, exactContent) {
-				return existing, nil
+			if matches(existing) {
+				return existing, false, nil
 			}
-			return evdom.Evidence{}, fmt.Errorf("evidence id %s conflicts: %w", evidenceID, shared.ErrConflict)
+			return evdom.Evidence{}, false, fmt.Errorf("evidence id %s conflicts: %w", evidenceID, shared.ErrConflict)
 		}
 		prev, err := s.store.Head(ctx, engagementID)
 		if err != nil {
-			return evdom.Evidence{}, fmt.Errorf("evidence head: %w", err)
+			return evdom.Evidence{}, false, fmt.Errorf("evidence head: %w", err)
 		}
 		link := evdom.Evidence{ID: evidenceID, EngagementID: engagementID, FindingID: findingID, Kind: kind, Content: content, StorageRef: storageRef, PreviousHash: prev, CreatedBy: createdBy, CreatedAt: s.clock.Now()}.Seal()
-		ev, err := s.appendReserved(ctx, link, exactContent)
+		ev, created, err := s.appendReserved(ctx, link, matches)
 		if err == nil {
-			return ev, nil
+			return ev, created, nil
 		}
 		if !errors.Is(err, shared.ErrConflict) {
-			return evdom.Evidence{}, err
+			return evdom.Evidence{}, false, err
 		}
 		select {
 		case <-ctx.Done():
-			return evdom.Evidence{}, ctx.Err()
+			return evdom.Evidence{}, false, ctx.Err()
 		case <-time.After(time.Millisecond):
 		}
 	}
