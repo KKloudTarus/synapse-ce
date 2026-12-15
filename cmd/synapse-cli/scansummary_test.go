@@ -416,6 +416,19 @@ func TestWriteIaCUnprocessedInputs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a list at the stored cap is labelled as a lower bound", func(t *testing.T) {
+		capped := make([]ports.MisconfigUnprocessedInput, ports.MaxMisconfigUnprocessedInputs)
+		for i := range capped {
+			capped[i] = overlay
+		}
+		var buf bytes.Buffer
+		writeIaCUnprocessedInputs(&buf, capped)
+		first := strings.SplitN(buf.String(), "\n", 2)[0]
+		want := "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; the iac engine counts are the exact totals)"
+		if first != want {
+			t.Fatalf("header = %q, want %q", first, want)
+		}
+	})
 	t.Run("long list is bounded", func(t *testing.T) {
 		var buf bytes.Buffer
 		writeIaCUnprocessedInputs(&buf, many)

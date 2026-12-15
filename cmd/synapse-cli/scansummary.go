@@ -20,7 +20,14 @@ func writeIaCUnprocessedInputs(w io.Writer, inputs []ports.MisconfigUnprocessedI
 	if len(inputs) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "  rendered infrastructure-as-code inputs not processed: %d\n", len(inputs))
+	// The service stores at most ports.MaxMisconfigUnprocessedInputs names, so a full list is a lower bound,
+	// not the total. The iac engine counts carry the exact aggregate.
+	if len(inputs) >= ports.MaxMisconfigUnprocessedInputs {
+		_, _ = fmt.Fprintf(w, "  rendered infrastructure-as-code inputs not processed: %d+ (only the first %d are named; the iac engine counts are the exact totals)\n",
+			len(inputs), ports.MaxMisconfigUnprocessedInputs)
+	} else {
+		_, _ = fmt.Fprintf(w, "  rendered infrastructure-as-code inputs not processed: %d\n", len(inputs))
+	}
 	for i, in := range inputs {
 		if i == maxIaCUnprocessedPrinted {
 			_, _ = fmt.Fprintf(w, "    ... %d more in --json (iac_unprocessed_inputs)\n", len(inputs)-i)
