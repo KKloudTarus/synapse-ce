@@ -32,8 +32,9 @@ SECURITY`).
 | Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | none; the only other index is btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
 | Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | none: triggers reject `UPDATE` and `TRUNCATE`, and no code path deletes rows, so the table grows without bound |
 
-Migration 0109's comment calls the transport rows expirable. No code implements that expiry. Rows in
-`telemetry_losses` (migration 0106) are also never touched by the retention sweep.
+Migration 0109's comment calls the transport rows expirable. No code implements that expiry. The
+retention sweep never deletes rows in `telemetry_losses` (migration 0106); it adds or extends one
+`sampled` row for each batch it down-samples (below).
 
 The retro-hunt API (`POST /api/v1/fleet/assets/{id}/retro-hunt`) reads neither table. It reads
 `endpoint_timeline` (migration 0111), an append-only projection of endpoint transitions.
@@ -64,8 +65,10 @@ statements in one transaction scoped to the caller's tenant:
 
 1. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`.
 2. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
-   The count is reported as `warm_downsampled`.
-3. **Mark:** set `tier = 'warm'` on the remaining rows in that window. This count is not reported.
+   The count is reported as `warm_downsampled`. The same statement writes one `telemetry_losses` row with
+   disposition `sampled` per batch it thinned (below).
+3. **Mark:** set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`.
+   This count is not reported.
 
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
@@ -90,13 +93,25 @@ The audit entry `Service.Sweep` writes carries exactly those two counts. They ar
 sweep in that one tenant. They do not count rows marked warm, rows retained, or rows committed while the
 sweep ran.
 
-**Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity) and a hunt reports
-a window as sampled when any row has `sample_rate > 1`. Down-sampling does not change `sample_rate`, so a
-hunt over a down-sampled warm window reports `sampled=false` and `complete=true` while returning half the
-rows. In the probe, a hunt over `now - 20d` to `now - 10d` returned 2 of the 4 stored events with
-`complete=true`. This contradicts the consequence below that a sampled window is never presented as
-complete. It is a defect, not intended behavior; until it is fixed, treat any hunt that overlaps the warm
-window as incomplete.
+**Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity). The mark step
+doubles it on every row that moves from hot to warm, so an agent-sampled 1-in-10 row becomes 1-in-20. The
+doubled value is `LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)` in Postgres and the same
+arithmetic in the in-memory store: a rate of 1073741823 becomes 2147483646 in both, and only a larger
+rate saturates at 2147483647. Only rows still `tier = 'hot'` are touched, so a second sweep does not
+compound the factor.
+
+A survivor's rate covers only the windows that contain the survivor. A hunt window that held only
+deleted events, for example `[t + 1s, t + 2s]` over a two-event batch at `t` and `t + 1s`, returns no rows.
+The down-sample statement therefore records each thinned batch as a `telemetry_losses` row with
+disposition `sampled`, reason `retention warm down-sample keeps one event in two`, the observed-time
+span of the deleted events, the deleted count, and the even-`idx` rows of that batch kept in the window.
+A batch that straddles `hotCut` and is thinned by two sweeps extends its one row: the counts add and the
+span widens. Migration 0292 adds `sampled` to the disposition check.
+
+A hunt reports a window as sampled when any matched row has `sample_rate > 1` or any overlapping loss
+has disposition `sampled`; the second case raises the reported rate to at least 2. A sampled window is
+never complete. The narrow window above reports zero events with `sampled=true`, `max_sample_rate=2` and
+`complete=false`. Both stores pin this in `TestTelemetryWarmDownsampleReportsSampled`.
 
 ### Sizing and measurements
 
