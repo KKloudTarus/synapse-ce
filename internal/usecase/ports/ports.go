@@ -496,13 +496,19 @@ type GovernanceReconciler interface {
 type JudgmentAuditKind string
 
 const (
-	JudgmentProposalAudit JudgmentAuditKind = "proposal"
-	JudgmentVerdictAudit  JudgmentAuditKind = "verdict"
+	JudgmentProposalAudit   JudgmentAuditKind = "proposal"
+	JudgmentVerdictAudit    JudgmentAuditKind = "verdict"
+	JudgmentAcceptanceAudit JudgmentAuditKind = "acceptance"
 )
 
+// JudgmentAcceptedAction is the audit action of a human acceptance. Stores use it to
+// tell an acceptance transition apart from a verdict transition in the shared
+// transition outbox.
+const JudgmentAcceptedAction = "judgment.accepted"
+
 // PendingJudgmentAudit is an immutable audit payload committed with its judgment
-// mutation. Version identifies a verdict transition; proposals use the inserted
-// judgment version.
+// mutation. Version identifies a verdict or acceptance transition; proposals use
+// the inserted judgment version.
 type PendingJudgmentAudit struct {
 	Kind         JudgmentAuditKind
 	JudgmentID   shared.ID
@@ -516,6 +522,11 @@ type PendingJudgmentAudit struct {
 type JudgmentAuditStore interface {
 	SaveWithProposalAudit(ctx context.Context, j judgment.Judgment, entry AuditEntry) error
 	SetVerdictStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, verifiedBy, rationale string, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
+	// SetAcceptedStateWithAudit commits a human acceptance (score and state under
+	// optimistic concurrency, no verdict provenance) together with its immutable
+	// pending audit entry, keyed by the committed judgment version. Either both
+	// persist or neither does.
+	SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
 	ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]PendingJudgmentAudit, error)
 	AcknowledgeJudgmentAudit(ctx context.Context, kind JudgmentAuditKind, judgmentID shared.ID, version int) error
 }

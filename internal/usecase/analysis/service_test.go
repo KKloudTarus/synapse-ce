@@ -18,6 +18,11 @@ import (
 type fakeStore struct {
 	saved   []judgment.Judgment
 	pending []ports.PendingJudgmentAudit
+	// acceptErr fails SetAcceptedStateWithAudit before anything is written, the way a
+	// rolled-back transaction leaves no state and no outbox row.
+	acceptErr error
+	// ackErr fails the next AcknowledgeJudgmentAudit once (delivery happened, ack lost).
+	ackErr error
 }
 
 func (f *fakeStore) Save(_ context.Context, j judgment.Judgment) error {
@@ -94,6 +99,25 @@ func (f *fakeStore) SetVerdictStateWithAudit(_ context.Context, eng, id shared.I
 	f.pending = append(f.pending, ports.PendingJudgmentAudit{Kind: ports.JudgmentVerdictAudit, JudgmentID: id, Version: j.Version, EngagementID: eng, Entry: entry})
 	return j, nil
 }
+func (f *fakeStore) SetAcceptedStateWithAudit(_ context.Context, eng, id shared.ID, score int, state judgment.State, expectedVersion int, entry ports.AuditEntry) (judgment.Judgment, error) {
+	if f.acceptErr != nil {
+		return judgment.Judgment{}, f.acceptErr
+	}
+	for i := range f.saved {
+		if f.saved[i].ID != id {
+			continue
+		}
+		if f.saved[i].Version != expectedVersion {
+			return judgment.Judgment{}, shared.ErrConflict
+		}
+		f.saved[i].EvidenceScore = score
+		f.saved[i].State = state
+		f.saved[i].Version++
+		f.pending = append(f.pending, ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: id, Version: f.saved[i].Version, EngagementID: eng, Entry: entry})
+		return f.saved[i], nil
+	}
+	return judgment.Judgment{}, shared.ErrNotFound
+}
 func (f *fakeStore) ListPendingJudgmentAudits(_ context.Context, eng shared.ID) ([]ports.PendingJudgmentAudit, error) {
 	var out []ports.PendingJudgmentAudit
 	for _, p := range f.pending {
@@ -104,6 +128,11 @@ func (f *fakeStore) ListPendingJudgmentAudits(_ context.Context, eng shared.ID) 
 	return out, nil
 }
 func (f *fakeStore) AcknowledgeJudgmentAudit(_ context.Context, kind ports.JudgmentAuditKind, id shared.ID, version int) error {
+	if f.ackErr != nil {
+		err := f.ackErr
+		f.ackErr = nil
+		return err
+	}
 	for i, p := range f.pending {
 		if p.Kind == kind && p.JudgmentID == id && p.Version == version {
 			f.pending = append(f.pending[:i], f.pending[i+1:]...)
@@ -128,18 +157,33 @@ func (f *fakeSealer) Seal(_ context.Context, _ shared.ID, kind string, _ []byte,
 
 type fakeAudit struct {
 	actions []string
+	entries []ports.AuditEntry
 	fail    bool
 	once    int
+	keys    map[string]bool
 }
 
 func (f *fakeAudit) Record(_ context.Context, e ports.AuditEntry) error {
 	f.actions = append(f.actions, e.Action)
+	f.entries = append(f.entries, e)
 	return nil
 }
+
+// RecordOnce mirrors the real idempotent loggers: a repeated idempotency key is a
+// successful no-op, so redelivery after a lost acknowledgement adds no second event.
 func (f *fakeAudit) RecordOnce(ctx context.Context, e ports.AuditEntry) error {
 	f.once++
 	if f.fail {
 		return errors.New("audit unavailable")
+	}
+	if key := e.Metadata["idempotency_key"]; key != "" {
+		if f.keys == nil {
+			f.keys = map[string]bool{}
+		}
+		if f.keys[key] {
+			return nil
+		}
+		f.keys[key] = true
 	}
 	return f.Record(ctx, e)
 }

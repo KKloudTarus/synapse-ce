@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A judgment acceptance commits with its audit obligation (#1911).** Accepting an ungated
+  judgment changed its state and then wrote a plain audit entry. If that write failed, the judgment
+  stayed confirmed with no audit record and nothing left to retry it. The state change and an
+  immutable pending audit entry, keyed by the committed version, now commit in one transaction in
+  the Postgres and in-memory stores. The governance reconciler delivers a pending acceptance exactly
+  once through the idempotent audit log, and a retry by the same reviewer completes delivery
+  without a second transition. A different reviewer gets a conflict. No migration: acceptances
+  reuse the judgment transition outbox from migration 0087 under the `judgment.accepted` action.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

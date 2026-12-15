@@ -166,6 +166,36 @@ func (s *JudgmentStore) SetVerdictStateWithAudit(ctx context.Context, engagement
 	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
 }
 
+// SetAcceptedStateWithAudit persists a human acceptance and its immutable pending audit
+// payload together, under the same lock and version check, so a failure can only
+// leave both or neither. Verdict provenance is left untouched.
+func (s *JudgmentStore) SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry ports.AuditEntry) (judgment.Judgment, error) {
+	if err := ctx.Err(); err != nil {
+		return judgment.Judgment{}, err
+	}
+	if entry.Action != ports.JudgmentAcceptedAction {
+		return judgment.Judgment{}, fmt.Errorf("%w: acceptance audit action must be %q, got %q", shared.ErrValidation, ports.JudgmentAcceptedAction, entry.Action)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.byEng[engagementID]
+	for i := range list {
+		if list[i].ID != id {
+			continue
+		}
+		if list[i].Version != expectedVersion {
+			return judgment.Judgment{}, fmt.Errorf("%w: judgment %s version %d != expected %d", shared.ErrConflict, id, list[i].Version, expectedVersion)
+		}
+		list[i].EvidenceScore, list[i].State = score, state
+		list[i].Version++
+		s.byEng[engagementID] = list
+		key := judgmentAuditKey{kind: ports.JudgmentAcceptanceAudit, judgmentID: id, version: list[i].Version}
+		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: entry}
+		return list[i], nil
+	}
+	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+}
+
 func (s *JudgmentStore) ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]ports.PendingJudgmentAudit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
