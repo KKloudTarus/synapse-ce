@@ -19,7 +19,8 @@ import (
 // Postgres row, the uncommitted record is visible only to that transaction. Readers outside it see
 // the committed record, and a writer from outside waits for the transaction to finish before it
 // changes the same record. A rollback drops the uncommitted record without touching a decision
-// another transaction committed.
+// another transaction committed. Readers outside any transaction read inside the commit publication
+// boundary, so they never see an approval published without the evidence committed with it.
 type ApprovalStore struct {
 	mu        sync.Mutex
 	released  *sync.Cond // signalled on mu when uncommitted records commit or roll back
@@ -87,6 +88,7 @@ func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) err
 
 func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]agent.ProposedAction, error) {
 	transaction := currentTenantTransaction(ctx)
+	defer readCommitted(transaction)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []agent.ProposedAction
@@ -103,6 +105,7 @@ func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]
 
 func (s *ApprovalStore) EngagementsWithPending(ctx context.Context) ([]ports.ApprovalSweepScope, error) {
 	transaction := currentTenantTransaction(ctx)
+	defer readCommitted(transaction)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[ports.ApprovalSweepScope]bool{}
@@ -130,6 +133,7 @@ func (s *ApprovalStore) EngagementsWithPending(ctx context.Context) ([]ports.App
 
 func (s *ApprovalStore) Get(ctx context.Context, actionID shared.ID) (agent.ProposedAction, agent.ApprovalDecision, error) {
 	transaction := currentTenantTransaction(ctx)
+	defer readCommitted(transaction)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.visible(transaction, actionID)
@@ -200,18 +204,19 @@ func (s *ApprovalStore) wake() {
 // awaitRecord waits until no other transaction holds an uncommitted write on id, as a Postgres
 // writer waits on a row lock. A transaction nested inside the holder cannot wait for it without
 // deadlocking, so it gets a conflict instead, as the evidence store does. A cancelled context stops
-// the wait. Callers hold s.mu.
+// the wait. The context is checked before every attempt, so a caller cancelled before the call or
+// while it waited writes nothing, in or outside a transaction. Callers hold s.mu.
 func (s *ApprovalStore) awaitRecord(ctx context.Context, transaction *tenantTransaction, id shared.ID) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entry := s.pending[id]
 		if entry == nil || entry.owner == transaction {
 			return nil
 		}
 		if entry.owner.encloses(transaction) {
 			return fmt.Errorf("approval %s has an uncommitted change in an enclosing transaction: %w", id, shared.ErrConflict)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
 		}
 		s.released.Wait()
 	}

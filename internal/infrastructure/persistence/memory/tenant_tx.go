@@ -17,6 +17,12 @@ type TenantTransactionRunner struct{}
 // The memory adapter is a development/test fallback, not a throughput backend.
 var memoryTenantTransactions sync.Mutex
 
+// memoryCommitPublication makes one commit's publish callbacks a single step for readers outside
+// any transaction. The commit loop holds it exclusively while it publishes into every store, and
+// those readers hold it shared, so they see each store either before or after the whole commit,
+// never between two callbacks. Take it before a store mutex, never while holding one.
+var memoryCommitPublication sync.RWMutex
+
 type tenantTransactionKey struct{}
 
 type tenantTransaction struct {
@@ -73,10 +79,23 @@ func runMemoryTenantTransaction(ctx context.Context, tenantID shared.ID, parent 
 		return err
 	}
 	committed = true
+	memoryCommitPublication.Lock()
+	defer memoryCommitPublication.Unlock()
 	for _, publish := range transaction.afterCommit {
 		publish()
 	}
 	return nil
+}
+
+// readCommitted holds the publication boundary for a reader outside any transaction and returns
+// its release. A reader inside a transaction needs no boundary: transactions run one at a time, so
+// no other commit publishes while it reads.
+func readCommitted(transaction *tenantTransaction) func() {
+	if transaction != nil {
+		return func() {}
+	}
+	memoryCommitPublication.RLock()
+	return memoryCommitPublication.RUnlock
 }
 
 var _ ports.IndependentTenantTransactionRunner = (*TenantTransactionRunner)(nil)

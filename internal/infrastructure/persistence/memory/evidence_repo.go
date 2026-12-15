@@ -17,6 +17,8 @@ import (
 // Postgres rows, they are invisible to readers outside that transaction, and a writer from outside
 // waits for the transaction to finish before it appends to the same engagement. A rollback can
 // then remove the uncommitted links without orphaning a link another writer chained onto them.
+// Readers outside any transaction read inside the commit publication boundary, so a commit that
+// also publishes approvals or jobs appears to them as one step.
 type EvidenceStore struct {
 	mu          sync.RWMutex
 	released    *sync.Cond                        // signalled on s.mu when uncommitted links commit or roll back
@@ -198,6 +200,7 @@ func (s *EvidenceStore) removeAppended(transaction *tenantTransaction, items []e
 
 func (s *EvidenceStore) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]evidence.Evidence, error) {
 	tenantID, scoped := shared.TenantFrom(ctx)
+	defer readCommitted(currentTenantTransaction(ctx))()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if owner, exists := s.engagements[engagementID]; exists && scoped && owner != tenantID {
@@ -211,6 +214,7 @@ func (s *EvidenceStore) ListByEngagement(ctx context.Context, engagementID share
 
 func (s *EvidenceStore) Head(ctx context.Context, engagementID shared.ID) (string, error) {
 	tenantID, scoped := shared.TenantFrom(ctx)
+	defer readCommitted(currentTenantTransaction(ctx))()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if owner, exists := s.engagements[engagementID]; exists && scoped && owner != tenantID {
@@ -227,6 +231,7 @@ func (s *EvidenceStore) Head(ctx context.Context, engagementID shared.ID) (strin
 // given kind for the specified finding, or (zero, false, nil) if none exists.
 // Used for crash-recoverable evidence reservation in the promotion recorder.
 func (s *EvidenceStore) LookupSealedForFinding(ctx context.Context, engagementID, findingID shared.ID, kind string) (evidence.Evidence, bool, error) {
+	defer readCommitted(currentTenantTransaction(ctx))()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	chain := s.visibleChain(ctx, engagementID)

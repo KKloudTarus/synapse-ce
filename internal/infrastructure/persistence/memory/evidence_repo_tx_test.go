@@ -458,3 +458,105 @@ func TestEvidenceCancelledWaitingWriterPublishesNothing(t *testing.T) {
 	}
 	assertChain(t, ctx, store, "eng-1", "A")
 }
+
+// A reader outside the transaction never sees one store's commit without the other's. The test
+// pauses the commit between the approval and evidence callbacks. A Get and Head started during the
+// pause wait for the whole commit and then report the consumed approval with its receipt.
+func TestCommitPublishesApprovalAndReceiptAsOneStep(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	approvals := NewApprovalStore()
+	enqueueApproval(t, ctx, approvals, "action-e")
+	if err := approvals.Decide(ctx, agent.ApprovalDecision{ActionID: "action-e", State: agent.ApprovalApproved, DecidedBy: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	store := NewEvidenceStore()
+	receipt := sealedEvidence("receipt-e", "eng-1", "")
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	committed := make(chan error, 1)
+	go func() {
+		committed <- NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+			if err := approvals.Consume(txCtx, "action-e"); err != nil {
+				return err
+			}
+			registerTenantCommit(txCtx, func() {
+				close(reached)
+				<-release
+			})
+			return store.Append(txCtx, []evidence.Evidence{receipt})
+		})
+	}()
+	select {
+	case <-reached:
+	case err := <-committed:
+		t.Fatalf("transaction finished before the barrier: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("commit never reached the barrier")
+	}
+	type observation struct {
+		state agent.ApprovalState
+		head  string
+		err   error
+	}
+	observed := make(chan observation, 1)
+	go func() {
+		_, decision, err := approvals.Get(ctx, "action-e")
+		if err != nil {
+			observed <- observation{err: err}
+			return
+		}
+		head, err := store.Head(ctx, "eng-1")
+		observed <- observation{state: decision.State, head: head, err: err}
+	}()
+	select {
+	case got := <-observed:
+		close(release)
+		t.Fatalf("reader finished between the commit callbacks: %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-committed; err != nil {
+		t.Fatalf("transaction error = %v", err)
+	}
+	select {
+	case got := <-observed:
+		if got.err != nil || got.state != agent.ApprovalConsumed || got.head != receipt.Hash {
+			t.Fatalf("reader after the commit = %+v; want consumed with head %s", got, receipt.Hash)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader still blocked after the commit")
+	}
+}
+
+// A decision whose context is cancelled before the call returns the cancellation and leaves the
+// record pending, outside a transaction and inside one.
+func TestApprovalDecideHonoursCancellationOnAFreeRecord(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	approvals := NewApprovalStore()
+	enqueueApproval(t, ctx, approvals, "action-f")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	approve := agent.ApprovalDecision{ActionID: "action-f", State: agent.ApprovalApproved, DecidedBy: "reviewer"}
+	if err := approvals.Decide(cancelled, approve); !errors.Is(err, context.Canceled) {
+		t.Fatalf("standalone decide error = %v; want context.Canceled", err)
+	}
+	if _, decision, err := approvals.Get(ctx, "action-f"); err != nil || decision.State != agent.ApprovalPending {
+		t.Fatalf("record after the cancelled decide = %s, %v; want pending", decision.State, err)
+	}
+	err := NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		inner, cancelInner := context.WithCancel(txCtx)
+		cancelInner()
+		if err := approvals.Decide(inner, approve); !errors.Is(err, context.Canceled) {
+			t.Errorf("decide inside a transaction error = %v; want context.Canceled", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("transaction error = %v", err)
+	}
+	if _, decision, err := approvals.Get(ctx, "action-f"); err != nil || decision.State != agent.ApprovalPending {
+		t.Fatalf("record after the transaction = %s, %v; want pending", decision.State, err)
+	}
+}
