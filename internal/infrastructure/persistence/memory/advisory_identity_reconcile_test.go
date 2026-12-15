@@ -10,7 +10,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// identityFixture is a sanitized version of the conflicting npm input from #1990: three source records for
+// identityFixture is a sanitized version of the conflicting npm input: three source records for
 // one package, where a later record joins a GHSA-only advisory to a CVE and a third record names two CVEs.
 type identityFixture struct {
 	name    string
@@ -105,7 +105,7 @@ func permutations(items []identityFixture) [][]identityFixture {
 }
 
 // TestMaterializerIdentityReconciliationIsOrderIndependent reconciles the three records and the four
-// expected relationships by source identity in every input order, twice in succession. Before #1990 the
+// expected relationships by source identity in every input order, twice in succession. Before the fix the
 // record that joined the GHSA-only advisory to a CVE was rejected as an alias conflict whenever the
 // GHSA-only record arrived first, so its 2.x range was lost in some orders and kept in others.
 func TestMaterializerIdentityReconciliationIsOrderIndependent(t *testing.T) {

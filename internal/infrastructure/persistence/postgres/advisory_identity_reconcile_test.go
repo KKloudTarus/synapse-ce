@@ -14,7 +14,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the #1990
+// TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the
 // memory test. A record that joins a GHSA-only canonical to a CVE must merge in every order, retire the
 // GHSA canonical with a withdrawn revision that keeps its own history, and leave only the CVE canonical
 // visible to a scan. A record with two CVEs stays rejected with its reason.
