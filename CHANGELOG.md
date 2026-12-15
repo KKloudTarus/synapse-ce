@@ -47,8 +47,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `vb:idisposable-not-disposed` bypassed the per-class budget: the pass stopped when the file's combined
   findings equalled the share and ran without limit once they were already past it. One file could keep 62
   quality findings against a share of 50, and dropped matches were neither counted nor marked truncated.
-  The pass now goes through the same budget and dedupe as the line rules, so dropped matches are counted
-  exactly and the file is reported as stopped at its share.
+  The pass now goes through the same budget and dedupe as the line rules. A contextual match the quality
+  share refuses is dropped and counted exactly, and the file keeps being evaluated: a file with 49 security
+  findings, 2 line-rule quality findings and 60 empty catches keeps 99 results (49 security, 50 quality),
+  counts 12 exact omissions and is not reported as stopped. Only a security share that refuses a match
+  stops the file.
 
 - **A capped static-analysis result says what it left out (#1994).** SAST keeps at most 500 findings, and a
   scan that reached the limit only said its findings were "a lower bound". On a 15-file fixture the scan
