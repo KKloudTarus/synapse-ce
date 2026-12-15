@@ -53,7 +53,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   A value set by a folded inline patch points at that patch's entry in the kustomization, labelled
   as a patch location. A generated resource is reported against the kustomization and labelled as
   such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup
-  keys, because the key includes the line.
+  keys, because the key includes the line, the render and the resource. Two overlays over one base
+  keep one stored finding each even when both point at the same base line.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

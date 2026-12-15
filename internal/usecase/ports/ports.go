@@ -2513,6 +2513,11 @@ type MisconfigRawFinding struct {
 	// Location says how File:Line was obtained for a finding evaluated on RENDERED manifests (a kustomize
 	// build). Empty for a file scanned as written, whose position needs no qualification.
 	Location string
+	// Rendered names the render a finding on rendered manifests was evaluated in: the kustomization that
+	// produced it and the rendered resource's namespace, as "kustomization|namespace". Two rendered
+	// resources can share one authored File:Line (two overlays over one base), so storage keys on this and
+	// on Resource as well. Empty for a file scanned as written.
+	Rendered string
 }
 
 // Location values for a finding on a rendered manifest.

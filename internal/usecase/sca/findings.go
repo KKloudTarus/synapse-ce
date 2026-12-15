@@ -553,6 +553,12 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 		}
 		// Dedup on rule+file+line so a re-scan updates in place (1:1).
 		dedup := "misconfig:" + mr.RuleID + ":" + mr.File + ":" + strconv.Itoa(mr.Line)
+		if mr.Rendered != "" {
+			// A rendered finding's authored File:Line can be shared by several rendered resources: two
+			// overlays over one base, or two containers that both fall back to the resource declaration.
+			// The render and the resource keep each its own stored row; the display keeps the shared line.
+			dedup += ":" + mr.Rendered + ":" + mr.Resource
+		}
 		scope := rootRelativeFileScope(mr.File)
 		out = append(out, finding.Finding{
 			ID:           findingID(engagementID, dedup),
