@@ -464,12 +464,21 @@ transport loop rather than hot-looping a request the server has rejected.
 ### Where delivered telemetry is stored
 
 Accepted raw events are stored in `telemetry_batch_events`, an ordinary PostgreSQL table keyed by
-`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. It has no time index and no retention:
-`UPDATE` and `TRUNCATE` are rejected, and nothing deletes its rows. Size it with
-`pg_total_relation_size('telemetry_batch_events')`.
+`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. `UPDATE` and `TRUNCATE` are rejected.
+
+The control worker expires these rows after `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default `720h`, `0`
+turns retention off, at least `24h` otherwise). Write the value as a Go duration: Go has no day unit, so
+`365d` stops the worker at startup and a year is `8760h`. Retention counts from the server's receipt time
+(`received_at`, added by migration 0290), and rows stored before the upgrade count from the upgrade. A
+row that a detection's provenance cites is never deleted. Each step that deletes commits a
+`telemetry.batch_retention` audit obligation with its counts in the same transaction, and the worker
+delivers it to the audit chain; an obligation whose delivery failed is retried on the next run. Each run
+logs `table_rows` and `table_bytes` for the table; you can also size it with
+`pg_total_relation_size('telemetry_batch_events')`. The
+[ADR](repository/telemetry-store-adr.md#batch-event-retention) lists the step bounds and the locking.
 
 The time-indexed retained store with hot and warm tiers, `telemetry_events`, is not wired into any binary.
-Delivered events are not copied into it, no retention sweep runs, and the `SYNAPSE_TELEMETRY_HOT` and
+Delivered events are not copied into it, its retention sweep does not run, and the `SYNAPSE_TELEMETRY_HOT` and
 `SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
 append-only `endpoint_timeline` projection instead. The
 [telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the

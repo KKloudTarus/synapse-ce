@@ -47,9 +47,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `telemetry_batch_events`, and nothing ever deleted those rows, so the table grew for the life of the
   deployment. The worker now deletes events older than `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default
   `720h`, `0` turns it off) every 15 minutes, 1,000 events per step and at most one minute per tenant per
-  run, and audits each tenant's deletions. An event that a detection provenance transition references is
-  never deleted; the delete statement carries that guard, and reference resolution takes a shared lock
-  against it. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
+  run. Each deleting step commits its `telemetry.batch_retention` audit obligation with the deletion, so a
+  failed audit write or a worker stop never loses the counts; the next run delivers it. A value that is not
+  a Go duration, such as `365d`, stops the worker at startup instead of falling back to `720h`. An event
+  that a detection provenance transition references is never deleted; the delete statement carries that
+  guard, and reference resolution takes a shared lock against it. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
   from the time the agent reports. Events stored before the upgrade count from the upgrade. The telemetry
   footprint now includes this table.
 
