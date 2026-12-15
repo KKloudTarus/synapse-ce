@@ -30,7 +30,15 @@ func TestStoredActiveActivity(t *testing.T) {
 		{"accounted proof set", accounted, dastcheck.ActivityRecorded, "", 6},
 		{"legacy proof set stays unknown", legacy, dastcheck.ActivityUnknown, dastcheck.ActivityReasonNotRecorded, 6},
 		{"session active outcome", session, dastcheck.ActivityRecorded, "", 3},
-		{"accounting that does not add up", []byte(`{"requests":7,"insertion_points":6,"accounting":{"preparation_requests":6,"points_not_applicable":6}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 7},
+		{"accounting that does not add up", []byte(`{"requests":7,"insertion_points":6,"accounting":{"preparation_requests":6,"check_requests":0,"points_checked":0,"points_not_applicable":6,"points_already_confirmed":0,"points_not_reached":0}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 7},
+		// With zero totals an empty or partial accounting would reconcile as six zeros, so field
+		// presence alone decides these cases.
+		{"null accounting with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":null}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonNotRecorded, 0},
+		{"empty accounting with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":{}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 0},
+		{"null accounting field with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":null}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 0},
+		{"one accounting field missing", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":0,"check_requests":0,"points_checked":0,"points_not_applicable":0,"points_already_confirmed":0}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 0},
+		{"one accounting field null among measured ones", []byte(`{"requests":6,"insertion_points":6,"accounting":{"preparation_requests":6,"check_requests":0,"points_checked":0,"points_not_applicable":6,"points_already_confirmed":0,"points_not_reached":null}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
+		{"six explicit zeros with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":0,"check_requests":0,"points_checked":0,"points_not_applicable":0,"points_already_confirmed":0,"points_not_reached":0}}`), dastcheck.ActivityRecorded, "", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,6 +48,9 @@ func TestStoredActiveActivity(t *testing.T) {
 			}
 			if got.Status != tc.status || got.Reason != tc.reason || got.Requests != tc.requests {
 				t.Fatalf("got %+v, want status=%q reason=%q requests=%d", got, tc.status, tc.reason, tc.requests)
+			}
+			if (got.Accounting != nil) != (tc.status == dastcheck.ActivityRecorded) {
+				t.Fatalf("accounting=%+v; want it only on a recorded activity", got.Accounting)
 			}
 		})
 	}
