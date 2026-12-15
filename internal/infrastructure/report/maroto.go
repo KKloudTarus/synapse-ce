@@ -249,13 +249,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 		// Evidence integrity – the chain-of-custody attestation.
 		section(m, "Evidence integrity")
-		status := "VERIFIED – evidence chain intact"
-		if insight.EvidenceCount == 0 {
-			status = "no evidence recorded"
-		} else if !insight.EvidenceIntact {
-			status = "FAILED – evidence chain broken"
-		}
-		m.AddRow(5, text.NewCol(12, status, props.Text{Size: 9, Style: fontstyle.Bold}))
+		m.AddRow(5, text.NewCol(12, evidenceStatus(insight), props.Text{Size: 9, Style: fontstyle.Bold}))
 		if insight.EvidenceHead != "" {
 			m.AddRow(5, text.NewCol(12, "Chain head (sha256): "+insight.EvidenceHead, props.Text{Size: 8, Color: gray()}))
 		}
@@ -499,4 +493,17 @@ func nonEmpty(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+// evidenceStatus states the stored custody verdict. A failed verdict is reported as FAILED at
+// every record count, so a broken or unverified empty ledger never reads as "no evidence".
+func evidenceStatus(insight ports.ReportInsight) string {
+	switch {
+	case !insight.EvidenceIntact:
+		return "FAILED – evidence chain broken"
+	case insight.EvidenceCount == 0:
+		return "no evidence recorded"
+	default:
+		return "VERIFIED – evidence chain intact"
+	}
 }
