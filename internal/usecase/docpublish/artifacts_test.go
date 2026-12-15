@@ -270,9 +270,19 @@ func TestArtifactBuilderProjectsStoredClosureResultsIntoPDF(t *testing.T) {
 	}
 }
 
+// TestArtifactBuilderBlocksBrokenClosureAndQualityEvidenceChains pins the stored verdict as the
+// gate for both project documents at every record count: a failed verdict blocks with one record
+// and with none, and so does an insight whose provider never verified the chain.
 func TestArtifactBuilderBlocksBrokenClosureAndQualityEvidenceChains(t *testing.T) {
 	tenant := shared.ID("tenant-a")
-	broken := ports.ReportInsight{EvidenceCount: 1, EvidenceIntact: false, EvidenceHead: strings.Repeat("c", 64)}
+	verdicts := []struct {
+		name    string
+		insight ports.ReportInsight
+	}{
+		{name: "failed verdict, one record", insight: ports.ReportInsight{EvidenceCount: 1, EvidenceIntact: false, EvidenceHead: strings.Repeat("c", 64)}},
+		{name: "failed verdict, zero records", insight: ports.ReportInsight{EvidenceIntact: false}},
+		{name: "verification never run", insight: ports.ReportInsight{}},
+	}
 	for _, test := range []struct {
 		name   string
 		target document.Target
@@ -280,14 +290,16 @@ func TestArtifactBuilderBlocksBrokenClosureAndQualityEvidenceChains(t *testing.T
 		{name: "closure", target: documentTarget(document.AssessmentClosureReport, AssessmentClosureSourceRef("cycle-a"), document.Project, "project-a")},
 		{name: "quality", target: documentTarget(document.ProjectQualitySummary, ProjectQualitySourceRef("project-a"), document.Project, "project-a")},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			builder := newArtifactBuilder(t, ports.ReportInsight{EvidenceCount: 1, EvidenceIntact: true, EvidenceHead: strings.Repeat("a", 64)})
-			builder.SetEvidenceIntegrityProvider(artifactInsights{insight: broken})
-			_, err := builder.BuildDocumentArtifact(context.Background(), tenant, test.target)
-			if !errors.Is(err, shared.ErrValidation) {
-				t.Fatalf("broken evidence chain must block artifact, got %v", err)
-			}
-		})
+		for _, verdict := range verdicts {
+			t.Run(test.name+"/"+verdict.name, func(t *testing.T) {
+				builder := newArtifactBuilder(t, ports.ReportInsight{EvidenceCount: 1, EvidenceIntact: true, EvidenceHead: strings.Repeat("a", 64)})
+				builder.SetEvidenceIntegrityProvider(artifactInsights{insight: verdict.insight})
+				_, err := builder.BuildDocumentArtifact(context.Background(), tenant, test.target)
+				if !errors.Is(err, shared.ErrValidation) {
+					t.Fatalf("unverified evidence chain must block artifact, got %v", err)
+				}
+			})
+		}
 	}
 }
 

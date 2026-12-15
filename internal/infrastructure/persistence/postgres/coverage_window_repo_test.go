@@ -15,6 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sensorstate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/coveragewindow"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -257,6 +258,7 @@ func coverageWindowPostgresFixture(t *testing.T) (*pgxpool.Pool, context.Context
 			query     string
 			args      []any
 		}{
+			{"coverage carry", `DELETE FROM coverage_carry_progress WHERE tenant_id=$1`, []any{tenant}},
 			{"coverage windows", `DELETE FROM coverage_windows WHERE tenant_id=$1`, []any{tenant}},
 			{"sensor states", `DELETE FROM sensor_state_history WHERE tenant_id=$1`, []any{tenant}},
 			{"fleet assets", `DELETE FROM fleet_assets WHERE tenant_id=$1`, []any{tenant}},
@@ -287,4 +289,95 @@ func postgresCoverageWindow(at time.Time, agentID, assetID shared.ID) sensorstat
 	window.Vector = sensorstate.BuildCoverageVector(window)
 	window.Revision = sensorstate.RevisionFor(window)
 	return window
+}
+
+type coverageClock struct{ at time.Time }
+
+func (c coverageClock) Now() time.Time { return c.at }
+
+func TestCoverageWindowRepositoryRestartsSensorCarry(t *testing.T) {
+	pool, ctx, _, other, agent, asset := coverageWindowPostgresFixture(t)
+	start := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
+	const interval = coveragewindow.DefaultInterval
+	states := mustNewSensorStateRepository(t, pool)
+	transport := mustNewTelemetryTransportRepository(t, pool)
+	windows := mustNewCoverageWindowRepository(t, pool)
+	clock := coverageClock{at: start.Add(time.Hour)}
+	create := func() *coveragewindow.Service {
+		t.Helper()
+		svc, err := coveragewindow.NewService(states, transport, transport, mustNewCoverageWindowRepository(t, pool), clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+	original := coveragewindow.ComposeRequest{AgentID: agent, AssetID: asset, HostID: "host-1", Since: start, Until: start.Add(interval)}
+	appendState := func(id shared.ID, at time.Time, state detection.ClassState, reason string) {
+		t.Helper()
+		o := sensorstate.Observation{ReportID: id, AgentID: agent, AssetID: asset, HostID: original.HostID, Kind: sensorstate.RecordSensorState,
+			ObservedAt: at, RecordedAt: clock.Now(), SchemaVersion: 1, PayloadDigest: strings.Repeat("a", 64), SignedContentDigest: strings.Repeat("b", 64),
+			States: []detection.ClassCoverage{{Class: detection.ClassProcess, HostID: original.HostID, AgentID: agent, State: state, Reason: reason, Since: at}}}
+		if err := states.AppendSensorState(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendState("initial", start.Add(-interval), detection.StateActive, "")
+	svc := create()
+	for _, n := range []int{0, 1, 3} {
+		q := original
+		q.Since = start.Add(time.Duration(n) * interval)
+		q.Until = q.Since.Add(interval)
+		if _, err := svc.Compose(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendState("late", start, detection.StateFailed, "offline")
+	req := ports.CoverageReconcileRequest{AgentID: agent, AssetID: asset, HostID: original.HostID, SensorReportID: "late", Since: start, Until: start}
+	// Abort after staging both writes. The first real retry must still start
+	// at the origin with no additional window or completed cursor visible.
+	err := windows.WithCoverageHost(ctx, req.HostID, func(ctx context.Context, tx ports.CoverageComposition) error {
+		abandoned := postgresCoverageWindow(start.Add(10*interval), agent, asset)
+		if _, err := tx.AppendCoverageWindow(ctx, abandoned); err != nil {
+			return err
+		}
+		progress := ports.CoverageCarryProgress{Through: start, Complete: true}
+		if err := tx.SaveCoverageCarryProgress(ctx, req.SensorReportID, interval, progress); err != nil {
+			return err
+		}
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupt coverage page: %v", err)
+	}
+	for i := range 4 {
+		r, err := coveragewindow.NewReconciler(create(), interval, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.ReconcileCoverage(ctx, req)
+		if (i < 2 && !errors.Is(err, shared.ErrSaturated)) || (i >= 2 && err != nil) {
+			t.Fatalf("page %d: %v", i, err)
+		}
+		rows, err := windows.ListCoverageWindows(ctx, ports.CoverageWindowQuery{})
+		if err != nil || len(rows) != min(4+i, 6) {
+			t.Fatalf("page %d revisions %d: %v", i, len(rows), err)
+		}
+	}
+	for _, n := range []int{0, 1, 3} {
+		at := start.Add(time.Duration(n) * interval)
+		query := ports.CoverageWindowQuery{Since: at, Until: at.Add(interval)}
+		rows, err := windows.ListCoverageWindowsBounded(ctx, query, 2)
+		if err != nil || len(rows) != 2 || rows[0].Vector.Process != 0 || rows[1].Vector.Process != 100 || !rows[0].CreatedAt.After(rows[1].CreatedAt) {
+			t.Fatalf("window %d: %+v, %v", n, rows, err)
+		}
+	}
+	if err := windows.WithCoverageHost(shared.WithTenant(ctx, other), req.HostID, func(ctx context.Context, tx ports.CoverageComposition) error {
+		progress, err := tx.CoverageCarryProgress(ctx, req.SensorReportID, interval)
+		if progress.Complete || !progress.Through.IsZero() {
+			t.Fatal("foreign carry cursor visible")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

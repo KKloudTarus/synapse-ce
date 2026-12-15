@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -136,20 +137,30 @@ func userPromptWithEvidence(f finding.Finding, snippet string, evidence []ports.
 	return b.String()
 }
 
+// writeFindingPrompt serializes the finding text that leaves the process for a model provider. The
+// title, detail and source excerpt all pass through the shared redaction policy first, so a link
+// carrying credentials in its userinfo reaches the provider as scheme://***@host while the rest of
+// the text is kept. Redaction runs before clipping, so a cut can never leave a partial credential
+// that the policy no longer recognizes. The finding itself is a value copy and is never modified.
 func writeFindingPrompt(b *strings.Builder, f finding.Finding, snippet string) {
 	fmt.Fprintf(b, "Finding kind: %s\n", f.Kind)
 	fmt.Fprintf(b, "Severity: %s\n", f.Severity)
 	if f.CWE != "" {
 		fmt.Fprintf(b, "CWE: %s\n", f.CWE)
 	}
-	fmt.Fprintf(b, "Title: %s\n", f.Title)
+	fmt.Fprintf(b, "Title: %s\n", redactAdvisoryText(f.Title))
 	if d := strings.TrimSpace(f.Description); d != "" {
-		fmt.Fprintf(b, "Detail:\n%s\n", clip(d, 1600))
+		fmt.Fprintf(b, "Detail:\n%s\n", clip(redactAdvisoryText(d), 1600))
 	}
 	if strings.TrimSpace(snippet) != "" {
-		fmt.Fprintf(b, "\nSource context:\n%s\n", clip(snippet, 2400))
+		fmt.Fprintf(b, "\nSource context:\n%s\n", clip(redactAdvisoryText(snippet), 2400))
 	}
 }
+
+// redactAdvisoryText applies the shared redaction policy (the one MCP finding text uses) to text
+// bound for an advisory request. No per-run secrets are known here, so only the policy's
+// pattern-based scrubbing applies.
+func redactAdvisoryText(s string) string { return redact.String(s, nil) }
 
 func clip(s string, n int) string {
 	r := []rune(s)
