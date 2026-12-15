@@ -13,7 +13,7 @@ import (
 // onceFailingAudit records nothing and fails every idempotent delivery with err.
 type onceFailingAudit struct{ err error }
 
-func (a onceFailingAudit) Record(context.Context, ports.AuditEntry) error { return nil }
+func (a onceFailingAudit) Record(context.Context, ports.AuditEntry) error     { return nil }
 func (a onceFailingAudit) RecordOnce(context.Context, ports.AuditEntry) error { return a.err }
 
 // The proposal and its pending audit entry are saved before the audit is delivered. A delivery
