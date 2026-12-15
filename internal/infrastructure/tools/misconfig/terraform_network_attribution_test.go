@@ -312,6 +312,8 @@ resource "aws_security_group_rule" "web" {
 
 // The direct attribution counts and the reviewer view use the same denominator: every open-network
 // finding carries an attribution, and exactly those with a supported literal single port carry a service.
+// Each finding is checked against its own expected rule, resource, address family and service, so two
+// findings that swap labels fail even though the totals stay the same.
 func TestTerraformOpenNetworkAttributionEveryFindingAttributed(t *testing.T) {
 	fs := scan(t, map[string]string{"net.tf": `resource "aws_security_group" "a" {
   ingress {
@@ -329,17 +331,71 @@ func TestTerraformOpenNetworkAttributionEveryFindingAttributed(t *testing.T) {
   }
 }
 `})
+	type label struct {
+		rule        string
+		resource    string
+		attribution string
+		ssh         bool
+	}
+	want := map[int]label{
+		6: {
+			rule:        "terraform-open-cidr",
+			resource:    "Terraform aws_security_group.a, ingress block at line 2",
+			attribution: " Attribution: address family IPv4 (0.0.0.0/0); allows tcp port 22; service: SSH.",
+			ssh:         true,
+		},
+		7: {
+			rule:        "terraform-open-cidr",
+			resource:    "Terraform aws_security_group.a, ingress block at line 2",
+			attribution: " Attribution: address family IPv6 (::/0); allows tcp port 22; service: SSH.",
+			ssh:         true,
+		},
+		13: {
+			rule:        "terraform-open-egress",
+			resource:    "Terraform aws_security_group.a, egress block at line 9",
+			attribution: " Attribution: address family IPv4 (0.0.0.0/0); allows all protocols and ports; service: unclassified: every protocol and port is allowed, which is generic network exposure rather than one service.",
+		},
+	}
+
+	seen := map[int]bool{}
 	var open, attributed, labeled int
 	for _, f := range fs {
 		switch f.RuleID {
 		case "terraform-open-cidr", "terraform-open-egress":
-			open++
-			if strings.HasPrefix(f.Resource, "Terraform aws_security_group.a, ") && strings.Contains(f.Description, " Attribution: address family ") {
-				attributed++
-			}
-			if strings.Contains(f.Description, "service: SSH.") {
-				labeled++
-			}
+		default:
+			continue
+		}
+		open++
+		w, ok := want[f.Line]
+		if !ok {
+			t.Errorf("unexpected open-network finding at line %d: %+v", f.Line, f)
+			continue
+		}
+		if seen[f.Line] {
+			t.Errorf("line %d reported twice", f.Line)
+		}
+		seen[f.Line] = true
+		if f.RuleID != w.rule {
+			t.Errorf("line %d: RuleID = %q, want %q", f.Line, f.RuleID, w.rule)
+		}
+		if f.Resource != w.resource {
+			t.Errorf("line %d: Resource = %q, want %q", f.Line, f.Resource, w.resource)
+		}
+		if strings.HasSuffix(f.Description, w.attribution) {
+			attributed++
+		} else {
+			t.Errorf("line %d: description does not end with %q:\n%s", f.Line, w.attribution, f.Description)
+		}
+		if got := strings.Contains(f.Description, "service: SSH."); got != w.ssh {
+			t.Errorf("line %d: SSH label = %v, want %v:\n%s", f.Line, got, w.ssh, f.Description)
+		}
+		if strings.Contains(f.Description, "service: SSH.") {
+			labeled++
+		}
+	}
+	for line := range want {
+		if !seen[line] {
+			t.Errorf("no open-network finding at line %d", line)
 		}
 	}
 	if open != 3 || attributed != open || labeled != 2 {
