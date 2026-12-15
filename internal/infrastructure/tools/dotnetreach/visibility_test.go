@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"sort"
+	"strconv"
 	"testing"
 )
 
@@ -29,6 +30,15 @@ type fxType struct {
 // nestedRows overrides the NestedClass rows (1-based TypeDef indexes) when non-nil, for malformed metadata.
 func visibilityMetadata(t *testing.T, types []fxType, order []int, nestedRows [][2]uint16, extraStrings ...string) []byte {
 	t.Helper()
+	return visibilityMetadataWithRefs(t, types, order, nestedRows, nil, extraStrings...)
+}
+
+// fxTypeRef is one TypeRef row: a referenced type's name and namespace.
+type fxTypeRef struct{ name, ns string }
+
+// visibilityMetadataWithRefs is visibilityMetadata plus a TypeRef table holding typeRefs.
+func visibilityMetadataWithRefs(t *testing.T, types []fxType, order []int, nestedRows [][2]uint16, typeRefs []fxTypeRef, extraStrings ...string) []byte {
+	t.Helper()
 	var items []string
 	for _, ty := range types {
 		items = append(items, ty.label)
@@ -36,14 +46,23 @@ func visibilityMetadata(t *testing.T, types []fxType, order []int, nestedRows []
 			items = append(items, ty.ns)
 		}
 	}
+	for _, ref := range typeRefs {
+		items = append(items, ref.name, ref.ns)
+	}
 	items = append(items, extraStrings...)
-	heap, off := stringsHeap(items...)
+	heap, off := stringsHeap(dedupStrings(items)...)
 
 	rowOf := map[string]uint16{} // label -> 1-based TypeDef row in emitted order
 	for pos, idx := range order {
 		rowOf[types[idx].label] = uint16(pos + 1)
 	}
 	rowBytes := make([]byte, 2+2+3*2) // one Module row
+	for _, ref := range typeRefs {
+		row := make([]byte, 6) // ResolutionScope, TypeName, TypeNamespace
+		binary.LittleEndian.PutUint16(row[2:], uint16(off[ref.name]))
+		binary.LittleEndian.PutUint16(row[4:], uint16(off[ref.ns]))
+		rowBytes = append(rowBytes, row...)
+	}
 	for _, idx := range order {
 		ty := types[idx]
 		row := make([]byte, 14)
@@ -70,11 +89,29 @@ func visibilityMetadata(t *testing.T, types []fxType, order []int, nestedRows []
 	}
 	valid := uint64(1)<<tblModule | uint64(1)<<tblTypeDef
 	counts := map[int]uint32{tblModule: 1, tblTypeDef: uint32(len(types))}
+	if len(typeRefs) > 0 {
+		valid |= uint64(1) << tblTypeRef
+		counts[tblTypeRef] = uint32(len(typeRefs))
+	}
 	if len(nestedRows) > 0 {
 		valid |= uint64(1) << tblNestedClass
 		counts[tblNestedClass] = uint32(len(nestedRows))
 	}
 	return assembleMetadata(buildTablesStream(valid, counts, rowBytes), heap)
+}
+
+// dedupStrings drops repeated heap strings so a label shared by a type and a type reference keeps one
+// offset.
+func dedupStrings(items []string) []string {
+	seen := map[string]bool{}
+	out := items[:0:0]
+	for _, item := range items {
+		if !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func identityOrder(n int) []int {
@@ -101,9 +138,11 @@ func TestNamespaceAttributionFollowsEffectiveVisibility(t *testing.T) {
 		included map[string]NamespaceReason
 		omitted  map[string]NamespaceReason
 	}
+	ivt := []fxTypeRef{{name: "InternalsVisibleToAttribute", ns: "System.Runtime.CompilerServices"}}
 	cases := []struct {
 		name  string
 		types []fxType
+		refs  []fxTypeRef
 		extra []string
 		want  want
 	}{
@@ -184,14 +223,52 @@ func TestNamespaceAttributionFollowsEffectiveVisibility(t *testing.T) {
 				{label: "Api", ns: "Acme.Core", vis: visPublic},
 				{label: "Impl", ns: "Acme.Core.Impl", vis: visNotPublicTest},
 			},
+			refs: ivt,
+			want: want{included: map[string]NamespaceReason{"acme.core": ReasonVisibleType, "acme.core.impl": ReasonFriendAssembly}},
+		},
+		{
+			// An internal type whose name only ends in the attribute's name is not a friend declaration.
+			name: "a type name ending in InternalsVisibleToAttribute is not a friend declaration",
+			types: []fxType{
+				{label: "Api", ns: "Acme.Core", vis: visPublic},
+				{label: "CustomInternalsVisibleToAttribute", ns: "Acme.Core.Impl", vis: visNotPublicTest},
+			},
+			want: want{
+				included: map[string]NamespaceReason{"acme.core": ReasonVisibleType},
+				omitted:  map[string]NamespaceReason{"acme.core.impl": ReasonNonPublicOnly},
+			},
+		},
+		{
+			// The bare name in the string heap, with no TypeRef or TypeDef naming it, is not a reference.
+			name: "the attribute name alone in the string heap is not a friend declaration",
+			types: []fxType{
+				{label: "Api", ns: "Acme.Core", vis: visPublic},
+				{label: "Impl", ns: "Acme.Core.Impl", vis: visNotPublicTest},
+			},
 			extra: []string{"InternalsVisibleToAttribute"},
-			want:  want{included: map[string]NamespaceReason{"acme.core": ReasonVisibleType, "acme.core.impl": ReasonFriendAssembly}},
+			want: want{
+				included: map[string]NamespaceReason{"acme.core": ReasonVisibleType},
+				omitted:  map[string]NamespaceReason{"acme.core.impl": ReasonNonPublicOnly},
+			},
+		},
+		{
+			// The right name in another namespace is a different type.
+			name: "InternalsVisibleToAttribute outside System.Runtime.CompilerServices is not a friend declaration",
+			types: []fxType{
+				{label: "Api", ns: "Acme.Core", vis: visPublic},
+				{label: "Impl", ns: "Acme.Core.Impl", vis: visNotPublicTest},
+			},
+			refs: []fxTypeRef{{name: "InternalsVisibleToAttribute", ns: "Acme.Polyfills"}},
+			want: want{
+				included: map[string]NamespaceReason{"acme.core": ReasonVisibleType},
+				omitted:  map[string]NamespaceReason{"acme.core.impl": ReasonNonPublicOnly},
+			},
 		},
 	}
 	for _, tc := range cases {
 		for orderName, order := range map[string][]int{"declared": identityOrder(len(tc.types)), "reversed": reversedOrder(len(tc.types))} {
 			t.Run(tc.name+"/"+orderName, func(t *testing.T) {
-				attr, err := metadataAttribution(visibilityMetadata(t, tc.types, order, nil, tc.extra...))
+				attr, err := metadataAttribution(visibilityMetadataWithRefs(t, tc.types, order, nil, tc.refs, tc.extra...))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -365,5 +442,45 @@ func TestTableLayoutLocatesNestedClassAfterEveryTable(t *testing.T) {
 	}
 	if got != sum {
 		t.Fatalf("NestedClass offset = %d, want %d", got, sum)
+	}
+}
+
+// TestNamespaceAttributionResolvesDeepNestingChain checks a long enclosing chain resolves every row to
+// its top-level type: the innermost type's namespace comes from the outermost type, and visibility
+// follows the whole chain.
+func TestNamespaceAttributionResolvesDeepNestingChain(t *testing.T) {
+	const depth = 4000
+	types := []fxType{{label: "Root", ns: "Acme.Deep", vis: visPublic}}
+	for i := 1; i < depth; i++ {
+		types = append(types, fxType{label: "N" + strconv.Itoa(i), vis: visNestedPublic, parent: types[i-1].label})
+	}
+	types = append(types, fxType{label: "Leaf", ns: "Acme.Leaf", vis: visNestedAssemblyTest, parent: types[depth-1].label})
+	for orderName, order := range map[string][]int{"declared": identityOrder(len(types)), "reversed": reversedOrder(len(types))} {
+		t.Run(orderName, func(t *testing.T) {
+			attr, err := metadataAttribution(visibilityMetadata(t, types, order, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !attr.Complete {
+				t.Fatalf("want a complete reading, got incomplete: %s", attr.Incomplete)
+			}
+			wantIncluded := map[string]NamespaceReason{"acme.deep": ReasonVisibleType}
+			wantOmitted := map[string]NamespaceReason{"acme.leaf": ReasonNonPublicOnly}
+			if !reflect.DeepEqual(attr.Included, wantIncluded) || !reflect.DeepEqual(attr.Omitted, wantOmitted) {
+				t.Fatalf("included = %v omitted = %v; want %v and %v", attr.Included, attr.Omitted, wantIncluded, wantOmitted)
+			}
+		})
+	}
+}
+
+func TestRootTypesReportsCycle(t *testing.T) {
+	types := []typeDef{{visibility: visNestedPublic, enclosing: 2}, {visibility: visNestedPublic, enclosing: 1}}
+	if _, ok := rootTypes(types); ok {
+		t.Fatal("rootTypes accepted an enclosing cycle")
+	}
+	chain := []typeDef{{visibility: visPublic}, {visibility: visNestedPublic, enclosing: 1}, {visibility: visNestedPublic, enclosing: 2}}
+	roots, ok := rootTypes(chain)
+	if !ok || !reflect.DeepEqual(roots, []int{0, 0, 0}) {
+		t.Fatalf("rootTypes(chain) = %v, %v; want [0 0 0], true", roots, ok)
 	}
 }

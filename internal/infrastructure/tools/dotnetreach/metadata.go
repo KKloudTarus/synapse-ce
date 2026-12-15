@@ -112,8 +112,9 @@ const (
 	// ReasonVisibleType: a type reachable from another assembly declares the namespace (a public top-level
 	// type, or a public or protected nested type whose whole enclosing chain is reachable).
 	ReasonVisibleType NamespaceReason = "visible_type"
-	// ReasonFriendAssembly: only nonpublic types declare the namespace, but the assembly references
-	// InternalsVisibleToAttribute, so a friend assembly may reference them. The namespace stays attributed.
+	// ReasonFriendAssembly: only nonpublic types declare the namespace, but the assembly references or
+	// defines System.Runtime.CompilerServices.InternalsVisibleToAttribute, so a friend assembly may
+	// reference them. The namespace stays attributed.
 	ReasonFriendAssembly NamespaceReason = "friend_assembly_nonpublic_type"
 	// ReasonNonPublicOnly: only types no other assembly can reference declare the namespace, so it is omitted.
 	ReasonNonPublicOnly NamespaceReason = "nonpublic_types_only"
@@ -425,6 +426,7 @@ func (l tableLayout) tableOffset(dataStart, id int) (int64, bool) {
 // typeDef is one TypeDef row reduced to what namespace attribution needs.
 type typeDef struct {
 	visibility uint32
+	name       uint32 // #Strings index of the type name
 	namespace  uint32 // #Strings index; 0 is the global namespace
 	enclosing  uint32 // 1-based TypeDef row of the enclosing type, 0 when top-level
 }
@@ -489,8 +491,9 @@ func typeDefAttribution(tables, strHeap []byte) (NamespaceAttribution, error) {
 			return NamespaceAttribution{}, fmt.Errorf("%w: TypeDef row out of range", shared.ErrValidation)
 		}
 		flags, _ := le32(tables, int(rowStart)) // TypeAttributes: bits 0-2 are the visibility mask
+		nameIdx, _ := heapIndex(tables, int(rowStart)+4, layout.strIdx)
 		idx, _ := heapIndex(tables, int(rowStart)+nsOffsetInRow, layout.strIdx)
-		types[r] = typeDef{visibility: flags & typeVisibilityMask, namespace: idx}
+		types[r] = typeDef{visibility: flags & typeVisibilityMask, name: nameIdx, namespace: idx}
 	}
 
 	reason, err := readNestedClasses(tables, pos, layout, types)
@@ -501,18 +504,23 @@ func typeDefAttribution(tables, strHeap []byte) (NamespaceAttribution, error) {
 		return incompleteAttribution(reason), nil
 	}
 
-	// InternalsVisibleToAttribute lets named friend assemblies reference nonpublic types. Its TypeRef name
-	// sits in the #Strings heap; when the name is present at all, nonpublic namespaces stay attributed,
-	// because the scanned project may be one of those friends.
-	friends := bytes.Contains(strHeap, []byte("InternalsVisibleToAttribute\x00"))
+	// InternalsVisibleToAttribute lets named friend assemblies reference nonpublic types. When the
+	// assembly references or defines that exact type, nonpublic namespaces stay attributed, because the
+	// scanned project may be one of those friends. A type whose name merely ends in the same text is not
+	// the attribute.
+	friends, err := referencesInternalsVisibleTo(tables, strHeap, pos, layout, types)
+	if err != nil {
+		return NamespaceAttribution{}, err
+	}
 
+	roots, ok := rootTypes(types)
+	if !ok {
+		return incompleteAttribution("TypeDef nesting forms a cycle"), nil
+	}
 	visible := make([]int8, len(types)) // 0 unknown, 1 visible, -1 not visible
 	attr := NamespaceAttribution{Included: map[string]NamespaceReason{}, Omitted: map[string]NamespaceReason{}, Complete: true}
 	for r := range types {
-		root, ok := rootType(types, r)
-		if !ok {
-			return incompleteAttribution("TypeDef nesting forms a cycle"), nil
-		}
+		root := roots[r]
 		isVisible := effectivelyVisible(types, r, visible)
 		nsIdx := types[r].namespace
 		if nsIdx == 0 {
@@ -591,15 +599,93 @@ func readNestedClasses(tables []byte, dataStart int, layout tableLayout, types [
 	return "", nil
 }
 
-// rootType follows the enclosing chain of row r to its top-level type. It reports false on a cycle.
-func rootType(types []typeDef, r int) (int, bool) {
-	for steps := 0; steps <= len(types); steps++ {
-		if types[r].enclosing == 0 {
-			return r, true
-		}
-		r = int(types[r].enclosing) - 1
+// rootTypes resolves every row's top-level type in one pass. Each row is walked once: a walk stops at
+// the first row whose root is already known, and every row on the walked chain takes that root, so n
+// nested rows cost O(n) in total. It reports false when the enclosing chain forms a cycle.
+func rootTypes(types []typeDef) ([]int, bool) {
+	roots := make([]int, len(types))
+	for i := range roots {
+		roots[i] = -1
 	}
-	return 0, false
+	onPath := make([]bool, len(types))
+	var path []int
+	for r := range types {
+		if roots[r] >= 0 {
+			continue
+		}
+		path = path[:0]
+		root := -1
+		for cur := r; ; {
+			if roots[cur] >= 0 {
+				root = roots[cur]
+				break
+			}
+			if onPath[cur] {
+				return nil, false
+			}
+			onPath[cur] = true
+			path = append(path, cur)
+			if types[cur].enclosing == 0 {
+				root = cur
+				break
+			}
+			cur = int(types[cur].enclosing) - 1
+		}
+		for _, p := range path {
+			roots[p] = root
+			onPath[p] = false
+		}
+	}
+	return roots, true
+}
+
+const (
+	internalsVisibleToName      = "InternalsVisibleToAttribute"
+	internalsVisibleToNamespace = "System.Runtime.CompilerServices"
+)
+
+// referencesInternalsVisibleTo reports whether a TypeRef row names, or a TypeDef row defines,
+// System.Runtime.CompilerServices.InternalsVisibleToAttribute by exact name and namespace. The C#
+// compiler binds the attribute by its full name, so either form can carry a friend declaration.
+func referencesInternalsVisibleTo(tables, strHeap []byte, dataStart int, layout tableLayout, types []typeDef) (bool, error) {
+	isAttribute := func(nameIdx, nsIdx uint32) (bool, error) {
+		name, ok := heapString(strHeap, nameIdx)
+		if !ok {
+			return false, fmt.Errorf("%w: type name string out of range", shared.ErrValidation)
+		}
+		if name != internalsVisibleToName {
+			return false, nil
+		}
+		ns, ok := heapString(strHeap, nsIdx)
+		if !ok {
+			return false, fmt.Errorf("%w: type namespace string out of range", shared.ErrValidation)
+		}
+		return ns == internalsVisibleToNamespace, nil
+	}
+	if count := layout.rows[tblTypeRef]; count > 0 {
+		start, _ := layout.tableOffset(dataStart, tblTypeRef) // only Module precedes TypeRef
+		rowSize := layout.rowSize(tblTypeRef)
+		nameOff := layout.coded(2, tblModule, tblModuleRef, tblAssemblyRef, tblTypeRef)
+		for r := uint32(0); r < count; r++ {
+			rowStart := start + int64(r)*int64(rowSize)
+			if rowStart+int64(rowSize) > int64(len(tables)) {
+				return false, fmt.Errorf("%w: TypeRef row out of range", shared.ErrValidation)
+			}
+			nameIdx, _ := heapIndex(tables, int(rowStart)+nameOff, layout.strIdx)
+			nsIdx, _ := heapIndex(tables, int(rowStart)+nameOff+layout.strIdx, layout.strIdx)
+			match, err := isAttribute(nameIdx, nsIdx)
+			if err != nil || match {
+				return match, err
+			}
+		}
+	}
+	for _, t := range types {
+		match, err := isAttribute(t.name, t.namespace)
+		if err != nil || match {
+			return match, err
+		}
+	}
+	return false, nil
 }
 
 // effectivelyVisible reports whether another assembly can reference row r: a public top-level type, or a

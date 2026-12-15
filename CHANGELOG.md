@@ -48,8 +48,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   embedded copy of a third-party utility, tied the package to an unrelated namespace and made it look
   reachable whenever source used that namespace. A namespace now counts only when a public top-level
   type, or a public or protected nested type whose whole enclosing chain is visible, declares it. An
-  assembly that references `InternalsVisibleToAttribute` keeps its nonpublic namespaces, because the
-  scanned project may be a friend assembly. Missing or inconsistent nesting metadata makes the reading
+  assembly that references or defines `System.Runtime.CompilerServices.InternalsVisibleToAttribute`
+  by exact name keeps its nonpublic namespaces, because the scanned project may be a friend assembly. Missing or inconsistent nesting metadata makes the reading
   incomplete, so the package is never concluded unreachable from it.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
