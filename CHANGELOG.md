@@ -65,8 +65,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
   a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
   (`scan` also before connecting to the database). A
-  scoped run cannot count a whole-codebase metric, so a passed `total_critical` condition under
-  `--new-code-only` has no verdict (exit `3`) and a failed one still exits `1`.
+  scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
+  whose verdict findings outside the change could still change has no verdict (exit `3`): a passed
+  `total_critical <= 0`, for example. A failed `total_critical <= 0` still exits `1`, and `total_critical >= 0`
+  passes at any count.
 
 - **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
   static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
