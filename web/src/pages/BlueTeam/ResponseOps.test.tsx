@@ -204,6 +204,34 @@ describe('ResponseOps', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(halted)
   })
 
+  it('clears a conflict explanation once a later action on that record succeeds', async () => {
+    const processId = `pe_${'c'.repeat(32)}`
+    const fingerprint = { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId }
+    let state: 'applied' | 'reverted' = 'applied'
+    const record = (): ResponseRecord => ({ id: 'r-4', kind: 'stop_process', target: processId, state, approvalState: 'approved', targetKind: 'process', fingerprint })
+    vi.mocked(api.listResponses).mockImplementation(async (s) => s === state ? [record()] : [])
+    vi.mocked(api.listEngagements).mockResolvedValue([])
+    const { ApiError } = await import('../../lib/api')
+    const blocked = 'Reversal blocked by halt'
+    vi.mocked(api.revertResponse)
+      .mockImplementationOnce(async () => { throw new ApiError(409, blocked) })
+      .mockImplementationOnce(async () => { state = 'reverted'; return record() })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<ResponseOps />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revert' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(blocked)
+    // Each load reads five state lists; the 409 triggers a second load, which must keep the note.
+    await waitFor(() => expect(vi.mocked(api.listResponses).mock.calls.length).toBeGreaterThanOrEqual(10))
+    expect(screen.getByRole('alert')).toHaveTextContent(blocked)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revert' }))
+    await waitFor(() => expect(screen.getByText('reverted', { selector: 'td' })).toBeInTheDocument())
+    expect(screen.queryByText(blocked)).not.toBeInTheDocument()
+    expect(api.revertResponse).toHaveBeenCalledTimes(2)
+    vi.restoreAllMocks()
+  })
+
   it('allows a reviewer to resume a requested reversal and surfaces a refused decision', async () => {
     const processId = `pe_${'e'.repeat(32)}`
     vi.mocked(api.listResponses).mockImplementation(async (state) => state === 'applied' ? [{ id: 'r-2', kind: 'stop_process', target: processId, state: 'applied', targetKind: 'process', approvalState: 'pending', reversalRequestedBy: 'alice', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }] : [])

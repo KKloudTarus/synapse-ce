@@ -247,9 +247,15 @@ function PlanApply({ onApplied }: { onApplied: () => void }) {
 function ResponseList({ records, loadError, onChanged }: { records: ResponseRecord[] | null | undefined; loadError: string | null; onChanged: () => void }) {
   const [filter, setFilter] = useState<string>('all')
   // A 409 means the stored action moved (for example a response halt cancelled it). The row reloads
-  // into its durable state, which removes its controls, so the server's explanation is kept here.
-  const [conflict, setConflict] = useState<string | null>(null)
-  const onConflict = (message: string) => { setConflict(message); onChanged() }
+  // into its durable state, which removes its controls, so the server's explanation is kept here
+  // through that reload. It belongs to one record: a later action on that record that succeeds
+  // clears it, and a conflict on another record replaces it.
+  const [conflict, setConflict] = useState<{ recordId: string; message: string } | null>(null)
+  const onConflict = (recordId: string, message: string) => { setConflict({ recordId, message }); onChanged() }
+  const onSucceeded = (recordId: string) => {
+    setConflict((current) => (current?.recordId === recordId ? null : current))
+    onChanged()
+  }
   const states = useMemo(() => ['all', 'pending', 'applied', 'reverted', 'cancelled', 'violation'], [])
   const visible = (records ?? []).filter((r) => filter === 'all' || r.state === filter)
 
@@ -270,7 +276,7 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
       bodyClass="p-0"
     >
       {loadError && <div className="p-4"><ErrorState message={loadError} /></div>}
-      {conflict && <p role="alert" className="border-b border-secondary px-4 py-3 text-sm text-error-primary">{conflict}</p>}
+      {conflict && <p role="alert" className="border-b border-secondary px-4 py-3 text-sm text-error-primary">{conflict.message}</p>}
       {records === undefined && <div className="p-6"><Spinner label="Loading responses…" /></div>}
       {records && visible.length === 0 && !loadError && (
         <div className="p-6"><EmptyState icon={ShieldTick} title="No response actions" hint="Plan and apply one above." /></div>
@@ -299,8 +305,8 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
                   <td className="px-3 py-2.5 text-xs text-tertiary">{r.approver || '—'}{r.submittedBy && <div>Submitted by {r.submittedBy}</div>}</td>
                   <td className="px-3 py-2.5 font-mono text-xs text-tertiary" title={r.evidenceId}>{r.evidenceId || '—'}</td>
                   <td className="px-4 py-2.5 text-right">
-                    {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={onChanged} onConflict={onConflict} />}
-                    {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={onChanged} onConflict={onConflict} />}
+                    {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
+                    {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
                   </td>
                 </tr>
               ))}
