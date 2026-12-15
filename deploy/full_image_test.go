@@ -194,6 +194,42 @@ func TestIACRenderTakesArchFromTheStage(t *testing.T) {
 	}
 }
 
+// TestIACRenderArchScriptIsLF pins the build-context bytes of iac-render-arch.sh. The iac-render stage runs
+// it with sh, and a checkout that converts it to CRLF fails there with "set: Illegal option -". The
+// .gitattributes rule keeps a CRLF checkout from rewriting it, and the bytes are checked on every
+// platform, Windows included, where the conversion would happen.
+func TestIACRenderArchScriptIsLF(t *testing.T) {
+	attrs, err := os.ReadFile(filepath.Join("..", ".gitattributes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := false
+	for _, line := range strings.Split(string(attrs), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "deploy/iac-render-arch.sh" {
+			continue
+		}
+		for _, attr := range fields[1:] {
+			if attr == "eol=lf" {
+				pinned = true
+			}
+		}
+	}
+	if !pinned {
+		t.Error(".gitattributes must pin deploy/iac-render-arch.sh to eol=lf")
+	}
+	script, err := os.ReadFile("iac-render-arch.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(script), "\r") {
+		t.Error("iac-render-arch.sh contains a carriage return; sh in the iac-render stage rejects it")
+	}
+	if !strings.HasPrefix(string(script), "#!/bin/sh\n") {
+		t.Errorf("iac-render-arch.sh must start with an LF-terminated #!/bin/sh line, got %q", strings.SplitN(string(script), "\n", 2)[0])
+	}
+}
+
 // TestIACRenderArchSelection runs iac-render-arch.sh against a stub dpkg for an absent, matching and
 // mismatching TARGETARCH, and for an architecture without pinned checksums.
 func TestIACRenderArchSelection(t *testing.T) {
