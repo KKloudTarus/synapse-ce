@@ -145,11 +145,11 @@ func main() {
 // buildCatalog wires the read-only agent catalog over the given stores and reports whether the
 // propose-only judgment tools are enabled.
 //
-// #640 E: the judgment tools (reachability / sast / critique / threat / ...) are enabled for external
+// The judgment tools (reachability / sast / critique / threat / ...) are enabled for external
 // MCP clients. The MCP path stays propose-only: analysis.Service exposes ONLY Propose (never
 // Verify/Accept), so a client can PROPOSE but a HUMAN must accept; nothing is executed.
 //
-// propose_investigation is NOT on this surface (#1117): it also requires an incident reader, so a
+// propose_investigation is NOT on this surface: it also requires an incident reader, so a
 // hypothesis can only bind to an incident the catalog has read and found inside the engagement.
 // Wiring a reader here would widen the MCP surface, which is a separate decision.
 func buildCatalog(findingRepo ports.FindingRepository, evidenceStore ports.EvidenceStore, auditLog ports.AuditLogger, judgmentStore analysis.Store, clock ports.Clock, ids ports.IDGenerator) (*agenttools.Catalog, bool, error) {

@@ -201,7 +201,7 @@ func readbackDB(t *testing.T) (context.Context, *pgxpool.Pool, *pgxpool.Pool) {
 	return ctx, admin, runtimePool(t, ctx, admin, dsn)
 }
 
-// TestMCPOwnerReadbackAgainstPostgres is the #1938 acceptance: three rounds of list_findings and
+// TestMCPOwnerReadbackAgainstPostgres is the owner-readback acceptance: three rounds of list_findings and
 // list_evidence through the composed service, each reconciled with the stored record, then a
 // standard proposal reconciled with its engagement and sealed evidence.
 func TestMCPOwnerReadbackAgainstPostgres(t *testing.T) {
