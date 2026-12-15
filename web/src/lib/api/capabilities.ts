@@ -40,15 +40,36 @@ const readinessPairs = new Set([
   'none/unknown',
 ])
 
+/** The longest `reason` the published contract allows (`CapabilityReadiness.reason` in api/openapi.yaml). */
+const readinessReasonMax = 200
+
+/**
+ * An RFC 3339 `date-time`: a full date, a full time and an offset. `Date.parse` alone accepts partial
+ * forms such as a bare date, so the shape is checked before the value. The server writes
+ * `time.RFC3339` (`newReadinessView` in internal/adapter/httpapi/capability_handler.go).
+ */
+const rfc3339DateTime = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/
+
+function isDateTime(value: unknown): value is string {
+  return typeof value === 'string' && rfc3339DateTime.test(value) && Number.isFinite(Date.parse(value))
+}
+
+/** `observed_age_seconds` is a non-negative int64 in the contract, so a fraction is malformed. */
+function isAgeSeconds(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 /**
  * Only an omitted readiness field (an older server) stays absent, so callers fall back to `enabled`.
- * Anything else this build cannot read maps to `unknown` with source `none` and no observation, so
- * it never confirms a subsystem ready:
+ * Anything outside the published contract (`CapabilityReadiness` in api/openapi.yaml) maps to
+ * `unknown` with source `none` and no observation, so it never confirms a subsystem ready:
  * - an explicit `null`, or a value that is not an object;
+ * - a missing or non-string `reason`, or one longer than the contract allows;
  * - a state, source or pairing the server does not emit;
- * - a `this_process` entry without a parseable `observed_at` and a finite, non-negative
- *   `observed_age_seconds`. The server always sends both for this source (`newReadinessView` in
- *   internal/adapter/httpapi/capability_handler.go).
+ * - an `observed_at` that is not a full RFC 3339 date-time, or an `observed_age_seconds` that is not
+ *   a non-negative integer;
+ * - only one of `observed_at` and `observed_age_seconds`: the contract sends both or neither;
+ * - a `this_process` entry without both. The server always sends them for this source.
  */
 function mapReadiness(raw: any): CapabilityReadiness | undefined {
   if (raw === undefined) return undefined
@@ -60,22 +81,22 @@ function mapReadiness(raw: any): CapabilityReadiness | undefined {
     observedAgeSeconds: null,
   })
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return unreadable('')
-  const reason = typeof raw.reason === 'string' ? raw.reason : ''
+  if (typeof raw.reason !== 'string' || raw.reason.length > readinessReasonMax) return unreadable('')
+  const reason: string = raw.reason
   const state = typeof raw.state === 'string' && readinessStates.has(raw.state) ? raw.state : ''
   const source = typeof raw.source === 'string' && readinessSources.has(raw.source) ? raw.source : ''
   if (!state || !source || !readinessPairs.has(`${source}/${state}`)) return unreadable(reason)
-  const observedAt = typeof raw.observed_at === 'string' ? raw.observed_at : ''
-  const age = raw.observed_age_seconds
-  const ageReadable = typeof age === 'number' && Number.isFinite(age) && age >= 0
-  if (source === 'this_process' && (observedAt === '' || !Number.isFinite(Date.parse(observedAt)) || !ageReadable)) {
-    return unreadable(reason)
-  }
+  const timeSent = raw.observed_at !== undefined
+  const ageSent = raw.observed_age_seconds !== undefined
+  if (timeSent !== ageSent) return unreadable(reason)
+  if (timeSent && (!isDateTime(raw.observed_at) || !isAgeSeconds(raw.observed_age_seconds))) return unreadable(reason)
+  if (source === 'this_process' && !timeSent) return unreadable(reason)
   return {
     state,
     source,
     reason,
-    observedAt,
-    observedAgeSeconds: ageReadable ? age : null,
+    observedAt: timeSent ? raw.observed_at : '',
+    observedAgeSeconds: timeSent ? raw.observed_age_seconds : null,
   }
 }
 

@@ -262,6 +262,33 @@ describe('malformed readiness never enables an action', () => {
       entry('infinite_age', {
         state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: Infinity,
       }),
+      entry('date_only_time', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15', observed_age_seconds: 3,
+      }),
+      entry('time_without_offset', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48', observed_age_seconds: 3,
+      }),
+      entry('fractional_age', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 0.25,
+      }),
+      entry('text_age', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: '3',
+      }),
+      entry('missing_reason', {
+        state: 'available', source: 'this_process', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('null_reason', {
+        state: 'available', source: 'this_process', reason: null, observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('overlong_reason', {
+        state: 'available', source: 'this_process', reason: 'x'.repeat(201), observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('observation_on_unobserved_source', {
+        state: 'unknown', source: 'none', reason: 'nothing recorded', observed_at: '2026-12-15', observed_age_seconds: 3,
+      }),
+      entry('well_formed_offset', {
+        state: 'available', source: 'this_process', reason: 'x'.repeat(200), observed_at: '2026-12-15T19:02:48.5+07:00', observed_age_seconds: 12,
+      }),
       entry('well_formed', {
         state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 0,
       }),
@@ -284,6 +311,13 @@ describe('malformed readiness never enables an action', () => {
     'unparseable_time',
     'null_age',
     'infinite_age',
+    'date_only_time',
+    'time_without_offset',
+    'fractional_age',
+    'text_age',
+    'missing_reason',
+    'null_reason',
+    'overlong_reason',
   ])('reads %s as unknown and offers no action', async (key) => {
     const index = await load()
     expect(index?.get(key)?.readiness).toEqual({
@@ -298,6 +332,26 @@ describe('malformed readiness never enables an action', () => {
       state: 'available', source: 'this_process', reason: 'wired', observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 0,
     })
     expect(capabilityActionable(index, 'well_formed')).toBe(true)
+  })
+
+  it('keeps an observation at the contract limits: an offset date-time, a 200-character reason', async () => {
+    const index = await load()
+    expect(index?.get('well_formed_offset')?.readiness).toEqual({
+      state: 'available',
+      source: 'this_process',
+      reason: 'x'.repeat(200),
+      observedAt: '2026-12-15T19:02:48.5+07:00',
+      observedAgeSeconds: 12,
+    })
+    expect(capabilityActionable(index, 'well_formed_offset')).toBe(true)
+  })
+
+  it('drops a malformed observation on a source that claims no state', async () => {
+    const index = await load()
+    expect(index?.get('observation_on_unobserved_source')?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: 'nothing recorded', observedAt: '', observedAgeSeconds: null,
+    })
+    expect(capabilityActionable(index, 'observation_on_unobserved_source')).toBe(false)
   })
 
   it('keeps an omitted readiness field as an older server, separate from an explicit null', async () => {
