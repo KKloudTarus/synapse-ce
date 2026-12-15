@@ -114,7 +114,8 @@ sweep in that one tenant. They do not count rows marked warm, rows retained, or 
 sweep ran.
 
 **Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity). The mark step
-doubles it on every row that moves from hot to warm, so an agent-sampled 1-in-10 row becomes 1-in-20. The
+doubles it on every row of a non-exempt class that moves from hot to warm, so an agent-sampled 1-in-10 row
+becomes 1-in-20. A row of an exempt class lost no neighbour and keeps its rate. The
 doubled value is `LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)` in Postgres and the same
 arithmetic in the in-memory store: a rate of 1073741823 becomes 2147483646 in both, and only a larger
 rate saturates at 2147483647. Only rows still `tier = 'hot'` are touched, so a second sweep does not
