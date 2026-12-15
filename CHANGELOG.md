@@ -56,6 +56,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
+  (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
+  filter, so a backlog file with 60 weak-hash calls capped the analysis and a clean change got "no verdict"
+  (exit `3`) on every run. With `--new-code-only` the analysis now keeps and counts only findings on the
+  changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
+  cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
+  a value outside the range, and `synapse-cli` exits `2`.
+
 - **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
   static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
   per-file or whole-report finding budget, the source budget or the walk limit), the gate evaluated its

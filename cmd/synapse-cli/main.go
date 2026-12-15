@@ -666,14 +666,17 @@ func requireReadable(analyzer string, u ports.UnreadablePaths) error {
 	return fmt.Errorf("%s could not read %d path(s) below the target: %s; make them readable to the user running the command", analyzer, u.Total, shown)
 }
 
-func sastAnalyzer() *sast.Analyzer {
-	a := sast.New()
-	if raw := strings.TrimSpace(os.Getenv("SYNAPSE_SAST_SOURCE_BUDGET_BYTES")); raw != "" {
-		if bytes, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			a = a.WithSourceBudget(bytes)
-		}
+// sastAnalyzer builds the pattern SAST analyzer from the SAST settings: the retained-source budget and the
+// finding budget. An out-of-range finding budget is an invalid invocation, so nothing is analyzed.
+func sastAnalyzer(cfg config.Config) (*sast.Analyzer, error) {
+	if err := cfg.ValidateSASTFindingBudget(); err != nil {
+		return nil, usageFailed("%v", err)
 	}
-	return a
+	a, err := sast.New().WithSourceBudget(cfg.SASTSourceBudgetBytes).WithFindingBudget(cfg.SASTFindingBudget())
+	if err != nil {
+		return nil, usageFailed("%v", err)
+	}
+	return a, nil
 }
 
 func runRating(args []string) error {
@@ -723,7 +726,11 @@ func runRating(args []string) error {
 	findings := qualityReport.Findings
 	// First-party security signal for the security grade (SCA dep vulns fold in when rating runs over a
 	// full scan's findings; this standalone command uses the SAST analyzer).
-	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
+	}
+	sastReport, err := analyzer.AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
@@ -860,7 +867,25 @@ func runGate(args []string) error {
 		return fmt.Errorf("code quality: %w", err)
 	}
 	findings := qualityReport.Findings
-	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
+	// The new-code diff is read before static analysis so the analysis can be scoped to it: a whole-tree
+	// analysis spends its finding budget on the backlog before the new-code filter runs, and a capped result
+	// leaves the gate with no verdict on a change that is clean (#2101).
+	var changed gitdiff.ChangedLines
+	if newCodeOnly {
+		var derr error
+		changed, derr = gitdiff.Changed(ctx, dir, base)
+		if derr != nil {
+			return fmt.Errorf("new-code diff: %w", derr)
+		}
+	}
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
+	}
+	if newCodeOnly {
+		analyzer = analyzer.WithScope(newCodeSASTScope{changed: changed})
+	}
+	sastReport, err := analyzer.AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
@@ -871,13 +896,7 @@ func runGate(args []string) error {
 	}
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
-		findings = append(findings, finding.Finding{
-			Kind:           finding.KindSAST,
-			Severity:       sr.Severity,
-			RuleKey:        sr.RuleID,
-			DedupKey:       "sast:" + sr.RuleID + ":" + sr.File + ":" + strconv.Itoa(sr.Line),
-			SourceLocation: sastLocation(sr.File, sr.Line),
-		})
+		findings = append(findings, sastGateFinding(sr))
 	}
 
 	// 2. Apply the rule profile (enable/disable + severity override).
@@ -891,13 +910,7 @@ func runGate(args []string) error {
 	// change introduced. Ratings are computed over the SAME scope, so "reliability_rating A" means "no
 	// reliability issue in new code", the adoption-friendly semantic.
 	scoped := findings
-	var changed gitdiff.ChangedLines
 	if newCodeOnly {
-		var derr error
-		changed, derr = gitdiff.Changed(ctx, dir, base)
-		if derr != nil {
-			return fmt.Errorf("new-code diff: %w", derr)
-		}
 		scoped = filterNewCode(findings, changed)
 	}
 
@@ -1110,6 +1123,39 @@ func findingFileLine(f finding.Finding) (string, int, bool) {
 		return f.SourceLocation.File, f.SourceLocation.StartLine, true
 	}
 	return qualitygate.FileLineOf(f.DedupKey)
+}
+
+// sastGateFinding is the gate's view of a static-analysis finding. newCodeSASTScope locates findings through
+// it, so the scope keeps exactly what filterNewCode would.
+func sastGateFinding(sr ports.SASTRawFinding) finding.Finding {
+	return finding.Finding{
+		Kind:           finding.KindSAST,
+		Severity:       sr.Severity,
+		RuleKey:        sr.RuleID,
+		DedupKey:       "sast:" + sr.RuleID + ":" + sr.File + ":" + strconv.Itoa(sr.Line),
+		SourceLocation: sastLocation(sr.File, sr.Line),
+	}
+}
+
+// newCodeSASTScope limits static analysis to the lines a change introduced. It locates a line the way
+// filterNewCode locates a finding, so it keeps at least every finding the filter keeps; the filter still
+// runs on the result and drops anything the scope over-included.
+type newCodeSASTScope struct{ changed gitdiff.ChangedLines }
+
+func (s newCodeSASTScope) IncludesLine(rel string, line int) bool {
+	file, l, ok := findingFileLine(sastGateFinding(ports.SASTRawFinding{File: rel, Line: line, RuleID: "scope"}))
+	return ok && s.changed.Has(file, l)
+}
+
+// IncludesFile over-includes a path it cannot locate directly (a notebook cell), so a file is only left out
+// when no finding in it can match a changed line.
+func (s newCodeSASTScope) IncludesFile(rel string) bool {
+	loc := sastLocation(rel, 1)
+	if loc == nil {
+		return true
+	}
+	_, ok := s.changed[loc.File]
+	return ok
 }
 
 func sastLocation(file string, line int) *finding.SourceLocation {
@@ -1878,7 +1924,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			strings.Join(selected, ", "))
 	}
 	if cfg.SASTEnabled && !image {
-		sca.SetSASTAnalyzer(sastAnalyzer()) // deterministic pattern-SAST (CI-friendly)
+		analyzer, err := sastAnalyzer(cfg)
+		if err != nil {
+			return err
+		}
+		sca.SetSASTAnalyzer(analyzer) // deterministic pattern-SAST (CI-friendly)
 	} else if cfg.SASTEnabled && image {
 		// Source SAST over an assembled image rootfs is low-value (compiled artifacts, vendored trees)
 		// and scans the whole filesystem, which times out on large images. Scan SAST at the SOURCE repo.

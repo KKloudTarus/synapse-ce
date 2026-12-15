@@ -914,8 +914,14 @@ every grade from the displayed one up to E decides the same way is also decided:
 `security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`. A gate with no decided failure
 and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders and
 decorates as failed, and names the open conditions. Conditions on coverage, duplication, coupling,
-reliability, maintainability and secrets keep their normal verdict. Narrow the target, or raise
-`SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, so the analysis completes.
+reliability, maintainability and secrets keep their normal verdict. Narrow the target, raise
+`SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, or raise `SYNAPSE_SAST_MAX_FINDINGS` and
+`SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (at most 2000) when the finding budget was, so the analysis completes. A
+value outside the range exits `2`.
+
+With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
+unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
+result as capped only when the change touches it. A clean change in a large repository gets a verdict.
 
 A `.synapse-gate.yaml` overrides the built-in gate, and a `.synapse-rules.yaml` enables/disables rules
 or overrides severities. Use `--gate` and `--rules` to point at files outside the scanned tree:
