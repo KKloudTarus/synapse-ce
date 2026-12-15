@@ -552,6 +552,14 @@ func TestImportedLicenseResumeKeepsResultSavedAfterFreshnessCheck(t *testing.T) 
 	f := newImportedLicenseFixture(t)
 	job := f.start(t)
 	f.deliver(t, job.ID, delivery{interrupt: true})
+	f.resumeAcrossNewerResultSave(t, job.ID)
+}
+
+// resumeAcrossNewerResultSave redelivers jobID while a newer scan creates its job
+// and saves its result inside the conditional publication, after the resumed
+// delivery's freshness check. The newer result must survive.
+func (f importedLicenseFixture) resumeAcrossNewerResultSave(t *testing.T, jobID string) {
+	t.Helper()
 	marker := []byte(`{"target":"newer-ci-import"}`)
 	f.race.mu.Lock()
 	f.race.before = func() {
@@ -564,7 +572,7 @@ func TestImportedLicenseResumeKeepsResultSavedAfterFreshnessCheck(t *testing.T) 
 		}
 	}
 	f.race.mu.Unlock()
-	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+	if done := f.deliver(t, jobID, delivery{}); done.Status != ports.ScanSucceeded {
 		t.Fatalf("resumed job = %s (%q), want succeeded", done.Status, done.Error)
 	}
 	f.race.mu.Lock()
