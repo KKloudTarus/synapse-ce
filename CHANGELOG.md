@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An offline license-only scan runs without a detection source (#1968).** `synapse-cli scan --mode licenses`
+  matches no vulnerability, but the CLI resolved detection sources first, so with no `SYNAPSE_DB_DSN` and no
+  `SYNAPSE_DETECTION_SOURCES` an `--offline` run exited 3 with no output in both `--json` and `--sbom`. License
+  mode now builds no detection source and opens no advisory database. `full` and `vulnerabilities` still stop
+  with `no detection sources resolved` when none is available.
+
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default
   `SYNAPSE_AUP_FILE` and `SYNAPSE_AUDIT_FILE` are relative (`data/...`), resolved under `/data`, and
