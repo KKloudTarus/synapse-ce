@@ -50,7 +50,8 @@ const (
 	// SourceDispositionLegacy: the record was written before source recording and lists no sources.
 	SourceDispositionLegacy SourceDisposition = "legacy"
 	// SourceDispositionInconsistent: the record lists sources that do not match its evidence (wrong
-	// count or an invalid entry). The sources are discarded rather than repaired or guessed.
+	// count, an invalid or undecodable entry, a source list that is not a JSON array, or one event ID
+	// bound to two different digests). The sources are discarded rather than repaired or guessed.
 	SourceDispositionInconsistent SourceDisposition = "inconsistent"
 )
 
@@ -62,34 +63,55 @@ type DecodedDetectionSpoolV1 struct {
 	Disposition SourceDisposition
 }
 
-// DecodeDetectionSpoolV1 decodes a v1 detection WAL payload. Only an undecodable payload is an error:
-// a record whose source list is missing or inconsistent still returns its detection, so a record with
-// insufficient attribution is accounted for by its disposition and never blocks the records behind it.
+// DecodeDetectionSpoolV1 decodes a v1 detection WAL payload. Only an undecodable detection is an error:
+// a record whose source list is missing, malformed or inconsistent still returns its detection, so a
+// record with insufficient attribution is accounted for by its disposition and never blocks the records
+// behind it. The detection and the optional source list decode separately for that reason: a source list
+// of the wrong JSON type must not fail the detection it annotates.
 func DecodeDetectionSpoolV1(payload []byte) (DecodedDetectionSpoolV1, error) {
-	var record DetectionSpoolV1
-	if err := json.Unmarshal(payload, &record); err != nil {
+	var value detection.Detection
+	if err := json.Unmarshal(payload, &value); err != nil {
 		return DecodedDetectionSpoolV1{}, fmt.Errorf("%w: decode detection WAL record: %v", shared.ErrValidation, err)
 	}
-	out := DecodedDetectionSpoolV1{Detection: record.Detection}
-	if record.EvidenceSources == nil {
+	out := DecodedDetectionSpoolV1{Detection: value}
+	var envelope struct {
+		EvidenceSources json.RawMessage `json:"evidence_sources"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		// The payload already decoded as a JSON object, so this does not fail in practice. If it does,
+		// the detection is kept and its sources are not.
+		out.Disposition = SourceDispositionInconsistent
+		return out, nil
+	}
+	if len(envelope.EvidenceSources) == 0 || string(envelope.EvidenceSources) == "null" {
 		out.Disposition = SourceDispositionLegacy
 		return out, nil
 	}
-	if len(record.EvidenceSources) != len(record.Evidence) {
+	var sources []detection.EventSource
+	if err := json.Unmarshal(envelope.EvidenceSources, &sources); err != nil || len(sources) != len(value.Evidence) {
 		out.Disposition = SourceDispositionInconsistent
 		return out, nil
 	}
 	attributed := 0
-	for _, source := range record.EvidenceSources {
+	digestByEvent := make(map[shared.ID]string, len(sources))
+	for _, source := range sources {
 		if source.Validate() != nil {
 			out.Disposition = SourceDispositionInconsistent
 			return out, nil
 		}
-		if source.Gap == "" {
-			attributed++
+		if source.Gap != "" {
+			continue
 		}
+		// One telemetry event has one digest. Two evidence events may cite the same source event, but
+		// two digests for one event ID cannot both be the stored record.
+		if digest, seen := digestByEvent[source.EventID]; seen && digest != source.Digest {
+			out.Disposition = SourceDispositionInconsistent
+			return out, nil
+		}
+		digestByEvent[source.EventID] = source.Digest
+		attributed++
 	}
-	out.Sources = append([]detection.EventSource(nil), record.EvidenceSources...)
+	out.Sources = sources
 	for i := range out.Detection.Evidence {
 		out.Detection.Evidence[i].Source = out.Sources[i]
 	}

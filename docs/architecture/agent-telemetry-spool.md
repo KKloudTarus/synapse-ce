@@ -72,10 +72,13 @@ refuses to write an entry that fails this check.
 `unattributed`, `legacy` or `inconsistent`. Records queued by releases before this field are the bare
 detection JSON and decode as `legacy`: they keep their queue id, ship unchanged and are never given a
 source after the fact. An `inconsistent` record keeps its detection and drops the list. A record is
-`inconsistent` when its source list has a different length from its evidence or any entry fails
-`Validate`, for example a reference whose digest is not hex SHA-256 or a gap that also carries a blank
-digest. One bad entry makes the whole record `inconsistent`, so it is never counted as `attributed`.
-Neither condition blocks the records behind it.
+`inconsistent` when its source list has a different length from its evidence, any entry fails
+`Validate` (for example a reference whose digest is not hex SHA-256, or a gap that also carries a blank
+digest), the list or an entry is not the expected JSON type (such as the number `42`), or one event id
+appears with two different digests. Two evidence events may cite the same event id with the same digest.
+The detection and the source list decode separately, so a malformed list never loses the detection. One
+bad entry makes the whole record `inconsistent`, so it is never counted as `attributed`. None of these
+conditions blocks the records behind it.
 
 `evidence_sources` is queue state. The detection inside the record keeps its flat JSON shape, so a
 reader that decodes the payload as a plain detection, including the shipper of an earlier release, sees

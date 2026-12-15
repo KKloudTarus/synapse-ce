@@ -55,6 +55,14 @@ func TestDecodeDetectionSpoolV1Dispositions(t *testing.T) {
 		}
 		return body
 	}
+	// withRawSources appends a raw evidence_sources value to the bare detection JSON, so a case can
+	// write a source list no Go value would marshal to.
+	withRawSources := func(t *testing.T, value detection.Detection, raw string) []byte {
+		t.Helper()
+		body := encode(t, value)
+		return append(append(body[:len(body)-1], `,"evidence_sources":`+raw...), '}')
+	}
+	conflicting := detection.EventSource{EventID: a.EventID, Digest: TelemetryEventDigest([]byte("evt-a-other"), "asset-1")}
 	record := func(t *testing.T, value detection.Detection) []byte {
 		t.Helper()
 		spooled, err := NewDetectionSpoolV1(value)
@@ -105,6 +113,26 @@ func TestDecodeDetectionSpoolV1Dispositions(t *testing.T) {
 		{"gap with a valid reference", func(t *testing.T) []byte {
 			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{EventID: a.EventID, Digest: a.Digest, Gap: detection.SourceGapNotDurable}}})
 		}, SourceDispositionInconsistent, nil},
+		// The source list is optional metadata: a value of the wrong JSON type is classified, and the
+		// detection it annotates is kept.
+		{"source list is a number", func(t *testing.T) []byte { return withRawSources(t, spoolV1Detection(a), `42`) }, SourceDispositionInconsistent, nil},
+		{"source entry is a number", func(t *testing.T) []byte { return withRawSources(t, spoolV1Detection(a), `[42]`) }, SourceDispositionInconsistent, nil},
+		{"source list is a string", func(t *testing.T) []byte { return withRawSources(t, spoolV1Detection(a), `"evt-a"`) }, SourceDispositionInconsistent, nil},
+		{"source entry field of the wrong type", func(t *testing.T) []byte {
+			return withRawSources(t, spoolV1Detection(a), `[{"event_id":7,"digest":"`+a.Digest+`"}]`)
+		}, SourceDispositionInconsistent, nil},
+		{"null source list", func(t *testing.T) []byte { return withRawSources(t, spoolV1Detection(a, b), `null`) }, SourceDispositionLegacy, nil},
+		// One event ID bound to two well-formed digests cannot name one stored record.
+		{"one event id with two digests", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a, conflicting), EvidenceSources: []detection.EventSource{a, conflicting}})
+		}, SourceDispositionInconsistent, nil},
+		{"one event id with two digests beside a gap", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a, gap, conflicting), EvidenceSources: []detection.EventSource{a, gap, conflicting}})
+		}, SourceDispositionInconsistent, nil},
+		// Two evidence events may cite the same stored event; the binding agrees, so it stands.
+		{"one event cited twice", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a, a), EvidenceSources: []detection.EventSource{a, a}})
+		}, SourceDispositionAttributed, []detection.EventSource{a, a}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := DecodeDetectionSpoolV1(tc.payload(t))

@@ -118,7 +118,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a source. Records queued by earlier releases still ship unchanged and are classified as `legacy`. The
   transported detection and its content hash do not change. A source entry is either an event id with
   the 64-character lowercase hex SHA-256 digest of that record, or a gap reason with no id or digest. A
-  queued record with any entry outside those shapes is classified `inconsistent` and still ships.
+  queued record with any entry outside those shapes, a source list of the wrong JSON type, or one event
+  id bound to two digests is classified `inconsistent` and still ships with its detection.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
