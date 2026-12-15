@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -215,6 +216,81 @@ func TestMaterializerKeepsForeignAliasConflict(t *testing.T) {
 	_, err := m.Materialize(ctx, []advisory.ObservationRecord{identityRecord("GHSA-DDDD-DDDD-DDDD", []string{"OSV-FOREIGN"}, "1.0.0", "1.1.0")})
 	if advisory.ConflictReasonOf(err) != advisory.ConflictAliasOwned {
 		t.Fatalf("err = %v, want an alias-owned conflict", err)
+	}
+}
+
+// A snapshot read for an id with its own history stays on that history after a re-key: before the
+// re-key it reads the original revision (the successor did not exist yet), after it reads the
+// withdrawn retirement. Only an id without history resolves through its alias.
+func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
+	ctx := context.Background()
+	fixtures := identityFixtures()
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	clock := base
+	m := NewAdvisoryMaterializer().WithClock(func() time.Time { return clock })
+	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{fixtures[0].record}); err != nil {
+		t.Fatal(err)
+	}
+	clock = base.Add(time.Minute)
+	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{fixtures[1].record}); err != nil {
+		t.Fatalf("re-key: %v", err)
+	}
+	cases := []struct {
+		name     string
+		id       string
+		at       time.Time
+		wantID   string
+		wantRev  int64
+		notFound bool
+	}{
+		{name: "retired id before the re-key", id: "GHSA-AAAA-AAAA-AAAA", at: base.Add(30 * time.Second), wantID: "GHSA-AAAA-AAAA-AAAA", wantRev: 1},
+		{name: "retired id after the re-key", id: "GHSA-AAAA-AAAA-AAAA", at: base.Add(2 * time.Minute), wantID: "GHSA-AAAA-AAAA-AAAA", wantRev: 2},
+		{name: "alias without history after the re-key", id: "GHSA-BBBB-BBBB-BBBB", at: base.Add(2 * time.Minute), wantID: "CVE-2099-0001", wantRev: 1},
+		{name: "alias without history before the successor existed", id: "GHSA-BBBB-BBBB-BBBB", at: base.Add(30 * time.Second), notFound: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := m.AdvisoryRevisionAt(ctx, tc.id, tc.at)
+			if tc.notFound {
+				if !errors.Is(err, shared.ErrNotFound) {
+					t.Fatalf("AdvisoryRevisionAt(%s) = %+v, %v; want not found", tc.id, got, err)
+				}
+				return
+			}
+			if err != nil || got.ID != tc.wantID || got.Revision != tc.wantRev {
+				t.Fatalf("AdvisoryRevisionAt(%s) = %+v, %v; want %s revision %d", tc.id, got, err, tc.wantID, tc.wantRev)
+			}
+		})
+	}
+}
+
+// An alias the retired canonical carried and the successor does not stops resolving, as in the
+// PostgreSQL store, which deletes every alias row of the retired canonical.
+func TestRetiredCanonicalDropsAliasesTheSuccessorDoesNotCarry(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{identityRecord("GHSA-EEEE-EEEE-EEEE", []string{"OSV-2099-0005"}, "1.0.0", "1.1.0")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.GetCanonical(ctx, "OSV-2099-0005"); err != nil || got.Advisory.ID != "GHSA-EEEE-EEEE-EEEE" {
+		t.Fatalf("alias before the re-key = %+v, %v", got.Advisory.ID, err)
+	}
+	// The same provider record now names a CVE and no longer carries the OSV alias.
+	result, err := m.Materialize(ctx, []advisory.ObservationRecord{identityRecord("GHSA-EEEE-EEEE-EEEE", []string{"CVE-2099-0005"}, "1.0.0", "1.1.0")})
+	if err != nil {
+		t.Fatalf("re-key: %v", err)
+	}
+	if len(result.Superseded) != 1 || result.Superseded[0].Canonical.Advisory.ID != "GHSA-EEEE-EEEE-EEEE" {
+		t.Fatalf("superseded = %+v, want the GHSA canonical retired", result.Superseded)
+	}
+	if got, err := m.GetCanonical(ctx, "OSV-2099-0005"); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("removed alias = %+v, %v; want not found", got.Advisory.ID, err)
+	}
+	if got, err := m.AdvisoryRevisionAt(ctx, "OSV-2099-0005", time.Now().UTC().Add(time.Hour)); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("removed alias snapshot = %+v, %v; want not found", got, err)
+	}
+	if got, err := m.GetCanonical(ctx, "GHSA-EEEE-EEEE-EEEE"); err != nil || got.Advisory.ID != "CVE-2099-0005" {
+		t.Fatalf("retired id = %+v, %v; want the successor", got.Advisory.ID, err)
 	}
 }
 

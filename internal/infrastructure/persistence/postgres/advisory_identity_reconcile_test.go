@@ -143,3 +143,102 @@ func TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent(t *testing
 		})
 	}
 }
+
+// TestAdvisoryRevisionAtPinsRetiredIDHistory is the PostgreSQL twin of the memory test. A snapshot read
+// for an id with its own history stays on that history across a re-key, and an alias the retired
+// canonical carried but the successor does not stops resolving in both stores.
+func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	suffix := strings.ToUpper(randHex(t))
+	number := time.Now().UnixNano() % 1_000_000_000
+	cve, cveRemoved := fmt.Sprintf("CVE-2097-%09d", number), fmt.Sprintf("CVE-2096-%09d", number)
+	ghsaA, ghsaB, ghsaE := "GHSA-PA-"+suffix, "GHSA-PB-"+suffix, "GHSA-PE-"+suffix
+	osvAlias := "OSV-PE-" + suffix
+	pkg := "fixture-pin-" + strings.ToLower(suffix)
+	sourceID := "src-osv-pin-" + strings.ToLower(suffix)
+	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
+		VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+		t.Fatalf("seed source: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM advisory_observations WHERE source_id=$1`, sourceID)
+		_, _ = pool.Exec(ctx, `DELETE FROM advisories WHERE id = ANY($1::text[])`, []string{ghsaA, ghsaB, ghsaE, cve, cveRemoved})
+		_, _ = pool.Exec(ctx, `DELETE FROM vulnerability_sources WHERE id=$1`, sourceID)
+	})
+	record := func(id string, aliases []string) advisory.ObservationRecord {
+		return advisory.ObservationRecord{Observation: advisory.Observation{
+			SourceType: "osv", SourceID: sourceID, RecordID: id, Status: advisory.StatusActive,
+			Advisory: advisory.Advisory{ID: id, Aliases: aliases, Affected: []advisory.AffectedPackage{{Ecosystem: "npm", Package: pkg,
+				Ranges: []advisory.Range{{Type: "SEMVER", Events: []advisory.Event{{Introduced: "1.0.0"}, {Fixed: "1.1.0"}}}}}}},
+		}}
+	}
+	createdAt := func(id string, revision int64) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := pool.QueryRow(ctx, `SELECT created_at FROM advisory_revisions WHERE advisory_id=$1 AND revision=$2`, id, revision).Scan(&at); err != nil {
+			t.Fatalf("created_at of %s revision %d: %v", id, revision, err)
+		}
+		return at
+	}
+	materializer := NewAdvisoryMaterializer(pool)
+
+	if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaA, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	beforeRekey := createdAt(ghsaA, 1)
+	if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaB, []string{cve, ghsaA})}); err != nil {
+		t.Fatalf("re-key: %v", err)
+	}
+	afterRekey := createdAt(ghsaA, 2)
+	if successorAt := createdAt(cve, 1); !successorAt.After(beforeRekey) {
+		t.Fatalf("fixture needs the successor created after the original revision: %v vs %v", successorAt, beforeRekey)
+	}
+	for _, tc := range []struct {
+		name    string
+		at      time.Time
+		wantRev int64
+	}{
+		{name: "before the re-key", at: beforeRekey, wantRev: 1},
+		{name: "after the re-key", at: afterRekey, wantRev: 2},
+	} {
+		got, err := materializer.AdvisoryRevisionAt(ctx, ghsaA, tc.at)
+		if err != nil || got.ID != ghsaA || got.Revision != tc.wantRev {
+			t.Fatalf("%s: AdvisoryRevisionAt(%s) = %+v, %v; want %s revision %d", tc.name, ghsaA, got, err, ghsaA, tc.wantRev)
+		}
+	}
+	aliased, err := materializer.AdvisoryRevisionAt(ctx, ghsaB, afterRekey.Add(time.Second))
+	if err != nil || aliased.ID != cve {
+		t.Fatalf("alias without history = %+v, %v; want the successor %s", aliased, err, cve)
+	}
+
+	// The same provider record now names a CVE and no longer carries the OSV alias.
+	if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaE, []string{osvAlias})}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := materializer.GetCanonical(ctx, osvAlias); err != nil || got.Advisory.ID != ghsaE {
+		t.Fatalf("alias before the re-key = %+v, %v", got.Advisory.ID, err)
+	}
+	if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaE, []string{cveRemoved})}); err != nil {
+		t.Fatalf("re-key dropping the alias: %v", err)
+	}
+	if got, err := materializer.GetCanonical(ctx, osvAlias); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("removed alias = %+v, %v; want not found", got.Advisory.ID, err)
+	}
+	if got, err := materializer.AdvisoryRevisionAt(ctx, osvAlias, time.Now().UTC().Add(time.Hour)); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("removed alias snapshot = %+v, %v; want not found", got, err)
+	}
+}

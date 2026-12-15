@@ -443,6 +443,13 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if hasPrevious {
 		result.ChangedFields = advisory.Diff(previous, canonical)
 	}
+	// Replace the canonical's alias set, as the PostgreSQL store does: an id the merge no longer
+	// carries stops resolving to it.
+	for alias, canonicalID := range m.aliases {
+		if canonicalID == canonical.Advisory.ID {
+			delete(m.aliases, alias)
+		}
+	}
 	for _, id := range canonicalIDs {
 		m.aliases[id] = canonical.Advisory.ID
 	}
@@ -461,6 +468,13 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 // supersedeLocked writes the retirement revision for a canonical whose identity successorID absorbed. A
 // retirement that is already the latest revision is not written again.
 func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string) (advisory.MaterializationResult, error) {
+	// A retired canonical owns no alias, as in the PostgreSQL store: every id it carried is unmapped,
+	// and the successor maps the ids it carries itself.
+	for alias, canonicalID := range m.aliases {
+		if canonicalID == id {
+			delete(m.aliases, alias)
+		}
+	}
 	previous := m.canonicals[id]
 	retired := advisory.Supersede(previous, successorID)
 	hash, err := retired.ContentHash()
@@ -807,8 +821,12 @@ func (m *AdvisoryMaterializer) AdvisoryRevisionAt(_ context.Context, advisoryID 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if canonicalID, ok := m.aliases[advisoryID]; ok {
-		advisoryID = canonicalID
+	// An id with history of its own is pinned to that history, so a queued run for a retired id
+	// keeps that id at any snapshot. Only an id with no history resolves through its alias.
+	if len(m.revisions[advisoryID]) == 0 {
+		if canonicalID, ok := m.aliases[advisoryID]; ok {
+			advisoryID = canonicalID
+		}
 	}
 	revisions := m.revisions[advisoryID]
 	for index := len(revisions) - 1; index >= 0; index-- {

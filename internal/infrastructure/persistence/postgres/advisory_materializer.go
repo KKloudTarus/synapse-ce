@@ -1511,12 +1511,20 @@ func (r *AdvisoryMaterializer) AdvisoryRevisionAt(ctx context.Context, advisoryI
 	if advisoryID == "" || snapshotAt.IsZero() {
 		return ports.AdvisoryRevisionRef{}, fmt.Errorf("%w: advisory corpus snapshot identity is required", shared.ErrValidation)
 	}
-	var canonicalID string
-	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, advisoryID).Scan(&canonicalID); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return ports.AdvisoryRevisionRef{}, fmt.Errorf("resolve advisory alias: %w", err)
+	// An id with history of its own is pinned to that history, so a queued run for a retired id
+	// keeps that id at any snapshot. Only an id with no history resolves through its alias.
+	var ownHistory bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM advisory_revisions WHERE advisory_id=$1)`, advisoryID).Scan(&ownHistory); err != nil {
+		return ports.AdvisoryRevisionRef{}, fmt.Errorf("check advisory history: %w", err)
+	}
+	canonicalID := advisoryID
+	if !ownHistory {
+		if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, advisoryID).Scan(&canonicalID); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return ports.AdvisoryRevisionRef{}, fmt.Errorf("resolve advisory alias: %w", err)
+			}
+			canonicalID = advisoryID
 		}
-		canonicalID = advisoryID
 	}
 	var item ports.AdvisoryRevisionRef
 	if err := r.pool.QueryRow(ctx, `SELECT advisory_id,revision,created_at FROM advisory_revisions WHERE advisory_id=$1 AND created_at<=$2 ORDER BY revision DESC LIMIT 1`, canonicalID, snapshotAt).Scan(&item.ID, &item.Revision, &item.CreatedAt); err != nil {
