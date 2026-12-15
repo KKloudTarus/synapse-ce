@@ -227,6 +227,21 @@ func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 		{name: "evidence of another run", reason: "stored evidence belongs to another run", change: func(_ *testing.T, f repositoryScanFixture) {
 			f.runs.evidence = func(item *ports.ScanRunEvidence) { item.RunID = "another-run" }
 		}},
+		// Lane seal times and the header schema version are outside every stored hash
+		// as well.
+		{name: "unsealed lanes", reason: "a lane is not sealed", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) {
+				for i := range run.Lanes {
+					run.Lanes[i].SealedAt = nil
+				}
+			}
+		}},
+		{name: "header schema version behind its lanes", reason: "lane manifest schema version differs", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.ManifestSchemaVersion = scanrun.CurrentManifestSchemaVersion - 1 }
+		}},
+		{name: "future header schema version", reason: "schema version is not supported", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.ManifestSchemaVersion = scanrun.CurrentManifestSchemaVersion + 1 }
+		}},
 		{name: "run manifest hash", reason: "run manifest hash does not verify", change: func(_ *testing.T, f repositoryScanFixture) {
 			f.runs.run = func(run *scanrun.ScanRun) { run.ManifestHash = strings.Repeat("0", 64) }
 		}},
@@ -382,5 +397,39 @@ func TestDeadLetteredScanNamesSealedRepositoryRunRecovery(t *testing.T) {
 	failed, err := f.jobs.GetJob(f.ctx, job.ID)
 	if err != nil || failed.Status != ports.ScanFailed || failed.Stage != "dead-letter" || failed.Error != strandedScanReasonSealedScanRun {
 		t.Fatalf("dead-lettered job = %+v, err=%v; want the sealed-run recovery reason", failed, err)
+	}
+}
+
+func TestRepositoryScanResumeKeepsDeliveryWhileRunLockIsBusy(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	f.sealedRun(t, job.ID)
+	f.svc.SetRunLock(&busyRunLock{inner: memory.NewRunLock(), busy: 1})
+
+	busy := f.deliver(t, job.ID, delivery{})
+	if busy.Status != ports.ScanRunning {
+		t.Fatalf("job after busy redelivery = %s (%s), want running", busy.Status, busy.Error)
+	}
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+		t.Fatalf("queue after busy redelivery = %+v, want the delivery queued and not done", stats)
+	}
+
+	done := f.deliver(t, job.ID, delivery{})
+	if done.Status != ports.ScanSucceeded || done.Error != "" {
+		t.Fatalf("job after the lease release = %s (%s), want succeeded", done.Status, done.Error)
+	}
+	stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 1 || stats.Queued != 0 || stats.Claimed != 0 {
+		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
 	}
 }
