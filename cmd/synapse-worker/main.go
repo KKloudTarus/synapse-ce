@@ -1308,6 +1308,7 @@ func main() {
 			os.Exit(1)
 		}
 		dastRunSvc.SetCustodyReader(evidenceService)
+		dastRunSvc.SetApprovalOwnershipReader(postgres.NewApprovalStore(pool))
 		handlers[dastrunuc.JobKind] = dastRunJobHandler{svc: dastRunSvc}
 	}
 	if cfg.CSPMEnabled {

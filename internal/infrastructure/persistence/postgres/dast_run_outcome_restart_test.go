@@ -69,9 +69,19 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 	if _, err := f.owner.Exec(context.Background(), `INSERT INTO engagements(id,tenant_id,name) VALUES($1,$2,'DAST restart')`, engagementID, tenant); err != nil {
 		t.Fatal(err)
 	}
+	// The legacy action stands for an approval consumed by a release that bound no run to the
+	// consumption and sealed its receipt under a generated id.
+	legacyAction := shared.ID("dast-restart-legacy-action-" + suffix)
 	if err := WithTenant(ctx, f.runtime, tenant.String(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO agent_approvals (action_id,tenant_id,session_id,engagement_id,tool,action,argv,egress_preview,risk,proposed_at,decision_state,decided_by,decided_at) VALUES ($1,$2,'session',$3,'run_dast_verifier','dast.safe_http_probe','[]','[]','intrusive',now(),'approved','reviewer',now())`, action, tenant, engagementID)
-		return err
+		for _, approval := range []struct {
+			action shared.ID
+			state  string
+		}{{action, "approved"}, {legacyAction, "consumed"}} {
+			if _, err := tx.Exec(ctx, `INSERT INTO agent_approvals (action_id,tenant_id,session_id,engagement_id,tool,action,argv,egress_preview,risk,proposed_at,decision_state,decided_by,decided_at) VALUES ($1,$2,'session',$3,'run_dast_verifier','dast.safe_http_probe','[]','[]','intrusive',now(),$4,'reviewer',now())`, approval.action, tenant, engagementID, approval.state); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +91,13 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	notConsumed, consumed, sealed := shared.ID("restart-none-"+suffix), shared.ID("restart-receipt-"+suffix), shared.ID("restart-verdict-"+suffix)
-	for _, id := range []shared.ID{notConsumed, consumed, sealed} {
-		run := dastrun.Run{ID: id, TenantID: tenant, EngagementID: engagementID, ActionID: action, Actor: "operator", Status: dastrun.RunQueued, StartedAt: time.Now()}
+	legacy := shared.ID("restart-legacy-" + suffix)
+	for _, id := range []shared.ID{notConsumed, consumed, sealed, legacy} {
+		runAction := action
+		if id == legacy {
+			runAction = legacyAction
+		}
+		run := dastrun.Run{ID: id, TenantID: tenant, EngagementID: engagementID, ActionID: runAction, Actor: "operator", Status: dastrun.RunQueued, StartedAt: time.Now()}
 		payload, _ := json.Marshal(ports.DASTRunJob{TenantID: tenant, RunID: id})
 		if err := store.EnqueueDASTRun(ctx, run, dastrunuc.JobKind, payload); err != nil {
 			t.Fatal(err)
@@ -92,6 +107,13 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 			t.Fatalf("start %s: %v %v", id, won, err)
 		}
 		if id == notConsumed {
+			continue
+		}
+		if id == legacy {
+			legacyReceipt := []byte(`{"action_id":"` + legacyAction.String() + `","actor":"operator"}`)
+			if _, err := ev.Seal(ctx, engagementID, ports.DASTConsumptionEvidenceKind, legacyReceipt, "operator"); err != nil {
+				t.Fatal(err)
+			}
 			continue
 		}
 		receipt, _ := json.Marshal(ports.DASTApprovalConsumption{TenantID: tenant, EngagementID: engagementID, RunID: id, ActionID: action, Actor: "operator", AdmissionID: "adm-" + id})
@@ -105,7 +127,7 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 		}
 	}
 
-	runs := []shared.ID{notConsumed, consumed, sealed}
+	runs := []shared.ID{notConsumed, consumed, sealed, legacy}
 	first := runRestartChild(t, f, tenant, runs, "redeliver")
 	second := runRestartChild(t, f, tenant, runs, "read")
 	want := map[shared.ID]struct {
@@ -117,6 +139,7 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 		notConsumed: {dastrun.OutcomeFailed, dastrun.ReasonNotConsumed, "", ""},
 		consumed:    {dastrun.OutcomeUnresolved, dastrun.ReasonConsumedNoResult, ports.DASTConsumptionEvidenceID(consumed), ""},
 		sealed:      {dastrun.OutcomeCommitted, dastrun.ReasonResultSealed, ports.DASTConsumptionEvidenceID(sealed), ports.DASTResultEvidenceID(sealed)},
+		legacy:      {dastrun.OutcomeUnresolved, dastrun.ReasonLegacyCustody, "", ""},
 	}
 	for _, id := range runs {
 		a, b := first[id], second[id]
@@ -140,8 +163,8 @@ func TestDASTRunOutcomeSurvivesProcessRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 3 {
-		t.Fatalf("restarts changed the ledger: %d links, want 3", len(items))
+	if len(items) != 4 {
+		t.Fatalf("restarts changed the ledger: %d links, want 4", len(items))
 	}
 	// Another tenant cannot read the run's status.
 	foreign := runRestartChild(t, f, rls817TenantB, []shared.ID{consumed}, "read")
@@ -203,6 +226,7 @@ func TestDASTRunOutcomeRestartChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.SetCustodyReader(ev)
+	svc.SetApprovalOwnershipReader(NewApprovalStore(pool))
 	got := map[shared.ID]restartObservation{}
 	for _, raw := range strings.Split(os.Getenv(restartRunsEnv), ",") {
 		id := shared.ID(raw)

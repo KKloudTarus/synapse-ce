@@ -17,11 +17,22 @@ import (
 )
 
 type custodyWorld struct {
-	svc      *Service
-	runs     *memory.DASTRunStore
-	queue    ports.JobQueue
-	ledger   *memory.EvidenceStore
-	evidence *evidenceuc.Service
+	svc       *Service
+	runs      *memory.DASTRunStore
+	queue     ports.JobQueue
+	ledger    *memory.EvidenceStore
+	evidence  *evidenceuc.Service
+	approvals *fakeApprovalOwnership
+}
+
+// fakeApprovalOwnership is the stored consumption state of the run's approval.
+type fakeApprovalOwnership struct {
+	owner ports.DASTApprovalOwnership
+	err   error
+}
+
+func (f *fakeApprovalOwnership) DASTApprovalOwnership(context.Context, shared.ID) (ports.DASTApprovalOwnership, error) {
+	return f.owner, f.err
 }
 
 func newCustodyWorld(t *testing.T) custodyWorld {
@@ -33,7 +44,9 @@ func newCustodyWorld(t *testing.T) custodyWorld {
 		t.Fatal(err)
 	}
 	svc.SetCustodyReader(ev)
-	return custodyWorld{svc: svc, runs: runs, queue: queue, ledger: ledger, evidence: ev}
+	approvals := &fakeApprovalOwnership{}
+	svc.SetApprovalOwnershipReader(approvals)
+	return custodyWorld{svc: svc, runs: runs, queue: queue, ledger: ledger, evidence: ev, approvals: approvals}
 }
 
 // startRun submits a run and leaves it running, as a worker that died after claiming it would.
@@ -55,9 +68,13 @@ func (w custodyWorld) startRun(t *testing.T) ddast.Run {
 	return run
 }
 
-// sealReceipt writes the consumption receipt exactly as the durable DAST workflow does.
+// sealReceipt writes the consumption receipt exactly as the durable DAST workflow does, binding the
+// approval's consumption to the run in the same step.
 func (w custodyWorld) sealReceipt(t *testing.T, run ddast.Run, tenant shared.ID) {
 	t.Helper()
+	if w.approvals != nil {
+		w.approvals.owner = ports.DASTApprovalOwnership{Consumed: true, ConsumedBy: run.ID}
+	}
 	payload, err := json.Marshal(ports.DASTApprovalConsumption{TenantID: tenant, EngagementID: run.EngagementID, RunID: run.ID, ActionID: run.ActionID, Actor: run.Actor, AdmissionID: "adm-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -256,5 +273,155 @@ func TestCustodyLookupErrorNeverGuesses(t *testing.T) {
 	}
 	if _, _, err := svc.GetRunStatus(context.Background(), "t1", run.ID); err == nil {
 		t.Fatal("status read guessed an outcome with an unreadable ledger")
+	}
+}
+
+// A run persisted by a release that sealed the consumption receipt under a generated id with an
+// action/actor payload has no run-bound receipt. Its approval was consumed without a bound run, so the
+// missing run-bound receipt proves nothing and the outcome stays unresolved instead of failed.
+func TestGetRunStatusKeepsLegacyCustodyUnresolved(t *testing.T) {
+	w := newCustodyWorld(t)
+	run := w.startRun(t)
+	legacyPayload := []byte(`{"action_id":"` + run.ActionID.String() + `","actor":"` + run.Actor + `"}`)
+	if _, err := w.evidence.Seal(tenantCtx(), run.EngagementID, ports.DASTConsumptionEvidenceKind, legacyPayload, run.Actor); err != nil {
+		t.Fatal(err)
+	}
+	w.approvals.owner = ports.DASTApprovalOwnership{Consumed: true}
+	w.redeliver(t, run)
+	_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.State != ddast.OutcomeUnresolved || outcome.Reason != ddast.ReasonLegacyCustody {
+		t.Fatalf("legacy custody outcome = %s/%s, want unresolved/%s", outcome.State, outcome.Reason, ddast.ReasonLegacyCustody)
+	}
+}
+
+// Without a receipt, the stored approval decides. An approval consumed by another run leaves this
+// run's approval unconsumed, a consumption bound to this run without its receipt is inconsistent, and
+// an approval state that was not read leaves the outcome unresolved.
+func TestGetRunStatusUsesApprovalOwnershipWithoutReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		owner  func(ddast.Run) ports.DASTApprovalOwnership
+		unread bool
+		state  ddast.OutcomeState
+		reason ddast.OutcomeReason
+	}{
+		{"consumed by another run", func(ddast.Run) ports.DASTApprovalOwnership {
+			return ports.DASTApprovalOwnership{Consumed: true, ConsumedBy: "run-other"}
+		}, false, ddast.OutcomeFailed, ddast.ReasonNotConsumed},
+		{"bound to this run without its receipt", func(r ddast.Run) ports.DASTApprovalOwnership {
+			return ports.DASTApprovalOwnership{Consumed: true, ConsumedBy: r.ID}
+		}, false, ddast.OutcomeUnresolved, ddast.ReasonInconsistent},
+		{"approval state unread", nil, true, ddast.OutcomeUnresolved, ddast.ReasonApprovalUnread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCustodyWorld(t)
+			if tc.unread {
+				w.svc.SetApprovalOwnershipReader(nil)
+			}
+			run := w.startRun(t)
+			if tc.owner != nil {
+				w.approvals.owner = tc.owner(run)
+			}
+			w.redeliver(t, run)
+			_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome.State != tc.state || outcome.Reason != tc.reason {
+				t.Fatalf("outcome = %s/%s, want %s/%s", outcome.State, outcome.Reason, tc.state, tc.reason)
+			}
+		})
+	}
+}
+
+// An approval read error fails the status read instead of guessing.
+func TestGetRunStatusApprovalReadErrorNeverGuesses(t *testing.T) {
+	w := newCustodyWorld(t)
+	run := w.startRun(t)
+	w.redeliver(t, run)
+	w.approvals.err = errors.New("approvals down")
+	if _, _, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID); err == nil {
+		t.Fatal("status read guessed an outcome with an unreadable approval")
+	}
+}
+
+// racingRuns serves a scripted sequence of run records, then the stored record. A hook runs after
+// the first read, standing in for writes that commit between the status read's separate reads.
+type racingRuns struct {
+	ports.DASTRunStore
+	script    []ddast.Run
+	afterRead func()
+	reads     int
+}
+
+func (r *racingRuns) GetDASTRun(ctx context.Context, tenantID, runID shared.ID) (ddast.Run, error) {
+	r.reads++
+	defer func() {
+		if r.reads == 1 && r.afterRead != nil {
+			r.afterRead()
+		}
+	}()
+	if len(r.script) > 0 {
+		next := r.script[0]
+		r.script = r.script[1:]
+		return next, nil
+	}
+	return r.DASTRunStore.GetDASTRun(ctx, tenantID, runID)
+}
+
+// A queued record read just before the run starts and its receipt commits is never returned beside
+// that receipt: the record is read again after custody, the change is detected, and the retry pairs
+// the running record with its receipt.
+func TestGetRunStatusPairsRecordWithConcurrentReceipt(t *testing.T) {
+	w := newCustodyWorld(t)
+	run, err := w.svc.Submit(tenantCtx(), "eng-1", "act-1", "alice", dastrunner.Probe{URL: "https://app.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := run
+	racing := &racingRuns{DASTRunStore: w.runs, script: []ddast.Run{queued}}
+	racing.afterRead = func() {
+		started := run
+		if err := started.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if won, err := w.runs.StartRun(tenantCtx(), "t1", started); err != nil || !won {
+			t.Fatalf("start run: %v %v", won, err)
+		}
+		w.sealReceipt(t, started, "t1")
+	}
+	w.svc.runs = racing
+	got, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status == ddast.RunQueued || outcome.State == ddast.OutcomePending {
+		t.Fatalf("queued record returned beside a committed receipt: %s, %+v", got.Status, outcome)
+	}
+	if got.Status != ddast.RunRunning || outcome.State != ddast.OutcomeUnresolved || outcome.Reason != ddast.ReasonConsumedNoResult || outcome.ReceiptID != ports.DASTConsumptionEvidenceID(run.ID) {
+		t.Fatalf("status = %s, %+v; want running with the receipt, consumed_without_result", got.Status, outcome)
+	}
+}
+
+// A record that changes on every read never yields a pairing, so the outcome is unresolved.
+func TestGetRunStatusUnresolvedWhileRecordKeepsChanging(t *testing.T) {
+	w := newCustodyWorld(t)
+	run := w.startRun(t)
+	queued, running := run, run
+	queued.Status = ddast.RunQueued
+	script := make([]ddast.Run, 0, 2*statusReadAttempts)
+	for i := 0; i < statusReadAttempts; i++ {
+		script = append(script, queued, running)
+	}
+	w.svc.runs = &racingRuns{DASTRunStore: w.runs, script: script}
+	_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.State != ddast.OutcomeUnresolved || outcome.Reason != ddast.ReasonRecordChanging {
+		t.Fatalf("outcome = %+v, want unresolved/%s", outcome, ddast.ReasonRecordChanging)
 	}
 }

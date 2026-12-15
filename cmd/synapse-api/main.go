@@ -2692,6 +2692,9 @@ func main() {
 						os.Exit(1)
 					}
 					dastRunSvc.SetCustodyReader(evidenceService)
+					if owners, ok := approvalStore.(ports.DASTApprovalOwnershipReader); ok {
+						dastRunSvc.SetApprovalOwnershipReader(owners)
+					}
 					router.SetDASTRunner(dastRunSvc)
 					log.Info("DAST verification runs execute on the worker (durable)", "route", "POST .../runtime-verification/proposals/{aid}/run")
 				}

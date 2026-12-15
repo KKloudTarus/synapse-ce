@@ -50,8 +50,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   seals its verdict under a stable run-bound id, and `GET /api/v1/engagements/{id}/dast/runs/{rid}`
   adds an `outcome` resolved from the run's custody: `committed` when the verdict is sealed,
   `unresolved` when the approval consumption receipt exists without a verdict, and `failed` only when
-  no approval was consumed. The response carries the receipt id. The read has no side effects, and a
-  redelivery still never re-executes the probe. The interrupted record now links the sealed verdict.
+  the stored approval is unconsumed or consumed by another run. A run whose approval was consumed
+  without a bound run (a receipt sealed under a generated id by an earlier release) stays
+  `unresolved` with reason `legacy_custody`. The record is read again after its custody, so a queued
+  record is never returned beside a receipt that committed in between. The response carries the
+  receipt id. The read has no side effects, and a redelivery still never re-executes the probe. The
+  interrupted record now links the sealed verdict.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

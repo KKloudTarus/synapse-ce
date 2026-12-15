@@ -31,6 +31,16 @@ const (
 	ReasonAwaitingConsume  OutcomeReason = "running_before_consumption"
 	ReasonInconsistent     OutcomeReason = "inconsistent_custody"
 	ReasonCustodyUnread    OutcomeReason = "custody_unavailable"
+	// ReasonApprovalUnread: the approval's stored consumption state was not read, so a missing receipt
+	// proves nothing.
+	ReasonApprovalUnread OutcomeReason = "approval_unavailable"
+	// ReasonLegacyCustody: the approval was consumed without being bound to a run. Releases before the
+	// run-bound receipt sealed the receipt under a generated id, so a missing run-bound receipt does not
+	// show that this run left the approval unconsumed.
+	ReasonLegacyCustody OutcomeReason = "legacy_custody"
+	// ReasonRecordChanging: the run record kept changing while its custody was read, so no consistent
+	// pairing of record and custody was observed.
+	ReasonRecordChanging OutcomeReason = "record_changing"
 )
 
 // Custody is the run's custody evidence as found in the ledger. A zero id means the link is absent. The
@@ -46,6 +56,21 @@ type Custody struct {
 	// Unread means the ledger was not consulted (no custody reader is wired). An absent id then proves
 	// nothing, so a run whose record does not name its end resolves as unresolved, never as failed.
 	Unread bool
+	// Approval is the stored consumption state of the approval the run binds to. It decides whether a
+	// missing receipt means the approval was never consumed for this run.
+	Approval ApprovalCustody
+}
+
+// ApprovalCustody is the stored consumption state of a run's approval.
+type ApprovalCustody struct {
+	// Read is false when the approval state was not consulted.
+	Read bool
+	// Consumed reports that the approval is no longer available for use.
+	Consumed bool
+	// ConsumedBy is the durable run the consumption is bound to. The run-bound consumption and its
+	// run-bound receipt commit in one transaction. A consumption with no bound run predates that
+	// contract, or came from the synchronous path.
+	ConsumedBy shared.ID
 }
 
 // Outcome is the readable state of a run: the state, its reason, and the custody ids it rests on.
@@ -69,7 +94,9 @@ func recordedOutcomeUnknown(code string) bool {
 // names the cause. When it did not (the run is still running, or failed as interrupted or dead-lettered),
 // the custody evidence decides. A sealed verdict means the probe finished and its result is durable. A
 // receipt without a verdict means the approval was consumed but the probe's end is unknown, so the state
-// is unresolved. No receipt on an interrupted run means the approval was never consumed for it.
+// is unresolved. No receipt on an interrupted run means the approval was never consumed for it only when
+// the stored approval says so: still unconsumed, or consumed by another run. A consumption bound to no run
+// is legacy custody whose receipt carries a generated id, so the outcome stays unresolved.
 func ResolveOutcome(r Run, c Custody) Outcome {
 	out := Outcome{ReceiptID: c.ReceiptID, ResultID: c.ResultID}
 	switch {
@@ -96,6 +123,14 @@ func ResolveOutcome(r Run, c Custody) Outcome {
 		out.State, out.Reason = OutcomeUnresolved, ReasonConsumedNoResult
 	case r.Status == RunRunning:
 		out.State, out.Reason = OutcomeUnresolved, ReasonAwaitingConsume
+	case !c.Approval.Read:
+		out.State, out.Reason = OutcomeUnresolved, ReasonApprovalUnread
+	case c.Approval.Consumed && c.Approval.ConsumedBy == r.ID:
+		// The run-bound consumption commits with its run-bound receipt; one without the other is not a
+		// state this product writes.
+		out.State, out.Reason = OutcomeUnresolved, ReasonInconsistent
+	case c.Approval.Consumed && c.Approval.ConsumedBy.IsZero():
+		out.State, out.Reason = OutcomeUnresolved, ReasonLegacyCustody
 	default:
 		out.State, out.Reason = OutcomeFailed, ReasonNotConsumed
 	}

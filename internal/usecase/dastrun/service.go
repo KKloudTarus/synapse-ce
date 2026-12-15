@@ -39,11 +39,22 @@ type Service struct {
 	clock    ports.Clock
 	ids      ports.IDGenerator
 	custody  ports.EvidenceLookup // reads the run's receipt and verdict by stable id; nil leaves outcomes unresolved
+	// approvals reads the stored consumption state of a run's approval; nil leaves a run without a
+	// receipt unresolved.
+	approvals ports.DASTApprovalOwnershipReader
 }
 
 // SetCustodyReader wires the evidence lookup GetRunStatus uses to resolve a run whose record does not say
 // how it ended. Without it such a run reads as unresolved, never as failed.
 func (s *Service) SetCustodyReader(r ports.EvidenceLookup) { s.custody = r }
+
+// SetApprovalOwnershipReader wires the approval read GetRunStatus uses to tell a run that never consumed
+// its approval from legacy custody. Without it a run with no receipt reads as unresolved, never as failed.
+func (s *Service) SetApprovalOwnershipReader(r ports.DASTApprovalOwnershipReader) { s.approvals = r }
+
+// statusReadAttempts bounds how often GetRunStatus re-reads a run whose record changes while its
+// custody is read.
+const statusReadAttempts = 3
 
 // NewService validates dependencies. prober may be nil for a submit/read-only (API) service; it is
 // required to execute jobs on the worker.
@@ -98,21 +109,49 @@ func (s *Service) GetRun(ctx context.Context, tenantID, runID shared.ID) (ddast.
 // lost the submit or worker reply can tell a committed run from a failed or unresolved one. It only
 // reads: it never consumes an approval, seals evidence, enqueues work, or rewrites the run, and repeated
 // reads return the same receipt id.
+//
+// The record, the receipt, the verdict and the approval are separate reads. Custody is written only while
+// the record is running, and the record moves to running before and to a terminal state after those
+// writes. Reading the record again after custody and requiring it unchanged therefore pairs the custody
+// with the record it belongs to: a queued record is never returned beside a receipt that committed after
+// it was read. A record that keeps changing resolves as unresolved.
 func (s *Service) GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (ddast.Run, ddast.Outcome, error) {
 	ctx = shared.WithTenant(ctx, tenantID)
-	run, err := s.runs.GetDASTRun(ctx, tenantID, runID)
-	if err != nil {
-		return ddast.Run{}, ddast.Outcome{}, err
+	var run ddast.Run
+	for attempt := 0; attempt < statusReadAttempts; attempt++ {
+		before, err := s.runs.GetDASTRun(ctx, tenantID, runID)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		custody, err := s.readCustody(ctx, tenantID, before)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		run, err = s.runs.GetDASTRun(ctx, tenantID, runID)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		if sameRunState(before, run) {
+			return run, ddast.ResolveOutcome(run, custody), nil
+		}
 	}
-	custody, err := s.readCustody(ctx, tenantID, run)
-	if err != nil {
-		return ddast.Run{}, ddast.Outcome{}, err
-	}
-	return run, ddast.ResolveOutcome(run, custody), nil
+	return run, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonRecordChanging}, nil
 }
 
-// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids. A link
-// found under a reserved id that does not bind this run is reported as inconsistent rather than trusted.
+// sameRunState reports whether two reads of a run record describe the same lifecycle point.
+func sameRunState(a, b ddast.Run) bool {
+	if a.Status != b.Status || a.ErrorCode != b.ErrorCode || a.EvidenceID != b.EvidenceID || a.Verdict != b.Verdict {
+		return false
+	}
+	if (a.FinishedAt == nil) != (b.FinishedAt == nil) {
+		return false
+	}
+	return a.FinishedAt == nil || a.FinishedAt.Equal(*b.FinishedAt)
+}
+
+// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids, and the
+// stored consumption state of its approval. A link found under a reserved id that does not bind this run
+// is reported as inconsistent rather than trusted.
 func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
 	if s.custody == nil {
 		return ddast.Custody{Unread: true}, nil
@@ -143,6 +182,13 @@ func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast
 		} else {
 			c.ResultID = result.ID
 		}
+	}
+	if s.approvals != nil {
+		owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
+		if err != nil {
+			return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
+		}
+		c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
 	}
 	return c, nil
 }

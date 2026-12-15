@@ -1940,8 +1940,10 @@ paths:
         sealed-evidence id, never the probe body or any request or response content. `outcome` resolves
         a run whose record does not say how it ended (still running, or failed as `interrupted` or
         `dead_lettered`) from the run's custody evidence: the approval consumption receipt and the
-        verdict sealed under the run's stable ids. The read has no side effects and returns the same
-        receipt id on every call, including after a restart (#2010).
+        verdict sealed under the run's stable ids. An interrupted run without a receipt is failed only when
+        the stored approval is unconsumed or consumed by another run; an approval consumed without a bound
+        run is legacy custody and stays unresolved. The read has no side effects and returns the same
+        receipt id on every call, including after a restart.
       responses:
         "200":
           description: DAST verification run status
@@ -11487,7 +11489,7 @@ components:
         state: {type: string, enum: [pending, committed, failed, unresolved]}
         reason:
           type: string
-          enum: [queued, recorded_success, recorded_failure, result_sealed, approval_not_consumed, consumed_without_result, running_before_consumption, inconsistent_custody, custody_unavailable]
+          enum: [queued, recorded_success, recorded_failure, result_sealed, approval_not_consumed, consumed_without_result, running_before_consumption, inconsistent_custody, custody_unavailable, approval_unavailable, legacy_custody, record_changing]
         receipt_id: {type: string, description: The approval consumption receipt sealed for this run}
         result_evidence_id: {type: string, description: The sealed verdict this outcome rests on}
 
