@@ -43,6 +43,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
+  `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
+  matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
+  Merge now trims and keeps `limit` events, so the capped range stays capped in the stored advisory.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
