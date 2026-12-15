@@ -10,15 +10,20 @@ import type {
   RiskNarrativeClaim,
 } from '../../../lib/types'
 
-export function JudgmentStateBadge({ state }: { state: string }) {
+export function JudgmentStateBadge({ state, reason }: { state: string; reason?: string }) {
   const tone =
     state === 'confirmed'
       ? 'text-success-primary border-utility-green-300 bg-success-primary'
       : state === 'refuted'
         ? 'text-warning-primary border-utility-orange-300 bg-warning-primary'
-        : 'text-tertiary border-secondary bg-secondary'
+        : state === 'unsupported'
+          ? 'text-error-primary border-utility-red-300 bg-error-primary'
+          : 'text-tertiary border-secondary bg-secondary'
   return (
-    <span className={cn('rounded border px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wide', tone)}>
+    <span
+      title={state === 'unsupported' && reason ? `Stored as confirmed; sealed proof review: ${reason}` : undefined}
+      className={cn('rounded border px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wide', tone)}
+    >
       {state}
     </span>
   )
@@ -30,7 +35,7 @@ export function RiskNarrative({ j }: { j: Judgment }) {
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-primary">Risk narrative</span>
-        <JudgmentStateBadge state={j.state} />
+        <JudgmentStateBadge state={j.presentedState ?? j.state} reason={j.presentationReason} />
         {typeof c.priority === 'number' && (
           <span className="font-mono text-xs font-bold tabular-nums text-secondary">priority {c.priority}/5</span>
         )}
@@ -63,7 +68,7 @@ export function Critique({ j }: { j: Judgment }) {
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-primary">Critique</span>
-        <JudgmentStateBadge state={j.state} />
+        <JudgmentStateBadge state={j.presentedState ?? j.state} reason={j.presentationReason} />
         {c.verdict && <span className={cn('text-xs font-bold', verdictTone)}>{c.verdict}</span>}
         {typeof c.confidence === 'number' && (
           <span className="font-mono text-xs tabular-nums text-tertiary">{c.confidence}% confidence</span>
@@ -86,7 +91,7 @@ export function Reachability({ j }: { j: Judgment }) {
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-primary">Reachability</span>
-        <JudgmentStateBadge state={j.state} />
+        <JudgmentStateBadge state={j.presentedState ?? j.state} reason={j.presentationReason} />
         {c.reachable && (
           <span className={cn('rounded border px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wide', tone)}>
             {c.reachable.replace('_', ' ')}
