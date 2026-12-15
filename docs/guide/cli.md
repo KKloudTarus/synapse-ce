@@ -558,9 +558,9 @@ misconfigured invocation:
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
-| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap and the gate exits `1`. |
+| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
 | `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan` and `sync-advisories` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
-| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. No gate verdict was reached. |
+| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when a passed whole-tree condition such as `total_critical <= 0` cannot be decided from the changed lines. No gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
 finish; retry or investigate". Retrying an exit `2` unchanged will always fail again. Releases before this
@@ -894,7 +894,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it still counts every critical finding in the analysed tree. |
+| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it is defined over the whole tree, so a scoped run counts it as a lower bound, and a passed `total_critical` condition has no verdict (exit `3`). |
 | `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. |
 | `--gate <file>` | `<path>/.synapse-gate.yaml` | Gate definition to apply. |
 | `--rules <file>` | `<path>/.synapse-rules.yaml` | Rule enable/disable and severity overrides. |
@@ -917,8 +917,8 @@ decorates as failed, and names the open conditions. Conditions on coverage, dupl
 reliability, maintainability and secrets keep their normal verdict. Narrow the target, raise
 `SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, or raise `SYNAPSE_SAST_MAX_FINDINGS` and
 `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (at most 2000) when the finding budget was, so the analysis completes. A
-value outside the range exits `2` before the target is read, so the exit code names the budget even when the
-target does not exist.
+value outside the range exits `2` before the target is read, and `scan` checks it before it connects to the
+database, so the exit code names the budget even when the target does not exist or the database is down.
 
 With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
 unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
@@ -926,7 +926,9 @@ result as capped only when the change touches it. A clean change in a large repo
 `total_critical` is defined over the whole codebase, and a scoped run never reads the lines outside the
 change, so its count is a lower bound, exactly as under a cap. A failed `total_critical <= N` still fails
 with exit `1`. A passed one leaves the gate with no verdict: it exits `3`, prints that the scope cannot see
-the rest of the tree, and names the condition. Run the gate without `--new-code-only` to decide it.
+the rest of the tree, and names the condition. Run the gate without `--new-code-only` to decide it. When the
+scoped analysis is also capped, the no-verdict message names both actions: complete the analysis for the
+capped conditions, and run without `--new-code-only` for the open whole-tree condition.
 
 A `.synapse-gate.yaml` overrides the built-in gate, and a `.synapse-rules.yaml` enables/disables rules
 or overrides severities. Use `--gate` and `--rules` to point at files outside the scanned tree:

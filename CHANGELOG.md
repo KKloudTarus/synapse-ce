@@ -63,7 +63,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
   cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
-  a value outside the range, and `synapse-cli gate` and `rating` exit `2` before reading the target. A
+  a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
+  (`scan` also before connecting to the database). A
   scoped run cannot count a whole-codebase metric, so a passed `total_critical` condition under
   `--new-code-only` has no verdict (exit `3`) and a failed one still exits `1`.
 
