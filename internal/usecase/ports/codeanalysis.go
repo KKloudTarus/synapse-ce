@@ -22,8 +22,10 @@ type CodeAnalysisRawFinding struct {
 // CodeAnalysisReport is deterministic source-analysis output. Truncated means an analyzer cap stopped the
 // scan, so Findings are incomplete and must not be used to claim a clean result.
 type CodeAnalysisReport struct {
-	Findings  []CodeAnalysisRawFinding
-	Truncated bool
+	// Unavailable distinguishes a missing optional backend from a successful empty result.
+	Unavailable bool
+	Findings    []CodeAnalysisRawFinding
+	Truncated   bool
 	// Unreadable names the directories and files below the root the analyzer would have read but could not.
 	// Findings there are missing, so a non-zero total makes the report a lower bound.
 	Unreadable UnreadablePaths
