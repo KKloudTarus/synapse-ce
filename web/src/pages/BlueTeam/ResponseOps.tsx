@@ -24,9 +24,13 @@ export function ResponseOps() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const loadGeneration = useRef(0)
   const mounted = useRef(false)
+  // Bumped by every ledger load (mount, refresh, apply, decision, polling) so the stored response
+  // halt state is read again beside the ledger and cannot keep reporting a finished verification.
+  const [haltStatusRead, setHaltStatusRead] = useState(0)
 
   const load = useCallback(async () => {
     if (!mounted.current) return
+    setHaltStatusRead((n) => n + 1)
     const generation = ++loadGeneration.current
     try {
       const lists = await Promise.all((['pending', 'applied', 'reverted', 'cancelled', 'violation'] as const).map((state) => api.listResponses(state)))
@@ -70,7 +74,7 @@ export function ResponseOps() {
             gate and human approval as an offensive step and is sealed to the evidence ledger.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2"><Button variant="secondary" onClick={() => void load()}><RefreshCw01 className="size-4" /> Refresh responses</Button><KillSwitch /></div>
+        <div className="flex flex-wrap items-center gap-2"><Button variant="secondary" onClick={() => void load()}><RefreshCw01 className="size-4" /> Refresh responses</Button><KillSwitch statusRead={haltStatusRead} /></div>
       </header>
 
       <div className="rounded-lg border border-utility-orange-300 bg-warning-primary px-4 py-3 text-sm text-warning-primary">
@@ -102,21 +106,30 @@ type ResponseHaltView = {
   verificationKnown: boolean
 }
 
-function KillSwitch() {
+function KillSwitch({ statusRead }: { statusRead: number }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
   // undefined while the stored state loads; null when the response subsystem is not enabled.
   const [responseHalt, setResponseHalt] = useState<ResponseHaltView | null | undefined>(undefined)
   const [statusError, setStatusError] = useState<string | null>(null)
+  // Every status read and every halt result takes the next ticket, and only the newest ticket may
+  // write. A read that settles after a newer read or a halt result, whether it resolves or rejects,
+  // is dropped, so it can never erase a newer confirmation. Unmounting retires every ticket.
+  const ticket = useRef(0)
+  useEffect(() => () => { ticket.current++ }, [])
   useEffect(() => {
-    let live = true
-    api.responseHaltStatus().then((status) => { if (live) setResponseHalt(status) }).catch((e) => {
-      if (!live) return
-      setResponseHalt(null)
+    if (statusRead === 0) return
+    const mine = ++ticket.current
+    api.responseHaltStatus().then((status) => {
+      if (mine !== ticket.current) return
+      setResponseHalt(status)
+      setStatusError(null)
+    }).catch((e) => {
+      if (mine !== ticket.current) return
+      setResponseHalt((current) => (current === undefined ? null : current))
       setStatusError(e instanceof Error ? e.message : 'Response halt state could not be read')
     })
-    return () => { live = false }
-  }, [])
+  }, [statusRead])
   const halt = async () => {
     if (!window.confirm('Halt ALL offensive work fleet-wide? Running work orders and exploitation chains stop immediately.')) return
     setBusy(true)
@@ -124,7 +137,7 @@ function KillSwitch() {
     try {
       const r = await api.haltOffensive('operator halt from console')
       setResult(r.halted ? `Halted (${r.durationMs} ms)` : 'Halt reported incomplete')
-      if (r.responseHalt) { setResponseHalt(r.responseHalt); setStatusError(null) }
+      if (r.responseHalt) { ticket.current++; setResponseHalt(r.responseHalt); setStatusError(null) }
     } catch (e) {
       setResult(e instanceof ApiError ? e.message : 'Halt failed')
     } finally {
@@ -147,9 +160,26 @@ function KillSwitch() {
 function ResponseHaltLine({ view, error }: { view: ResponseHaltView | null | undefined; error: string | null }) {
   if (error) return <span className="text-xs text-error-primary" role="status">Response halt state unavailable: {error}</span>
   if (view === undefined) return <span className="text-xs text-tertiary" role="status">Reading response halt state…</span>
-  if (view === null || view.dispatchHalt === 'absent') return null
+  if (view === null) return null
+  // The verification read can fail on its own, after the fence itself was read (for example a
+  // generation-zero fence followed by a journal failure), so it is reported whatever the generation.
+  const incomplete = !view.verificationKnown && <span className="text-warning-primary">· verification state could not be read</span>
+  if (view.dispatchHalt === 'absent') {
+    if (view.verificationKnown) return null
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-secondary" role="status">
+        <span>Response dispatch not halted</span>
+        {incomplete}
+      </span>
+    )
+  }
   if (view.dispatchHalt === 'unknown') {
-    return <span className="text-xs text-warning-primary" role="status">Response dispatch halt state unknown</span>
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-warning-primary" role="status">
+        <span>Response dispatch halt state unknown</span>
+        {incomplete}
+      </span>
+    )
   }
   const pending = view.pendingVerification
   return (
@@ -163,7 +193,7 @@ function ResponseHaltLine({ view, error }: { view: ResponseHaltView | null | und
           </InfoNote>
         </>
       )}
-      {!view.verificationKnown && <span className="text-warning-primary">· verification state could not be read</span>}
+      {incomplete}
     </span>
   )
 }
