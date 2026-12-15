@@ -11,9 +11,10 @@ import (
 
 // TestMigration0292AdmitsSampledTelemetryLosses: before 0292 telemetry_losses refuses a 'sampled'
 // disposition; after it the retention sweep's Sampled loss is accepted while an unknown disposition is
-// still refused. Rolling 0292 back with Sampled rows in two tenants, run as the RLS-subject migration
-// owner with no tenant set, deletes every tenant's Sampled rows, keeps the other losses, restores the
-// narrower constraint and leaves RLS forced on the table.
+// still refused, and dropped_idx exists with an empty default for rows that do not name it. Rolling 0292
+// back with Sampled rows in two tenants, run as the RLS-subject migration owner with no tenant set,
+// deletes every tenant's Sampled rows, keeps the other losses, restores the narrower constraint, drops
+// dropped_idx and leaves RLS forced on the table.
 func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	isolated := newIsolatedMigrationDB(t, 292, 291)
 	db := isolated.db
@@ -34,8 +35,24 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 		requireMigrationWriteRejected(t, tx, insertLoss(1, "sampled"))
 	})
 
+	hasDroppedIdx := func() bool {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'telemetry_losses' AND column_name = 'dropped_idx'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	if hasDroppedIdx() {
+		t.Fatal("telemetry_losses has dropped_idx before 0292")
+	}
+
 	if err := Migrate(context.Background(), isolated.dsn); err != nil {
 		t.Fatal(err)
+	}
+	if !hasDroppedIdx() {
+		t.Fatal("0292 did not add telemetry_losses.dropped_idx")
 	}
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
 		if _, err := tx.Exec(insertLoss(1, "sampled")); err != nil {
@@ -45,6 +62,13 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 			t.Fatalf("truncated loss after 0292: %v", err)
 		}
 		requireMigrationWriteRejected(t, tx, insertLoss(3, "bogus"))
+		var droppedIdx int
+		if err := tx.QueryRow(`SELECT cardinality(dropped_idx) FROM telemetry_losses WHERE seq = 2`).Scan(&droppedIdx); err != nil {
+			t.Fatal(err)
+		}
+		if droppedIdx != 0 {
+			t.Fatalf("a loss that does not name dropped_idx holds %d indexes, want 0", droppedIdx)
+		}
 	})
 	withMigrationTenant(t, db, otherTenant, func(tx *sql.Tx) {
 		if _, err := tx.Exec(insertLossIn(otherTenant, 1, "sampled")); err != nil {
@@ -73,6 +97,9 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	})
 	if otherSampled != 0 {
 		t.Fatalf("after rollback the other tenant keeps %d sampled losses, want 0", otherSampled)
+	}
+	if hasDroppedIdx() {
+		t.Fatal("rollback left telemetry_losses.dropped_idx in place")
 	}
 	var forced bool
 	if err := db.QueryRow(`SELECT relforcerowsecurity FROM pg_class WHERE oid = 'telemetry_losses'::regclass`).Scan(&forced); err != nil {

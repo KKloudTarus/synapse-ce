@@ -150,8 +150,9 @@ func TestWarmSampleRate(t *testing.T) {
 }
 
 // TestTelemetryWarmDownsampleCountsEachEventOnce: the Sampled loss of a batch counts every event once,
-// whether the batch enters the warm window in one sweep or straddles hotCut over several, and a
-// redelivered batch does not bring back an event the sweep already thinned.
+// whether the batch enters the warm window in one sweep or straddles hotCut over several, a redelivered
+// batch does not bring back an event the sweep already thinned, and a longer accepted prefix of a batch
+// stores the indexes the store never held.
 func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	store := NewTelemetryStore(time.Hour, 2*time.Hour)
@@ -233,4 +234,27 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 		t.Fatalf("sweep after redelivery downsampled %d rows, want 0", rep.WarmDownsampled)
 	}
 	wantLoss("sweep after redelivery", "host-redelivered", 1, 2, 1, 1)
+
+	// An expanding accepted prefix: the service admitted only indexes 0 and 1 of a four-event batch whose
+	// events share one time, the sweep dropped index 1, and a later delivery admits the whole batch. Index 3
+	// was never stored, so it is new and is stored; only index 1, which the sweep deleted, stays out. The next
+	// sweep drops index 3 and promotes index 2.
+	prefixAt := now.Add(-90 * time.Minute)
+	whole := batchAt("host-prefix", prefixAt, 4)
+	for i := range whole.Events {
+		whole.Events[i].At = prefixAt
+	}
+	accepted := whole
+	accepted.Events = whole.Events[:2]
+	ingest(accepted)
+	if rep := sweep(now.Add(2 * time.Second)); rep.WarmDownsampled != 1 {
+		t.Fatalf("prefix sweep downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("prefix thinned", "host-prefix", 1, 2, 1, 1)
+	ingest(whole)
+	wantLoss("longer prefix delivered", "host-prefix", 3, 2, 1, 1)
+	if rep := sweep(now.Add(3 * time.Second)); rep.WarmDownsampled != 1 {
+		t.Fatalf("sweep after the longer prefix downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("sweep after the longer prefix", "host-prefix", 2, 4, 2, 2)
 }

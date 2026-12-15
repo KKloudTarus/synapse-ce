@@ -159,8 +159,9 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 }
 
 // TestTelemetryWarmDownsampleCountsEachEventOnce pins the Postgres tier to the memory twin: the Sampled
-// loss of a batch counts every event once when the batch straddles hotCut over several sweeps, and a
-// redelivered batch does not bring back an event the sweep already thinned.
+// loss of a batch counts every event once when the batch straddles hotCut over several sweeps, a
+// redelivered batch does not bring back an event the sweep already thinned, and a longer accepted prefix
+// of a batch stores the indexes the store never held.
 func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
 	if dsn == "" {
@@ -261,4 +262,185 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 		t.Fatalf("sweep after redelivery downsampled %d rows, want 0", rep.WarmDownsampled)
 	}
 	wantLoss("sweep after redelivery", "host-redelivered", 1, 2, 1, 1)
+
+	// An expanding accepted prefix: the service admitted only indexes 0 and 1 of a four-event batch whose
+	// events share one time, the sweep dropped index 1, and a later delivery admits the whole batch. Index 3
+	// was never stored, so it is new and is stored; only index 1, which the sweep deleted, stays out. The next
+	// sweep drops index 3 and promotes index 2.
+	prefixAt := now.Add(-90 * time.Minute)
+	whole := batchAt("host-prefix", prefixAt, 4)
+	for i := range whole.Events {
+		whole.Events[i].At = prefixAt
+	}
+	accepted := whole
+	accepted.Events = whole.Events[:2]
+	ingest(accepted)
+	if rep := sweep(now.Add(2 * time.Second)); rep.WarmDownsampled != 1 {
+		t.Fatalf("prefix sweep downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("prefix thinned", "host-prefix", 1, 2, 1, 1)
+	ingest(whole)
+	wantLoss("longer prefix delivered", "host-prefix", 3, 2, 1, 1)
+	if rep := sweep(now.Add(3 * time.Second)); rep.WarmDownsampled != 1 {
+		t.Fatalf("sweep after the longer prefix downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("sweep after the longer prefix", "host-prefix", 2, 4, 2, 2)
+}
+
+// TestTelemetryWarmDownsampleSerializesConcurrentWriters runs the two interleavings that overcounted with
+// two READ COMMITTED connections. In each, sweep A runs inside an open transaction, the second writer starts
+// on another connection, PostgreSQL reports it waiting on A through pg_blocking_pids, and only then does A
+// commit. Overlapping survivor-only sweeps must account for the promotion once, and a redelivery that races
+// the first deletion must not bring the deleted event back. Both end with the serial result: one survivor
+// and a Sampled loss of 2/1/1.
+func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	tenant := shared.ID("tel-warm-race-" + randHex(t))
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant.String()); err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	repo := NewTelemetryRepository(pool, time.Hour, 2*time.Hour)
+	runner := NewTenantTransactionRunner(pool)
+	tctx := shared.WithTenant(ctx, tenant)
+	cut := now.Add(-time.Hour) // hotCut of a sweep at now
+	// batch builds a two-event batch: index 0 observed at first, index 1 at second.
+	batch := func(host shared.ID, first, second time.Time) ports.TelemetryBatch {
+		event := func(at time.Time, pid int) detection.Event {
+			return detection.Event{Class: detection.ClassProcess, At: at, Host: host,
+				Process: &detection.ProcessEvent{PID: pid, Comm: "p", Path: "/usr/bin/p"}}
+		}
+		return ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
+			Class: detection.ClassProcess, Sequence: 1, SampleRate: 1, Events: []detection.Event{event(first, 1), event(second, 2)}}
+	}
+	ingest := func(b ports.TelemetryBatch) {
+		t.Helper()
+		if err := repo.Ingest(tctx, b); err != nil {
+			t.Fatalf("ingest %s: %v", b.HostID, err)
+		}
+	}
+	sweep := func(at time.Time) {
+		t.Helper()
+		if _, err := repo.RetentionSweep(tctx, at); err != nil {
+			t.Fatalf("sweep at %s: %v", at, err)
+		}
+	}
+	wantLoss := func(label string, host shared.ID, events, observed, kept, dropped int) {
+		t.Helper()
+		res, err := repo.Query(tctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess, Since: now.Add(-3 * time.Hour), Until: now})
+		if err != nil {
+			t.Fatalf("%s: query %s: %v", label, host, err)
+		}
+		if len(res.Events) != events {
+			t.Errorf("%s: %d events stored, want %d", label, len(res.Events), events)
+		}
+		if len(res.Losses) != 1 || res.Losses[0].Disposition != telemetry.Sampled ||
+			res.Losses[0].ObservedCount != observed || res.Losses[0].KeptCount != kept || res.Losses[0].DroppedCount != dropped {
+			t.Errorf("%s: losses = %+v, want one sampled loss %d/%d/%d", label, res.Losses, observed, kept, dropped)
+		}
+	}
+	// overlap runs sweep A at "at" in an open tenant transaction, starts second on another connection, waits
+	// until PostgreSQL reports second blocked by A's backend, then commits A and waits for second.
+	overlap := func(label string, at time.Time, second func() error) {
+		t.Helper()
+		started := make(chan int, 1) // A's backend pid once its sweep ran, or 0 on failure
+		release := make(chan struct{})
+		aDone := make(chan error, 1)
+		go func() {
+			aDone <- runner.Run(ctx, tenant, func(txCtx context.Context) error {
+				bound, _ := txCtx.Value(tenantTransactionKey{}).(tenantTransaction)
+				var pid int
+				if err := bound.tx.QueryRow(txCtx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+					started <- 0
+					return err
+				}
+				if _, err := repo.RetentionSweep(txCtx, at); err != nil {
+					started <- 0
+					return err
+				}
+				started <- pid
+				<-release
+				return nil
+			})
+		}()
+		pid := <-started
+		if pid == 0 {
+			t.Fatalf("%s: sweep A: %v", label, <-aDone)
+		}
+		bDone := make(chan error, 1)
+		go func() { bDone <- second() }()
+		deadline := time.Now().Add(10 * time.Second)
+		for waiting := 0; waiting == 0; {
+			select {
+			case err := <-bDone:
+				close(release)
+				<-aDone
+				t.Fatalf("%s: the second writer finished before sweep A committed (err %v)", label, err)
+			default:
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
+				close(release)
+				t.Fatalf("%s: read blocking pids: %v", label, err)
+			}
+			if waiting == 0 && time.Now().After(deadline) {
+				close(release)
+				t.Fatalf("%s: the second writer never waited on sweep A", label)
+			}
+			if waiting == 0 {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		close(release)
+		if err := <-aDone; err != nil {
+			t.Fatalf("%s: sweep A: %v", label, err)
+		}
+		if err := <-bDone; err != nil {
+			t.Fatalf("%s: second writer: %v", label, err)
+		}
+	}
+
+	// Overlapping survivor-only sweeps: odd index 1 sits on the first cutoff and even index 0 one second
+	// later. The first sweep drops index 1, and the next sweep, which only promotes index 0, runs in A and B.
+	ingest(batch("host-overlap", cut.Add(time.Second), cut))
+	sweep(now)
+	wantLoss("index 1 dropped", "host-overlap", 1, 1, 0, 1)
+	overlap("overlapping sweeps", now.Add(time.Second), func() error {
+		_, err := repo.RetentionSweep(tctx, now.Add(time.Second))
+		return err
+	})
+	wantLoss("overlapping sweeps", "host-overlap", 1, 2, 1, 1)
+
+	// Redelivery during the first deletion: index 0 turns warm first, then A drops index 1 at the next
+	// cutoff while B redelivers the batch. Another sweep afterwards must find nothing to drop.
+	raceAt := cut.Add(10 * time.Second)
+	race := batch("host-redelivery", raceAt, raceAt.Add(time.Second))
+	ingest(race)
+	sweep(now.Add(10 * time.Second))
+	overlap("redelivery during deletion", now.Add(11*time.Second), func() error {
+		return repo.Ingest(tctx, race)
+	})
+	wantLoss("redelivery during deletion", "host-redelivery", 1, 2, 1, 1)
+	sweep(now.Add(12 * time.Second))
+	wantLoss("sweep after the raced redelivery", "host-redelivery", 1, 2, 1, 1)
+	wantLoss("overlapping sweeps after later sweeps", "host-overlap", 1, 2, 1, 1)
 }

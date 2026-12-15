@@ -32,22 +32,35 @@ func NewTelemetryRepository(pool *pgxpool.Pool, hot, warm time.Duration) *Teleme
 	return &TelemetryRepository{pool: pool, hot: hot, warm: warm}
 }
 
+// telemetrySweepLockSQL and telemetryIngestLockSQL serialize the retention sweep with ingest and with
+// other sweeps of the same tenant. Under READ COMMITTED every statement reads its own snapshot, so without
+// the lock two overlapping sweeps each count the same hot survivor before either can see the other's
+// promotion, and a redelivery that waits on a row the sweep is deleting inserts it again without seeing the
+// new Sampled loss. The sweep takes the tenant key exclusively before its first statement, and ingest takes
+// it shared, so ingests of one tenant still run in parallel. Each statement after the lock reads a snapshot
+// that holds every commit made before the lock was granted. The keys are transaction-scoped and released
+// at commit or rollback.
+const (
+	telemetrySweepLockSQL  = `SELECT pg_advisory_xact_lock(hashtextextended('telemetry-events:' || $1, 0))`
+	telemetryIngestLockSQL = `SELECT pg_advisory_xact_lock_shared(hashtextextended('telemetry-events:' || $1, 0))`
+)
+
 // ingestTelemetryEventSQL inserts one event, idempotent on (tenant, host, class, seq, idx).
 //
 // The warm down-sample deletes the odd-idx rows of a batch, so the primary key alone would accept a
-// redelivered copy of a thinned event, and the next sweep would drop it and count it a second time. A batch
-// arrives whole, so every odd-idx event of a thinned batch observed no later than the end of its Sampled
-// loss span was present when a sweep thinned the batch, and was dropped or expired then. Such an event is
-// not inserted again. Every odd-idx event a sweep dropped lies inside the span, so an odd-idx event observed
-// after it was never dropped and is stored. An even-idx event is a survivor that the primary key covers.
+// redelivered copy of a thinned event, and the next sweep would drop it and count it a second time. The
+// batch's Sampled loss lists the indexes the sweep deleted in dropped_idx, and an event with one of those
+// indexes is not inserted again. Any other index is stored: the service can admit a prefix of a batch and a
+// later delivery a longer prefix, so an index the store never held is new, not thinned. An index the
+// primary key already holds is a no-op.
 const ingestTelemetryEventSQL = `
 INSERT INTO telemetry_events
   (tenant_id, host_id, asset_id, agent_id, class, seq, idx, sample_rate, event, observed_at, tier)
 SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::bigint, $7::int, $8::int, $9::jsonb, $10::timestamptz, 'hot'
-WHERE NOT ($7::int % 2 = 1 AND EXISTS (
+WHERE NOT EXISTS (
     SELECT 1 FROM telemetry_losses l
     WHERE l.tenant_id = $1::text AND l.host_id = $2::text AND l.class = $5::text AND l.seq = $6::bigint
-      AND l.disposition = 'sampled' AND l.to_at >= $10::timestamptz))
+      AND l.disposition = 'sampled' AND $7::int = ANY(l.dropped_idx))
 ON CONFLICT (tenant_id, host_id, class, seq, idx) DO NOTHING`
 
 // Ingest bulk-inserts the batch's events, idempotent on (tenant, host, class, seq, idx), including events a
@@ -60,6 +73,10 @@ func (r *TelemetryRepository) Ingest(ctx context.Context, batch ports.TelemetryB
 	// has already asserted they match, and RLS WITH CHECK rejects a row whose tenant_id differs from the
 	// GUC — so a forged batch tenant cannot land in another partition.
 	return WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		tenant, _ := shared.TenantFrom(ctx) // WithContextTenant already refused a missing tenant
+		if _, err := tx.Exec(ctx, telemetryIngestLockSQL, tenant.String()); err != nil {
+			return fmt.Errorf("lock telemetry ingest: %w", err)
+		}
 		for i, ev := range batch.Events {
 			payload, err := json.Marshal(ev)
 			if err != nil {
@@ -301,19 +318,26 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 // survivors that turned warm in earlier sweeps, which no loss counted. In extended, a batch that already
 // has a loss and only gains survivors in this sweep adds them, so a later drop does not leave them out.
 //
+// dropped_idx accumulates the indexes each sweep deleted, so ingest can refuse a redelivered copy of a
+// thinned event without refusing an index the store never held. A row is deleted once, so an index never
+// appears twice.
+//
 // INSERT ... ON CONFLICT checks the row's constraints before it looks for the conflict, and the counts check
 // requires dropped_count > 0, so a batch with no drops in this sweep is updated in place and never proposed
 // as an insert. The two CTEs touch disjoint batches. The tenant predicate keeps a role that bypasses RLS
-// from thinning, or attributing a loss to, another tenant.
+// from thinning, or attributing a loss to, another tenant. The statement relies on RetentionSweep holding
+// the tenant's sweep lock: the counts are exact only when no other sweep or ingest of the tenant commits
+// between the snapshot and the commit.
 const warmDownsampleSQL = `
 WITH dropped AS (
     DELETE FROM telemetry_events
     WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier = 'hot' AND (idx % 2) = 1
-    RETURNING host_id, asset_id, class, seq, observed_at
+    RETURNING host_id, asset_id, class, seq, idx, observed_at
 ),
 thinned AS (
     SELECT host_id, class, seq, min(asset_id) AS asset_id, count(*) AS dropped_count,
-           min(observed_at) AS from_at, max(observed_at) AS to_at
+           min(observed_at) AS from_at, max(observed_at) AS to_at,
+           array_agg(idx ORDER BY idx) AS dropped_idx
     FROM dropped
     GROUP BY host_id, class, seq
 ),
@@ -339,11 +363,11 @@ already_warm AS (
 ),
 recorded AS (
     INSERT INTO telemetry_losses (tenant_id, host_id, asset_id, class, seq, disposition,
-        observed_count, kept_count, dropped_count, reason, from_at, to_at)
+        observed_count, kept_count, dropped_count, reason, from_at, to_at, dropped_idx)
     SELECT $3::text, t.host_id, t.asset_id, t.class, t.seq, 'sampled',
            t.dropped_count + COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0),
            COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0), t.dropped_count,
-           $4::text, t.from_at, t.to_at
+           $4::text, t.from_at, t.to_at, t.dropped_idx
     FROM thinned t
     LEFT JOIN entering n ON n.host_id = t.host_id AND n.class = t.class AND n.seq = t.seq
     LEFT JOIN already_warm w ON w.host_id = t.host_id AND w.class = t.class AND w.seq = t.seq
@@ -352,7 +376,8 @@ recorded AS (
         kept_count     = telemetry_losses.kept_count + EXCLUDED.kept_count,
         dropped_count  = telemetry_losses.dropped_count + EXCLUDED.dropped_count,
         from_at        = LEAST(telemetry_losses.from_at, EXCLUDED.from_at),
-        to_at          = GREATEST(telemetry_losses.to_at, EXCLUDED.to_at)
+        to_at          = GREATEST(telemetry_losses.to_at, EXCLUDED.to_at),
+        dropped_idx    = telemetry_losses.dropped_idx || EXCLUDED.dropped_idx
     RETURNING 1
 ),
 extended AS (
@@ -375,6 +400,11 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 	hotCut := now.Add(-r.hot).UTC()
 	warmCut := now.Add(-r.warm).UTC()
 	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		tenant, _ := shared.TenantFrom(ctx) // WithContextTenant already refused a missing tenant
+		// Serialize with every other sweep and ingest of this tenant before the first snapshot is taken.
+		if _, err := tx.Exec(ctx, telemetrySweepLockSQL, tenant.String()); err != nil {
+			return fmt.Errorf("lock telemetry sweep: %w", err)
+		}
 		// Expire past-warm rows.
 		ct, err := tx.Exec(ctx, `DELETE FROM telemetry_events WHERE observed_at <= $1`, warmCut)
 		if err != nil {
@@ -383,7 +413,6 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		rep.Expired = ct.RowsAffected()
 		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution), and record
 		// each thinned batch as a Sampled loss spanning its dropped events...
-		tenant, _ := shared.TenantFrom(ctx) // WithContextTenant already refused a missing tenant
 		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason).Scan(&rep.WarmDownsampled); err != nil {
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}

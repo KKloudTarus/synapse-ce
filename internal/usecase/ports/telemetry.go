@@ -150,7 +150,10 @@ type HuntResult struct {
 	// Losses are the first-class loss records intersecting the window (A0.6). A window with any loss is
 	// never Complete, so a truncated, dropped or retention-thinned batch can never be presented as the
 	// whole truth. A Sampled loss also sets Sampled with MaxSampleRate of at least 2, so a window that held
-	// only thinned events reports the warm rate even though no surviving row carries it.
+	// only thinned events reports the warm rate even though no surviving row carries it. That 2 is a lower
+	// bound: the loss does not carry the agent's own rate, so for a batch the agent sampled 1-in-10 a window
+	// covering only the dropped event reports 2, while a window that also holds a survivor reports 20.
+	// Sampled and Complete are exact in both windows.
 	Losses []TelemetryLoss
 }
 

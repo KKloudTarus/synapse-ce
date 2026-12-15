@@ -23,6 +23,10 @@ type TelemetryStore struct {
 	losses map[shared.ID][]ports.TelemetryLoss // tenant -> first-class loss records (A0.6)
 	hot    time.Duration
 	warm   time.Duration
+
+	// thinned holds the rowKey of every event a warm down-sample deleted, per tenant. It is the twin of
+	// the Postgres Sampled loss's dropped_idx column.
+	thinned map[shared.ID]map[string]struct{}
 }
 
 type telemetryRow struct {
@@ -39,7 +43,10 @@ var _ ports.TelemetryStore = (*TelemetryStore)(nil)
 
 // NewTelemetryStore constructs the store with the hot/warm tier boundaries (the config in ADR 0001).
 func NewTelemetryStore(hot, warm time.Duration) *TelemetryStore {
-	return &TelemetryStore{rows: map[shared.ID][]telemetryRow{}, losses: map[shared.ID][]ports.TelemetryLoss{}, hot: hot, warm: warm}
+	return &TelemetryStore{
+		rows: map[shared.ID][]telemetryRow{}, losses: map[shared.ID][]ports.TelemetryLoss{},
+		thinned: map[shared.ID]map[string]struct{}{}, hot: hot, warm: warm,
+	}
 }
 
 // RecordLoss persists a Truncated/Dropped loss record for the ctx tenant, idempotent on
@@ -107,7 +114,7 @@ func (s *TelemetryStore) Ingest(ctx context.Context, batch ports.TelemetryBatch)
 		if _, dup := existing[rowKey(batch.HostID, batch.Class, batch.Sequence, i)]; dup {
 			continue
 		}
-		if i%2 == 1 && s.thinnedBefore(tenant, batch.HostID, batch.Class, batch.Sequence, ev.At) {
+		if _, thinned := s.thinned[tenant][rowKey(batch.HostID, batch.Class, batch.Sequence, i)]; thinned {
 			continue
 		}
 		s.rows[tenant] = append(s.rows[tenant], telemetryRow{
@@ -216,6 +223,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 				if !r.warm && r.idx%2 == 1 {
 					rep.WarmDownsampled++
 					recordThinnedEvent(thinned, key, r)
+					s.markThinned(tenant, r)
 					continue
 				}
 				if !r.warm {
@@ -275,17 +283,15 @@ func (s *TelemetryStore) extendSampledLoss(tenant shared.ID, key telemetryBatchK
 	}
 }
 
-// thinnedBefore reports whether an odd-index event observed at "at" was already thinned from its batch. A
-// batch arrives whole, so an odd-index event observed no later than the end of the batch's Sampled loss
-// span was present when a sweep thinned the batch, and was dropped or expired then. Storing a redelivered
-// copy would let the next sweep drop and count it again. The Postgres twin applies the same guard.
-func (s *TelemetryStore) thinnedBefore(tenant, host shared.ID, class detection.Class, seq uint64, at time.Time) bool {
-	for _, l := range s.losses[tenant] {
-		if l.HostID == host && l.Class == class && l.Sequence == seq && l.Disposition == telemetry.Sampled && !l.ToAt.Before(at.UTC()) {
-			return true
-		}
+// markThinned remembers that the sweep deleted r, so Ingest refuses a redelivered copy of that event and
+// the next sweep cannot drop and count it again. Only deleted indexes are remembered: the service can admit
+// a prefix of a batch and a later delivery a longer one, and an index the store never held is stored and
+// thinned normally. The Postgres twin keeps the same indexes in the Sampled loss's dropped_idx column.
+func (s *TelemetryStore) markThinned(tenant shared.ID, r telemetryRow) {
+	if s.thinned[tenant] == nil {
+		s.thinned[tenant] = map[string]struct{}{}
 	}
-	return false
+	s.thinned[tenant][rowKey(r.host, r.class, r.seq, r.idx)] = struct{}{}
 }
 
 type telemetryBatchKey struct {
