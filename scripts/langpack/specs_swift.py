@@ -1,4 +1,4 @@
-# Swift language-pack rule specs (#2095). Clean-room, line-detectable security rules for Swift on
+# Swift language-pack rule specs. Clean-room, line-detectable security rules for Swift on
 # iOS and macOS, written from Apple's platform security documentation and CWE: our own wording,
 # examples, and detection. Before this pack the pattern SAST engine had no Swift-specific rule, so a
 # Swift tree was admitted, reported complete, and produced only language-agnostic findings.

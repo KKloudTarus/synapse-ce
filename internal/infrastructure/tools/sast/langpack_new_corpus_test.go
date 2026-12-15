@@ -10,7 +10,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
 )
 
-// TestNewLangpackCorpusRunsThroughAnalyzer proves the #1135 acceptance: every Terraform, Dart and Swift
+// TestNewLangpackCorpusRunsThroughAnalyzer checks that every Terraform, Dart and Swift
 // language-pack pattern rule fires on its noncompliant example and stays silent on its compliant
 // example when the example is written to a real file with the language's natural extension. (Dockerfile
 // is deliberately not a language-pack language: the IaC misconfig engine already covers it.)

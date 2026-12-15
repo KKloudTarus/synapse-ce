@@ -64,7 +64,7 @@ func TestSwiftCatalogRuntimeMetadata(t *testing.T) {
 		t.Fatalf("List(): %v", err)
 	}
 	// The Swift catalog holds two packs: the 120 AST rules keyed "swift:" and the line-pattern
-	// security pack keyed "swift-" that the SAST engine runs (#2095).
+	// security pack keyed "swift-" that the SAST engine runs.
 	byKey := map[rule.Key]rule.Rule{}
 	patternPack := 0
 	for _, r := range rules {

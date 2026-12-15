@@ -32,7 +32,7 @@ func swiftPackHits(t *testing.T, name, src string) []string {
 }
 
 // TestSwiftPackPrecision pins what each Swift pack rule reports on realistic lines, and what it must
-// not report: comments, string literals that only name an API, and the safe form of each sink (#2095).
+// not report: comments, string literals that only name an API, and the safe form of each sink.
 func TestSwiftPackPrecision(t *testing.T) {
 	cases := []struct {
 		name string
