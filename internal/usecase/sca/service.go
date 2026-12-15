@@ -6231,7 +6231,7 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// Go build metadata (debug/buildinfo) embedded in an executable lists every module linked into that
 	// binary with the exact version it was built from. For those modules it answers what dependency
 	// resolution asks, which versions shipped, as authoritatively as a lockfile, and it does so whether
-	// or not the image also carries an OS package database (#1977). It records no requirement edges, so it
+	// or not the image also carries an OS package database. It records no requirement edges, so it
 	// supports versions, not the graph; the notice below says so when the graph is absent.
 	goBuild, goBuildOutsideGraph := 0, 0
 	linked := dependencyGraphNodes(doc.Dependencies)
@@ -6288,11 +6288,16 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// only when every application component carries it; a pinned PyPI or npm component beside a Go
 	// binary still needs its own lockfile, so one ecosystem's evidence never stands in for another's.
 	goBuildCoversApp := goBuild > 0 && goBuild == appTotal
+	// The OS package database records installed OS packages only. Beside Go build metadata that leaves an
+	// application component uncovered, it must not stand in for that component: an npm or PyPI component
+	// next to a Go binary needs its own evidence whether or not the image also has a dpkg database. Without
+	// Go build metadata the OS database keeps its existing role for container scans.
+	osResolvesApp := osScan && (goBuild == 0 || goBuildCoversApp)
 	// Confident when a resolving source exists (a manifest lockfile, the OS DB, or Go build metadata for
 	// every application component), the APP components are well-resolved, and no app build system is
 	// left unresolved (Gradle/Maven without a lockfile under-reports that ecosystem's transitive tree –
 	// honesty fix).
-	c.Confident = (len(lockfiles) > 0 || osScan || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
+	c.Confident = (len(lockfiles) > 0 || osResolvesApp || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
 	for _, source := range lockfiles {
 		if eco, ok := strings.CutSuffix(source, resolvedTreeSuffix); ok {
 			c.ResolvedAtScan = append(c.ResolvedAtScan, eco)

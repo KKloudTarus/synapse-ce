@@ -147,7 +147,8 @@ The metadata records versions only. It does not record which module requires whi
 a result whose Go modules have no dependency edges carries a note saying their
 dependency paths are not reported. A copy of the module sums elsewhere in the image does
 not add edges. Go build metadata vouches only for the modules it lists: a pinned
-component from another ecosystem beside the binary still needs its own lockfile, and an
+component from another ecosystem beside the binary still needs its own lockfile, even
+when the image also has installed OS packages, and an
 unpinned application component, an unresolved build system or a missing OS package
 inventory keeps its own incomplete signal.
 

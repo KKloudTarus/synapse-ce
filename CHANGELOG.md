@@ -51,7 +51,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the resolving source for those modules (`go-build-metadata` in `completeness.lockfiles`) with or
   without OS packages. Because it records no requirement edges, the result notes that dependency
   paths for those modules are not reported. It vouches only for the modules it lists: a pinned
-  component of another ecosystem still needs a lockfile, and a missing OS package inventory still
+  component of another ecosystem still needs a lockfile, also when the image has installed OS
+  packages, and a missing OS package inventory still
   fails the gate. When every version is pinned but no source records how application components
   were resolved, the warning now says that instead of calling the versions unresolved.
 

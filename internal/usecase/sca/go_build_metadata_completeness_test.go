@@ -21,7 +21,7 @@ func installedMarker() sbom.Component {
 	return sbom.Component{Name: "inventory-marker", Version: "1.0-1", PURL: "pkg:deb/debian/inventory-marker@1.0-1?arch=amd64"}
 }
 
-// TestGoBuildMetadataCompletenessIgnoresUnrelatedOSPackages pins the #1977 rule: Go build metadata is the
+// TestGoBuildMetadataCompletenessIgnoresUnrelatedOSPackages pins the rule that Go build metadata is the
 // resolving source for the modules it records, so the same Go evidence gets the same dependency-resolution
 // assessment whether or not the image also holds an installed OS package. It supports versions, not edges,
 // and the result says so; it never vouches for an application component of another ecosystem.
@@ -70,6 +70,24 @@ func TestGoBuildMetadataCompletenessIgnoresUnrelatedOSPackages(t *testing.T) {
 			comps:         with(sbom.Component{Name: "requests", Version: "2.32.3", PURL: "pkg:pypi/requests@2.32.3"}),
 			wantConfident: false, wantSources: []string{goBuildMetadata},
 			wantWarning: "1 application component(s)", forbidWarning: "Only ",
+		},
+		{
+			name:          "pinned npm component beside the binary needs its own evidence",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}),
+			wantConfident: false, wantSources: []string{goBuildMetadata},
+			wantWarning: "1 application component(s)",
+		},
+		{
+			name:          "an installed OS package does not vouch for the npm component beside the binary",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}, installedMarker()),
+			wantConfident: false, wantSources: []string{goBuildMetadata, osPackageDB},
+			wantWarning: "1 application component(s)",
+		},
+		{
+			name:          "a lockfile for the other ecosystem restores confidence beside the binary and OS package",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}, installedMarker()),
+			lockfiles:     []string{"package-lock.json"},
+			wantConfident: true, wantSources: []string{"package-lock.json", goBuildMetadata, osPackageDB}, wantNotice: true,
 		},
 		{
 			name:          "unresolved build system still fails with the binary present",
@@ -122,7 +140,7 @@ func TestGoBuildMetadataCompletenessIgnoresUnrelatedOSPackages(t *testing.T) {
 	}
 }
 
-// TestGoBuildMetadataSameAssessmentWithAndWithoutOSPackages compares the two fixtures of #1977 directly:
+// TestGoBuildMetadataSameAssessmentWithAndWithoutOSPackages compares the binary-only and mixed fixtures directly:
 // adding one installed OS package must not change the confidence or the Go explanation.
 func TestGoBuildMetadataSameAssessmentWithAndWithoutOSPackages(t *testing.T) {
 	goModules := []sbom.Component{goBinaryModule("github.com/acme/migrate", "v1.4.0"), goBinaryModule("github.com/lib/pq", "v1.10.9")}
