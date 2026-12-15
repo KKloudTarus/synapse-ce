@@ -248,19 +248,22 @@ func TestRunOnceStepsEachTenantFromItsCursor(t *testing.T) {
 	}
 }
 
-// TestRunOnceKeepsTheCursorWhenTheBudgetEnds: a tenant whose budget ends mid-window keeps its cursor,
-// and the next run resumes from it instead of rescanning from the start.
+// TestRunOnceKeepsTheCursorWhenTheBudgetEnds: a tenant whose budget ends inside a step keeps its
+// cursor at the last committed step, and the next run resumes from it instead of rescanning from the
+// start. The cut-off step's error is kept and marked unknown, because a lost commit acknowledgement
+// cannot be told from a rollback. The committed step's obligation is delivered inside the budget.
 func TestRunOnceKeepsTheCursorWhenTheBudgetEnds(t *testing.T) {
 	store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
 		"tenant-a": {{Examined: 2, Deleted: 2, Next: cursorAt(40)}},
 	}}
-	r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a"}}, &blockingAfter{scriptedStore: store, tenant: "tenant-a"}, &recordingAudit{},
+	audit := &recordingAudit{}
+	r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a"}}, &blockingAfter{scriptedStore: store, tenant: "tenant-a"}, audit,
 		Config{Retention: time.Hour, BatchSize: 2, TenantBudget: 50 * time.Millisecond})
 	r.cursors["tenant-a"] = cursorAt(50) // left by an earlier run
 
 	report, err := r.RunOnce(context.Background())
-	if err != nil {
-		t.Fatalf("a budget that ends is not a failure: %v", err)
+	if !errors.Is(err, ErrStepOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the cut-off step reported as unknown with its cause kept", err)
 	}
 	if report.Deleted != 2 || !r.cursors["tenant-a"].Equal(cursorAt(40)) {
 		t.Fatalf("report %+v cursor %+v, want 2 deleted and the cursor kept at the last committed step", report, r.cursors["tenant-a"])
@@ -268,6 +271,161 @@ func TestRunOnceKeepsTheCursorWhenTheBudgetEnds(t *testing.T) {
 	if len(store.calls) != 2 || !store.calls[0].q.After.Equal(cursorAt(50)) || !store.calls[1].q.After.Equal(cursorAt(40)) {
 		t.Fatalf("calls = %+v, want a resume from the saved cursor", store.calls)
 	}
+	if len(audit.entries) != 1 || len(store.pendingFor("tenant-a")) != 0 {
+		t.Fatalf("entries %+v pending %+v, want the committed step audited inside the budget", audit.entries, store.pendingFor("tenant-a"))
+	}
+}
+
+// TestRunOnceLeavesWorkPastTheBudgetForTheNextRun: a step that finishes after the budget ended is
+// committed, so the run reports no failure. Its obligation is not delivered on a spent budget; it
+// stays pending, and the next run delivers it before stepping again.
+func TestRunOnceLeavesWorkPastTheBudgetForTheNextRun(t *testing.T) {
+	store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
+		"tenant-a": {{Examined: 2, Deleted: 2, Next: cursorAt(40)}},
+	}}
+	audit := &recordingAudit{}
+	tenants := tenantList{ids: []shared.ID{"tenant-a"}}
+	cfg := Config{Retention: time.Hour, BatchSize: 2, TenantBudget: 20 * time.Millisecond}
+	r := newRunner(t, tenants, &slowStep{scriptedStore: store, delay: 80 * time.Millisecond}, audit, cfg)
+
+	report, err := r.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("a step that committed past the budget is not a failure: %v", err)
+	}
+	if report.Deleted != 2 || !r.cursors["tenant-a"].Equal(cursorAt(40)) || len(store.calls) != 1 {
+		t.Fatalf("report %+v cursor %+v calls %d, want one committed step and the cursor after it", report, r.cursors["tenant-a"], len(store.calls))
+	}
+	if len(audit.entries) != 0 || len(store.pendingFor("tenant-a")) != 1 {
+		t.Fatalf("entries %+v pending %+v, want the obligation left pending on a spent budget", audit.entries, store.pendingFor("tenant-a"))
+	}
+
+	next := newRunner(t, tenants, store, audit, cfg)
+	if _, err := next.RunOnce(context.Background()); err != nil {
+		t.Fatalf("next run: %v", err)
+	}
+	if len(audit.entries) != 1 || audit.entries[0].Metadata["deleted"] != "2" || len(store.pendingFor("tenant-a")) != 0 {
+		t.Fatalf("entries %+v pending %+v, want the deferred obligation delivered once", audit.entries, store.pendingFor("tenant-a"))
+	}
+}
+
+// slowStep answers from the script after a delay it does not cut short, as a step whose statement
+// is already committing when the budget ends.
+type slowStep struct {
+	*scriptedStore
+	delay time.Duration
+}
+
+func (s *slowStep) ExpireBatchEvents(ctx context.Context, q ports.TelemetryBatchExpiry) (ports.TelemetryBatchExpiryResult, error) {
+	time.Sleep(s.delay)
+	return s.scriptedStore.ExpireBatchEvents(ctx, q)
+}
+
+// TestRunOnceKeepsALostCommitAcknowledgementPending: the store commits the step and its obligation,
+// then the budget ends before the acknowledgement arrives. The run reports the step as unknown, does
+// not move the cursor, and the next run delivers the committed obligation from the pending table.
+func TestRunOnceKeepsALostCommitAcknowledgementPending(t *testing.T) {
+	store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
+		"tenant-a": {{Examined: 3, Deleted: 3, Next: cursorAt(40)}},
+	}}
+	audit := &recordingAudit{}
+	tenants := tenantList{ids: []shared.ID{"tenant-a"}}
+	cfg := Config{Retention: time.Hour, BatchSize: 3, TenantBudget: 50 * time.Millisecond}
+	r := newRunner(t, tenants, &lostAck{scriptedStore: store}, audit, cfg)
+	r.cursors["tenant-a"] = cursorAt(50)
+
+	if _, err := r.RunOnce(context.Background()); !errors.Is(err, ErrStepOutcomeUnknown) {
+		t.Fatalf("err = %v, want the lost acknowledgement reported as unknown", err)
+	}
+	if !r.cursors["tenant-a"].Equal(cursorAt(50)) {
+		t.Fatalf("cursor = %+v, want it unmoved after an unknown outcome", r.cursors["tenant-a"])
+	}
+	pending := store.pendingFor("tenant-a")
+	if len(pending) != 1 || pending[0].Entry.Metadata["deleted"] != "3" || len(audit.entries) != 0 {
+		t.Fatalf("pending %+v entries %+v, want the committed obligation pending and undelivered", pending, audit.entries)
+	}
+
+	next := newRunner(t, tenants, store, audit, cfg)
+	if _, err := next.RunOnce(context.Background()); err != nil {
+		t.Fatalf("next run: %v", err)
+	}
+	if len(audit.entries) != 1 || audit.entries[0].Metadata["idempotency_key"] != pending[0].ID {
+		t.Fatalf("entries %+v, want exactly the committed obligation", audit.entries)
+	}
+}
+
+// lostAck commits the scripted step, obligation included, and then loses the acknowledgement: it
+// waits for the budget and returns the context error.
+type lostAck struct {
+	*scriptedStore
+}
+
+func (l *lostAck) ExpireBatchEvents(ctx context.Context, q ports.TelemetryBatchExpiry) (ports.TelemetryBatchExpiryResult, error) {
+	if _, err := l.scriptedStore.ExpireBatchEvents(ctx, q); err != nil {
+		return ports.TelemetryBatchExpiryResult{}, err
+	}
+	<-ctx.Done()
+	return ports.TelemetryBatchExpiryResult{}, ctx.Err()
+}
+
+// TestRunOnceBoundsABlockedAuditDeliveryToItsTenant: an audit sink that blocks for one tenant holds up
+// that tenant for its budget only. The next tenant still sweeps and is audited, and the blocked
+// tenant's obligations stay pending. Both the pending delivery and the delivery of a new step's
+// obligation run under the budget.
+func TestRunOnceBoundsABlockedAuditDeliveryToItsTenant(t *testing.T) {
+	for name, seedPending := range map[string]bool{"pending obligation": true, "new obligation": false} {
+		t.Run(name, func(t *testing.T) {
+			store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
+				"tenant-a": {{Examined: 1, Deleted: 1, Next: cursorAt(20), Done: true}},
+				"tenant-b": {{Examined: 1, Deleted: 1, Next: cursorAt(10), Done: true}},
+			}}
+			if seedPending {
+				intent, err := ports.TelemetryBatchExpiryAudit("tenant-a", ports.TelemetryBatchExpiry{Cutoff: now.Add(-time.Hour), Limit: 1, AuditAt: now.Add(-time.Hour)},
+					ports.TelemetryBatchExpiryResult{Examined: 1, Deleted: 1, Next: cursorAt(90), Done: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.commitPending("tenant-a", intent)
+			}
+			audit := &blockingAudit{recordingAudit: &recordingAudit{}, tenant: "tenant-a"}
+			r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a", "tenant-b"}}, store, audit,
+				Config{Retention: time.Hour, TenantBudget: 50 * time.Millisecond})
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := r.RunOnce(context.Background())
+				done <- err
+			}()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("a blocked audit delivery held up the run past the tenant budget")
+			}
+			if err == nil {
+				t.Fatal("a blocked delivery must be reported")
+			}
+			if len(audit.entries) != 1 || audit.tenants[0] != "tenant-b" {
+				t.Fatalf("entries %+v for %v, want tenant-b audited", audit.entries, audit.tenants)
+			}
+			if len(store.pendingFor("tenant-a")) == 0 || len(store.pendingFor("tenant-b")) != 0 {
+				t.Fatalf("pending a=%+v b=%+v, want tenant-a's obligation pending and tenant-b's delivered", store.pendingFor("tenant-a"), store.pendingFor("tenant-b"))
+			}
+		})
+	}
+}
+
+// blockingAudit blocks every delivery for one tenant until its context ends.
+type blockingAudit struct {
+	*recordingAudit
+	tenant shared.ID
+}
+
+func (a *blockingAudit) RecordOnce(ctx context.Context, e ports.AuditEntry) error {
+	if tenant, _ := shared.TenantFrom(ctx); tenant == a.tenant {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return a.recordingAudit.RecordOnce(ctx, e)
 }
 
 // blockingAfter answers the first step from the script and blocks every later step until its context

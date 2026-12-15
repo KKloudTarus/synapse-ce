@@ -7,9 +7,13 @@
 // choosing a wrong cutoff or skipping a check.
 //
 // Every deleting step commits its audit obligation with the deletion. The runner delivers that
-// obligation to the audit chain and acknowledges it; an obligation whose delivery failed, or whose
-// worker stopped first, stays pending and is delivered at the start of the tenant's next sweep (and by
-// the fleet audit reconciler, which drains the same intent table).
+// obligation to the audit chain and acknowledges it; an obligation whose delivery failed, whose
+// tenant budget ended first, or whose worker stopped first, stays pending and is delivered at the
+// start of the tenant's next sweep (and by the fleet audit reconciler, which drains the same intent
+// table).
+//
+// One tenant budget bounds the tenant's whole pass: pending deliveries, the steps and the delivery
+// of each step's obligation. A blocked audit sink or store holds up that tenant only.
 package telemetryretention
 
 import (
@@ -32,6 +36,12 @@ const (
 	// backlog yields to the others. The tenant's cursor carries the remaining work to the next run.
 	DefaultTenantBudget = time.Minute
 )
+
+// ErrStepOutcomeUnknown marks a step the tenant budget cut off. The store may have committed the
+// step, and its audit obligation with it, before the acknowledgement was lost, so the runner cannot
+// tell a rollback from a commit. The cursor stands, and a committed obligation stays pending for the
+// next pass.
+var ErrStepOutcomeUnknown = errors.New("telemetry batch retention step outcome unknown")
 
 // Config sets the retention window and the per-run bounds. Zero BatchSize and TenantBudget take the
 // defaults.
@@ -122,31 +132,29 @@ func (r *Runner) RunOnce(ctx context.Context) (Report, error) {
 		if tenantID.IsZero() {
 			continue
 		}
-		tenantCtx := shared.WithTenant(ctx, tenantID)
-		// Obligations an earlier run committed but could not deliver go first, so a lost audit write is
-		// recovered from the committed counts before new deletions add more.
-		if derr := r.deliverPending(tenantCtx); derr != nil {
-			r.log.Error("pending telemetry batch retention audits could not be delivered", "tenant", tenantID, "err", derr)
-			errs = append(errs, fmt.Errorf("deliver pending telemetry batch retention audits for tenant %s: %w", tenantID, derr))
-		}
-		step, obligations, err := r.sweepTenant(tenantCtx, tenantID, report.Cutoff)
+		step, tenantErrs := r.runTenant(ctx, tenantID, report.Cutoff)
 		report.Tenants++
 		report.Examined += step.Examined
 		report.Deleted += step.Deleted
 		report.Retained += step.Retained
-		for _, intent := range obligations {
-			if derr := r.deliver(tenantCtx, intent); derr != nil {
-				// The obligation committed with the deletion and stays pending; the next sweep delivers it.
-				r.log.Error("telemetry batch retention could not be audited yet", "tenant", tenantID, "obligation", intent.ID, "deleted", intent.Entry.Metadata["deleted"], "err", derr)
-				errs = append(errs, fmt.Errorf("audit telemetry batch retention for tenant %s: %w", tenantID, derr))
-			}
-		}
-		if err != nil {
-			r.log.Error("telemetry batch retention failed", "tenant", tenantID, "deleted", step.Deleted, "err", err)
-			errs = append(errs, fmt.Errorf("telemetry batch retention for tenant %s: %w", tenantID, err))
-		}
+		errs = append(errs, tenantErrs...)
 	}
 	return report, errors.Join(errs...)
+}
+
+// runTenant runs one tenant's pass under one budget. Obligations an earlier run committed but could
+// not deliver go first, so a lost audit write is recovered from the committed counts before new
+// deletions add more. Work the budget cuts off stays pending or under the cursor for the next run.
+func (r *Runner) runTenant(ctx context.Context, tenantID shared.ID, cutoff time.Time) (Report, []error) {
+	passCtx, cancel := context.WithTimeout(shared.WithTenant(ctx, tenantID), r.cfg.TenantBudget)
+	defer cancel()
+	var errs []error
+	if derr := r.deliverPending(passCtx); derr != nil {
+		r.log.Error("pending telemetry batch retention audits could not be delivered", "tenant", tenantID, "err", derr)
+		errs = append(errs, fmt.Errorf("deliver pending telemetry batch retention audits for tenant %s: %w", tenantID, derr))
+	}
+	step, sweepErrs := r.sweepTenant(passCtx, ctx, tenantID, cutoff)
+	return step, append(errs, sweepErrs...)
 }
 
 // deliverPending delivers the tenant's retention obligations that are still pending. Obligations of
@@ -160,6 +168,10 @@ func (r *Runner) deliverPending(ctx context.Context) error {
 	for _, intent := range pending {
 		if intent.Entry.Action != ports.TelemetryBatchRetentionAuditAction {
 			continue
+		}
+		if ctx.Err() != nil {
+			// The tenant budget ended; the rest stay pending for the next pass.
+			break
 		}
 		if err := r.deliver(ctx, intent); err != nil {
 			errs = append(errs, err)
@@ -182,30 +194,40 @@ func (r *Runner) deliver(ctx context.Context, intent ports.FleetAuditIntent) err
 }
 
 // sweepTenant runs bounded steps from the tenant's cursor until the window is exhausted or the tenant
-// budget ends, and returns the obligations its deleting steps committed. An exhausted window resets the
-// cursor, so the next run starts from the oldest event and picks up any event that committed behind the
-// cursor.
-func (r *Runner) sweepTenant(ctx context.Context, tenantID shared.ID, cutoff time.Time) (Report, []ports.FleetAuditIntent, error) {
-	budgetCtx, cancel := context.WithTimeout(ctx, r.cfg.TenantBudget)
-	defer cancel()
+// budget ends, and delivers each deleting step's committed obligation right after the step. An
+// exhausted window resets the cursor, so the next run starts from the oldest event and picks up any
+// event that committed behind the cursor. budgetCtx carries the tenant budget; ctx is the run's own
+// context, which tells a budget that ended from a run that was cancelled.
+func (r *Runner) sweepTenant(budgetCtx, ctx context.Context, tenantID shared.ID, cutoff time.Time) (Report, []error) {
 	var (
-		out         Report
-		obligations []ports.FleetAuditIntent
+		out  Report
+		errs []error
 	)
+	fail := func(err error) (Report, []error) {
+		r.log.Error("telemetry batch retention failed", "tenant", tenantID, "deleted", out.Deleted, "err", err)
+		return out, append(errs, fmt.Errorf("telemetry batch retention for tenant %s: %w", tenantID, err))
+	}
 	cursor := r.cursors[tenantID]
 	for {
 		if budgetCtx.Err() != nil {
-			return out, obligations, ctx.Err()
+			// The budget ended between steps: every step so far committed and the cursor carries the
+			// rest of the window to the next run.
+			if err := ctx.Err(); err != nil {
+				return out, append(errs, err)
+			}
+			return out, errs
 		}
 		res, err := r.store.ExpireBatchEvents(budgetCtx, ports.TelemetryBatchExpiry{
 			Cutoff: cutoff, After: cursor, Limit: r.cfg.BatchSize, AuditAt: r.clock.Now().UTC(),
 		})
 		if err != nil {
 			if budgetCtx.Err() != nil && ctx.Err() == nil {
-				// The budget ended inside a step; the step rolled back and the cursor stands.
-				return out, obligations, nil
+				// The budget ended inside the step. A lost commit acknowledgement looks the same as a
+				// rollback here, so the error is kept and marked unknown. The cursor stands: a step
+				// that did commit is examined again next run and deletes nothing new.
+				err = fmt.Errorf("%w: %w", ErrStepOutcomeUnknown, err)
 			}
-			return out, obligations, err
+			return fail(err)
 		}
 		out.Examined += res.Examined
 		out.Deleted += res.Deleted
@@ -213,21 +235,38 @@ func (r *Runner) sweepTenant(ctx context.Context, tenantID shared.ID, cutoff tim
 		if res.Deleted > 0 {
 			if res.Audit == nil {
 				// A deletion without its committed obligation would be an unaudited deletion.
-				return out, obligations, fmt.Errorf("%w: telemetry batch retention deleted %d events without an audit obligation", shared.ErrConflict, res.Deleted)
+				return fail(fmt.Errorf("%w: telemetry batch retention deleted %d events without an audit obligation", shared.ErrConflict, res.Deleted))
 			}
-			obligations = append(obligations, *res.Audit)
+			if derr := r.deliverCommitted(budgetCtx, tenantID, *res.Audit); derr != nil {
+				errs = append(errs, fmt.Errorf("audit telemetry batch retention for tenant %s: %w", tenantID, derr))
+			}
 		}
 		if res.Done {
 			delete(r.cursors, tenantID)
-			return out, obligations, nil
+			return out, errs
 		}
 		if res.Next.Equal(cursor) {
 			// A full step that did not advance would loop forever on the same window.
-			return out, obligations, fmt.Errorf("%w: telemetry batch retention cursor did not advance", shared.ErrConflict)
+			return fail(fmt.Errorf("%w: telemetry batch retention cursor did not advance", shared.ErrConflict))
 		}
 		cursor = res.Next
 		r.cursors[tenantID] = cursor
 	}
+}
+
+// deliverCommitted delivers one obligation a step just committed. The obligation is durable before
+// this runs, so a budget that already ended only defers it: it stays pending and the next pass
+// delivers it. A delivery that fails also leaves it pending, and is reported.
+func (r *Runner) deliverCommitted(ctx context.Context, tenantID shared.ID, intent ports.FleetAuditIntent) error {
+	if ctx.Err() != nil {
+		r.log.Warn("telemetry batch retention audit left pending for the next pass", "tenant", tenantID, "obligation", intent.ID, "deleted", intent.Entry.Metadata["deleted"])
+		return nil
+	}
+	if err := r.deliver(ctx, intent); err != nil {
+		r.log.Error("telemetry batch retention could not be audited yet", "tenant", tenantID, "obligation", intent.ID, "deleted", intent.Entry.Metadata["deleted"], "err", err)
+		return err
+	}
+	return nil
 }
 
 // RunPeriodic runs once at start and then every interval until ctx ends.
