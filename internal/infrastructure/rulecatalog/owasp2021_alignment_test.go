@@ -10,17 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 )
-
-// owasp2021PendingAlignment lists rules whose OWASP 2021 tags are known to contradict the
-// published lists and are being corrected in a separate change. The test fails once an entry
-// is aligned, so the exception cannot outlive the fix.
-var owasp2021PendingAlignment = map[rule.Key]string{
-	"openapi-no-global-security":       "CWE-306 is published under A07; corrected with owasp_authentication_test.go",
-	"openapi-operation-security-empty": "CWE-306 is published under A07; corrected with owasp_authentication_test.go",
-}
 
 type owasp2021PinnedSource struct {
 	Framework string `json:"framework"`
@@ -130,7 +120,6 @@ func TestCatalogOWASP2021TagsMatchPublishedLists(t *testing.T) {
 	}
 
 	checked := 0
-	pendingSeen := make(map[rule.Key]bool)
 	var mismatches []string
 	for _, entry := range rules {
 		var tags []string
@@ -151,22 +140,9 @@ func TestCatalogOWASP2021TagsMatchPublishedLists(t *testing.T) {
 		checked++
 		got := sortedSet(toSet(tags))
 		want := sortedSet(published)
-		aligned := slices.Equal(got, want)
-		if _, pending := owasp2021PendingAlignment[entry.Key]; pending {
-			pendingSeen[entry.Key] = true
-			if aligned {
-				t.Errorf("%s is aligned now; remove it from owasp2021PendingAlignment", entry.Key)
-			}
-			continue
-		}
-		if !aligned {
+		if !slices.Equal(got, want) {
 			mismatches = append(mismatches, string(entry.Key)+" "+strings.Join(entry.CWE, ",")+
 				": tags "+strings.Join(got, ",")+", published "+strings.Join(want, ","))
-		}
-	}
-	for key := range owasp2021PendingAlignment {
-		if !pendingSeen[key] {
-			t.Errorf("owasp2021PendingAlignment entry %s matches no tagged rule with a published CWE", key)
 		}
 	}
 	if len(mismatches) > 0 {
