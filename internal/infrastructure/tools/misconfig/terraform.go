@@ -280,9 +280,9 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 		if m := tfSubBlockOpen.FindStringSubmatch(trimmed); m != nil && strings.Contains(trimmed, "{") {
 			subBlock, subOpenDepth = m[1], depth
 		}
-		curType := ""
+		curType, curName := "", ""
 		if len(stack) > 0 {
-			curType = stack[len(stack)-1].typ
+			curType, curName = stack[len(stack)-1].typ, stack[len(stack)-1].name
 			stack[len(stack)-1].body.WriteString(trimmed)
 			stack[len(stack)-1].body.WriteByte('\n')
 		}
@@ -294,11 +294,13 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 		// The enclosing block's direction attribute is only read when an open CIDR is actually on the line,
 		// so the block walk costs nothing on the overwhelming majority of lines.
 		blockDir, blockAction := "", ""
+		var net *tfNetAttribution
 		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed)) {
 			blockDir = tfBlockDirection(lines, braceStack[len(braceStack)-1])
 			blockAction = tfBlockAction(lines, braceStack[len(braceStack)-1])
+			net = tfNetworkAttribution(lines, braceStack[len(braceStack)-1], trimmed, curType, curName, subBlock)
 		}
-		out = append(out, tfDropStructurallyAssessed(tfLineRules(rel, i+1, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction), policySpans, rel, i+1)...)
+		out = append(out, tfDropStructurallyAssessed(tfLineRules(rel, i+1, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, i+1)...)
 		for n := strings.Count(line, "{"); n > 0; n-- {
 			braceStack = append(braceStack, i)
 		}
@@ -609,7 +611,7 @@ func tfBlockAction(lines []string, start int) string {
 	return ""
 }
 
-func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockDir, blockAction string) []ports.MisconfigRawFinding {
+func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockDir, blockAction string, net *tfNetAttribution) []ports.MisconfigRawFinding {
 	var out []ports.MisconfigRawFinding
 	add := func(rule, title string, sev shared.Severity, desc string) {
 		res := "Terraform"
@@ -619,6 +621,17 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 		out = append(out, ports.MisconfigRawFinding{
 			File: rel, Line: line, RuleID: rule, Title: title, Severity: sev, Resource: res, Description: desc,
 		})
+	}
+	// addNet is add for an open-network finding: it names the rule's own resource and appends the
+	// protocol, ports, address family and supported service read from that rule block alone.
+	addNet := func(rule, title string, sev shared.Severity, desc string) {
+		add(rule, title, sev, desc)
+		if net == nil {
+			return
+		}
+		f := &out[len(out)-1]
+		f.Resource = "Terraform " + clip(net.resource)
+		f.Description += net.summary()
 	}
 	lower := strings.ToLower(resType)
 
@@ -647,13 +660,13 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 		// egress by name. An explicit attribute wins over the resource type, because that is the shape
 		// aws_security_group_rule uses and the type name says nothing about direction there.
 		if blockDir == "ingress" {
-			add("terraform-open-cidr", "Network rule open to the whole internet", shared.SeverityHigh,
+			addNet("terraform-open-cidr", "Network rule open to the whole internet", shared.SeverityHigh,
 				"A security-group / firewall rule allows 0.0.0.0/0 (or ::/0), exposing the port to the entire internet. Restrict the CIDR to the specific ranges that need access.")
 		} else if blockDir == "egress" || subBlock == "egress" || strings.Contains(lower, "egress") || strings.HasPrefix(cidrAttr, "destination") {
-			add("terraform-open-egress", "Security group egress open to the whole internet", shared.SeverityMedium,
+			addNet("terraform-open-egress", "Security group egress open to the whole internet", shared.SeverityMedium,
 				"An egress rule allows 0.0.0.0/0 (or ::/0), letting the workload reach any host on the internet and easing data exfiltration if it is compromised. Restrict egress to the destinations it actually needs.")
 		} else {
-			add("terraform-open-cidr", "Network rule open to the whole internet", shared.SeverityHigh,
+			addNet("terraform-open-cidr", "Network rule open to the whole internet", shared.SeverityHigh,
 				"A security-group / firewall rule allows 0.0.0.0/0 (or ::/0), exposing the port to the entire internet. Restrict the CIDR to the specific ranges that need access.")
 		}
 	}
@@ -703,7 +716,7 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 			"The EKS cluster sets endpoint_public_access = true, so the Kubernetes API server is reachable from the internet. Disable public access, or restrict it with public_access_cidrs and enable private access.")
 	}
 	if tfAzureNsgOpen.MatchString(text) && blockAction != "deny" {
-		add("terraform-azure-nsg-open", "Network security rule open to the whole internet", shared.SeverityHigh,
+		addNet("terraform-azure-nsg-open", "Network security rule open to the whole internet", shared.SeverityHigh,
 			"An Azure network security rule sets source_address_prefix to \"*\" or 0.0.0.0/0, exposing the port to the entire internet. Restrict the source to the specific address ranges that need access.")
 	}
 	if tfAdminPolicy.MatchString(text) && (strings.Contains(text, "policy_arn") || strings.Contains(text, "managed_policy_arns")) {
