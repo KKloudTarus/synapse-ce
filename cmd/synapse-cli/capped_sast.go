@@ -59,24 +59,64 @@ func conditionSettledUnderCap(cr qualitygate.ConditionResult) bool {
 	}
 }
 
-// cappedGateVerdict splits a gate result evaluated over a capped static analysis into the failures that
-// hold whatever it missed and the conditions it could still change.
+// scopedTotalNote is the line the gate prints when --new-code-only scoped static analysis to the changed
+// lines and the gate has a whole-codebase condition static analysis can raise.
+const scopedTotalNote = "--new-code-only limits static analysis to the changed lines, so a whole-codebase " +
+	"count such as total_critical misses every finding outside the change and can only be this or higher"
+
+// wholeTreeMetrics are the SAST-raised gate metrics defined over the whole codebase. A new-code-scoped
+// analysis reads only the changed lines, so it misses findings elsewhere and these counts are a lower bound,
+// the same as under a cap. The new_* metrics are defined over the change and stay exact under the scope.
+var wholeTreeMetrics = map[string]bool{
+	qualitygate.MetricTotalCritical: true,
+}
+
+// conditionOpen reports whether a condition's result could still change with findings the analysis did
+// not read: any SAST-raised condition when the analysis was capped, and a whole-codebase one when it was
+// scoped to the changed lines.
+func conditionOpen(cr qualitygate.ConditionResult, capped, scoped bool) bool {
+	if !capped && (!scoped || !wholeTreeMetrics[cr.Condition.Metric]) {
+		return false
+	}
+	return !conditionSettledUnderCap(cr)
+}
+
+// cappedGateVerdict splits a gate result evaluated over a capped or new-code-scoped static analysis into
+// the failures that hold whatever it missed and the conditions it could still change.
 type cappedGateVerdict struct {
 	settledFailures int
 	unsettled       []qualitygate.ConditionResult
+	capped, scoped  bool
 }
 
 func assessCappedGate(result qualitygate.Result) cappedGateVerdict {
-	var v cappedGateVerdict
+	return assessGate(result, true, false)
+}
+
+// assessGate classifies each condition: open when findings the analysis did not read could still change
+// it (see conditionOpen), otherwise a settled pass or failure.
+func assessGate(result qualitygate.Result, capped, scoped bool) cappedGateVerdict {
+	v := cappedGateVerdict{capped: capped, scoped: scoped}
 	for _, cr := range result.Results {
 		switch {
-		case !conditionSettledUnderCap(cr):
+		case conditionOpen(cr, capped, scoped):
 			v.unsettled = append(v.unsettled, cr)
 		case !cr.Passed:
 			v.settledFailures++
 		}
 	}
 	return v
+}
+
+// hasWholeTreeCondition reports whether a gate has a condition on a whole-codebase metric that a
+// new-code-scoped analysis cannot measure.
+func hasWholeTreeCondition(g qualitygate.Gate) bool {
+	for _, c := range g.Conditions {
+		if wholeTreeMetrics[c.Metric] {
+			return true
+		}
+	}
+	return false
 }
 
 // noVerdict reports whether the gate cannot be decided: no failure is settled and at least one condition
@@ -93,9 +133,14 @@ func (v cappedGateVerdict) unsettledConditions() string {
 	return strings.Join(names, ", ")
 }
 
-// cappedGateNoVerdict is the error a gate returns when a capped static analysis leaves it undecided. It is
-// a runtime failure (exit 3): the command could not reach a verdict, and a pass would be unearned.
+// cappedGateNoVerdict is the error a gate returns when a capped or new-code-scoped static analysis leaves
+// it undecided. It is a runtime failure (exit 3): the command could not reach a verdict, and a pass would
+// be unearned.
 func cappedGateNoVerdict(v cappedGateVerdict) error {
+	if !v.capped {
+		return fmt.Errorf("quality gate has no verdict: %s, and %d whole-codebase condition(s) could still change with the findings outside the change (%s); run the gate without --new-code-only to decide them",
+			scopedTotalNote, len(v.unsettled), v.unsettledConditions())
+	}
 	return fmt.Errorf("quality gate has no verdict: %s, and %d condition(s) could still change with the findings it did not report (%s); narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
 		cappedSASTNote, len(v.unsettled), v.unsettledConditions())
 }

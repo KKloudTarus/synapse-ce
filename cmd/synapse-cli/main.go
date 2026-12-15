@@ -697,6 +697,12 @@ func runRating(args []string) error {
 			return usageFailed("unknown or incomplete option %q", args[i])
 		}
 	}
+	// The finding budget is a usage setting: an invalid value is exit 2 before the target is read, so a
+	// bad budget is reported as such even when the target does not exist.
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
+	}
 	// The standalone CLI is the single-tenant deployment boundary. Bind the same canonical tenant
 	// the API's in-memory mode uses so optional tenant-aware services (including SLA governance) do
 	// not need a weaker persistence contract just for dogfood scans.
@@ -726,10 +732,6 @@ func runRating(args []string) error {
 	findings := qualityReport.Findings
 	// First-party security signal for the security grade (SCA dep vulns fold in when rating runs over a
 	// full scan's findings; this standalone command uses the SAST analyzer).
-	analyzer, err := sastAnalyzer(config.Load())
-	if err != nil {
-		return err
-	}
 	sastReport, err := analyzer.AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
@@ -847,6 +849,12 @@ func runGate(args []string) error {
 			return usageFailed("unknown or incomplete option %q", args[i])
 		}
 	}
+	// The finding budget is a usage setting: an invalid value is exit 2 before the target is read, so a
+	// bad budget is reported as such even when the target does not exist.
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
 
 	// 1. Gather findings: code quality (quality+reliability, + duplication/complexity bridges) + SAST.
@@ -877,10 +885,6 @@ func runGate(args []string) error {
 		if derr != nil {
 			return fmt.Errorf("new-code diff: %w", derr)
 		}
-	}
-	analyzer, err := sastAnalyzer(config.Load())
-	if err != nil {
-		return err
 	}
 	if newCodeOnly {
 		analyzer = analyzer.WithScope(newCodeSASTScope{changed: changed})
@@ -982,12 +986,14 @@ func runGate(args []string) error {
 		gate = qualitygate.Default()
 	}
 	result := qualitygate.Evaluate(gate, snap)
-	// A capped static analysis reported a lower bound of findings. A failure that more findings cannot undo
-	// still stands, but a pass it could undo is unearned: the gate then has no verdict, and it is rendered
-	// and decorated as failed so no summary or PR check reads green.
+	// A capped static analysis reported a lower bound of findings. So did a new-code-scoped one for a
+	// whole-codebase metric such as total_critical, since it never read the lines outside the change. A
+	// failure that more findings cannot undo still stands, but a pass they could undo is unearned: the gate
+	// then has no verdict, and it is rendered and decorated as failed so no summary or PR check reads green.
+	scopedTotal := newCodeOnly && hasWholeTreeCondition(gate)
 	var capped cappedGateVerdict
-	if sastReport.Truncated {
-		capped = assessCappedGate(result)
+	if sastReport.Truncated || scopedTotal {
+		capped = assessGate(result, sastReport.Truncated, newCodeOnly)
 		if capped.noVerdict() {
 			result.Passed = false
 		}
@@ -1005,6 +1011,9 @@ func runGate(args []string) error {
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
 	}
+	if scopedTotal {
+		summary += "\n> **Incomplete:** " + scopedTotalNote + ".\n"
+	}
 	if markdown {
 		fmt.Print(summary)
 	} else {
@@ -1012,13 +1021,16 @@ func runGate(args []string) error {
 		if sastReport.Truncated {
 			fmt.Printf("  ! %s\n", cappedSASTNote)
 		}
+		if scopedTotal {
+			fmt.Printf("  ! %s\n", scopedTotalNote)
+		}
 		fmt.Printf("  ratings: security %s · reliability %s · maintainability %s · duplication %.1f%% · coverage %s\n", rep.Security, rep.Reliability, rep.Maintainability, dupRep.Density(), covLabel)
 		for _, cr := range result.Results {
 			mark := "PASS"
 			switch {
 			case !cr.Passed:
 				mark = "FAIL"
-			case sastReport.Truncated && !conditionSettledUnderCap(cr):
+			case conditionOpen(cr, sastReport.Truncated, newCodeOnly):
 				mark = "PASS, best case"
 			}
 			fmt.Printf("  [%s] %s (%s)\n", mark, cr.Condition, conditionActual(cr))
@@ -1205,7 +1217,9 @@ func goModulePath(dir string) string {
 // buildSnapshot turns the scoped findings + ratings + duplication into gate metrics. The new_* counters
 // come from the scoped findings; total_critical is whole-codebase by definition, so it counts every
 // finding the analysis produced, scoped or not. It is always set, because the gate reads an absent counter
-// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass.
+// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass. Under
+// --new-code-only static analysis reads only the changed lines, so the count is a lower bound there and
+// runGate withholds a pass on it (see assessGate).
 func buildSnapshot(all, scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
 	s := qualitygate.Snapshot{}
 	s[qualitygate.MetricTotalCritical] = 0

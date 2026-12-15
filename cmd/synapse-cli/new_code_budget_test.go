@@ -160,3 +160,142 @@ func TestSASTFindingBudgetSettings(t *testing.T) {
 		})
 	}
 }
+
+// newCodeRepo commits base, then commits change on top of it, with the same isolated git identity as
+// newCodeBacklogRepo. A file only in base is outside the change.
+func newCodeRepo(t *testing.T, base, change map[string]string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := t.TempDir()
+	commit := func(msg string, files map[string]string) {
+		t.Helper()
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{{"add", "."}, {"commit", "-q", "-m", msg}} {
+			cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+				"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+	}
+	cmd := exec.Command("git", "-C", root, "init", "-q", "-b", "main")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	commit("base", base)
+	commit("change", change)
+	return root
+}
+
+// TestNewCodeGateWithholdsWholeTreeTotals: total_critical is defined over the whole codebase, and a
+// --new-code-only run reads only the changed lines, so it cannot see a critical finding outside the change.
+// A pass on `total_critical <= 0` is then unearned and the gate has no verdict; a failure still stands. The
+// same tree without --new-code-only counts the finding outside the change and fails.
+func TestNewCodeGateWithholdsWholeTreeTotals(t *testing.T) {
+	const gate = "conditions:\n  - metric: total_critical\n    op: \"<=\"\n    threshold: 0\n"
+	keyFile := "package app\n\nconst key = \"AKIA" + strings.Repeat("Q", 16) + "\"\n" // fake AKIA-format id, not a credential
+	base := map[string]string{
+		"go.mod":  "module example.com/acme/app\n\ngo 1.27\n",
+		"calc.go": "package app\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n",
+	}
+	withKey := map[string]string{"key.go": keyFile}
+	for name, content := range base {
+		withKey[name] = content
+	}
+	cases := []struct {
+		name     string
+		base     map[string]string
+		change   map[string]string
+		newCode  bool
+		wantCode int // 0 for a pass
+		wantErr  string
+	}{
+		{
+			name:     "a clean change over a critical outside it has no verdict",
+			base:     withKey,
+			change:   map[string]string{"calc.go": cleanChange},
+			newCode:  true,
+			wantCode: exitRuntime,
+			wantErr:  "quality gate has no verdict",
+		},
+		{
+			name:     "a clean change over a clean tree still has no verdict",
+			base:     base,
+			change:   map[string]string{"calc.go": cleanChange},
+			newCode:  true,
+			wantCode: exitRuntime,
+			wantErr:  "quality gate has no verdict",
+		},
+		{
+			name:     "a change that adds a critical fails",
+			base:     base,
+			change:   map[string]string{"key.go": keyFile},
+			newCode:  true,
+			wantCode: exitGate,
+			wantErr:  "quality gate FAILED",
+		},
+		{
+			name:     "the whole tree counts the critical outside the change",
+			base:     withKey,
+			change:   map[string]string{"calc.go": cleanChange},
+			wantCode: exitGate,
+			wantErr:  "quality gate FAILED",
+		},
+		{
+			name:   "the whole tree passes when it is clean",
+			base:   base,
+			change: map[string]string{"calc.go": cleanChange},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newCodeRepo(t, tc.base, tc.change)
+			args := []string{root, "--gate", writeGate(t, gate)}
+			if tc.newCode {
+				args = append(args, "--new-code-only", "--base", "HEAD~1")
+			}
+			out, err := captureStdout(t, func() error { return runGate(args) })
+			if tc.newCode != strings.Contains(out, "--new-code-only limits static analysis to the changed lines") {
+				t.Errorf("scoped run %v, but the whole-codebase note printed %v:\n%s", tc.newCode, !tc.newCode, out)
+			}
+			if tc.wantCode == 0 {
+				if err != nil {
+					t.Fatalf("gate: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || exitCodeFor(err) != tc.wantCode || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("gate err=%v (exit %d), want exit %d containing %q\n%s", err, exitCodeFor(err), tc.wantCode, tc.wantErr, out)
+			}
+			if strings.Contains(out, "quality gate PASSED") {
+				t.Errorf("gate printed PASSED without a verdict:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestInvalidFindingBudgetIsUsageBeforeTheTarget: an out-of-range finding budget is an invalid invocation
+// (exit 2) even when the target does not exist, because the budget is checked before the target is read.
+func TestInvalidFindingBudgetIsUsageBeforeTheTarget(t *testing.T) {
+	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", "-1")
+	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	for name, cmd := range map[string]func() error{
+		"gate":   func() error { return runGate([]string{missing}) },
+		"rating": func() error { return runRating([]string{missing}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := captureStdout(t, cmd)
+			if err == nil || exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), "whole-report finding budget") {
+				t.Fatalf("%s err=%v (exit %d), want usage exit %d about the budget", name, err, exitCodeFor(err), exitUsage)
+			}
+		})
+	}
+}

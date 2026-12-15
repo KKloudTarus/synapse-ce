@@ -297,3 +297,37 @@ func TestSnapshotCountsWholeTreeCriticals(t *testing.T) {
 		})
 	}
 }
+
+// A new-code-scoped analysis without a cap leaves only whole-codebase conditions open: the new_* counts
+// are defined over the change and exact, while total_critical misses everything outside it.
+func TestAssessGateScopedToNewCode(t *testing.T) {
+	cond := func(metric string, actual float64, passed bool) qualitygate.ConditionResult {
+		return qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: metric, Op: qualitygate.OpLE, Threshold: 0}, Actual: actual, Passed: passed}
+	}
+	cases := []struct {
+		name        string
+		results     []qualitygate.ConditionResult
+		wantOpen    int
+		wantSettled int
+		wantNoVerd  bool
+	}{
+		{name: "a passed new_critical is settled", results: []qualitygate.ConditionResult{cond(qualitygate.MetricNewCritical, 0, true)}},
+		{name: "a passed total_critical is open", results: []qualitygate.ConditionResult{cond(qualitygate.MetricTotalCritical, 0, true)},
+			wantOpen: 1, wantNoVerd: true},
+		{name: "a failed total_critical is settled", results: []qualitygate.ConditionResult{cond(qualitygate.MetricTotalCritical, 1, false)},
+			wantSettled: 1},
+		{name: "a failed new_critical decides over an open total", results: []qualitygate.ConditionResult{
+			cond(qualitygate.MetricNewCritical, 1, false), cond(qualitygate.MetricTotalCritical, 0, true)}, wantOpen: 1, wantSettled: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := assessGate(qualitygate.Result{Results: tc.results}, false, true)
+			if len(v.unsettled) != tc.wantOpen || v.settledFailures != tc.wantSettled || v.noVerdict() != tc.wantNoVerd {
+				t.Fatalf("verdict %+v, want %d open, %d settled failures, no verdict %v", v, tc.wantOpen, tc.wantSettled, tc.wantNoVerd)
+			}
+			if v.noVerdict() && !strings.Contains(cappedGateNoVerdict(v).Error(), "without --new-code-only") {
+				t.Fatalf("no-verdict error does not point at the scope: %v", cappedGateNoVerdict(v))
+			}
+		})
+	}
+}
