@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
+  matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
+  pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
+  those versions fell outside a range that covers them. A Go range closed by a pseudo-version fix,
+  such as `[0, 0.0.0-20210101000000-abcdef123456)`, sorted its fix first and re-opened at `0.0.0`,
+  so every tagged release was reported as vulnerable. The open start is now an unbounded lower
+  bound. An explicit zero release such as `0.0.0` stays an ordinary version.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
