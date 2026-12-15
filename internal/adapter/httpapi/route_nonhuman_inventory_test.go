@@ -178,6 +178,11 @@ func TestEveryAgentPlaneRouteDeclaresAGuard(t *testing.T) {
 	counts := map[string]int{}
 	for _, route := range fleetAgentPlaneRoutes() {
 		switch route.guard {
+		case fleetGuardCertificate:
+			if route.pattern != "POST /api/v1/fleet/certificate/prepare" && route.pattern != "POST /api/v1/fleet/certificate/activate" {
+				t.Errorf("only renewal may use the certificate guard: %s", route.pattern)
+			}
+			counts["renewal certificate"]++
 		case fleetGuardAgent:
 			counts["agent credential"]++
 			if _, listed := agentPlaneEnrolmentRoutes[route.pattern]; listed {
@@ -228,6 +233,8 @@ func TestAgentPlaneGuardsAreAppliedAsDeclared(t *testing.T) {
 		"undeclared":                   {fleetGuardUndeclared, true, http.StatusInternalServerError, false},
 		"agent, no protocol header":    {fleetGuardAgent, false, http.StatusBadRequest, false},
 		"agent, no credential":         {fleetGuardAgent, true, http.StatusUnauthorized, false},
+		"certificate, no protocol":     {fleetGuardCertificate, false, http.StatusBadRequest, false},
+		"certificate, no leaf":         {fleetGuardCertificate, true, http.StatusUnauthorized, false},
 		"enrolment, no protocol":       {fleetGuardEnrolment, false, http.StatusBadRequest, false},
 		"enrolment, protocol accepted": {fleetGuardEnrolment, true, http.StatusNoContent, true},
 	} {

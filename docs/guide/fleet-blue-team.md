@@ -56,13 +56,106 @@ production: an argument is visible in process listings and shell history. After 
 authenticates with its certificate and the token is no longer needed.
 
 Certificate issuance requires `SYNAPSE_FLEET_CA_CERT` and `SYNAPSE_FLEET_CA_KEY`; treat the CA key as a
-production secret. `SYNAPSE_FLEET_CERT_TTL` (default `24h`) bounds certificate lifetime.
+production secret.
+
+### Client certificate lifetime
+
+`SYNAPSE_FLEET_CERT_TTL` sets the lifetime of certificates issued from now on. The default is `720h`
+(30 days). Changing it does not alter certificates already issued; each agent keeps the expiry encoded in
+its own certificate. The value is a Go duration such as `720h` or `90m`; there is no day unit. A value the parser
+rejects, such as `2d`, stops startup with an error that names `SYNAPSE_FLEET_CERT_TTL` and its accepted syntax,
+without repeating the value. A zero or negative value stops the API at startup when the fleet CA is configured.
+
+The control plane issues the certificate during enrollment, at the API server's clock:
+
+- `notAfter` is the issuance time plus `SYNAPSE_FLEET_CERT_TTL`.
+- `notBefore` is the issuance time minus 60 seconds, to tolerate clock skew. It does not extend the
+  lifetime after issuance.
+- Both dates are encoded with whole-second precision, so the fraction of the issuance second is dropped.
+
+Worked example with the default: an enrollment at `2026-12-15 10:28:09.165 UTC` produces
+`notBefore=Dec 15 10:27:09 2026 GMT` and `notAfter=Jan 14 10:28:09 2027 GMT`. The certificate is valid
+for 720 hours after issuance; the encoded interval is 2,592,060 seconds because it includes the
+60-second start offset. With `SYNAPSE_FLEET_CERT_TTL=24h`, the same enrollment would yield
+`notAfter=Dec 16 10:28:09 2026 GMT` and an encoded interval of 86,460 seconds.
+
+To find when an existing certificate expires, read it from the agent's credential file. The file is
+`credential.json` in the agent state directory (`/var/lib/synapse-agent` on Linux and macOS,
+`%ProgramData%\synapse-agent` on Windows, or `SYNAPSE_AGENT_STATE_DIR`). It also holds the agent's bearer
+token, so read it as root and print only the certificate dates:
+
+```bash
+sudo jq -r .certificate_pem /var/lib/synapse-agent/credential.json | openssl x509 -noout -enddate
+# notAfter=Jan 14 10:28:09 2027 GMT
+sudo jq -r .certificate_pem /var/lib/synapse-agent/credential.json | openssl x509 -noout -checkend 604800
+# "Certificate will not expire" (exit 0) means at least 7 days remain
+```
+
+Remaining time is `notAfter` minus the current time. Compute it from the certificate, never from the
+configured TTL, because the TTL in force today may differ from the one used at issuance.
+
+An enrollment without a certificate signing request, or against an API without a configured CA, returns
+only the agent ID and bearer token, so it has no certificate expiry to read. Schedule renewal while
+the current certificate is still valid. The agent does not renew automatically.
+
+The telemetry signing key is a separate credential. The agent registers a 30-day Ed25519 key through
+`POST /api/v1/fleet/keys` and replaces it about five minutes before it expires. A new signing-key
+registration does not issue or extend the client certificate.
 
 Set `SYNAPSE_FLEET_CLIENT_CERT_HEADER` **only** behind a reverse proxy that terminates mTLS, verifies the
 client certificate, and strips every client-supplied copy of that header before setting it. A proxy that
 forwards an unverified header converts this into an authentication bypass.
 
 HTTPS is required for the fleet URL except for a loopback host in development.
+
+### Renew a host agent certificate
+
+Deploy the updated API on every replica first. The fleet mTLS host must serve both certificate
+routes below, and its proxy must trust the issuing CA. Keep the issuer and lifetime consistent
+across replicas during renewal. The issuer must remain valid through the new expiry. Use the
+enrolled host and its existing state directory. The packaged Linux service runs as
+`synapse-agent`. For a custom installation, use the account that runs the service.
+Running renewal as root can leave private files unreadable by the service. On Windows,
+restrict the directory ACL to the service account and administrators.
+
+Check the installed leaf locally. The command prints UTC expiry and remaining time without
+displaying the credential. A local validity check does not confirm server access.
+
+```bash
+sudo -u synapse-agent -- /usr/bin/synapse-agent -certificate-status -state-dir /var/lib/synapse-agent
+```
+
+Before a planned restart, stop the agent service and keep it stopped while renewing. Use the
+configured mTLS fleet URL. The enrollment host and a new enrollment token cannot renew an identity.
+
+```bash
+sudo -u synapse-agent -- /usr/bin/synapse-agent -renew-certificate -state-dir /var/lib/synapse-agent -url "$SYNAPSE_FLEET_URL"
+sudo -u synapse-agent -- /usr/bin/synapse-agent -certificate-status -state-dir /var/lib/synapse-agent
+```
+
+1. The agent presents the active certificate to `POST /api/v1/fleet/certificate/prepare`. The
+   new public leaf keeps the same agent, tenant and key and must extend expiry. The agent stages
+   it in `certificate-renewal.json` before attempting activation.
+2. The agent establishes a fresh mTLS connection using that leaf and calls
+   `POST /api/v1/fleet/certificate/activate`. At the audited fingerprint change the old leaf
+   immediately stops authorizing new requests. There is no period of dual authorization.
+   Requests already admitted can finish.
+3. After the server confirms the exact new fingerprint, the agent replaces the saved credential.
+   Check for `renewal complete` and the later expiry. Restart the normal service and confirm a
+   fresh heartbeat for the same agent and tenant in the operator view. A signing-key change
+   does not count as completion.
+
+| Outcome | Next action |
+| --- | --- |
+| Preparation unavailable or refused | The stored identity remains unchanged. Check the host clock, proxy, CA validity and configured lifetime. Retry before expiry. If there is no pending replacement, the service can restart with its still-active leaf. |
+| Pending or interrupted after staging | Keep the service stopped. Restore connectivity and writable storage and rerun the same renewal command with the same URL and directory. Preserve both files and the key. A missing reply leaves the server outcome unknown. Retrying confirms an already accepted leaf even if the previous one has since expired. |
+| Previous installation cleanup | The installed certificate already matches the staged copy. The first retry removes the leftover file. Check the unchanged expiry and run `-renew-certificate` again if you need to extend validity. |
+| Expired without a confirmed replacement | Operator intervention is required. Preserve the directory and check the authoritative agent record. If activation never committed, retire the old identity through the operator workflow and enroll a new identity in a fresh protected directory with the intended tenant's approval. Reconcile bindings before restarting. This changes the agent ID. |
+| Rejected replacement, revoked agent or unreadable state | Keep both files for the fleet administrator. Verify the recorded tenant, agent, active fingerprint and revocation decision before recovery. Never disable certificate checks or copy another agent's state. |
+
+For rollback, finish any pending cutover before downgrading the API or agent. The installed
+credential keeps its existing format. Restoring a previous credential file cannot undo a
+committed change of fingerprint.
 
 ## Agent lifecycle
 
@@ -416,10 +509,20 @@ Network errors, HTTP 429, and 5xx responses retain the local WAL/gap journal and
 `Retry-After` is honored when present. Terminal 4xx responses retain the durable local evidence but stop the
 transport loop rather than hot-looping a request the server has rejected.
 
-The retention, sampling, and ingest-budget behavior described in the
-[telemetry store ADR](repository/telemetry-store-adr.md) remains the columnar-tier contract; A3 adds the
-live signed delivery path and the coverage-honesty bridge into that tier without changing A5's permanent
-evidence/Merkle scope.
+### Where delivered telemetry is stored
+
+Accepted raw events are stored in `telemetry_batch_events`, an ordinary PostgreSQL table keyed by
+`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. It has no time index and no retention:
+`UPDATE` and `TRUNCATE` are rejected, and nothing deletes its rows. Size it with
+`pg_total_relation_size('telemetry_batch_events')`.
+
+The time-indexed retained store with hot and warm tiers, `telemetry_events`, is not wired into any binary.
+Delivered events are not copied into it, no retention sweep runs, and the `SYNAPSE_TELEMETRY_HOT` and
+`SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
+append-only `endpoint_timeline` projection instead. The
+[telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the
+verified layout and sweep semantics. Its [paired measurements](repository/telemetry-store-adr.md#sizing-and-measurements)
+cover the retained store only. They give no capacity estimate for raw delivery or the permanent evidence chain.
 
 ## Purple coverage
 

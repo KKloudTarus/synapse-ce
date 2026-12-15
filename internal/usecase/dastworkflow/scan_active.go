@@ -28,7 +28,7 @@ const (
 	// can allow passive DAST and still forbid active payloads.
 	ActionActiveScan        = "dast_active.scan"
 	evidenceKindActiveProof = "dast_active_proof"
-	evidenceKindActiveSet   = "dast_active_proofs"
+	evidenceKindActiveSet   = EvidenceKindActiveSet
 )
 
 // ErrActiveUnavailable is returned when this process was composed without the active suite.

@@ -53,7 +53,7 @@ RULES = [
       re=r'''(?i)(password|secret|apikey|api_key|token)\s*=\s*['"][^'"${}]{8,}['"]''',
       nc='const apiKey = "sk_live_0123456789abcdef";',
       c="final apiKey = Platform.environment['API_KEY'];"),
-    r(id="dart-bad-certificate-callback", type="hotspot", qual="sec", sev="high", cwe="CWE-295", owasp="A02:2021",
+    r(id="dart-bad-certificate-callback", type="hotspot", qual="sec", sev="high", cwe="CWE-295", owasp="A07:2021",
       title="TLS certificate validation overridden",
       desc="badCertificateCallback is assigned on an HttpClient, which replaces the platform's certificate check with the app's own decision.",
       rationale="The callback decides whether to accept a certificate the platform already rejected, and the shape it is almost always written in returns true for every host, which accepts any certificate including an attacker's and removes the protection TLS provides (CWE-295). A build that needs a self-signed certificate should pin that certificate through SecurityContext instead, so only the one expected certificate is trusted.",
