@@ -244,20 +244,32 @@ func ValidateEvidenceReceiptAgainst(c ports.AICritique, item finding.Finding, se
 }
 
 // rawEvidenceCitations returns the evidence_tokens a reply contains before any trimming,
-// de-duplication or allow-list check. A reply without a decodable JSON object yields an empty list.
-// It feeds offline citation diagnostics only and never decides a critique.
+// de-duplication or allow-list check. A reply without a decodable JSON object, or whose
+// evidence_tokens is not an array, yields an empty list. Each array element is accounted for on its
+// own: a string is kept as written, and any other element (number, object, array, bool or null)
+// becomes an empty token. The scorer counts an empty token as one invalid citation and keeps none of
+// its content, so a mixed-type reply keeps its valid identifiers in the denominator. It feeds offline
+// citation diagnostics only and never decides a critique: the parser still rejects the whole reply.
 func rawEvidenceCitations(content string) []string {
 	obj := extractJSONObject(content)
 	if obj == "" {
 		return []string{}
 	}
 	var raw struct {
-		EvidenceTokens []string `json:"evidence_tokens"`
+		EvidenceTokens []json.RawMessage `json:"evidence_tokens"`
 	}
 	if err := json.Unmarshal([]byte(obj), &raw); err != nil || raw.EvidenceTokens == nil {
 		return []string{}
 	}
-	return raw.EvidenceTokens
+	out := make([]string, 0, len(raw.EvidenceTokens))
+	for _, element := range raw.EvidenceTokens {
+		var token string
+		if len(element) == 0 || element[0] != '"' || json.Unmarshal(element, &token) != nil {
+			token = ""
+		}
+		out = append(out, token)
+	}
+	return out
 }
 
 func parseCritiqueWithEvidence(content string, evidence []ports.AITriageEvidenceToken) (judgment.CritiqueClaim, []string, error) {

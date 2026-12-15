@@ -101,64 +101,96 @@ func TestEvaluateFPTriageScoresReplyCitationsThroughTheParser(t *testing.T) {
 }
 
 // A reply token that is not an evidence identifier counts as invalid, and its repeat as a duplicate,
-// but its text stays out of the IDs-only report and out of a report read back from those bytes. The
-// reply below cites both required identifiers, then a harmless marker twice and once padded.
+// but its text stays out of the IDs-only report and out of a report read back from those bytes. A
+// non-string element of evidence_tokens is one invalid citation on its own, so the string identifiers
+// beside it still count. The parser rejects every reply below, so none is covered and none passes.
 func TestEvaluateFPTriageKeepsRejectedReplyTextOutOfTheReport(t *testing.T) {
 	const marker = "harmless-marker-7f3a91"
-	required := []string{citeCWE, citeLocation}
-	dataset := citationDataset(citationCase("marker", AIEvaluationTruePositive, required, nil))
-	llm := &fixedReplyLLM{proposer: map[string]string{
-		"marker": proposerReply(`["ev:cwe","ev:source_location","` + marker + `","` + marker + `"," ` + marker + `"]`),
-	}}
-	coord := fptriage.NewWithIdentity(llm, "fixture-provider", "fixture-proposer").
-		WithIndependentVerifier(llm, "fixture-provider", "fixture-verifier", ports.AIIndependenceModelFamily)
-	reader := NewAIEvaluationSourceReader(dataset)
-	triager := fptriage.NewTriager(coord, func(string) ports.SourceSnippetReader { return reader })
-
-	report, err := EvaluateFPTriage(context.Background(), dataset, citationRun(), triager)
-	if err != nil {
-		t.Fatalf("EvaluateFPTriage: %v", err)
-	}
-	if len(report.Results) != 1 || report.Results[0].Citation == nil {
-		t.Fatalf("results = %+v, want one citation-scored case", report.Results)
-	}
 	type counts struct {
+		covered                          bool
 		source                           string
 		replyIDs                         []string
 		rejected, repeats                int
 		cited, valid, invalid, duplicate int
+		strict                           bool
 	}
-	snapshot := func(c *AIEvaluationCitation) counts {
-		return counts{source: c.CitationSource, replyIDs: c.ReplyCitations, rejected: c.ReplyRejected, repeats: c.ReplyRejectedRepeats,
-			cited: c.Cited, valid: c.Valid, invalid: c.Invalid, duplicate: c.Duplicate}
-	}
-	// The first marker and the padded one are invalid; the second marker repeats the first.
-	want := counts{source: citationSourceReply, replyIDs: []string{citeCWE, citeLocation}, rejected: 2, repeats: 1,
-		cited: 5, valid: 2, invalid: 2, duplicate: 1}
-	if got := snapshot(report.Results[0].Citation); !reflect.DeepEqual(got, want) {
-		t.Fatalf("citation = %+v, want %+v", got, want)
-	}
+	for _, tc := range []struct {
+		name      string
+		citations string
+		want      counts
+	}{
+		{
+			// Both required identifiers, then the marker twice and once padded. The first marker and
+			// the padded one are invalid; the second marker repeats the first.
+			name:      "marker tokens",
+			citations: `["ev:cwe","ev:source_location","` + marker + `","` + marker + `"," ` + marker + `"]`,
+			want: counts{source: citationSourceReply, replyIDs: []string{citeCWE, citeLocation}, rejected: 2, repeats: 1,
+				cited: 5, valid: 2, invalid: 2, duplicate: 1},
+		},
+		{
+			// A number between the two required identifiers. Decoding the whole array as strings
+			// would drop all three; each element is counted on its own instead.
+			name:      "mixed-type number",
+			citations: `["ev:cwe",42,"ev:source_location"]`,
+			want: counts{source: citationSourceReply, replyIDs: []string{citeCWE, citeLocation}, rejected: 1,
+				cited: 3, valid: 2, invalid: 1},
+		},
+		{
+			// The same shape with the marker inside an object, so its absence from the report is checkable.
+			name:      "mixed-type object",
+			citations: `["ev:cwe",{"note":"` + marker + `"},"ev:source_location"]`,
+			want: counts{source: citationSourceReply, replyIDs: []string{citeCWE, citeLocation}, rejected: 1,
+				cited: 3, valid: 2, invalid: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			required := []string{citeCWE, citeLocation}
+			dataset := citationDataset(citationCase("marker", AIEvaluationTruePositive, required, nil))
+			llm := &fixedReplyLLM{proposer: map[string]string{"marker": proposerReply(tc.citations)}}
+			coord := fptriage.NewWithIdentity(llm, "fixture-provider", "fixture-proposer").
+				WithIndependentVerifier(llm, "fixture-provider", "fixture-verifier", ports.AIIndependenceModelFamily)
+			reader := NewAIEvaluationSourceReader(dataset)
+			triager := fptriage.NewTriager(coord, func(string) ports.SourceSnippetReader { return reader })
 
-	encoded, err := json.Marshal(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), marker) {
-		t.Fatalf("serialized report contains the rejected reply text %q", marker)
-	}
-	loaded, err := LoadAIEvaluationReport(encoded)
-	if err != nil {
-		t.Fatalf("LoadAIEvaluationReport: %v", err)
-	}
-	if got := snapshot(loaded.Results[0].Citation); !reflect.DeepEqual(got, want) {
-		t.Fatalf("read-back citation = %+v, want %+v", got, want)
-	}
-	reencoded, err := json.Marshal(loaded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(reencoded), marker) {
-		t.Fatalf("read-back report contains the rejected reply text %q", marker)
+			report, err := EvaluateFPTriage(context.Background(), dataset, citationRun(), triager)
+			if err != nil {
+				t.Fatalf("EvaluateFPTriage: %v", err)
+			}
+			if len(report.Results) != 1 || report.Results[0].Citation == nil {
+				t.Fatalf("results = %+v, want one citation-scored case", report.Results)
+			}
+			snapshot := func(r AIEvaluationResult) counts {
+				c := r.Citation
+				return counts{covered: r.Covered, source: c.CitationSource, replyIDs: c.ReplyCitations, rejected: c.ReplyRejected,
+					repeats: c.ReplyRejectedRepeats, cited: c.Cited, valid: c.Valid, invalid: c.Invalid, duplicate: c.Duplicate,
+					strict: c.StrictPass}
+			}
+			if got := snapshot(report.Results[0]); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("citation = %+v, want %+v", got, tc.want)
+			}
+
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encoded), marker) {
+				t.Fatalf("serialized report contains the rejected reply text %q", marker)
+			}
+			loaded, err := LoadAIEvaluationReport(encoded)
+			if err != nil {
+				t.Fatalf("LoadAIEvaluationReport: %v", err)
+			}
+			if got := snapshot(loaded.Results[0]); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("read-back citation = %+v, want %+v", got, tc.want)
+			}
+			reencoded, err := json.Marshal(loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(reencoded), marker) {
+				t.Fatalf("read-back report contains the rejected reply text %q", marker)
+			}
+		})
 	}
 }
 
