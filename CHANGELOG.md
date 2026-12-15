@@ -162,6 +162,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
+  the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
+  evidence reads filter by engagement and rely on row level security for the tenant boundary, so a
+  SUPERUSER or BYPASSRLS `SYNAPSE_DB_DSN` served them with no tenant filter at all.
+  Startup now exits with `the mcp DB role cannot enforce row level security` for such a role (#2058).
 - **AI triage requests no longer send link credentials to the model provider.** The advisory request
   carried a finding's title, detail and source excerpt verbatim, so a link with credentials in its
   userinfo (`https://user:token@host`, a `postgres://` DSN) reached the provider unchanged. All three
