@@ -172,3 +172,70 @@ func TestNormalizeSourceProvenance(t *testing.T) {
 		})
 	}
 }
+
+// TestAnalyzeReportsRootKindsAndExecutablePaths pins #2000: Reachable still follows the conservative library
+// view, while RootKind explains where that path starts and ExecutablePath is set only for symbols an
+// executable root reaches.
+func TestAnalyzeReportsRootKindsAndExecutablePaths(t *testing.T) {
+	g := &callgraph.Graph{
+		Entrypoints: []string{"l.Unused", "l.Used", "m.main"},
+		Edges: []callgraph.Edge{
+			{Caller: "m.main", Callees: []string{"l.Used"}},
+			{Caller: "l.Used", Callees: []string{"l.helper"}},
+			{Caller: "l.Unused", Callees: []string{"l.other"}},
+		},
+		RootKinds: map[string]callgraph.RootKind{
+			"m.main": callgraph.RootProgramMain, "l.Used": callgraph.RootExportedAPI, "l.Unused": callgraph.RootExportedAPI,
+		},
+	}
+	svc, err := NewService(fakeBuilder{g: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := svc.Analyze(context.Background(), "t", []string{"l.helper", "l.other", "l.absent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ExecutableView != callgraph.ExecutableViewAvailable {
+		t.Fatalf("executable view = %q", a.ExecutableView)
+	}
+	if !reflect.DeepEqual(a.RootKinds, g.RootKinds) {
+		t.Errorf("root kinds = %v", a.RootKinds)
+	}
+	byName := map[string]Result{}
+	for _, r := range a.Results {
+		byName[r.Symbol] = r
+	}
+	helper, other, absent := byName["l.helper"], byName["l.other"], byName["l.absent"]
+	if !helper.Reachable || helper.RootKind != callgraph.RootExportedAPI || !reflect.DeepEqual(helper.ExecutablePath, []string{"m.main", "l.Used", "l.helper"}) {
+		t.Errorf("l.helper = %+v", helper)
+	}
+	if !other.Reachable || other.RootKind != callgraph.RootExportedAPI || other.ExecutablePath != nil {
+		t.Errorf("l.other must stay reachable in the library view with no executable path: %+v", other)
+	}
+	if absent.Reachable || absent.RootKind != "" || absent.ExecutablePath != nil {
+		t.Errorf("l.absent = %+v", absent)
+	}
+}
+
+func TestAnalyzeWithoutRootKindsMakesNoExecutableClaim(t *testing.T) {
+	svc, err := NewService(fakeBuilder{g: sampleGraph()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := svc.Analyze(context.Background(), "t", []string{"dep.vuln1", "dep.vuln2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ExecutableView != callgraph.ExecutableViewUnclassified || a.RootKinds != nil {
+		t.Fatalf("view = %q kinds = %v", a.ExecutableView, a.RootKinds)
+	}
+	for _, r := range a.Results {
+		if r.ExecutablePath != nil {
+			t.Errorf("%s has an executable path without classified roots", r.Symbol)
+		}
+		if r.Reachable && r.RootKind != callgraph.RootUnclassified {
+			t.Errorf("%s root kind = %q, want unclassified", r.Symbol, r.RootKind)
+		}
+	}
+}

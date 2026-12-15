@@ -17,6 +17,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/callgraph"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -53,10 +54,17 @@ func NormalizeSourceProvenance(value SourceProvenance) (SourceProvenance, bool) 
 // reachable-surface construct the analysis could NOT follow while deciding THIS symbol (reflection, dynamic
 // dispatch beyond its bound, cgo, generated code). A not_reachable Result carrying a blind construct is not a
 // sound proof of absence: the coordinator folds it into the claim so it can never drive an OpenVEX not_affected.
+//
+// Path is the library-view proof: it may start at any conservative root, including an exported symbol no
+// program in the module calls. RootKind says which kind of root Path starts at. ExecutablePath is set only
+// when an executable root (program main or program initializer) reaches the symbol; it is evidence for an
+// executable claim and is never used to decide Reachable (#2000).
 type Result struct {
 	Symbol          string
 	Reachable       bool
 	Path            []string
+	RootKind        callgraph.RootKind
+	ExecutablePath  []string
 	Provenance      *SourceProvenance
 	BlindConstructs []string
 }
@@ -67,10 +75,16 @@ type Result struct {
 // may choose to treat as inconclusive rather than definitive. BlindConstructs names analysis-WIDE blind
 // spots (e.g. the target uses reflection anywhere on the reachable surface): they taint EVERY not_reachable
 // verdict from this run, because any of them could be wrong for the same reason, so none may suppress.
+//
+// ExecutableView says whether executable paths could be computed: unclassified when the builder recorded no
+// root kinds, unavailable when no executable root exists, available otherwise. RootKinds is the builder's
+// entrypoint → kind table for the library view.
 type Analysis struct {
 	Results         []Result
 	Entrypoints     []string
 	BlindConstructs []string
+	ExecutableView  callgraph.ExecutableView
+	RootKinds       map[string]callgraph.RootKind
 }
 
 // Service answers reachability queries for a target by building its call graph once and querying it.
@@ -105,6 +119,7 @@ func (s *Service) Analyze(ctx context.Context, targetRef string, symbols []strin
 		return nil, fmt.Errorf("build call graph for %q: %w: builder returned no graph", targetRef, shared.ErrValidation)
 	}
 	reachable := g.Reachable() // build the reachable set once, query many symbols against it
+	view := g.ExecutableView()
 	out := make([]Result, 0, len(symbols))
 	seen := map[string]bool{}
 	for _, sym := range symbols {
@@ -116,9 +131,31 @@ func (s *Service) Analyze(ctx context.Context, targetRef string, symbols []strin
 		if reachable[sym] {
 			r.Reachable = true
 			r.Path = g.PathTo(sym) // the proof chain for the human-facing reachability judgment
+			if len(r.Path) > 0 {
+				r.RootKind = g.RootKindOf(r.Path[0])
+			}
+			if view == callgraph.ExecutableViewAvailable {
+				r.ExecutablePath = g.ExecutablePathTo(sym)
+			}
 		}
 		r.BlindConstructs = append([]string(nil), g.BlindSymbols[sym]...)
 		out = append(out, r)
 	}
-	return &Analysis{Results: out, Entrypoints: g.Entrypoints, BlindConstructs: g.BlindConstructs}, nil
+	return &Analysis{Results: out, Entrypoints: g.Entrypoints, BlindConstructs: g.BlindConstructs, ExecutableView: view, RootKinds: entrypointKinds(g)}, nil
+}
+
+// entrypointKinds copies the graph's classified root kinds for its entrypoints, or nil when it has none.
+func entrypointKinds(g *callgraph.Graph) map[string]callgraph.RootKind {
+	var out map[string]callgraph.RootKind
+	for _, e := range g.Entrypoints {
+		k := g.RootKindOf(e)
+		if k == callgraph.RootUnclassified {
+			continue
+		}
+		if out == nil {
+			out = map[string]callgraph.RootKind{}
+		}
+		out[e] = k
+	}
+	return out
 }
