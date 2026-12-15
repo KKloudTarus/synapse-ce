@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The git-history secret scan keeps each value written at one location (#1995).** The history scan
+  deduplicated across revisions on rule, path and line, so when a later commit wrote a different credential
+  at the same line, only the first value was reported and the later leak was dropped. Each distinct value
+  now survives with its own introducing commit. The same value seen again still collapses to its earliest
+  sighting, and two values on one line of one revision stay one finding. The value identity used for this
+  is the existing one-way fingerprint, held only in memory during the scan; it is not added to any dedup
+  key, ID or output.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
