@@ -869,7 +869,7 @@ func runGate(args []string) error {
 	findings := qualityReport.Findings
 	// The new-code diff is read before static analysis so the analysis can be scoped to it: a whole-tree
 	// analysis spends its finding budget on the backlog before the new-code filter runs, and a capped result
-	// leaves the gate with no verdict on a change that is clean (#2101).
+	// leaves the gate with no verdict on a change that is clean.
 	var changed gitdiff.ChangedLines
 	if newCodeOnly {
 		var derr error

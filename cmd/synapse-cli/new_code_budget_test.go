@@ -55,7 +55,7 @@ func newCodeBacklogRepo(t *testing.T, changedSrc, appendToBacklog string) string
 
 const cleanChange = "package app\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Sub(a, b int) int {\n\treturn a - b\n}\n"
 
-// TestNewCodeGateIgnoresBacklogOverTheFindingBudget is #2101: the backlog file alone overflows the per-file
+// TestNewCodeGateIgnoresBacklogOverTheFindingBudget: the backlog file alone overflows the per-file
 // share, and before the fix the whole-tree analysis was capped before the new-code filter ran, so a clean
 // change got "no verdict" (exit 3) on every run. Scoping the analysis to the changed lines first gives the
 // change a real verdict, and a weakness the change itself introduces still fails it.
@@ -108,7 +108,7 @@ func TestNewCodeGateIgnoresBacklogOverTheFindingBudget(t *testing.T) {
 	}
 }
 
-// TestWholeCodebaseGateStillReportsTheCap keeps the #2091 behaviour for an unscoped run: without
+// TestWholeCodebaseGateStillReportsTheCap keeps the capped-analysis verdict for an unscoped run: without
 // --new-code-only every finding can move the verdict, so the capped backlog still leaves no verdict.
 func TestWholeCodebaseGateStillReportsTheCap(t *testing.T) {
 	root := newCodeBacklogRepo(t, cleanChange, "")
