@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The two OpenAPI authentication rules report under OWASP A07:2021 (#2028).**
+  `openapi-no-global-security` and `openapi-operation-security-empty` flag CWE-306 (Missing
+  Authentication for Critical Function) but were tagged `A01:2021`. The OWASP Top 10 2021 lists
+  CWE-306 only under A07:2021 Identification and Authentication Failures, where the catalog's other
+  CWE-306 rules already sit. Their findings now count in the A07 bucket of OWASP views and exports.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
