@@ -133,7 +133,9 @@ A license-only scan of an imported SBOM seals its native scan run under the job 
 publishes findings, the result cache and the assessment lifecycle projection. When a worker is
 interrupted after the seal, the queue redelivers the job. The redelivery reuses the sealed run only
 when the tenant, the assessment, the lane target with the admitted SBOM digest, the license lane,
-and the stored manifest and evidence hashes all match what this delivery computes. It then
+and the stored manifest and evidence hashes all match what this delivery computes. The run header
+must also record the outcome this delivery expects: a failed, cancelled or unknown run never
+resumes into a successful job, and the stored evidence must belong to the same run. It then
 republishes the remaining steps and completes the job once. It never overwrites a cached result
 from a newer job.
 

@@ -382,6 +382,29 @@ func TestImportedLicenseResumeRefusesUnprovenSealedRun(t *testing.T) {
 		{name: "unsealed header", reason: "not a sealed native run", tamper: func(_ *testing.T, s *tamperingRuns) {
 			s.run = func(run *scanrun.ScanRun) { run.SealedAt = nil }
 		}},
+		// The run hash covers lanes only, so a header status change keeps every stored
+		// hash valid. Each of these must still refuse.
+		{name: "failed header", reason: "did not finish successfully", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusFailed }
+		}},
+		{name: "cancelled header", reason: "did not finish successfully", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusCancelled }
+		}},
+		{name: "unknown header", reason: "did not finish successfully", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusUnknown }
+		}},
+		{name: "building header", reason: "did not finish successfully", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusBuilding }
+		}},
+		{name: "succeeded header over a partial license lane", reason: "terminal status differs", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusSucceeded }
+		}},
+		{name: "evidence of another run", reason: "stored evidence belongs to another run", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.evidence = func(item *ports.ScanRunEvidence) { item.RunID = "another-run" }
+		}},
+		{name: "evidence of another tenant", reason: "stored evidence belongs to another run", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.evidence = func(item *ports.ScanRunEvidence) { item.TenantID = "another-tenant" }
+		}},
 		{name: "run manifest hash", reason: "run manifest hash does not verify", tamper: func(_ *testing.T, s *tamperingRuns) {
 			s.run = func(run *scanrun.ScanRun) { run.ManifestHash = strings.Repeat("0", 64) }
 		}},
@@ -438,7 +461,27 @@ func TestImportedLicenseResumeRefusesUnprovenSealedRun(t *testing.T) {
 			if projected := f.observer.projected(); len(projected) != 1 {
 				t.Fatalf("refused resume projected the run: %v", projected)
 			}
+			if snap := done.NotificationSnapshot; snap.Kind != "" || snap.TargetKey != "" || len(snap.Keys) != 0 || snap.Total != 0 {
+				t.Fatalf("refused resume kept a success notification snapshot: %+v", snap)
+			}
 		})
+	}
+}
+
+func TestImportedLicenseJobSealsAPartialRun(t *testing.T) {
+	// The refusal cases above flip the header status; this pins what an honest
+	// license run records, so the expected-outcome check has a fixed reference.
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	sealed, _ := f.sealedRun(t, job.ID)
+	if sealed.TerminalStatus != scanrun.StatusPartial {
+		t.Fatalf("sealed license run status = %s, want partial", sealed.TerminalStatus)
+	}
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+		t.Fatalf("honest resume = %s (%q), want succeeded", done.Status, done.Error)
 	}
 }
 

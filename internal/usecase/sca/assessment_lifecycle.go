@@ -220,6 +220,12 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if existing.Provenance != scanrun.ProvenanceNative || !existing.IsSealed() || strings.TrimSpace(existing.ManifestHash) == "" || len(existing.Lanes) == 0 {
 		return refuse("the run is not a sealed native run")
 	}
+	// The run manifest hash covers lanes only, and IsSealed checks a timestamp, so
+	// neither proves the header records a finished scan. A failed, cancelled or
+	// unknown header never resumes into a successful job.
+	if existing.TerminalStatus != scanrun.StatusSucceeded && existing.TerminalStatus != scanrun.StatusPartial {
+		return refuse("the run did not finish successfully")
+	}
 	if hash, hashErr := scanrun.ComputeRunManifestHash(existing.Lanes); hashErr != nil || hash != existing.ManifestHash {
 		return refuse("the run manifest hash does not verify")
 	}
@@ -242,6 +248,9 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		}
 		return false, fmt.Errorf("load sealed scan-run evidence for resume: %w", err)
 	}
+	if stored.TenantID != tenantID || stored.RunID != existing.ID {
+		return refuse("the stored evidence belongs to another run")
+	}
 	if digest := sha256.Sum256(stored.Payload); hex.EncodeToString(digest[:]) != stored.ContentHash {
 		return refuse("the stored evidence hash does not verify")
 	}
@@ -250,7 +259,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	// persistAssessmentScanRun does. Times differ between deliveries; identity and
 	// evidence content must not.
 	finishedAt := s.clock.Now().UTC()
-	expected, _, err := assessmentSCALane(item, runID.String(), startedAt.UTC(), finishedAt, request, result, sourceDigest)
+	expected, expectedStatus, err := assessmentSCALane(item, runID.String(), startedAt.UTC(), finishedAt, request, result, sourceDigest)
 	if err != nil {
 		return false, err
 	}
@@ -284,9 +293,17 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		if lane.LaneKey == producer && lane.Producer == producer {
 			primary = true
 		}
+		// persistAssessmentScanRun seals the run as partial when any lane is not
+		// succeeded; the same rule gives the outcome this delivery expects.
+		if lane.TerminalStatus != scanrun.StatusSucceeded {
+			expectedStatus = scanrun.StatusPartial
+		}
 	}
 	if !primary {
 		return refuse("the run has no " + producer + " lane")
+	}
+	if existing.TerminalStatus != expectedStatus {
+		return refuse("the run terminal status differs from this delivery's outcome")
 	}
 	return true, nil
 }
