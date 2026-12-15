@@ -61,11 +61,12 @@ func FrameworkSupported(framework string) bool { return supportedFrameworks[fram
 // Reference identifies the published source a framework's memberships were transcribed from, so a reviewer
 // can trace every mapped category to the exact document revision and reproduce the decisions.
 type Reference struct {
-	Framework string // the Control.Framework value the reference governs, e.g. "OWASP-2021"
-	Edition   string // the edition of the published taxonomy, e.g. "2021"
-	Source    string // where the per-category CWE lists are published
-	Revision  string // the immutable source revision the memberships were checked against
-	Retrieved string // the date the revision was retrieved (YYYY-MM-DD)
+	MappingVersion string // identifies the curated subset independently of the publisher revision
+	Framework      string // the Control.Framework value the reference governs, e.g. "OWASP-2021"
+	Edition        string // the edition of the published taxonomy, e.g. "2021"
+	Source         string // where the per-category CWE lists are published
+	Revision       string // the immutable source revision the memberships were checked against
+	Retrieved      string // the date the revision was retrieved (YYYY-MM-DD)
 }
 
 // owaspReference pins the OWASP Top 10 2021 source. Each category page in the OWASP/Top10 repository
@@ -73,11 +74,12 @@ type Reference struct {
 // those lists filtered to the CWEs Synapse maps. testdata/owasp2021_reference.json holds the complete
 // published lists at this revision and the test compares every (CWE, category) pair against it.
 var owaspReference = Reference{
-	Framework: "OWASP-2021",
-	Edition:   "2021",
-	Source:    "https://github.com/OWASP/Top10/tree/3a31f35346c3f4e90f350395124382fa53af2afe/2021/docs/en",
-	Revision:  "3a31f35346c3f4e90f350395124382fa53af2afe",
-	Retrieved: "2026-12-15",
+	MappingVersion: "owasp-2021-v1",
+	Framework:      "OWASP-2021",
+	Edition:        "2021",
+	Source:         "https://github.com/OWASP/Top10/tree/3a31f35346c3f4e90f350395124382fa53af2afe/2021/docs/en",
+	Revision:       "3a31f35346c3f4e90f350395124382fa53af2afe",
+	Retrieved:      "2026-12-15",
 }
 
 // OWASPReference returns the pinned OWASP Top 10 source the OWASP-2021 memberships follow. Coverage
@@ -96,6 +98,12 @@ var (
 	owaspA08 = Control{"OWASP-2021", "A08:2021", "Software and Data Integrity Failures"}
 	owaspA09 = Control{"OWASP-2021", "A09:2021", "Security Logging and Monitoring Failures"}
 	owaspA10 = Control{"OWASP-2021", "A10:2021", "Server-Side Request Forgery (SSRF)"}
+
+	// Published taxonomy, including categories with no supported CWE.
+	owaspCategories = [...]Control{
+		owaspA01, owaspA02, owaspA03, owaspA04, owaspA05,
+		owaspA06, owaspA07, owaspA08, owaspA09, owaspA10,
+	}
 
 	pci624  = Control{"PCI-DSS-4.0", "6.2.4", "Secure-coding techniques to prevent common software attacks"}
 	isoA828 = Control{"ISO-27001-2022", "A.8.28", "Secure coding"}

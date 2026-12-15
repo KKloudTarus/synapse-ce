@@ -93,6 +93,7 @@ import (
 	exportuc "github.com/KKloudTarus/synapse-ce/internal/usecase/export"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fptriage"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/report/narrative"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/slauc"
 	"gopkg.in/yaml.v3"
@@ -1982,6 +1983,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	if err != nil {
 		return fmt.Errorf("scan: %w", err)
 	}
+	scanFindings := len(res.Findings)
 	if minConfidence != "" {
 		res.Findings = filterByConfidence(res.Findings, minConfidence)
 	}
@@ -2017,6 +2019,8 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			fmt.Fprintf(os.Stderr, "synapse-cli: WARNING .synapseignore suppression expired %s (rule=%q path=%q) — its findings are NOT suppressed; renew or remove it\n", e.Expires.Format("2006-01-02"), e.RuleKey, e.Path)
 		}
 	}
+
+	markComplianceScope(res, scanFindings)
 
 	// Report advisory opinions separately from the smaller policy-authorized gate-exempt set.
 	fpSuspect := res.SuspectedFPKeys()
@@ -2335,6 +2339,12 @@ func formatFindingKinds(findings []finding.Finding) string {
 	return " – " + strings.Join(groups, " · ")
 }
 
+func markComplianceScope(res *scauc.ScanResult, scanFindings int) {
+	if res.Compliance != nil && scanFindings > len(res.Findings) {
+		res.Compliance.InputScope = "scan_before_cli_filters"
+	}
+}
+
 func printReport(target string, res *scauc.ScanResult) {
 	fmt.Printf("\nSynapse scan – %s\n", target)
 	fmt.Printf("  tools: %s · vuln-db: %s\n", formatToolVersions(res.ToolVersions), res.VulnDBSnapshot)
@@ -2493,6 +2503,9 @@ func printReport(target string, res *scauc.ScanResult) {
 		} else if c.IgnoreUnfixed {
 			scope = " (unfixed vulns excluded)"
 		}
+		if c.InputScope == "scan_before_cli_filters" {
+			scope += " (full scan before CLI filters)"
+		}
 		// AppSec-baseline benchmark only (per-control PASS/FAIL over this scan's findings). This is NOT a
 		// framework certification or a full-framework assessment (interpretive frameworks are out of scope,
 		// docs/adr/0009); the count is over the baseline controls this scan evaluated.
@@ -2507,6 +2520,7 @@ func printReport(target string, res *scauc.ScanResult) {
 				fmt.Printf("           - %s\n", e)
 			}
 		}
+		fmt.Printf("  %s\n", narrative.CategorySummary(c.Frameworks))
 	}
 	fmt.Println()
 }
