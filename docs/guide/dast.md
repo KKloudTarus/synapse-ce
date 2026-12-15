@@ -30,8 +30,10 @@ instead:
   different values. The cookie name, its value and every other attribute are dropped.
 
 A completed scan returns `policy_status` and seals the same list as `dast_policy_status`
-evidence. Each entry names an endpoint (query string removed) and gives one state for `hsts` and
-one for `cookies`, with `cookie_states` counting each recorded cookie:
+evidence. Each entry names an endpoint (query string, fragment and user info removed) and gives
+one state for `hsts` and one for `cookies`, with `cookie_states` counting each recorded cookie. When
+the recorded URL cannot be parsed, `endpoint` is empty, so no part of the raw URL is kept, and that
+response gets its own entry:
 
 | State | Meaning |
 | --- | --- |

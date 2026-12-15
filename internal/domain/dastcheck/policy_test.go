@@ -137,3 +137,34 @@ func TestPolicyStatusSerializesWithoutPrivateMaterial(t *testing.T) {
 		t.Fatalf("records = %+v", records)
 	}
 }
+
+// TestInterpretPolicyDropsAnUnparsableEndpoint covers a recorded URL that url.Parse rejects. The raw
+// string still carries its query, fragment and user info, so none of it may reach the status or its
+// serialized form, while the headers are still interpreted.
+func TestInterpretPolicyDropsAnUnparsableEndpoint(t *testing.T) {
+	const marker = "inert-marker-7f2a"
+	headers := []string{"Strict-Transport-Security: valid", "Set-Cookie: secure;samesite=lax"}
+	for _, endpoint := range []string{
+		"https://app.test/%zz?session=" + marker + "#" + marker,
+		"https://" + marker + ":pw@app.test/%zz",
+		"https://app.test/a b%?" + marker,
+		"http://[::1/%" + marker,
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			got := InterpretPolicy(endpoint, true, headers)
+			if got.Endpoint != "" {
+				t.Fatalf("Endpoint = %q, want empty for an unparsable URL", got.Endpoint)
+			}
+			if got.Cookies != PolicyWeak {
+				t.Fatalf("Cookies = %s, want the headers still interpreted", got.Cookies)
+			}
+			raw, err := json.Marshal(SummarizePolicy([]PolicyStatus{got}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), marker) || strings.Contains(string(raw), "%zz") {
+				t.Fatalf("serialized status kept part of the raw URL: %s", raw)
+			}
+		})
+	}
+}

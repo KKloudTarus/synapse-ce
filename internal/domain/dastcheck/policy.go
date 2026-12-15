@@ -143,6 +143,8 @@ const (
 
 // PolicyStatus is the interpretation of one sanitized observation. It holds states and counts only.
 type PolicyStatus struct {
+	// Endpoint is the recorded URL without its query, fragment or user info. It is empty when the
+	// recorded URL could not be parsed.
 	Endpoint string      `json:"endpoint"`
 	HSTS     PolicyState `json:"hsts"`
 	Cookies  PolicyState `json:"cookies"`
@@ -156,9 +158,11 @@ type PolicyStatus struct {
 var cookiePrecedence = []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalformed, PolicyUnassessable, PolicySupported}
 
 // InterpretPolicy reads the sanitized headers of one observation. endpoint is the recorded URL;
-// its scheme decides whether HSTS applies, and the query string is dropped from the result.
+// its scheme decides whether HSTS applies, and the query string, fragment and user info are dropped
+// from the result. A recorded URL that does not parse leaves Endpoint empty: the raw string may
+// still hold its query, fragment or credentials, and nothing in it is copied into the status.
 func InterpretPolicy(endpoint string, headersCaptured bool, headers []string) PolicyStatus {
-	status := PolicyStatus{Endpoint: endpoint}
+	var status PolicyStatus
 	plainHTTP := false
 	if u, err := url.Parse(endpoint); err == nil {
 		plainHTTP = strings.EqualFold(u.Scheme, "http")
