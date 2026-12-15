@@ -559,9 +559,9 @@ misconfigured invocation:
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
-| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. The analysis completed. |
+| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap and the gate exits `1`. |
 | `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. Nothing was analyzed. |
-| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still turn a pass into a failure. No gate verdict was reached. |
+| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. No gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
 finish; retry or investigate". Retrying an exit `2` unchanged will always fail again. Releases before this
@@ -895,7 +895,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. |
+| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it still counts every critical finding in the analysed tree. |
 | `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. |
 | `--gate <file>` | `<path>/.synapse-gate.yaml` | Gate definition to apply. |
 | `--rules <file>` | `<path>/.synapse-rules.yaml` | Rule enable/disable and severity overrides. |

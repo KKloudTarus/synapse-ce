@@ -52,9 +52,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   was capped. **Behaviour change:** a gate condition the missed findings could still flip (a passed `<=`, for
   example) no longer passes. The gate exits `3` with no verdict, renders and decorates as failed, and names the
   open conditions. A failure the missed findings cannot undo still exits `1`, and conditions static analysis
-  cannot raise keep their verdict. `rating` prints the security grade as `<grade> or worse`, adds
+  cannot raise keep their verdict. Under a cap, `rating` prints the security grade as `<grade> or worse`, adds
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
-  on that best case. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
+  on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
   also under `--new-code-only`, and a failed `total_critical` condition stays a failure under a cap. Refs #2091.
 
