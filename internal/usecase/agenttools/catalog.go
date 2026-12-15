@@ -555,7 +555,7 @@ func (c *Catalog) listFindings(ctx context.Context, sess agent.Session) (Result,
 			break
 		}
 		views = append(views, findingView{
-			ID: f.ID.String(), Title: f.Title, Severity: string(f.Severity), Kind: string(f.Kind),
+			ID: f.ID.String(), Title: redact.String(f.Title, nil), Severity: string(f.Severity), Kind: string(f.Kind),
 			Status: string(f.Status), Priority: f.Priority, KEV: f.KEV, RiskScore: f.RiskScore,
 		})
 	}
@@ -592,7 +592,7 @@ func (c *Catalog) listSASTValidation(ctx context.Context, sess agent.Session) (R
 		}
 		row := sastValidationRow{
 			FindingID:             f.ID.String(),
-			Title:                 f.Title,
+			Title:                 redact.String(f.Title, nil),
 			Severity:              string(f.Severity),
 			CWE:                   f.CWE,
 			Confidence:            f.Confidence,
@@ -698,7 +698,7 @@ func buildRuntimeVerificationPlan(f *finding.Finding, validation *sastValidation
 	}
 	plan := runtimeVerificationPlan{
 		FindingID:         f.ID.String(),
-		Title:             f.Title,
+		Title:             redact.String(f.Title, nil),
 		CWE:               cwe,
 		OWASP:             owasp,
 		ExecutionAllowed:  false,
@@ -842,7 +842,7 @@ func (c *Catalog) getFindingDetail(ctx context.Context, sess agent.Session, raw 
 		sastValidation := parseSASTValidationEnvelope(desc)
 		view := findingDetailView{
 			ID:              f.ID.String(),
-			Title:           f.Title,
+			Title:           redact.String(f.Title, nil),
 			Description:     desc,
 			Severity:        string(f.Severity),
 			CWE:             f.CWE,
