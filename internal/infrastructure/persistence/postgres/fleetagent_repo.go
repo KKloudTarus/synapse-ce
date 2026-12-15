@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -124,17 +125,30 @@ func (r *FleetAgentRepository) Heartbeat(ctx context.Context, tenantID, id share
 	})
 }
 
-func (r *FleetAgentRepository) SetFingerprint(ctx context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error {
+func (r *FleetAgentRepository) ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry ports.AuditEntry) error {
+	if tenantID.IsZero() || id.IsZero() || previous == "" || replacement == "" || previous == replacement {
+		return shared.ErrValidation
+	}
 	return WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
-		tag, e := tx.Exec(ctx, `UPDATE fleet_agents SET fingerprint=$3, updated_at=$4 WHERE tenant_id=$1 AND id=$2`,
-			tenantID.String(), id.String(), fingerprint, now)
-		if e != nil {
-			return e
+		tag, err := tx.Exec(ctx, `UPDATE fleet_agents
+			SET fingerprint=$4, updated_at=GREATEST(updated_at, $5)
+			WHERE tenant_id=$1 AND id=$2 AND fingerprint=$3 AND state IN ('active','stale')`,
+			tenantID.String(), id.String(), previous, replacement, now)
+		if err != nil {
+			return fmt.Errorf("replace agent fingerprint: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
-			return shared.ErrNotFound
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM fleet_agents WHERE tenant_id=$1 AND id=$2)`,
+				tenantID.String(), id.String()).Scan(&exists); err != nil {
+				return fmt.Errorf("check agent after fingerprint mismatch: %w", err)
+			}
+			if !exists {
+				return shared.ErrNotFound
+			}
+			return shared.ErrConflict
 		}
-		return nil
+		return appendOn(ctx, tx, tenantID, true, entry)
 	})
 }
 

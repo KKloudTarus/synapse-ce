@@ -189,8 +189,9 @@ type FleetAgentStore interface {
 	CreateAgent(ctx context.Context, a *fleetagent.Agent) error
 	GetAgent(ctx context.Context, tenantID, id shared.ID) (*fleetagent.Agent, error)
 	Heartbeat(ctx context.Context, tenantID, id shared.ID, platform, osVersion, agentVersion string, capabilities []string, now time.Time) error
-	// SetFingerprint records the SHA-256 of the client certificate issued to the agent from a CSR.
-	SetFingerprint(ctx context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error
+	// ReplaceFingerprint atomically audits and replaces the current certificate. A missing agent
+	// returns ErrNotFound. A terminal state or changed fingerprint returns ErrConflict.
+	ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry AuditEntry) error
 	// Revoke marks the agent revoked with operator attribution and a reason.
 	Revoke(ctx context.Context, tenantID, id, by shared.ID, reason string, now time.Time) error
 	// Decommission marks the agent cleanly decommissioned on its own report (#412). It must NOT

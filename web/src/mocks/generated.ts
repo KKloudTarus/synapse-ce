@@ -13754,6 +13754,12 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "To": "2026-10-03T09:00:00Z",
     "Truncated": false
   },
+  "POST /api/v1/fleet/certificate/activate": {
+    "fingerprint": "76f3584205982f913372cb8180e7881b61c39f8a28ad37e3119d334c0c30d81a"
+  },
+  "POST /api/v1/fleet/certificate/prepare": {
+    "certificate_pem": "demo"
+  },
   "POST /api/v1/fleet/detections": {
     "engagement_id": "engagement-001",
     "missing": 2,

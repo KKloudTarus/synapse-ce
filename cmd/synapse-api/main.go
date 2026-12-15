@@ -867,7 +867,6 @@ func main() {
 
 		responseVerificationStore = memoryResponseVerifications
 		responseObserverBindingStore = memoryResponseObserverBindings
-		fleetAgentStore = memory.NewFleetAgentStore()
 		agentSigningKeyStore = memory.NewAgentSigningKeyStore()
 		memoryTelemetryTransport := memory.NewTelemetryTransportStore()
 		telemetryTransportStore = memoryTelemetryTransport
@@ -958,6 +957,7 @@ func main() {
 		aupStore = file.NewAUPStore(cfg.AUPFile)
 		fileAudit := file.NewAuditLog(cfg.AuditFile)
 		auditLog, auditReader = fileAudit, fileAudit
+		fleetAgentStore = memory.NewFleetAgentStoreWithAudit(auditLog)
 		qualityGateMutator = memory.NewQualityGateMutator(qualityGateStore.(*memory.QualityGateStore), projectRepo.(*memory.ProjectRepository), auditLog)
 		timestampStore = memory.NewTimestampStore()
 		credVault = vault.NewMemoryVault(vaultCipher, nil)
