@@ -145,6 +145,26 @@ failures clear the inventory's confidence, mark the `inventory` engine's coverag
 partial with `analysis_incomplete`, and add a source warning. The components that
 were cataloged are kept and still match advisories.
 
+## Go build metadata and dependency resolution
+
+A Go executable carries build metadata that lists every module linked into it, each at
+the exact version it was built from. The `dependency_resolution` engine treats that
+metadata as the resolving source for those modules and records it as
+`go-build-metadata` in `completeness.lockfiles`, next to `os-package-db` when the image
+also has installed OS packages. The assessment of the Go modules is the same with or
+without OS packages.
+
+The metadata records versions only. It does not record which module requires which, so
+a result whose Go modules have no dependency edges carries a note saying their
+dependency paths are not reported. A copy of the module sums elsewhere in the image does
+not add edges. Go build metadata vouches only for the modules it lists: a pinned
+component from another ecosystem beside the binary still needs its own lockfile, even
+when the image also has installed OS packages. The lockfile has to record that
+ecosystem: a `go.sum` beside an npm component does not count, and the warning names the
+ecosystem that has no lockfile. An
+unpinned application component, an unresolved build system or a missing OS package
+inventory keeps its own incomplete signal.
+
 ## Semantic engine selection
 
 Selection and availability are separate facts. The configured flags are the selection, and

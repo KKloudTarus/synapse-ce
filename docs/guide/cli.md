@@ -559,7 +559,7 @@ misconfigured invocation:
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
 | `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. The analysis completed. |
-| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. Nothing was analyzed. |
+| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan` and `sync-advisories` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
 | `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. No gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
