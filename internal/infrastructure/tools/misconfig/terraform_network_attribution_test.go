@@ -1,0 +1,348 @@
+package misconfig
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// findingAt returns the open-network finding raised on line of file, failing the test when there is none.
+func findingAt(t *testing.T, fs []ports.MisconfigRawFinding, file string, line int) ports.MisconfigRawFinding {
+	t.Helper()
+	for _, f := range fs {
+		if f.File != file || f.Line != line {
+			continue
+		}
+		switch f.RuleID {
+		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
+			return f
+		}
+	}
+	t.Fatalf("no open-network finding at %s:%d; got %+v", file, line, fs)
+	return ports.MisconfigRawFinding{}
+}
+
+// An open-network finding names the rule's own resource, protocol, ports and address family, and gives a
+// service label only when that block states a literal TCP/UDP protocol and a single well-known port.
+func TestTerraformOpenNetworkAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		src      string
+		line     int
+		resource string
+		want     []string // substrings the description must contain
+		notWant  []string
+	}{
+		{
+			name: "inline ssh ingress",
+			src: `resource "aws_security_group" "bastion" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+`,
+			line:     6,
+			resource: "Terraform aws_security_group.bastion, ingress block at line 2",
+			want:     []string{"address family IPv4 (0.0.0.0/0)", "allows tcp port 22", "service: SSH."},
+		},
+		{
+			name: "ipv6 rdp on a rule resource",
+			src: `resource "aws_security_group_rule" "rdp" {
+  type             = "ingress"
+  from_port        = 3389
+  to_port          = 3389
+  protocol         = "tcp"
+  ipv6_cidr_blocks = ["::/0"]
+  security_group_id = aws_security_group.win.id
+}
+`,
+			line:     6,
+			resource: "Terraform aws_security_group_rule.rdp",
+			want:     []string{"address family IPv6 (::/0)", "allows tcp port 3389", "service: RDP."},
+		},
+		{
+			name: "udp 22 is not ssh",
+			src: `resource "aws_security_group_rule" "odd" {
+  type        = "ingress"
+  from_port   = 22
+  to_port     = 22
+  protocol    = "udp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line:    6,
+			want:    []string{"allows udp port 22", "service: unclassified: udp port 22 has no service label."},
+			notWant: []string{"SSH"},
+		},
+		{
+			name: "udp snmp",
+			src: `resource "aws_security_group_rule" "snmp" {
+  type        = "ingress"
+  from_port   = 161
+  to_port     = 161
+  protocol    = "17"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line: 6,
+			want: []string{"allows udp port 161", "service: SNMP."},
+		},
+		{
+			name: "all protocols is generic exposure",
+			src: `resource "aws_security_group" "wide" {
+  ingress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+`,
+			line:    6,
+			want:    []string{"allows all protocols and ports", "generic network exposure"},
+			notWant: []string{"SSH", "port 0"},
+		},
+		{
+			name: "vpc ingress rule with ip_protocol -1 and ipv6",
+			src: `resource "aws_vpc_security_group_ingress_rule" "any6" {
+  security_group_id = aws_security_group.app.id
+  ip_protocol       = "-1"
+  cidr_ipv6         = "::/0"
+}
+`,
+			line:     4,
+			resource: "Terraform aws_vpc_security_group_ingress_rule.any6",
+			want:     []string{"address family IPv6 (::/0)", "allows all protocols and ports"},
+		},
+		{
+			name: "port range covering ssh stays unclassified",
+			src: `resource "aws_security_group_rule" "range" {
+  type        = "ingress"
+  from_port   = 20
+  to_port     = 25
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line:    6,
+			want:    []string{"allows tcp port 20-25", "the port range 20-25 covers more than one port"},
+			notWant: []string{"SSH"},
+		},
+		{
+			name: "missing ports are explained",
+			src: `resource "aws_security_group_rule" "noports" {
+  type        = "ingress"
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line: 4,
+			want: []string{"tcp, the rule sets no port", "service: unclassified: the rule sets no port."},
+		},
+		{
+			name: "missing protocol is explained",
+			src: `resource "aws_security_group_rule" "noproto" {
+  type        = "ingress"
+  from_port   = 22
+  to_port     = 22
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line:    5,
+			want:    []string{"protocol not set", "unclassified: the rule sets no protocol"},
+			notWant: []string{"SSH"},
+		},
+		{
+			name: "unresolved port reference stays unclassified",
+			src: `resource "aws_security_group_rule" "ref" {
+  type        = "ingress"
+  from_port   = aws_db_instance.main.port
+  to_port     = aws_db_instance.main.port
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line: 6,
+			want: []string{"unclassified: the port is not a literal value"},
+		},
+		{
+			name: "icmp has no port service",
+			src: `resource "aws_security_group_rule" "ping" {
+  type        = "ingress"
+  from_port   = 8
+  to_port     = 0
+  protocol    = "icmp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+			line: 6,
+			want: []string{"allows icmp", "icmp has no ports"},
+		},
+		{
+			name: "gcp firewall reads its own allow blocks",
+			src: `resource "google_compute_firewall" "ssh" {
+  name    = "allow-ssh"
+  network = "default"
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+  source_ranges = ["0.0.0.0/0"]
+}
+`,
+			line:     8,
+			resource: "Terraform google_compute_firewall.ssh",
+			want:     []string{"allows tcp port 22", "service: SSH."},
+		},
+		{
+			name: "gcp firewall with two allow blocks",
+			src: `resource "google_compute_firewall" "mixed" {
+  name    = "mixed"
+  network = "default"
+  allow {
+    protocol = "tcp"
+    ports    = ["5432"]
+  }
+  allow {
+    protocol = "udp"
+    ports    = ["5000-5010"]
+  }
+  source_ranges = ["0.0.0.0/0"]
+}
+`,
+			line: 12,
+			want: []string{"allows tcp port 5432; udp port 5000-5010", "service: PostgreSQL; unclassified: the port range 5000-5010 covers more than one port."},
+		},
+		{
+			name: "azure nsg rule",
+			src: `resource "azurerm_network_security_rule" "rdp" {
+  name                        = "rdp"
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "3389"
+  source_address_prefix       = "*"
+  destination_address_prefix  = "*"
+}
+`,
+			line:     8,
+			resource: "Terraform azurerm_network_security_rule.rdp",
+			want:     []string{"address family any address (*)", "allows tcp port 3389", "service: RDP."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := scan(t, map[string]string{"net.tf": tc.src})
+			f := findingAt(t, fs, "net.tf", tc.line)
+			if tc.resource != "" && f.Resource != tc.resource {
+				t.Errorf("Resource = %q, want %q", f.Resource, tc.resource)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(f.Description, w) {
+					t.Errorf("description lacks %q:\n%s", w, f.Description)
+				}
+			}
+			for _, nw := range tc.notWant {
+				if strings.Contains(f.Description, nw) {
+					t.Errorf("description must not contain %q:\n%s", nw, f.Description)
+				}
+			}
+		})
+	}
+}
+
+// One security group with an SSH rule and a separate open HTTPS rule: each finding carries only its own
+// block's facts, so the HTTPS exposure cannot borrow the SSH label from its sibling.
+func TestTerraformOpenNetworkAttributionDoesNotBorrowFromSiblings(t *testing.T) {
+	fs := scan(t, map[string]string{"net.tf": `resource "aws_security_group" "edge" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group_rule" "ssh" {
+  type        = "ingress"
+  from_port   = 22
+  to_port     = 22
+  protocol    = "tcp"
+  cidr_blocks = ["192.168.0.0/16"]
+}
+
+resource "aws_security_group_rule" "web" {
+  type        = "ingress"
+  from_port   = 8080
+  to_port     = 8080
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`})
+	https := findingAt(t, fs, "net.tf", 12)
+	if strings.Contains(https.Description, "SSH") || !strings.Contains(https.Description, "tcp port 443") {
+		t.Errorf("the open HTTPS rule must describe its own port and no SSH label:\n%s", https.Description)
+	}
+	if https.Resource != "Terraform aws_security_group.edge, ingress block at line 8" {
+		t.Errorf("HTTPS Resource = %q", https.Resource)
+	}
+	web := findingAt(t, fs, "net.tf", 29)
+	if web.Resource != "Terraform aws_security_group_rule.web" {
+		t.Errorf("web Resource = %q, want the rule's own resource", web.Resource)
+	}
+	if strings.Contains(web.Description, "SSH") || !strings.Contains(web.Description, "tcp port 8080 has no service label") {
+		t.Errorf("the 8080 rule must stay unclassified without borrowing SSH:\n%s", web.Description)
+	}
+	for _, f := range fs {
+		if (f.RuleID == "terraform-open-cidr") && (f.Line == 6 || f.Line == 21) {
+			t.Errorf("a private-range rule must not be reported: %+v", f)
+		}
+	}
+}
+
+// The direct attribution counts and the reviewer view use the same denominator: every open-network
+// finding carries an attribution, and exactly those with a supported literal single port carry a service.
+func TestTerraformOpenNetworkAttributionEveryFindingAttributed(t *testing.T) {
+	fs := scan(t, map[string]string{"net.tf": `resource "aws_security_group" "a" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = ["::/0"]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+`})
+	var open, attributed, labeled int
+	for _, f := range fs {
+		switch f.RuleID {
+		case "terraform-open-cidr", "terraform-open-egress":
+			open++
+			if strings.HasPrefix(f.Resource, "Terraform aws_security_group.a, ") && strings.Contains(f.Description, " Attribution: address family ") {
+				attributed++
+			}
+			if strings.Contains(f.Description, "service: SSH.") {
+				labeled++
+			}
+		}
+	}
+	if open != 3 || attributed != open || labeled != 2 {
+		t.Fatalf("open=%d attributed=%d ssh=%d, want 3/3/2 (IPv4 and IPv6 SSH ingress, one generic egress)", open, attributed, labeled)
+	}
+}
