@@ -405,9 +405,29 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	for _, id := range append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...) {
-		if existing, ok := m.aliases[id]; ok && existing != canonical.Advisory.ID {
-			return advisory.MaterializationResult{}, fmt.Errorf("%w: alias %s maps to %s", advisory.ErrAliasConflict, id, existing)
+	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
+	subsumed := map[string]struct{}{}
+	for _, id := range canonicalIDs {
+		existing, ok := m.aliases[id]
+		if !ok || existing == canonical.Advisory.ID {
+			continue
+		}
+		// A canonical whose id the merge now carries as an alias was re-keyed by a record that joined
+		// it to a CVE. Retire it instead of rejecting the record, so the outcome does not depend on
+		// which record arrived first.
+		if !advisory.Subsumes(canonical, existing) {
+			return advisory.MaterializationResult{}, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", id, existing), id, existing, canonical.Advisory.ID)
+		}
+		subsumed[existing] = struct{}{}
+	}
+	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
+	for _, id := range sortedKeys(subsumed) {
+		result, err := m.supersedeLocked(id, canonical.Advisory.ID)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if result.CreatedRevision {
+			retired = append(retired, result)
 		}
 	}
 
@@ -417,8 +437,14 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		return advisory.MaterializationResult{}, err
 	}
 	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: hash}
+	if len(retired) > 0 {
+		result.Superseded = retired
+	}
 	if hasPrevious {
 		result.ChangedFields = advisory.Diff(previous, canonical)
+	}
+	for _, id := range canonicalIDs {
+		m.aliases[id] = canonical.Advisory.ID
 	}
 	if revisions := m.revisions[canonical.Advisory.ID]; len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
 		result.Revision = int64(len(revisions))
@@ -426,13 +452,41 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		return result, nil
 	}
 	m.canonicals[canonical.Advisory.ID] = canonical
-	for _, id := range append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...) {
-		m.aliases[id] = canonical.Advisory.ID
-	}
 	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: observationSyncRuns(tenantID, normalized), createdAt: m.now()})
 	result.Revision = int64(len(m.revisions[canonical.Advisory.ID]))
 	result.CreatedRevision = true
 	return result, nil
+}
+
+// supersedeLocked writes the retirement revision for a canonical whose identity successorID absorbed. A
+// retirement that is already the latest revision is not written again.
+func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string) (advisory.MaterializationResult, error) {
+	previous := m.canonicals[id]
+	retired := advisory.Supersede(previous, successorID)
+	hash, err := retired.ContentHash()
+	if err != nil {
+		return advisory.MaterializationResult{}, err
+	}
+	result := advisory.MaterializationResult{Canonical: retired, ContentHash: hash, ChangedFields: advisory.Diff(previous, retired)}
+	revisions := m.revisions[id]
+	if len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
+		result.Revision = int64(len(revisions))
+		return result, nil
+	}
+	m.canonicals[id] = retired
+	m.revisions[id] = append(revisions, advisoryRevision{canonical: retired, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), createdAt: m.now()})
+	result.Revision = int64(len(m.revisions[id]))
+	result.CreatedRevision = true
+	return result, nil
+}
+
+func sortedKeys(values map[string]struct{}) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (m *AdvisoryMaterializer) clone() (*AdvisoryMaterializer, error) {
@@ -637,6 +691,11 @@ func (m *AdvisoryMaterializer) GetCanonicalAtRevision(_ context.Context, id stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id = strings.ToUpper(strings.TrimSpace(id))
+	// A stored (id, revision) pair names that canonical's own history, including a canonical later
+	// retired into a successor that now owns the id as an alias.
+	if revisions := m.revisions[id]; revision > 0 && revision <= int64(len(revisions)) {
+		return revisions[revision-1].canonical, nil
+	}
 	if canonicalID, ok := m.aliases[id]; ok {
 		id = canonicalID
 	}

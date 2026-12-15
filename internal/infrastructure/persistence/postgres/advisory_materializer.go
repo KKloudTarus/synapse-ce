@@ -509,8 +509,35 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		return advisory.MaterializationResult{}, fmt.Errorf("merge advisory observations: %w", err)
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
-	if err := r.validateAliases(ctx, tx, canonical.Advisory.ID, canonicalIDs); err != nil {
+	subsumed, err := r.validateAliases(ctx, tx, canonical, canonicalIDs)
+	if err != nil {
 		return advisory.MaterializationResult{}, err
+	}
+	var statements advisoryStatementBatch
+	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
+	for _, id := range subsumed {
+		// Retirements are queued before the successor's write: they release the alias rows the
+		// successor is about to claim.
+		previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, id)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		retiredCanonical := advisory.Supersede(previous, canonical.Advisory.ID)
+		retiredHash, err := retiredCanonical.ContentHash()
+		if err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("hash superseded advisory: %w", err)
+		}
+		retiredResult := advisory.MaterializationResult{Canonical: retiredCanonical, ContentHash: retiredHash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, retiredCanonical)}
+		if previousHash != retiredHash {
+			retiredResult.Revision = previousRevision + 1
+			retiredResult.CreatedRevision = true
+		}
+		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if retiredResult.CreatedRevision {
+			retired = append(retired, retiredResult)
+		}
 	}
 	contentHash, err := canonical.ContentHash()
 	if err != nil {
@@ -528,7 +555,9 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		result.Revision = previousRevision + 1
 		result.CreatedRevision = true
 	}
-	var statements advisoryStatementBatch
+	if len(retired) > 0 {
+		result.Superseded = retired
+	}
 	if err := queueCanonicalWrite(&statements, canonical, result, contentHash); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -621,6 +650,10 @@ func queueCanonicalWrite(statements *advisoryStatementBatch, canonical advisory.
 		`DELETE FROM advisory_aliases WHERE canonical_id=$1`,
 		canonical.Advisory.ID,
 	)
+	if canonical.SupersededBy != "" {
+		// A retired canonical owns no alias: its ids now resolve to the successor.
+		canonicalIDs = nil
+	}
 	for _, id := range canonicalIDs {
 		statements.queue(
 			"insert advisory alias",
@@ -1253,22 +1286,38 @@ func observationIDs(observation advisory.Observation) []string {
 	return out
 }
 
-func (r *AdvisoryMaterializer) validateAliases(ctx context.Context, tx pgx.Tx, canonicalID string, ids []string) error {
-	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) FOR UPDATE`, ids)
+// validateAliases locks the alias rows the canonical claims and returns, sorted, the existing canonicals the
+// merge subsumes (their id is now one of the merged canonical's identities). An alias owned by any other
+// canonical is a conflict.
+func (r *AdvisoryMaterializer) validateAliases(ctx context.Context, tx pgx.Tx, canonical advisory.Canonical, ids []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids)
 	if err != nil {
-		return fmt.Errorf("load advisory aliases: %w", err)
+		return nil, fmt.Errorf("load advisory aliases: %w", err)
 	}
 	defer rows.Close()
+	subsumed := map[string]struct{}{}
 	for rows.Next() {
 		var aliasID, existingCanonical string
 		if err := rows.Scan(&aliasID, &existingCanonical); err != nil {
-			return fmt.Errorf("scan advisory alias: %w", err)
+			return nil, fmt.Errorf("scan advisory alias: %w", err)
 		}
-		if existingCanonical != canonicalID {
-			return fmt.Errorf("%w: alias %s maps to %s", advisory.ErrAliasConflict, aliasID, existingCanonical)
+		if existingCanonical == canonical.Advisory.ID {
+			continue
 		}
+		if !advisory.Subsumes(canonical, existingCanonical) {
+			return nil, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", aliasID, existingCanonical), aliasID, existingCanonical, canonical.Advisory.ID)
+		}
+		subsumed[existingCanonical] = struct{}{}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(subsumed))
+	for id := range subsumed {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func loadPreviousCanonical(ctx context.Context, tx pgx.Tx, id string) (advisory.Canonical, string, int64, error) {
@@ -1326,6 +1375,15 @@ func (r *AdvisoryMaterializer) GetCanonical(ctx context.Context, id string) (adv
 
 func (r *AdvisoryMaterializer) GetCanonicalAtRevision(ctx context.Context, id string, revision int64) (advisory.Canonical, error) {
 	id = strings.ToUpper(strings.TrimSpace(id))
+	// A stored (id, revision) pair names that canonical's own history first, including a canonical later
+	// retired into a successor that now owns the id as an alias. Only an id with no history of its own
+	// resolves through the alias table.
+	var payload []byte
+	if err := r.pool.QueryRow(ctx, `SELECT data FROM advisory_revisions WHERE advisory_id=$1 AND revision=$2`, id, revision).Scan(&payload); err == nil {
+		return decodeCanonical(payload)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return advisory.Canonical{}, fmt.Errorf("load canonical advisory revision: %w", err)
+	}
 	var canonicalID string
 	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, id).Scan(&canonicalID); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -1333,7 +1391,6 @@ func (r *AdvisoryMaterializer) GetCanonicalAtRevision(ctx context.Context, id st
 		}
 		canonicalID = id
 	}
-	var payload []byte
 	if err := r.pool.QueryRow(ctx, `SELECT data FROM advisory_revisions WHERE advisory_id=$1 AND revision=$2`, canonicalID, revision).Scan(&payload); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return advisory.Canonical{}, fmt.Errorf("advisory %s revision %d: %w", id, revision, shared.ErrNotFound)

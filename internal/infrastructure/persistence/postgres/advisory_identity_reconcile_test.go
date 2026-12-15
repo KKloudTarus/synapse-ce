@@ -1,0 +1,123 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+)
+
+// TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the #1990
+// memory test. A record that joins a GHSA-only canonical to a CVE must merge in every order, retire the
+// GHSA canonical with a withdrawn revision that keeps its own history, and leave only the CVE canonical
+// visible to a scan. A record with two CVEs stays rejected with its reason.
+func TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 0, 2}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			suffix := strings.ToUpper(randHex(t))
+			// The CVE ids must be numeric and unique per run because the advisory tables are global.
+			number := time.Now().UnixNano() % 1_000_000_000
+			cve1, cve2 := fmt.Sprintf("CVE-2099-%09d", number), fmt.Sprintf("CVE-2098-%09d", number)
+			ghsaA, ghsaB, ghsaC := "GHSA-A-"+suffix, "GHSA-B-"+suffix, "GHSA-C-"+suffix
+			pkg := "fixture-pkg-" + strings.ToLower(suffix)
+			sourceID := "src-osv-identity-" + strings.ToLower(suffix)
+			if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
+				(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
+				VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+				t.Fatalf("seed source: %v", err)
+			}
+			t.Cleanup(func() {
+				_, _ = pool.Exec(ctx, `DELETE FROM advisory_observations WHERE source_id=$1`, sourceID)
+				_, _ = pool.Exec(ctx, `DELETE FROM advisories WHERE id = ANY($1::text[])`, []string{ghsaA, ghsaB, ghsaC, cve1, cve2})
+				_, _ = pool.Exec(ctx, `DELETE FROM vulnerability_sources WHERE id=$1`, sourceID)
+			})
+			record := func(id string, aliases []string, introduced, fixed string) advisory.ObservationRecord {
+				return advisory.ObservationRecord{Observation: advisory.Observation{
+					SourceType: "osv", SourceID: sourceID, RecordID: id, Status: advisory.StatusActive,
+					Advisory: advisory.Advisory{ID: id, Aliases: aliases, Affected: []advisory.AffectedPackage{{Ecosystem: "npm", Package: pkg,
+						Ranges: []advisory.Range{{Type: "SEMVER", Events: []advisory.Event{{Introduced: introduced}, {Fixed: fixed}}}}}}},
+				}}
+			}
+			records := []advisory.ObservationRecord{
+				record(ghsaA, nil, "1.0.0", "1.2.0"),
+				record(ghsaB, []string{cve1, ghsaA}, "2.0.0", "2.1.0"),
+				record(ghsaC, []string{cve1, cve2}, "3.0.0", "3.1.0"),
+			}
+			materializer := NewAdvisoryMaterializer(pool)
+			rejected := map[string]advisory.ConflictReason{}
+			retirements := 0
+			for range 2 { // twice in succession: the second pass must change nothing
+				for _, index := range order {
+					result, err := materializer.Materialize(ctx, []advisory.ObservationRecord{records[index]})
+					if err != nil {
+						if !errors.Is(err, advisory.ErrAliasConflict) {
+							t.Fatalf("record %d: %v", index, err)
+						}
+						rejected[records[index].Observation.RecordID] = advisory.ConflictReasonOf(err)
+						continue
+					}
+					retirements += len(result.Superseded)
+				}
+			}
+			if want := map[string]advisory.ConflictReason{ghsaC: advisory.ConflictMultipleCVEs}; !reflect.DeepEqual(rejected, want) {
+				t.Fatalf("rejected = %v, want %v", rejected, want)
+			}
+			canonical, err := materializer.GetCanonical(ctx, ghsaA)
+			if err != nil || canonical.Advisory.ID != cve1 || !reflect.DeepEqual(canonical.Advisory.Aliases, []string{ghsaA, ghsaB}) {
+				t.Fatalf("GHSA-only id must resolve to the CVE canonical: %+v, %v", canonical.Advisory, err)
+			}
+			if len(canonical.Advisory.Affected) != 2 {
+				t.Fatalf("the CVE canonical must keep both source range sets: %+v", canonical.Advisory.Affected)
+			}
+			visible := []string{}
+			advisories, err := materializer.ByPackage(ctx, "npm", pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, current := range advisories {
+				if !current.Withdrawn {
+					visible = append(visible, current.ID)
+				}
+			}
+			if !reflect.DeepEqual(visible, []string{cve1}) {
+				t.Fatalf("scan-visible advisories = %v, want only %s", visible, cve1)
+			}
+			ghsaFirst := order[0] == 0
+			if ghsaFirst {
+				if retirements != 1 {
+					t.Fatalf("retirements = %d, want exactly one across both passes", retirements)
+				}
+				retired, err := materializer.GetCanonicalAtRevision(ctx, ghsaA, 2)
+				if err != nil || retired.SupersededBy != cve1 || retired.Status != advisory.StatusWithdrawn || len(retired.Advisory.Aliases) != 0 {
+					t.Fatalf("retirement revision = %+v, %v", retired, err)
+				}
+				original, err := materializer.GetCanonicalAtRevision(ctx, ghsaA, 1)
+				if err != nil || original.Advisory.ID != ghsaA || original.Status != advisory.StatusActive {
+					t.Fatalf("the original revision must stay readable by its own id: %+v, %v", original, err)
+				}
+			} else if retirements != 0 {
+				t.Fatalf("no canonical needed retiring in this order, got %d", retirements)
+			}
+		})
+	}
+}
