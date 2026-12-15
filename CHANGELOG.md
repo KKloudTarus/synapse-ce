@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
+  #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
+  `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
+  identifiers ending in `u` before a quote. The skip now lives in the spec. A new test regenerates
+  both language-pack files with `genrules.py --out-dir` and fails when the committed Go differs.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
