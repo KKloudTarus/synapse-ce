@@ -12,14 +12,15 @@ import (
 // examples, so an OSV ECOSYSTEM-range verdict on a PyPI advisory is deterministic + third-party-free.
 //
 // Submatch groups: 1=epoch 2=release 3=pre-letter 4=pre-num 5=implicit-post(-N) 6=post-letter 7=post-num
-// 8=dev-letter 9=dev-num. Local versions (+...) are tolerated but ignored for precedence (advisory bounds
-// don't use them). Longer pre/post keywords are ordered first in the alternation so e.g. "alpha" is not
-// split as "a"+"lpha".
+// 8=dev-letter 9=dev-num 10=local. comparePEP440 orders public versions only; the local segment (+...)
+// is kept on the parsed value and used by the range matcher under the contract in pep440_local.go.
+// Longer pre/post keywords are ordered first in the alternation so e.g. "alpha" is not split as
+// "a"+"lpha".
 var pep440RE = regexp.MustCompile(`(?i)^\s*v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)` +
 	`(?:[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?([0-9]+)?)?` +
 	`(?:(?:-([0-9]+))|(?:[-_.]?(post|rev|r)[-_.]?([0-9]+)?))?` +
 	`(?:[-_.]?(dev)[-_.]?([0-9]+)?)?` +
-	`(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*$`)
+	`(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?\s*$`)
 
 // pep is a parsed PEP 440 version reduced to the fields that drive ordering.
 type pep struct {
@@ -31,7 +32,8 @@ type pep struct {
 	hasPost bool
 	postN   string // post number (default "0")
 	hasDev  bool
-	devN    string // dev number (default "0")
+	devN    string   // dev number (default "0")
+	local   []string // lower-cased local segments ("+ubuntu.1" -> ["ubuntu", "1"]); nil when absent
 }
 
 // validPEP440 reports whether v is a well-formed PEP 440 version – the fail-closed gate the matcher uses
@@ -59,6 +61,9 @@ func parsePEP440(v string) (pep, bool) {
 	if m[8] != "" {
 		p.hasDev, p.devN = true, defaultZero(m[9])
 	}
+	if m[10] != "" {
+		p.local = splitLocal(m[10])
+	}
 	return p, true
 }
 
@@ -82,16 +87,25 @@ func defaultZero(s string) string {
 	return s
 }
 
-// comparePEP440 orders two PEP 440 versions (-1/0/+1). Both are assumed valid (validPEP440 gates the
-// matcher); an unparseable input falls back to a lexical compare so this never panics. Precedence follows
-// PEP 440 / the packaging library's cmpkey: epoch, then release, then the pre/post/dev phases where a
-// dev-release sorts below a pre-release below the final release below a post-release.
+// comparePEP440 orders the PUBLIC parts of two PEP 440 versions (-1/0/+1); the local segment is not
+// consulted, so "1.0+ubuntu.1" == "1.0" here. That is the PEP 440 matching rule for a public identifier
+// (a public version matches every local build of it), which CompareVersions and the explicit-versions
+// list rely on. Range bounds that carry a local segment go through pep440BoundRelation instead. Both
+// inputs are assumed valid (validPEP440 gates the matcher); an unparseable input falls back to a lexical
+// compare so this never panics. Precedence follows PEP 440 / the packaging library's cmpkey: epoch, then
+// release, then the pre/post/dev phases where a dev-release sorts below a pre-release below the final
+// release below a post-release.
 func comparePEP440(a, b string) int {
 	pa, oka := parsePEP440(a)
 	pb, okb := parsePEP440(b)
 	if !oka || !okb {
 		return strings.Compare(a, b)
 	}
+	return comparePublic(pa, pb)
+}
+
+// comparePublic orders two parsed versions by epoch, release and the pre/post/dev phases.
+func comparePublic(pa, pb pep) int {
 	if d := compareNumeric(pa.epoch, pb.epoch); d != 0 {
 		return d
 	}

@@ -72,14 +72,45 @@ func Affected(ecosystem, version string, ranges []Range, versions []string) bool
 // RangesEvaluable reports whether every range has a sound comparator for the
 // ecosystem and the supplied version is valid for that comparator. Explicit
 // versions remain independently matchable when ranges are not evaluable.
+//
+// A range is also not evaluable when the version relates to one of its bounds in a way the scheme does not
+// support, such as a PyPI local build compared with a bound that names a different local build
+// (pep440_local.go). The match still runs, conservatively, but the caller records the input as unresolved.
 func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	for _, current := range ranges {
 		sc, ok := schemeFor(ecosystem, current.Type)
 		if !ok || !sc.valid(version) {
 			return false
 		}
+		if sc.relate == nil {
+			continue
+		}
+		for _, e := range current.Events {
+			bound := eventBound(e)
+			if bound == "" || !sc.valid(bound) {
+				continue
+			}
+			if _, resolved := sc.relate(version, bound); !resolved {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+// eventBound returns the version an event names ("0.0.0" for OSV's introduced "0"), or "" for none.
+func eventBound(e Event) string {
+	switch {
+	case e.Introduced == "0":
+		return "0.0.0"
+	case e.Introduced != "":
+		return e.Introduced
+	case e.Fixed != "":
+		return e.Fixed
+	case e.LastAffected != "":
+		return e.LastAffected
+	}
+	return e.Limit
 }
 
 // AffectedVersionList reports whether version is in an OSV `affected[].versions` explicit enumeration –
@@ -125,11 +156,30 @@ func AffectedSemver(version string, ranges []Range) bool {
 type scheme struct {
 	compare func(a, b string) int
 	valid   func(string) bool
+	// order, when set, sorts range bounds; it must be a total order that refines compare. Nil means compare.
+	order func(a, b string) int
+	// relate, when set, relates an installed version to one range bound and reports whether the relation is
+	// supported. Nil means compare, always supported.
+	relate func(version, bound string) (int, bool)
+}
+
+func (sc scheme) sortOrder(a, b string) int {
+	if sc.order != nil {
+		return sc.order(a, b)
+	}
+	return sc.compare(a, b)
+}
+
+func (sc scheme) relation(version, bound string) (int, bool) {
+	if sc.relate != nil {
+		return sc.relate(version, bound)
+	}
+	return sc.compare(version, bound), true
 }
 
 var (
 	semverScheme = scheme{compare: CompareSemver, valid: validCore}
-	pep440Scheme = scheme{compare: comparePEP440, valid: validPEP440}
+	pep440Scheme = scheme{compare: comparePEP440, valid: validPEP440, order: comparePEP440Total, relate: pep440BoundRelation}
 )
 
 // schemeFor picks the ordering for a range. A SEMVER-type range is strict SemVer for ANY ecosystem (that is
@@ -243,11 +293,21 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 	// re-opens the interval; an `introduced` then a `fixed` at the same version is a zero-width exclusion.
 	// (A kind-based tie-break would conflate those two and silently mark a re-opened range clean.)
 	sort.SliceStable(bounds, func(i, j int) bool {
-		return sc.compare(bounds[i].v, bounds[j].v) < 0
+		return sc.sortOrder(bounds[i].v, bounds[j].v) < 0
 	})
 	affected := false
 	for _, b := range bounds {
-		cmp := sc.compare(version, b.v)
+		cmp, resolved := sc.relation(version, b.v)
+		if !resolved {
+			// The scheme cannot place the version against this bound. Take the reading that keeps the
+			// version affected: an opening bound counts as reached, a closing bound as not yet reached, and an
+			// inclusive last_affected as matched. RangesEvaluable reports the same input as unresolved.
+			if b.kind == 1 {
+				cmp = -1
+			} else {
+				cmp = 0
+			}
+		}
 		if cmp < 0 {
 			break // all remaining boundaries are above the version
 		}

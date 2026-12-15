@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
+  build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
+  Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
+  as `2.0+cpu` against `2.0+cu118`, stays affected and is counted as unmatchable. Bounds without a local
+  segment behave as before.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
