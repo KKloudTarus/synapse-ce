@@ -181,7 +181,15 @@ describe('DASTTab', () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith({ ...sealed('ev-bad', 'dast_active_proofs', {}), contentBase64: '%%%' }) as never)
       renderTab()
-      expect(await screen.findByText('The latest stored scan record (ev-bad) could not be read.')).toBeInTheDocument()
+      expect(await screen.findByText('The latest stored scan record (ev-bad) could not be read, so its status is unknown.')).toBeInTheDocument()
+    })
+
+    it('shows a complete record without its proof list as unknown, not complete', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-gap', 'dast_active_proofs', { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 })) as never)
+      renderTab()
+      expect(await screen.findByText('The latest stored scan record (ev-gap) could not be read, so its status is unknown.')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
     })
 
     it('never shows the previous engagement record after switching during a pending read', async () => {

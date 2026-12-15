@@ -15,10 +15,12 @@ export interface StoredDastOutcome {
   phase: DastPhase
   incomplete: boolean
   reason: string
+  // Always measured on an active record; null on a passive proof set, which stores no counts.
   requests: number | null
   insertionPoints: number | null
   skipped: number | null
-  // null when the record stores no proof collection; 0 only for an explicit empty one.
+  // Always measured: an active record without a proof list is unreadable. 0 only for an explicit
+  // empty list.
   proofs: number | null
   confirmed: number | null
   evidenceId: string
@@ -42,11 +44,10 @@ function decodeContent(item: EvidenceItem): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-// count reads a stored count. A missing or null count is unknown (null). A present value that is
-// not a non-negative integer contradicts the record, so it returns undefined and the record is
-// unreadable rather than shown with the count hidden.
-function count(value: unknown): number | null | undefined {
-  if (value === undefined || value === null) return null
+// measured reads a stored active count. Only a present non-negative integer is a measurement. A
+// missing, null, negative, fractional or text count returns undefined and the record is unreadable,
+// the same rule as measuredCount in the server's report.
+function measured(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
@@ -70,10 +71,13 @@ function proofCount(list: unknown[]): number | undefined {
   return list.every(isStoredProof) ? list.length : undefined
 }
 
-// readActive reads a sealed active outcome. A field the record omits stays unknown. A field it
-// stores with a value that cannot be true makes the whole record unreadable: a negative or
-// fractional count, a reason that is not text, a findings value that is not a list, or a reason
-// on a phase marked complete, which the server's report also treats as unreadable.
+// readActive reads a sealed active outcome on the same terms as activePhase in the server's report
+// (internal/usecase/dastworkflow/report_phase.go). The record must store the incomplete flag, all
+// three counts and the proof list. A missing or null one leaves the phase status unknown, so the
+// record is unreadable, never a complete card with the gap hidden. A stored value that cannot be
+// true is unreadable too: a negative or fractional count, a reason that is not text, a findings
+// value that is not a list, a proof list holding a non-proof, or a reason on a phase marked
+// complete. An explicit empty proof list is a measured zero.
 function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
   if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
   const c = content as Record<string, unknown>
@@ -81,19 +85,14 @@ function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'h
   if (c.reason !== undefined && c.reason !== null && typeof c.reason !== 'string') return null
   const reason = typeof c.reason === 'string' ? c.reason : ''
   if (!c.incomplete && reason !== '') return null
-  let proofs: number | null = null
-  if (Array.isArray(c.proofs)) {
-    const counted = proofCount(c.proofs)
-    if (counted === undefined) return null
-    proofs = counted
-  } else if (c.proofs !== undefined && c.proofs !== null) {
-    return null
-  }
+  if (!Array.isArray(c.proofs)) return null
+  const proofs = proofCount(c.proofs)
+  if (proofs === undefined) return null
   if (c.findings !== undefined && c.findings !== null && !Array.isArray(c.findings)) return null
   const findings = Array.isArray(c.findings) ? c.findings : null
-  const requests = count(c.requests)
-  const insertionPoints = count(c.insertion_points)
-  const skipped = count(c.skipped)
+  const requests = measured(c.requests)
+  const insertionPoints = measured(c.insertion_points)
+  const skipped = measured(c.skipped)
   if (requests === undefined || insertionPoints === undefined || skipped === undefined) return null
   return {
     phase: 'active',
@@ -121,8 +120,9 @@ function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
  * Only summaries sealed on this instance count: an operator-captured artifact always carries a
  * blob storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome, and
  * a link that arrived in an imported bundle is another instance's history, not a scan run here.
- * Nothing from a chain that failed verification is shown, and a record that cannot be decoded is
- * reported as unreadable rather than guessed at.
+ * Nothing from a chain that failed verification is shown, and a record that cannot be decoded, or
+ * that the server's report would also reject, is reported as unreadable with its evidence id rather
+ * than guessed at.
  */
 export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView {
   if (!ledger.intact) {

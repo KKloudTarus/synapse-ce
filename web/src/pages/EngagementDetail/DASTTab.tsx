@@ -63,7 +63,7 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
   } else if (view.state === 'unverified') {
     body = <ErrorState message={`The stored scan outcome is not shown because the evidence chain failed verification: ${view.reason}`} />
   } else if (view.state === 'unreadable') {
-    body = <ErrorState message={`The latest stored scan record (${view.evidenceId}) could not be read.`} />
+    body = <ErrorState message={`The latest stored scan record (${view.evidenceId}) could not be read, so its status is unknown.`} />
   } else {
     const o = view.outcome
     body = (

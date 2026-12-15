@@ -48,11 +48,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   could not see that the last active phase stopped incomplete, or why. It now reads the newest
   server-sealed DAST record from the engagement's evidence ledger on entry and shows its phase,
   complete or incomplete state, bounded reason and counts. Records that arrived in an imported
-  bundle are not shown as this instance's outcome, and a count the record does not store stays
-  hidden instead of reading as zero. A proof list holding anything other than proofs with a check
-  id and a hash reads as unreadable, and an empty list reads as zero proofs. The panel needs only
-  view access, does
-  not depend on whether a new scan can be started, and starts no work. A chain that fails
+  bundle are not shown as this instance's outcome. An active record that omits its proof list or a
+  count, or stores one as null, reads as unreadable with its evidence id and an unknown status, the
+  same verdict the report gives, instead of a complete card or a zero. A proof list holding anything
+  other than proofs with a check id and a hash reads as unreadable, and an empty list reads as zero
+  proofs. The panel needs only view access, does not depend on whether a new scan can be started,
+  and starts no work. A chain that fails
   verification, an unreadable record, an empty history and a failed read each show their own state,
   and a pending read from the previous engagement is discarded on switch.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**

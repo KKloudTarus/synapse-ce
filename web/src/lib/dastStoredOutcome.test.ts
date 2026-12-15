@@ -83,6 +83,12 @@ describe('latestStoredDastOutcome', () => {
     ['a request count stored as text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, requests: '40' })],
     ['a reason that is not text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, reason: 42 })],
     ['a findings value that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, findings: 'none' })],
+    ['a complete active phase that omits its proof list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 })],
+    ['a complete active phase with a null proof list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0, proofs: null })],
+    ['a complete active phase that omits its insertion point count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, skipped: 0, proofs: [] })],
+    ['a complete active phase with a null request count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: null, insertion_points: 1, skipped: 0, proofs: [] })],
+    ['an incomplete active phase that omits every count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall clock reached' })],
+    ['an incomplete active phase with null counts', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall_clock', requests: null, insertion_points: null, skipped: null, proofs: [], findings: null })],
   ])('reports %s as unreadable instead of guessing', (_name, record) => {
     expect(latestStoredDastOutcome(ledger([record]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
   })
@@ -93,11 +99,6 @@ describe('latestStoredDastOutcome', () => {
     if (view.state === 'record') expect(view.outcome.reason).toHaveLength(MAX_REASON_CHARS)
   })
 
-  it('keeps a missing count unknown instead of zero', () => {
-    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall clock reached' })]))
-    expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null, proofs: null } })
-  })
-
   it('reads a complete active phase with no reason, or a null one, as complete', () => {
     for (const reason of [undefined, null, '']) {
       const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason })]))
@@ -105,14 +106,12 @@ describe('latestStoredDastOutcome', () => {
     }
   })
 
-  it('keeps a null count unknown instead of unreadable', () => {
-    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall_clock', requests: null, insertion_points: null, skipped: null, findings: null })]))
-    expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null } })
-  })
-
   it('shows zero proofs only for an explicit empty collection', () => {
-    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, proofs: [] })]))
-    expect(view).toMatchObject({ state: 'record', outcome: { proofs: 0 } })
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0, proofs: [] })]))
+    expect(view).toEqual({
+      state: 'record',
+      outcome: { phase: 'active', incomplete: false, reason: '', requests: 4, insertionPoints: 1, skipped: 0, proofs: 0, confirmed: null, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
+    })
     const passive = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [])]))
     expect(passive).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 0 } })
   })
