@@ -37,6 +37,37 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ checkId: 'xss.reflected', normalizedEndpoint: 'GET /q', hash: 'deadbeef' })
   })
 
+  it('maps claim eligibility onto each proof by hash', async () => {
+    respond({
+      config_sha256: 'abc', incomplete: false, surface: {}, coverage: {},
+      proofs: [
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/security.txt', hash: 'h2' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/x', hash: 'h3' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/y', hash: 'h4' },
+      ],
+      claims: [
+        { proof_hash: 'h1', support: 'supported', structural_evidence: 'source_map_document', confirmed: true },
+        { proof_hash: 'h2', support: 'unverified', confirmed: false },
+        { proof_hash: 'h3', support: 'something-new', confirmed: false },
+      ],
+    })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs.map((p) => [p.hash, p.support, p.confirmed])).toEqual([
+      ['h1', 'supported', true],
+      ['h2', 'unverified', false],
+      ['h3', 'unknown', false],
+      ['h4', 'unknown', false],
+    ])
+  })
+
+  it('leaves claim support unset when the server reports no claims', async () => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'security-headers', version: 2, normalized_endpoint: 'https://t/', hash: 'h1' }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0].support).toBeUndefined()
+    expect(r.proofs[0].confirmed).toBeUndefined()
+  })
+
   it('decides an approval and maps the PascalCase decision', async () => {
     respond({ ActionID: 'act-1', State: 'approved', DecidedBy: 'ana', Reason: 'scoped', DecidedAt: '2026-09-05T09:00:00Z' })
     const d = await api.decideDastApproval('eng-1', 'act-1', true, 'scoped')

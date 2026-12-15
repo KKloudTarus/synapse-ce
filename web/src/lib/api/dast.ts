@@ -39,11 +39,17 @@ export interface DastDecision {
   decidedAt: string
 }
 
+export type DastClaimSupport = 'supported' | 'unverified' | 'unknown'
+
 export interface DastProof {
   checkId: string
   version: string
   normalizedEndpoint: string
   hash: string
+  // Set only when the server reports claim eligibility. A proof without structural evidence is
+  // sealed but left unconfirmed, so it is not an established finding.
+  support?: DastClaimSupport
+  confirmed?: boolean
 }
 
 export interface DastScanResult {
@@ -135,13 +141,36 @@ function mapScanResult(raw: any): DastScanResult {
     reason: raw?.reason ?? '',
     requestCount: Array.isArray(raw?.surface?.Requests) ? raw.surface.Requests.length : 0,
     coverageCount: Array.isArray(raw?.coverage?.Entries) ? raw.coverage.Entries.length : 0,
-    proofs: (Array.isArray(raw?.proofs) ? raw.proofs : []).map((p: any) => ({
+    proofs: mapProofs(raw),
+  }
+}
+
+function claimSupport(value: unknown): DastClaimSupport {
+  return value === 'supported' || value === 'unverified' ? value : 'unknown'
+}
+
+function mapProofs(raw: any): DastProof[] {
+  const proofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
+  // A server that predates claim eligibility sends no claims; leave support unset rather than guess.
+  const claims: any[] | null = Array.isArray(raw?.claims) ? raw.claims : null
+  const byHash = new Map<string, any>()
+  for (const c of claims ?? []) {
+    if (typeof c?.proof_hash === 'string') byHash.set(c.proof_hash, c)
+  }
+  return proofs.map((p: any) => {
+    const proof: DastProof = {
       checkId: p?.check_id ?? '',
       version: p?.version ?? '',
       normalizedEndpoint: p?.normalized_endpoint ?? '',
       hash: p?.hash ?? '',
-    })),
-  }
+    }
+    if (claims) {
+      const claim = byHash.get(proof.hash)
+      proof.support = claim ? claimSupport(claim.support) : 'unknown'
+      proof.confirmed = claim?.confirmed === true
+    }
+    return proof
+  })
 }
 
 function scanBody(input: DastScanInput) {

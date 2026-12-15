@@ -43,6 +43,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A `/.well-known/` keyword match no longer confirms a sensitive public artifact.** The passive DAST
+  check proposed a `sensitive-public-artifact` claim for any served `/.well-known/` document whose body
+  contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose
+  document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
+  documents were then reported as established exposure. A claim is now confirmed only when its stored
+  proof records structural evidence (`source_map_document`). Keyword matches stay proposed as
+  `unverified`, and artifact proofs stored before the structural check read as `unknown`. Every proof is
+  still sealed with its judgment. The scan response lists the eligibility of each proof under `claims`,
+  without response content, and the console client maps it onto each proof. Findings confirmed before
+  this change are not reclassified.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published
