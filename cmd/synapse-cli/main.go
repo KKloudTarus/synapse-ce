@@ -564,9 +564,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		codequality.WithTestScopedSmells(includeTestSmells),
 		codequality.WithCoupling(coupling.New(jsimports.New())),
 	)
-	qualityReport, err := svc.BuildReport(context.Background(), dir)
-	if err != nil {
-		return fmt.Errorf("quality: %w", err)
+	qualityReport, analysisErr := svc.BuildReport(context.Background(), dir)
+	if analysisErr != nil && len(qualityReport.ASTCoverage) == 0 {
+		return fmt.Errorf("quality: %w", analysisErr)
 	}
 	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
 		return fmt.Errorf("quality: %w", err)
@@ -578,7 +578,11 @@ func runQualityTo(w io.Writer, args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), exportuc.SARIFOptions{RuleMeta: ruleMeta})
+		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta}
+		if len(qualityReport.ASTCoverage) > 0 {
+			opts.RunProperties = map[string]any{"synapse.astCoverage": qualityReport.ASTCoverage}
+		}
+		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), opts)
 		if merr != nil {
 			return fmt.Errorf("encode sarif: %w", merr)
 		}
@@ -593,6 +597,13 @@ func runQualityTo(w io.Writer, args []string) error {
 		var rep bytes.Buffer
 		fmt.Fprintf(&rep, "\nSynapse code quality – %s\n", dir)
 		fmt.Fprintf(&rep, "  findings: %d (quality: %d, reliability: %d, sast: %d)\n", len(findings), byKind[finding.KindQuality], byKind[finding.KindReliability], byKind[finding.KindSAST])
+		for _, outcome := range qualityReport.ASTCoverage {
+			fmt.Fprintf(&rep, "  AST %s: %s", outcome.Dimension, outcome.Status)
+			if outcome.Reason != "" {
+				fmt.Fprintf(&rep, " (%s)", outcome.Reason)
+			}
+			fmt.Fprintln(&rep)
+		}
 		if qualityReport.Coupling != nil {
 			if ce, ok := qualityReport.Coupling.MaxEfferent(); ok {
 				instability, instabilityOK := qualityReport.Coupling.MaxInstability()
@@ -616,6 +627,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		}
 	}
 
+	if analysisErr != nil {
+		return fmt.Errorf("quality: %w", analysisErr)
+	}
 	// Gate LAST, on purpose: the report above is already out, so a non-zero exit never costs the caller
 	// the findings it is exiting over.
 	if failOn != "" {
