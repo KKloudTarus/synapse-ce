@@ -18,6 +18,13 @@ const OPERATION_KEYS: readonly CapabilityOperationKey[] = ['history', 'verificat
 export const CONFLICTING_REPORT = 'conflicting_report'
 
 /**
+ * Reason recorded for a single row that contradicts itself: `available` with a reason. The contract
+ * (`CapabilityOperation.reason` in api/openapi.yaml) omits the reason when the operation is
+ * available, so a row carrying one cannot be read as either answer.
+ */
+export const INCONSISTENT_REPORT = 'inconsistent_report'
+
+/**
  * Collapses rows that name the same operation. Identical rows keep their answer; rows that disagree
  * become `unknown`, so neither answer is offered and the result does not depend on row order.
  */
@@ -27,8 +34,9 @@ export function mergeOperation(a: CapabilityOperation, b: CapabilityOperation): 
 }
 
 // An operation key this client does not know is dropped; a state it does not know becomes
-// `unknown`, which is never offered as an action. The result is in OPERATION_KEYS order with one
-// row per key, whatever order and repetition the server sent.
+// `unknown`, which is never offered as an action. An `available` row that also carries a reason
+// becomes `unknown` too, since the contract sends no reason with `available`. The result is in
+// OPERATION_KEYS order with one row per key, whatever order and repetition the server sent.
 function mapOperations(raw: any): CapabilityOperation[] {
   if (!Array.isArray(raw)) return []
   const byKey = new Map<CapabilityOperationKey, CapabilityOperation>()
@@ -36,7 +44,10 @@ function mapOperations(raw: any): CapabilityOperation[] {
     if (!OPERATION_KEYS.includes(op?.key)) continue
     const key = op.key as CapabilityOperationKey
     const state = op?.state === 'available' || op?.state === 'unavailable' ? op.state : 'unknown'
-    const row: CapabilityOperation = { key, state, reason: typeof op?.reason === 'string' ? op.reason : '' }
+    const row: CapabilityOperation =
+      state === 'available' && op?.reason !== undefined
+        ? { key, state: 'unknown', reason: INCONSISTENT_REPORT }
+        : { key, state, reason: typeof op?.reason === 'string' ? op.reason : '' }
     const seen = byKey.get(key)
     byKey.set(key, seen ? mergeOperation(seen, row) : row)
   }

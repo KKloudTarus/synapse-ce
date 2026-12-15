@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { CONFLICTING_REPORT, mergeOperation } from './api/capabilities'
+import { CONFLICTING_REPORT, INCONSISTENT_REPORT, mergeOperation } from './api/capabilities'
 import type { Capability, CapabilityOperation, CapabilityOperationKey } from './types'
 
 /**
@@ -117,7 +117,7 @@ export function capabilityOperation(index: CapabilityIndex, key: string, op: Cap
  * catalog entry for this capability without an operations field. A catalog that does not list the
  * capability, including an empty one, confirms neither and offers nothing. Once the entry reports
  * operations, an action is offered only when its operation is listed as `available`: an omitted,
- * `unknown`, `unavailable` or conflicting operation never shows a button whose route may not be
+ * `unknown`, `unavailable`, conflicting or self-contradictory operation never shows a button whose route may not be
  * registered. This describes registration only; the route still enforces the caller's permission.
  */
 export function operationOffered(index: CapabilityIndex, key: string, op: CapabilityOperationKey): boolean {
@@ -143,6 +143,7 @@ const OPERATION_REASONS: Record<string, string> = {
   durable_verifier_not_configured: 'the durable verifier queue or its grant authority is not configured',
   not_reported: 'the server did not report whether it is available',
   [CONFLICTING_REPORT]: 'the server reported it more than once with different answers',
+  [INCONSISTENT_REPORT]: 'the server reported it as available together with a reason it is not, so its state is unknown',
   catalog_unreadable: 'the capability catalog could not be read',
 }
 

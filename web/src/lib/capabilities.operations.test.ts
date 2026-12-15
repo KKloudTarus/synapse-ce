@@ -242,6 +242,59 @@ describe('capability operations', () => {
     expect(operationOffered(index, 'dast', 'execution')).toBe(false)
   })
 
+  it('reads an available row that carries a reason as unknown and explains it', async () => {
+    serve({ ...base, operations: [{ key: 'execution', state: 'available', reason: 'dispatch_only' }] })
+    const index = await loadCapabilities()
+    expect(historyVisible(index, 'dast')).toBe(true)
+    expect(capabilityOperation(index, 'dast', 'execution')).toEqual({ key: 'execution', state: 'unknown', reason: 'inconsistent_report' })
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+    expect(operationHint(capabilityOperation(index, 'dast', 'execution'), 'Starting a DAST scan')).toBe(
+      'Starting a DAST scan is not available here: the server reported it as available together with a reason it is not, so its state is unknown.',
+    )
+  })
+
+  it.each([
+    ['an empty reason', ''],
+    ['a null reason', null],
+    ['an unrecognised reason', 'something_new'],
+  ] as const)('reads an available row with %s as unknown', async (_name, reason) => {
+    serve({ ...base, operations: [{ key: 'verification', state: 'available', reason }] })
+    const index = await loadCapabilities()
+    expect(capabilityOperation(index, 'dast', 'verification')).toEqual({ key: 'verification', state: 'unknown', reason: 'inconsistent_report' })
+    expect(operationOffered(index, 'dast', 'verification')).toBe(false)
+  })
+
+  it('keeps unrelated operations when one row contradicts itself', async () => {
+    serve({
+      ...base,
+      operations: [
+        { key: 'history', state: 'available' },
+        { key: 'verification', state: 'available' },
+        { key: 'execution', state: 'available', reason: 'dispatch_only' },
+      ],
+    })
+    const index = await loadCapabilities()
+    expect(historyVisible(index, 'dast')).toBe(true)
+    expect(operationOffered(index, 'dast', 'verification')).toBe(true)
+    expect(operationHint(capabilityOperation(index, 'dast', 'verification'), 'Verifying')).toBe('')
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+  })
+
+  it('keeps an available row without a reason offered', async () => {
+    serve({ ...base, operations: [{ key: 'execution', state: 'available' }] })
+    const index = await loadCapabilities()
+    expect(capabilityOperation(index, 'dast', 'execution')).toEqual({ key: 'execution', state: 'available', reason: '' })
+    expect(operationOffered(index, 'dast', 'execution')).toBe(true)
+    expect(operationHint(capabilityOperation(index, 'dast', 'execution'), 'Starting a DAST scan')).toBe('')
+  })
+
+  it('reads a history row that contradicts itself as unknown and keeps history readable', async () => {
+    serve({ ...base, operations: [{ key: 'history', state: 'available', reason: 'judgments_disabled' }] })
+    const index = await loadCapabilities()
+    expect(capabilityOperation(index, 'dast', 'history')).toEqual({ key: 'history', state: 'unknown', reason: 'inconsistent_report' })
+    expect(historyVisible(index, 'dast')).toBe(true)
+  })
+
   it('collapses identical duplicate capability rows without changing their answer', async () => {
     serveAll([FIXTURES.full, FIXTURES.full])
     const index = await loadCapabilities()
