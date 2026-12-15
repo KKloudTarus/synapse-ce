@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
+  never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
+  added capability) produced no finding. Ephemeral containers now go through the same container rules,
+  labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
+  port rules are not evaluated for them because the API rejects those fields. The legacy
+  `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init and Job
+  findings are unchanged.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

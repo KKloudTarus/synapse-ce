@@ -1,0 +1,301 @@
+package misconfig
+
+import (
+	"context"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// ephemeralPod renders a Pod whose app and init containers are hardened the same way in every case, so a
+// change in their findings can only come from the ephemeral section under test.
+func ephemeralPod(ephemeral string) string {
+	return `apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  namespace: prod
+spec:
+  serviceAccountName: web
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: migrate
+      image: migrate:1.0@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: false
+  containers:
+    - name: web
+      image: web:1.0@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: false
+` + ephemeral
+}
+
+const ephemeralJob = `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: report
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: report
+          image: report:1.0@sha256:abc
+          securityContext:
+            allowPrivilegeEscalation: true
+`
+
+// findingsFor returns the findings whose resource names the given container, sorted for comparison.
+func findingsFor(fs []ports.MisconfigRawFinding, resource string) []ports.MisconfigRawFinding {
+	var out []ports.MisconfigRawFinding
+	for _, f := range fs {
+		if f.Resource == resource {
+			out = append(out, f)
+		}
+	}
+	sortFindings(out)
+	return out
+}
+
+func withoutEphemeral(fs []ports.MisconfigRawFinding) []ports.MisconfigRawFinding {
+	var out []ports.MisconfigRawFinding
+	for _, f := range fs {
+		if !strings.Contains(f.Resource, "ephemeralContainer=") {
+			out = append(out, f)
+		}
+	}
+	sortFindings(out)
+	return out
+}
+
+func sortFindings(fs []ports.MisconfigRawFinding) {
+	sort.Slice(fs, func(i, j int) bool {
+		a, b := fs[i], fs[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Resource != b.Resource {
+			return a.Resource < b.Resource
+		}
+		if a.RuleID != b.RuleID {
+			return a.RuleID < b.RuleID
+		}
+		return a.Line < b.Line
+	})
+}
+
+func rulesOf(fs []ports.MisconfigRawFinding) map[string]int {
+	m := map[string]int{}
+	for _, f := range fs {
+		m[f.RuleID]++
+	}
+	return m
+}
+
+// An ephemeral container's declared allowPrivilegeEscalation is evaluated like an app or init container's,
+// labelled with its own class and name, and placed on its own line. Clear, set, absent and removed values
+// each give their own answer, and the app, init and Job findings stay identical in every case.
+func TestKubernetesEphemeralContainerPrivilegeEscalation(t *testing.T) {
+	baseline := withoutEphemeral(scan(t, map[string]string{"pod.yaml": ephemeralPod(""), "job.yaml": ephemeralJob}))
+	if len(rulesOf(baseline)) == 0 {
+		t.Fatal("baseline produced no findings; the comparison below would prove nothing")
+	}
+	const debug = "Pod/web ephemeralContainer=debug"
+	for _, tc := range []struct {
+		name      string
+		ephemeral string
+		resource  string
+		// wantLine is the 1-indexed line of the reported key in pod.yaml, 0 when no finding is expected.
+		wantAllowed   bool
+		wantNotDenied bool
+		wantLine      int
+	}{
+		{
+			name: "set to true",
+			ephemeral: `  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: true
+`,
+			resource: debug, wantAllowed: true, wantNotDenied: true, wantLine: 29,
+		},
+		{
+			name: "cleared to false",
+			ephemeral: `  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: false
+`,
+			resource: debug,
+		},
+		{
+			name: "added without a securityContext",
+			ephemeral: `  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+`,
+			resource: debug, wantNotDenied: true, wantLine: 26,
+		},
+		{
+			name: "shares the app container name",
+			ephemeral: `  ephemeralContainers:
+    - name: web
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: true
+`,
+			resource: "Pod/web ephemeralContainer=web", wantAllowed: true, wantNotDenied: true, wantLine: 29,
+		},
+		{name: "removed", ephemeral: "", resource: debug},
+		{name: "empty list", ephemeral: "  ephemeralContainers: []\n", resource: debug},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scan(t, map[string]string{"pod.yaml": ephemeralPod(tc.ephemeral), "job.yaml": ephemeralJob})
+			if other := withoutEphemeral(got); !reflect.DeepEqual(other, baseline) {
+				t.Fatalf("app, init and Job findings changed:\n got %+v\nwant %+v", other, baseline)
+			}
+			mine := findingsFor(got, tc.resource)
+			rules := rulesOf(mine)
+			if (rules["kubernetes-allow-priv-escalation"] == 1) != tc.wantAllowed {
+				t.Errorf("allow-priv-escalation on %s: got %v, want present=%v", tc.resource, rules, tc.wantAllowed)
+			}
+			if (rules["kubernetes-no-priv-escalation-disabled"] == 1) != tc.wantNotDenied {
+				t.Errorf("no-priv-escalation-disabled on %s: got %v, want present=%v", tc.resource, rules, tc.wantNotDenied)
+			}
+			if tc.wantLine != 0 {
+				for _, f := range mine {
+					if f.RuleID == "kubernetes-allow-priv-escalation" || f.RuleID == "kubernetes-no-priv-escalation-disabled" {
+						if f.Line != tc.wantLine {
+							t.Errorf("%s line = %d, want %d (the ephemeral container's own field)", f.RuleID, f.Line, tc.wantLine)
+						}
+					}
+				}
+			}
+			if tc.ephemeral == "" || strings.Contains(tc.ephemeral, "[]") {
+				if len(mine) != 0 {
+					t.Errorf("no ephemeral container is declared, got %+v", mine)
+				}
+			}
+		})
+	}
+}
+
+// The API rejects resources, probes and ports on an ephemeral container, so their absence there is not
+// reported, while the app container keeps those findings.
+func TestKubernetesEphemeralContainerSkipsForbiddenFields(t *testing.T) {
+	got := scan(t, map[string]string{"pod.yaml": ephemeralPod(`  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: false
+`)})
+	forbidden := []string{
+		"kubernetes-no-cpu-limit", "kubernetes-no-memory-limit", "kubernetes-no-cpu-request",
+		"kubernetes-no-memory-request", "kubernetes-no-liveness-probe", "kubernetes-no-readiness-probe",
+	}
+	debug := rulesOf(findingsFor(got, "Pod/web ephemeralContainer=debug"))
+	app := rulesOf(findingsFor(got, "Pod/web container=web"))
+	for _, rule := range forbidden {
+		if debug[rule] != 0 {
+			t.Errorf("%s reported on an ephemeral container, which cannot declare the field", rule)
+		}
+		if app[rule] != 1 {
+			t.Errorf("%s missing on the app container: %v", rule, app)
+		}
+	}
+	// The container-level hardening rules still apply to the ephemeral container.
+	for _, rule := range []string{"kubernetes-no-read-only-root-fs", "kubernetes-caps-not-dropped"} {
+		if debug[rule] != 1 {
+			t.Errorf("%s not evaluated for the ephemeral container: %v", rule, debug)
+		}
+	}
+	// Pod-level runAsNonRoot, runAsUser, runAsGroup and seccomp are inherited, so nothing is missing.
+	for _, rule := range []string{"kubernetes-no-run-as-non-root", "kubernetes-no-seccomp", "kubernetes-no-run-as-user", "kubernetes-no-run-as-group"} {
+		if debug[rule] != 0 {
+			t.Errorf("%s reported although the pod sets it: %v", rule, debug)
+		}
+	}
+}
+
+// The legacy EphemeralContainers update object carries the containers without their pod spec. A declared
+// positive is still reported, but a setting the pod could supply is unevaluated rather than missing.
+func TestKubernetesEphemeralContainersUpdateObject(t *testing.T) {
+	update := `apiVersion: v1
+kind: EphemeralContainers
+metadata:
+  name: web
+  namespace: prod
+ephemeralContainers:
+  - name: debug
+    image: busybox:1.36@sha256:abc
+    securityContext:
+      allowPrivilegeEscalation: true
+`
+	got := scan(t, map[string]string{"update.yaml": update})
+	debug := findingsFor(got, "EphemeralContainers/web ephemeralContainer=debug")
+	rules := rulesOf(debug)
+	if rules["kubernetes-allow-priv-escalation"] != 1 {
+		t.Fatalf("the declared allowPrivilegeEscalation: true was not reported: %v", rules)
+	}
+	for _, f := range debug {
+		if f.RuleID == "kubernetes-allow-priv-escalation" && f.Line != 10 {
+			t.Errorf("line = %d, want 10", f.Line)
+		}
+	}
+	for _, rule := range []string{"kubernetes-no-run-as-non-root", "kubernetes-no-seccomp", "kubernetes-no-run-as-user", "kubernetes-no-run-as-group"} {
+		if rules[rule] != 0 {
+			t.Errorf("%s reported although the pod spec is not part of the object: %v", rule, rules)
+		}
+	}
+	if rules["kubernetes-caps-not-dropped"] != 1 {
+		t.Errorf("a container-only rule must still be evaluated: %v", rules)
+	}
+	if len(got) != len(debug) {
+		t.Errorf("only the ephemeral container should produce findings, got %+v", got)
+	}
+}
+
+// A rendered overlay that adds an ephemeral container reports it through the render path, and rendering the
+// same input twice gives the same findings.
+func TestKubernetesEphemeralContainerThroughRenderIsStable(t *testing.T) {
+	rendered := ephemeralPod(`  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: true
+`)
+	run := func() []ports.MisconfigRawFinding {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"base/kustomization.yaml":          "resources:\n  - pod.yaml\n",
+			"base/pod.yaml":                    ephemeralPod(""),
+			"overlays/prod/kustomization.yaml": "resources:\n  - ../../base\n",
+		})
+		got, err := New().WithKustomizeRunner(mockKustomizeRunner{rendered: []byte(rendered)}).ScanConfigs(context.Background(), root)
+		if err != nil {
+			t.Fatalf("ScanConfigs: %v", err)
+		}
+		sortFindings(got)
+		return got
+	}
+	first, second := run(), run()
+	debug := rulesOf(findingsFor(first, "Pod/web ephemeralContainer=debug"))
+	if debug["kubernetes-allow-priv-escalation"] != 1 {
+		t.Fatalf("the rendered ephemeral container's allowPrivilegeEscalation: true was not reported: %v", debug)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("repeated renders differ:\n%+v\n%+v", first, second)
+	}
+}
