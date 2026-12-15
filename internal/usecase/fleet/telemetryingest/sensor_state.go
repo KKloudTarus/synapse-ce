@@ -122,8 +122,13 @@ func (s *Service) IngestSensorState(ctx context.Context, authAgentID shared.ID, 
 		}
 		return SensorStateIngestResult{}, fmt.Errorf("persist sensor-state observation: %w", err)
 	}
-	if err := s.reconcileCoverage(ctx, authAgentID, assetID, report.HostID, report.ObservedAt, report.ObservedAt); err != nil {
-		return SensorStateIngestResult{}, fmt.Errorf("reconcile sensor-state coverage: %w", err)
+	if s.coverage != nil {
+		if err := s.coverage.ReconcileCoverage(ctx, ports.CoverageReconcileRequest{
+			AgentID: authAgentID, AssetID: assetID, HostID: report.HostID,
+			SensorReportID: report.ReportID, Since: observation.ObservedAt, Until: observation.ObservedAt,
+		}); err != nil {
+			return SensorStateIngestResult{}, fmt.Errorf("reconcile sensor-state coverage: %w", err)
+		}
 	}
 	if err := s.audit.RecordOnce(ctx, intent.Entry); err != nil {
 		return SensorStateIngestResult{}, fmt.Errorf("audit sensor-state admission: %w", err)

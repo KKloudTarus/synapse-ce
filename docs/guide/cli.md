@@ -413,9 +413,8 @@ them, and an inventory that missed a path is never cached. A directory an engine
 is not read and not reported: SAST, secret scanning, IaC and code quality skip `dist`, and the
 inventory skips `node_modules`. A target that cannot be read at all still fails with exit code 3.
 
-`quality`, `rating` and `gate` report no coverage, so they still exit 3 when code analysis, or
-for `rating` and `gate` the SAST analyzer, cannot read part of the tree, and the error names the
-paths.
+`quality`, `rating` and `gate` exit 3 and name the affected paths when code analysis cannot read
+part of the tree. The same rule applies to the SAST analyzer for `rating` and `gate`.
 
 ## False-positive gate
 
@@ -932,9 +931,8 @@ synapse-cli coverage coverage.info --fail-below 80
 
 ### Code-health commands
 
-These commands run the same analyzers the gate composes, but each reports one dimension on its own. None
-of them needs a database or a server; all are safe in CI. Complexity and structural analysis use the
-`synapse-ast` sidecar, and degrade to Go-only counts when it is unavailable rather than failing.
+These commands run locally without a database or server. Structural checks, complexity
+measurements and bug checks use the `synapse-ast` helper.
 
 ```
 synapse-cli inventory <path>
@@ -954,6 +952,16 @@ synapse-cli rating <path> [--json] [--fail-below GRADE]
 
 `--top N` limits how many entries are printed. `quality --sarif` writes a SARIF report, and
 `quality --include-test-smells` adds test-code smells that are otherwise suppressed.
+
+`quality` lists each requested AST check as `completed`, `unavailable` or `failed`.
+In SARIF, read `runs[0].properties["synapse.astCoverage"]` for the same dimensions,
+statuses and optional reasons. A completed check can have zero findings. A missing
+helper or unavailable backend leaves independent results intact. Coverage notices
+do not count toward `--fail-on`.
+
+If a check fails to execute, the CLI writes the available results and exits 3.
+Otherwise it writes the report before applying the severity gate, which exits 1
+when a finding meets the threshold.
 
 ```bash
 # gate a build on complexity and duplication without a server

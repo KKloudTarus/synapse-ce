@@ -180,7 +180,8 @@ NET_ADMIN/SYS_ADMIN.
 ### The runtime database role must be non-superuser
 
 Synapse enforces tenant isolation with PostgreSQL Row Level Security and **refuses to serve if its runtime DB
-role is a SUPERUSER** (superusers bypass RLS). Run migrations with an owner role and serve with a distinct
+role is a SUPERUSER** (superusers bypass RLS). `synapse-api`, `synapse-worker` and `synapse-mcp` each run this
+check at startup and also refuse a `BYPASSRLS` role. Run migrations with an owner role and serve with a distinct
 `NOSUPERUSER NOBYPASSRLS` runtime role. The bundled `deploy/docker-compose*.yml` and `deploy/kind/deps.yaml`
 create such a role; a managed database must be configured the same way (the runtime DSN's role is not the
 database owner and is not a superuser).
