@@ -624,6 +624,11 @@ synapse-cli sync-advisories --rocky <dir>
 synapse-cli sync-advisories --secdb <dir>
 ```
 
+A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
+bindings it read but could not associate, with the reason and the number of distinct bindings. Red Hat
+release streams (EUS, AUS, TUS, E4S) are keyed to their exact minor release, so a stream whose platform
+does not name one minor release is reported rather than widened to the whole major.
+
 Unsigned local OVAL is not accepted by `sync-advisories` because it cannot safely enter durable
 advisory storage. Configure an authenticated API-managed OVAL source instead, with either a pinned
 OpenPGP key or trusted provider metadata. The only exception is the exact SLES 15 SP6 SUSE HTTPS-origin
