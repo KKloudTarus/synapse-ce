@@ -731,3 +731,97 @@ func TestPublishScanResultSkipsResumeWithoutConditionalStore(t *testing.T) {
 		t.Fatal("first delivery did not publish its result")
 	}
 }
+
+// busyRunLock reports the run lease as held for the first busy attempts, as when a
+// lease from a delivery that died after the native seal has not expired yet.
+type busyRunLock struct {
+	inner *memory.RunLock
+	mu    sync.Mutex
+	busy  int
+}
+
+func (l *busyRunLock) TryLock(ctx context.Context, runID string) (func(), bool, error) {
+	l.mu.Lock()
+	if l.busy > 0 {
+		l.busy--
+		l.mu.Unlock()
+		return func() {}, false, nil
+	}
+	l.mu.Unlock()
+	return l.inner.TryLock(ctx, runID)
+}
+
+func TestImportedLicenseResumeKeepsDeliveryWhileRunLockIsBusy(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	f.sealedRun(t, job.ID)
+	f.svc.SetRunLock(&busyRunLock{inner: memory.NewRunLock(), busy: 1})
+
+	// The redelivery finds the lease held: the job is unfinished, so the delivery
+	// must stay queued instead of being acknowledged.
+	busy := f.deliver(t, job.ID, delivery{})
+	if busy.Status != ports.ScanRunning {
+		t.Fatalf("job after busy redelivery = %s (%s), want running", busy.Status, busy.Error)
+	}
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+		t.Fatalf("queue after busy redelivery = %+v, want the delivery queued and not done", stats)
+	}
+
+	// Once the lease is released the next delivery resumes the sealed run.
+	done := f.deliver(t, job.ID, delivery{})
+	if done.Status != ports.ScanSucceeded || done.Error != "" {
+		t.Fatalf("job after the lease release = %s (%s), want succeeded", done.Status, done.Error)
+	}
+	stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 1 || stats.Queued != 0 || stats.Claimed != 0 {
+		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
+	}
+}
+
+func TestContendedScanDeliveryCompletesOnlyTerminalJobs(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	for _, tc := range []struct {
+		name         string
+		status       ports.ScanStatus
+		stored       bool
+		acknowledged bool
+	}{
+		{name: "running", status: ports.ScanRunning, stored: true},
+		{name: "missing", stored: false},
+		{name: "succeeded", status: ports.ScanSucceeded, stored: true, acknowledged: true},
+		{name: "failed", status: ports.ScanFailed, stored: true, acknowledged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := memory.NewScanJobStore()
+			if tc.stored {
+				item := ports.ScanJob{ID: "job-1", EngagementID: "assessment", Kind: "sbom", Target: "t", Status: ports.ScanRunning, StartedAt: time.Unix(100, 0).UTC()}
+				if err := jobs.CreateRunning(ctx, item); err != nil {
+					t.Fatal(err)
+				}
+				if tc.status != ports.ScanRunning {
+					item.Status = tc.status
+					if err := jobs.Save(ctx, item); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err := (&Service{jobs: jobs}).contendedScanDelivery(ctx, "job-1")
+			if tc.acknowledged && err != nil {
+				t.Fatalf("contended %s job = %v, want acknowledged", tc.name, err)
+			}
+			if !tc.acknowledged && !errors.Is(err, ports.ErrRetryable) {
+				t.Fatalf("contended %s job = %v, want ErrRetryable", tc.name, err)
+			}
+		})
+	}
+}

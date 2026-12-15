@@ -2547,15 +2547,17 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 		return fmt.Errorf("%w: scan job tenant context is missing or mismatched", shared.ErrValidation)
 	}
 	// single-active-execution lease at the JOB boundary (re-audit fix) – a lock ERROR
-	// returns an error so the queue REDELIVERS (never silently completes a never-run scan);
-	// a held lease means another delivery is running it → complete this one (nil).
+	// returns an error so the queue REDELIVERS (never silently completes a never-run scan).
+	// A held lease completes this delivery only once the scan job is terminal; until then
+	// the delivery is released without consuming an attempt, so an unfinished scan is
+	// redelivered when the lease frees instead of being acknowledged unfinished.
 	if s.runLock != nil {
 		release, ok, lerr := s.runLock.TryLock(ctx, p.Job.ID)
 		if lerr != nil {
 			return fmt.Errorf("run lock unavailable for scan %s (will retry): %w", p.Job.ID, lerr)
 		}
 		if !ok {
-			return nil
+			return s.contendedScanDelivery(ctx, p.Job.ID)
 		}
 		defer release()
 	}
@@ -2584,6 +2586,27 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 		}
 	}
 	return s.runScanJob(ctx, p.Actor, shared.ID(p.EngagementID), p.Now, p.Req, opts, p.Job)
+}
+
+// contendedScanDelivery decides a delivery whose run lease is held elsewhere. It
+// acknowledges the delivery (nil) only when the stored scan job is already terminal.
+// A running, missing or unreadable job keeps the delivery retryable: ErrRetryable
+// releases the claim without consuming an attempt, and a read error is retried.
+func (s *Service) contendedScanDelivery(ctx context.Context, jobID string) error {
+	if s.jobs == nil {
+		return fmt.Errorf("scan %s is held by another delivery and its status cannot be read: %w", jobID, ports.ErrRetryable)
+	}
+	job, err := s.jobs.GetJob(ctx, jobID)
+	switch {
+	case errors.Is(err, shared.ErrNotFound):
+		return fmt.Errorf("scan %s is held by another delivery and has no stored status: %w", jobID, ports.ErrRetryable)
+	case err != nil:
+		return fmt.Errorf("load contended scan job %s: %w", jobID, err)
+	case job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed:
+		return nil
+	default:
+		return fmt.Errorf("scan %s is held by another delivery and is not finished: %w", jobID, ports.ErrRetryable)
+	}
 }
 
 // FailStrandedScanJob marks the scan job behind a DEAD-LETTERED sca job failed if it has not
