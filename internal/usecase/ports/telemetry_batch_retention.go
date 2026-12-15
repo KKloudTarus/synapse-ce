@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -101,20 +102,26 @@ type TelemetryBatchExpiryResult struct {
 	Audit    *FleetAuditIntent
 }
 
-// TelemetryBatchExpiryAudit builds the audit obligation for one deleting step. The identity hashes the
-// tenant, the cutoff and the step's starting cursor, so every backend derives the same obligation for
-// the same step, and two steps of one run never share an identity because the cursor advances. The
-// metadata carries the counts, so they survive in the obligation even if the deleted rows are gone.
+// TelemetryBatchExpiryAudit builds the audit obligation for one committed deleting step. The identity
+// hashes the tenant, the cutoff, the step's starting cursor and its last examined position, so every
+// backend derives the same obligation for the same committed batch.
+//
+// The last examined position is what keeps two committed batches apart. An exact replay of a step
+// (same tenant, cutoff, starting cursor, limit and audit time) that runs after the first one committed
+// no longer sees the rows the first one deleted, so if it deletes anything, it deletes rows beyond the
+// first step's window and ends at a later position. Each committed batch therefore gets its own
+// obligation with its own counts, and the durable audit counts sum to the rows actually deleted. A
+// replay that deletes nothing commits no obligation. The metadata carries the counts and the end
+// position, so they survive in the obligation even after the deleted rows are gone.
 func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res TelemetryBatchExpiryResult) (FleetAuditIntent, error) {
 	if tenantID.IsZero() {
 		return FleetAuditIntent{}, fmt.Errorf("%w: telemetry batch expiry audit needs a tenant", shared.ErrValidation)
 	}
 	h := sha256.New()
-	for _, part := range []string{
-		tenantID.String(), q.Cutoff.UTC().Format(time.RFC3339Nano),
-		q.After.ReceivedAt.UTC().Format(time.RFC3339Nano), q.After.AgentID.String(), q.After.StreamID.String(),
-		strconv.FormatUint(q.After.Epoch, 10), strconv.FormatUint(q.After.Sequence, 10), q.After.EventID.String(),
-	} {
+	parts := []string{tenantID.String(), q.Cutoff.UTC().Format(time.RFC3339Nano)}
+	parts = append(parts, telemetryBatchCursorParts(q.After)...)
+	parts = append(parts, telemetryBatchCursorParts(res.Next)...)
+	for _, part := range parts {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -128,6 +135,15 @@ func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res T
 			"examined":        strconv.Itoa(res.Examined),
 			"deleted":         strconv.Itoa(res.Deleted),
 			"retained":        strconv.Itoa(res.Retained),
+			"through":         strings.Join(telemetryBatchCursorParts(res.Next), "/"),
 		},
 	}}.Normalize()
+}
+
+// telemetryBatchCursorParts spells a cursor as its components, with the time at full precision.
+func telemetryBatchCursorParts(c TelemetryBatchCursor) []string {
+	return []string{
+		c.ReceivedAt.UTC().Format(time.RFC3339Nano), c.AgentID.String(), c.StreamID.String(),
+		strconv.FormatUint(c.Epoch, 10), strconv.FormatUint(c.Sequence, 10), c.EventID.String(),
+	}
 }

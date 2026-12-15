@@ -55,9 +55,9 @@ func TestTelemetryBatchCursorEqualComparesInstants(t *testing.T) {
 	}
 }
 
-// TestTelemetryBatchExpiryAuditIsDeterministicPerStep: the obligation for one step carries the step's
-// counts and a stable identity, a different starting cursor or tenant yields a different identity, and
-// the result passes the shared fleet audit normalizer.
+// TestTelemetryBatchExpiryAuditIsDeterministicPerStep: the obligation for one committed step carries
+// the step's counts and a stable identity, a different starting cursor, end position or tenant yields
+// a different identity, and the result passes the shared fleet audit normalizer.
 func TestTelemetryBatchExpiryAuditIsDeterministicPerStep(t *testing.T) {
 	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	q := TelemetryBatchExpiry{Cutoff: cutoff, Limit: 10, AuditAt: cutoff.Add(time.Hour)}
@@ -84,6 +84,24 @@ func TestTelemetryBatchExpiryAuditIsDeterministicPerStep(t *testing.T) {
 	other, err := TelemetryBatchExpiryAudit("tenant-b", q, res)
 	if err != nil || other.ID == first.ID {
 		t.Fatalf("another tenant reused the identity %q (%v)", other.ID, err)
+	}
+	// An exact replay of the step that commits after the first one ends at a later position, because
+	// the rows the first one deleted are gone. It must get its own obligation and its own counts.
+	replayed := res
+	replayed.Next = TelemetryBatchCursor{ReceivedAt: cutoff.Add(-time.Minute), AgentID: "a", StreamID: "s", Epoch: 1, Sequence: 12, EventID: "e2"}
+	replay, err := TelemetryBatchExpiryAudit("tenant-a", q, replayed)
+	if err != nil || replay.ID == first.ID {
+		t.Fatalf("a second committed batch from the same start reused the identity %q (%v)", replay.ID, err)
+	}
+	if replay.Entry.Metadata["through"] == first.Entry.Metadata["through"] {
+		t.Fatalf("two committed batches record the same end position %q", replay.Entry.Metadata["through"])
+	}
+	// Sub-microsecond differences in the end position still separate two batches.
+	nanos := replayed
+	nanos.Next.ReceivedAt = replayed.Next.ReceivedAt.Add(500 * time.Nanosecond)
+	nano, err := TelemetryBatchExpiryAudit("tenant-a", q, nanos)
+	if err != nil || nano.ID == replay.ID {
+		t.Fatalf("end positions 500ns apart share the identity %q (%v)", nano.ID, err)
 	}
 	if _, err := TelemetryBatchExpiryAudit("", q, res); !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("no tenant: err = %v, want validation", err)

@@ -156,7 +156,7 @@ func (f *batchRetentionFixture) remaining(t *testing.T, tenant shared.ID) []stri
 	return ids
 }
 
-// TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents (#2052): one step examines at most its
+// TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents: one step examines at most its
 // limit, deletes only unreferenced events received strictly before the cutoff, keeps an event any of
 // the tenant's provenance transitions cites (whatever its agent or status), and ignores a citation in
 // another tenant and every event of another tenant.
@@ -240,6 +240,86 @@ func TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents(t *testing.T) {
 	}
 	if left := f.pendingRetentionAudits(t, f.tenant); len(left) != 0 {
 		t.Fatalf("acknowledged obligation still pending: %+v", left)
+	}
+}
+
+// TestTelemetryBatchRetentionExactReplayAuditsEachCommittedBatch: two calls with the same tenant,
+// cutoff, starting cursor, audit time and limit, against two expired unreferenced events, each delete
+// one event. Each committed batch gets its own obligation, so the durable audit counts equal the rows
+// actually deleted, before and after acknowledgement, and a further replay that deletes nothing commits
+// no obligation.
+func TestTelemetryBatchRetentionExactReplayAuditsEachCommittedBatch(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := shared.WithTenant(context.Background(), f.tenant)
+	first := retentionEvent{name: "replay-a", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 1, receivedAt: f.cutoff.Add(-2 * time.Hour)}
+	second := retentionEvent{name: "replay-b", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 2, receivedAt: f.cutoff.Add(-time.Hour)}
+	f.insert(t, first, second)
+
+	q := ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1, AuditAt: f.cutoff.Add(24 * time.Hour)}
+	step := func() ports.TelemetryBatchExpiryResult {
+		t.Helper()
+		res, err := f.repo.ExpireBatchEvents(ctx, q)
+		if err != nil {
+			t.Fatalf("expire step: %v", err)
+		}
+		return res
+	}
+	// durableDeleted sums the deleted counts of every retention obligation the tenant holds, delivered
+	// or not, read from the table so an acknowledgement does not hide one.
+	durableDeleted := func() (int, int) {
+		t.Helper()
+		rows, err := f.pool.Query(context.Background(), `SELECT (metadata->>'deleted')::int FROM fleet_audit_intents
+			WHERE tenant_id=$1 AND action=$2`, f.tenant.String(), ports.TelemetryBatchRetentionAuditAction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := 0
+		for _, c := range counts {
+			total += c
+		}
+		return total, len(counts)
+	}
+
+	a := step()
+	if a.Deleted != 1 || a.Audit == nil {
+		t.Fatalf("first call = %+v, want one deletion with an obligation", a)
+	}
+	if err := f.repo.AcknowledgeFleetAudit(ctx, a.Audit.ID); err != nil {
+		t.Fatalf("acknowledge the first obligation: %v", err)
+	}
+	b := step()
+	if b.Deleted != 1 || b.Audit == nil {
+		t.Fatalf("exact replay = %+v, want the second event deleted with an obligation", b)
+	}
+	if b.Audit.ID == a.Audit.ID {
+		t.Fatalf("two committed batches share the obligation %q", a.Audit.ID)
+	}
+	if b.Next.Equal(a.Next) {
+		t.Fatalf("two committed batches report the same end position %+v", a.Next)
+	}
+	if got := f.remaining(t, f.tenant); len(got) != 0 {
+		t.Fatalf("events left = %v, want none", got)
+	}
+	if deleted, n := durableDeleted(); deleted != 2 || n != 2 {
+		t.Fatalf("durable retention audits = %d obligations counting %d deletions, want 2 counting 2", n, deleted)
+	}
+	pending := f.pendingRetentionAudits(t, f.tenant)
+	if len(pending) != 1 || !ports.SameFleetAuditIntent(pending[0], *b.Audit) {
+		t.Fatalf("pending retention audits = %+v, want only the replay's obligation", pending)
+	}
+
+	if c := step(); c.Deleted != 0 || c.Audit != nil {
+		t.Fatalf("replay with nothing left = %+v, want no deletion and no obligation", c)
+	}
+	if err := f.repo.AcknowledgeFleetAudit(ctx, b.Audit.ID); err != nil {
+		t.Fatalf("acknowledge the replay's obligation: %v", err)
+	}
+	if deleted, n := durableDeleted(); deleted != 2 || n != 2 {
+		t.Fatalf("after acknowledgement: %d obligations counting %d deletions, want 2 counting 2", n, deleted)
 	}
 }
 
