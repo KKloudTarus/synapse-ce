@@ -12,6 +12,7 @@ vi.mock('../../lib/api', () => ({
     revertResponse: vi.fn(),
     decideResponse: vi.fn(),
     haltOffensive: vi.fn(),
+    responseHaltStatus: vi.fn(),
   },
   ApiError: class ApiError extends Error {
     constructor(public status: number, message: string) {
@@ -21,7 +22,7 @@ vi.mock('../../lib/api', () => ({
 }))
 
 describe('ResponseOps', () => {
-  beforeEach(() => { vi.resetAllMocks(); vi.mocked(api.listEngagements).mockResolvedValue([]); Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() }) })
+  beforeEach(() => { vi.resetAllMocks(); vi.mocked(api.listEngagements).mockResolvedValue([]); vi.mocked(api.responseHaltStatus).mockResolvedValue(null); Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() }) })
 
   it('renders governed responses, the verification notice, and the kill switch', async () => {
     vi.mocked(api.listResponses).mockResolvedValue([
@@ -265,5 +266,58 @@ describe('ResponseOps', () => {
     fireEvent.click(buttons[1]!)
     await waitFor(() => expect(api.revertResponse).toHaveBeenCalledWith('bound', { target: processId, target_kind: 'process', fingerprint }))
     vi.restoreAllMocks()
+  })
+
+  describe('response halt state', () => {
+    const pending = [{ actionId: 'prior', reversal: false, state: 'verifying' }]
+
+    it('shows a stored confirmed halt beside the commands awaiting verification', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValue({ dispatchHalt: 'confirmed', generation: 3, pendingVerification: pending, verificationKnown: true })
+      render(<ResponseOps />)
+      expect(await screen.findByText('Response dispatch halted (generation 3)')).toBeInTheDocument()
+      expect(screen.getByText(/1 command awaits verification/)).toBeInTheDocument()
+    })
+
+    it('distinguishes an unknown fence from a confirmed halt and from no halt', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValue({ dispatchHalt: 'unknown', generation: 0, pendingVerification: [], verificationKnown: false })
+      render(<ResponseOps />)
+      expect(await screen.findByText('Response dispatch halt state unknown')).toBeInTheDocument()
+      expect(screen.queryByText(/Response dispatch halted/)).not.toBeInTheDocument()
+    })
+
+    it('shows nothing about response dispatch when no halt is stored', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValue({ dispatchHalt: 'absent', generation: 0, pendingVerification: [], verificationKnown: true })
+      render(<ResponseOps />)
+      await waitFor(() => expect(api.responseHaltStatus).toHaveBeenCalled())
+      await waitFor(() => expect(screen.queryByText(/Reading response halt state/)).not.toBeInTheDocument())
+      expect(screen.queryByText(/Response dispatch/)).not.toBeInTheDocument()
+    })
+
+    it('shows the loading and error states of the readback', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      let fail: (e: Error) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+      render(<ResponseOps />)
+      expect(await screen.findByText(/Reading response halt state/)).toBeInTheDocument()
+      await act(async () => { fail(new Error('forbidden')) })
+      expect(await screen.findByText('Response halt state unavailable: forbidden')).toBeInTheDocument()
+    })
+
+    it('keeps the incomplete aggregate and shows the durable dispatch halt after a partial halt', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.haltOffensive).mockResolvedValue({
+        halted: false, withinBound: true, durationMs: 9,
+        responseHalt: { dispatchHalt: 'confirmed', generation: 2, halted: 1, pendingVerification: pending, verificationKnown: true, failures: 0 },
+      })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      render(<ResponseOps />)
+      fireEvent.click(await screen.findByRole('button', { name: /Halt offensive work/ }))
+      expect(await screen.findByText('Halt reported incomplete')).toBeInTheDocument()
+      expect(screen.getByText('Response dispatch halted (generation 2)')).toBeInTheDocument()
+      expect(screen.getByText(/1 command awaits verification/)).toBeInTheDocument()
+    })
   })
 })

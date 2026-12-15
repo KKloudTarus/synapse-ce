@@ -1,8 +1,8 @@
 import { Play, RefreshCw01, ShieldTick, Zap } from '@untitledui/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, type ResponseKind, type ResponsePlan, type ResponseRecord, type ResponseFingerprint } from '../../lib/api'
+import { api, ApiError, type ResponseKind, type ResponsePlan, type ResponseRecord, type ResponseFingerprint, type ResponseDispatchHalt, type ResponsePendingVerification } from '../../lib/api'
 import type { Engagement } from '../../lib/types'
-import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
+import { Button, Card, EmptyState, ErrorState, Field, InfoNote, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 
 const KINDS: { value: ResponseKind; label: string }[] = [
   { value: 'isolate_host', label: 'Isolate host' },
@@ -95,9 +95,28 @@ export function ResponseOps() {
   )
 }
 
+type ResponseHaltView = {
+  dispatchHalt: ResponseDispatchHalt
+  generation: number
+  pendingVerification: ResponsePendingVerification[]
+  verificationKnown: boolean
+}
+
 function KillSwitch() {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
+  // undefined while the stored state loads; null when the response subsystem is not enabled.
+  const [responseHalt, setResponseHalt] = useState<ResponseHaltView | null | undefined>(undefined)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    api.responseHaltStatus().then((status) => { if (live) setResponseHalt(status) }).catch((e) => {
+      if (!live) return
+      setResponseHalt(null)
+      setStatusError(e instanceof Error ? e.message : 'Response halt state could not be read')
+    })
+    return () => { live = false }
+  }, [])
   const halt = async () => {
     if (!window.confirm('Halt ALL offensive work fleet-wide? Running work orders and exploitation chains stop immediately.')) return
     setBusy(true)
@@ -105,6 +124,7 @@ function KillSwitch() {
     try {
       const r = await api.haltOffensive('operator halt from console')
       setResult(r.halted ? `Halted (${r.durationMs} ms)` : 'Halt reported incomplete')
+      if (r.responseHalt) { setResponseHalt(r.responseHalt); setStatusError(null) }
     } catch (e) {
       setResult(e instanceof ApiError ? e.message : 'Halt failed')
     } finally {
@@ -117,7 +137,34 @@ function KillSwitch() {
         <Zap className="size-4" /> Halt offensive work
       </Button>
       {result && <span className="text-xs text-tertiary">{result}</span>}
+      <ResponseHaltLine view={responseHalt} error={statusError} />
     </div>
+  )
+}
+
+/** The stored response dispatch fence and the commands it cannot retract, kept apart from the aggregate
+ *  halt result: dispatch can be durably halted while earlier commands still await verification. */
+function ResponseHaltLine({ view, error }: { view: ResponseHaltView | null | undefined; error: string | null }) {
+  if (error) return <span className="text-xs text-error-primary" role="status">Response halt state unavailable: {error}</span>
+  if (view === undefined) return <span className="text-xs text-tertiary" role="status">Reading response halt state…</span>
+  if (view === null || view.dispatchHalt === 'absent') return null
+  if (view.dispatchHalt === 'unknown') {
+    return <span className="text-xs text-warning-primary" role="status">Response dispatch halt state unknown</span>
+  }
+  const pending = view.pendingVerification
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-secondary" role="status">
+      <span>Response dispatch halted (generation {view.generation})</span>
+      {pending.length > 0 && (
+        <>
+          <span className="text-warning-primary">· {pending.length} {pending.length === 1 ? 'command awaits' : 'commands await'} verification</span>
+          <InfoNote label="Awaiting independent verification">
+            Dispatched before the halt. The halt cannot retract these commands and does not treat them as effective: {pending.map((p) => `${p.actionId}${p.reversal ? ' (reversal)' : ''} ${p.state}`).join(', ')}.
+          </InfoNote>
+        </>
+      )}
+      {!view.verificationKnown && <span className="text-warning-primary">· verification state could not be read</span>}
+    </span>
   )
 }
 

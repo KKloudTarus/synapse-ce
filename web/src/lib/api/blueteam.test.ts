@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { req } from './client'
 import { blueteamApi } from './blueteam'
+import { ApiError } from './errors'
 
 vi.mock('./client', () => ({ req: vi.fn() }))
 
@@ -24,5 +25,44 @@ describe('governed response API', () => {
     expect(req).toHaveBeenLastCalledWith('/blueteam/response/r/decide', { method: 'POST', body: JSON.stringify({ approve: false, reason: 'no' }) })
     await blueteamApi.revertResponse('r', { target, target_kind: 'process', fingerprint })
     expect(req).toHaveBeenLastCalledWith('/blueteam/response/r/revert', { method: 'POST', body: JSON.stringify({ target, target_kind: 'process', fingerprint }) })
+  })
+
+  it('returns the partial halt body from a 500 so durable response dispatch stays visible', async () => {
+    vi.mocked(req).mockRejectedValue(new ApiError(500, 'HTTP 500', {
+      halted: false, within_bound: true, duration_ms: 12,
+      response_halt: { dispatch_halt: 'confirmed', generation: 2, halted: 1, pending_verification: [{ action_id: 'prior', reversal: false, state: 'verifying' }], verification_known: true, failures: 0 },
+    }))
+    const r = await blueteamApi.haltOffensive('stop')
+    expect(r.halted).toBe(false)
+    expect(r.responseHalt).toEqual({
+      dispatchHalt: 'confirmed', generation: 2, halted: 1, verificationKnown: true, failures: 0,
+      pendingVerification: [{ actionId: 'prior', reversal: false, state: 'verifying' }],
+    })
+  })
+
+  it('rethrows a halt failure that carries no halt result', async () => {
+    vi.mocked(req).mockRejectedValue(new ApiError(500, 'internal', { error: 'internal' }))
+    await expect(blueteamApi.haltOffensive('stop')).rejects.toThrow('internal')
+  })
+
+  it.each([
+    ['an unexpected dispatch value', { dispatch_halt: 'halted' }],
+    ['a missing dispatch value', {}],
+  ])('reads %s as unknown, never confirmed or absent', async (_name, body) => {
+    vi.mocked(req).mockResolvedValue(body)
+    expect((await blueteamApi.responseHaltStatus())?.dispatchHalt).toBe('unknown')
+  })
+
+  it('reads the halt status back, keeping a 503 body and treating 404 as not enabled', async () => {
+    vi.mocked(req).mockResolvedValueOnce({ dispatch_halt: 'confirmed', generation: 3, pending_verification: [{ action_id: 'prior', reversal: true, state: 'rollback_verifying' }], verification_known: true })
+    expect(await blueteamApi.responseHaltStatus()).toEqual({
+      dispatchHalt: 'confirmed', generation: 3, verificationKnown: true, error: undefined,
+      pendingVerification: [{ actionId: 'prior', reversal: true, state: 'rollback_verifying' }],
+    })
+    expect(req).toHaveBeenLastCalledWith('/blueteam/response/halt')
+    vi.mocked(req).mockRejectedValueOnce(new ApiError(503, 'unavailable', { dispatch_halt: 'unknown', generation: 0, pending_verification: [], verification_known: false, error: 'response halt status could not be read completely' }))
+    expect(await blueteamApi.responseHaltStatus()).toMatchObject({ dispatchHalt: 'unknown', verificationKnown: false, error: 'response halt status could not be read completely' })
+    vi.mocked(req).mockRejectedValueOnce(new ApiError(404, 'not found'))
+    expect(await blueteamApi.responseHaltStatus()).toBeNull()
   })
 })

@@ -871,7 +871,8 @@ export const handlers = [
     return HttpResponse.json({ id: 'resp-new', kind: b?.kind ?? 'isolate_host', target: b?.target ?? '', state: 'pending', approver: 'you' }, { status: 202 })
   }),
   http.post('/api/v1/blueteam/response/:id/revert', () => HttpResponse.json({ id: 'resp-1', kind: 'isolate_host', target: 'host-web-01', state: 'reverted', approver: 'alice' })),
-  http.post('/api/v1/redteam/halt', () => HttpResponse.json({ halted: true, within_bound: true, duration_ms: 42, orders_halted: ['ord-1'], chains_halted: [] })),
+  http.post('/api/v1/redteam/halt', () => HttpResponse.json({ halted: true, within_bound: true, duration_ms: 42, orders_halted: ['ord-1'], chains_halted: [], response_halt: { dispatch_halt: 'confirmed', generation: 1, halted: 0, pending_verification: [], verification_known: true, failures: 0 } })),
+  http.get('/api/v1/blueteam/response/halt', () => HttpResponse.json({ dispatch_halt: 'absent', generation: 0, pending_verification: [], verification_known: true })),
 
   // --- Attack paths (tenant-wide). Nested asset.Asset / finding.Finding carry no JSON tags, so they are
   //     PascalCase on the wire; the mapper reads both cases. ---

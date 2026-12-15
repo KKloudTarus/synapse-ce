@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -43,17 +44,53 @@ func (s *Service) registerFlightLocked(parent context.Context, tenantID, actionI
 	return ctx, finish, nil
 }
 
-// HaltResponses cancels every pending (admitted-but-not-yet-applied) response action for the tenant,
-// exactly as the kill switch halts offensive work. It is the ResponseHalter the #418 kill switch drives,
-// so its signature matches that seam. A single operator action, audited with the operator + reason.
+// HaltResponses is the count-and-error form of HaltResponsesReport, kept for callers that only need
+// the aggregate: the error is nil only when every halt operation was proven safe.
 func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, reason string) (int, error) {
+	report, err := s.HaltResponsesReport(ctx, tenantID, actor, reason)
+	return report.Halted, err
+}
+
+// HaltResponsesReport cancels every pending (admitted-but-not-yet-applied) response action for the
+// tenant, exactly as the kill switch halts offensive work, and fences every active attempt. It is the
+// ResponseHalter the #418 kill switch drives. A single operator action, audited with the operator and
+// reason.
+//
+// The report keeps three facts apart (#1918):
+//   - DispatchHalt is confirmed once the halt generation is durably written, and stays confirmed whatever
+//     happens afterwards. It is unknown when that write fails, because a failed write cannot prove the
+//     fence is absent either.
+//   - PendingVerification lists commands dispatched before the halt whose effect still awaits independent
+//     verification. The halt cannot retract them and does not claim they succeeded.
+//   - Failures counts halt operations that failed outright.
+//
+// The aggregate is unchanged: the error is nil only when there are no failures and nothing pending.
+func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, actor, reason string) (ports.ResponseHaltReport, error) {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
-		return 0, fmt.Errorf("%w: a halt must name the operator and a reason", shared.ErrValidation)
+		// Nothing was read or written, so the report asserts nothing about the stored fence.
+		return ports.ResponseHaltReport{DispatchHalt: ports.ResponseDispatchHaltUnknown},
+			fmt.Errorf("%w: a halt must name the operator and a reason", shared.ErrValidation)
 	}
 	ctx = shared.WithTenant(ctx, tenantID) // scope the halt to the tenant the kill switch named
 	haltGeneration, haltIntent, haltDispatch, err := s.advanceHaltGeneration(ctx, tenantID, actor, reason)
 	if err != nil {
-		return 0, fmt.Errorf("advance response halt generation: %w", err)
+		return ports.ResponseHaltReport{DispatchHalt: ports.ResponseDispatchHaltUnknown},
+			fmt.Errorf("advance response halt generation: %w", err)
+	}
+	report := ports.ResponseHaltReport{DispatchHalt: ports.ResponseDispatchHaltConfirmed, Generation: haltGeneration}
+	pendingVerification := make(map[string]ports.ResponsePendingVerification)
+	markPending := func(actionID shared.ID, reversal bool, state responsesaga.SagaState) {
+		pendingVerification[responseFlightKey(tenantID, actionID, reversal)] = ports.ResponsePendingVerification{
+			ActionID: actionID, Reversal: reversal, State: state,
+		}
+	}
+	// incomplete returns the report for a halt that stopped before it could read every attempt. The
+	// dispatch fence is still confirmed; the pending list is marked as possibly incomplete.
+	incomplete := func(halted, failed int) ports.ResponseHaltReport {
+		report.Halted = halted
+		report.Failures = failed
+		report.PendingVerification = sortedPendingVerification(pendingVerification)
+		return report
 	}
 	s.effectMu.Lock()
 	flights := make([]*responseFlight, 0)
@@ -73,12 +110,14 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown)
 	if err != nil {
 		s.effectMu.Unlock()
-		return 0, err
+		return incomplete(0, 1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but active attempts could not be listed: %w",
+			shared.ErrSaturated, haltGeneration, err)
 	}
 	pending, err := s.store.ListByState(ctx, StatePending)
 	if err != nil {
 		s.effectMu.Unlock()
-		return 0, err
+		return incomplete(0, 1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but pending actions could not be listed: %w",
+			shared.ErrSaturated, haltGeneration, err)
 	}
 	haltedActions := make(map[shared.ID]Record)
 	haltedDirections := make(map[string]bool)
@@ -189,8 +228,9 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] = true
 		if from == responsesaga.StateExecuting || from == responsesaga.StateRollingBack || alreadyAmbiguous || postEffectVerification {
 			// Once dispatch began, cancellation is not proof that no effect occurred. The durable fence blocks
-			// a false terminal projection, but halt remains failed until target-bound telemetry reconciles it.
-			failed++
+			// a false terminal projection, and the command stays pending until target-bound telemetry
+			// reconciles it. It is reported as pending verification, not as a failure to halt dispatch.
+			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
 		}
 	}
 	s.effectMu.Unlock()
@@ -205,7 +245,7 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		select {
 		case <-flight.done:
 		case <-waitCtx.Done():
-			return len(haltedActions), errors.Join(fmt.Errorf("%w: wait for halted response %s", shared.ErrSaturated, flight.actionID), waitCtx.Err())
+			return incomplete(len(haltedActions), failed+1), errors.Join(fmt.Errorf("%w: wait for halted response %s", shared.ErrSaturated, flight.actionID), waitCtx.Err())
 		}
 		rec, found, getErr := s.store.Get(ctx, flight.actionID)
 		if getErr != nil || !found {
@@ -214,13 +254,22 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		}
 		haltedActions[flight.actionID] = rec
 		haltedDirections[responseFlightKey(tenantID, flight.actionID, flight.reversal)] = true
+		settled := rec.State == StateCancelled
 		if flight.reversal {
-			if rec.State != StateApplied {
-				failed++
-			}
-		} else if rec.State != StateCancelled {
-			failed++
+			settled = rec.State == StateApplied
 		}
+		if settled {
+			continue
+		}
+		// The interrupted flight already dispatched. Its journal says whether the effect is merely
+		// unverified (pending) or reached an outcome the halt did not stop (a failure).
+		attempt, found, attemptErr := s.store.GetAttempt(ctx, responseAttemptKey(rec.Action, flight.reversal))
+		if attemptErr == nil && found && verificationPendingAttempt(attempt) {
+			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
+			continue
+		}
+		delete(pendingVerification, responseFlightKey(tenantID, flight.actionID, flight.reversal))
+		failed++
 	}
 	postEffect, err := s.store.ListAttemptsByState(ctx,
 		responsesaga.StateCommandApplied, responsesaga.StateOutcomeUnknown, responsesaga.StateVerifying,
@@ -229,15 +278,24 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		responsesaga.StateCompleted,
 		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown, responsesaga.StateRolledBack)
 	if err != nil {
-		return len(haltedActions), err
+		return incomplete(len(haltedActions), failed+1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but post-effect attempts could not be listed: %w",
+			shared.ErrSaturated, haltGeneration, err)
 	}
 	for _, attempt := range postEffect {
-		if haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] {
-			failed++
+		if !haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] {
+			continue
 		}
+		if verificationPendingAttempt(attempt) {
+			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
+			continue
+		}
+		// A halted direction that reached a settled post-effect outcome ran despite the halt. Its latest
+		// journal state supersedes an earlier pending classification.
+		delete(pendingVerification, responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal))
+		failed++
 	}
 	haltEvent := "response.halted"
-	if failed > 0 {
+	if failed > 0 || len(pendingVerification) > 0 {
 		haltEvent = "response.halt_failed"
 	}
 	summaryIntent := responseAuditIntent(
@@ -245,6 +303,7 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 		tenantID.String(), s.clock.Now().UTC(), map[string]string{
 			"reason": reason, "generation": fmt.Sprint(haltGeneration),
 			"halted_actions": fmt.Sprint(len(haltedActions)), "failures": fmt.Sprint(failed),
+			"dispatch_halt": string(ports.ResponseDispatchHaltConfirmed), "pending_verification": fmt.Sprint(len(pendingVerification)),
 		},
 	)
 	committedSummary, auditErr := s.store.EnqueueResponseAudit(ctx, summaryIntent)
@@ -270,11 +329,88 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 			failed++
 		}
 	}
-	halted := len(haltedActions)
-	if failed > 0 {
-		return halted, fmt.Errorf("%w: %d response cancellation operation(s) could not be proven safe", shared.ErrSaturated, failed)
+	report.Halted = len(haltedActions)
+	report.Failures = failed
+	report.VerificationKnown = true
+	report.PendingVerification = sortedPendingVerification(pendingVerification)
+	switch {
+	case failed > 0:
+		return report, fmt.Errorf("%w: response dispatch halt confirmed at generation %d; %d response cancellation operation(s) failed and %d command(s) await independent verification",
+			shared.ErrSaturated, haltGeneration, failed, len(report.PendingVerification))
+	case len(report.PendingVerification) > 0:
+		return report, fmt.Errorf("%w: response dispatch halt confirmed at generation %d; %d command(s) dispatched before the halt await independent verification",
+			shared.ErrSaturated, haltGeneration, len(report.PendingVerification))
 	}
-	return halted, nil
+	return report, nil
+}
+
+// HaltStatus reads the stored halt state back without changing it, so a confirmed dispatch halt and the
+// commands still awaiting verification stay visible after a restart. A failed generation read reports
+// unknown, never confirmed or absent; a failed journal read leaves VerificationKnown false.
+func (s *Service) HaltStatus(ctx context.Context, tenantID shared.ID) (ports.ResponseHaltStatus, error) {
+	ctx = shared.WithTenant(ctx, tenantID)
+	status := ports.ResponseHaltStatus{DispatchHalt: ports.ResponseDispatchHaltUnknown}
+	generation, err := s.store.CurrentHaltGeneration(ctx)
+	if err != nil {
+		return status, fmt.Errorf("read response halt generation: %w", err)
+	}
+	status.Generation = generation
+	status.DispatchHalt = ports.ResponseDispatchHaltAbsent
+	if generation > 0 {
+		// The generation only advances, and a positive one latches dispatch off until a separately
+		// governed resume (responsesaga.ErrHaltLatched).
+		status.DispatchHalt = ports.ResponseDispatchHaltConfirmed
+	}
+	attempts, err := s.store.ListAttemptsByState(ctx, verificationPendingStates...)
+	if err != nil {
+		return status, fmt.Errorf("read response attempts awaiting verification: %w", err)
+	}
+	pending := make(map[string]ports.ResponsePendingVerification, len(attempts))
+	for _, attempt := range attempts {
+		if verificationPendingAttempt(attempt) {
+			pending[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] = ports.ResponsePendingVerification{
+				ActionID: attempt.ActionID, Reversal: attempt.IsReversal, State: attempt.State,
+			}
+		}
+	}
+	status.VerificationKnown = true
+	status.PendingVerification = sortedPendingVerification(pending)
+	return status, nil
+}
+
+// verificationPendingStates are the attempt states whose effect may have happened and is not yet
+// independently verified. An apply attempt in RollbackRequested is included because its effect is live
+// and unreconciled; HaltResponsesReport classifies it the same way.
+var verificationPendingStates = []responsesaga.SagaState{
+	responsesaga.StateCommandApplied, responsesaga.StateVerifying, responsesaga.StateOutcomeUnknown,
+	responsesaga.StateVerificationUnknown, responsesaga.StateRollbackRequested,
+	responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown,
+}
+
+func verificationPendingAttempt(attempt responsesaga.ResponseAttempt) bool {
+	if attempt.State == responsesaga.StateRollbackRequested {
+		return !attempt.IsReversal
+	}
+	for _, state := range verificationPendingStates {
+		if attempt.State == state {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedPendingVerification(pending map[string]ports.ResponsePendingVerification) []ports.ResponsePendingVerification {
+	out := make([]ports.ResponsePendingVerification, 0, len(pending))
+	for _, p := range pending {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ActionID != out[j].ActionID {
+			return out[i].ActionID < out[j].ActionID
+		}
+		return !out[i].Reversal && out[j].Reversal
+	})
+	return out
 }
 
 func (s *Service) advanceHaltGeneration(ctx context.Context, tenantID shared.ID, actor, reason string) (int64, ports.ResponseAuditIntent, ports.ResponseHaltDispatch, error) {

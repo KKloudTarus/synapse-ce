@@ -3570,6 +3570,23 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
 
+  /api/v1/blueteam/response/halt:
+    get:
+      tags: [blueteam]
+      operationId: getResponseHaltStatus
+      summary: Read the stored response halt state
+      description: >-
+        Requires the `view` capability. Reads the durable response dispatch fence and the commands still
+        awaiting independent verification without changing either, so both stay visible after a restart.
+        A read that fails answers 503 with dispatch_halt `unknown` (or verification_known false): the
+        route never asserts a halt, or its absence, that storage did not confirm. Registered when the
+        governed response service is wired.
+      responses:
+        '200': {description: The stored response halt state, content: {application/json: {schema: {$ref: '#/components/schemas/ResponseHaltStatus'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: Part of the stored state could not be read; the body carries only what was confirmed, content: {application/json: {schema: {$ref: '#/components/schemas/ResponseHaltStatus'}}}}
+
   /api/v1/assets/{assetID}/packages:
     parameters: [{$ref: '#/components/parameters/HostAssetId'}]
     get:
@@ -4799,7 +4816,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '500': {description: The halt did not fully succeed; the partial result names the orders still in flight, content: {application/json: {schema: {$ref: '#/components/schemas/OffensiveHaltResult'}}}}
+        '500': {description: 'The halt did not fully succeed; the partial result names the orders still in flight. response_halt.dispatch_halt can still be confirmed when the only shortfall is a response command awaiting independent verification.', content: {application/json: {schema: {$ref: '#/components/schemas/OffensiveHaltResult'}}}}
 
   /api/v1/ai-triage/reviews/{rid}/claim:
     parameters: [{$ref: '#/components/parameters/AITriageReviewId'}]
@@ -11655,6 +11672,49 @@ components:
         estate_stop_note:
           type: string
           description: What the bound does NOT cover — a technique already running on a host stops within one further agent poll interval.
+        response_halt:
+          $ref: '#/components/schemas/ResponseHaltOutcome'
+    ResponseDispatchHalt:
+      type: string
+      enum: [confirmed, absent, unknown]
+      description: >-
+        The durable response dispatch fence. confirmed means storage holds a halt generation; absent means
+        storage holds none; unknown means the read or write could not be confirmed and asserts neither.
+    ResponsePendingVerification:
+      type: object
+      required: [action_id, reversal, state]
+      properties:
+        action_id: {type: string}
+        reversal: {type: boolean, description: True when the pending command is a reversal}
+        state: {type: string, description: The attempt journal state, for example verifying or outcome_unknown}
+    ResponseHaltOutcome:
+      type: object
+      description: >-
+        The defensive-response layer of a halt. Omitted when that layer is not wired. It keeps the durable
+        dispatch fence apart from commands dispatched before the halt that still await independent
+        verification, so dispatch_halt can be confirmed while the aggregate halted flag is false.
+      required: [dispatch_halt, generation, halted, pending_verification, verification_known, failures]
+      properties:
+        dispatch_halt: {$ref: '#/components/schemas/ResponseDispatchHalt'}
+        generation: {type: integer, format: int64, description: The halt generation this request confirmed}
+        halted: {type: integer, description: Response actions this halt cancelled or fenced}
+        pending_verification:
+          type: array
+          items: {$ref: '#/components/schemas/ResponsePendingVerification'}
+          description: Commands whose effect the halt cannot retract and has not verified. Never reported as endpoint success.
+        verification_known: {type: boolean, description: False when the attempt journal could not be read in full, so pending_verification may be incomplete}
+        failures: {type: integer, description: Response halt operations that failed outright}
+    ResponseHaltStatus:
+      type: object
+      required: [dispatch_halt, generation, pending_verification, verification_known]
+      properties:
+        dispatch_halt: {$ref: '#/components/schemas/ResponseDispatchHalt'}
+        generation: {type: integer, format: int64}
+        pending_verification:
+          type: array
+          items: {$ref: '#/components/schemas/ResponsePendingVerification'}
+        verification_known: {type: boolean}
+        error: {type: string, description: Present when part of the stored state could not be read}
     AITriageReviewClaimRequest:
       type: object
       required: [version]

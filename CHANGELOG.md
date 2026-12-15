@@ -43,6 +43,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A response halt reports durable dispatch apart from pending verification (#1918).** A halt that stored
+  the response dispatch fence and cancelled every pending action still answered 500 with `halted: false`
+  when an earlier command awaited independent verification, and the body said nothing about the response
+  layer. The body now carries `response_halt`: `dispatch_halt` (`confirmed`, `absent` or `unknown`), the
+  commands awaiting verification, and outright failures. The aggregate `halted` flag and status code are
+  unchanged. `GET /api/v1/blueteam/response/halt` reads the stored state back after a restart, and a read
+  that fails answers 503 with `unknown` rather than claiming a halt or its absence. The Response
+  operations page shows the stored halt and the pending commands.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on

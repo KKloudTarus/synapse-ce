@@ -9,6 +9,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	offensiveuc "github.com/KKloudTarus/synapse-ce/internal/usecase/offensivepolicy"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // offensiveKillSwitch is the narrow consumer-side interface this handler needs.
@@ -42,6 +43,47 @@ type haltResponse struct {
 	ChainHaltError string            `json:"chain_halt_error,omitempty"`
 	AuditRecorded  bool              `json:"audit_recorded"`
 	EstateStopNote string            `json:"estate_stop_note"`
+	// ResponseHalt reports the defensive-response layer (#1918). Omitted when that layer is not wired.
+	ResponseHalt *responseHaltDTO `json:"response_halt,omitempty"`
+}
+
+// responseHaltDTO keeps the durable dispatch fence, the commands awaiting verification, and outright
+// failures apart, so "dispatch is halted" stays readable when the aggregate halted flag is false.
+type responseHaltDTO struct {
+	// DispatchHalt is confirmed, absent or unknown. Unknown asserts neither a halt nor its absence.
+	DispatchHalt        string                     `json:"dispatch_halt"`
+	Generation          int64                      `json:"generation"`
+	Halted              int                        `json:"halted"`
+	PendingVerification []responsePendingVerifyDTO `json:"pending_verification"`
+	VerificationKnown   bool                       `json:"verification_known"`
+	// Failures counts response halt operations that failed outright. The underlying error text stays in
+	// the server log and the audit record, because it can carry storage detail.
+	Failures int `json:"failures"`
+}
+
+type responsePendingVerifyDTO struct {
+	ActionID string `json:"action_id"`
+	Reversal bool   `json:"reversal"`
+	State    string `json:"state"`
+}
+
+func pendingVerificationDTOs(pending []ports.ResponsePendingVerification) []responsePendingVerifyDTO {
+	out := make([]responsePendingVerifyDTO, 0, len(pending))
+	for _, p := range pending {
+		out = append(out, responsePendingVerifyDTO{ActionID: p.ActionID.String(), Reversal: p.Reversal, State: string(p.State)})
+	}
+	return out
+}
+
+func responseHaltFromResult(result offensiveuc.HaltResult) *responseHaltDTO {
+	if result.ResponseDispatchHalt == "" {
+		return nil
+	}
+	return &responseHaltDTO{
+		DispatchHalt: string(result.ResponseDispatchHalt), Generation: result.ResponseHaltGeneration,
+		Halted: result.ResponsesHalted, PendingVerification: pendingVerificationDTOs(result.ResponsesPendingVerification),
+		VerificationKnown: result.ResponseVerificationKnown, Failures: result.ResponseHaltFailures,
+	}
 }
 
 // haltOffensiveWork is the kill switch: one operator action that halts all in-flight offensive work.
@@ -64,6 +106,7 @@ func (rt *Router) haltOffensiveWork(w http.ResponseWriter, r *http.Request) {
 		ChainsHalted: idStrings(result.Chains.Halted), ChainsFailed: failureStrings(result.Chains.Failed),
 		ChainHaltError: result.ChainHaltError,
 		AuditRecorded:  !result.AuditFailed, EstateStopNote: result.EstateStopNote,
+		ResponseHalt: responseHaltFromResult(result),
 	}
 	switch {
 	case err == nil:
@@ -72,7 +115,9 @@ func (rt *Router) haltOffensiveWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 	default:
 		// A halt that did not fully succeed answers 500 with the partial result attached, so the operator
-		// sees exactly which orders are still in flight instead of a bare error.
+		// sees exactly which orders are still in flight instead of a bare error. The status code stays
+		// tied to the aggregate halted flag; response_halt says whether response dispatch is durably
+		// fenced even when commands issued before the halt still await verification.
 		rt.log.Error("offensive halt did not fully succeed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, body)
 	}

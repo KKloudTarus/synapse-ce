@@ -374,6 +374,9 @@ The default executor is a simulation. Enabling `SYNAPSE_RESPONSE_EXECUTION_ENABL
 signer, agent trust and independent observer configuration selects the governed fleet executor. A
 queued command or an `applied` record alone does not establish a verified host effect; inspect the
 verification result. The `POST /api/v1/redteam/halt` kill switch also cancels pending response actions.
+Its `response_halt` field keeps the stored dispatch fence apart from commands dispatched before the halt
+that still await verification, and `GET /api/v1/blueteam/response/halt` reads both back after a restart.
+The Response operations page shows the same state under **Halt offensive work**.
 
 Verification waits for accepted process lifecycle telemetry and continuous process coverage before
 sealing a target receipt and dispatching the independent observer. It uses the authenticated agent's
