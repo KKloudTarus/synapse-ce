@@ -1,0 +1,299 @@
+package sca
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// repositoryScanFixture drives an async repository scan through the durable worker
+// with the same interruption hooks as the imported license fixture (#2117).
+type repositoryScanFixture struct {
+	importedLicenseFixture
+	acquirer *fakeAcquirer
+	request  ports.AcquireRequest
+	findings *memory.FindingRepository
+}
+
+var repositoryScanFinding = vulnerability.RawFinding{Source: "static", AdvisoryID: "CVE-2026-2117", Component: "fixture-package", Version: "1.0.0", Ecosystem: "npm", PackagePURL: "pkg:npm/fixture-package@1.0.0", Severity: shared.SeverityHigh}
+
+func newRepositoryScanFixture(t *testing.T) repositoryScanFixture {
+	t.Helper()
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	clock, ids, audit := fakeClock{t: time.Unix(200, 0).UTC()}, &sequenceIDs{}, &fakeAudit{}
+	request := ports.AcquireRequest{Kind: ports.TargetGit, Value: "https://example.com/fixture/repository.git"}
+	engagements := memory.NewEngagementRepository()
+	eng, err := engagement.New("assessment", "tenant", "Repository scan", "", clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Scope.InScope = []engagement.Target{{Kind: engagement.TargetRepo, Value: request.Value}}
+	if err := eng.Transition(engagement.StatusActive, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engagements.Create(ctx, eng); err != nil {
+		t.Fatal(err)
+	}
+	// The queue runs on wall time so a released claim becomes visible again.
+	runs, jobs, queue := &tamperingRuns{ScanRunStore: memory.NewScanRunStore()}, memory.NewScanJobStore(), memory.NewJobQueue(ids, time.Now)
+	store := &fakeEvidence{}
+	sealer, err := evidenceuc.NewService(store, nil, audit, clock, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquirer := &fakeAcquirer{dir: t.TempDir(), commit: strings.Repeat("a", 40)}
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: repositoryScanFinding.Component, Version: repositoryScanFinding.Version, PURL: repositoryScanFinding.PackagePURL}}}
+	tx, results, findings := memory.NewTenantTransactionRunner(), memory.NewScanResultStore(), memory.NewFindingRepository()
+	scans := &countingScans{ScanRepository: memory.NewScanRepository()}
+	svc := NewService(engagements, findings, scans, results, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityInfo, 0, acquirer, &fakeDetector{}, staticSBOM{doc: doc}, []ports.DetectionSource{staticVuln{repositoryScanFinding}}, nil, fakeLic{}, nil)
+	svc.SetScanRunProvenance(runs, tx)
+	svc.SetQueue(queue)
+	svc.SetAtomicCompletion(tx, queue)
+	observer := &interruptingObserver{}
+	svc.SetScanRunObserver(observer)
+	return repositoryScanFixture{
+		importedLicenseFixture: importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, evidence: store, tx: tx, observer: observer, scans: scans},
+		acquirer:               acquirer, request: request, findings: findings,
+	}
+}
+
+func (f repositoryScanFixture) start(t *testing.T) ports.ScanJob {
+	t.Helper()
+	job, err := f.svc.StartScan(f.ctx, "operator", f.eng.ID, f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return job
+}
+
+func TestRepositoryScanResumesAfterSealedRunInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plan  []delivery
+		calls int
+	}{
+		{name: "interrupted once", plan: []delivery{{interrupt: true}, {}}, calls: 2},
+		{name: "interrupted again during recovery", plan: []delivery{{interrupt: true}, {interrupt: true}, {}}, calls: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepositoryScanFixture(t)
+			baseline := f.scanEvidenceLinks()
+			job := f.start(t)
+			interrupted := f.deliver(t, job.ID, tc.plan[0])
+			if interrupted.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s (%s), want running", interrupted.Status, interrupted.Error)
+			}
+			sealed, sealedEvidence := f.sealedRun(t, job.ID)
+			links := f.scanEvidenceLinks()
+			if links != baseline+1 {
+				t.Fatalf("interrupted delivery sealed %d scan evidence links, want 1", links-baseline)
+			}
+
+			done := f.deliver(t, job.ID, tc.plan[1:]...)
+			if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.Error != "" {
+				t.Fatalf("redelivered job = %s (%s), want succeeded", done.Status, done.Error)
+			}
+			resumed, resumedEvidence := f.sealedRun(t, job.ID)
+			if resumed.ManifestHash != sealed.ManifestHash || resumed.TerminalStatus != sealed.TerminalStatus || resumedEvidence.ContentHash != sealedEvidence.ContentHash {
+				t.Fatalf("resume changed the sealed run: manifest %s -> %s, evidence %s -> %s, status %s -> %s",
+					sealed.ManifestHash, resumed.ManifestHash, sealedEvidence.ContentHash, resumedEvidence.ContentHash, sealed.TerminalStatus, resumed.TerminalStatus)
+			}
+			if got := f.scanEvidenceLinks(); got != links {
+				t.Fatalf("scan evidence links = %d after resume, %d after the interruption; want no new link", got, links)
+			}
+			projected := f.observer.projected()
+			if len(projected) != tc.calls {
+				t.Fatalf("lifecycle projections = %v, want %d", projected, tc.calls)
+			}
+			for _, runID := range projected {
+				if runID.String() != job.ID {
+					t.Fatalf("lifecycle projection ran for %s, want %s", runID, job.ID)
+				}
+			}
+			stored, err := f.findings.ListByEngagement(f.ctx, f.eng.ID)
+			if err != nil || len(stored) != 1 {
+				t.Fatalf("persisted findings = %d, err=%v; want the one vulnerability", len(stored), err)
+			}
+			// StartScan admitted one generation; every delivery replays its snapshot.
+			admitted, snapshots := f.scans.counts()
+			if admitted != 1 || len(snapshots) != 1 {
+				t.Fatalf("admissions = %d, SBOM snapshots = %v; want one of each", admitted, snapshots)
+			}
+			for key, saves := range snapshots {
+				if saves != tc.calls {
+					t.Fatalf("snapshot %s saved %d times, want one replayed save per delivery (%d)", key, saves, tc.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestRepositoryScanResumeRefusesPayloadWithoutAdmission(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	links := f.scanEvidenceLinks()
+	done := f.deliver(t, job.ID, delivery{legacy: true})
+	if done.Status != ports.ScanFailed || !strings.Contains(done.Error, "no admitted inventory generation") || !strings.Contains(done.Error, "start a new scan") {
+		t.Fatalf("job = %s (%q), want failed with the admission refusal", done.Status, done.Error)
+	}
+	admitted, snapshots := f.scans.counts()
+	if admitted != 1 || len(snapshots) != 1 {
+		t.Fatalf("admissions = %d, SBOM snapshots = %v; want no new admission and one snapshot", admitted, snapshots)
+	}
+	if got := f.scanEvidenceLinks(); got != links {
+		t.Fatalf("refused resume sealed %d new scan evidence links", got-links)
+	}
+	if projected := f.observer.projected(); len(projected) != 1 {
+		t.Fatalf("refused resume projected the run: %v", projected)
+	}
+}
+
+func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, repositoryScanFixture)
+		reason string
+	}{
+		{name: "foreign assessment", reason: "belongs to another assessment", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.EngagementID = "another-assessment" }
+		}},
+		{name: "run manifest hash", reason: "run manifest hash does not verify", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.ManifestHash = strings.Repeat("0", 64) }
+		}},
+		{name: "evidence integrity", reason: "stored evidence hash does not verify", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.evidence = func(item *ports.ScanRunEvidence) { item.Payload = append(item.Payload, ' ') }
+		}},
+		{name: "repository moved to another commit", reason: "a lane target differs from this delivery's target", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.acquirer.commit = strings.Repeat("b", 40)
+		}},
+		{name: "different result at the same commit", reason: "differs from this delivery's result", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.svc.sources = []ports.DetectionSource{staticVuln{}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepositoryScanFixture(t)
+			job := f.start(t)
+			if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s, want running", got.Status)
+			}
+			links := f.scanEvidenceLinks()
+			f.runs.mu.Lock()
+			tc.change(t, f)
+			f.runs.mu.Unlock()
+			done := f.deliver(t, job.ID, delivery{})
+			if done.Status != ports.ScanFailed || !strings.Contains(done.Error, tc.reason) || !strings.Contains(done.Error, "start a new scan") {
+				t.Fatalf("job = %s (%q), want failed with %q", done.Status, done.Error, tc.reason)
+			}
+			if strings.Contains(done.Error, "already exists") {
+				t.Fatalf("job failed on the raw run-ID conflict: %q", done.Error)
+			}
+			if projected := f.observer.projected(); len(projected) != 1 {
+				t.Fatalf("refused resume projected the run: %v", projected)
+			}
+			if got := f.scanEvidenceLinks(); got != links {
+				t.Fatalf("refused resume sealed %d new scan evidence links", got-links)
+			}
+			if runs, err := f.runs.ListScanRuns(f.ctx, f.eng.TenantID, f.eng.ID); err != nil || len(runs) != 1 {
+				t.Fatalf("native runs = %d, err=%v; want the one sealed run", len(runs), err)
+			}
+		})
+	}
+}
+
+// interruptingAcquirer cancels a delivery during acquisition, before any evidence
+// or run exists. It takes the cancel func the delivery handed to the observer.
+type interruptingAcquirer struct {
+	*fakeAcquirer
+	observer *interruptingObserver
+}
+
+func (a *interruptingAcquirer) Acquire(ctx context.Context, request ports.AcquireRequest) (*ports.Workspace, error) {
+	a.observer.mu.Lock()
+	interrupt := a.observer.interrupt
+	a.observer.interrupt = nil
+	a.observer.mu.Unlock()
+	if interrupt != nil {
+		interrupt()
+		<-ctx.Done()
+		return nil, fmt.Errorf("acquire interrupted: %w", ctx.Err())
+	}
+	return a.fakeAcquirer.Acquire(ctx, request)
+}
+
+func TestRepositoryScanInterruptedBeforeRunCommitRerunsScan(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	f.svc.acquirer = &interruptingAcquirer{fakeAcquirer: f.acquirer, observer: f.observer}
+	job := f.start(t)
+	first := f.deliver(t, job.ID, delivery{interrupt: true})
+	if first.Status != ports.ScanRunning {
+		t.Fatalf("interrupted delivery = %s (%q), want running", first.Status, first.Error)
+	}
+	if runs, err := f.runs.ListScanRuns(f.ctx, f.eng.TenantID, f.eng.ID); err != nil || len(runs) != 0 {
+		t.Fatalf("delivery interrupted during acquisition wrote runs: %d, err=%v", len(runs), err)
+	}
+	if links := f.scanEvidenceLinks(); links != 0 {
+		t.Fatalf("delivery interrupted during acquisition sealed %d scan evidence links", links)
+	}
+	done := f.deliver(t, job.ID, delivery{})
+	if done.Status != ports.ScanSucceeded || done.Error != "" {
+		t.Fatalf("redelivered job = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	f.sealedRun(t, job.ID)
+	if links := f.scanEvidenceLinks(); links != 1 {
+		t.Fatalf("scan evidence links = %d, want 1", links)
+	}
+	if projected := f.observer.projected(); len(projected) != 1 {
+		t.Fatalf("lifecycle projections = %v, want 1", projected)
+	}
+}
+
+func TestRepositoryScanResumeKeepsNewerCachedResult(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	f.deliver(t, job.ID, delivery{interrupt: true})
+	newer := ports.ScanJob{ID: "newer-ci-import", EngagementID: f.eng.ID.String(), Kind: "ci-import", Target: "ci", Status: ports.ScanRunning, StartedAt: time.Unix(400, 0).UTC()}
+	if err := f.jobs.CreateRunning(f.ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte(`{"target":"newer-ci-import"}`)
+	if err := f.results.SaveResult(f.ctx, f.eng.ID, marker); err != nil {
+		t.Fatal(err)
+	}
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+		t.Fatalf("resumed job = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	cached, err := f.results.LatestResult(f.ctx, f.eng.ID)
+	if err != nil || string(cached) != string(marker) {
+		t.Fatalf("resume replaced the newer cached result: %s, err=%v", cached, err)
+	}
+}
+
+func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	f.deliver(t, job.ID, delivery{interrupt: true})
+	sweeper := NewService(f.engagements, nil, nil, nil, f.jobs, f.runs, nil, &sequenceIDs{}, ports.Provenance{}, fakeClock{t: time.Unix(10000, 0).UTC()}, &fakeAudit{}, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, fakeLic{}, nil)
+	sweeper.SetScanRunProvenance(f.runs, f.tx)
+	sweeper.SetRunLock(memory.NewRunLock())
+	if n, err := sweeper.SweepStaleScans(context.Background(), 5*time.Minute); n != 1 || err != nil {
+		t.Fatalf("sweep = %d, %v; want 1 reclaimed", n, err)
+	}
+	swept, err := f.jobs.GetJob(f.ctx, job.ID)
+	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedScanRun {
+		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
+	}
+}

@@ -43,6 +43,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An async repository scan resumes after an interruption that followed its native seal (#2117).**
+  A queued scan interrupted after its native scan run committed left the job running, and the
+  redelivery failed with `scan run ... already exists`, so a finished scan ended as failed. The
+  redelivery now reuses the committed run when its tenant, assessment, lane target and stored
+  hashes match the rerun, and republishes findings and the lifecycle projection without a second
+  evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
+  refused instead of resumed. It does not overwrite a newer cached result. A mismatch, such as a
+  repository that moved to another commit, fails the job with the check that failed. The sweeper
+  names this case when every redelivery is lost. Both reasons tell the operator to start a new scan.
+
 - **An imported license scan resumes after an interruption that followed its native seal (#1981).**
   A worker interrupted after the native scan run was sealed left the job running. The redelivery
   then failed with `scan run ... already exists`. The redelivery now reuses the sealed run when its
