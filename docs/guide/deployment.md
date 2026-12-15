@@ -112,7 +112,9 @@ and are not meant to be built directly.
   fails closed there.
 - **full**: the local-development image `deploy/docker-compose.full.yml` builds. Debian bookworm with
   a JDK 17, Maven, and a Gradle distribution on top of the API and CLI binaries, so
-  `synapse-cli scan --mode full` can resolve JVM dependency trees from source.
+  `synapse-cli scan --mode full` can resolve JVM dependency trees from source. See
+  [Analysis helpers in the `full` image](#analysis-helpers-in-the-full-image) for the AST, Helm and
+  Kustomize helpers it ships.
 
 ```bash
 docker build -t synapse-api:latest --target api -f deploy/Dockerfile .
@@ -132,6 +134,40 @@ difference, and it is load-bearing: JVM software composition analysis shells out
 `gradle` to resolve transitive dependency trees, so removing the toolchain removes that capability.
 When you do not need JVM-from-source SCA, build `--target api` and get the same HTTP server in a
 third of the size.
+
+### Analysis helpers in the `full` image
+
+The `full` image carries the three helpers the code-quality and IaC engines shell out to, so a scan
+inside it needs no host-mounted binaries:
+
+| Helper | Path | Version | Used for |
+|---|---|---|---|
+| `synapse-ast` | `/usr/local/bin/synapse-ast` (`SYNAPSE_AST_BIN`) | built from this repository | complexity and AST-based quality rules for Java, JavaScript and Python |
+| `helm` | `/usr/local/bin/helm` | v4.3.3 | rendering Helm charts before the Kubernetes rules run |
+| `kustomize` | `/usr/local/bin/kustomize` | v5.8.3 | rendering Kustomize overlays before the Kubernetes rules run |
+
+`synapse-ast` is cgo-linked, so the `full` image builds it in its own bookworm stage
+(`ast-build-full`) against the glibc it runs on. The `production` image keeps its separate trixie
+build. Helm and Kustomize come from the `iac-render` stage, which downloads the release archives for
+the target architecture (amd64 or arm64) and checks each against its published SHA-256 before
+unpacking it. A mismatch fails the build. `deploy/full_image_test.go` fails when a helper is
+missing, unpinned, unverified or built for a different Debian release.
+
+Which engine uses the helpers depends on how the scan runs:
+
+- **`synapse-cli` inside the image** runs as the `synapse` user and executes the helpers directly,
+  the trusted-local posture it also uses for Maven and Gradle. Run `synapse-cli doctor <path>` in the
+  container to see each helper's resolved path and version before scanning.
+- **The API server in the full Compose stack** runs with `SYNAPSE_SANDBOX_ENABLED=false`. Rendering a
+  chart or overlay executes untrusted templates, so the API leaves Helm and Kustomize rendering off
+  without a sandbox runner, even though the binaries are present. A chart is reported as not
+  rendered with the reason "helm rendering is not enabled for this scan", and an overlay falls back
+  to the raw manifests with "kustomization rendering is not enabled for this scan". Findings for the
+  inputs that were scanned are kept. The API's code-quality engine reports behavioral hotspots (AST
+  complexity and Git history) unavailable with the reason `confined_tool_runner_unavailable`. When
+  Java taint or Python tier-2 reachability is enabled, the API runs `synapse-ast` unsandboxed in this
+  dev stack and logs a warning saying so; the helper parses target source and never executes it. A host
+  with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
 
 That toolchain layer caches independently of your Go code. In the `full` stage the
 `RUN apt-get install ... && curl gradle` line is the first instruction after
