@@ -43,7 +43,7 @@ func commitConfig(t *testing.T, dir, body, msg string) string {
 	return gitOut(t, dir, "rev-parse", "HEAD")
 }
 
-// TestScanHistoryKeepsDistinctValuesAtOneLocation is the repeated-location control for #1995: different
+// TestScanHistoryKeepsDistinctValuesAtOneLocation is the repeated-location control: different
 // values written at the same path and line in different revisions are different leaks, and each must survive
 // with its own commit. Before the fix the cross-blob dedup keyed only on (rule,path,line), so the first value
 // was kept and every later value at that line vanished. The same value reintroduced later must still collapse
