@@ -223,17 +223,28 @@ func (s *Server) handleToolCall(ctx context.Context, w http.ResponseWriter, req 
 // zero total) without seeing driver errors, hosts or SQL.
 const unavailableText = "engagement data is temporarily unavailable: the read did not complete; retry later"
 
+// outcomeUnknownText is the tool error for a proposal whose commit status is uncertain. The record
+// may already be saved (for example when the audit write after the save failed), so a retry could
+// create a second proposal with a new id. It is fixed text, like unavailableText.
+const outcomeUnknownText = "the proposal outcome is unknown: it may have been recorded before the failure; check the engagement's proposals before submitting it again"
+
 // toolErrorText returns the client-facing text for a failed dispatch. Domain refusals (bad
 // arguments, an unknown record, an out-of-scope request, a conflict) carry their own message.
-// Anything else is an infrastructure failure: it is logged here and reported as unavailable.
+// Anything else is an infrastructure failure, logged here. A read-only tool reports it as a read
+// that did not complete and may be retried; any other tool reports an unknown outcome, because a
+// proposal may have committed before the failure.
 func (s *Server) toolErrorText(tool string, err error) string {
 	for _, domain := range []error{shared.ErrValidation, shared.ErrNotFound, shared.ErrForbidden, shared.ErrConflict} {
 		if errors.Is(err, domain) {
 			return err.Error()
 		}
 	}
-	s.log.Error("mcp tool read unavailable", "tool", tool, "engagement", s.engagementID.String(), "err", err)
-	return unavailableText
+	if agenttools.IsReadOnlyTool(tool) {
+		s.log.Error("mcp tool read unavailable", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+		return unavailableText
+	}
+	s.log.Error("mcp tool write outcome unknown", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+	return outcomeUnknownText
 }
 
 // toolResult builds an MCP tools/call result (a single text content block).

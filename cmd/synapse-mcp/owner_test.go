@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -59,6 +60,11 @@ func TestResolveEngagementOwner(t *testing.T) {
 			id:   eng, wantErr: shared.ErrNotFound,
 		},
 		{
+			name: "row without a recorded owner is not the default tenant's",
+			repo: &ownerFake{tenants: []shared.ID{shared.DefaultTenant}, rows: map[shared.ID]*engagement.Engagement{shared.DefaultTenant: {ID: eng, TenantID: ""}}},
+			id:   eng, wantErr: shared.ErrNotFound,
+		},
+		{
 			name: "unknown engagement fails closed",
 			repo: &ownerFake{tenants: []shared.ID{"alpha"}, rows: map[shared.ID]*engagement.Engagement{}},
 			id:   "eng-missing", wantErr: shared.ErrNotFound,
@@ -104,5 +110,24 @@ func TestResolveEngagementOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCheckLockPoolSize(t *testing.T) {
+	for _, tc := range []struct {
+		maxConns int32
+		wantErr  bool
+	}{
+		{maxConns: 1, wantErr: true},
+		{maxConns: 2},
+		{maxConns: 10},
+	} {
+		err := checkLockPoolSize(tc.maxConns)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("pool_max_conns=%d: err = %v, want error %v", tc.maxConns, err, tc.wantErr)
+		}
+		if err != nil && !strings.Contains(err.Error(), "pool_max_conns") {
+			t.Fatalf("pool_max_conns=%d: error %q does not name the setting", tc.maxConns, err)
+		}
 	}
 }

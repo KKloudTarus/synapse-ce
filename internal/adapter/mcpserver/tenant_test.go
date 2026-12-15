@@ -11,6 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/mcpserver"
 	devidence "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	dfinding "github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
@@ -200,5 +201,49 @@ func TestMCPDistinguishesEmptyFromUnavailableReads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// committedThenAuditFails models the analysis service when the proposal row is saved and the audit
+// write after it fails: the record exists, yet the call returns an infrastructure error.
+type committedThenAuditFails struct {
+	mu    sync.Mutex
+	saved int
+}
+
+func (p *committedThenAuditFails) Propose(_ context.Context, _ string, _ shared.ID, _ judgment.Capability, _ judgment.SubjectKind, _ shared.ID, _ judgment.Claim) (judgment.Judgment, error) {
+	p.mu.Lock()
+	p.saved++
+	p.mu.Unlock()
+	return judgment.Judgment{}, errors.New("audit judgment proposal: dial tcp 10.0.0.1:5432: connection reset by peer")
+}
+
+// A proposal that may have committed must not be described as a read to retry: a retry could
+// create a second judgment with a new id. The client gets a fixed outcome-unknown text instead.
+func TestMCPWriteWithUncertainCommitReportsUnknownOutcome(t *testing.T) {
+	store := &tenantScopedStore{}
+	cat, err := agenttools.New(store, tenantScopedEvidence{store}, nil, noAudit{}, idgen.SystemClock{}, idgen.RandomID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposer := &committedThenAuditFails{}
+	cat.EnableJudgments(proposer)
+	srv, err := mcpserver.New(cat, "eng-1", "secret-token", "test", nil, mcpserver.WithTenant("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := `{"subject_id":"f-1","verdict":"refuted","driver":"input_sanitized","confidence":80}`
+	_, out := rpc(t, srv.Handler(), "secret-token", toolCall("propose_critique", args))
+	text, isErr := toolText(t, out)
+	if !isErr || !strings.Contains(text, "outcome is unknown") {
+		t.Fatalf("isError=%v text=%q, want an outcome-unknown tool error", isErr, text)
+	}
+	for _, forbidden := range []string{"retry later", "temporarily unavailable", "10.0.0.1", "dial tcp", "audit judgment proposal"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("tool error contains %q: %q", forbidden, text)
+		}
+	}
+	if proposer.saved != 1 {
+		t.Fatalf("proposer called %d times, want 1", proposer.saved)
 	}
 }

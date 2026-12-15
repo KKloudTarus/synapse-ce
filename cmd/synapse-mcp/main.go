@@ -81,6 +81,13 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
+		// openPostgres already refused a role that bypasses RLS and, without auto-migration, a
+		// database whose migrations are not current. The singleton lock below pins one connection
+		// of this pool for the life of the process, so a one-slot pool cannot serve the owner lookup.
+		if err := checkLockPoolSize(pool.Config().MaxConns); err != nil {
+			log.Error("database pool too small for synapse-mcp", "err", err)
+			os.Exit(1)
+		}
 		lockConn, ok, lerr := postgres.AcquireSingletonLock(startup, pool, "mcp")
 		if lerr != nil {
 			log.Error("mcp single-instance lock check failed", "err", lerr)

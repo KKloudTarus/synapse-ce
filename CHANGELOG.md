@@ -161,7 +161,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   now looks up the tenant recorded on `SYNAPSE_MCP_ENGAGEMENT_ID` and binds it to every tool call; an
   engagement no tenant owns stops startup. A read the store cannot complete returns a fixed "temporarily
   unavailable" tool error with no driver, host or SQL detail, and an engagement with no records still returns
-  a successful empty list. Evidence stays metadata only, and the server still only reads and proposes.
+  a successful empty list. A proposal whose commit status is uncertain returns a fixed "outcome is unknown"
+  error instead of retry advice, so a client does not record it twice. Startup refuses a pool with fewer than
+  two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
+  still only reads and proposes.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
