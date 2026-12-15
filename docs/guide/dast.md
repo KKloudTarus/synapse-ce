@@ -90,11 +90,18 @@ the phase reports `crawl_incomplete`.
 
 Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
 the sealed record id, the phase, `complete` or `incomplete`, the reason, and the active phase's
-request, insertion-point, skipped and proof counts. A passive phase appears only when its proof set
-was sealed, which happens after a complete crawl. A record that cannot be decoded shows as
+request, insertion-point, skipped and proof counts. A complete passive phase appears with its proof
+count. A passive crawl that stops early makes no claim, but the approver seals a
+`dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
+`context_cancelled`, `authentication_failed`, `request_not_authorized`, `request_failed`,
+`session_lost`), the number of requests the crawl issued, and the number of discovered requests it
+did not issue. The report shows that phase as `incomplete` with those counts, so a stopped scan reads
+differently from one that never ran. A record that cannot be decoded shows as
 `unreadable` and never as `complete`. That covers an active record whose proof list is missing or
-null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. A stored reason outside the list above, `context_cancelled`
-and `active_phase_missing` prints as `unrecognized`. A report lists the newest 50 records and counts the older ones.
+null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. An
+active-phase reason outside the active list above, `context_cancelled` and `active_phase_missing`
+prints as `unrecognized`, and so does a passive reason outside the passive list. A report lists the
+newest 50 records and counts the older ones.
 
 ## Running a scan
 

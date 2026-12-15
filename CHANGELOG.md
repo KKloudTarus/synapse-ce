@@ -56,6 +56,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A passive DAST crawl that stops early is recorded (#2089).** When a crawl stopped at its page or
+  request limit, the wall clock, a lost session or a refused request, the passive phase rightly made
+  no claim, but it also sealed nothing. A report could not tell that scan from one that never ran.
+  The approver now seals a `dast_passive_incomplete` record with the stop reason from a closed set and
+  the request and skipped counts, with no response content and no judgment. Reports show it as an
+  incomplete passive phase. Complete crawls are unchanged.
+
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in
   evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
