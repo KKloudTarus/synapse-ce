@@ -417,6 +417,49 @@ describe('ResponseOps', () => {
       expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
     })
 
+    it('ignores an older failed read after a newer incomplete read settles first', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'confirmed', generation: 3, pendingVerification: pending, verificationKnown: true })
+      render(<ResponseOps />)
+      expect(await screen.findByText('Response dispatch halted (generation 3)')).toBeInTheDocument()
+
+      let rejectOld: (e: Error) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectOld = reject }) as never)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce(partial)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      expect(await screen.findByText('Response dispatch halted (last confirmed generation 3)')).toBeInTheDocument()
+      expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
+
+      await act(async () => { rejectOld(new Error('old read')) })
+      expect(screen.queryByText(/old read/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Response halt state unavailable/)).not.toBeInTheDocument()
+      expect(screen.getByText('Response dispatch halted (last confirmed generation 3)')).toBeInTheDocument()
+      expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
+    })
+
+    it('replaces an older failed read with a newer incomplete read that settles after it', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'confirmed', generation: 3, pendingVerification: pending, verificationKnown: true })
+      render(<ResponseOps />)
+      expect(await screen.findByText('Response dispatch halted (generation 3)')).toBeInTheDocument()
+
+      let rejectOld: (e: Error) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectOld = reject }) as never)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      let resolveNew: (v: unknown) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValueOnce(new Promise((resolve) => { resolveNew = resolve }) as never)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+
+      await act(async () => { rejectOld(new Error('old read')) })
+      expect(await screen.findByText(/Response halt state unavailable: old read/)).toBeInTheDocument()
+
+      await act(async () => { resolveNew(partial) })
+      expect(screen.queryByText(/old read/)).not.toBeInTheDocument()
+      expect(screen.getByText('Response dispatch halted (last confirmed generation 3)')).toBeInTheDocument()
+      expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
+    })
+
     /** Holds the halt response so a test can settle it after other reads. The ledger stays empty, so polling never runs. */
     function deferHalt() {
       let settle: (v: unknown) => void = () => {}

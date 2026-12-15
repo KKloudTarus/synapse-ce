@@ -153,8 +153,9 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
   // Every status read and every halt request takes a start ticket before it is sent. A result
   // replaces the view on screen only when `newerHaltView` says so, so a halt response that arrives
   // after a newer refresh cannot roll the header back. An error shows only when no request that
-  // started later has produced a view, and a view clears only errors from requests that started
-  // earlier. Unmounting drops every late result.
+  // started later has returned a result, including an incomplete one that did not replace the view,
+  // and a view clears only errors from requests that started earlier. Unmounting drops every late
+  // result.
   const started = useRef(0)
   const shown = useRef<StartedHaltView | undefined>(undefined)
   const errorStarted = useRef(0)
@@ -177,7 +178,10 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
   }, [])
   const fail = useCallback((message: string, ticket: number) => {
     if (!live.current) return
-    if (shown.current !== undefined && shown.current.started > ticket) return
+    // `newest` holds the latest fulfilled read by start order, whether or not it replaced the view.
+    // A rejection older than it is stale: it would hide both the last confirmed state and the
+    // newer incomplete-read warning.
+    if (newest.current.started > ticket) return
     if (errorStarted.current > ticket) return
     errorStarted.current = ticket
     setStatusError(message)
