@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -51,6 +52,12 @@ func pnpmField(node *yaml.Node, name string) *yaml.Node {
 	return nil
 }
 
+// pnpmLegacyPeerVersion matches the version that opens a legacy v5 peer suffix
+// (1.0.0_react@17.0.2): a full major.minor.patch with optional prerelease and
+// build. A package name that starts with a digit and holds an underscore
+// (3d_tool) does not match, so its package ID still resolves as an alias.
+var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+
 // A resolved value is a version or the real package ID behind an alias.
 // Only the part before the first peer group can identify an alias. A v6 lock
 // writes the aliased package ID with a leading slash (/ms@2.1.3); the slash is
@@ -65,7 +72,7 @@ func pnpmDepKey(name, value string) string {
 	}
 	if i := strings.LastIndexByte(bare, '@'); i > 0 {
 		// A legacy v5 version_peer@version must not be mistaken for an alias.
-		if prefix, _, ok := strings.Cut(bare, "_"); ok && sbom.IsResolvedVersion(prefix) {
+		if prefix, _, ok := strings.Cut(bare, "_"); ok && pnpmLegacyPeerVersion.MatchString(prefix) {
 			return ""
 		}
 		name, value = bare[:i], value[i+1:]

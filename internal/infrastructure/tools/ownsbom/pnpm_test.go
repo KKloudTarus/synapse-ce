@@ -371,3 +371,23 @@ snapshots:
 		t.Errorf("a v5 _peer value must be dropped (no wrong edge), got %+v", deps)
 	}
 }
+
+// The legacy v5 peer check matches a full version before the underscore, so a package ID whose name
+// starts with a digit and holds an underscore still resolves as an alias.
+func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{name: "alias", value: "/ms@1.0.0", want: "ms@1.0.0"},
+		{name: "alias", value: "/3d_tool@1.0.0", want: "3d_tool@1.0.0"},
+		{name: "alias", value: "3d_tool@1.0.0", want: "3d_tool@1.0.0"},
+		{name: "alias", value: "/@scope/3d_tool@1.0.0", want: "@scope/3d_tool@1.0.0"},
+		{name: "thing", value: "1.0.0_react@18.2.0", want: ""},
+		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: ""},
+		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},
+	} {
+		if got := pnpmDepKey(tc.name, tc.value); got != tc.want {
+			t.Errorf("pnpmDepKey(%q, %q) = %q, want %q", tc.name, tc.value, got, tc.want)
+		}
+	}
+}
