@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
+  The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
+  embedded copy of a third-party utility, tied the package to an unrelated namespace and made it look
+  reachable whenever source used that namespace. A namespace now counts only when a public top-level
+  type, or a public or protected nested type whose whole enclosing chain is visible, declares it. An
+  assembly that references or defines `System.Runtime.CompilerServices.InternalsVisibleToAttribute`
+  by exact name keeps its nonpublic namespaces, because the scanned project may be a friend assembly. Missing or inconsistent nesting metadata makes the reading
+  incomplete, so the package is never concluded unreachable from it.
 - **OSV fix suggestions honor `limit` events (#2037).** When the OSV source checked a fixed-version
   candidate, it rebuilt the advisory ranges without their `limit` events. A range capped by a limit
   then read as open, so a real fix at or past the cap counted as still affected and was rejected, and
