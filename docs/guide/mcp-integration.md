@@ -24,6 +24,12 @@ export SYNAPSE_MCP_ENGAGEMENT_ID="eng_..."
 The session is engagement-locked at construction. A client cannot select or reach another engagement's
 data, because the engagement is not a request parameter.
 
+With `SYNAPSE_DB_DSN` set, the server reads the API's PostgreSQL database and needs the same runtime role
+as the API: `NOSUPERUSER NOBYPASSRLS`, not the owner of any table, and without `CREATE` on the database or
+the `public` schema. Finding and evidence reads filter by engagement and rely on row level security for the
+tenant boundary, so startup exits with `the mcp DB role cannot enforce row level security` for any other
+role. See [the runtime database role](deployment.md#the-runtime-database-role-must-be-non-superuser).
+
 ## Protocol surface
 
 The server implements three methods: `initialize`, `tools/list`, and `tools/call`. `tools/list` returns the

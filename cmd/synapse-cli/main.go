@@ -57,7 +57,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/githistory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gomodgraph"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gradleresolve"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/grype"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ignorefile"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jarchecksum"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jarhash"
@@ -76,7 +75,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/npmresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/nvd"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ospkg"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/osv"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownadvisory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/qualityprofile"
@@ -564,9 +562,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		codequality.WithTestScopedSmells(includeTestSmells),
 		codequality.WithCoupling(coupling.New(jsimports.New())),
 	)
-	qualityReport, err := svc.BuildReport(context.Background(), dir)
-	if err != nil {
-		return fmt.Errorf("quality: %w", err)
+	qualityReport, analysisErr := svc.BuildReport(context.Background(), dir)
+	if analysisErr != nil && len(qualityReport.ASTCoverage) == 0 {
+		return fmt.Errorf("quality: %w", analysisErr)
 	}
 	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
 		return fmt.Errorf("quality: %w", err)
@@ -578,7 +576,11 @@ func runQualityTo(w io.Writer, args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), exportuc.SARIFOptions{RuleMeta: ruleMeta})
+		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta}
+		if len(qualityReport.ASTCoverage) > 0 {
+			opts.RunProperties = map[string]any{"synapse.astCoverage": qualityReport.ASTCoverage}
+		}
+		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), opts)
 		if merr != nil {
 			return fmt.Errorf("encode sarif: %w", merr)
 		}
@@ -593,6 +595,13 @@ func runQualityTo(w io.Writer, args []string) error {
 		var rep bytes.Buffer
 		fmt.Fprintf(&rep, "\nSynapse code quality – %s\n", dir)
 		fmt.Fprintf(&rep, "  findings: %d (quality: %d, reliability: %d, sast: %d)\n", len(findings), byKind[finding.KindQuality], byKind[finding.KindReliability], byKind[finding.KindSAST])
+		for _, outcome := range qualityReport.ASTCoverage {
+			fmt.Fprintf(&rep, "  AST %s: %s", outcome.Dimension, outcome.Status)
+			if outcome.Reason != "" {
+				fmt.Fprintf(&rep, " (%s)", outcome.Reason)
+			}
+			fmt.Fprintln(&rep)
+		}
 		if qualityReport.Coupling != nil {
 			if ce, ok := qualityReport.Coupling.MaxEfferent(); ok {
 				instability, instabilityOK := qualityReport.Coupling.MaxInstability()
@@ -616,6 +625,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		}
 	}
 
+	if analysisErr != nil {
+		return fmt.Errorf("quality: %w", analysisErr)
+	}
 	// Gate LAST, on purpose: the report above is already out, so a non-zero exit never costs the caller
 	// the findings it is exiting over.
 	if failOn != "" {
@@ -1655,30 +1667,13 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// policy allows it) plus the owned advisory store, which is the primary source; Grype is NOT in the
 	// default and joins only when an operator lists it explicitly
 	// (SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store) as a distro cross-check.
-	var osvSrc ports.DetectionSource
-	if egress.OSV {
-		prov.VulnDBSource = "osv.dev"
-		osvSrc = osv.New(cfg.OSVBaseURL, nil)
-	}
-	// advisory-store is Synapse's OWNED matcher over its own advisory corpus; it is available when a
-	// populated Postgres corpus is configured (SYNAPSE_DB_DSN, synced via `synapse-cli sync-advisories`).
-	// Without it the candidate stays nil and a request for it is skipped, so an owned-only scan needs
-	// the corpus present. This is what lets the CLI run first-party (SYNAPSE_DETECTION_SOURCES=advisory-store).
-	var advStore ports.DetectionSource
-	if cfg.DBDSN != "" {
-		pool, perr := postgres.Connect(ctx, cfg.DBDSN)
-		if perr != nil {
-			return fmt.Errorf("connect owned advisory store: %w", perr)
-		}
-		advStore = ownadvisory.New(postgres.NewAdvisoryRepository(pool))
-	}
-	detectionSources, detErr := scacompose.ResolveDetectionSources(cfg, scacompose.DetectionCandidates{
-		Grype:         grype.New(cfg.GrypeBin, cfg.GrypeDBDir),
-		OSV:           osvSrc,
-		AdvisoryStore: advStore,
-	}, nil)
+	// --mode licenses matches nothing, so it builds no source and needs no advisory database.
+	detectionSources, detErr := resolveCLIDetectionSources(ctx, cfg, mode, egress.OSV, defaultDetectionDeps())
 	if detErr != nil {
-		return fmt.Errorf("resolve detection sources: %w", detErr)
+		return detErr
+	}
+	if egress.OSV && modeMatchesVulnerabilities(mode) {
+		prov.VulnDBSource = "osv.dev"
 	}
 	if egress.offline() {
 		// Make the reduced-coverage mode visible: the operator chose lower recall for no egress. Leaving
