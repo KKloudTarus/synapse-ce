@@ -121,6 +121,21 @@ different configuration digest and is refused. Credentials are vault references;
 The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
 proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
 
+`active.requests` is every request the phase sent. `active.accounting` splits it:
+`preparation_requests` are the unmodified baselines, one per request shape, sent before the helper
+knows whether any selected check applies; `check_requests` are the checks' own exchanges, including
+the repeated baseline of `sqli-boolean`. Every discovered insertion point lands in one class:
+`points_checked` received a check exchange, `points_not_applicable` had no selected check that
+applies to it, `points_already_confirmed` had only checks already confirmed on that request shape,
+and `points_not_reached` had a pending check that sent nothing because the phase stopped or a budget
+ran out. A point that cost only its baseline is never counted as checked.
+
+`active.activity` is the projection a reader should use. Its `status` is `recorded` when the
+accounting adds up to `requests` and `insertion_points`, and `unknown` otherwise, with `reason`
+`not_recorded` for a run sealed before accounting existed and `inconsistent` for one whose counts do
+not reconcile. An unknown record keeps its request count and carries no accounting, so it earns no
+check credit. The sealed `dast_active_proofs` evidence holds the same fields.
+
 ## Governance
 
 Each guard below is enforced in code and covered by a test.

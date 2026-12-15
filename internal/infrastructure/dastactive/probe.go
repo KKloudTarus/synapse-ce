@@ -152,6 +152,10 @@ type prober struct {
 	confirmed map[string]bool
 	proofs    []ports.DASTActiveProof
 	stop      error
+
+	// prepRequests and checkRequests split requests by role: an unmodified baseline is shared
+	// preparation, everything else is a check's own exchange.
+	prepRequests, checkRequests int
 }
 
 // Run executes the selected checks over the points. It returns a partial outcome, never an error,
@@ -187,6 +191,7 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 		baselines: map[string]*observed{}, repeats: map[string]*observed{}, confirmed: map[string]bool{}}
 	outcome := ports.DASTActiveOutcome{InsertionPoints: len(discovery.Points), Skipped: discovery.Skipped}
 	tested := 0
+	var accounting dastcheck.ActiveAccounting
 	group := ""
 	for _, point := range discovery.Points {
 		if p.stop != nil || len(p.proofs) >= ports.MaxDASTActiveFindings {
@@ -199,11 +204,23 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 			clear(p.baselines)
 			clear(p.repeats)
 		}
-		p.probePoint(point)
+		switch p.probePoint(point) {
+		case pointChecked:
+			accounting.PointsChecked++
+		case pointNotApplicable:
+			accounting.PointsNotApplicable++
+		case pointAlreadyConfirmed:
+			accounting.PointsAlreadyConfirmed++
+		default:
+			accounting.PointsNotReached++
+		}
 		tested++
 	}
 	outcome.Skipped += len(discovery.Points) - tested
 	outcome.Requests = p.requests
+	accounting.PointsNotReached += len(discovery.Points) - tested
+	accounting.PreparationRequests, accounting.CheckRequests = p.prepRequests, p.checkRequests
+	outcome.Accounting = &accounting
 	outcome.Proofs = p.proofs
 	if outcome.Proofs == nil {
 		outcome.Proofs = []ports.DASTActiveProof{}
@@ -226,7 +243,47 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 	return outcome, nil
 }
 
-func (p *prober) probePoint(point Point) {
+// pointClass is what happened to one insertion point. It is accounting only: computing it
+// sends nothing and does not change which requests the phase sends.
+type pointClass int
+
+const (
+	pointNotReached pointClass = iota
+	pointChecked
+	pointNotApplicable
+	pointAlreadyConfirmed
+)
+
+func (p *prober) probePoint(point Point) pointClass {
+	applicable, pending := false, false
+	for _, check := range orderedChecks {
+		if !slices.Contains(p.plan.CheckIDs, check.id) || !check.applies(point) {
+			continue
+		}
+		applicable = true
+		if !p.confirmed[check.id+"|"+point.endpointKey()] {
+			pending = true
+		}
+	}
+	class := pointNotReached
+	switch {
+	case !applicable:
+		class = pointNotApplicable
+	case !pending:
+		class = pointAlreadyConfirmed
+	}
+	before := p.checkRequests
+	p.runChecks(point)
+	if class == pointNotReached && p.checkRequests > before {
+		class = pointChecked
+	}
+	return class
+}
+
+// runChecks sends the baseline, then every selected check that applies to point. The baseline
+// goes out before applicability is known, so a point no check applies to still costs one
+// shared preparation request; accounting records that instead of crediting a check.
+func (p *prober) runChecks(point Point) {
 	baseline, err := p.baseline(point)
 	if err != nil {
 		return
@@ -314,6 +371,11 @@ func (p *prober) fire(point Point, value, role string, countParam bool) (*observ
 		return nil, ErrOutOfScope
 	}
 	p.requests++
+	if role == RoleBaseline {
+		p.prepRequests++
+	} else {
+		p.checkRequests++
+	}
 	if countParam {
 		p.paramUsed[point.key()]++
 	}
