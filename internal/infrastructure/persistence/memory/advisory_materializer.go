@@ -692,8 +692,12 @@ func (m *AdvisoryMaterializer) GetCanonicalAtRevision(_ context.Context, id stri
 	defer m.mu.Unlock()
 	id = strings.ToUpper(strings.TrimSpace(id))
 	// A stored (id, revision) pair names that canonical's own history, including a canonical later
-	// retired into a successor that now owns the id as an alias.
-	if revisions := m.revisions[id]; revision > 0 && revision <= int64(len(revisions)) {
+	// retired into a successor that now owns the id as an alias. An id with history of its own never
+	// falls through to the alias: a revision it never had is absent, not the successor's revision.
+	if revisions := m.revisions[id]; len(revisions) > 0 {
+		if revision <= 0 || revision > int64(len(revisions)) {
+			return advisory.Canonical{}, fmt.Errorf("advisory %s revision %d: %w", id, revision, shared.ErrNotFound)
+		}
 		return revisions[revision-1].canonical, nil
 	}
 	if canonicalID, ok := m.aliases[id]; ok {

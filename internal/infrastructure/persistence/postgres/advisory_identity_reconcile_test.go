@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 // TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the #1990
@@ -114,6 +115,27 @@ func TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent(t *testing
 				original, err := materializer.GetCanonicalAtRevision(ctx, ghsaA, 1)
 				if err != nil || original.Advisory.ID != ghsaA || original.Status != advisory.StatusActive {
 					t.Fatalf("the original revision must stay readable by its own id: %+v, %v", original, err)
+				}
+				// Two updates give the successor a third revision while the retired id keeps two of its own.
+				for _, fixed := range []string{"2.2.0", "2.3.0"} {
+					if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaB, []string{cve1, ghsaA}, "2.0.0", fixed)}); err != nil {
+						t.Fatalf("update successor to %s: %v", fixed, err)
+					}
+				}
+				successorRevision, err := materializer.CurrentRevision(ctx, cve1)
+				if err != nil || successorRevision < 3 {
+					t.Fatalf("successor revision = %d, %v; want at least 3", successorRevision, err)
+				}
+				// A revision the retired id never had is absent, even though the successor has that number.
+				for _, revision := range []int64{0, 3, successorRevision} {
+					if got, err := materializer.GetCanonicalAtRevision(ctx, ghsaA, revision); !errors.Is(err, shared.ErrNotFound) {
+						t.Fatalf("retired id revision %d = %+v, %v; want not found", revision, got.Advisory.ID, err)
+					}
+				}
+				// An alias with no history of its own still resolves to the successor's revision.
+				aliased, err := materializer.GetCanonicalAtRevision(ctx, ghsaB, 3)
+				if err != nil || aliased.Advisory.ID != cve1 {
+					t.Fatalf("alias without history at revision 3 = %+v, %v; want the successor", aliased.Advisory.ID, err)
 				}
 			} else if retirements != 0 {
 				t.Fatalf("no canonical needed retiring in this order, got %d", retirements)

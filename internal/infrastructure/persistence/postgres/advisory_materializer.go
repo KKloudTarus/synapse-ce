@@ -1377,12 +1377,20 @@ func (r *AdvisoryMaterializer) GetCanonicalAtRevision(ctx context.Context, id st
 	id = strings.ToUpper(strings.TrimSpace(id))
 	// A stored (id, revision) pair names that canonical's own history first, including a canonical later
 	// retired into a successor that now owns the id as an alias. Only an id with no history of its own
-	// resolves through the alias table.
+	// resolves through the alias table: a revision a historical id never had is absent, not the
+	// successor's revision with the same number.
 	var payload []byte
 	if err := r.pool.QueryRow(ctx, `SELECT data FROM advisory_revisions WHERE advisory_id=$1 AND revision=$2`, id, revision).Scan(&payload); err == nil {
 		return decodeCanonical(payload)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return advisory.Canonical{}, fmt.Errorf("load canonical advisory revision: %w", err)
+	}
+	var ownHistory bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM advisory_revisions WHERE advisory_id=$1)`, id).Scan(&ownHistory); err != nil {
+		return advisory.Canonical{}, fmt.Errorf("check advisory revision history: %w", err)
+	}
+	if ownHistory {
+		return advisory.Canonical{}, fmt.Errorf("advisory %s revision %d: %w", id, revision, shared.ErrNotFound)
 	}
 	var canonicalID string
 	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, id).Scan(&canonicalID); err != nil {

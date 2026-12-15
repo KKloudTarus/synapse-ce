@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 // identityFixture is a sanitized version of the conflicting npm input from #1990: three source records for
@@ -180,6 +181,28 @@ func TestMaterializerRetiresRekeyedCanonical(t *testing.T) {
 	resolved, err := m.GetCanonical(ctx, "GHSA-AAAA-AAAA-AAAA")
 	if err != nil || resolved.Advisory.ID != "CVE-2099-0001" {
 		t.Fatalf("the retired id must resolve to its successor: %+v, %v", resolved, err)
+	}
+
+	// Two updates give the successor a third revision while the retired id keeps two of its own.
+	for _, fixed := range []string{"2.2.0", "2.3.0"} {
+		if _, err := m.Materialize(ctx, []advisory.ObservationRecord{identityRecord("GHSA-BBBB-BBBB-BBBB", []string{"CVE-2099-0001", "GHSA-AAAA-AAAA-AAAA"}, "2.0.0", fixed)}); err != nil {
+			t.Fatalf("update successor to %s: %v", fixed, err)
+		}
+	}
+	successorRevision, err := m.CurrentRevision(ctx, "CVE-2099-0001")
+	if err != nil || successorRevision < 3 {
+		t.Fatalf("successor revision = %d, %v; want at least 3", successorRevision, err)
+	}
+	// A revision the retired id never had is absent, even though the successor has that number.
+	for _, revision := range []int64{0, 3, successorRevision} {
+		if got, err := m.GetCanonicalAtRevision(ctx, "GHSA-AAAA-AAAA-AAAA", revision); !errors.Is(err, shared.ErrNotFound) {
+			t.Fatalf("retired id revision %d = %+v, %v; want not found", revision, got.Advisory.ID, err)
+		}
+	}
+	// An alias with no history of its own still resolves to the successor's revision.
+	aliased, err := m.GetCanonicalAtRevision(ctx, "GHSA-BBBB-BBBB-BBBB", 3)
+	if err != nil || aliased.Advisory.ID != "CVE-2099-0001" {
+		t.Fatalf("alias without history at revision 3 = %+v, %v; want the successor", aliased.Advisory.ID, err)
 	}
 }
 
