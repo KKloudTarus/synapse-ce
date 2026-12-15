@@ -56,6 +56,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   batch reads as 2 there and as 20 in a window that also holds a survivor. The loss counts each event once
   when a batch straddles the hot cutoff across sweeps, when two sweeps of a tenant overlap, and when a
   batch is redelivered during a sweep: the sweep holds a per-tenant lock that ingest takes shared. A
+  survivor that expires in the sweep that first thins its batch is still counted as kept, so the totals do
+  not depend on whether a sweep ran between the survivor's promotion and its expiry. A
   redelivered batch does not bring back an event the sweep already deleted, and a longer accepted prefix
   of a batch still stores the events the store never held. Migration 0292 admits the `sampled`
   disposition in `telemetry_losses` and adds `dropped_idx`, the batch indexes each sweep deleted, and

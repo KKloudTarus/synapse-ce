@@ -315,7 +315,9 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 // The counts follow each event once. A batch that straddles hotCut is thinned over several sweeps, and a
 // survivor can turn warm in a sweep that drops nothing from its batch. In recorded, a batch with drops in
 // this sweep adds its drops and its entering survivors; when the batch has no loss yet, it also adds the
-// survivors that turned warm in earlier sweeps, which no loss counted. In extended, a batch that already
+// survivors that turned warm in earlier sweeps, which no loss counted. already_warm includes survivors past
+// warmCut: RetentionSweep expires them only after this statement, so the totals do not depend on whether a
+// sweep ran between a survivor's promotion and its expiry. In extended, a batch that already
 // has a loss and only gains survivors in this sweep adds them, so a later drop does not leave them out.
 //
 // dropped_idx accumulates the indexes each sweep deleted, so ingest can refuse a redelivered copy of a
@@ -356,7 +358,7 @@ already_warm AS (
     SELECT e.host_id, e.class, e.seq, count(*) AS kept_count
     FROM telemetry_events e
     JOIN thinned t ON t.host_id = e.host_id AND t.class = e.class AND t.seq = e.seq
-    WHERE e.tenant_id = $3 AND e.observed_at > $2 AND e.tier = 'warm'
+    WHERE e.tenant_id = $3 AND e.tier = 'warm'
       AND NOT EXISTS (SELECT 1 FROM recorded_before r
                       WHERE r.host_id = e.host_id AND r.class = e.class AND r.seq = e.seq)
     GROUP BY e.host_id, e.class, e.seq
@@ -405,14 +407,9 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		if _, err := tx.Exec(ctx, telemetrySweepLockSQL, tenant.String()); err != nil {
 			return fmt.Errorf("lock telemetry sweep: %w", err)
 		}
-		// Expire past-warm rows.
-		ct, err := tx.Exec(ctx, `DELETE FROM telemetry_events WHERE observed_at <= $1`, warmCut)
-		if err != nil {
-			return fmt.Errorf("expire telemetry: %w", err)
-		}
-		rep.Expired = ct.RowsAffected()
 		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution), and record
-		// each thinned batch as a Sampled loss spanning its dropped events...
+		// each thinned batch as a Sampled loss spanning its dropped events. This runs before the expiry, so
+		// a batch's first loss still counts the warm survivors that expire in this sweep...
 		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason).Scan(&rep.WarmDownsampled); err != nil {
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}
@@ -425,6 +422,13 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 			WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut, tenant.String()); err != nil {
 			return fmt.Errorf("mark warm: %w", err)
 		}
+		// Expire past-warm rows last. The statements above touch only rows newer than warmCut, apart from
+		// counting the expiring warm survivors, so the order changes no other count.
+		ct, err := tx.Exec(ctx, `DELETE FROM telemetry_events WHERE observed_at <= $1`, warmCut)
+		if err != nil {
+			return fmt.Errorf("expire telemetry: %w", err)
+		}
+		rep.Expired = ct.RowsAffected()
 		return nil
 	})
 	if err != nil {

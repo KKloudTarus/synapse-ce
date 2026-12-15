@@ -258,3 +258,55 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 	}
 	wantLoss("sweep after the longer prefix", "host-prefix", 2, 4, 2, 2)
 }
+
+// TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence: with 1h hot and 2h warm retention, a two-event batch
+// at t and t+1s ends with the same Sampled loss whether the sweeps run at t+1h and t+2h, or also at t+1h+1s.
+// Event 0 turns warm at t+1h and expires at t+2h; in the first schedule event 1 is dropped in that same
+// sweep, so the batch's first loss must still count event 0 as kept.
+func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	dropped := t0.Add(time.Second)
+	for _, tc := range []struct {
+		name   string
+		sweeps []time.Duration
+	}{
+		{"promotion and expiry sweeps", []time.Duration{time.Hour, 2 * time.Hour}},
+		{"with an intermediate sweep", []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewTelemetryStore(time.Hour, 2*time.Hour)
+			tenant := shared.ID("tenant-warm-cadence")
+			ctx := shared.WithTenant(context.Background(), tenant)
+			host := shared.ID("host-cadence")
+			batch := ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
+				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
+				Events: []detection.Event{warmTestEvent(host, "p", t0), warmTestEvent(host, "p", dropped)}}
+			if err := store.Ingest(ctx, batch); err != nil {
+				t.Fatalf("ingest: %v", err)
+			}
+			for _, d := range tc.sweeps {
+				if _, err := store.RetentionSweep(ctx, t0.Add(d)); err != nil {
+					t.Fatalf("sweep at t+%s: %v", d, err)
+				}
+			}
+			res, err := store.Query(ctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess,
+				Since: t0.Add(-time.Hour), Until: t0.Add(3 * time.Hour)})
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if len(res.Events) != 0 {
+				t.Errorf("%d events stored, want 0", len(res.Events))
+			}
+			if len(res.Losses) != 1 {
+				t.Fatalf("losses = %+v, want one sampled loss", res.Losses)
+			}
+			l := res.Losses[0]
+			if l.Disposition != telemetry.Sampled || l.ObservedCount != 2 || l.KeptCount != 1 || l.DroppedCount != 1 {
+				t.Errorf("loss = %+v, want sampled 2/1/1", l)
+			}
+			if !l.FromAt.Equal(dropped) || !l.ToAt.Equal(dropped) {
+				t.Errorf("loss span = %s..%s, want the dropped event at %s", l.FromAt, l.ToAt, dropped)
+			}
+		})
+	}
+}

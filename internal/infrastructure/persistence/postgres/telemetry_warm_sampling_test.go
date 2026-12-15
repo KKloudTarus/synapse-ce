@@ -458,3 +458,83 @@ func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
 	wantLoss("sweep after the raced redelivery", "host-redelivery", 1, 2, 1, 1)
 	wantLoss("overlapping sweeps after later sweeps", "host-overlap", 1, 2, 1, 1)
 }
+
+// TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence pins the Postgres tier to the memory twin: with 1h hot
+// and 2h warm retention, a two-event batch at t and t+1s ends with the same Sampled loss whether the sweeps
+// run at t+1h and t+2h, or also at t+1h+1s. Event 0 turns warm at t+1h and expires at t+2h; in the first
+// schedule event 1 is dropped in that same sweep, so the batch's first loss must still count event 0 as kept.
+// Each schedule runs in its own tenant, because a sweep covers every batch of its tenant.
+func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	t0 := time.Now().UTC().Truncate(time.Second).Add(-150 * time.Minute)
+	dropped := t0.Add(time.Second)
+	repo := NewTelemetryRepository(pool, time.Hour, 2*time.Hour)
+	for _, tc := range []struct {
+		name   string
+		sweeps []time.Duration
+	}{
+		{"promotion and expiry sweeps", []time.Duration{time.Hour, 2 * time.Hour}},
+		{"with an intermediate sweep", []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := shared.ID("tel-warm-cadence-" + randHex(t))
+			if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant.String()); err != nil {
+				t.Fatalf("seed tenant: %v", err)
+			}
+			t.Cleanup(func() {
+				bg := context.Background()
+				_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
+				_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
+				_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
+			})
+			tctx := shared.WithTenant(ctx, tenant)
+			host := shared.ID("host-cadence")
+			event := func(at time.Time, pid int) detection.Event {
+				return detection.Event{Class: detection.ClassProcess, At: at, Host: host,
+					Process: &detection.ProcessEvent{PID: pid, Comm: "p", Path: "/usr/bin/p"}}
+			}
+			batch := ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
+				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
+				Events: []detection.Event{event(t0, 1), event(dropped, 2)}}
+			if err := repo.Ingest(tctx, batch); err != nil {
+				t.Fatalf("ingest: %v", err)
+			}
+			for _, d := range tc.sweeps {
+				if _, err := repo.RetentionSweep(tctx, t0.Add(d)); err != nil {
+					t.Fatalf("sweep at t+%s: %v", d, err)
+				}
+			}
+			res, err := repo.Query(tctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess,
+				Since: t0.Add(-time.Hour), Until: t0.Add(3 * time.Hour)})
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if len(res.Events) != 0 {
+				t.Errorf("%d events stored, want 0", len(res.Events))
+			}
+			if len(res.Losses) != 1 {
+				t.Fatalf("losses = %+v, want one sampled loss", res.Losses)
+			}
+			l := res.Losses[0]
+			if l.Disposition != telemetry.Sampled || l.ObservedCount != 2 || l.KeptCount != 1 || l.DroppedCount != 1 {
+				t.Errorf("loss = %+v, want sampled 2/1/1", l)
+			}
+			if !l.FromAt.Equal(dropped) || !l.ToAt.Equal(dropped) {
+				t.Errorf("loss span = %s..%s, want the dropped event at %s", l.FromAt, l.ToAt, dropped)
+			}
+		})
+	}
+}
