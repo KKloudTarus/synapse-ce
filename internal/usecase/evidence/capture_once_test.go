@@ -538,3 +538,53 @@ func TestCaptureArtifactOnceConcurrentRequestsCommitOnce(t *testing.T) {
 		t.Fatalf("capture audited %d times, want 1", n)
 	}
 }
+
+// lostLeaseLocker grants a lease whose context is already cancelled, the way a lease lost
+// right after the claim looks to the holder.
+type lostLeaseLocker struct {
+	mu       sync.Mutex
+	claims   int
+	released int
+}
+
+func (l *lostLeaseLocker) TryLock(ctx context.Context, key string) (func(), bool, error) {
+	_, release, ok, err := l.TryLockLeased(ctx, key)
+	return release, ok, err
+}
+
+func (l *lostLeaseLocker) TryLockLeased(ctx context.Context, _ string) (context.Context, func(), bool, error) {
+	l.mu.Lock()
+	l.claims++
+	l.mu.Unlock()
+	leaseCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	return leaseCtx, func() {
+		l.mu.Lock()
+		l.released++
+		l.mu.Unlock()
+	}, true, nil
+}
+
+// With a lease locker the capture runs under the lease context. A capture whose lease is
+// lost before it writes stores no bytes, seals nothing and reports a retryable result.
+func TestCaptureArtifactOnceStopsWhenTheLeaseIsLost(t *testing.T) {
+	r := newCaptureRig(t)
+	locker := &lostLeaseLocker{}
+	r.svc.SetCaptureLock(locker)
+	_, _, err := r.svc.CaptureArtifactOnce(context.Background(), "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+	if !errors.Is(err, ErrCaptureRetry) {
+		t.Fatalf("err = %v, want ErrCaptureRetry", err)
+	}
+	if locker.claims != 1 || locker.released != 1 {
+		t.Fatalf("lease claims=%d releases=%d, want 1 and 1", locker.claims, locker.released)
+	}
+	if n := r.blobs.count(); n != 0 {
+		t.Fatalf("stored %d blobs after a lost lease, want 0", n)
+	}
+	if n := len(r.links(t, "eng-1")); n != 0 {
+		t.Fatalf("ledger has %d links after a lost lease, want 0", n)
+	}
+	if n := r.audit.count("evidence.captured"); n != 0 {
+		t.Fatalf("capture audited %d times after a lost lease, want 0", n)
+	}
+}

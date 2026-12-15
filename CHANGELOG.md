@@ -25,7 +25,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the same kind, filename, note and bytes returns the original evidence link with status 200 and
   `Idempotency-Replayed: true`, keeps the first capture time, and adds no second chain link or
   `evidence.captured` audit event. Reusing the key for different data returns 409 and stores nothing. The key
-  is reserved before any bytes are stored, and success is reported only after the audit event is recorded; a
+  is reserved before any bytes are stored, with a row lease that borrows a database connection only to claim,
+  renew and release, so a reservation never holds a connection the capture itself needs. Success is reported
+  only after the audit event is recorded; a
   concurrent request on the same key or a lost audit write returns 503 with `Retry-After`, and a retry with the
   same key completes it. The console's capture form keeps one key while a failed capture is retried unchanged, and starts a new one when
   the file, kind, note or engagement changes or the capture succeeds. Requests without the header still record

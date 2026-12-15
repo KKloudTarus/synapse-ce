@@ -255,6 +255,11 @@ import (
 	writeupdraftuc "github.com/KKloudTarus/synapse-ce/internal/usecase/writeupdraftuc"
 )
 
+// evidenceCaptureLease is the claim TTL of a keyed evidence capture reservation. The holder
+// renews it while the capture runs; after a crash a retry with the same key waits at most this
+// long before it can claim the key.
+const evidenceCaptureLease = 2 * time.Minute
+
 // requireJudgmentsOrSkip decides whether a judgment-minting analyzer that now defaults ON (reachability,
 // cross-check, SBOM cross-check) may wire. With the judgment service present it wires. With judgments off it
 // AUTO-SKIPS (warn) – a default-on analyzer must not crash a judgments-off deployment – UNLESS the operator
@@ -612,7 +617,7 @@ func main() {
 	var vulnerabilityWorker *worker.Worker
 	var reconRunLock ports.RunLocker              // recon run lease (Postgres only); row-lease, no pinned conn
 	var agentRunLock ports.RunLocker              // agent SESSION lock (advisory; cannot expire mid-LLM-loop)
-	var evidenceCaptureLock ports.RunLocker       // keyed evidence capture reservation (advisory, Postgres only)
+	var evidenceCaptureLock ports.RunLocker       // keyed evidence capture reservation (row lease, Postgres only)
 	var agentSessionStore ports.AgentSessionStore // agent sessions + transcript
 	var approvalStore ports.ApprovalStore         // durable HITL approval queue
 	var planStore ports.PlanStore                 // agent execution-plan DAG
@@ -847,7 +852,9 @@ func main() {
 		// be shorter than a max-length scan). row-lease: no pinned conn.
 		reconRunLock = postgres.NewLeaseRunLock(pool, ids.NewID().String(), max(cfg.ReconTimeout, cfg.ScanTimeout)+time.Minute)
 		agentRunLock = postgres.NewRunLock(pool) // advisory: held for the agent run, cannot expire mid-loop
-		evidenceCaptureLock = postgres.NewRunLock(pool)
+		// row-lease: the capture reads and writes through stores on this same pool, so its
+		// reservation must not pin a connection for the length of the capture.
+		evidenceCaptureLock = postgres.NewLeaseRunLock(pool, ids.NewID().String(), evidenceCaptureLease)
 		agentSessionStore = postgres.NewAgentSessionStore(pool)
 		approvalStore = postgres.NewApprovalStore(pool)
 		planStore = postgres.NewAgentPlanStore(pool)

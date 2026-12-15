@@ -28,9 +28,24 @@ var ErrCaptureRetry = errors.New("capture not settled; retry with the same idemp
 // captureLockPrefix namespaces keyed-capture reservations in a shared run locker.
 const captureLockPrefix = "evidence-capture:"
 
-// SetCaptureLock installs a cross-process reservation for keyed captures (a PostgreSQL advisory
-// lock in production). Without one the service reserves keys within this process only.
+// SetCaptureLock installs a cross-process reservation for keyed captures. Without one the service
+// reserves keys within this process only. The reservation is held while the capture reads and
+// writes through the stores, so it must not pin a connection those stores need: production wires
+// a row-lease locker (ports.LeaseRunLocker), which borrows a pooled connection only for each claim,
+// renewal and release.
 func (s *Service) SetCaptureLock(l ports.RunLocker) { s.captureLock = l }
+
+// reserveCapture claims the reservation for key. With a lease locker the returned context is the
+// lease context, so a capture whose lease is lost stops instead of writing after another request
+// may have claimed the key.
+func (s *Service) reserveCapture(ctx context.Context, key string) (context.Context, func(), bool, error) {
+	locker := s.captureLocker()
+	if leased, ok := locker.(ports.LeaseRunLocker); ok {
+		return leased.TryLockLeased(ctx, key)
+	}
+	release, reserved, err := locker.TryLock(ctx, key)
+	return ctx, release, reserved, err
+}
 
 func (s *Service) captureLocker() ports.RunLocker {
 	if s.captureLock != nil {
@@ -143,7 +158,7 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 	sum := sha256.Sum256(data)
 	blobSHA := hex.EncodeToString(sum[:])
 	id := captureOnceID(engagementID, actor, key)
-	release, reserved, err := s.captureLocker().TryLock(ctx, captureLockPrefix+id.String())
+	reservedCtx, release, reserved, err := s.reserveCapture(ctx, captureLockPrefix+id.String())
 	if err != nil {
 		return evdom.Evidence{}, false, fmt.Errorf("reserve capture key: %w", err)
 	}
@@ -151,6 +166,10 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		return evdom.Evidence{}, false, fmt.Errorf("%w: another request holds this key", ErrCaptureRetry)
 	}
 	defer release()
+	ctx = reservedCtx
+	if err := ctx.Err(); err != nil {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: capture reservation ended: %v", ErrCaptureRetry, err)
+	}
 	matches := func(existing evdom.Evidence) bool {
 		return captureMatches(existing, kind, filename, note, blobSHA, len(data), actor)
 	}
@@ -166,6 +185,10 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 			return evdom.Evidence{}, false, err
 		}
 		return existing, true, nil
+	}
+	// A lost lease means another request may hold the key now. Stop before writing bytes.
+	if err := ctx.Err(); err != nil {
+		return evdom.Evidence{}, false, fmt.Errorf("%w: capture reservation ended: %v", ErrCaptureRetry, err)
 	}
 	if err := s.blobs.Put(ctx, blobSHA, data); err != nil {
 		return evdom.Evidence{}, false, fmt.Errorf("store artifact: %w", err)
