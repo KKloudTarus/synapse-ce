@@ -43,6 +43,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **OSV fix suggestions honor `limit` events (#2037).** When the OSV source checked a fixed-version
+  candidate, it rebuilt the advisory ranges without their `limit` events. A range capped by a limit
+  then read as open, so a real fix at or past the cap counted as still affected and was rejected, and
+  the finding lost its remediation version. The candidate check now keeps the cap. Detection is
+  unchanged, and a limit is never offered as a fix.
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
   matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
