@@ -153,7 +153,7 @@ func TestWriteCSAFDeliverySummary(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			outcomes := newAdvisoryOutcomes()
+			outcomes := newAdvisoryOutcomes(true)
 			for _, d := range tc.deliveries {
 				outcomes.record(d.id, d.skipped)
 			}
@@ -183,7 +183,7 @@ func (w skippingWriter) Upsert(_ context.Context, a advisory.Advisory) error {
 // The recording writer attributes each skip to the delivery in progress, so a later revision B that the
 // writer skips after accepting A leaves A current and is reported as a skipped final revision.
 func TestOutcomeRecordingWriterAttributesSkipsToTheirDelivery(t *testing.T) {
-	outcomes := newAdvisoryOutcomes()
+	outcomes := newAdvisoryOutcomes(true)
 	w := outcomeRecordingWriter{
 		inner:    skippingWriter{skip: map[string]bool{"B": true}, onSkip: outcomes.markSkipped},
 		outcomes: outcomes,
@@ -201,5 +201,33 @@ func TestOutcomeRecordingWriterAttributesSkipsToTheirDelivery(t *testing.T) {
 	}
 	if outcomes.lastSkipped["RHSA-2"] {
 		t.Fatal("the skip of RHSA-1 leaked into the next delivery")
+	}
+}
+
+// A non-CSAF import keeps scalar totals only: many distinct ids, some skipped, leave no per-id state behind.
+func TestOutcomeRecordingWriterKeepsNoPerIDStateOutsideCSAF(t *testing.T) {
+	outcomes := newAdvisoryOutcomes(false)
+	w := outcomeRecordingWriter{
+		inner:    skippingWriter{skip: map[string]bool{"B": true}, onSkip: outcomes.markSkipped},
+		outcomes: outcomes,
+	}
+	const ids = 5000
+	for i := 0; i < ids; i++ {
+		summary := "A"
+		if i%10 == 0 {
+			summary = "B"
+		}
+		if err := w.Upsert(context.Background(), advisory.Advisory{ID: fmt.Sprintf("GHSA-%05d", i), Summary: summary}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if outcomes.persisted != ids-ids/10 || outcomes.skipped != ids/10 {
+		t.Fatalf("persisted=%d skipped=%d; want %d and %d", outcomes.persisted, outcomes.skipped, ids-ids/10, ids/10)
+	}
+	if len(outcomes.accepted) != 0 || len(outcomes.lastSkipped) != 0 {
+		t.Fatalf("per-id state accepted=%d lastSkipped=%d; want both empty", len(outcomes.accepted), len(outcomes.lastSkipped))
+	}
+	if kept, none := outcomes.finalSkipped(); kept != 0 || none != 0 {
+		t.Fatalf("finalSkipped = %d, %d; want 0, 0", kept, none)
 	}
 }

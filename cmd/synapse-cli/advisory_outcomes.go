@@ -11,17 +11,27 @@ import (
 // conflicting. The materializing writer skips a conflicting record and still returns success, so the
 // feed's delivery counts alone cannot say which revision of an id is current: when revision A was
 // persisted and a later revision B was skipped, B was delivered but A stays current.
+//
+// Only a CSAF import reports per-id outcomes, so only it keeps the per-id maps. Every other feed streams
+// with scalar totals: its maps stay nil and its state does not grow with the number of distinct ids.
 type advisoryOutcomes struct {
 	persisted   int
 	skipped     int
-	accepted    map[string]bool // ids with at least one persisted delivery in this run
-	lastSkipped map[string]bool // ids whose latest delivery in this run was skipped
+	accepted    map[string]bool // ids with at least one persisted delivery in this run; nil unless tracking ids
+	lastSkipped map[string]bool // ids whose latest delivery in this run was skipped; nil unless tracking ids
 	pendingSkip bool
 }
 
-func newAdvisoryOutcomes() *advisoryOutcomes {
+// newAdvisoryOutcomes returns a recorder. trackIDs keeps the per-id state that finalSkipped reads; pass it
+// only for a feed whose summary reports per-id outcomes.
+func newAdvisoryOutcomes(trackIDs bool) *advisoryOutcomes {
+	if !trackIDs {
+		return &advisoryOutcomes{}
+	}
 	return &advisoryOutcomes{accepted: map[string]bool{}, lastSkipped: map[string]bool{}}
 }
+
+func (o *advisoryOutcomes) tracksIDs() bool { return o.lastSkipped != nil }
 
 // markSkipped is called from the writer's skip callback while an Upsert is in progress.
 func (o *advisoryOutcomes) markSkipped() { o.pendingSkip = true }
@@ -29,16 +39,23 @@ func (o *advisoryOutcomes) markSkipped() { o.pendingSkip = true }
 func (o *advisoryOutcomes) record(id string, skipped bool) {
 	if skipped {
 		o.skipped++
+	} else {
+		o.persisted++
+	}
+	if !o.tracksIDs() {
+		return
+	}
+	if skipped {
 		o.lastSkipped[id] = true
 		return
 	}
-	o.persisted++
 	o.accepted[id] = true
 	o.lastSkipped[id] = false
 }
 
 // finalSkipped counts the ids whose last delivered revision was skipped, split by whether an earlier
-// revision of the same id was persisted in this run (and stays current) or none was.
+// revision of the same id was persisted in this run (and stays current) or none was. It reports zero for a
+// recorder that does not track ids.
 func (o *advisoryOutcomes) finalSkipped() (keptEarlier, noneAccepted int) {
 	for id, skipped := range o.lastSkipped {
 		if !skipped {

@@ -1436,7 +1436,9 @@ func syncAdvisories(args []string) error {
 	if err := postgres.CheckMigrationsReady(ctx, pool); err != nil {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
-	outcomes := newAdvisoryOutcomes()
+	// Only the CSAF summary reports per-id outcomes; other feeds keep scalar totals.
+	csafFeed, isCSAF := feed.(*ownadvisory.CSAFDirFeed)
+	outcomes := newAdvisoryOutcomes(isCSAF)
 	onSkip := func(id string, cause error) {
 		outcomes.markSkipped()
 		fmt.Fprintf(os.Stderr, "synapse-cli: skipped advisory %s: %v\n", id, cause)
@@ -1454,7 +1456,7 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
 	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, src)
-	if csafFeed, ok := feed.(*ownadvisory.CSAFDirFeed); ok {
+	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
 	}
