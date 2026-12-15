@@ -907,7 +907,8 @@ and unknown branches are reported as unavailable rather than as zeroes.
 When static analysis stops at a safety cap (the whole-report or per-file finding budget, the retained-source
 budget, or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
 in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
-`new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. A condition on those metrics is
+`new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. `total_critical` counts every
+critical finding in the analysed tree, also under `--new-code-only`, and is set even when it is 0. A condition on those metrics is
 therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
 passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
 every grade from the displayed one up to E decides the same way is also decided: with a displayed B,

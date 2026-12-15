@@ -54,7 +54,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   open conditions. A failure the missed findings cannot undo still exits `1`, and conditions static analysis
   cannot raise keep their verdict. `rating` prints the security grade as `<grade> or worse`, adds
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
-  on that best case. Refs #2091.
+  on that best case. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
+  passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
+  also under `--new-code-only`, and a failed `total_critical` condition stays a failure under a cap. Refs #2091.
 
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
