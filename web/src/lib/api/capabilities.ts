@@ -1,4 +1,4 @@
-import type { Capability } from '../types'
+import type { Capability, CapabilityOperation, CapabilityOperationKey } from '../types'
 import { req } from './client'
 
 /**
@@ -11,7 +11,23 @@ import { req } from './client'
  * here too. That is not an error to surface — it means "this deployment does not report
  * capabilities", and every caller falls back to showing everything.
  */
+const OPERATION_KEYS: ReadonlySet<string> = new Set(['history', 'verification', 'execution'])
+
+// An operation key this client does not know is dropped; a state it does not know becomes
+// `unknown`, which is never offered as an action.
+function mapOperations(raw: any): CapabilityOperation[] {
+  if (!Array.isArray(raw)) return []
+  const out: CapabilityOperation[] = []
+  for (const op of raw) {
+    if (!OPERATION_KEYS.has(op?.key)) continue
+    const state = op?.state === 'available' || op?.state === 'unavailable' ? op.state : 'unknown'
+    out.push({ key: op.key as CapabilityOperationKey, state, reason: typeof op?.reason === 'string' ? op.reason : '' })
+  }
+  return out
+}
+
 function mapCapability(raw: any): Capability {
+  const operations = mapOperations(raw?.operations)
   return {
     key: raw?.key ?? '',
     name: raw?.name ?? '',
@@ -20,6 +36,7 @@ function mapCapability(raw: any): Capability {
     requires: Array.isArray(raw?.requires) ? raw.requires : [],
     values: Array.isArray(raw?.values) ? raw.values : [],
     planned: raw?.planned === true,
+    ...(operations.length > 0 ? { operations } : {}),
   }
 }
 

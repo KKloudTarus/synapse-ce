@@ -285,6 +285,11 @@ screen alone is misleading:
   `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED=true`.
 - **Cloud posture** and **OIDC browser login** are off by default and each needs its own
   configuration; see [configuration](configuration.md).
+- **DAST** can be switched on and still refuse new work. The tab reads the `dast` capability's
+  `operations`: on a dispatch-only API, "Starting a DAST scan is not available here" means
+  `execution` is `unavailable` with reason `dispatch_only`, while runtime verification and recorded
+  runs stay usable when `verification` and `history` are `available`. Check them with
+  `jq '.capabilities[] | select(.key=="dast") | .operations'`.
 
 ### A Code Quality project shows "No completed analysis yet" and an analysis exists
 

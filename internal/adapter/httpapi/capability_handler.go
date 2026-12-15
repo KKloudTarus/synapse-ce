@@ -26,6 +26,16 @@ type capabilityView struct {
 	Requires []string `json:"requires,omitempty"`
 	Values   []string `json:"values,omitempty"`
 	Planned  bool     `json:"planned,omitempty"`
+	// Operations splits the subsystem into history, verification and execution availability.
+	// It describes what this process registered; it never grants a permission.
+	Operations []operationView `json:"operations,omitempty"`
+}
+
+// operationView is one operation behind a capability. Reason is a closed-set code, never free text.
+type operationView struct {
+	Key    string `json:"key"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type capabilitiesResponse struct {
@@ -40,14 +50,26 @@ func (rt *Router) listCapabilities(w http.ResponseWriter, _ *http.Request) {
 	out := make([]capabilityView, 0, len(list))
 	for _, capability := range list {
 		out = append(out, capabilityView{
-			Key:      capability.Key,
-			Name:     capability.Name,
-			Enabled:  capability.Enabled,
-			Switch:   capability.Switch,
-			Requires: capability.Requires,
-			Values:   capability.Values,
-			Planned:  capability.Planned,
+			Key:        capability.Key,
+			Name:       capability.Name,
+			Enabled:    capability.Enabled,
+			Switch:     capability.Switch,
+			Requires:   capability.Requires,
+			Values:     capability.Values,
+			Planned:    capability.Planned,
+			Operations: operationViews(capability.Operations),
 		})
 	}
 	writeJSON(w, http.StatusOK, capabilitiesResponse{Capabilities: out})
+}
+
+func operationViews(ops []capabilities.Operation) []operationView {
+	if len(ops) == 0 {
+		return nil
+	}
+	out := make([]operationView, 0, len(ops))
+	for _, op := range ops {
+		out = append(out, operationView{Key: string(op.Key), State: string(op.State), Reason: op.Reason})
+	}
+	return out
 }

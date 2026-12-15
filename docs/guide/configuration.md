@@ -48,6 +48,20 @@ Some entries carry more than a switch:
   clients should discover the routes through their normal API compatibility policy.
   Scheduled PDF delivery additionally requires notifications and a full
   `synapse-worker`; see [Governed document publishing](document-publishing.md).
+- `dast` carries `operations`: `history` (reading recorded DAST outcomes from the evidence ledger),
+  `verification` (proposing, approving and running a runtime verifier against an existing judgment)
+  and `execution` (proposing and running a new authenticated scan). Each has a `state` of
+  `available`, `unavailable` or `unknown`, and a closed-set `reason` when it is not available
+  (`judgments_disabled`, `no_egress_enforcement`, `dispatch_only`,
+  `durable_verifier_not_configured`, `not_reported`). The states come from the same conditions the
+  API uses to register the DAST routes. A dispatch-only API with the durable job queue and the
+  egress grant authority reports `verification: available` and `execution: unavailable`
+  (`dispatch_only`), because the scanner needs kernel egress enforcement in the API process. The
+  console offers an action only when its operation is `available` and treats `unknown` as not
+  offered. The evidence ledger route is always registered, so `history` stays `available` when new
+  work is off; the console hides history only on an explicit `unavailable`. Operations describe
+  route registration only. They never grant a permission, and every DAST route keeps its own role
+  check.
 
 Native ticket destinations (`github-issues`, `gitlab-issues`, `azure-boards`,
 `servicenow`, `linear`) use the same ticketing worker and durable intent controls.

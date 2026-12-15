@@ -45,6 +45,21 @@ export interface Capability {
   values: string[]
   /** Not shipped in this build: always disabled, and `switch` is empty. */
   planned: boolean
+  /**
+   * Availability of each kind of work behind the subsystem, from the routes this server registered.
+   * Empty when the server reports none (an older server, or a subsystem without operations).
+   */
+  operations?: CapabilityOperation[]
+}
+
+export type CapabilityOperationKey = 'history' | 'verification' | 'execution'
+export type CapabilityOperationState = 'available' | 'unavailable' | 'unknown'
+
+export interface CapabilityOperation {
+  key: CapabilityOperationKey
+  state: CapabilityOperationState
+  /** Closed-set code from the server; empty when available. */
+  reason: string
 }
 
 /** Offensive rules of engagement. riskCeiling is '' | 'low' | 'medium' | 'high' | 'prohibited'. */

@@ -50,6 +50,9 @@ type Flags struct {
 	// NotificationProvidersDisabled is SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED: types the operator
 	// switched off. They are left out of notifications.channel_types.
 	NotificationProvidersDisabled []string
+	// DAST carries the conditions the composition root uses to register DAST routes. nil means
+	// they were not reported, and every DAST operation is advertised as unknown.
+	DAST *DASTWiring
 }
 
 // Capability describes one optional subsystem to a client. Key is stable API: a dashboard keys its
@@ -61,15 +64,18 @@ type Flags struct {
 // subsystem this build does not ship yet: it is always disabled and names no switch, so a client
 // never tells an operator to set a variable that does nothing. Derived marks a capability whose
 // availability comes from composition-root wiring rather than an operator-controlled switch.
+// Operations, when present, splits the subsystem into history, verification and execution, each
+// with its own availability, so a configured subsystem never implies that every action is served.
 type Capability struct {
-	Key      string
-	Name     string
-	Enabled  bool
-	Switch   string
-	Requires []string
-	Values   []string
-	Planned  bool
-	Derived  bool
+	Key        string
+	Name       string
+	Enabled    bool
+	Switch     string
+	Requires   []string
+	Values     []string
+	Planned    bool
+	Derived    bool
+	Operations []Operation
 }
 
 // Service serves the immutable capability catalog resolved at startup.
@@ -108,6 +114,9 @@ func validate(catalog []Capability) error {
 		if seen[capability.Key] {
 			return fmt.Errorf("%w: duplicate capability key %q", shared.ErrValidation, capability.Key)
 		}
+		if err := validateOperations(capability.Key, capability.Operations); err != nil {
+			return err
+		}
 		seen[capability.Key] = true
 	}
 	for _, capability := range catalog {
@@ -128,6 +137,9 @@ func (s *Service) List() []Capability {
 	for i := range out {
 		out[i].Requires = cloneStrings(out[i].Requires)
 		out[i].Values = cloneStrings(out[i].Values)
+		if len(out[i].Operations) > 0 {
+			out[i].Operations = append([]Operation(nil), out[i].Operations...)
+		}
 	}
 	return out
 }
@@ -200,6 +212,9 @@ func build(f Flags) []Capability {
 			// can kernel-enforce egress confinement and the judgment lifecycle can seal the verdict.
 			Key: "dast", Name: "Governed DAST", Enabled: f.Sandbox && f.Judgments,
 			Switch: "SYNAPSE_SANDBOX_ENABLED", Requires: []string{"sandbox", "judgments"},
+			// Recorded DAST outcomes stay readable when new work is unavailable, so history,
+			// verification and execution are reported separately from the switch above.
+			Operations: dastOperations(f.DAST),
 		},
 		{Key: "writeup_drafts", Name: "AI write-up drafts", Enabled: f.WriteupDrafts, Switch: "SYNAPSE_WRITEUP_DRAFTS_ENABLED"},
 		{Key: "taint", Name: "Taint analysis", Enabled: f.Taint, Switch: "SYNAPSE_TAINT_ENABLED"},
