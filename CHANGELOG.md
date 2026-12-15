@@ -56,6 +56,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
+  build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
+  Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
+  as `2.0+cpu` against `2.0+cu118`, stays affected and is counted as unmatchable, including when a later
+  interval of the same range has closed below the version. Bounds without a local segment behave as
+  before.
+
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in
   evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
