@@ -141,7 +141,9 @@ Two failure reasons name this path:
 
 - `... sealed imported license run does not match this delivery; start a new license scan`. The
   run under the job ID failed one of the checks, for example because its evidence hash no longer
-  verifies. The text before it names the check that failed.
+  verifies. The text before it names the check that failed. A job queued without an admitted
+  inventory generation also gets this reason, because republishing it would write a second SBOM
+  snapshot.
 - `imported license publication was interrupted after its native run was sealed and did not
   resume; start a new license scan`. The sweeper wrote this after every redelivery of the job was
   lost.

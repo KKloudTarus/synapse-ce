@@ -3341,6 +3341,12 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	if err != nil {
 		return result, err
 	}
+	if resumed && s.scans != nil && snap.InventoryAdmission.Generation <= 0 {
+		// SaveScan replays the first delivery's SBOM snapshot by its admitted
+		// generation. Without one it admits a fresh generation and writes a second
+		// snapshot, so a payload from before admission cannot resume.
+		return result, fmt.Errorf("%w: run %s: the delivery has no admitted inventory generation: %w", shared.ErrConflict, evidenceID, errSealedRunResumeRefused)
+	}
 	assessmentRunID := evidenceID
 	if !resumed {
 		if assessmentRunID, err = s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256); err != nil {

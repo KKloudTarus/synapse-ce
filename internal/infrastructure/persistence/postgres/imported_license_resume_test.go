@@ -106,7 +106,7 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 			jobs, queue, tx := NewScanJobStore(pool), NewJobQueue(pool, ids), NewTenantTransactionRunner(pool)
 			interrupter := &resumeInterrupter{beforeSeal: tc.beforeSeal}
 			runs := interruptibleRunStore{ScanRunStore: NewScanRunStore(pool), interrupter: interrupter}
-			svc := sca.NewService(engagements, nil, nil, NewScanResultStore(pool), jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, pipelineTestLicenses{}, nil)
+			svc := sca.NewService(engagements, nil, NewScanRepository(pool), NewScanResultStore(pool), jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, pipelineTestLicenses{}, nil)
 			svc.SetImportedSBOMStore(NewImportedSBOMStore(pool))
 			svc.SetScanRunProvenance(runs, tx)
 			svc.SetQueue(queue)
@@ -126,11 +126,26 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 				}
 				return n
 			}
+			// inventory counts SBOM snapshot rows and admitted generations, so the test
+			// proves the resumed delivery replays the first snapshot.
+			inventory := func() (sboms, generations int) {
+				t.Helper()
+				if err := WithTenant(ctx, pool, tenantID.String(), func(q pgx.Tx) error {
+					if err := q.QueryRow(ctx, `SELECT count(*) FROM sboms WHERE engagement_id=$1`, eng.ID.String()).Scan(&sboms); err != nil {
+						return err
+					}
+					return q.QueryRow(ctx, `SELECT COALESCE(sum(latest_admitted_generation),0) FROM vulnerability_inventory_scopes WHERE engagement_id=$1`, eng.ID.String()).Scan(&generations)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return sboms, generations
+			}
 			baseline := scanLinks()
 			job, err := svc.StartScanWithOptions(tenantCtx, "operator", eng.ID, ports.AcquireRequest{}, sca.ScanOptions{Mode: sca.ScanModeLicenses})
 			if err != nil {
 				t.Fatal(err)
 			}
+			startSBOMs, startGenerations := inventory()
 
 			stopCtx, stop := context.WithTimeout(tenantCtx, 30*time.Second)
 			defer stop()
@@ -178,6 +193,9 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 			}
 			if got := scanLinks(); got != baseline+1 {
 				t.Fatalf("scan evidence links = %d, want %d", got, baseline+1)
+			}
+			if sboms, generations := inventory(); sboms != startSBOMs+1 || generations != startGenerations {
+				t.Fatalf("sboms = %d, admitted generations = %d; want %d and %d (one snapshot, no new admission)", sboms, generations, startSBOMs+1, startGenerations)
 			}
 			if interrupter.saves != tc.saves || len(interrupter.projected) != tc.projected {
 				t.Fatalf("native saves = %d, projections = %v; want %d and %d", interrupter.saves, interrupter.projected, tc.saves, tc.projected)

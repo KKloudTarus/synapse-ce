@@ -4,15 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -80,6 +84,46 @@ func (s *tamperingRuns) GetScanRunEvidence(ctx context.Context, tenantID shared.
 	return item, err
 }
 
+// countingScans records inventory admissions and SBOM publications, so a test can
+// prove a resumed delivery replays the first snapshot instead of adding one.
+type countingScans struct {
+	*memory.ScanRepository
+	mu           sync.Mutex
+	admitted     []sbom.InventoryAdmission
+	publications []sbom.InventoryPublication
+}
+
+func (s *countingScans) AdmitInventory(ctx context.Context, engagementID shared.ID, scope string, at time.Time) (sbom.InventoryAdmission, error) {
+	admission, err := s.ScanRepository.AdmitInventory(ctx, engagementID, scope, at)
+	if err == nil {
+		s.mu.Lock()
+		s.admitted = append(s.admitted, admission)
+		s.mu.Unlock()
+	}
+	return admission, err
+}
+
+func (s *countingScans) SaveScan(ctx context.Context, engagementID shared.ID, doc *sbom.SBOM, vulns []vulnerability.Vulnerability, snap ports.ScanSnapshot) (ports.ScanSaveResult, error) {
+	saved, err := s.ScanRepository.SaveScan(ctx, engagementID, doc, vulns, snap)
+	if err == nil {
+		s.mu.Lock()
+		s.publications = append(s.publications, saved.Publication)
+		s.mu.Unlock()
+	}
+	return saved, err
+}
+
+// counts returns the admissions so far and the distinct SBOM snapshots published.
+func (s *countingScans) counts() (admitted int, snapshots map[string]int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshots = map[string]int{}
+	for _, item := range s.publications {
+		snapshots[fmt.Sprintf("%s/%d/%s", item.Scope, item.Generation, item.SBOMID)]++
+	}
+	return len(s.admitted), snapshots
+}
+
 type importedLicenseFixture struct {
 	ctx         context.Context
 	svc         *Service
@@ -92,6 +136,7 @@ type importedLicenseFixture struct {
 	evidence    *fakeEvidence
 	tx          *memory.TenantTransactionRunner
 	observer    *interruptingObserver
+	scans       *countingScans
 }
 
 var importedLicenseCatalog = []byte(`{"bomFormat":"CycloneDX","specVersion":"1.4","metadata":{"component":{"name":"catalog"}},"components":[{"name":"sample","licenses":[{"license":{"id":"MIT"}}]}]}`)
@@ -116,7 +161,8 @@ func newImportedLicenseFixture(t *testing.T) importedLicenseFixture {
 		t.Fatal(err)
 	}
 	tx, results := memory.NewTenantTransactionRunner(), memory.NewScanResultStore()
-	svc := NewService(engagements, nil, nil, results, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, fakeLic{}, nil)
+	scans := &countingScans{ScanRepository: memory.NewScanRepository()}
+	svc := NewService(engagements, nil, scans, results, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, fakeLic{}, nil)
 	svc.SetImportedSBOMStore(memory.NewImportedSBOMStore())
 	svc.SetScanRunProvenance(runs, tx)
 	svc.SetQueue(queue)
@@ -126,12 +172,13 @@ func newImportedLicenseFixture(t *testing.T) importedLicenseFixture {
 	if _, err := svc.ImportSBOMFile(ctx, "operator", eng.TenantID, eng.ID, "catalog.cdx.json", importedLicenseCatalog); err != nil {
 		t.Fatal(err)
 	}
-	return importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, evidence: store, tx: tx, observer: observer}
+	return importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, evidence: store, tx: tx, observer: observer, scans: scans}
 }
 
 type delivery struct {
 	interrupt bool // cancel inside the lifecycle projection, after the native seal
 	stale     bool // run under a superseded fence, as a worker that lost its claim
+	legacy    bool // drop the admitted inventory generation, as a payload from an older binary
 }
 
 // deliver runs the planned deliveries through the durable worker and stops once the
@@ -159,10 +206,25 @@ func (f importedLicenseFixture) deliver(t *testing.T, jobID string, plan ...deli
 			f.observer.interrupt = cancel
 			f.observer.mu.Unlock()
 		}
+		payload := queued.Payload
+		if step.legacy {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(payload, &fields); err != nil {
+				t.Errorf("decode payload: %v", err)
+				return err
+			}
+			delete(fields, "inventory_admission")
+			stripped, err := json.Marshal(fields)
+			if err != nil {
+				t.Errorf("encode payload: %v", err)
+				return err
+			}
+			payload = stripped
+		}
 		if step.stale {
 			runCtx, _ = ports.WithQueueClaim(runCtx, queued.ID, queued.Fence-1)
 		}
-		err := f.svc.RunScanJob(runCtx, queued.Payload)
+		err := f.svc.RunScanJob(runCtx, payload)
 		if job, getErr := f.jobs.GetJob(f.ctx, jobID); current+1 >= len(plan) || (getErr == nil && job.Status != ports.ScanRunning) {
 			stop()
 		}
@@ -256,6 +318,10 @@ func TestImportedLicenseJobResumesAfterSealedRunInterruption(t *testing.T) {
 			}
 			sealed, sealedEvidence := f.sealedRun(t, job.ID)
 			links := f.scanEvidenceLinks()
+			admitted, snapshots := f.scans.counts()
+			if len(snapshots) != 1 {
+				t.Fatalf("interrupted delivery published SBOM snapshots %v, want one", snapshots)
+			}
 			if links != baseline+1 {
 				t.Fatalf("interrupted delivery sealed %d scan evidence links, want 1", links-baseline)
 			}
@@ -274,6 +340,17 @@ func TestImportedLicenseJobResumesAfterSealedRunInterruption(t *testing.T) {
 			}
 			if got := f.scanEvidenceLinks(); got != links {
 				t.Fatalf("scan evidence links = %d after resume, %d after the interruption; want no new link", got, links)
+			}
+			// Every delivery replays the generation admitted at StartScan: no new
+			// admission and the same single SBOM snapshot.
+			resumedAdmitted, resumedSnapshots := f.scans.counts()
+			if resumedAdmitted != admitted || len(resumedSnapshots) != 1 {
+				t.Fatalf("resume admitted %d -> %d generations and published snapshots %v, want no new admission and one snapshot", admitted, resumedAdmitted, resumedSnapshots)
+			}
+			for key, saves := range resumedSnapshots {
+				if saves != len(tc.plan) {
+					t.Fatalf("snapshot %s saved %d times, want one replayed save per delivery (%d)", key, saves, len(tc.plan))
+				}
 			}
 			projected := f.observer.projected()
 			if len(projected) != tc.calls {
@@ -384,6 +461,19 @@ func TestImportedLicenseResumeFailsClosedOnDeliveryIdentity(t *testing.T) {
 		done := f.deliver(t, job.ID, delivery{})
 		if done.Status != ports.ScanFailed || !strings.Contains(done.Error, "admitted SBOM is no longer available") {
 			t.Fatalf("changed import job = %s (%q), want failed", done.Status, done.Error)
+		}
+	})
+	t.Run("payload without inventory admission", func(t *testing.T) {
+		f := newImportedLicenseFixture(t)
+		job := f.start(t)
+		f.deliver(t, job.ID, delivery{interrupt: true})
+		admitted, snapshots := f.scans.counts()
+		done := f.deliver(t, job.ID, delivery{legacy: true})
+		if done.Status != ports.ScanFailed || !strings.Contains(done.Error, "no admitted inventory generation") || !strings.Contains(done.Error, "start a new license scan") {
+			t.Fatalf("legacy payload job = %s (%q), want refused resume", done.Status, done.Error)
+		}
+		if gotAdmitted, gotSnapshots := f.scans.counts(); gotAdmitted != admitted || len(gotSnapshots) != len(snapshots) {
+			t.Fatalf("refused resume admitted %d -> %d and published %v -> %v", admitted, gotAdmitted, snapshots, gotSnapshots)
 		}
 	})
 	t.Run("stale claim", func(t *testing.T) {
