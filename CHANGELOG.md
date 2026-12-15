@@ -43,6 +43,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An advisory re-keyed by a later record keeps its ranges, whatever the input order (#1990).** When a
+  GHSA-only advisory was stored first and a later record joined it to a CVE, the materializer rejected the
+  later record as an alias conflict, so its ranges were lost in that order and kept in the reverse one. The
+  merge now retires the GHSA canonical with a withdrawn revision that names its successor and keeps its own
+  history, and the CVE canonical holds both source range sets. Reconciliation handles the retirement first,
+  so occurrences leave the retired id before the successor raises them. A lookup of a stored advisory
+  revision now reads that id's own history before following an alias. A record that names two CVEs is still
+  rejected. `sync-advisories` now prints a disposition line for each rejected record with its reason,
+  identities and every range set it carried, and its summary ends with `status: complete` or
+  `status: partial`. Online sync samples now include the conflict reason.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

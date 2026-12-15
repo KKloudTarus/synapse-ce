@@ -33,7 +33,7 @@ func Merge(observations []Observation) (Canonical, error) {
 	for _, observation := range observations {
 		ids := observationIDs(observation)
 		if len(ids) == 0 {
-			return Canonical{}, fmt.Errorf("%w: observation has no advisory id", ErrAliasConflict)
+			return Canonical{}, NewConflictError(ConflictMissingID, "observation has no advisory id", observation.RecordID)
 		}
 		idsByObservation = append(idsByObservation, ids)
 		for _, id := range ids {
@@ -41,7 +41,7 @@ func Merge(observations []Observation) (Canonical, error) {
 		}
 	}
 	if !connectedIdentity(idsByObservation) {
-		return Canonical{}, fmt.Errorf("%w: observations do not share an id or alias", ErrAliasConflict)
+		return Canonical{}, NewConflictError(ConflictDisconnected, "observations do not share an id or alias", mapKeys(allIDs)...)
 	}
 
 	cves := make([]string, 0, 1)
@@ -52,7 +52,7 @@ func Merge(observations []Observation) (Canonical, error) {
 		}
 	}
 	if len(cves) > 1 {
-		return Canonical{}, fmt.Errorf("%w: multiple CVE identities %s", ErrAliasConflict, strings.Join(cves, ", "))
+		return Canonical{}, NewConflictError(ConflictMultipleCVEs, "multiple CVE identities "+joinIDs(cves), ids...)
 	}
 	canonicalID := ids[0]
 	if len(cves) == 1 {

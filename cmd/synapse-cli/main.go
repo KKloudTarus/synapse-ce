@@ -27,6 +27,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition/exportcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -1438,9 +1439,9 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
 	writerSkipped := 0
-	onSkip := func(id string, cause error) {
+	onSkip := func(a advisory.Advisory, cause error) {
 		writerSkipped++
-		fmt.Fprintf(os.Stderr, "synapse-cli: skipped advisory %s: %v\n", id, cause)
+		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
@@ -1454,7 +1455,7 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
+	fmt.Println(advisorySyncSummary(stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src))
 	return nil
 }
 
