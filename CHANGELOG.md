@@ -22,6 +22,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
 ### Changed
 
+- **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
+  (#2042).** Every binary used to ignore such a value and run on the default, with nothing in the log:
+  `SYNAPSE_FLEET_CERT_TTL=2d` is not Go duration syntax, so the API silently issued 720h certificates.
+  `synapse-api`, `synapse-worker`, `synapse-mcp`, `synapse-migrate`, the backfill and integrity tools
+  and `synapse-fptriage-eval` now exit 1 at startup, and `synapse-cli scan` and `sync-advisories` exit
+  2, with one error that names every malformed variable and the syntax it accepts. The error never
+  repeats the value. Unset, empty and blank values still mean the default, surrounding whitespace is
+  ignored, and range checks are unchanged. Settings an agent reads outside the shared configuration
+  loader, such as `SYNAPSE_CLUSTER_RESYNC` in `synapse-cluster-agent`, keep their old fallback. Upgrade
+  step: before deploying, check that every boolean,
+  duration and integer `SYNAPSE_*` variable parses; a deployment that started before with a typo now
+  refuses to start until the value is fixed or removed. See
+  [Configuration](docs/guide/configuration.md).
 - **BREAKING CHANGE: a failing staging worker refresh rolls back by itself, and `terraform apply` no
   longer starts it (#1816).** In an AWS drill a refresh to a template whose launch gate failed sat at 0
   percent for 16 minutes with auto rollback on. AWS fails such a refresh only after one hour, and the
