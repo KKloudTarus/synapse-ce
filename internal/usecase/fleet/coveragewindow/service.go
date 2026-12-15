@@ -196,6 +196,9 @@ func (r *Reconciler) ReconcileCoverage(ctx context.Context, request ports.Covera
 }
 
 func (r *Reconciler) reconcileSensorState(ctx context.Context, request ports.CoverageReconcileRequest, origin time.Time) error {
+	// Leave room to finish a window and commit before the agent's 30-second timeout.
+	const pageBudget = 10 * time.Second
+	started := time.Now()
 	observedAt := canonicalTime(request.Since)
 	var more bool
 	err := r.service.windows.WithCoverageHost(ctx, request.HostID, func(ctx context.Context, tx ports.CoverageComposition) error {
@@ -219,7 +222,10 @@ func (r *Reconciler) reconcileSensorState(ctx context.Context, request ports.Cov
 		}
 		starts = append(starts, successors...)
 		for i, start := range starts {
-			if i == limit {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if i == limit || (i > 0 && time.Since(started) >= pageBudget) {
 				more = true
 				break
 			}

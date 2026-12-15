@@ -149,6 +149,64 @@ func TestSensorCarryResumesAfterInterruptedPage(t *testing.T) {
 	}
 }
 
+func TestSlowSensorCarryCommitsProgressBeforeSenderTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := shared.WithTenant(t.Context(), "tenant")
+		start := time.Now().UTC().Truncate(DefaultInterval)
+		states := &carryReader{SensorStateStore: memory.NewSensorStateStore()}
+		store := memory.NewCoverageWindowStore()
+		sources := &sourceFixture{}
+		svc, err := NewService(states, sources, sources, store, fixedClock{now: start.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := coverageObservation("active", start.Add(-time.Minute), detection.StateActive, "")
+		if err := states.AppendSensorState(ctx, active); err != nil {
+			t.Fatal(err)
+		}
+		q := ComposeRequest{AgentID: active.AgentID, AssetID: active.AssetID, HostID: active.HostID}
+		for i := range 4 {
+			q.Since = start.Add(time.Duration(i) * DefaultInterval)
+			q.Until = q.Since.Add(DefaultInterval)
+			if _, err := svc.Compose(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		failure := coverageObservation("late", start, detection.StateFailed, "offline")
+		if err := states.AppendSensorState(ctx, failure); err != nil {
+			t.Fatal(err)
+		}
+		var reads []time.Time
+		states.read = func(at time.Time) error {
+			reads = append(reads, at)
+			time.Sleep(11 * time.Second)
+			return nil
+		}
+		request := ports.CoverageReconcileRequest{AgentID: q.AgentID, AssetID: q.AssetID, HostID: q.HostID, SensorReportID: failure.ReportID, Since: start, Until: start}
+		for i := range 5 {
+			r, err := NewReconciler(svc, DefaultInterval, DefaultMaxAffectedWindows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err = r.ReconcileCoverage(call, request)
+			cancel()
+			if (i < 3 && !errors.Is(err, shared.ErrSaturated)) || (i >= 3 && err != nil) {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+			rows, err := store.ListCoverageWindows(ctx, ports.CoverageWindowQuery{})
+			if err != nil || len(rows) != 4+min(i+1, 4) || len(reads) != min(i+1, 4) {
+				t.Fatalf("attempt %d: %d revisions, reads=%v, err=%v", i, len(rows), reads, err)
+			}
+		}
+		for i, at := range reads {
+			if !at.Equal(start.Add(time.Duration(i) * DefaultInterval)) {
+				t.Fatalf("unexpected replay order %v", reads)
+			}
+		}
+	})
+}
+
 func TestSensorCarrySerializesConcurrentOrdinaryComposition(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := shared.WithTenant(t.Context(), "tenant")
