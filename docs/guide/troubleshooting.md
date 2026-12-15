@@ -127,6 +127,28 @@ UPDATE scan_jobs
 
 Do not delete the row. The scan's evidence is chained to it.
 
+### An imported license scan fails after an interruption
+
+A license-only scan of an imported SBOM seals its native scan run under the job ID before it
+publishes findings, the result cache and the assessment lifecycle projection. When a worker is
+interrupted after the seal, the queue redelivers the job. The redelivery reuses the sealed run only
+when the tenant, the assessment, the lane target with the admitted SBOM digest, the license lane,
+and the stored manifest and evidence hashes all match what this delivery computes. It then
+republishes the remaining steps and completes the job once. It never overwrites a cached result
+from a newer job.
+
+Two failure reasons name this path:
+
+- `... sealed imported license run does not match this delivery; start a new license scan`. The
+  run under the job ID failed one of the checks, for example because its evidence hash no longer
+  verifies. The text before it names the check that failed.
+- `imported license publication was interrupted after its native run was sealed and did not
+  resume; start a new license scan`. The sweeper wrote this after every redelivery of the job was
+  lost.
+
+In both cases the sealed run stays as recorded evidence. Re-import the SBOM if it changed, then
+start a new license-only scan. The new job gets its own run ID.
+
 ### A scan times out part-way through
 
 `SYNAPSE_SCAN_TIMEOUT` bounds the whole pipeline, and the default is generous for a small

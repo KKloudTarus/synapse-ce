@@ -2708,7 +2708,7 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 			}
 			fin := s.clock.Now()
 			job.FinishedAt, job.Progress = &fin, 100
-			job.Status, job.Stage, job.Error = ports.ScanFailed, "swept", "scan stranded running past staleFor with no live owner – reclaimed by sweeper"
+			job.Status, job.Stage, job.Error = ports.ScanFailed, "swept", s.strandedScanReason(jobCtx, staleJob.TenantID, job)
 			if err := s.jobs.Save(jobCtx, job); err != nil {
 				return false, fmt.Errorf("save swept scan job %s: %w", job.ID, err)
 			}
@@ -2724,6 +2724,26 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 		}
 	}
 	return n, errors.Join(failures...)
+}
+
+const (
+	strandedScanReasonDefault = "scan stranded running past staleFor with no live owner – reclaimed by sweeper"
+	// An imported license job whose deliveries kept failing after its native run was
+	// sealed. The run stays as recorded evidence; a new scan republishes the results.
+	strandedScanReasonSealedRun = "imported license publication was interrupted after its native run was sealed and did not resume; start a new license scan"
+)
+
+// strandedScanReason names the sweeper's failure. An imported SBOM job that already
+// sealed its native run gets the specific recovery action from the guide (#1981).
+func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
+	if job.Kind != importedSBOMKind || s.runProvenance == nil {
+		return strandedScanReasonDefault
+	}
+	run, err := s.runProvenance.GetScanRun(ctx, tenantID, job.ID)
+	if err != nil || run.EngagementID.String() != job.EngagementID || !run.IsSealed() {
+		return strandedScanReasonDefault
+	}
+	return strandedScanReasonSealedRun
 }
 
 // LatestJob returns the engagement's most recent scan job (for the status poll).
@@ -3313,9 +3333,19 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	if err != nil {
 		return result, err
 	}
-	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}, assessmentResult, record.SHA256)
+	runRequest := ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}
+	// A redelivery after an interruption can find the run this job already sealed.
+	// Reuse it only when it verifies against this delivery, then republish the
+	// idempotent steps below (#1981).
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
+	}
+	assessmentRunID := evidenceID
+	if !resumed {
+		if assessmentRunID, err = s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256); err != nil {
+			return result, err
+		}
 	}
 	ctx = s.ownershipFindingContext(ctx, ownershipSource, "", result)
 	var inventoryPublication sbom.InventoryPublication
@@ -3352,7 +3382,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 			return result, fmt.Errorf("record AI-triage reviews: %w", err)
 		}
 	}
-	if s.results != nil {
+	if s.results != nil && (!resumed || s.isLatestScanJob(ctx, engagementID, job.ID)) {
 		if data, mErr := json.Marshal(result); mErr == nil {
 			_ = s.results.SaveResult(ctx, engagementID, data)
 		}
@@ -3364,6 +3394,17 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		return result, err
 	}
 	return result, nil
+}
+
+// isLatestScanJob reports whether jobID is still the assessment's newest scan job.
+// A resumed delivery republishes the best-effort result cache only then, so it
+// never replaces a result from a scan that started after the interruption.
+func (s *Service) isLatestScanJob(ctx context.Context, engagementID shared.ID, jobID string) bool {
+	if s.jobs == nil {
+		return false
+	}
+	latest, err := s.jobs.LatestForEngagement(ctx, engagementID)
+	return err == nil && latest.ID == jobID
 }
 
 // assessFindingSLAs is an opt-in enrichment after finding persistence (the PostgreSQL SLA schema has

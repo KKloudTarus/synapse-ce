@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An imported license scan resumes after an interruption that followed its native seal (#1981).**
+  A worker interrupted after the native scan run was sealed left the job running. The redelivery
+  then failed with `scan run ... already exists`. The redelivery now reuses the sealed run when its
+  tenant, assessment, admitted SBOM digest, license lane and stored hashes match this delivery,
+  and republishes findings and the lifecycle projection. It does not overwrite a newer cached
+  result. A mismatch fails the job with the check that failed. The sweeper names this case when
+  every redelivery is lost. Both reasons tell the operator to start a new license scan.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
