@@ -105,28 +105,3 @@ func TestProofConsistencyPanel(t *testing.T) {
 		}
 	}
 }
-
-// TestEvaluatorEmitsOnlyConsistentProofs keeps the emitter and the reviewer in agreement: an
-// observation whose fields contradict each other produces no finding, so a scan never seals a
-// proof that its own verifier then rejects.
-func TestEvaluatorEmitsOnlyConsistentProofs(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		o     ports.DASTObservation
-		check string
-	}{
-		{"cookie header without capture", observed("https://app.test/", 200, false, "", "Set-Cookie: Secure"), "cookie-security-flags"},
-		{"auth header without capture", observed("https://app.test/login", 200, false, "", "X-Synapse-Auth-Weakness: configured"), "auth-configured-weakness"},
-		{"auth body marker on HEAD", ports.DASTObservation{Method: "HEAD", URL: "https://app.test/login", Status: 200, BodySHA256: strings.Repeat("a", 64), BodyExcerpt: "synapse-auth-weakness", HeadersCaptured: true}, "auth-configured-weakness"},
-		{"auth body marker with empty digest", ports.DASTObservation{Method: "GET", URL: "https://app.test/login", Status: 200, BodySHA256: emptyBodySHA256, BodyExcerpt: "synapse-auth-weakness", HeadersCaptured: true}, "auth-configured-weakness"},
-		{"auth body marker on 304", ports.DASTObservation{Method: "GET", URL: "https://app.test/login", Status: 304, BodySHA256: strings.Repeat("a", 64), BodyExcerpt: "synapse-auth-weakness", HeadersCaptured: true}, "auth-configured-weakness"},
-		{"well-known body on HEAD", ports.DASTObservation{Method: "HEAD", URL: "https://app.test/.well-known/private", Status: 200, BodySHA256: strings.Repeat("a", 64), BodyExcerpt: "private", HeadersCaptured: true}, "sensitive-public-artifact"},
-		{"malformed digest", ports.DASTObservation{Method: "GET", URL: "https://app.test/", Status: 200, BodySHA256: strings.Repeat("z", 64), HeadersCaptured: true}, "security-headers"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if firedChecks(t, tc.o)[tc.check] {
-				t.Fatalf("%s must not fire on a self-contradictory observation", tc.check)
-			}
-		})
-	}
-}

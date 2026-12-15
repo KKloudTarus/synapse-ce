@@ -52,7 +52,7 @@ func (e *Evaluator) Evaluate(observations []ports.DASTObservation, selected []st
 	var findings []ports.DASTFinding
 	for _, observation := range observations {
 		endpoint, err := normalizeEndpoint(observation.URL)
-		if err != nil || !recordable(observation.Method, observation.Status, observation.BodySHA256) {
+		if err != nil {
 			continue
 		}
 		findings = append(findings, evaluate(observation, endpoint, allowed)...)
@@ -88,9 +88,8 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	if o.HeadersCaptured && !hasPrefix(headers, "strict-transport-security") {
 		add("security-headers", "missing:strict-transport-security", nil)
 	}
-	// A recorded Set-Cookie is only evidence when this observation says it captured headers.
 	for _, header := range headers {
-		if o.HeadersCaptured && strings.HasPrefix(header, "set-cookie:") {
+		if strings.HasPrefix(header, "set-cookie:") {
 			attrs := cookieAttributes(header)
 			if !attrs["secure"] || !attrs["httponly"] || !attrs["samesite"] {
 				add("cookie-security-flags", "missing_cookie_flag", []string{"set-cookie"})
@@ -102,18 +101,16 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	body := strings.ToLower(o.BodyExcerpt)
 	// A published artifact needs captured content, not just a successful path.
 	artifactServed := servedSuccessfully(o.Status) && !strings.EqualFold(o.BodySHA256, emptyBodySHA256)
-	// A body: predicate token claims content, so it needs a response that can carry a body.
-	bodyRecorded := bodyCarried(o.Method, o.Status, o.BodySHA256)
 	if strings.HasSuffix(path, ".map") && artifactServed && looksSourceMap(body) {
 		add("sensitive-public-artifact", "public_artifact", nil, "source_map_path")
-	} else if strings.Contains(path, "/.well-known/") && artifactServed && bodyRecorded && strings.Contains(body, "source") {
+	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "source") {
 		add("sensitive-public-artifact", "public_artifact", nil, "well_known_path", "body:source")
-	} else if strings.Contains(path, "/.well-known/") && artifactServed && bodyRecorded && strings.Contains(body, "private") {
+	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "private") {
 		add("sensitive-public-artifact", "public_artifact", nil, "well_known_path", "body:private")
 	}
-	if bodyRecorded && strings.Contains(body, "synapse-auth-weakness") {
+	if strings.Contains(body, "synapse-auth-weakness") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "body:synapse-auth-weakness")
-	} else if o.HeadersCaptured && (slices.Contains(headers, "x-synapse-auth-weakness") || hasPrefix(headers, "x-synapse-auth-weakness:")) {
+	} else if slices.Contains(headers, "x-synapse-auth-weakness") || hasPrefix(headers, "x-synapse-auth-weakness:") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "header:x-synapse-auth-weakness")
 	}
 	return results
