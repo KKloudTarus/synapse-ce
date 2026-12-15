@@ -547,7 +547,7 @@ split deployments cannot suppress another profile's maintenance. See
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
 | `SYNAPSE_FLEET_MIN_AGENT_VERSION` | empty | Reject agents below this version (empty = no floor). |
 | `SYNAPSE_FLEET_ENROL_URL` | `SYNAPSE_FLEET_URL` | One-time enrollment API base URL for `synapse-agent`; after enrollment, the agent uses `SYNAPSE_FLEET_URL`. HTTPS is required except for a loopback host. |
-| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty | Enrolment PKI for agent client certificates (never logged). |
+| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty / empty / `720h` | Enrolment PKI for agent client certificates (never logged). |
 | `SYNAPSE_FLEET_SIGNER_KEY` | empty | Signing key for agent packages/updates (never logged). |
 | `SYNAPSE_RESPONSE_EXECUTION_ENABLED` | `false` | Opt in to live governed response. The API requires fleet transport, assets, host ingest, telemetry ingest, key registration, and the command-signing key. An endpoint agent additionally requires process detection and a pinned command trust bundle. |
 | `SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE` | empty | Owner-readable Ed25519 response-command private-key document. The API reads it, and so does the control worker under `SYNAPSE_SINGLETON_OWNER=control`, which re-dispatches live attempts; include both when you rotate it. Never mount it into an endpoint agent or an execution worker. |
@@ -997,7 +997,7 @@ not operator settings and must not be injected manually.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_FLEET_CA_KEY` | empty | Private key for the fleet client-certificate CA. Required with the fleet CA certificate; treat as a production secret. |
-| `SYNAPSE_FLEET_CERT_TTL` | `24h` | Lifetime of issued fleet client certificates. |
+| `SYNAPSE_FLEET_CERT_TTL` | `720h` | Lifetime of fleet client certificates issued from now on (Go duration such as `720h`; no day unit). `notAfter` is issuance time plus this value; `notBefore` is 60 seconds before issuance. Existing certificates keep their encoded expiry. An unparseable value such as `2d` falls back to `720h` without a warning; zero or negative stops startup when the fleet CA is set. See [client certificate lifetime](fleet-blue-team.md#client-certificate-lifetime). |
 | `SYNAPSE_FLEET_CLIENT_CERT_HEADER` | empty | Trusted reverse-proxy header carrying the verified client certificate. Enable only behind a proxy that strips all client-supplied copies and sets the header after mTLS verification. Required when fleet is enabled in production. |
 | `SYNAPSE_FLEET_CLIENT_CERT_HOST` | empty | Dedicated mTLS virtual host for post-enrollment fleet transport. Required and distinct from the enrollment host in production. |
 | `SYNAPSE_FLEET_ENROLLMENT_HOST` | empty | Dedicated TLS-only virtual host for one-time bearer enrollment. Required and distinct from the mTLS host in production. |
