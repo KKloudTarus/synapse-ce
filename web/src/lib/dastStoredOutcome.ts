@@ -46,11 +46,32 @@ function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
 }
 
+// A stored proof is a record carrying a nonempty check identifier and content hash, the same rule
+// the server's report applies. A null, scalar or field-less element is not a proof.
+function isStoredProof(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proof = value as Record<string, unknown>
+  return typeof proof.check_id === 'string' && proof.check_id !== '' && typeof proof.hash === 'string' && proof.hash !== ''
+}
+
+// proofCount counts a stored proof list. undefined marks a list holding something that is not a
+// proof, so the record is unreadable rather than counted.
+function proofCount(list: unknown[]): number | undefined {
+  return list.every(isStoredProof) ? list.length : undefined
+}
+
 function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
   if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
   const c = content as Record<string, unknown>
   if (typeof c.incomplete !== 'boolean') return null
-  const proofs = Array.isArray(c.proofs) ? c.proofs.length : null
+  let proofs: number | null = null
+  if (Array.isArray(c.proofs)) {
+    const counted = proofCount(c.proofs)
+    if (counted === undefined) return null
+    proofs = counted
+  } else if (c.proofs !== undefined && c.proofs !== null) {
+    return null
+  }
   const findings = Array.isArray(c.findings) ? c.findings : null
   return {
     phase: 'active',
@@ -67,7 +88,9 @@ function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'h
 function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
   // The passive proof set is sealed only when the crawl completed, so it carries no incomplete flag.
   if (!Array.isArray(content)) return null
-  return { phase: 'passive', incomplete: false, reason: '', requests: null, insertionPoints: null, skipped: null, proofs: content.length, confirmed: null }
+  const proofs = proofCount(content)
+  if (proofs === undefined) return null
+  return { phase: 'passive', incomplete: false, reason: '', requests: null, insertionPoints: null, skipped: null, proofs, confirmed: null }
 }
 
 /**

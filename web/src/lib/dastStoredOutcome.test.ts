@@ -14,7 +14,10 @@ function ledger(items: EvidenceItem[], intact = true, error = ''): EvidenceLedge
   return { items, intact, head: '', verified: items.length, error }
 }
 
-const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [{}], findings: [{ confirmed: true }, { confirmed: false }], rejected: 0 }
+const PROOF = { check_id: 'xss.reflected', version: '1', normalized_endpoint: 'GET /q', hash: 'deadbeef' }
+const OTHER_PROOF = { ...PROOF, check_id: 'header.hsts', hash: 'cafef00d' }
+
+const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [PROOF], findings: [{ confirmed: true }, { confirmed: false }], rejected: 0 }
 
 describe('latestStoredDastOutcome', () => {
   it('projects a stored incomplete active phase with its reason and counts', () => {
@@ -26,7 +29,7 @@ describe('latestStoredDastOutcome', () => {
   })
 
   it('projects a completed passive proof set as complete', () => {
-    const view = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [{}, {}])]))
+    const view = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF])]))
     expect(view).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 2, requests: null, confirmed: null } })
   })
 
@@ -61,6 +64,13 @@ describe('latestStoredDastOutcome', () => {
     ['non-JSON content', item('ev-bad', DAST_ACTIVE_KIND, 'not json')],
     ['an active summary without an incomplete flag', item('ev-bad', DAST_ACTIVE_KIND, { requests: 4 })],
     ['a passive record that is not a proof list', item('ev-bad', DAST_PASSIVE_KIND, { proofs: [] })],
+    ['a passive proof list holding null', item('ev-bad', DAST_PASSIVE_KIND, [null])],
+    ['a passive proof list holding a number', item('ev-bad', DAST_PASSIVE_KIND, [42])],
+    ['a passive proof without a check id', item('ev-bad', DAST_PASSIVE_KIND, [{ hash: 'deadbeef' }])],
+    ['a passive proof with an empty hash', item('ev-bad', DAST_PASSIVE_KIND, [PROOF, { ...PROOF, hash: '' }])],
+    ['an active proof list holding null', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [null] })],
+    ['an active proof list holding an empty record', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{}] })],
+    ['an active proof collection that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: 3 })],
   ])('reports %s as unreadable instead of guessing', (_name, record) => {
     expect(latestStoredDastOutcome(ledger([record]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
   })
@@ -79,11 +89,13 @@ describe('latestStoredDastOutcome', () => {
   it('shows zero proofs only for an explicit empty collection', () => {
     const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, proofs: [] })]))
     expect(view).toMatchObject({ state: 'record', outcome: { proofs: 0 } })
+    const passive = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [])]))
+    expect(passive).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 0 } })
   })
 
   it('skips an imported summary and keeps the latest one sealed here', () => {
     const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
-    const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [{}, {}]), imported: true }
+    const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF]), imported: true }
     expect(latestStoredDastOutcome(ledger([local, imported]))).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
     expect(latestStoredDastOutcome(ledger([imported]))).toEqual({ state: 'empty' })
   })
