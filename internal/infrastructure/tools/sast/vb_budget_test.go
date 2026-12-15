@@ -35,10 +35,13 @@ func writeVBBudgetFixture(t *testing.T, dir string, sql, gc, catches, disposable
 	}
 }
 
+// The share is per class. A full quality share drops and counts the extra quality matches while the file
+// keeps being evaluated, so such a file fills a share without stopping early; only a full security share
+// stops it. The mixed-class case keeps 49 security and 50 quality results from one file.
 func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 	type want struct {
-		security, quality, contextual, omitted, fileLimit int
-		truncated, exact                                  bool
+		security, quality, contextual, omitted, fileLimit, stopped int
+		truncated, exact                                           bool
 	}
 	cases := []struct {
 		name                          string
@@ -57,6 +60,8 @@ func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 			want: want{security: 5, quality: maxFindingsPerFile, contextual: maxFindingsPerFile, omitted: 10, fileLimit: 1, truncated: true, exact: true}},
 		{name: "file already past the share before the pass", sql: maxFindingsPerFile - 1, gc: 2, catches: maxFindingsPerFile + 10,
 			want: want{security: maxFindingsPerFile - 1, quality: maxFindingsPerFile, contextual: maxFindingsPerFile - 2, omitted: 12, fileLimit: 1, truncated: true, exact: true}},
+		{name: "security share fills and stops the file", sql: maxFindingsPerFile + 3, catches: 5,
+			want: want{security: maxFindingsPerFile, fileLimit: 1, stopped: 1, truncated: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +82,7 @@ func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 					got.contextual++
 				}
 			}
-			got.omitted, got.fileLimit = first.OmittedFindings, first.FileLimitFiles
+			got.omitted, got.fileLimit, got.stopped = first.OmittedFindings, first.FileLimitFiles, first.StoppedEarlyFiles
 			got.truncated, got.exact = first.Truncated, first.OmissionsExact
 			if got != tc.want {
 				t.Fatalf("budget = %+v, want %+v", got, tc.want)
