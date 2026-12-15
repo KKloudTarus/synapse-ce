@@ -18,6 +18,20 @@ The passive suite evaluates crawl observations and sends no extra request.
 
 Select a subset with `selected_check_ids`. An empty list runs all four.
 
+Every passive proof is sealed and proposed as a judgment. A proof is confirmed, and becomes a finding,
+only when its stored record carries the evidence for the claim. The scan response lists each proof
+under `claims` with its `support`:
+
+| `support` | Meaning | Confirmed |
+| --- | --- | --- |
+| `supported` | The proof records structural evidence. For `sensitive-public-artifact` that is `source_map_document`: a nonempty body with the source-map document shape. | yes |
+| `unverified` | The proof records a keyword match only, such as a `/.well-known/` document whose body contains `source` or `private`. Ordinary public documents match this. | no, the judgment stays proposed |
+| `unknown` | The proof predates the structural check (artifact proof version 1 or 2) or carries a predicate this version does not recognize. | no |
+
+An unverified or unknown claim keeps its sealed proof and its judgment, so a verifier can review it
+later. It is not refuted. The `claims` entries carry identifiers and closed tokens only, never response
+content.
+
 ## Active checks
 
 The active suite is selected with the `active` object of the scan request. Each check replaces one
