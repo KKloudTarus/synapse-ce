@@ -88,13 +88,14 @@ func passivePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	return row
 }
 
-// storedPassiveIncomplete mirrors passiveIncompleteRecord with Incomplete as a pointer, so a record
-// that omits it is unreadable rather than complete.
+// storedPassiveIncomplete mirrors passiveIncompleteRecord with the flag and both counts as
+// pointers. passiveIncompleteRecord always writes all three, so a record that omits one or stores
+// null is unreadable, never an incomplete phase with a measured zero.
 type storedPassiveIncomplete struct {
 	Incomplete *bool  `json:"incomplete"`
 	Reason     string `json:"reason"`
-	Requests   int    `json:"requests"`
-	Skipped    int    `json:"skipped"`
+	Requests   *int   `json:"requests"`
+	Skipped    *int   `json:"skipped"`
 }
 
 // passiveIncompletePhase reads the record a passive phase seals when its crawl stops early. The
@@ -103,13 +104,13 @@ func passiveIncompletePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	row := ports.ReportDASTPhase{EvidenceID: item.ID.String(), Phase: ports.ReportDASTPhasePassive}
 	var stored storedPassiveIncomplete
 	if err := json.Unmarshal(item.Content, &stored); err != nil ||
-		stored.Incomplete == nil || !*stored.Incomplete || stored.Requests < 0 || stored.Skipped < 0 {
+		stored.Incomplete == nil || !*stored.Incomplete || !measuredCount(stored.Requests) || !measuredCount(stored.Skipped) {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
 	row.State = ports.ReportDASTPhaseIncomplete
 	row.HasRequestCounts = true
-	row.Requests, row.Skipped = stored.Requests, stored.Skipped
+	row.Requests, row.Skipped = *stored.Requests, *stored.Skipped
 	switch {
 	case stored.Reason == "" || stored.Reason == ports.ReportDASTReasonUnknown:
 		row.Reason = ports.ReportDASTReasonUnknown

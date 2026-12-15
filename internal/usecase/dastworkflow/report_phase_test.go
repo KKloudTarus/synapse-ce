@@ -115,7 +115,7 @@ func TestReportPhasesSkipsAttachments(t *testing.T) {
 	attachment := func(id, kind string) evdom.Evidence {
 		return evdom.Evidence{ID: shared.ID(id), Kind: kind, Content: []byte(`{"sha256":"ab","size":3}`), StorageRef: "ab"}
 	}
-	for _, kind := range []string{EvidenceKindScanProofs, EvidenceKindActiveSet} {
+	for _, kind := range []string{EvidenceKindScanProofs, EvidenceKindActiveSet, EvidenceKindStoppedCrawl} {
 		t.Run(kind+" alone", func(t *testing.T) {
 			if phases, omitted := ReportPhases([]evdom.Evidence{attachment("att", kind)}); len(phases) != 0 || omitted != 0 {
 				t.Fatalf("attachment produced phases %+v omitted=%d", phases, omitted)

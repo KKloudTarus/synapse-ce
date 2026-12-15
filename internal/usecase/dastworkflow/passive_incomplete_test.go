@@ -133,13 +133,16 @@ func TestReportPhasesReadsPassiveIncompleteRecords(t *testing.T) {
 		want    ports.ReportDASTPhase
 	}{
 		{"stored record", stored, ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "wall_clock", HasRequestCounts: true, Requests: 12, Skipped: 5}},
-		{"unknown reason", []byte(`{"incomplete":true,"reason":"unknown","requests":1}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unknown", HasRequestCounts: true, Requests: 1}},
-		{"empty reason", []byte(`{"incomplete":true}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unknown", HasRequestCounts: true}},
-		{"reason outside the closed set", []byte(`{"incomplete":true,"reason":"<b>refused</b>"}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unrecognized", HasRequestCounts: true}},
+		{"unknown reason", []byte(`{"incomplete":true,"reason":"unknown","requests":1,"skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unknown", HasRequestCounts: true, Requests: 1}},
+		{"empty reason", []byte(`{"incomplete":true,"requests":0,"skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unknown", HasRequestCounts: true}},
+		{"reason outside the closed set", []byte(`{"incomplete":true,"reason":"<b>refused</b>","requests":0,"skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "incomplete", Reason: "unrecognized", HasRequestCounts: true}},
 		{"claims complete", []byte(`{"incomplete":false,"requests":3}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"missing incomplete flag", []byte(`{"reason":"wall_clock"}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
-		{"negative requests", []byte(`{"incomplete":true,"requests":-1}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
-		{"negative skipped", []byte(`{"incomplete":true,"skipped":-1}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
+		{"negative requests", []byte(`{"incomplete":true,"requests":-1,"skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
+		{"negative skipped", []byte(`{"incomplete":true,"requests":0,"skipped":-1}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
+		{"null requests", []byte(`{"incomplete":true,"reason":"wall_clock","requests":null,"skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
+		{"missing requests", []byte(`{"incomplete":true,"reason":"wall_clock","skipped":0}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
+		{"missing skipped", []byte(`{"incomplete":true,"reason":"wall_clock","requests":4}`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"not an object", []byte(`[]`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
