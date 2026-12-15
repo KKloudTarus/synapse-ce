@@ -15,7 +15,7 @@ func (c *stepClock) Now() time.Time { return c.now }
 
 var startup = time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 
-// TestReadinessNeverConfirmsWhatWasNotObserved pins the #2014 contract: a switched-on capability is
+// TestReadinessNeverConfirmsWhatWasNotObserved pins the readiness contract: a switched-on capability is
 // available only when this server observed it able to work. Configuration alone, a worker
 // dependency, an unavailable observation, and a stale observation never read as available.
 func TestReadinessNeverConfirmsWhatWasNotObserved(t *testing.T) {

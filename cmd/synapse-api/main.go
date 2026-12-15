@@ -1430,7 +1430,7 @@ func main() {
 	var reconRunner ports.ToolRunner
 	var reconDispatcher reconuc.Dispatcher
 	egressLive := false // set when the sandbox can kernel-enforce scope egress
-	// Readiness the capability catalog cannot infer from switches (#2014): what this process saw
+	// Readiness the capability catalog cannot infer from switches: what this process saw
 	// while wiring a subsystem. A key left out keeps the catalog default.
 	capabilityObservations := map[string]capabilitiesuc.Observation{}
 	observeCapability := func(key string, state capabilitiesuc.ReadinessState, reason string) {

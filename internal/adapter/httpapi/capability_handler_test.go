@@ -164,7 +164,7 @@ type fixedCapabilityClock struct{ now time.Time }
 
 func (c *fixedCapabilityClock) Now() time.Time { return c.now }
 
-// TestCapabilitiesSeparateReadinessFromConfiguration pins the #2014 wire contract: every entry
+// TestCapabilitiesSeparateReadinessFromConfiguration pins the readiness wire contract: every entry
 // carries a readiness state, a switched-on but unobserved capability answers "unknown" with no
 // observation time, an observed-unavailable one answers "unavailable", and an observed-ready one
 // keeps its time and age.
