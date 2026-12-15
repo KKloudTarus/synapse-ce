@@ -226,12 +226,24 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if existing.TerminalStatus != scanrun.StatusSucceeded && existing.TerminalStatus != scanrun.StatusPartial {
 		return refuse("the run did not finish successfully")
 	}
+	// The header schema version and the lane seal times sit outside every stored
+	// hash, so they are checked on their own. SealScanRun writes one schema version
+	// for the header and all lanes and stamps every lane with the seal time.
+	if existing.ManifestSchemaVersion < 1 || existing.ManifestSchemaVersion > scanrun.CurrentManifestSchemaVersion {
+		return refuse("the run manifest schema version is not supported")
+	}
 	if hash, hashErr := scanrun.ComputeRunManifestHash(existing.Lanes); hashErr != nil || hash != existing.ManifestHash {
 		return refuse("the run manifest hash does not verify")
 	}
 	for _, lane := range existing.Lanes {
 		if lane.TenantID != tenantID || lane.EngagementID != engagementID || lane.ScanRunID != existing.ID {
 			return refuse("a lane belongs to another run")
+		}
+		if lane.SealedAt == nil || lane.SealedAt.IsZero() {
+			return refuse("a lane is not sealed")
+		}
+		if lane.ManifestSchemaVersion != existing.ManifestSchemaVersion {
+			return refuse("a lane manifest schema version differs from the run")
 		}
 		if hash, hashErr := scanrun.ComputeManifestHash(lane); hashErr != nil || hash != lane.ManifestHash {
 			return refuse("a lane manifest hash does not verify")

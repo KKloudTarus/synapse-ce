@@ -405,6 +405,27 @@ func TestImportedLicenseResumeRefusesUnprovenSealedRun(t *testing.T) {
 		{name: "evidence of another tenant", reason: "stored evidence belongs to another run", tamper: func(_ *testing.T, s *tamperingRuns) {
 			s.evidence = func(item *ports.ScanRunEvidence) { item.TenantID = "another-tenant" }
 		}},
+		// Lane seal times and the header schema version are outside every stored hash,
+		// so these keep all hashes valid and must still refuse.
+		{name: "unsealed lanes", reason: "a lane is not sealed", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) {
+				for i := range run.Lanes {
+					run.Lanes[i].SealedAt = nil
+				}
+			}
+		}},
+		{name: "zero lane seal time", reason: "a lane is not sealed", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.Lanes[0].SealedAt = &time.Time{} }
+		}},
+		{name: "header schema version behind its lanes", reason: "lane manifest schema version differs", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.ManifestSchemaVersion = scanrun.CurrentManifestSchemaVersion - 1 }
+		}},
+		{name: "unset header schema version", reason: "schema version is not supported", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.ManifestSchemaVersion = 0 }
+		}},
+		{name: "future header schema version", reason: "schema version is not supported", tamper: func(_ *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) { run.ManifestSchemaVersion = scanrun.CurrentManifestSchemaVersion + 1 }
+		}},
 		{name: "run manifest hash", reason: "run manifest hash does not verify", tamper: func(_ *testing.T, s *tamperingRuns) {
 			s.run = func(run *scanrun.ScanRun) { run.ManifestHash = strings.Repeat("0", 64) }
 		}},
