@@ -5364,12 +5364,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	}
 	// Cache the full result so the UI can re-display it after a reload (best-effort;
 	// a cache-write failure must not fail an otherwise-successful scan). A resumed
-	// delivery never replaces a result from a scan that started after it.
-	if s.results != nil && (!resumed || s.isLatestScanJob(ctx, engagementID, evidenceID.String())) {
-		if data, mErr := json.Marshal(result); mErr == nil {
-			_ = s.results.SaveResult(ctx, engagementID, data)
-		}
-	}
+	// delivery writes only over the result it read after confirming it is the
+	// newest job, so it never replaces a result from a scan that started after it.
+	s.publishScanResult(ctx, engagementID, evidenceID.String(), resumed, result)
 	// Capture only after all source readers have completed, but before deferred
 	// workspace cleanup. Capture failure is explicit metadata, never a scan failure.
 	if opts.ProjectAnalysis {
