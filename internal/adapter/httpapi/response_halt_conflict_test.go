@@ -19,6 +19,7 @@ import (
 // confirmed halt from an outcome nobody could persist.
 func TestResponseHaltConflictIsDistinctFromStorageFailure(t *testing.T) {
 	haltConflict := fmt.Errorf("%w: response act-1 was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
+	reversalConflict := fmt.Errorf("%w: reversal act-1 was not dispatched because tenant response dispatch is halted; no rollback attempt was journaled (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
 	storageFailure := fmt.Errorf("cancel response act-1 after the halt fence refused dispatch (%v): %w", responsesaga.ErrHaltLatched, errors.New("store unavailable"))
 	routes := []struct {
 		name string
@@ -42,7 +43,8 @@ func TestResponseHaltConflictIsDistinctFromStorageFailure(t *testing.T) {
 			wantCode int
 			wantBody string
 		}{
-			{name: "halt conflict", err: haltConflict, wantCode: http.StatusConflict, wantBody: "dispatch is halted"},
+			{name: "halt conflict", err: haltConflict, wantCode: http.StatusConflict, wantBody: "it is cancelled with no execution attempt"},
+			{name: "reversal halt conflict", err: reversalConflict, wantCode: http.StatusConflict, wantBody: "no rollback attempt was journaled"},
 			{name: "storage failure", err: storageFailure, wantCode: http.StatusInternalServerError, wantBody: "internal error"},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {

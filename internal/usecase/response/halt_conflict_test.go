@@ -3,13 +3,16 @@ package response
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/responsesaga"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
 // haltCancelStore fails or skips only the cancellation write that settles a halt-fenced apply, so a
@@ -149,5 +152,60 @@ func TestReversalBlockedByPersistedHalt(t *testing.T) {
 	rec, found, err := h.store.Get(tctx(), "a1")
 	if err != nil || !found || rec.State != StateApplied {
 		t.Fatalf("stored action = %+v found=%v err=%v, want applied", rec, found, err)
+	}
+}
+
+// Approving a pending reversal through Decide after a persisted halt is a conflict that names the halt,
+// distinct from a blocked apply approval: no rollback attempt is journaled, the action stays applied and
+// is never cancelled, and repeating the approval stays the same conflict.
+func TestReversalDecisionBlockedByPersistedHalt(t *testing.T) {
+	h := newHarness(t)
+	h.svc.verify = &fakeVerifier{outcome: VerificationSucceeded}
+	authorizationTarget := engagement.Target{Kind: engagement.TargetDomain, Value: "host-1"}
+	applied, err := h.svc.Apply(tctx(), "eng-1", act("a1"), authorizationTarget, fingerprint(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.admit.err = safety.ErrPendingApproval
+	if _, err := h.svc.Revert(tctx(), applied.ID, authorizationTarget, fingerprint(), "carol"); !errors.Is(err, safety.ErrPendingApproval) {
+		t.Fatalf("Revert() error = %v, want pending approval", err)
+	}
+	reversalID := shared.ID("revert:" + applied.ID.String())
+	proposal := agent.ProposedAction{
+		ID: reversalID, SessionID: shared.ID("response:" + applied.ID.String()), EngagementID: applied.EngagementID,
+		Tool: "response." + string(applied.Action.Reversal.Kind), Action: "response." + string(applied.Action.Reversal.Kind),
+		Target: authorizationTarget, Argv: applied.Action.Reversal.Argv, Risk: agent.RiskIntrusive,
+		Rationale: "reverse response: " + applied.Action.Reversal.Description, ProposedAt: time.Unix(1000, 0),
+	}
+	approvals := &fakeApprovalDecider{proposal: proposal, decision: agent.ApprovalDecision{ActionID: reversalID, State: agent.ApprovalPending}}
+	h.svc.SetApprovalDecider(approvals)
+	h.admit.err = nil
+	h.admit.decidedBy = "bob"
+	runs := h.exec.count()
+	if _, err := h.svc.HaltResponses(tctx(), "t1", "operator@example.test", "kill switch"); err != nil {
+		t.Fatalf("halt: %v", err)
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		_, err := h.svc.Decide(tctx(), applied.ID, "bob", true, "rollback checked")
+		if !errors.Is(err, shared.ErrConflict) || !errors.Is(err, responsesaga.ErrHaltLatched) {
+			t.Fatalf("approval %d: Decide() error = %v, want a halt conflict", attempt, err)
+		}
+		if !strings.Contains(err.Error(), "no rollback attempt was journaled") || strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("approval %d: Decide() error = %q, want the reversal outcome, not a cancellation", attempt, err)
+		}
+		if h.exec.count() != runs {
+			t.Fatalf("approval %d: a halt-blocked reversal executed", attempt)
+		}
+		rec, found, err := h.store.Get(tctx(), applied.ID)
+		if err != nil || !found || rec.State != StateApplied {
+			t.Fatalf("approval %d: stored action = %+v found=%v err=%v, want applied", attempt, rec, found, err)
+		}
+		if _, found, err := h.store.GetAttempt(tctx(), responseAttemptKey(applied.Action, true)); err != nil || found {
+			t.Fatalf("approval %d: halt-blocked reversal journaled a rollback attempt: found=%v err=%v", attempt, found, err)
+		}
+	}
+	if approvals.decision.ActionID != reversalID || approvals.decision.State != agent.ApprovalApproved {
+		t.Fatalf("reversal approval = %+v, want the reversal recorded as approved", approvals.decision)
 	}
 }
