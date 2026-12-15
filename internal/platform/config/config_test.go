@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1439,5 +1440,50 @@ func TestTelemetryBatchRetentionDefaultAndBounds(t *testing.T) {
 		if err := cfg.ValidateTelemetryBatchRetention(); tc.ok != (err == nil) {
 			t.Fatalf("%s: err = %v, want ok=%t", tc.value, err, tc.ok)
 		}
+	}
+}
+
+// TestTelemetryBatchRetentionRefusesMalformedValue covers the four startup inputs: unset and explicit
+// zero are accepted, a valid duration is used as given, and a value that is not a Go duration is refused
+// instead of silently falling back to the 30-day default. The error must not echo the value.
+func TestTelemetryBatchRetentionRefusesMalformedValue(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		unset bool
+		want  time.Duration
+		ok    bool
+	}{
+		{name: "unset", unset: true, want: DefaultTelemetryBatchRetention, ok: true},
+		{name: "explicit zero", value: "0", want: 0, ok: true},
+		{name: "valid duration", value: "8760h", want: 365 * 24 * time.Hour, ok: true},
+		{name: "day unit", value: "365d", want: DefaultTelemetryBatchRetention, ok: false},
+		{name: "year unit", value: "1y", want: DefaultTelemetryBatchRetention, ok: false},
+		{name: "not a number", value: "forever-secret", want: DefaultTelemetryBatchRetention, ok: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unset {
+				t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", "")
+				if err := os.Unsetenv("SYNAPSE_TELEMETRY_BATCH_RETENTION"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", tc.value)
+			}
+			cfg := Load()
+			if cfg.TelemetryBatchRetention != tc.want {
+				t.Fatalf("retention = %s, want %s", cfg.TelemetryBatchRetention, tc.want)
+			}
+			if cfg.TelemetryBatchRetentionMalformed == tc.ok {
+				t.Fatalf("malformed = %t, want %t", cfg.TelemetryBatchRetentionMalformed, !tc.ok)
+			}
+			err := cfg.ValidateTelemetryBatchRetention()
+			if tc.ok != (err == nil) {
+				t.Fatalf("err = %v, want ok=%t", err, tc.ok)
+			}
+			if err != nil && tc.value != "" && strings.Contains(err.Error(), tc.value) {
+				t.Fatalf("error %q repeats the configured value", err)
+			}
+		})
 	}
 }

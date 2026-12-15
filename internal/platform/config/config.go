@@ -579,6 +579,11 @@ type Config struct {
 	// after the server received it. Zero turns retention off. An event that a detection provenance
 	// transition references is never expired.
 	TelemetryBatchRetention time.Duration
+	// TelemetryBatchRetentionMalformed records that SYNAPSE_TELEMETRY_BATCH_RETENTION was set to a value
+	// that is not a Go duration. Load keeps the default in TelemetryBatchRetention so the struct stays
+	// usable, and ValidateTelemetryBatchRetention refuses startup so the default never replaces an
+	// explicit request silently.
+	TelemetryBatchRetentionMalformed bool
 	// SLAEnabled turns on durable risk-based remediation deadlines, versioned tenant policy, and
 	// human lifecycle APIs. Default false until an operator explicitly opts into the new schema/path.
 	SLAEnabled bool
@@ -1172,6 +1177,7 @@ func Load() Config {
 		VulnerabilityUnreferencedAdvisoryRetention:  getduration("SYNAPSE_VULNERABILITY_UNREFERENCED_ADVISORY_RETENTION", 30*24*time.Hour),
 		VulnerabilityMaintenanceBatchSize:           getint("SYNAPSE_VULNERABILITY_MAINTENANCE_BATCH_SIZE", 1000),
 		TelemetryBatchRetention:                     getduration("SYNAPSE_TELEMETRY_BATCH_RETENTION", DefaultTelemetryBatchRetention),
+		TelemetryBatchRetentionMalformed:            durationMalformed("SYNAPSE_TELEMETRY_BATCH_RETENTION"),
 		SLAEnabled:                                  getbool("SYNAPSE_SLA_ENABLED", false),
 		GovulncheckBin:                              getenv("SYNAPSE_GOVULNCHECK_BIN", "govulncheck"),
 		ReachabilityBuilder:                         normalizeEnv(getenv("SYNAPSE_REACHABILITY_BUILDER", "owned")),
@@ -1550,9 +1556,12 @@ const DefaultTelemetryBatchRetention = 30 * 24 * time.Hour
 // could expire those events before the detection's provenance transition protects them.
 const MinTelemetryBatchRetention = 24 * time.Hour
 
-// ValidateTelemetryBatchRetention rejects a negative retention and one shorter than a day. Zero turns
-// retention off.
+// ValidateTelemetryBatchRetention rejects a value that is not a Go duration, a negative retention and
+// one shorter than a day. Zero turns retention off. The error never repeats the configured value.
 func (c Config) ValidateTelemetryBatchRetention() error {
+	if c.TelemetryBatchRetentionMalformed {
+		return errors.New("SYNAPSE_TELEMETRY_BATCH_RETENTION is not a valid duration; use Go duration syntax with h, m or s units (for example 8760h for a year)")
+	}
 	if c.TelemetryBatchRetention < 0 {
 		return errors.New("SYNAPSE_TELEMETRY_BATCH_RETENTION must not be negative")
 	}
@@ -2392,6 +2401,17 @@ func getduration(key string, def time.Duration) time.Duration {
 		}
 	}
 	return def
+}
+
+// durationMalformed reports whether key is set to a non-empty value that time.ParseDuration rejects.
+// An unset or empty key is not malformed: it takes the default.
+func durationMalformed(key string) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return false
+	}
+	_, err := time.ParseDuration(v)
+	return err != nil
 }
 
 func getint(key string, def int) int {
