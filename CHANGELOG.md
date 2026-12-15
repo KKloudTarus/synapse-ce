@@ -66,6 +66,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   delivered `judgment.accepted` event carry `evidence_id`, the sealed acceptance link of the
   attempt that committed, so a seal from a rolled-back attempt is never named. No migration: acceptances
   reuse the judgment transition outbox from migration 0087 under the `judgment.accepted` action.
+  Promotion recovery scope discovery now reads the tenant list and releases its connection before
+  opening per-tenant transactions, so recovery reaches pending acceptances with a one-connection
+  Postgres pool instead of stalling.
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in
   evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
