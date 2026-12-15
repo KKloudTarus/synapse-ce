@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pnpm project owns its direct dependencies (#1965).** The pnpm reader used importer declarations
+  only for scope, so a scanned application had no project links: the frontend lockfile at 8182c72e
+  produced 908 package pairs and zero of its 46 declared external dependencies as direct. The reader
+  now links the project, named by the `package.json` beside the lock, to each external package its
+  own `.` importer declares, resolved through aliases and peer contexts, with development and optional
+  markers kept. Other workspace importers, local links and declarations without a collected package
+  add no project link. An unnamed project keeps the previous rootless graph.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

@@ -1,0 +1,250 @@
+package ownsbom
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+)
+
+// The "." importer declares an ordinary child, an alias, a peer-qualified child, a child that another
+// package also needs, a development child (also declared for production), an optional child, a local
+// link and an absent target. A second importer declares children of its own.
+const pnpmProjectV9 = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      plain: {specifier: ^1.0.0, version: 1.0.0}
+      alias: {specifier: 'npm:real@^2', version: real@2.0.0}
+      plugin: {specifier: ^1.0.0, version: 1.0.0(peer@1.0.0)}
+      shared: {specifier: ^1.0.0, version: 1.0.0}
+      local: {specifier: link:../local, version: link:../local}
+    devDependencies:
+      tool: {specifier: ^3.0.0, version: 3.0.0}
+      plain: {specifier: ^1.0.0, version: 1.0.0}
+    optionalDependencies:
+      extra: {specifier: ^1.0.0, version: 1.0.0}
+      gone: {specifier: ^9.0.0, version: 9.9.9}
+  packages/other:
+    dependencies:
+      sideonly: {specifier: ^1.0.0, version: 1.0.0}
+      shared: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  plain@1.0.0: {}
+  real@2.0.0: {}
+  plugin@1.0.0: {}
+  peer@1.0.0: {}
+  shared@1.0.0: {}
+  tool@3.0.0: {}
+  extra@1.0.0: {}
+  sideonly@1.0.0: {}
+snapshots:
+  plain@1.0.0:
+    dependencies: {shared: 1.0.0}
+  real@2.0.0: {}
+  plugin@1.0.0(peer@1.0.0):
+    dependencies: {peer: 1.0.0}
+  peer@1.0.0: {}
+  shared@1.0.0: {}
+  tool@3.0.0: {}
+  extra@1.0.0: {}
+  sideonly@1.0.0: {}
+`
+
+// Only the non-root importer declares an external child.
+const pnpmWorkspaceOnlyV9 = `lockfileVersion: '9.0'
+importers:
+  .: {}
+  packages/other:
+    dependencies:
+      sideonly: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  sideonly@1.0.0: {}
+snapshots:
+  sideonly@1.0.0: {}
+`
+
+const pnpmProjectV6 = `lockfileVersion: '6.0'
+dependencies:
+  plain:
+    specifier: ^1.0.0
+    version: 1.0.0
+devDependencies:
+  tool:
+    specifier: ^3.0.0
+    version: 3.0.0
+packages:
+  /plain@1.0.0:
+    dependencies:
+      shared: 1.0.0
+  /shared@1.0.0: {}
+  /tool@3.0.0:
+    dev: true
+`
+
+const pnpmProjectV5 = `lockfileVersion: 5.4
+dependencies:
+  plain: 1.0.0
+packages:
+  /plain/1.0.0:
+    dependencies:
+      shared: 1.0.0
+  /shared/1.0.0: {}
+`
+
+type pnpmProjectRow struct {
+	scope    string
+	optional bool
+	on       []string
+}
+
+func TestPnpmProjectImporterOwnsDirectChildren(t *testing.T) {
+	const app = "pkg:npm/%40org/app@1.2.3"
+	named := `{"name":"@org/app","version":"1.2.3"}`
+	for _, tc := range []struct {
+		name     string
+		lock     string
+		manifest string // "" writes no package.json
+		ref      string
+		want     []pnpmProjectRow
+	}{
+		{
+			name: "v9 project importer", lock: pnpmProjectV9, manifest: named, ref: app,
+			// Rows follow their first target in sorted order.
+			want: []pnpmProjectRow{
+				{scope: sbom.ScopeProduction, optional: true, on: []string{"pkg:npm/extra@1.0.0"}},
+				{scope: sbom.ScopeProduction, on: []string{"pkg:npm/plain@1.0.0", "pkg:npm/plugin@1.0.0", "pkg:npm/real@2.0.0", "pkg:npm/shared@1.0.0"}},
+				{scope: sbom.ScopeDevelopment, on: []string{"pkg:npm/tool@3.0.0"}},
+			},
+		},
+		{
+			name: "unversioned project", lock: pnpmProjectV5, manifest: `{"name":"app"}`, ref: "pkg:npm/app",
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/plain@1.0.0"}}},
+		},
+		{
+			name: "v6 single-project lock", lock: pnpmProjectV6, manifest: named, ref: app,
+			want: []pnpmProjectRow{
+				{scope: sbom.ScopeProduction, on: []string{"pkg:npm/plain@1.0.0"}},
+				{scope: sbom.ScopeDevelopment, on: []string{"pkg:npm/tool@3.0.0"}},
+			},
+		},
+		{name: "only another importer declares a child", lock: pnpmWorkspaceOnlyV9, manifest: named},
+		{name: "no package.json", lock: pnpmProjectV9},
+		{name: "unnamed package.json", lock: pnpmProjectV9, manifest: `{"version":"1.2.3"}`},
+		{name: "invalid package name", lock: pnpmProjectV9, manifest: `{"name":"../app","version":"1"}`},
+		{name: "malformed package.json", lock: pnpmProjectV9, manifest: `{"name":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "pnpm-lock.yaml"), tc.lock)
+			if tc.manifest != "" {
+				mustWrite(t, filepath.Join(dir, "package.json"), tc.manifest)
+			}
+			comps, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Dir: dir, Path: filepath.Join(dir, "pnpm-lock.yaml"), Root: dir, Content: []byte(tc.lock)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := map[string]bool{}
+			for _, c := range comps {
+				ids[c.PURL] = true
+			}
+			var got []pnpmProjectRow
+			for _, row := range deps {
+				if row.Ref == tc.ref && tc.ref != "" && !row.ProjectRoot {
+					t.Fatalf("project row without the root flag %+v", row)
+				}
+				if !row.ProjectRoot {
+					continue
+				}
+				if row.Ref != tc.ref {
+					t.Fatalf("project row owned by %q, want %q", row.Ref, tc.ref)
+				}
+				for _, on := range row.DependsOn {
+					if !ids[on] {
+						t.Fatalf("project edge to %s, which is not a collected component", on)
+					}
+				}
+				got = append(got, pnpmProjectRow{scope: row.Scope, optional: row.Optional, on: row.DependsOn})
+			}
+			if !slices.EqualFunc(got, tc.want, func(a, b pnpmProjectRow) bool {
+				return a.scope == b.scope && a.optional == b.optional && slices.Equal(a.on, b.on)
+			}) {
+				t.Fatalf("project rows %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A child the project declares stays direct when another package also depends on it, and package edges
+// and component scopes are unchanged by the project rows.
+func TestPnpmProjectRowsKeepPackageGraph(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "package.json"), `{"name":"app","version":"1"}`)
+	in := ParseInput{Dir: dir, Path: filepath.Join(dir, "pnpm-lock.yaml"), Root: dir, Content: []byte(pnpmProjectV9)}
+	comps, deps, err := Pnpm{}.Parse(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	scopes := map[string]string{}
+	for _, c := range comps {
+		ids[c.PURL] = true
+		scopes[c.Name] = c.Scope
+	}
+	if !sbom.IsDirect(deps, ids, "pkg:npm/shared@1.0.0") {
+		t.Fatal("a declared child with another incoming link is not direct")
+	}
+	for _, indirect := range []string{"pkg:npm/peer@1.0.0", "pkg:npm/sideonly@1.0.0"} {
+		if sbom.IsDirect(deps, ids, indirect) {
+			t.Fatalf("%s is reported direct but the project does not declare it", indirect)
+		}
+	}
+	if scopes["sideonly"] != sbom.ScopeProduction || scopes["tool"] != sbom.ScopeDevelopment {
+		t.Fatalf("component scope changed %+v", scopes)
+	}
+
+	_, rootless, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: in.Path, Root: dir, Content: in.Content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packageRows []sbom.Dependency
+	for _, row := range deps {
+		if !row.ProjectRoot {
+			packageRows = append(packageRows, row)
+		}
+	}
+	if len(packageRows) != len(rootless) || !slices.EqualFunc(packageRows, rootless, func(a, b sbom.Dependency) bool {
+		return a.Ref == b.Ref && a.Scope == b.Scope && a.Optional == b.Optional && slices.Equal(a.DependsOn, b.DependsOn)
+	}) {
+		t.Fatalf("package edges changed\nwith project %+v\nwithout %+v", packageRows, rootless)
+	}
+}
+
+// The registry hands the parser its directory, so a scanned project gets its rows end to end.
+func TestPnpmProjectRowsThroughRegistry(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "package.json"), `{"name":"app","version":"1"}`)
+	mustWrite(t, filepath.Join(root, "pnpm-lock.yaml"), pnpmProjectV9)
+	reg, err := New(Pnpm{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := reg.Generate(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := 0
+	for _, row := range doc.Dependencies {
+		if row.ProjectRoot {
+			if row.Ref != "pkg:npm/app@1" {
+				t.Fatalf("project row %+v", row)
+			}
+			direct += len(row.DependsOn)
+		}
+	}
+	if direct != 6 {
+		t.Fatalf("project has %d direct children, want 6: %+v", direct, doc.Dependencies)
+	}
+}

@@ -2,9 +2,11 @@ package ownsbom
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -164,7 +166,104 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			producerNotesFrom(ctx).add("pnpm " + coord + " has no path from an importer, scope unknown")
 		}
 	}
-	return set.components(), pnpmResolveEdges(graph, purls, scopes, base), nil
+	edges := pnpmResolveEdges(graph, purls, scopes, base)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), pnpmProjectImporter(root), purls, scopes, base)...)
+	return set.components(), edges, nil
+}
+
+// pnpmProjectImporter returns the declarations of the project that owns the lock: the "." importer, or
+// the document itself in a single-project v5/v6 lock. Other workspace importers are never the project.
+func pnpmProjectImporter(root *yaml.Node) *yaml.Node {
+	if importers := pnpmField(root, "importers"); importers != nil {
+		return pnpmField(importers, ".")
+	}
+	return root
+}
+
+// pnpmProjectRef names the project from the package.json beside the lock, the same name@version identity
+// npm reads from its lock's root entry. The lock does not record it, and an unnamed project has no
+// identity to own links, so it keeps the existing rootless graph.
+func pnpmProjectRef(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	content, ok := readManifestFile(filepath.Join(dir, "package.json"))
+	if !ok {
+		return ""
+	}
+	var manifest struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(content, &manifest) != nil {
+		return ""
+	}
+	name, version := strings.TrimSpace(manifest.Name), strings.TrimSpace(manifest.Version)
+	if !validNPMName(name) || strings.ContainsAny(version, "/\\:@ ") {
+		return ""
+	}
+	ref := "pkg:npm/" + strings.Replace(name, "@", "%40", 1)
+	if version != "" {
+		ref += "@" + version
+	}
+	return ref
+}
+
+// pnpmProjectEdges links the project to each external package its own importer declares, resolved
+// through an alias and peer context to the selected coordinate. Local links and declarations without a
+// collected snapshot produce no edge; pnpmScopes already reported the missing ones.
+func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]string, base string) []sbom.Dependency {
+	if ref == "" || project == nil || scopes == nil {
+		return nil
+	}
+	targets := map[string]npmEdgeMeta{}
+	for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
+		scope := base
+		if field == "devDependencies" && base == sbom.ScopeProduction {
+			scope = sbom.ScopeDevelopment
+		}
+		for _, dep := range pnpmDeps(project, field) {
+			target := purls[pnpmCoordinate(dep.key)]
+			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
+				continue
+			}
+			targets[target] = pnpmMergeEdge(targets, target, npmEdgeMeta{scope: scope, optional: dep.optional})
+		}
+	}
+	return pnpmGroupEdges(nil, ref, targets, true)
+}
+
+// pnpmMergeEdge keeps the stronger declaration of one relationship. Required wins over optional within
+// a scope, and a dev-only requirement cannot make an optional production path mandatory.
+func pnpmMergeEdge(targets map[string]npmEdgeMeta, target string, meta npmEdgeMeta) npmEdgeMeta {
+	prev, ok := targets[target]
+	switch {
+	case !ok:
+		return meta
+	case prev.scope == meta.scope:
+		meta.optional = prev.optional && meta.optional
+		return meta
+	case sbom.MergeScope(prev.scope, meta.scope) == prev.scope:
+		return prev
+	default:
+		return meta
+	}
+}
+
+// pnpmGroupEdges appends one row per scope and optionality, with sorted targets.
+func pnpmGroupEdges(edges []sbom.Dependency, ref string, targets map[string]npmEdgeMeta, projectRoot bool) []sbom.Dependency {
+	groups := map[npmEdgeMeta]int{}
+	for _, target := range slices.Sorted(maps.Keys(targets)) {
+		meta := targets[target]
+		i, ok := groups[meta]
+		if !ok {
+			i = len(edges)
+			groups[meta] = i
+			edges = append(edges, sbom.Dependency{Ref: ref, ProjectRoot: projectRoot, Scope: meta.scope, Optional: meta.optional})
+		}
+		edges[i].DependsOn = append(edges[i].DependsOn, target)
+	}
+	return edges
 }
 
 // A key is queued only when an importer supplies a stronger scope. Even in a
@@ -241,31 +340,12 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			if targets[ref] == nil {
 				targets[ref] = map[string]npmEdgeMeta{}
 			}
-			meta := npmEdgeMeta{scope: scope, optional: dep.optional}
-			if prev, ok := targets[ref][target]; ok {
-				// A dev-only requirement cannot make an optional production path mandatory.
-				if prev.scope == scope {
-					meta.optional = prev.optional && dep.optional
-				} else if sbom.MergeScope(prev.scope, scope) == prev.scope {
-					continue
-				}
-			}
-			targets[ref][target] = meta
+			targets[ref][target] = pnpmMergeEdge(targets[ref], target, npmEdgeMeta{scope: scope, optional: dep.optional})
 		}
 	}
 	var edges []sbom.Dependency
 	for _, ref := range slices.Sorted(maps.Keys(targets)) {
-		groups := map[npmEdgeMeta]int{}
-		for _, target := range slices.Sorted(maps.Keys(targets[ref])) {
-			meta := targets[ref][target]
-			i, ok := groups[meta]
-			if !ok {
-				i = len(edges)
-				groups[meta] = i
-				edges = append(edges, sbom.Dependency{Ref: ref, Scope: meta.scope, Optional: meta.optional})
-			}
-			edges[i].DependsOn = append(edges[i].DependsOn, target)
-		}
+		edges = pnpmGroupEdges(edges, ref, targets[ref], false)
 	}
 	return edges
 }
