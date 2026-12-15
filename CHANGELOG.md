@@ -63,7 +63,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
   cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
-  a value outside the range, and `synapse-cli` exits `2`.
+  a value outside the range, and `synapse-cli gate` and `rating` exit `2` before reading the target. A
+  scoped run cannot count a whole-codebase metric, so a passed `total_critical` condition under
+  `--new-code-only` has no verdict (exit `3`) and a failed one still exits `1`.
 
 - **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
   static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
@@ -78,9 +80,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
   on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
-  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
-  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
-  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+  and under a cap a `total_critical` failure the missed findings cannot undo stays a failure: a counted
+  critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings could still
+  satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
 
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in

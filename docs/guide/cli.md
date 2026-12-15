@@ -907,7 +907,7 @@ When static analysis stops at a safety cap (the whole-report or per-file finding
 budget, or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
 in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
 `new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. `total_critical` counts every
-critical finding in the analysed tree, also under `--new-code-only`, and is set even when it is 0. A condition on those metrics is
+critical finding in the analysed tree and is set even when it is 0. A condition on those metrics is
 therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
 passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
 every grade from the displayed one up to E decides the same way is also decided: with a displayed B,
@@ -917,11 +917,16 @@ decorates as failed, and names the open conditions. Conditions on coverage, dupl
 reliability, maintainability and secrets keep their normal verdict. Narrow the target, raise
 `SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, or raise `SYNAPSE_SAST_MAX_FINDINGS` and
 `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (at most 2000) when the finding budget was, so the analysis completes. A
-value outside the range exits `2`.
+value outside the range exits `2` before the target is read, so the exit code names the budget even when the
+target does not exist.
 
 With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
 unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
 result as capped only when the change touches it. A clean change in a large repository gets a verdict.
+`total_critical` is defined over the whole codebase, and a scoped run never reads the lines outside the
+change, so its count is a lower bound, exactly as under a cap. A failed `total_critical <= N` still fails
+with exit `1`. A passed one leaves the gate with no verdict: it exits `3`, prints that the scope cannot see
+the rest of the tree, and names the condition. Run the gate without `--new-code-only` to decide it.
 
 A `.synapse-gate.yaml` overrides the built-in gate, and a `.synapse-rules.yaml` enables/disables rules
 or overrides severities. Use `--gate` and `--rules` to point at files outside the scanned tree:
