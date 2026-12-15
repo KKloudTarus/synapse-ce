@@ -3,6 +3,7 @@ package sca
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,8 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 		want         ResultAccounting
 		wantCoverage scanrun.CoverageStatus
 		wantSummary  string
+		// wantPath is an unreadable path that must still get its own warning beside the summary.
+		wantPath string
 	}{
 		{
 			name:   "zero results",
@@ -65,6 +68,17 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 			wantSummary: "static analysis results incomplete: 12 retained (limit 500, within), 3 omitted; " +
 				"rules evaluated 4 of 4 retained file(s), 0 not evaluated, 1 stopped at the per-file share, 0 not retained",
 		},
+		{
+			name: "unreadable path without truncation",
+			report: ports.SASTSourceReport{RetainedFiles: 3, EvaluatedFiles: 3, FindingLimit: 500, OmissionsExact: true,
+				Unreadable: ports.UnreadablePaths{Paths: []string{"locked.py"}, Total: 1}},
+			want: ResultAccounting{Engine: "sast", InputsRetained: 3, InputsEvaluated: 3, ResultLimit: 500,
+				OmissionsExact: true},
+			wantCoverage: scanrun.CoveragePartial,
+			wantSummary: "static analysis results incomplete: 0 retained (limit 500, within), 0 omitted; " +
+				"rules evaluated 3 of 3 retained file(s), 0 not evaluated, 0 stopped at the per-file share, 0 not retained",
+			wantPath: "locked.py",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,6 +113,11 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				t.Fatalf("a complete result must not carry an accounting warning, got %q", summaries)
 			case tc.wantSummary != "" && (len(summaries) != 1 || summaries[0] != tc.wantSummary):
 				t.Fatalf("accounting warning = %q, want %q", summaries, tc.wantSummary)
+			}
+			if tc.wantPath != "" && !slices.ContainsFunc(result.SourceWarnings, func(w string) bool {
+				return !strings.HasPrefix(w, "static analysis results ") && strings.Contains(w, tc.wantPath)
+			}) {
+				t.Fatalf("source warnings %q lack the separate warning naming %s", result.SourceWarnings, tc.wantPath)
 			}
 		})
 	}

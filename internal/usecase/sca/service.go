@@ -4511,11 +4511,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				sastRaws = report.Findings
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
-					// The generic line says the result is partial; this one says by how much, so a reader can
-					// tell retained results from omitted ones and evaluated files from ones the rules never reached.
-					if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" {
-						result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
-					}
+				}
+				// The summary follows the accounting verdict, not Truncated alone: an unreadable path or an
+				// unscanned file makes the row incomplete too, and the JSON row and the human line must agree.
+				// The unreadable and unscanned warnings below still name the paths and the budget separately.
+				if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" && !result.ResultAccounting[n-1].Complete {
+					result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
 				}
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
