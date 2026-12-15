@@ -63,8 +63,8 @@ production secret.
 `SYNAPSE_FLEET_CERT_TTL` sets the lifetime of certificates issued from now on. The default is `720h`
 (30 days). Changing it does not alter certificates already issued; each agent keeps the expiry encoded in
 its own certificate. The value is a Go duration such as `720h` or `90m`; there is no day unit. A value the parser
-rejects, such as `2d`, is ignored without a warning and the `720h` default applies. A zero or negative value stops
-the API at startup when the fleet CA is configured.
+rejects, such as `2d`, stops startup with an error that names `SYNAPSE_FLEET_CERT_TTL` and its accepted syntax,
+without repeating the value. A zero or negative value stops the API at startup when the fleet CA is configured.
 
 The control plane issues the certificate during enrollment, at the API server's clock:
 
