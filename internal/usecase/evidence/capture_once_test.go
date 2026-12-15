@@ -588,3 +588,108 @@ func TestCaptureArtifactOnceStopsWhenTheLeaseIsLost(t *testing.T) {
 		t.Fatalf("capture audited %d times after a lost lease, want 0", n)
 	}
 }
+
+// cancelOnPutBlobs fails a Put the way a blob writer does when its context ends mid-write:
+// it runs cancel, then returns the context error, and stores nothing.
+type cancelOnPutBlobs struct {
+	*lockedBlobs
+	cancel func()
+}
+
+func (b *cancelOnPutBlobs) Put(ctx context.Context, _ string, _ []byte) error {
+	b.cancel()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// cancelableLeaseLocker grants a live lease whose cancel function the test holds, so the
+// test can end the reservation at a chosen point while the caller's context stays active.
+type cancelableLeaseLocker struct {
+	cancel context.CancelFunc
+}
+
+func (l *cancelableLeaseLocker) TryLock(ctx context.Context, key string) (func(), bool, error) {
+	_, release, ok, err := l.TryLockLeased(ctx, key)
+	return release, ok, err
+}
+
+func (l *cancelableLeaseLocker) TryLockLeased(ctx context.Context, _ string) (context.Context, func(), bool, error) {
+	leaseCtx, cancel := context.WithCancel(ctx)
+	l.cancel = cancel
+	return leaseCtx, cancel, true, nil
+}
+
+// A reservation that ends, or a caller that goes away, during the blob write leaves no link
+// and no audit event. Only the lost reservation is a retry hint. The caller's own
+// cancellation keeps its context error, so it never maps to 503 with Retry-After.
+func TestCaptureArtifactOnceClassifiesAnInterruptedPut(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// cancelCaller ends the caller's context during Put instead of the lease.
+		cancelCaller bool
+		wantRetry    bool
+	}{
+		{name: "lease lost during put, caller still waiting", cancelCaller: false, wantRetry: true},
+		{name: "caller canceled during put", cancelCaller: true, wantRetry: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &interruptingStore{concurrentEvidenceStore: newConcurrentEvidenceStore()}
+			audit := &onceAudit{}
+			callerCtx, cancelCaller := context.WithCancel(context.Background())
+			defer cancelCaller()
+			locker := &cancelableLeaseLocker{}
+			blobs := &cancelOnPutBlobs{lockedBlobs: newLockedBlobs()}
+			blobs.cancel = func() {
+				if tc.cancelCaller {
+					cancelCaller()
+					return
+				}
+				locker.cancel()
+			}
+			svc, err := NewService(store, blobs, audit, &stepClock{t: time.Unix(1_700_000_000, 0).UTC()}, &randomTestIDs{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.SetCaptureLock(locker)
+
+			_, _, err = svc.CaptureArtifactOnce(callerCtx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+			if err == nil {
+				t.Fatal("interrupted Put reported success")
+			}
+			if got := errors.Is(err, ErrCaptureRetry); got != tc.wantRetry {
+				t.Fatalf("errors.Is(err, ErrCaptureRetry) = %v, want %v (err = %v)", got, tc.wantRetry, err)
+			}
+			if !tc.wantRetry && !errors.Is(err, context.Canceled) {
+				t.Fatalf("caller cancellation lost its context error: %v", err)
+			}
+			items, err := store.ListByEngagement(context.Background(), "eng-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != 0 {
+				t.Fatalf("ledger has %d links after an interrupted Put, want 0", len(items))
+			}
+			if n := audit.count("evidence.captured"); n != 0 {
+				t.Fatalf("capture audited %d times after an interrupted Put, want 0", n)
+			}
+		})
+	}
+}
+
+// A caller that goes away before the blob write gets its own context error, not a retry
+// hint, and nothing is stored.
+func TestCaptureArtifactOnceCallerCanceledBeforePut(t *testing.T) {
+	r := newCaptureRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := r.svc.CaptureArtifactOnce(ctx, "eng-1", "alice", "key-1", "artifact", "f.bin", []byte("data"), "")
+	if errors.Is(err, ErrCaptureRetry) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the caller's context.Canceled without ErrCaptureRetry", err)
+	}
+	if n := r.blobs.count(); n != 0 {
+		t.Fatalf("stored %d blobs for a canceled caller, want 0", n)
+	}
+	if n := len(r.links(t, "eng-1")); n != 0 {
+		t.Fatalf("ledger has %d links for a canceled caller, want 0", n)
+	}
+}

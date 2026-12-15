@@ -166,9 +166,10 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		return evdom.Evidence{}, false, fmt.Errorf("%w: another request holds this key", ErrCaptureRetry)
 	}
 	defer release()
+	callerCtx := ctx
 	ctx = reservedCtx
-	if err := ctx.Err(); err != nil {
-		return evdom.Evidence{}, false, fmt.Errorf("%w: capture reservation ended: %v", ErrCaptureRetry, err)
+	if err := captureStopped(callerCtx, ctx, nil); err != nil {
+		return evdom.Evidence{}, false, err
 	}
 	matches := func(existing evdom.Evidence) bool {
 		return captureMatches(existing, kind, filename, note, blobSHA, len(data), actor)
@@ -176,7 +177,7 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 	// A committed capture is resolved before any bytes are written, so a conflicting reuse
 	// stores nothing.
 	if existing, found, err := s.LookupSealedByID(ctx, engagementID, id); err != nil {
-		return evdom.Evidence{}, false, err
+		return evdom.Evidence{}, false, captureStopped(callerCtx, ctx, err)
 	} else if found {
 		if !matches(existing) {
 			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
@@ -187,11 +188,11 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		return existing, true, nil
 	}
 	// A lost lease means another request may hold the key now. Stop before writing bytes.
-	if err := ctx.Err(); err != nil {
-		return evdom.Evidence{}, false, fmt.Errorf("%w: capture reservation ended: %v", ErrCaptureRetry, err)
+	if err := captureStopped(callerCtx, ctx, nil); err != nil {
+		return evdom.Evidence{}, false, err
 	}
 	if err := s.blobs.Put(ctx, blobSHA, data); err != nil {
-		return evdom.Evidence{}, false, fmt.Errorf("store artifact: %w", err)
+		return evdom.Evidence{}, false, captureStopped(callerCtx, ctx, fmt.Errorf("store artifact: %w", err))
 	}
 	payload, err := json.Marshal(artifactPayload{
 		Kind:       kind,
@@ -209,12 +210,27 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		if errors.Is(err, shared.ErrConflict) {
 			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
 		}
-		return evdom.Evidence{}, false, err
+		return evdom.Evidence{}, false, captureStopped(callerCtx, ctx, err)
 	}
 	if err := s.auditCaptureOnce(ctx, engagementID, link, actor, kind, blobSHA); err != nil {
 		return evdom.Evidence{}, false, err
 	}
 	return link, !created, nil
+}
+
+// captureStopped classifies how work under a capture reservation ended. A caller that went away
+// gets its own context error: nobody is waiting for a retry hint. A reservation that ended while
+// the caller still waits is ErrCaptureRetry, because another request may hold the key now and a
+// retry with the same key settles the capture. Otherwise err is returned unchanged, so a nil err
+// means the capture may continue.
+func captureStopped(callerCtx, reservedCtx context.Context, err error) error {
+	if callerErr := callerCtx.Err(); callerErr != nil {
+		return fmt.Errorf("capture canceled by the caller: %w", callerErr)
+	}
+	if leaseErr := reservedCtx.Err(); leaseErr != nil {
+		return fmt.Errorf("%w: capture reservation ended: %v", ErrCaptureRetry, leaseErr)
+	}
+	return err
 }
 
 // auditCaptureOnce records the capture audit event for a keyed capture under a key derived from the
