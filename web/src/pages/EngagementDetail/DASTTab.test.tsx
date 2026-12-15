@@ -191,6 +191,32 @@ describe('DASTTab', () => {
     expect(screen.queryByText(/Checking whether/)).not.toBeInTheDocument()
   })
 
+  it('keeps propose and probe disabled when a settled catalog omits their operations', async () => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([
+      { key: 'dast', name: 'Governed DAST', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED', requires: [], values: [], planned: false,
+        operations: [{ key: 'history', state: 'available', reason: '' }] },
+    ] as never)
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    vi.mocked(api.judgments).mockResolvedValue([{ id: 'jud-fixture', capability: 'reachability', version: 1 }] as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    expect(await screen.findByText(/Starting a DAST scan is not available here: the server did not report whether it is available/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    expect(await screen.findByText(/Runtime verification is not available here: the server did not report whether it is available/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Propose probe/ })).toBeDisabled()
+    expect(api.proposeDastScan).not.toHaveBeenCalled()
+  })
+
+  it('keeps propose disabled after a failed catalog read, unlike a server that reports no catalog', async () => {
+    vi.mocked(api.listCapabilities).mockRejectedValue(new Error('network down'))
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    expect(await screen.findByText(/Starting a DAST scan is not available here: the capability catalog could not be read/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    expect(api.proposeDastScan).not.toHaveBeenCalled()
+  })
+
   async function launchQueuedProbe() {
     vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
     vi.mocked(api.judgments).mockResolvedValue([{ id: 'jud-fixture', capability: 'reachability', version: 1 }] as never)

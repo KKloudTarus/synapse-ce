@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { capabilityOperation, catalogOperationHint, catalogOperationOffered, historyVisible, loadCapabilities, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
+import { capabilityOperation, catalogOperationHint, catalogOperationOffered, historyVisible, loadCapabilities, loadCapabilityRead, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
 import type { Capability, CapabilityOperation } from './types'
 
 // Read-only catalog fixtures for the `dast` operations (GET /api/v1/capabilities).
@@ -75,13 +75,73 @@ describe('capability operations', () => {
       'dast',
       { ...base, values: [], planned: false, operations: [{ key: 'execution', state: 'unavailable', reason: 'dispatch_only' }] } as Capability,
     ]])
-    expect(catalogOperationOffered({ loading: true, index: null }, 'dast', 'execution')).toBe(false)
-    expect(catalogOperationHint({ loading: true, index: null }, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+    expect(catalogOperationOffered({ loading: true, index: null, failed: false }, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint({ loading: true, index: null, failed: false }, 'dast', 'execution', 'Starting a DAST scan')).toBe(
       'Checking whether starting a DAST scan is available here.',
     )
-    expect(catalogOperationOffered({ loading: false, index: null }, 'dast', 'execution')).toBe(true)
-    expect(catalogOperationHint({ loading: false, index: null }, 'dast', 'execution', 'Starting a DAST scan')).toBe('')
-    expect(catalogOperationOffered({ loading: false, index: unavailable }, 'dast', 'execution')).toBe(false)
-    expect(catalogOperationHint({ loading: false, index: unavailable }, 'dast', 'execution', 'Starting a DAST scan')).toContain('only dispatches work')
+    expect(catalogOperationOffered({ loading: false, index: null, failed: false }, 'dast', 'execution')).toBe(true)
+    expect(catalogOperationHint({ loading: false, index: null, failed: false }, 'dast', 'execution', 'Starting a DAST scan')).toBe('')
+    expect(catalogOperationOffered({ loading: false, index: unavailable, failed: false }, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint({ loading: false, index: unavailable, failed: false }, 'dast', 'execution', 'Starting a DAST scan')).toContain('only dispatches work')
+  })
+
+  it.each([
+    ['history only', { ...base, operations: [{ key: 'history', state: 'available' }] }],
+    ['empty list', { ...base, operations: [] }],
+    ['explicit null', { ...base, operations: null }],
+    ['not a list', { ...base, operations: { execution: 'available' } }],
+    ['only unrecognised keys', { ...base, operations: [{ key: 'delete', state: 'available' }] }],
+  ] as const)('a modern %s report offers no action it does not list as available', async (_name, capability) => {
+    serve(capability)
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.operations).toBeDefined()
+    expect(operationOffered(index, 'dast', 'verification')).toBe(false)
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+    expect(historyVisible(index, 'dast')).toBe(true)
+    const catalog = { loading: false, index, failed: false }
+    expect(catalogOperationOffered(catalog, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+      'Starting a DAST scan is not available here: the server did not report whether it is available.',
+    )
+  })
+
+  it('keeps a listed available operation offered in a partial report', async () => {
+    serve({ ...base, operations: [{ key: 'verification', state: 'available' }] })
+    const index = await loadCapabilities()
+    expect(operationOffered(index, 'dast', 'verification')).toBe(true)
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+  })
+
+  it.each([
+    ['unreachable', () => vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('network down'))],
+    ['server error', () => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ error: 'internal' }) } as Response)],
+    ['malformed body', () => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ nope: true }) } as Response)],
+  ] as const)('a failed read (%s) offers no action and says the catalog could not be read', async (_name, arrange) => {
+    arrange()
+    const read = await loadCapabilityRead()
+    expect(read).toEqual({ index: null, failed: true })
+    const catalog = { loading: false, ...read }
+    expect(catalogOperationOffered(catalog, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationOffered(catalog, 'dast', 'verification')).toBe(false)
+    expect(catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+      'Starting a DAST scan is not available here: the capability catalog could not be read.',
+    )
+  })
+
+  it('offers actions on a confirmed legacy server whose catalog route answers 404', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ error: 'not found' }) } as Response)
+    const read = await loadCapabilityRead()
+    expect(read).toEqual({ index: null, failed: false })
+    const catalog = { loading: false, ...read }
+    expect(catalogOperationOffered(catalog, 'dast', 'execution')).toBe(true)
+    expect(catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')).toBe('')
+  })
+
+  it('offers actions on a catalog that predates operations', async () => {
+    serve(base)
+    const read = await loadCapabilityRead()
+    expect(read.failed).toBe(false)
+    expect(read.index?.get('dast')?.operations).toBeUndefined()
+    expect(catalogOperationOffered({ loading: false, ...read }, 'dast', 'execution')).toBe(true)
   })
 })

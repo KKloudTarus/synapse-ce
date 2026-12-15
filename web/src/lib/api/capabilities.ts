@@ -1,5 +1,6 @@
 import type { Capability, CapabilityOperation, CapabilityOperationKey } from '../types'
 import { req } from './client'
+import { ApiError } from './errors'
 
 /**
  * Optional-subsystem catalog. Wire shape: `capabilityView` in
@@ -26,8 +27,12 @@ function mapOperations(raw: any): CapabilityOperation[] {
   return out
 }
 
+// A server that predates operations omits the field, and only then does the capability carry no
+// `operations`. Any other value, including an empty, malformed or wholly unrecognised list, is a
+// modern report: an operation it does not name is never offered as an action.
 function mapCapability(raw: any): Capability {
-  const operations = mapOperations(raw?.operations)
+  const reported = raw?.operations !== undefined
+  const operations = reported ? mapOperations(raw.operations) : []
   return {
     key: raw?.key ?? '',
     name: raw?.name ?? '',
@@ -36,20 +41,26 @@ function mapCapability(raw: any): Capability {
     requires: Array.isArray(raw?.requires) ? raw.requires : [],
     values: Array.isArray(raw?.values) ? raw.values : [],
     planned: raw?.planned === true,
-    ...(operations.length > 0 ? { operations } : {}),
+    ...(reported ? { operations } : {}),
   }
 }
 
 export const capabilitiesApi = {
-  /** Returns null when the deployment does not report capabilities; callers then assume all on. */
+  /**
+   * Returns null only when the route answers 404: a server that does not report capabilities, which
+   * callers read as "assume all on". Any other failure (unreachable, another error status, or a body
+   * without a capability list) rejects, so a caller can tell a failed read from that legacy answer.
+   */
   listCapabilities: async (): Promise<Capability[] | null> => {
+    let res: any
     try {
-      const res = await req('/capabilities')
-      const list = res?.capabilities
-      if (!Array.isArray(list)) return null
-      return list.map(mapCapability).filter((c: Capability) => c.key !== '')
-    } catch {
-      return null
+      res = await req('/capabilities')
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
     }
+    const list = res?.capabilities
+    if (!Array.isArray(list)) throw new Error('The capability catalog response has no capability list.')
+    return list.map(mapCapability).filter((c: Capability) => c.key !== '')
   },
 }

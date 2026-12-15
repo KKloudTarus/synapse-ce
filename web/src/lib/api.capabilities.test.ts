@@ -54,9 +54,24 @@ describe('capabilities API', () => {
     await expect(api.listCapabilities()).resolves.toBeNull()
   })
 
-  it('reports null when the API is unreachable', async () => {
+  it('rejects when the API is unreachable, so a failed read is not read as an older server', async () => {
     fetchSpy.mockRejectedValueOnce(new TypeError('network down'))
-    await expect(api.listCapabilities()).resolves.toBeNull()
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
+  it('rejects on an error status other than 404', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ error: 'internal' }) } as Response)
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
+  it('rejects a body without a capability list', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ capabilities: 'all' }) } as Response)
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
+  it('still lets navigation assume everything on after a failed read', async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError('network down'))
+    await expect(loadCapabilities()).resolves.toBeNull()
   })
 
   it('reads the catalog once per page load', async () => {

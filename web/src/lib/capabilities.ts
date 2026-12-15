@@ -16,20 +16,35 @@ import type { Capability, CapabilityOperation, CapabilityOperationKey } from './
  */
 export type CapabilityIndex = Map<string, Capability> | null
 
-let pending: Promise<CapabilityIndex> | null = null
+/**
+ * One settled catalog read. `failed` is true when the read did not complete (unreachable, an error
+ * status other than 404, or a malformed body); `index` is then null like a legacy answer, so
+ * navigation still renders, but actions must not treat it as a confirmed legacy server.
+ */
+export interface CapabilityRead {
+  index: CapabilityIndex
+  failed: boolean
+}
 
-export function loadCapabilities(): Promise<CapabilityIndex> {
-  // Navigation must render whatever this probe does, so nothing it can throw escapes: a build
-  // without the client, a rejected promise, a malformed body all mean "assume everything is on".
-  pending ??= (async (): Promise<CapabilityIndex> => {
+let pending: Promise<CapabilityRead> | null = null
+
+/** The catalog read, once per page load. Nothing it can throw escapes. */
+export function loadCapabilityRead(): Promise<CapabilityRead> {
+  pending ??= (async (): Promise<CapabilityRead> => {
     try {
       const list = await api.listCapabilities()
-      return list === null ? null : new Map(list.map((c) => [c.key, c]))
+      return { index: list === null ? null : new Map(list.map((c) => [c.key, c])), failed: false }
     } catch {
-      return null
+      return { index: null, failed: true }
     }
   })()
   return pending
+}
+
+export function loadCapabilities(): Promise<CapabilityIndex> {
+  // Navigation must render whatever this probe does: a failed read and a server that reports no
+  // catalog both mean "assume everything is on" here. Actions gate on `loadCapabilityRead` instead.
+  return loadCapabilityRead().then((read) => read.index)
 }
 
 /** Test seam: drops the per-page cache so a suite can serve a different catalog. */
@@ -64,14 +79,23 @@ export function capabilityOperation(index: CapabilityIndex, key: string, op: Cap
 }
 
 /**
- * Whether an action may be offered. A server that reports nothing keeps today's behaviour (offer
- * it and let the route answer). A reported operation is offered only when it is `available`, so an
- * `unknown` or `unavailable` operation never shows a button whose route was not registered. This
- * describes registration only; the route still enforces the caller's permission.
+ * Whether the capability carries an operations report. False for no catalog, an unknown key, and a
+ * server that predates operations; true for any modern report, even an empty or partial one.
+ */
+function operationsReported(index: CapabilityIndex, key: string): boolean {
+  return index?.get(key)?.operations !== undefined
+}
+
+/**
+ * Whether an action may be offered. A server that reports no operations keeps today's behaviour
+ * (offer it and let the route answer). Once a capability reports operations, an action is offered
+ * only when its operation is listed as `available`: an omitted, `unknown` or `unavailable` operation
+ * never shows a button whose route may not be registered. This describes registration only; the
+ * route still enforces the caller's permission.
  */
 export function operationOffered(index: CapabilityIndex, key: string, op: CapabilityOperationKey): boolean {
-  const reported = capabilityOperation(index, key, op)
-  return reported === null || reported.state === 'available'
+  if (!operationsReported(index, key)) return true
+  return capabilityOperation(index, key, op)?.state === 'available'
 }
 
 /**
@@ -88,6 +112,7 @@ const OPERATION_REASONS: Record<string, string> = {
   dispatch_only: 'this API only dispatches work and never runs the scanner',
   durable_verifier_not_configured: 'the durable verifier queue or its grant authority is not configured',
   not_reported: 'the server did not report whether it is available',
+  catalog_unreadable: 'the capability catalog could not be read',
 }
 
 /** One sentence explaining why an operation is not offered, for a note next to the disabled action. */
@@ -99,19 +124,21 @@ export function operationHint(operation: CapabilityOperation | null, label: stri
 
 /**
  * One catalog read as React state. `loading` stays true until the probe settles, so a caller can
- * tell "not known yet" from a settled `index` of null (a deployment that reports no catalog).
+ * tell "not known yet" from a settled `index` of null. `failed` then tells a read that did not
+ * complete from a deployment that reports no catalog.
  */
 export interface CapabilityCatalog {
   loading: boolean
   index: CapabilityIndex
+  failed: boolean
 }
 
 export function useCapabilityCatalog(): CapabilityCatalog {
-  const [catalog, setCatalog] = useState<CapabilityCatalog>({ loading: true, index: null })
+  const [catalog, setCatalog] = useState<CapabilityCatalog>({ loading: true, index: null, failed: false })
   useEffect(() => {
     let live = true
-    loadCapabilities().then((index) => {
-      if (live) setCatalog({ loading: false, index })
+    loadCapabilityRead().then((read) => {
+      if (live) setCatalog({ loading: false, index: read.index, failed: read.failed })
     })
     return () => {
       live = false
@@ -130,15 +157,21 @@ export function useCapabilities(): CapabilityIndex {
 
 /**
  * Whether an action may be offered from a catalog read. Nothing is offered while the read is
- * pending, so a control never shows enabled and then disables when the answer arrives. Once it
- * settles, `operationOffered` decides, including the legacy "no catalog" fallback.
+ * pending, so a control never shows enabled and then disables when the answer arrives, and nothing
+ * is offered after a failed read. Once a read completes, `operationOffered` decides, including the
+ * fallback for a confirmed legacy server.
  */
 export function catalogOperationOffered(catalog: CapabilityCatalog, key: string, op: CapabilityOperationKey): boolean {
-  return !catalog.loading && operationOffered(catalog.index, key, op)
+  return !catalog.loading && !catalog.failed && operationOffered(catalog.index, key, op)
 }
 
 /** The note beside an action that is not offered, including while the catalog read is pending. */
 export function catalogOperationHint(catalog: CapabilityCatalog, key: string, op: CapabilityOperationKey, label: string): string {
   if (catalog.loading) return `Checking whether ${label.charAt(0).toLowerCase()}${label.slice(1)} is available here.`
-  return operationHint(capabilityOperation(catalog.index, key, op), label)
+  if (catalog.failed) return operationHint({ key: op, state: 'unknown', reason: 'catalog_unreadable' }, label)
+  const reported = capabilityOperation(catalog.index, key, op)
+  if (reported === null && operationsReported(catalog.index, key)) {
+    return operationHint({ key: op, state: 'unknown', reason: 'not_reported' }, label)
+  }
+  return operationHint(reported, label)
 }
