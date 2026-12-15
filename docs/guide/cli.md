@@ -288,25 +288,33 @@ catalogue to flag.
 
 ### Capped results
 
-Static analysis keeps at most 500 findings per scan and 50 per file, so one large tree cannot flood the
-report. A scan that reaches a cap still finishes, and the JSON document says what the cap left out in
-`result_accounting`:
+Static analysis keeps at most 500 findings per scan. Each file also has a share per finding class: at most
+50 security findings and 50 quality findings, so one large file cannot flood the report. A full quality
+share drops that file's further quality matches and the rules keep evaluating the file; a full security
+share stops the file. A scan that reaches a cap still finishes, and the JSON document says what the cap
+left out in `result_accounting`:
 
 | Field | Meaning |
 | --- | --- |
 | `inputs_retained` | Source files held for the rules. |
 | `inputs_evaluated` | Retained files the rules ran over. |
 | `inputs_not_evaluated` | Retained files the rules never reached because the 500-finding limit was already full. |
-| `inputs_at_input_limit` | Evaluated files whose 50-finding share filled, which stops that file early. |
+| `inputs_at_input_limit` | Evaluated files where a per-file class share filled. |
+| `inputs_stopped_early` | Those of them whose security share filled, which stops the file. The others kept being evaluated with their extra quality matches counted in `results_omitted`. |
 | `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full. |
 | `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
 | `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
 | `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. |
-| `complete` | The completeness verdict. It does not depend on the number shown: exactly 500 findings over a fully evaluated tree is complete, and 12 findings with a file stopped at its share is not. |
+| `complete` | The completeness verdict. It does not depend on the number shown: exactly 500 findings over a fully evaluated tree is complete, and 12 findings with a filled per-file share is not. |
 
-An incomplete result also adds one warning with the same counts to the human report and to the `--json`
+An incomplete result adds one warning with the same counts to the human report and to the `--json`
 stderr summary, and the `sast` engine outcome carries `files_seen` (retained) and `files_parsed`
-(evaluated). `--require-complete` fails such a scan.
+(evaluated). `--require-complete` fails such a scan. A complete result that reached the 500-finding limit
+is not a warning: the human report prints the same counts as a `note:` line labelled `complete`, with the
+limit marked `reached` and `0 omitted`, and the `--json` stderr summary prints it as `synapse-cli: note:`.
+It does not fail `--require-complete`. Both lines separate files that stopped early from files that filled
+a share and kept being evaluated, for example `1 filled a per-file class share (0 stopped early, 1 kept
+evaluating)`.
 
 ### Suppressing findings with `.synapseignore`
 

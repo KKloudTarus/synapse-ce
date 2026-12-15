@@ -47,11 +47,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   scan that reached the limit only said its findings were "a lower bound". On a 15-file fixture the scan
   kept 500 findings, ran its rules over 10 of the 15 files and dropped 250 further matches without saying
   so. The scan result now has a `result_accounting` entry for SAST with the files retained, evaluated and
-  not evaluated, the files stopped at the per-file share, the findings retained, the limit, the findings
-  omitted (with `omissions_exact` false when the count is a lower bound) and the completeness verdict. The
-  `sast` engine outcome also carries `files_seen` and `files_parsed`. An incomplete result adds one warning
-  line with the same counts to the report and to the `--json` stderr summary. Completeness is reported apart
-  from the number shown: exactly 500 findings over a fully evaluated tree is complete.
+  not evaluated, the files that filled a per-file class share and how many of them stopped early, the
+  findings retained, the limit, the findings omitted (with `omissions_exact` false when the count is a lower
+  bound) and the completeness verdict. The `sast` engine outcome also carries `files_seen` and
+  `files_parsed`. An incomplete result adds one warning line with the same counts to the report and to the
+  `--json` stderr summary. A complete result that reached the limit prints the same counts as a note, so
+  the reached limit and the zero omissions show without marking the scan incomplete. Completeness is
+  reported apart from the number shown: exactly 500 findings over a fully evaluated tree is complete.
 
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
