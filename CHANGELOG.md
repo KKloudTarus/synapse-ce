@@ -52,8 +52,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   one minor release, an unsupported platform family, a modular package, a release that contradicts its
   platform), counted once per binding however often documents repeat it. When the warning hits its
   bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
-  in any document order. An identical advisory repeated across documents is ingested once, so the ingested count
-  matches the stored records.
+  in any document order. An advisory identical to the latest delivery of its id is ingested once, so
+  identical copies across documents add no count. Revisions of one id that differ (a changed title, for
+  example) are each delivered, and the revision last in lexical path order is the one stored. The import
+  prints the delivery count and the distinct advisory ids separately.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

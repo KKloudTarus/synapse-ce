@@ -1,6 +1,7 @@
 package ownadvisory
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"reflect"
@@ -226,8 +227,9 @@ func TestScanRedHatEUSNeighbourStreamNeverInherits(t *testing.T) {
 
 // TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable replays the EUS documents shuffled and duplicated, both as
 // a complete snapshot and through the directory feed, and checks identical associations, counts and coverage.
-// The feed run compares what it actually delivered, without deduplicating in the test: the delivered count
-// is what sync-advisories reports as ingested, and it must equal the distinct records a store keeps.
+// The feed run compares what it actually delivered, without deduplicating in the test. For identical copies
+// the delivered count equals the distinct records a store keeps; revisions are covered by
+// TestCSAFDirFeedStoresTheLastRevisionInPathOrder.
 func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 	baseOS := readFixture(t, eusBaseOSFixture)
 	appStream := readFixture(t, eusAppStreamFixture)
@@ -283,7 +285,10 @@ func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 			}
 			got := run{associations: associationsOf(advs), ingested: len(advs), stored: len(store), skipped: skipped, coverage: feed.Coverage().Unresolved}
 			if got.ingested != got.stored {
-				t.Fatalf("delivered %d advisories for %d distinct stored records", got.ingested, got.stored)
+				t.Fatalf("identical copies delivered %d advisories for %d distinct stored records", got.ingested, got.stored)
+			}
+			if d := feed.Delivery(); d.Delivered != got.ingested || d.DistinctIDs != got.stored {
+				t.Fatalf("Delivery() = %+v, want %d delivered for %d distinct ids", d, got.ingested, got.stored)
 			}
 			return got
 		}
@@ -303,6 +308,58 @@ func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCSAFDirFeedStoresTheLastRevisionInPathOrder pins the replay rule for two revisions of one advisory id.
+// B is the BaseOS fixture with only the first vulnerability title changed. A store keyed by advisory id,
+// where a later write replaces an earlier one, must end on the revision last in path order, and the feed
+// must report deliveries and distinct ids separately.
+func TestCSAFDirFeedStoresTheLastRevisionInPathOrder(t *testing.T) {
+	const firstID = "CVE-2099-10001"
+	original, revised := "openssl: sanitized fixture flaw", "openssl: sanitized fixture flaw, revised"
+	a := readFixture(t, eusBaseOSFixture)
+	b := bytes.Replace(a, []byte(`"title": "`+original+`"`), []byte(`"title": "`+revised+`"`), 1)
+	if bytes.Equal(a, b) {
+		t.Fatal("fixture no longer carries the first vulnerability title")
+	}
+	for _, tc := range []struct {
+		name        string
+		files       [][]byte // written as a.json, b.json, c.json in path order
+		delivered   int
+		wantSummary string
+	}{
+		{name: "A/A", files: [][]byte{a, a}, delivered: 2, wantSummary: original},
+		{name: "A/B", files: [][]byte{a, b}, delivered: 3, wantSummary: revised},
+		{name: "A/B/A", files: [][]byte{a, b, a}, delivered: 4, wantSummary: original},
+		{name: "A/B/B", files: [][]byte{a, b, b}, delivered: 3, wantSummary: revised},
+		{name: "B/A", files: [][]byte{b, a}, delivered: 3, wantSummary: original},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, data := range tc.files {
+				writeFile(t, dir, []string{"a.json", "b.json", "c.json"}[i], string(data))
+			}
+			feed := NewCSAFDirFeed(dir)
+			delivered := 0
+			store := map[string]advisory.Advisory{}
+			if _, err := feed.Each(context.Background(), func(adv advisory.Advisory) error {
+				delivered++
+				store[adv.ID] = adv
+				return nil
+			}); err != nil {
+				t.Fatalf("Each: %v", err)
+			}
+			if delivered != tc.delivered || len(store) != 2 {
+				t.Fatalf("delivered %d for %d ids, want %d for 2", delivered, len(store), tc.delivered)
+			}
+			if got := feed.Delivery(); got.Delivered != delivered || got.DistinctIDs != len(store) {
+				t.Fatalf("Delivery() = %+v, want %d delivered for %d distinct ids", got, delivered, len(store))
+			}
+			if got := store[firstID].Summary; got != tc.wantSummary {
+				t.Fatalf("stored %s summary = %q, want %q", firstID, got, tc.wantSummary)
+			}
+		})
+	}
 }
 
 // TestCSAFDirFeedCoverageResetsBetweenRuns checks a second Each on the same feed reports only that run.

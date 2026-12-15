@@ -107,3 +107,14 @@ func TestCSAFDirFeedCoverageReachesTheWarning(t *testing.T) {
 		}
 	}
 }
+
+// The CSAF summary keeps deliveries and distinct ids apart, so a revised advisory is not read as two
+// stored records.
+func TestWriteCSAFDeliverySummary(t *testing.T) {
+	var out bytes.Buffer
+	writeCSAFDeliverySummary(&out, ownadvisory.CSAFDelivery{Delivered: 4, DistinctIDs: 2})
+	want := "synapse-cli: CSAF input delivered 4 advisory records for 2 distinct advisory ids; for an id with several revisions, the one last in path order is stored\n"
+	if out.String() != want {
+		t.Fatalf("summary = %q, want %q", out.String(), want)
+	}
+}

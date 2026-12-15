@@ -1455,9 +1455,17 @@ func syncAdvisories(args []string) error {
 	}
 	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
 	if csafFeed, ok := feed.(*ownadvisory.CSAFDirFeed); ok {
+		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery())
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
 	}
 	return nil
+}
+
+// writeCSAFDeliverySummary separates the deliveries a CSAF import made from the distinct advisory ids it left
+// current. A revised advisory is delivered once per change, so the two differ when the input carries more
+// than one revision of an id; the revision last in path order is the one stored.
+func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery) {
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; for an id with several revisions, the one last in path order is stored\n", delivery.Delivered, delivery.DistinctIDs)
 }
 
 // writeCSAFCoverageWarning prints one warning line per Red Hat platform stream (or package class) whose
