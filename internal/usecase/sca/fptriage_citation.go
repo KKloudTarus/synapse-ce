@@ -26,17 +26,22 @@ const maxAIEvaluationRubricIDs = 32
 // are sorted and unique, and Required and RelevantOptional are disjoint.
 //
 // CitationSource names what was scored. "reply" means the identifiers the proposer reply contained
-// before the reply parser normalized them, kept in ReplyCitations, so a padded, repeated or unknown
-// identifier counts against validity even when the parser trimmed it or rejected the whole reply.
-// "critique" means the parsed critique's identifiers, used when the triager records no reply
+// before the reply parser normalized them, so a padded, repeated or unknown identifier counts against
+// validity even when the parser trimmed it or rejected the whole reply. The record keeps only reply
+// tokens that exactly name a supplied identifier, in ReplyCitations. Every other token is reduced to
+// a count: ReplyRejected counts empty, padded and first-seen unknown tokens, and ReplyRejectedRepeats
+// counts repeats of an unknown token. Reply text that is not a supplied identifier never enters the
+// report. "critique" means the parsed critique's identifiers, used when the triager records no reply
 // diagnostics.
 type AIEvaluationCitation struct {
 	Required         []string `json:"required"`
 	RelevantOptional []string `json:"relevant_optional,omitempty"`
 	Supplied         []string `json:"supplied"`
 
-	CitationSource string   `json:"citation_source"`
-	ReplyCitations []string `json:"reply_citations,omitempty"`
+	CitationSource       string   `json:"citation_source"`
+	ReplyCitations       []string `json:"reply_citations,omitempty"`
+	ReplyRejected        int      `json:"reply_rejected,omitempty"`
+	ReplyRejectedRepeats int      `json:"reply_rejected_repeats,omitempty"`
 
 	Cited      int `json:"cited"`
 	Valid      int `json:"valid"`
@@ -148,9 +153,32 @@ func newCitationRubric(c AIEvaluationCase, supplied []ports.AITriageEvidenceToke
 }
 
 // withReplyCitations scores the proposer reply's raw identifiers in place of the parsed critique's.
+// It keeps a token only when it exactly names a supplied identifier and reduces every other token to
+// a count, so arbitrary reply text never reaches the IDs-only record. The counts reproduce what
+// scoring the raw tokens would give: an empty or padded token is invalid each time it appears, an
+// unknown token is invalid the first time and a duplicate after that.
 func (c AIEvaluationCitation) withReplyCitations(raw []string) AIEvaluationCitation {
 	c.CitationSource = citationSourceReply
-	c.ReplyCitations = append([]string(nil), raw...)
+	c.ReplyCitations = nil
+	c.ReplyRejected, c.ReplyRejectedRepeats = 0, 0
+	supplied := setOf(c.Supplied)
+	unknown := make(map[string]struct{})
+	for _, token := range raw {
+		if _, ok := supplied[token]; ok {
+			c.ReplyCitations = append(c.ReplyCitations, token)
+			continue
+		}
+		if id := strings.TrimSpace(token); id == "" || id != token {
+			c.ReplyRejected++
+			continue
+		}
+		if _, repeated := unknown[token]; repeated {
+			c.ReplyRejectedRepeats++
+			continue
+		}
+		unknown[token] = struct{}{}
+		c.ReplyRejected++
+	}
 	return c
 }
 
@@ -168,8 +196,11 @@ func scoreCitation(rubric AIEvaluationCitation, covered bool, critique ports.AIC
 	if len(out.RelevantOptional) == 0 {
 		out.RelevantOptional = nil
 	}
-	if out.CitationSource == citationSourceReply && len(rubric.ReplyCitations) > 0 {
-		out.ReplyCitations = append([]string(nil), rubric.ReplyCitations...)
+	if out.CitationSource == citationSourceReply {
+		if len(rubric.ReplyCitations) > 0 {
+			out.ReplyCitations = append([]string(nil), rubric.ReplyCitations...)
+		}
+		out.ReplyRejected, out.ReplyRejectedRepeats = rubric.ReplyRejected, rubric.ReplyRejectedRepeats
 	}
 	required := setOf(out.Required)
 	relevant := setOf(out.RelevantOptional)
@@ -215,6 +246,11 @@ func scoreCitation(rubric AIEvaluationCitation, covered bool, critique ports.AIC
 			incidental = append(incidental, id)
 		}
 	}
+	// Rejected reply tokens were reduced to counts; they add to the invalid and duplicate buckets
+	// exactly as the tokens themselves would have.
+	out.Cited += out.ReplyRejected + out.ReplyRejectedRepeats
+	out.Invalid += out.ReplyRejected
+	out.Duplicate += out.ReplyRejectedRepeats
 	for _, id := range out.Required {
 		if _, ok := cited[id]; ok {
 			out.RequiredCited++
@@ -319,16 +355,26 @@ func validateCitationResult(r AIEvaluationResult) error {
 			return fmt.Errorf("AI evaluation report case %q citation rubric lists %q as both required and optional", r.CaseID, id)
 		}
 	}
+	supplied := setOf(c.Supplied)
 	switch c.CitationSource {
 	case citationSourceReply:
+		// A stored reply record carries only supplied identifiers; anything else would be reply
+		// text in an IDs-only report.
+		for _, id := range c.ReplyCitations {
+			if _, ok := supplied[id]; !ok {
+				return fmt.Errorf("AI evaluation report case %q stores a reply citation that is not a supplied identifier", r.CaseID)
+			}
+		}
+		if c.ReplyRejected < 0 || c.ReplyRejectedRepeats < 0 || (c.ReplyRejectedRepeats > 0 && c.ReplyRejected == 0) {
+			return fmt.Errorf("AI evaluation report case %q has malformed rejected reply counts", r.CaseID)
+		}
 	case citationSourceCritique:
-		if len(c.ReplyCitations) > 0 {
+		if len(c.ReplyCitations) > 0 || c.ReplyRejected != 0 || c.ReplyRejectedRepeats != 0 {
 			return fmt.Errorf("AI evaluation report case %q stores reply citations under a critique source", r.CaseID)
 		}
 	default:
 		return fmt.Errorf("AI evaluation report case %q has unknown citation source %q", r.CaseID, c.CitationSource)
 	}
-	supplied := setOf(c.Supplied)
 	for _, list := range [][]string{c.Required, c.RelevantOptional} {
 		for _, id := range list {
 			if _, ok := supplied[id]; !ok {

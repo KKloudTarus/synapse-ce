@@ -248,9 +248,12 @@ provider request.
 
 Each scored result carries a `citation` record. With `citation_source: reply` it scores the
 `evidence_tokens` the proposer reply contained before the reply parser trimmed, de-duplicated or
-rejected them, kept in `reply_citations`. A padded required ID therefore counts as invalid, and a
-reply the parser rejected for a repeated or unknown ID keeps its citations in the validity
-denominator. The parser's production decisions do not change: only the evaluator collects the raw
+rejected them. A padded required ID therefore counts as invalid, and a reply the parser rejected for
+a repeated or unknown ID keeps its citations in the validity denominator. The record stays IDs-only:
+`reply_citations` keeps only tokens that exactly match a supplied ID, `reply_rejected` counts empty,
+padded and first-seen unknown tokens, and `reply_rejected_repeats` counts repeats of an unknown
+token. Rejected reply text is never stored, and report validation refuses a `reply_citations` entry
+that is not a supplied ID. The parser's production decisions do not change: only the evaluator collects the raw
 replies. `citation_source: critique` scores the parsed critique and applies when the triager records
 no reply. Every cited ID falls into exactly one bucket:
 
