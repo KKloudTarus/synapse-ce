@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
+  at its request budget, wall clock or a refused request kept `incomplete` and its reason in
+  evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
+  phase with its evidence id, state, reason and request counts. An undecodable record reads as
+  `unreadable`, never as complete. Reports without DAST records are unchanged.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

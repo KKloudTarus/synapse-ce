@@ -925,6 +925,10 @@ func evidenceSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
 		sec.Paragraphs = append(sec.Paragraphs,
 			"Origin: the chain head is signed (ed25519) by key "+insight.EvidenceKeyID+", proving this evidence originated from this instance – not only that it is internally consistent.")
 	}
+	if lines, rows := narrative.DASTPhases(insight); len(rows) > 0 {
+		sec.Paragraphs = append(sec.Paragraphs, lines...)
+		sec.Table = &ports.ReportTable{Headers: narrative.DASTPhaseHeaders, Rows: rows}
+	}
 	return sec, true
 }
 

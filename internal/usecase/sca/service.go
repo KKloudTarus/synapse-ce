@@ -38,6 +38,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -6823,6 +6824,8 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 	}
 	ins.VerifiedExhibits = exhibits
 	ins.EvidenceIntact = ev.Intact
+	// DAST phase rows come from the same verified chain, so they cannot drift from it.
+	ins.DASTPhases, ins.DASTPhasesOmitted = dastworkflow.ReportPhases(ev.Items)
 	ins.EvidenceHead = ev.Head
 	ins.EvidenceCount = ev.Verified
 	if ev.Attestation != nil {
