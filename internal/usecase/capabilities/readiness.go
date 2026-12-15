@@ -143,7 +143,9 @@ func project(capability Capability, class readinessClass, observation *Observati
 	}
 	if observation != nil {
 		out := Readiness{State: observation.State, Source: SourceThisProcess, Reason: observation.Reason, ObservedAt: observation.ObservedAt, Age: age(observation.ObservedAt, now)}
-		if observation.ValidFor > 0 && out.Age > observation.ValidFor {
+		// Expiry compares the elapsed time at full precision. Only the displayed age is rounded down
+		// to whole seconds, so 60.5s after a 60s observation is already stale.
+		if observation.ValidFor > 0 && now.Sub(observation.ObservedAt) > observation.ValidFor {
 			out.State, out.Reason = ReadinessUnknown, reasonStale
 		}
 		return out

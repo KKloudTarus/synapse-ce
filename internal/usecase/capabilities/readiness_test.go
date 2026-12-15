@@ -64,6 +64,14 @@ func TestReadinessNeverConfirmsWhatWasNotObserved(t *testing.T) {
 			"sandbox": {State: ReadinessAvailable, Reason: "self-check passed", ObservedAt: startup, ValidFor: time.Hour},
 		}}, elapsed: time.Hour + time.Second, key: "sandbox",
 			wantState: ReadinessUnknown, wantSource: SourceThisProcess, wantAge: time.Hour + time.Second, wantTime: true},
+		{name: "observation half a second past its validity is unknown", flags: Flags{Sandbox: true, Observations: map[string]Observation{
+			"sandbox": {State: ReadinessAvailable, Reason: "self-check passed", ObservedAt: startup, ValidFor: time.Minute},
+		}}, elapsed: time.Minute + 500*time.Millisecond, key: "sandbox",
+			wantState: ReadinessUnknown, wantSource: SourceThisProcess, wantAge: time.Minute, wantTime: true},
+		{name: "observation exactly at its validity is still current", flags: Flags{Sandbox: true, Observations: map[string]Observation{
+			"sandbox": {State: ReadinessAvailable, Reason: "self-check passed", ObservedAt: startup, ValidFor: time.Minute},
+		}}, elapsed: time.Minute, key: "sandbox",
+			wantState: ReadinessAvailable, wantSource: SourceThisProcess, wantAge: time.Minute, wantTime: true},
 		{name: "stale unavailable observation is unknown", flags: Flags{Sandbox: true, Observations: map[string]Observation{
 			"sandbox": {State: ReadinessUnavailable, Reason: "down", ObservedAt: startup, ValidFor: time.Minute},
 		}}, elapsed: 2 * time.Minute, key: "sandbox",

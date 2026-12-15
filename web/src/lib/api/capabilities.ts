@@ -41,25 +41,41 @@ const readinessPairs = new Set([
 ])
 
 /**
- * Absent readiness (an older server) stays absent, so callers fall back to `enabled`. Present
- * readiness whose state, source or pairing this build does not support maps to `unknown` with
- * source `none` and no observation: metadata this build cannot read never confirms a subsystem ready.
+ * Only an omitted readiness field (an older server) stays absent, so callers fall back to `enabled`.
+ * Anything else this build cannot read maps to `unknown` with source `none` and no observation, so
+ * it never confirms a subsystem ready:
+ * - an explicit `null`, or a value that is not an object;
+ * - a state, source or pairing the server does not emit;
+ * - a `this_process` entry without a parseable `observed_at` and a finite, non-negative
+ *   `observed_age_seconds`. The server always sends both for this source (`newReadinessView` in
+ *   internal/adapter/httpapi/capability_handler.go).
  */
 function mapReadiness(raw: any): CapabilityReadiness | undefined {
-  if (raw === undefined || raw === null) return undefined
-  const reason = typeof raw?.reason === 'string' ? raw.reason : ''
-  const state = typeof raw?.state === 'string' && readinessStates.has(raw.state) ? raw.state : ''
-  const source = typeof raw?.source === 'string' && readinessSources.has(raw.source) ? raw.source : ''
-  if (!state || !source || !readinessPairs.has(`${source}/${state}`)) {
-    return { state: 'unknown', source: 'none', reason, observedAt: '', observedAgeSeconds: null }
+  if (raw === undefined) return undefined
+  const unreadable = (reason: string): CapabilityReadiness => ({
+    state: 'unknown',
+    source: 'none',
+    reason,
+    observedAt: '',
+    observedAgeSeconds: null,
+  })
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return unreadable('')
+  const reason = typeof raw.reason === 'string' ? raw.reason : ''
+  const state = typeof raw.state === 'string' && readinessStates.has(raw.state) ? raw.state : ''
+  const source = typeof raw.source === 'string' && readinessSources.has(raw.source) ? raw.source : ''
+  if (!state || !source || !readinessPairs.has(`${source}/${state}`)) return unreadable(reason)
+  const observedAt = typeof raw.observed_at === 'string' ? raw.observed_at : ''
+  const age = raw.observed_age_seconds
+  const ageReadable = typeof age === 'number' && Number.isFinite(age) && age >= 0
+  if (source === 'this_process' && (observedAt === '' || !Number.isFinite(Date.parse(observedAt)) || !ageReadable)) {
+    return unreadable(reason)
   }
-  const age = raw?.observed_age_seconds
   return {
     state,
     source,
     reason,
-    observedAt: typeof raw?.observed_at === 'string' ? raw.observed_at : '',
-    observedAgeSeconds: typeof age === 'number' && Number.isFinite(age) && age >= 0 ? age : null,
+    observedAt,
+    observedAgeSeconds: ageReadable ? age : null,
   }
 }
 

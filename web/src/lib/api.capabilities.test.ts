@@ -230,3 +230,81 @@ describe('capability readiness', () => {
     expect(capabilityHint(index!.get('cspm')!)).toContain('readiness is unconfirmed')
   })
 })
+
+describe('malformed readiness never enables an action', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    resetCapabilityCache()
+    fetchSpy = vi.spyOn(globalThis, 'fetch')
+  })
+
+  const entry = (key: string, readiness?: unknown) => {
+    const base = { key, name: key, enabled: true, switch: `SYNAPSE_${key.toUpperCase()}_ENABLED` }
+    return readiness === undefined ? base : { ...base, readiness }
+  }
+
+  /** Every entry is switched on, so readiness alone decides whether the helper offers an action. */
+  const malformed = {
+    capabilities: [
+      entry('explicit_null', null),
+      entry('not_an_object', 'available'),
+      entry('array', ['available']),
+      entry('no_time_negative_age', { state: 'available', source: 'this_process', reason: 'wired', observed_age_seconds: -5 }),
+      entry('no_time_no_age', { state: 'available', source: 'this_process', reason: 'wired' }),
+      entry('time_without_age', { state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z' }),
+      entry('unparseable_time', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: 'yesterday-ish', observed_age_seconds: 3,
+      }),
+      entry('null_age', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: null,
+      }),
+      entry('infinite_age', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: Infinity,
+      }),
+      entry('well_formed', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 0,
+      }),
+      entry('omitted'),
+    ],
+  }
+
+  async function load() {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => malformed } as Response)
+    return loadCapabilities()
+  }
+
+  it.each([
+    'explicit_null',
+    'not_an_object',
+    'array',
+    'no_time_negative_age',
+    'no_time_no_age',
+    'time_without_age',
+    'unparseable_time',
+    'null_age',
+    'infinite_age',
+  ])('reads %s as unknown and offers no action', async (key) => {
+    const index = await load()
+    expect(index?.get(key)?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: expect.any(String), observedAt: '', observedAgeSeconds: null,
+    })
+    expect(capabilityActionable(index, key)).toBe(false)
+  })
+
+  it('keeps a well-formed observation available, observed this second', async () => {
+    const index = await load()
+    expect(index?.get('well_formed')?.readiness).toEqual({
+      state: 'available', source: 'this_process', reason: 'wired', observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 0,
+    })
+    expect(capabilityActionable(index, 'well_formed')).toBe(true)
+  })
+
+  it('keeps an omitted readiness field as an older server, separate from an explicit null', async () => {
+    const index = await load()
+    expect(index?.get('omitted')?.readiness).toBeUndefined()
+    expect(capabilityActionable(index, 'omitted')).toBe(true)
+    expect(index?.get('explicit_null')?.readiness).toBeDefined()
+    expect(capabilityActionable(index, 'explicit_null')).toBe(false)
+  })
+})
