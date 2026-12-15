@@ -770,7 +770,9 @@ func runRating(args []string) error {
 			// fails whatever they were.
 			return gateFailed("a health grade is below %s (security %s, reliability %s, maintainability %s)", failBelow, rep.Security, rep.Reliability, rep.Maintainability)
 		}
-		if securityBestCase {
+		// The printed grade stays a best case, but the bar is decided whenever no reachable grade falls
+		// below it: missed findings can only move security toward E, and no grade lies below E.
+		if securityBestCase && threshold < worstGradeValue {
 			return fmt.Errorf("no verdict for --fail-below %s: %s, so security %s may still fall below it; narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
 				failBelow, cappedSASTNote, rep.Security)
 		}

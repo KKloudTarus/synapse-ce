@@ -34,6 +34,16 @@ func TestConditionSettledUnderCap(t *testing.T) {
 		{"failure on == past the threshold stands", cond(qualitygate.MetricNewMedium, qualitygate.OpEQ, 2, 3, false), true},
 		{"security rating at E cannot get worse", cond(qualitygate.MetricSecurityRating, qualitygate.OpLE, 5, 5, true), true},
 		{"security rating below E can still get worse", cond(qualitygate.MetricSecurityRating, qualitygate.OpLE, 1, 1, true), false},
+		{"security rating B passes <= 5 for every reachable grade", cond(qualitygate.MetricSecurityRating, qualitygate.OpLE, 5, 2, true), true},
+		{"security rating B fails > 5 for every reachable grade", cond(qualitygate.MetricSecurityRating, qualitygate.OpGT, 5, 2, false), true},
+		{"security rating B fails == 2.5 for every reachable grade", cond(qualitygate.MetricSecurityRating, qualitygate.OpEQ, 2.5, 2, false), true},
+		{"security rating B on <= 2 can still get worse", cond(qualitygate.MetricSecurityRating, qualitygate.OpLE, 2, 2, true), false},
+		{"security rating B on <= 4 can still reach E", cond(qualitygate.MetricSecurityRating, qualitygate.OpLE, 4, 2, true), false},
+		{"security rating B failing >= 3 may still reach it", cond(qualitygate.MetricSecurityRating, qualitygate.OpGE, 3, 2, false), false},
+		{"security rating B passing >= 2 stays a pass", cond(qualitygate.MetricSecurityRating, qualitygate.OpGE, 2, 2, true), true},
+		{"security rating B passing == 2 can still move", cond(qualitygate.MetricSecurityRating, qualitygate.OpEQ, 2, 2, true), false},
+		{"security rating D failing == 3 stays failed", cond(qualitygate.MetricSecurityRating, qualitygate.OpEQ, 3, 4, false), true},
+		{"a fractional count threshold is never met", cond(qualitygate.MetricNewIssues, qualitygate.OpEQ, 2.5, 2, false), true},
 		{"reliability is not raised by static analysis", cond(qualitygate.MetricReliability, qualitygate.OpLE, 1, 1, true), true},
 		{"secrets are not raised by static analysis", cond(qualitygate.MetricNewSecret, qualitygate.OpLE, 0, 0, true), true},
 		{"coverage is not raised by static analysis", cond(qualitygate.MetricCoveragePct, qualitygate.OpGE, 80, 90, true), true},
@@ -191,6 +201,7 @@ func TestRatingOverCappedStaticAnalysis(t *testing.T) {
 	}{
 		{"a grade the missed findings could lower has no verdict", []string{"--fail-below", "C"}, exitRuntime, "no verdict for --fail-below C"},
 		{"a grade already below the bar fails", []string{"--fail-below", "B"}, exitGate, "a health grade is below B"},
+		{"no grade lies below E, so --fail-below E passes on a best case", []string{"--fail-below", "E"}, 0, ""},
 		{"without a bar the grade is printed as a best case", nil, 0, ""},
 	}
 	for _, tc := range cases {

@@ -909,7 +909,9 @@ budget, or the walk limit), the findings it reports are a lower bound, and the g
 in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
 `new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. A condition on those metrics is
 therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
-passed `>=` or `>` still passes. A gate with such a failure fails with exit `1`. A gate with no decided failure
+passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
+every grade from the displayed one up to E decides the same way is also decided: with a displayed B,
+`security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`. A gate with no decided failure
 and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders and
 decorates as failed, and names the open conditions. Conditions on coverage, duplication, coupling,
 reliability, maintainability and secrets keep their normal verdict. Narrow the target, or raise
@@ -961,7 +963,7 @@ synapse-cli rating <path> [--json] [--fail-below GRADE]
 | `metrics` | Per-function cyclomatic and cognitive complexity | `--fail-on-complexity N` exits `1` when any function exceeds `N` |
 | `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` exits `1` when density exceeds `PCT` |
 | `quality` | Maintainability and reliability findings, duplication and complexity bridges, and module coupling maxima | `--fail-on SEV` accepts `critical\|high\|medium\|low\|info` |
-| `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it. When static analysis stopped at a safety cap, the security grade is printed as `<grade> or worse` (JSON: `security_best_case: true`, `incomplete_reason: static_analysis_capped`); a grade that only passes as a best case exits `3` with no verdict, and an E grade is exact |
+| `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it. When static analysis stopped at a safety cap, the security grade is printed as `<grade> or worse` (JSON: `security_best_case: true`, `incomplete_reason: static_analysis_capped`); a grade that only passes as a best case exits `3` with no verdict, an E grade is exact, and `--fail-below E` always has a verdict because no grade lies below E |
 
 `--top N` limits how many entries are printed. `quality --sarif` writes a SARIF report, and
 `quality --include-test-smells` adds test-code smells that are otherwise suppressed.
