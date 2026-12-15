@@ -55,15 +55,16 @@ func newRepositoryScanFixture(t *testing.T) repositoryScanFixture {
 	acquirer := &fakeAcquirer{dir: t.TempDir(), commit: strings.Repeat("a", 40)}
 	doc := &sbom.SBOM{Components: []sbom.Component{{Name: repositoryScanFinding.Component, Version: repositoryScanFinding.Version, PURL: repositoryScanFinding.PackagePURL}}}
 	tx, results, findings := memory.NewTenantTransactionRunner(), memory.NewScanResultStore(), memory.NewFindingRepository()
+	race := &racingResults{ScanResultStore: results}
 	scans := &countingScans{ScanRepository: memory.NewScanRepository()}
-	svc := NewService(engagements, findings, scans, results, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityInfo, 0, acquirer, &fakeDetector{}, staticSBOM{doc: doc}, []ports.DetectionSource{staticVuln{repositoryScanFinding}}, nil, fakeLic{}, nil)
+	svc := NewService(engagements, findings, scans, race, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityInfo, 0, acquirer, &fakeDetector{}, staticSBOM{doc: doc}, []ports.DetectionSource{staticVuln{repositoryScanFinding}}, nil, fakeLic{}, nil)
 	svc.SetScanRunProvenance(runs, tx)
 	svc.SetQueue(queue)
 	svc.SetAtomicCompletion(tx, queue)
 	observer := &interruptingObserver{}
 	svc.SetScanRunObserver(observer)
 	return repositoryScanFixture{
-		importedLicenseFixture: importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, evidence: store, tx: tx, observer: observer, scans: scans},
+		importedLicenseFixture: importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, race: race, evidence: store, tx: tx, observer: observer, scans: scans},
 		acquirer:               acquirer, request: request, findings: findings,
 	}
 }
@@ -280,6 +281,13 @@ func TestRepositoryScanResumeKeepsNewerCachedResult(t *testing.T) {
 	if err != nil || string(cached) != string(marker) {
 		t.Fatalf("resume replaced the newer cached result: %s, err=%v", cached, err)
 	}
+}
+
+func TestRepositoryScanResumeKeepsResultSavedAfterFreshnessCheck(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	f.deliver(t, job.ID, delivery{interrupt: true})
+	f.resumeAcrossNewerResultSave(t, job.ID)
 }
 
 func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
