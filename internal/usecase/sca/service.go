@@ -5392,6 +5392,12 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		current.Findings = mergeFindingsByKind(previous.Findings, current.Findings, true)
 		current.AnalysisCoverage = cloneAnalysisCoverage(previous.AnalysisCoverage)
 		preservedVulnerabilities = len(previous.Vulnerabilities) > 0 || hasFindingKind(previous.Findings, false)
+		// SAST runs only in the vulnerability pass. Its per-language rows are the denominator behind
+		// the language warnings that mergeCachedAnnotations carries over under the same condition, so
+		// a row travels with its warning. A legacy record without rows stays without them.
+		if preservedVulnerabilities {
+			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
+		}
 		preserved = preservedVulnerabilities
 	}
 	if !opts.scansLicenses() {
@@ -5869,6 +5875,18 @@ func cloneAnalysisCoverage(items []ports.AnalysisCoverage) []ports.AnalysisCover
 	out := append([]ports.AnalysisCoverage(nil), items...)
 	for i := range out {
 		out[i].Gaps = append([]ports.AnalysisCoverageGap(nil), out[i].Gaps...)
+	}
+	return out
+}
+
+func cloneSASTLanguageCoverage(rows []ports.SASTLanguageCoverage) []ports.SASTLanguageCoverage {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := append([]ports.SASTLanguageCoverage(nil), rows...)
+	for i := range out {
+		out[i].AvailableProperties = append([]string(nil), out[i].AvailableProperties...)
+		out[i].Properties = append([]string(nil), out[i].Properties...)
 	}
 	return out
 }

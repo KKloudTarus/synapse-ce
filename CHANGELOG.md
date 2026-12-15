@@ -53,7 +53,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   no admitted file of the language was evaluated). A language
   with no rule of its own reads `unsupported`, a language whose files the source or finding budget dropped
   reads `partial` or `not_evaluated`, and each of those prints a source warning. A language that was fully
-  evaluated and found nothing reads `evaluated` with no warning.
+  evaluated and found nothing reads `evaluated` with no warning. A licenses-only refresh that keeps the
+  earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
+  a record stored before the rows existed gains none.
 
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
