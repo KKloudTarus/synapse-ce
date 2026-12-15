@@ -220,7 +220,10 @@ func TestRenderDeliverableSections(t *testing.T) {
 	wantOrder := []string{
 		"Engagement Summary", "Scope Statement", "Methodology", "Executive Summary",
 		"Risk Overview", "Top Findings", "Findings Overview", "Finding Details",
-		"Scan & SBOM Insight", "Evidence & Chain of Custody",
+		"Compliance Control Mapping", "Scan & SBOM Insight", "Evidence & Chain of Custody",
+	}
+	if !sectionMentions(cap.last, "Compliance Control Mapping", "No supplied findings map") {
+		t.Error("the two unmapped findings must be distinguished from an empty input")
 	}
 	var gotOrder []string
 	for _, s := range cap.last.Sections {
