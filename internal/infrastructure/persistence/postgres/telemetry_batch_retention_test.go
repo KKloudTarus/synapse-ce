@@ -55,6 +55,29 @@ func newBatchRetentionFixture(t *testing.T) *batchRetentionFixture {
 				t.Errorf("clean telemetry batch events for %s: %v", tenant, err)
 			}
 		}
+		// Retention obligations may still be pending, and the intent trigger refuses to delete a pending
+		// one. The cleanup runs with triggers off, as the base fixture's own cleanup does.
+		conn, err := base.pool.Acquire(ctx)
+		if err != nil {
+			t.Errorf("acquire retention audit cleanup connection: %v", err)
+			return
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(ctx, `SET session_replication_role = replica`); err != nil {
+			t.Errorf("disable retention audit cleanup triggers: %v", err)
+			return
+		}
+		defer func() {
+			if _, err := conn.Exec(ctx, `SET session_replication_role = origin`); err != nil {
+				t.Errorf("restore retention audit cleanup triggers: %v", err)
+			}
+		}()
+		for _, tenant := range []shared.ID{base.tenant, base.otherTenant} {
+			if _, err := conn.Exec(ctx, `DELETE FROM fleet_audit_intents WHERE tenant_id=$1 AND action=$2`,
+				tenant.String(), ports.TelemetryBatchRetentionAuditAction); err != nil {
+				t.Errorf("clean telemetry retention audit obligations for %s: %v", tenant, err)
+			}
+		}
 	})
 	var now time.Time
 	if err := base.pool.QueryRow(context.Background(), `SELECT date_trunc('second', now())`).Scan(&now); err != nil {
@@ -100,6 +123,22 @@ func (f *batchRetentionFixture) reference(t *testing.T, tenant, engagement, agen
 	}
 }
 
+// pendingRetentionAudits returns the tenant's undelivered retention audit obligations.
+func (f *batchRetentionFixture) pendingRetentionAudits(t *testing.T, tenant shared.ID) []ports.FleetAuditIntent {
+	t.Helper()
+	pending, err := f.repo.ListPendingFleetAudits(shared.WithTenant(context.Background(), tenant))
+	if err != nil {
+		t.Fatalf("list pending audits: %v", err)
+	}
+	var out []ports.FleetAuditIntent
+	for _, intent := range pending {
+		if intent.Entry.Action == ports.TelemetryBatchRetentionAuditAction {
+			out = append(out, intent)
+		}
+	}
+	return out
+}
+
 func (f *batchRetentionFixture) remaining(t *testing.T, tenant shared.ID) []string {
 	t.Helper()
 	rows, err := f.pool.Query(context.Background(), `SELECT event_id FROM telemetry_batch_events WHERE tenant_id=$1`, tenant.String())
@@ -143,7 +182,7 @@ func TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents(t *testing.T) {
 
 	step := func(after ports.TelemetryBatchCursor, limit int) ports.TelemetryBatchExpiryResult {
 		t.Helper()
-		res, err := f.repo.ExpireBatchEvents(ctx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, After: after, Limit: limit})
+		res, err := f.repo.ExpireBatchEvents(ctx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, After: after, Limit: limit, AuditAt: f.cutoff.Add(24 * time.Hour)})
 		if err != nil {
 			t.Fatalf("expire step: %v", err)
 		}
@@ -158,9 +197,24 @@ func TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents(t *testing.T) {
 	if !first.Next.Equal(wantNext) {
 		t.Fatalf("first cursor = %+v, want %+v", first.Next, wantNext)
 	}
+	// The deleting step committed its audit obligation with the deletion, and it stays pending until
+	// someone delivers it, so the counts survive a failed audit write or a stop after the commit.
+	if first.Audit == nil || first.Audit.Entry.Metadata["deleted"] != "2" || first.Audit.Entry.Metadata["examined"] != "2" {
+		t.Fatalf("first step audit = %+v, want an obligation for 2 deleted of 2 examined", first.Audit)
+	}
+	pending := f.pendingRetentionAudits(t, f.tenant)
+	if len(pending) != 1 || !ports.SameFleetAuditIntent(pending[0], *first.Audit) {
+		t.Fatalf("pending retention audits = %+v, want exactly the first step's obligation %+v", pending, *first.Audit)
+	}
+	if other := f.pendingRetentionAudits(t, f.otherTenant); len(other) != 0 {
+		t.Fatalf("another tenant holds retention audits: %+v", other)
+	}
 	second := step(first.Next, 2)
 	if second.Examined != 2 || second.Deleted != 0 || second.Retained != 2 || second.Done {
 		t.Fatalf("second step = %+v, want 2 examined, 2 retained, not done", second)
+	}
+	if second.Audit != nil || len(f.pendingRetentionAudits(t, f.tenant)) != 1 {
+		t.Fatalf("a step that deleted nothing committed an audit obligation: %+v", second.Audit)
 	}
 	third := step(second.Next, 2)
 	if third.Examined != 0 || third.Deleted != 0 || !third.Done || !third.Next.Equal(second.Next) {
@@ -179,20 +233,30 @@ func TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents(t *testing.T) {
 	if again.Examined != 2 || again.Deleted != 0 || again.Retained != 2 || !again.Done {
 		t.Fatalf("second pass = %+v, want 2 examined, 2 retained, done", again)
 	}
+
+	// Delivery acknowledges the obligation; it then leaves the pending set.
+	if err := f.repo.AcknowledgeFleetAudit(ctx, first.Audit.ID); err != nil {
+		t.Fatalf("acknowledge retention audit: %v", err)
+	}
+	if left := f.pendingRetentionAudits(t, f.tenant); len(left) != 0 {
+		t.Fatalf("acknowledged obligation still pending: %+v", left)
+	}
 }
 
 func TestTelemetryBatchRetentionValidatesTheStep(t *testing.T) {
 	f := newBatchRetentionFixture(t)
+	auditAt := f.cutoff.Add(24 * time.Hour)
 	for name, q := range map[string]ports.TelemetryBatchExpiry{
-		"no cutoff":   {Limit: 1},
-		"zero limit":  {Cutoff: f.cutoff},
-		"above limit": {Cutoff: f.cutoff, Limit: ports.MaxTelemetryBatchExpiryLimit + 1},
+		"no cutoff":     {Limit: 1, AuditAt: auditAt},
+		"no audit time": {Cutoff: f.cutoff, Limit: 1},
+		"zero limit":    {Cutoff: f.cutoff, AuditAt: auditAt},
+		"above limit":   {Cutoff: f.cutoff, Limit: ports.MaxTelemetryBatchExpiryLimit + 1, AuditAt: auditAt},
 	} {
 		if _, err := f.repo.ExpireBatchEvents(shared.WithTenant(context.Background(), f.tenant), q); !errors.Is(err, shared.ErrValidation) {
 			t.Fatalf("%s: err = %v, want validation", name, err)
 		}
 	}
-	if _, err := f.repo.ExpireBatchEvents(context.Background(), ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1}); !errors.Is(err, shared.ErrValidation) {
+	if _, err := f.repo.ExpireBatchEvents(context.Background(), ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1, AuditAt: auditAt}); !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("no tenant: err = %v, want validation", err)
 	}
 }
@@ -226,7 +290,7 @@ func TestTelemetryBatchRetentionOrdersAgainstReferenceResolution(t *testing.T) {
 	expire := func(timeout time.Duration) error {
 		ectx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		_, err := f.repo.ExpireBatchEvents(ectx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1})
+		_, err := f.repo.ExpireBatchEvents(ectx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1, AuditAt: f.cutoff.Add(24 * time.Hour)})
 		return err
 	}
 

@@ -29,13 +29,18 @@ type call struct {
 	q      ports.TelemetryBatchExpiry
 }
 
-// scriptedStore replays per-tenant results in order and records every call with its tenant.
+// scriptedStore replays per-tenant results in order and records every call with its tenant. A scripted
+// result that deleted events commits its audit obligation, as the real store does in the delete
+// transaction, unless omitAudit is set; obligations stay pending until acknowledged.
 type scriptedStore struct {
-	mu      sync.Mutex
-	results map[shared.ID][]ports.TelemetryBatchExpiryResult
-	errs    map[shared.ID]error
-	block   map[shared.ID]bool
-	calls   []call
+	mu        sync.Mutex
+	results   map[shared.ID][]ports.TelemetryBatchExpiryResult
+	errs      map[shared.ID]error
+	block     map[shared.ID]bool
+	calls     []call
+	omitAudit bool
+	pending   map[shared.ID][]ports.FleetAuditIntent
+	acked     []string
 }
 
 func (s *scriptedStore) ExpireBatchEvents(ctx context.Context, q ports.TelemetryBatchExpiry) (ports.TelemetryBatchExpiryResult, error) {
@@ -59,9 +64,67 @@ func (s *scriptedStore) ExpireBatchEvents(ctx context.Context, q ports.Telemetry
 		return ports.TelemetryBatchExpiryResult{Next: q.After, Done: true}, nil
 	}
 	s.results[tenant] = queue[1:]
-	return queue[0], nil
+	res := queue[0]
+	if res.Deleted > 0 && !s.omitAudit {
+		intent, err := ports.TelemetryBatchExpiryAudit(tenant, q, res)
+		if err != nil {
+			return ports.TelemetryBatchExpiryResult{}, err
+		}
+		s.commitPending(tenant, intent)
+		res.Audit = &intent
+	}
+	return res, nil
 }
 
+func (s *scriptedStore) commitPending(tenant shared.ID, intent ports.FleetAuditIntent) {
+	if s.pending == nil {
+		s.pending = map[shared.ID][]ports.FleetAuditIntent{}
+	}
+	s.pending[tenant] = append(s.pending[tenant], intent)
+}
+
+func (s *scriptedStore) ListPendingFleetAudits(ctx context.Context) ([]ports.FleetAuditIntent, error) {
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok {
+		return nil, errors.New("no tenant in context")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]ports.FleetAuditIntent(nil), s.pending[tenant]...), nil
+}
+
+func (s *scriptedStore) AcknowledgeFleetAudit(ctx context.Context, id string) error {
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok {
+		return errors.New("no tenant in context")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.pending[tenant][:0]
+	found := false
+	for _, intent := range s.pending[tenant] {
+		if intent.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, intent)
+	}
+	if !found {
+		return shared.ErrNotFound
+	}
+	s.pending[tenant] = kept
+	s.acked = append(s.acked, id)
+	return nil
+}
+
+func (s *scriptedStore) pendingFor(tenant shared.ID) []ports.FleetAuditIntent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]ports.FleetAuditIntent(nil), s.pending[tenant]...)
+}
+
+// recordingAudit stands in for the audit chain. RecordOnce dedupes on the idempotency key, as the
+// chain does, and fails while err is set.
 type recordingAudit struct {
 	entries []ports.AuditEntry
 	tenants []shared.ID
@@ -78,13 +141,25 @@ func (a *recordingAudit) Record(ctx context.Context, e ports.AuditEntry) error {
 	return nil
 }
 
+func (a *recordingAudit) RecordOnce(ctx context.Context, e ports.AuditEntry) error {
+	if a.err != nil {
+		return a.err
+	}
+	for _, existing := range a.entries {
+		if existing.Metadata["idempotency_key"] == e.Metadata["idempotency_key"] {
+			return nil
+		}
+	}
+	return a.Record(ctx, e)
+}
+
 var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
 func cursorAt(minutes int) ports.TelemetryBatchCursor {
 	return ports.TelemetryBatchCursor{ReceivedAt: now.Add(time.Duration(-minutes) * time.Minute), AgentID: "agent", StreamID: "stream", Epoch: 1, Sequence: uint64(minutes), EventID: "event"}
 }
 
-func newRunner(t *testing.T, tenants ports.TenantLister, store ports.TelemetryBatchRetentionStore, audit ports.AuditLogger, cfg Config) *Runner {
+func newRunner(t *testing.T, tenants ports.TenantLister, store ports.TelemetryBatchRetentionStore, audit ports.IdempotentAuditLogger, cfg Config) *Runner {
 	t.Helper()
 	r, err := New(tenants, store, nil, audit, fixedClock{t: now}, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg)
 	if err != nil {
@@ -116,9 +191,10 @@ func TestNewRejectsBadConfiguration(t *testing.T) {
 	}
 }
 
-// TestRunOnceStepsEachTenantFromItsCursor (#2052): every step runs in its tenant's context with the
-// cutoff now minus the retention and the configured limit, carries the cursor from step to step, and
-// resets it once the window is exhausted. Only a tenant whose steps deleted something is audited.
+// TestRunOnceStepsEachTenantFromItsCursor: every step runs in its tenant's context with the cutoff now
+// minus the retention, the configured limit and the audit time, carries the cursor from step to step,
+// and resets it once the window is exhausted. Each deleting step's committed obligation is delivered
+// and acknowledged; steps that deleted nothing are not audited.
 func TestRunOnceStepsEachTenantFromItsCursor(t *testing.T) {
 	store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
 		"tenant-a": {
@@ -151,16 +227,24 @@ func TestRunOnceStepsEachTenantFromItsCursor(t *testing.T) {
 	}
 	for i, want := range wantAfter {
 		got := store.calls[i]
-		if got.tenant != want.tenant || !got.q.After.Equal(want.after) || !got.q.Cutoff.Equal(cutoff) || got.q.Limit != 3 {
-			t.Fatalf("call %d = %+v, want tenant %s after %+v, cutoff %s, limit 3", i, got, want.tenant, want.after, cutoff)
+		if got.tenant != want.tenant || !got.q.After.Equal(want.after) || !got.q.Cutoff.Equal(cutoff) || got.q.Limit != 3 || !got.q.AuditAt.Equal(now) {
+			t.Fatalf("call %d = %+v, want tenant %s after %+v, cutoff %s, limit 3, audit time %s", i, got, want.tenant, want.after, cutoff, now)
 		}
 	}
 	if len(r.cursors) != 0 {
 		t.Fatalf("exhausted windows kept cursors: %+v", r.cursors)
 	}
-	if len(audit.entries) != 1 || audit.tenants[0] != "tenant-a" || audit.entries[0].Action != "telemetry.batch_retention" ||
-		audit.entries[0].Metadata["deleted"] != "5" || audit.entries[0].Metadata["retained"] != "2" {
-		t.Fatalf("audit = %+v for %v, want one tenant-a entry with 5 deleted and 2 retained", audit.entries, audit.tenants)
+	if len(audit.entries) != 2 || audit.tenants[0] != "tenant-a" || audit.tenants[1] != "tenant-a" {
+		t.Fatalf("audit = %+v for %v, want one entry per deleting tenant-a step", audit.entries, audit.tenants)
+	}
+	for i, want := range []struct{ deleted, retained string }{{"2", "1"}, {"3", "0"}} {
+		e := audit.entries[i]
+		if e.Action != ports.TelemetryBatchRetentionAuditAction || e.Metadata["deleted"] != want.deleted || e.Metadata["retained"] != want.retained {
+			t.Fatalf("audit entry %d = %+v, want %s deleted and %s retained", i, e, want.deleted, want.retained)
+		}
+	}
+	if len(store.pendingFor("tenant-a")) != 0 || len(store.acked) != 2 {
+		t.Fatalf("pending %+v acked %v, want both obligations delivered and acknowledged", store.pendingFor("tenant-a"), store.acked)
 	}
 }
 
@@ -233,14 +317,72 @@ func TestRunOnceRejectsACursorThatDoesNotAdvance(t *testing.T) {
 	}
 }
 
-func TestRunOnceReportsAnAuditFailure(t *testing.T) {
+// TestRunOnceRecoversAFailedAuditWrite: when the audit write fails after a deletion committed, the run
+// fails, the obligation the store committed with the deletion stays pending with the step's counts, and
+// a later run delivers it exactly once. The later run uses a new Runner, as a restarted worker would,
+// so recovery rests on the committed obligation alone and not on in-memory state.
+func TestRunOnceRecoversAFailedAuditWrite(t *testing.T) {
 	store := &scriptedStore{results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
-		"tenant-a": {{Examined: 1, Deleted: 1, Next: cursorAt(5), Done: true}},
+		"tenant-a": {{Examined: 4, Deleted: 3, Retained: 1, Next: cursorAt(5), Done: true}},
 	}}
 	audit := &recordingAudit{err: errors.New("audit sink unavailable")}
-	r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a"}}, store, audit, Config{Retention: time.Hour})
+	tenants := tenantList{ids: []shared.ID{"tenant-a"}}
+	r := newRunner(t, tenants, store, audit, Config{Retention: time.Hour})
 	if _, err := r.RunOnce(context.Background()); err == nil {
-		t.Fatal("an unaudited deletion must fail the run")
+		t.Fatal("an undelivered audit must fail the run")
+	}
+	pending := store.pendingFor("tenant-a")
+	if len(pending) != 1 || pending[0].Entry.Metadata["deleted"] != "3" || pending[0].Entry.Metadata["examined"] != "4" || len(audit.entries) != 0 {
+		t.Fatalf("pending = %+v, entries = %+v; want the committed obligation for 3 of 4 events, still undelivered", pending, audit.entries)
+	}
+
+	audit.err = nil
+	restarted := newRunner(t, tenants, store, audit, Config{Retention: time.Hour})
+	report, err := restarted.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("recovery run: %v", err)
+	}
+	if report.Deleted != 0 {
+		t.Fatalf("recovery run deleted %d more events; it only had to deliver the obligation", report.Deleted)
+	}
+	if len(audit.entries) != 1 || audit.entries[0].Metadata["deleted"] != "3" || audit.entries[0].Metadata["idempotency_key"] != pending[0].ID {
+		t.Fatalf("entries = %+v, want exactly the recovered obligation", audit.entries)
+	}
+	if left := store.pendingFor("tenant-a"); len(left) != 0 {
+		t.Fatalf("recovered obligation still pending: %+v", left)
+	}
+	if _, err := restarted.RunOnce(context.Background()); err != nil || len(audit.entries) != 1 {
+		t.Fatalf("a third run re-audited: entries = %d, err = %v", len(audit.entries), err)
+	}
+}
+
+// TestRunOnceLeavesOtherFleetObligationsToTheReconciler: the runner delivers only retention
+// obligations; another fleet action's pending intent stays for the fleet audit reconciler.
+func TestRunOnceLeavesOtherFleetObligationsToTheReconciler(t *testing.T) {
+	store := &scriptedStore{}
+	store.commitPending("tenant-a", ports.FleetAuditIntent{ID: "privacy-1", Entry: ports.AuditEntry{
+		Actor: "operator", Action: "fleet.privacy_policy", Target: "policy", At: now,
+		Metadata: map[string]string{"idempotency_key": "privacy-1"},
+	}})
+	audit := &recordingAudit{}
+	r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a"}}, store, audit, Config{Retention: time.Hour})
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.entries) != 0 || len(store.pendingFor("tenant-a")) != 1 {
+		t.Fatalf("entries %+v pending %+v, want the foreign obligation untouched", audit.entries, store.pendingFor("tenant-a"))
+	}
+}
+
+// TestRunOnceRefusesADeletionWithoutAnObligation: a store that reports deletions without the committed
+// obligation would hide unaudited deletions, so the run fails with a conflict.
+func TestRunOnceRefusesADeletionWithoutAnObligation(t *testing.T) {
+	store := &scriptedStore{omitAudit: true, results: map[shared.ID][]ports.TelemetryBatchExpiryResult{
+		"tenant-a": {{Examined: 1, Deleted: 1, Next: cursorAt(5), Done: true}},
+	}}
+	r := newRunner(t, tenantList{ids: []shared.ID{"tenant-a"}}, store, &recordingAudit{}, Config{Retention: time.Hour})
+	if _, err := r.RunOnce(context.Background()); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("err = %v, want a conflict for a deletion without its audit obligation", err)
 	}
 }
 

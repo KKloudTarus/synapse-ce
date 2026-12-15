@@ -1,10 +1,15 @@
-// Package telemetryretention expires accepted raw batch events (#2052). The shipped agent ingest path
-// writes every accepted event to telemetry_batch_events; without this runner the table grows for the
-// life of the deployment.
+// Package telemetryretention expires accepted raw batch events. The shipped agent ingest path writes
+// every accepted event to telemetry_batch_events; without this runner the table grows for the life of
+// the deployment.
 //
 // The runner walks each tenant in bounded steps. The store's delete statement keeps every event a
 // detection provenance transition references, so the runner cannot remove causal telemetry by
 // choosing a wrong cutoff or skipping a check.
+//
+// Every deleting step commits its audit obligation with the deletion. The runner delivers that
+// obligation to the audit chain and acknowledges it; an obligation whose delivery failed, or whose
+// worker stopped first, stays pending and is delivered at the start of the tenant's next sweep (and by
+// the fleet audit reconciler, which drains the same intent table).
 package telemetryretention
 
 import (
@@ -41,7 +46,7 @@ type Runner struct {
 	tenants   ports.TenantLister
 	store     ports.TelemetryBatchRetentionStore
 	footprint ports.TelemetryBatchFootprintReader
-	audit     ports.AuditLogger
+	audit     ports.IdempotentAuditLogger
 	clock     ports.Clock
 	log       *slog.Logger
 	cfg       Config
@@ -52,7 +57,7 @@ type Runner struct {
 // New validates the dependencies and the bounds. footprint is optional; with it each run logs the
 // table's size.
 func New(tenants ports.TenantLister, store ports.TelemetryBatchRetentionStore, footprint ports.TelemetryBatchFootprintReader,
-	audit ports.AuditLogger, clock ports.Clock, log *slog.Logger, cfg Config) (*Runner, error) {
+	audit ports.IdempotentAuditLogger, clock ports.Clock, log *slog.Logger, cfg Config) (*Runner, error) {
 	if tenants == nil || store == nil || audit == nil || clock == nil || log == nil {
 		return nil, fmt.Errorf("%w: telemetry batch retention is missing a dependency", shared.ErrValidation)
 	}
@@ -118,22 +123,22 @@ func (r *Runner) RunOnce(ctx context.Context) (Report, error) {
 			continue
 		}
 		tenantCtx := shared.WithTenant(ctx, tenantID)
-		step, err := r.sweepTenant(tenantCtx, tenantID, report.Cutoff)
+		// Obligations an earlier run committed but could not deliver go first, so a lost audit write is
+		// recovered from the committed counts before new deletions add more.
+		if derr := r.deliverPending(tenantCtx); derr != nil {
+			r.log.Error("pending telemetry batch retention audits could not be delivered", "tenant", tenantID, "err", derr)
+			errs = append(errs, fmt.Errorf("deliver pending telemetry batch retention audits for tenant %s: %w", tenantID, derr))
+		}
+		step, obligations, err := r.sweepTenant(tenantCtx, tenantID, report.Cutoff)
 		report.Tenants++
 		report.Examined += step.Examined
 		report.Deleted += step.Deleted
 		report.Retained += step.Retained
-		if step.Deleted > 0 {
-			if aerr := r.audit.Record(tenantCtx, ports.AuditEntry{
-				Actor: "system:telemetry-retention", Action: "telemetry.batch_retention", Target: tenantID.String(),
-				At: r.clock.Now().UTC(),
-				Metadata: map[string]string{
-					"cutoff":   report.Cutoff.Format(time.RFC3339Nano),
-					"examined": fmt.Sprint(step.Examined), "deleted": fmt.Sprint(step.Deleted), "retained": fmt.Sprint(step.Retained),
-				},
-			}); aerr != nil {
-				r.log.Error("telemetry batch retention could not be audited", "tenant", tenantID, "deleted", step.Deleted, "err", aerr)
-				errs = append(errs, fmt.Errorf("audit telemetry batch retention for tenant %s: %w", tenantID, aerr))
+		for _, intent := range obligations {
+			if derr := r.deliver(tenantCtx, intent); derr != nil {
+				// The obligation committed with the deletion and stays pending; the next sweep delivers it.
+				r.log.Error("telemetry batch retention could not be audited yet", "tenant", tenantID, "obligation", intent.ID, "deleted", intent.Entry.Metadata["deleted"], "err", derr)
+				errs = append(errs, fmt.Errorf("audit telemetry batch retention for tenant %s: %w", tenantID, derr))
 			}
 		}
 		if err != nil {
@@ -144,36 +149,81 @@ func (r *Runner) RunOnce(ctx context.Context) (Report, error) {
 	return report, errors.Join(errs...)
 }
 
+// deliverPending delivers the tenant's retention obligations that are still pending. Obligations of
+// other fleet actions are left to the fleet audit reconciler.
+func (r *Runner) deliverPending(ctx context.Context) error {
+	pending, err := r.store.ListPendingFleetAudits(ctx)
+	if err != nil {
+		return fmt.Errorf("list pending audits: %w", err)
+	}
+	var errs []error
+	for _, intent := range pending {
+		if intent.Entry.Action != ports.TelemetryBatchRetentionAuditAction {
+			continue
+		}
+		if err := r.deliver(ctx, intent); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// deliver appends one obligation to the audit chain and only then acknowledges it. RecordOnce dedupes
+// on the obligation's idempotency key, so a delivery repeated after a lost acknowledgement adds no
+// second entry.
+func (r *Runner) deliver(ctx context.Context, intent ports.FleetAuditIntent) error {
+	if err := r.audit.RecordOnce(ctx, intent.Entry); err != nil {
+		return fmt.Errorf("record retention audit %s: %w", intent.ID, err)
+	}
+	if err := r.store.AcknowledgeFleetAudit(ctx, intent.ID); err != nil {
+		return fmt.Errorf("acknowledge retention audit %s: %w", intent.ID, err)
+	}
+	return nil
+}
+
 // sweepTenant runs bounded steps from the tenant's cursor until the window is exhausted or the tenant
-// budget ends. An exhausted window resets the cursor, so the next run starts from the oldest event and
-// picks up any event that committed behind the cursor.
-func (r *Runner) sweepTenant(ctx context.Context, tenantID shared.ID, cutoff time.Time) (Report, error) {
+// budget ends, and returns the obligations its deleting steps committed. An exhausted window resets the
+// cursor, so the next run starts from the oldest event and picks up any event that committed behind the
+// cursor.
+func (r *Runner) sweepTenant(ctx context.Context, tenantID shared.ID, cutoff time.Time) (Report, []ports.FleetAuditIntent, error) {
 	budgetCtx, cancel := context.WithTimeout(ctx, r.cfg.TenantBudget)
 	defer cancel()
-	var out Report
+	var (
+		out         Report
+		obligations []ports.FleetAuditIntent
+	)
 	cursor := r.cursors[tenantID]
 	for {
 		if budgetCtx.Err() != nil {
-			return out, ctx.Err()
+			return out, obligations, ctx.Err()
 		}
-		res, err := r.store.ExpireBatchEvents(budgetCtx, ports.TelemetryBatchExpiry{Cutoff: cutoff, After: cursor, Limit: r.cfg.BatchSize})
+		res, err := r.store.ExpireBatchEvents(budgetCtx, ports.TelemetryBatchExpiry{
+			Cutoff: cutoff, After: cursor, Limit: r.cfg.BatchSize, AuditAt: r.clock.Now().UTC(),
+		})
 		if err != nil {
 			if budgetCtx.Err() != nil && ctx.Err() == nil {
 				// The budget ended inside a step; the step rolled back and the cursor stands.
-				return out, nil
+				return out, obligations, nil
 			}
-			return out, err
+			return out, obligations, err
 		}
 		out.Examined += res.Examined
 		out.Deleted += res.Deleted
 		out.Retained += res.Retained
+		if res.Deleted > 0 {
+			if res.Audit == nil {
+				// A deletion without its committed obligation would be an unaudited deletion.
+				return out, obligations, fmt.Errorf("%w: telemetry batch retention deleted %d events without an audit obligation", shared.ErrConflict, res.Deleted)
+			}
+			obligations = append(obligations, *res.Audit)
+		}
 		if res.Done {
 			delete(r.cursors, tenantID)
-			return out, nil
+			return out, obligations, nil
 		}
 		if res.Next.Equal(cursor) {
 			// A full step that did not advance would loop forever on the same window.
-			return out, fmt.Errorf("%w: telemetry batch retention cursor did not advance", shared.ErrConflict)
+			return out, obligations, fmt.Errorf("%w: telemetry batch retention cursor did not advance", shared.ErrConflict)
 		}
 		cursor = res.Next
 		r.cursors[tenantID] = cursor

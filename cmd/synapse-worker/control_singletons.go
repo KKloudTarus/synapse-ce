@@ -308,10 +308,11 @@ func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.Enga
 	return out, nil
 }
 
-// telemetryBatchRetentionTask expires accepted raw batch events (#2052) every
-// telemetryretention.DefaultInterval, or returns nil when SYNAPSE_TELEMETRY_BATCH_RETENTION is 0. The
-// delete statement keeps every event a detection provenance transition references.
-func telemetryBatchRetentionTask(cfg config.Config, pool *pgxpool.Pool, tenants ports.TenantLister, auditLog ports.AuditLogger, clock ports.Clock, log *slog.Logger) (func(context.Context), error) {
+// telemetryBatchRetentionTask expires accepted raw batch events every telemetryretention.DefaultInterval,
+// or returns nil when SYNAPSE_TELEMETRY_BATCH_RETENTION is 0. The delete statement keeps every event a
+// detection provenance transition references, and each deleting step commits its audit obligation with
+// the deletion.
+func telemetryBatchRetentionTask(cfg config.Config, pool *pgxpool.Pool, tenants ports.TenantLister, auditLog ports.IdempotentAuditLogger, clock ports.Clock, log *slog.Logger) (func(context.Context), error) {
 	if cfg.TelemetryBatchRetention <= 0 {
 		log.Info("telemetry batch retention DISABLED; telemetry_batch_events grows without bound", "setting", "SYNAPSE_TELEMETRY_BATCH_RETENTION")
 		return nil, nil

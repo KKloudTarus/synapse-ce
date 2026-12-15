@@ -69,8 +69,9 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) AS l ON true`
 
-// ExpireBatchEvents runs one bounded expiry step for the tenant in ctx. The step is one statement in
-// one transaction, so its row locks last for at most q.Limit deletes.
+// ExpireBatchEvents runs one bounded expiry step for the tenant in ctx. The step is one delete
+// statement in one transaction, so its row locks last for at most q.Limit deletes. A step that deletes
+// also inserts its fleet audit obligation in that transaction.
 func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q ports.TelemetryBatchExpiry) (ports.TelemetryBatchExpiryResult, error) {
 	if err := q.Validate(); err != nil {
 		return ports.TelemetryBatchExpiryResult{}, err
@@ -107,6 +108,24 @@ func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q 
 				Epoch: uint64(*lastEpoch), Sequence: uint64(*lastSequence), EventID: shared.ID(*lastEvent),
 			}
 		}
+		if deleted == 0 {
+			return nil
+		}
+		// The audit obligation commits with the deletion. If the transaction rolls back, neither the
+		// deletion nor the obligation exists; if it commits, the counts are durable even when the audit
+		// write that follows fails or the worker stops before it.
+		intent, err := ports.TelemetryBatchExpiryAudit(tenant, q, res)
+		if err != nil {
+			return err
+		}
+		intent, metadata, err := validateFleetAuditIntent(intent)
+		if err != nil {
+			return err
+		}
+		if err := insertFleetAuditTx(ctx, tx, tenant, intent, metadata); err != nil {
+			return fmt.Errorf("commit telemetry batch retention audit obligation: %w", err)
+		}
+		res.Audit = &intent
 		return nil
 	})
 	if err != nil {

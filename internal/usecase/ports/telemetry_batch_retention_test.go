@@ -10,17 +10,19 @@ import (
 
 func TestTelemetryBatchExpiryValidate(t *testing.T) {
 	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	auditAt := cutoff.Add(30 * 24 * time.Hour)
 	for _, tc := range []struct {
 		name string
 		q    TelemetryBatchExpiry
 		ok   bool
 	}{
-		{"bounded", TelemetryBatchExpiry{Cutoff: cutoff, Limit: 1}, true},
-		{"at max", TelemetryBatchExpiry{Cutoff: cutoff, Limit: MaxTelemetryBatchExpiryLimit}, true},
-		{"no cutoff", TelemetryBatchExpiry{Limit: 1}, false},
-		{"zero limit", TelemetryBatchExpiry{Cutoff: cutoff}, false},
-		{"negative limit", TelemetryBatchExpiry{Cutoff: cutoff, Limit: -1}, false},
-		{"above max", TelemetryBatchExpiry{Cutoff: cutoff, Limit: MaxTelemetryBatchExpiryLimit + 1}, false},
+		{"bounded", TelemetryBatchExpiry{Cutoff: cutoff, Limit: 1, AuditAt: auditAt}, true},
+		{"at max", TelemetryBatchExpiry{Cutoff: cutoff, Limit: MaxTelemetryBatchExpiryLimit, AuditAt: auditAt}, true},
+		{"no cutoff", TelemetryBatchExpiry{Limit: 1, AuditAt: auditAt}, false},
+		{"no audit time", TelemetryBatchExpiry{Cutoff: cutoff, Limit: 1}, false},
+		{"zero limit", TelemetryBatchExpiry{Cutoff: cutoff, AuditAt: auditAt}, false},
+		{"negative limit", TelemetryBatchExpiry{Cutoff: cutoff, Limit: -1, AuditAt: auditAt}, false},
+		{"above max", TelemetryBatchExpiry{Cutoff: cutoff, Limit: MaxTelemetryBatchExpiryLimit + 1, AuditAt: auditAt}, false},
 	} {
 		err := tc.q.Validate()
 		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, shared.ErrValidation)) {
@@ -50,5 +52,40 @@ func TestTelemetryBatchCursorEqualComparesInstants(t *testing.T) {
 		if c.Equal(other) {
 			t.Fatalf("cursors that differ in %s compare equal", name)
 		}
+	}
+}
+
+// TestTelemetryBatchExpiryAuditIsDeterministicPerStep: the obligation for one step carries the step's
+// counts and a stable identity, a different starting cursor or tenant yields a different identity, and
+// the result passes the shared fleet audit normalizer.
+func TestTelemetryBatchExpiryAuditIsDeterministicPerStep(t *testing.T) {
+	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	q := TelemetryBatchExpiry{Cutoff: cutoff, Limit: 10, AuditAt: cutoff.Add(time.Hour)}
+	res := TelemetryBatchExpiryResult{Examined: 7, Deleted: 5, Retained: 2}
+	first, err := TelemetryBatchExpiryAudit("tenant-a", q, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := TelemetryBatchExpiryAudit("tenant-a", q, res)
+	if err != nil || !SameFleetAuditIntent(first, again) {
+		t.Fatalf("one step built two obligations: %+v / %+v (%v)", first, again, err)
+	}
+	if first.Entry.Actor != TelemetryBatchRetentionAuditActor || first.Entry.Action != TelemetryBatchRetentionAuditAction ||
+		first.Entry.Target != "tenant-a" || first.Entry.Metadata["deleted"] != "5" || first.Entry.Metadata["retained"] != "2" ||
+		first.Entry.Metadata["examined"] != "7" || first.Entry.Metadata["idempotency_key"] != first.ID {
+		t.Fatalf("obligation = %+v", first)
+	}
+	moved := q
+	moved.After = TelemetryBatchCursor{ReceivedAt: cutoff.Add(-time.Hour), AgentID: "a", StreamID: "s", Epoch: 1, Sequence: 9, EventID: "e"}
+	next, err := TelemetryBatchExpiryAudit("tenant-a", moved, res)
+	if err != nil || next.ID == first.ID {
+		t.Fatalf("the next step reused the identity %q (%v)", next.ID, err)
+	}
+	other, err := TelemetryBatchExpiryAudit("tenant-b", q, res)
+	if err != nil || other.ID == first.ID {
+		t.Fatalf("another tenant reused the identity %q (%v)", other.ID, err)
+	}
+	if _, err := TelemetryBatchExpiryAudit("", q, res); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("no tenant: err = %v, want validation", err)
 	}
 }

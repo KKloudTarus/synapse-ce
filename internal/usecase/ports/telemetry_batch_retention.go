@@ -2,7 +2,10 @@ package ports
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -18,11 +21,25 @@ const MaxTelemetryBatchExpiryLimit = 5000
 // The store never removes an event that a detection provenance transition references, whatever the
 // detection's status: a detection resolves its causal telemetry from these rows, and its sealed evidence
 // binds to their digests. The guard is part of the delete statement, so no caller can skip it.
+//
+// A step that deletes commits its audit obligation (TelemetryBatchExpiryAudit) in the same transaction
+// as the deletion. The obligation stays pending in the fleet audit intent store until it reaches the
+// audit chain, so a failed audit write or a stop between the deletion and its audit never loses the
+// deletion counts.
 type TelemetryBatchRetentionStore interface {
 	// ExpireBatchEvents examines up to q.Limit events received before q.Cutoff, in received order after
-	// q.After, and deletes the examined events that nothing references.
+	// q.After, deletes the examined events that nothing references, and, when it deleted any, commits
+	// the step's audit obligation with the deletion and returns it in the result.
 	ExpireBatchEvents(ctx context.Context, q TelemetryBatchExpiry) (TelemetryBatchExpiryResult, error)
+	FleetAuditIntentStore
 }
+
+// TelemetryBatchRetentionAuditActor and TelemetryBatchRetentionAuditAction name the audit entry a
+// deleting expiry step commits.
+const (
+	TelemetryBatchRetentionAuditActor  = "system:telemetry-retention"
+	TelemetryBatchRetentionAuditAction = "telemetry.batch_retention"
+)
 
 // TelemetryBatchFootprintReader measures telemetry_batch_events across all tenants. It reads counts
 // and sizes only, never tenant data.
@@ -53,12 +70,17 @@ type TelemetryBatchExpiry struct {
 	Cutoff time.Time
 	After  TelemetryBatchCursor
 	Limit  int
+	// AuditAt is the time recorded on the step's audit obligation.
+	AuditAt time.Time
 }
 
-// Validate rejects an unbounded or unanchored step.
+// Validate rejects an unbounded or unanchored step, and one that could not stamp its audit obligation.
 func (q TelemetryBatchExpiry) Validate() error {
 	if q.Cutoff.IsZero() {
 		return fmt.Errorf("%w: telemetry batch expiry needs a cutoff", shared.ErrValidation)
+	}
+	if q.AuditAt.IsZero() {
+		return fmt.Errorf("%w: telemetry batch expiry needs an audit time", shared.ErrValidation)
 	}
 	if q.Limit <= 0 || q.Limit > MaxTelemetryBatchExpiryLimit {
 		return fmt.Errorf("%w: telemetry batch expiry limit must be between 1 and %d", shared.ErrValidation, MaxTelemetryBatchExpiryLimit)
@@ -69,10 +91,43 @@ func (q TelemetryBatchExpiry) Validate() error {
 // TelemetryBatchExpiryResult reports one step. Examined counts the events the step looked at,
 // Deleted the unreferenced ones it removed, and Retained the referenced ones it kept. Next is the
 // last examined position; Done is true when fewer than Limit events remained before the cutoff.
+// Audit is the obligation committed with the deletion, or nil when the step deleted nothing.
 type TelemetryBatchExpiryResult struct {
 	Examined int
 	Deleted  int
 	Retained int
 	Next     TelemetryBatchCursor
 	Done     bool
+	Audit    *FleetAuditIntent
+}
+
+// TelemetryBatchExpiryAudit builds the audit obligation for one deleting step. The identity hashes the
+// tenant, the cutoff and the step's starting cursor, so every backend derives the same obligation for
+// the same step, and two steps of one run never share an identity because the cursor advances. The
+// metadata carries the counts, so they survive in the obligation even if the deleted rows are gone.
+func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res TelemetryBatchExpiryResult) (FleetAuditIntent, error) {
+	if tenantID.IsZero() {
+		return FleetAuditIntent{}, fmt.Errorf("%w: telemetry batch expiry audit needs a tenant", shared.ErrValidation)
+	}
+	h := sha256.New()
+	for _, part := range []string{
+		tenantID.String(), q.Cutoff.UTC().Format(time.RFC3339Nano),
+		q.After.ReceivedAt.UTC().Format(time.RFC3339Nano), q.After.AgentID.String(), q.After.StreamID.String(),
+		strconv.FormatUint(q.After.Epoch, 10), strconv.FormatUint(q.After.Sequence, 10), q.After.EventID.String(),
+	} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	id := "telemetry-retention:" + hex.EncodeToString(h.Sum(nil))[:32]
+	return FleetAuditIntent{ID: id, Entry: AuditEntry{
+		Actor: TelemetryBatchRetentionAuditActor, Action: TelemetryBatchRetentionAuditAction,
+		Target: tenantID.String(), At: q.AuditAt,
+		Metadata: map[string]string{
+			"idempotency_key": id,
+			"cutoff":          q.Cutoff.UTC().Format(time.RFC3339Nano),
+			"examined":        strconv.Itoa(res.Examined),
+			"deleted":         strconv.Itoa(res.Deleted),
+			"retained":        strconv.Itoa(res.Retained),
+		},
+	}}.Normalize()
 }
