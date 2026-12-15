@@ -173,7 +173,7 @@ var ssrfFetchCallRe = regexp.MustCompile(`(?i)(?:(?:^|[^.\w])fetch|axios\.(?:get
 var fetchDeclarationRe = regexp.MustCompile(`(?i)(\b(?:func(?:\s*\([^)]*\))?|def|function\s*\*?|fun|fn)\s+|^\s*(?:(?:export|default|async|static|public|private|protected|override|readonly)\s+)+)fetch\b`)
 
 // skipFetchDeclaration keeps ssrf-fetch-user-url on fetch CALLS. `func fetch(url string)` declares a
-// function and fetches nothing, but its parameter list matches the sink shape (#2103). Every declared
+// function and fetches nothing, but its parameter list matches the sink shape. Every declared
 // fetch on the line is renamed, and the line is skipped only when no call remains, so a declaration
 // that also calls fetch in its one-line body is still reported.
 func skipFetchDeclaration(line string) bool {

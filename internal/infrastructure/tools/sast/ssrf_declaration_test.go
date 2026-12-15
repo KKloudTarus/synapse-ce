@@ -7,7 +7,7 @@ import (
 )
 
 // A function declared with a sink's name declares it and fetches nothing, but its parameter list
-// matched the sink shape, so every `func fetch(url string)` was a high-severity SSRF finding (#2103).
+// matched the sink shape, so every `func fetch(url string)` was a high-severity SSRF finding.
 // Each case is one file run through the real analyzer; want is the number of findings for rule.
 func TestSSRFRulesSkipSinkDeclarations(t *testing.T) {
 	const fetchRule, genericRule = "ssrf-fetch-user-url", "generic-ssrf-request-url"
