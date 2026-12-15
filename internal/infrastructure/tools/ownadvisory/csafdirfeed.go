@@ -22,12 +22,13 @@ import (
 // than silently storing rows that never fire. The Red Hat bindings behind that gap are explained by
 // Coverage after Each returns.
 //
-// Replay rule: the store keeps one current record per advisory id, and a later delivery of an id replaces
-// the earlier one. Documents are walked in lexical path order, so the last revision of an id in path order
-// is the one stored. An advisory identical to the most recent delivery of its id (the same document present
-// twice, or two documents that project the same record) is not delivered again, because it would leave the
-// stored record unchanged. It is not a skip. An id whose revisions differ is delivered once per change, so
-// the delivery count can exceed the distinct ids; Delivery reports both.
+// Replay rule: documents are walked in lexical path order, and each revision of an id is delivered in that
+// order. The store keeps one current record per advisory id, and the writer may skip a conflicting delivery
+// and continue, so the current record is the last revision the writer accepted, which need not be the last
+// one in path order. An advisory identical to the most recent delivery of its id (the same document present
+// twice, or two documents that project the same record) is not delivered again, because it would hand the
+// writer the same record twice. It is not a skip. An id whose revisions differ is delivered once per change,
+// so the delivery count can exceed the distinct ids; Delivery reports both.
 type CSAFDirFeed struct {
 	dir      string
 	coverage CSAFCoverage
@@ -55,7 +56,8 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 	inert := 0
 	// The 32-byte digest of each id's most recent delivery. ParseCSAF output is sorted, so identical input
 	// yields an identical encoding. Comparing against the latest delivery only, and not against every earlier
-	// one, keeps A/B/A delivering the final A, so the stored record follows path order.
+	// one, keeps A/B/A delivering the final A, so the writer sees every change in path order and decides
+	// which revision it accepts.
 	latest := map[string][sha256.Size]byte{}
 	parse := func(data []byte) ([]advisory.Advisory, error) {
 		advisories, coverage, err := ParseCSAFWithCoverage(data)
