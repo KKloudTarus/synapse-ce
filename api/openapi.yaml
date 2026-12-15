@@ -5356,7 +5356,7 @@ paths:
                 type: object
                 required: [fingerprint]
                 properties:
-                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', example: '76f3584205982f913372cb8180e7881b61c39f8a28ad37e3119d334c0c30d81a'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
