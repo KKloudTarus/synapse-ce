@@ -98,8 +98,9 @@ count. A passive crawl that stops early makes no claim, but the approver seals a
 did not issue. The record is written even when the scan request was cancelled after the partial
 result existed: that single write runs detached from the cancellation and is bounded to 10 seconds.
 The report shows that phase as `incomplete` with those counts, so a stopped scan reads
-differently from one that never ran. A record that cannot be decoded shows as
-`unreadable` and never as `complete`. That covers an active record whose proof list is missing or
+differently from one that never ran. The record stores no insertion-point or proof count, so those
+two cells print `-`. A report never prints a count the record does not store as `0`. A record that
+cannot be decoded shows as `unreadable` and never as `complete`. That covers an active record whose proof list is missing or
 null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. An
 active-phase reason outside the active list above, `context_cancelled` and `active_phase_missing`
 prints as `unrecognized`, and so does a passive reason outside the passive list. A report lists the

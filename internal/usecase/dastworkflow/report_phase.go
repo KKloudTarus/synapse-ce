@@ -84,7 +84,7 @@ func passivePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
-	row.State, row.Proofs = ports.ReportDASTPhaseComplete, len(proofs)
+	row.State, row.HasProofs, row.Proofs = ports.ReportDASTPhaseComplete, true, len(proofs)
 	return row
 }
 
@@ -108,6 +108,7 @@ func passiveIncompletePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
+	// The record stores no insertion points and no proofs, so both stay unknown in the report.
 	row.State = ports.ReportDASTPhaseIncomplete
 	row.HasRequestCounts = true
 	row.Requests, row.Skipped = *stored.Requests, *stored.Skipped
@@ -131,7 +132,7 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
-	row.HasRequestCounts = true
+	row.HasRequestCounts, row.HasInsertionPoints, row.HasProofs = true, true, true
 	row.Requests, row.InsertionPoints, row.Skipped, row.Proofs = *stored.Requests, *stored.InsertionPoints, *stored.Skipped, len(stored.Proofs)
 	if !*stored.Incomplete {
 		row.State = ports.ReportDASTPhaseComplete

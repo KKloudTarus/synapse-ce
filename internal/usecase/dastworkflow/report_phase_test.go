@@ -34,8 +34,8 @@ func TestReportPhasesReadsStoredRecords(t *testing.T) {
 		content []byte
 		want    ports.ReportDASTPhase
 	}{
-		{"passive proof set", EvidenceKindScanProofs, passive, ports.ReportDASTPhase{Phase: "passive", State: "complete", Proofs: 3}},
-		{"passive empty proof set", EvidenceKindScanProofs, []byte(`[]`), ports.ReportDASTPhase{Phase: "passive", State: "complete"}},
+		{"passive proof set", EvidenceKindScanProofs, passive, ports.ReportDASTPhase{Phase: "passive", State: "complete", HasProofs: true, Proofs: 3}},
+		{"passive empty proof set", EvidenceKindScanProofs, []byte(`[]`), ports.ReportDASTPhase{Phase: "passive", State: "complete", HasProofs: true}},
 		{"passive null", EvidenceKindScanProofs, []byte(`null`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"passive not json", EvidenceKindScanProofs, []byte(`{`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"passive null element", EvidenceKindScanProofs, []byte(`[null]`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
@@ -46,14 +46,14 @@ func TestReportPhasesReadsStoredRecords(t *testing.T) {
 		{"passive blank fields", EvidenceKindScanProofs, []byte(`[{"check_id":" ","hash":" "}]`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"passive tab hash", EvidenceKindScanProofs, []byte(`[{"check_id":"missing-hsts","hash":"\t"}]`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
 		{"passive proof beside a null element", EvidenceKindScanProofs, []byte(`[{"check_id":"missing-hsts","hash":"sha256-passive"},null]`), ports.ReportDASTPhase{Phase: "passive", State: "unreadable", Reason: "unknown"}},
-		{"active complete", EvidenceKindActiveSet, activeComplete, ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true, Requests: 40, InsertionPoints: 6, Proofs: 2}},
-		{"active request budget", EvidenceKindActiveSet, activeBudget, ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "request_budget", HasRequestCounts: true, Requests: 137, InsertionPoints: 9, Skipped: 4}},
-		{"active incomplete without reason", EvidenceKindActiveSet, []byte(`{"requests":3,"insertion_points":0,"skipped":0,"incomplete":true,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "unknown", HasRequestCounts: true, Requests: 3}},
-		{"active reason outside closed set", EvidenceKindActiveSet, []byte(`{"requests":0,"insertion_points":0,"skipped":0,"incomplete":true,"reason":"<b>dial 10.0.0.5 refused</b>","proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "unrecognized", HasRequestCounts: true}},
+		{"active complete", EvidenceKindActiveSet, activeComplete, ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 40, InsertionPoints: 6, Proofs: 2}},
+		{"active request budget", EvidenceKindActiveSet, activeBudget, ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "request_budget", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 137, InsertionPoints: 9, Skipped: 4}},
+		{"active incomplete without reason", EvidenceKindActiveSet, []byte(`{"requests":3,"insertion_points":0,"skipped":0,"incomplete":true,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "unknown", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 3}},
+		{"active reason outside closed set", EvidenceKindActiveSet, []byte(`{"requests":0,"insertion_points":0,"skipped":0,"incomplete":true,"reason":"<b>dial 10.0.0.5 refused</b>","proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "incomplete", Reason: "unrecognized", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true}},
 		{"active missing incomplete flag", EvidenceKindActiveSet, []byte(`{"requests":5,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active complete with a reason", EvidenceKindActiveSet, []byte(`{"incomplete":false,"reason":"wall_clock"}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active negative count", EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":-1,"insertion_points":0,"skipped":0}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
-		{"active explicit zero counts", EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":0,"insertion_points":0,"skipped":0,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true}},
+		{"active explicit zero counts", EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":0,"insertion_points":0,"skipped":0,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true}},
 		{"active null request count", EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":null,"insertion_points":0,"skipped":0}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active missing request count", EvidenceKindActiveSet, []byte(`{"incomplete":true,"insertion_points":2,"skipped":0,"reason":"wall_clock"}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active missing insertion points", EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":4,"skipped":0}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
@@ -68,7 +68,7 @@ func TestReportPhasesReadsStoredRecords(t *testing.T) {
 		{"active incomplete with null proof list", EvidenceKindActiveSet, []byte(`{"requests":4,"insertion_points":1,"skipped":0,"incomplete":true,"reason":"wall_clock","proofs":null}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active blank proof fields", EvidenceKindActiveSet, []byte(`{"requests":4,"insertion_points":1,"skipped":0,"incomplete":false,"proofs":[{"check_id":" ","hash":" "}]}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
 		{"active multi-space check id", EvidenceKindActiveSet, []byte(`{"requests":4,"insertion_points":1,"skipped":0,"incomplete":false,"proofs":[{"check_id":"   ","hash":"sha256-active"}]}`), ports.ReportDASTPhase{Phase: "active", State: "unreadable", Reason: "unknown"}},
-		{"active empty proof list", EvidenceKindActiveSet, []byte(`{"requests":4,"insertion_points":1,"skipped":0,"incomplete":false,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true, Requests: 4, InsertionPoints: 1}},
+		{"active empty proof list", EvidenceKindActiveSet, []byte(`{"requests":4,"insertion_points":1,"skipped":0,"incomplete":false,"proofs":[]}`), ports.ReportDASTPhase{Phase: "active", State: "complete", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 4, InsertionPoints: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			phases, omitted := ReportPhases([]evdom.Evidence{{ID: "ev-1", Kind: tc.kind, Content: tc.content}})

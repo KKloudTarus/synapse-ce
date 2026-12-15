@@ -1,8 +1,15 @@
 package sca
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"html"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -115,4 +122,94 @@ func TestStoredDASTPhasesInEveryReportFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStoredDASTPhaseCellsInEveryReportFormat pairs a stopped passive crawl, which stores only its
+// requests and skipped counts, with an active record of explicit zeros and an empty passive proof
+// set. Every format must print the unrecorded counts as "-" and the recorded zeros as 0, cell by
+// cell in row order.
+func TestStoredDASTPhaseCellsInEveryReportFormat(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), shared.DefaultTenant)
+	eng := &engagement.Engagement{ID: "e-dast-cells", Name: "Stored activity review", Status: engagement.StatusDraft}
+	eng.Audit.UpdatedAt = time.Unix(100, 0).UTC()
+	records := []struct {
+		kind    string
+		content []byte
+	}{
+		{dastworkflow.EvidenceKindStoppedCrawl, []byte(`{"incomplete":true,"reason":"wall_clock","requests":12,"skipped":5}`)},
+		{dastworkflow.EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":4,"insertion_points":1,"skipped":0,"proofs":[]}`)},
+		{dastworkflow.EvidenceKindScanProofs, []byte(`[]`)},
+	}
+	wantRows := [][]string{
+		{"scan-sequence-1", "passive", "incomplete", "wall_clock", "12", "-", "5", "-"},
+		{"scan-sequence-2", "active", "complete", "-", "4", "1", "0", "0"},
+		{"scan-sequence-3", "passive", "complete", "-", "-", "-", "-", "0"},
+	}
+	vault, err := evidenceuc.NewService(&fakeEvidence{}, nil, &fakeAudit{}, fakeClock{t: time.Unix(90, 0).UTC()}, &sequenceIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range records {
+		if _, err := vault.Seal(ctx, eng.ID, r.kind, r.content, "operator-a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs := reportuc.NewService(&fakeEngRepo{eng: eng}, memory.NewFindingRepository(), nil, nil, reportinfra.NewRenderer(), &Service{evidence: vault}, fakeClock{}, "test")
+	docs.RegisterFormat(reportuc.FormatHTML, reportinfra.NewHTMLRenderer())
+	docs.RegisterFormat(reportuc.FormatDOCX, reportinfra.NewDOCXRenderer())
+	for _, format := range []string{reportuc.FormatHTML, reportuc.FormatDOCX, "pdf"} {
+		t.Run(format, func(t *testing.T) {
+			var data []byte
+			var err error
+			if format == "pdf" {
+				data, _, err = docs.Generate(ctx, shared.DefaultTenant, eng.ID)
+			} else {
+				data, _, _, err = docs.Render(ctx, shared.DefaultTenant, eng.ID, reportuc.Options{Format: format})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cells := " " + strings.Join(storedReportCells(t, format, data), " ") + " "
+			for _, row := range wantRows {
+				if want := " " + strings.Join(row, " ") + " "; !strings.Contains(cells, want) {
+					t.Errorf("missing row %q in visible cells %q", strings.TrimSpace(want), strings.TrimSpace(cells))
+				}
+			}
+		})
+	}
+}
+
+var reportMarkup = regexp.MustCompile(`<[^>]*>`)
+
+// storedReportCells returns the visible text of a rendered report as whitespace-separated tokens in
+// reading order. HTML and DOCX drop their markup, so adjacent table cells become adjacent tokens.
+// The PDF is extracted in layout mode, which keeps each table row on one line.
+func storedReportCells(t *testing.T, format string, data []byte) []string {
+	t.Helper()
+	switch format {
+	case reportuc.FormatDOCX:
+		archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err = fs.ReadFile(archive, "word/document.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+	case "pdf":
+		bin, err := exec.LookPath("pdftotext")
+		if err != nil {
+			t.Skip("PDF text extraction requires pdftotext")
+		}
+		file := filepath.Join(t.TempDir(), "report.pdf")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(t.Context(), bin, "-layout", "-enc", "UTF-8", file, "-").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(out))
+	}
+	return strings.Fields(html.UnescapeString(reportMarkup.ReplaceAllString(string(data), " ")))
 }
