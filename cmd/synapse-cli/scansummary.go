@@ -7,8 +7,32 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
+
+// maxIaCUnprocessedPrinted bounds the human report's list. --json carries every stored entry.
+const maxIaCUnprocessedPrinted = 20
+
+// writeIaCUnprocessedInputs names each Helm chart and Kustomize overlay the renderer did not process, the
+// same list the stored result and the console show, so a reader can find the input behind an iac gap.
+func writeIaCUnprocessedInputs(w io.Writer, inputs []ports.MisconfigUnprocessedInput) {
+	if len(inputs) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "  rendered infrastructure-as-code inputs not processed: %d\n", len(inputs))
+	for i, in := range inputs {
+		if i == maxIaCUnprocessedPrinted {
+			_, _ = fmt.Fprintf(w, "    ... %d more in --json (iac_unprocessed_inputs)\n", len(inputs)-i)
+			return
+		}
+		where := in.Path
+		if in.Scope == ports.MisconfigScopeImageFilesystem {
+			where += " (image filesystem)"
+		}
+		_, _ = fmt.Fprintf(w, "    - %s [%s]: %s\n", where, in.Kind, in.Reason)
+	}
+}
 
 // pushStatusWriter is where push status lines go. They sit beside the human report on stdout, but a
 // machine-readable document owns stdout outright, so while one is written they go to stderr with the

@@ -35,7 +35,8 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	// it, so every one of those apps read as clean. A chart nobody rendered BECAUSE the capability is off is
 	// the same clean-looking nothing, so it is reported the same way, with its own reason.
 	failed := func(reason string) k8sScanResult {
-		return k8sScanResult{chartRenderFailures: 1, chartRenderReasons: []string{reason}}
+		return k8sScanResult{chartRenderFailures: 1, chartRenderReasons: []string{reason},
+			unprocessed: []ports.MisconfigUnprocessedInput{{Path: unprocessedPath(relDir), Kind: ports.MisconfigInputHelmChart, Reason: reason}}}
 	}
 	// A LIBRARY chart ships template helpers for other charts and declares no resources of its own, so
 	// `helm template` refusing it is correct and there is nothing to evaluate. Counting it as a chart the scan

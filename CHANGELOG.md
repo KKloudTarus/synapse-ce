@@ -9,6 +9,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
+  chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
+  it was. The stored result now carries `iac_unprocessed_inputs`, each with its directory, kind, the reason
+  recorded at scan time, and an `image_filesystem` scope for inputs inside a container image (at most 200
+  entries; the engine counts stay exact). The scan panel lists them and shows each engine's counts, so an
+  incomplete scan with no findings reads differently from a complete one. The CLI human report prints the
+  same list. A stored result keeps the coverage of the run that produced it after a renderer is installed or
+  removed.
+
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun

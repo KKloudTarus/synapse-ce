@@ -12,6 +12,7 @@ import { ARCHIVED_REASON, isReadOnly } from './readOnly'
 import { EvidenceBadge, ScopeBadge } from './components/ScanBadges'
 import { ScanConfigModal, detectKind } from './components/ScanConfigModal'
 import { ScanDebugTimeline } from './components/ScanDebugTimeline'
+import { IaCUnprocessedInputs, iacUnprocessedInputsForDisplay } from './components/IaCUnprocessedInputs'
 import { SourcePackageSummary } from '../../components/synapse/SourcePackageSummary'
 
 // Re-export shared helpers consumed by sibling modules (ReportBuilderModal).
@@ -28,6 +29,15 @@ export function engineCoverageForDisplay(job: ScanJob | null, summary: ScanResul
   // produced by an earlier attempt.
   if (job) return job.engineCoverage ?? { status: 'unknown' as const, required: 0, completed: 0 }
   return summary?.engineCoverage ?? { status: 'unknown' as const, required: 0, completed: 0 }
+}
+
+// engineCountsLabel lists an outcome's measures, so "0 findings, 3 files unscanned" reads differently
+// from "0 findings" with nothing left unscanned.
+export function engineCountsLabel(counts: Record<string, number> | undefined): string {
+  const parts = Object.entries(counts ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, value]) => `${value} ${name.replaceAll('_', ' ')}`)
+  return parts.length ? ` · ${parts.join(', ')}` : ''
 }
 
 export function jobForEngagement(job: ScanJob | null, engagementId: string): ScanJob | null {
@@ -100,6 +110,7 @@ export function ScanPanel({
   // unknown instead of inheriting the prior run's coverage.
   const engineCoverage = engineCoverageForDisplay(currentJob, summary)
   const engineOutcomes = currentJob ? (currentJob.engineOutcomes ?? []) : (summary?.engineOutcomes ?? [])
+  const iacUnprocessed = iacUnprocessedInputsForDisplay(currentJob, summary)
   const usingImportedSBOM = Boolean(importedSBOM) && !usingUploadedSource
 
   useEffect(() => {
@@ -400,12 +411,15 @@ export function ScanPanel({
               <li key={outcome.engine}>
                 <span className="font-semibold">{outcome.engine}</span>: {outcome.coverage} coverage; {outcome.execution}
                 {outcome.reason ? ` (${outcome.reason.replaceAll('_', ' ')})` : ''}
+                {engineCountsLabel(outcome.counts)}
               </li>
             ))}
           </ul>
           {summary?.includesPreviousResults ? <p className="mt-2 text-tertiary">This result includes retained findings from a previous result.</p> : null}
         </details>
       )}
+
+      {!running && <IaCUnprocessedInputs inputs={iacUnprocessed} />}
 
       {/* ModalForm for Scan Configuration */}
       <ScanConfigModal

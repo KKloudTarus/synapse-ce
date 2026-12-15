@@ -226,6 +226,12 @@ export function mapScanResult(r: any): ScanResult {
     includesPreviousResults: r.includes_previous_results === true,
     engineOutcomes: (r.engine_outcomes ?? []).map(mapEngineOutcome),
     engineCoverage: mapEngineCoverage(r.engine_coverage),
+    iacUnprocessedInputs: (r.iac_unprocessed_inputs ?? []).map((input: any) => ({
+      path: input.path ?? '',
+      kind: input.kind ?? '',
+      reason: input.reason ?? '',
+      scope: input.scope ?? '',
+    })),
     languages: (r.languages ?? []).map((l: any) => ({ name: l.Name ?? '', percent: l.Percent ?? 0 })),
     components: (r.sbom?.Components ?? []).map(mapComponent),
     dependencies: (r.sbom?.Dependencies ?? []).map((d: any) => ({ ref: d.Ref ?? '', dependsOn: d.DependsOn ?? [] })),

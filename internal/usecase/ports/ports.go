@@ -2577,7 +2577,37 @@ type MisconfigScanReport struct {
 	// Unreadable names the directories and files below the root the scanner would have read but could not.
 	// Configuration there was never evaluated, so a non-zero total makes the findings a lower bound.
 	Unreadable UnreadablePaths
+	// UnprocessedInputs names, by repository-relative directory, each Helm chart and Kustomize overlay a
+	// renderer did not process, with the reason. It is capped at MaxMisconfigUnprocessedInputs entries;
+	// UnrenderedCharts and the kustomization share of UnassessedInputs stay the exact totals.
+	UnprocessedInputs []MisconfigUnprocessedInput
 }
+
+// MaxMisconfigUnprocessedInputs bounds MisconfigScanReport.UnprocessedInputs, so a tree with thousands of
+// overlays cannot grow a stored result without limit.
+const MaxMisconfigUnprocessedInputs = 200
+
+// MisconfigUnprocessedInput kinds.
+const (
+	MisconfigInputHelmChart     = "helm_chart"
+	MisconfigInputKustomization = "kustomization"
+)
+
+// MisconfigUnprocessedInput is one rendered input the scan could not evaluate as rendered: its directory
+// relative to the scan root, its kind, and the reason the renderer did not process it. The raw files
+// behind it may still have been scanned, so it marks a coverage gap, never a lost result.
+type MisconfigUnprocessedInput struct {
+	Path   string `json:"path"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	// Scope is empty for the scanned workspace and MisconfigScopeImageFilesystem for an input found in a
+	// container image's root filesystem. The scanner leaves it empty; the caller that scanned the rootfs
+	// sets it.
+	Scope string `json:"scope,omitempty"`
+}
+
+// MisconfigScopeImageFilesystem marks an unprocessed input found in a container image's root filesystem.
+const MisconfigScopeImageFilesystem = "image_filesystem"
 
 // MisconfigReporter is the reporting form of MisconfigScanner: it returns the same findings plus what the
 // scan could NOT evaluate. A scanner that does not implement it is treated as "completeness unknown", which

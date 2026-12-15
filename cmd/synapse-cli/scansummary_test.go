@@ -24,6 +24,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -374,4 +375,53 @@ func keys(m map[string]any) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestWriteIaCUnprocessedInputs(t *testing.T) {
+	overlay := ports.MisconfigUnprocessedInput{Path: "deploy/prd", Kind: ports.MisconfigInputKustomization, Reason: "render failed"}
+	many := make([]ports.MisconfigUnprocessedInput, maxIaCUnprocessedPrinted+3)
+	for i := range many {
+		many[i] = overlay
+	}
+	cases := []struct {
+		name   string
+		inputs []ports.MisconfigUnprocessedInput
+		want   []string
+	}{
+		{name: "nothing unprocessed prints nothing", inputs: nil},
+		{
+			name: "workspace and image inputs",
+			inputs: []ports.MisconfigUnprocessedInput{overlay,
+				{Path: "etc/chart", Kind: ports.MisconfigInputHelmChart, Reason: "helm rendering is not configured", Scope: ports.MisconfigScopeImageFilesystem}},
+			want: []string{
+				"  rendered infrastructure-as-code inputs not processed: 2",
+				"    - deploy/prd [kustomization]: render failed",
+				"    - etc/chart (image filesystem) [helm_chart]: helm rendering is not configured",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writeIaCUnprocessedInputs(&buf, tc.inputs)
+			got := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+			if len(tc.want) == 0 {
+				if buf.Len() != 0 {
+					t.Fatalf("printed %q", buf.String())
+				}
+				return
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+	t.Run("long list is bounded", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeIaCUnprocessedInputs(&buf, many)
+		lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+		if len(lines) != maxIaCUnprocessedPrinted+2 || lines[len(lines)-1] != "    ... 3 more in --json (iac_unprocessed_inputs)" {
+			t.Fatalf("bounded list = %q", lines)
+		}
+	})
 }
