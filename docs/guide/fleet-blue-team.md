@@ -521,8 +521,8 @@ Delivered events are not copied into it, no retention sweep runs, and the `SYNAP
 `SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
 append-only `endpoint_timeline` projection instead. The
 [telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the
-verified layout, the sweep semantics, and which measurements are still missing. None of this changes
-A5's permanent evidence/Merkle scope.
+verified layout and sweep semantics. Its [paired measurements](repository/telemetry-store-adr.md#sizing-and-measurements)
+cover the retained store only. They give no capacity estimate for raw delivery or the permanent evidence chain.
 
 ## Purple coverage
 
