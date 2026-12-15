@@ -18,6 +18,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   same list, and both label a list at its cap as a lower bound. The result also carries `scan_id`, its sealed
   evidence link, and the panel shows the names beside a job only when that job produced the stored result. A
   stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
+  A Helm refusal the scanner does not recognise is stored as a fixed sentence, so helm's own text, which can
+  name the checkout path, never reaches the reason. A chart or overlay at the scan root is named `.`.
 
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,

@@ -155,9 +155,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		noteUnassessed(1, reason)
 		overlays = appendUnprocessed(overlays, ports.MisconfigUnprocessedInput{Path: unprocessedPath(relDir), Kind: ports.MisconfigInputKustomization, Reason: reason})
 	}
-	relOf := func(dir string) string {
-		return filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(dir, root), string(os.PathSeparator)))
-	}
+	relOf := func(dir string) string { return rootRelDir(root, dir) }
 	kustomizeEnabled := s.kustomizeRun != nil || s.kustomizeDir
 	if kustomizeEnabled {
 		index, roots := collectKustomizations(ctx, root, s.skipDirs)
@@ -284,7 +282,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			unreadable.Add(rel)
 		}
 		if isChart {
-			relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
+			relDir := rootRelDir(root, filepath.Dir(path))
 			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
 			out = append(out, result.findings...)
 			result.findings = nil
@@ -404,6 +402,18 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		Unreadable:         unreadable,
 		UnprocessedInputs:  sortedUnprocessed(appendUnprocessed(kubernetes.unprocessed, overlays...)),
 	}, nil
+}
+
+// rootRelDir returns dir relative to the scan root in slash form, and "" for the root itself. filepath.Rel
+// cleans both sides, so a root given with a trailing separator still matches the cleaned directory
+// filepath.Dir returns, and no host directory component survives into a stored path. A directory outside
+// the root, which the walk never yields, also maps to "" rather than to its host path.
+func rootRelDir(root, dir string) string {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 // unprocessedPath names the scan root itself "." so an input at the root still has a visible path.

@@ -334,9 +334,14 @@ func ReadHelmLibraryChart(r io.Reader) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(meta.Type), "library"), nil
 }
 
+// helmUnknownFailure is the reason for a refusal helmFailureReason does not recognise. It names no path:
+// helm's own message for an unrecognised error can carry the checkout directory (an open or permission error
+// names the file), and that text would otherwise reach the stored reason.
+const helmUnknownFailure = "helm template refused to render the chart"
+
 // helmFailureReason reduces helm's stderr to the short, actionable sentence a reader can act on. Helm states
-// its refusal on one line prefixed "Error:"; anything else is summarised rather than passed through, so an
-// untrusted chart cannot write arbitrary text into a finding.
+// its refusal on one line prefixed "Error:"; a recognised refusal maps to a fixed sentence and anything else
+// to helmUnknownFailure, so neither an untrusted chart nor a host path can write text into a finding.
 func helmFailureReason(stderr []byte) string {
 	for _, line := range strings.Split(string(stderr), "\n") {
 		line = strings.TrimSpace(line)
@@ -353,9 +358,9 @@ func helmFailureReason(stderr []byte) string {
 		case strings.Contains(rest, "values"):
 			return "the chart needs values the scan cannot supply"
 		}
-		return clip(rest)
+		return helmUnknownFailure
 	}
-	return "helm template refused to render the chart"
+	return helmUnknownFailure
 }
 
 // cappedBuffer accumulates at most max bytes and silently discards the rest, so a chart that renders

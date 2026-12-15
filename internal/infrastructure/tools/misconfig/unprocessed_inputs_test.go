@@ -2,9 +2,13 @@ package misconfig
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -192,5 +196,92 @@ func TestScanConfigsReportCapsUnprocessedInputs(t *testing.T) {
 	}
 	if rep.UnprocessedInputs[0].Path != "apps/a000" {
 		t.Fatalf("first named input = %q, want apps/a000", rep.UnprocessedInputs[0].Path)
+	}
+}
+
+// stderrRunner fails every render with the given stderr, as helm does when it refuses a chart.
+type stderrRunner struct{ stderr string }
+
+func (r stderrRunner) Run(_ context.Context, _ ports.ToolSpec) (ports.ToolResult, error) {
+	return ports.ToolResult{ExitCode: 1, Stderr: []byte(r.stderr)}, nil
+}
+
+// A refusal helm does not phrase in one of the recognised ways maps to a fixed sentence: its own text can
+// name the checkout directory. The recognised refusals keep their actionable sentences.
+func TestHelmFailureReasonIsPathFree(t *testing.T) {
+	for _, tc := range []struct {
+		stderr, want string
+	}{
+		{"Error: open /tmp/checkouts/demo/Chart.yaml: permission denied", helmUnknownFailure},
+		{"walk.go:74: found symbolic link\nError: lstat /home/runner/work/app/charts/web: no such file or directory", helmUnknownFailure},
+		{"Error: INSTALLATION FAILED: something new", helmUnknownFailure},
+		{"", helmUnknownFailure},
+		{"no error line at all", helmUnknownFailure},
+		{"Error: found in Chart.yaml, but missing in charts/ directory: redis", "a declared chart dependency is not vendored (run `helm dependency build`)"},
+		{"Error: validation: chart.metadata.name is required", "Chart.yaml declares no name"},
+		{"Error: execution error at (web/templates/deploy.yaml:3:4): set values.image", "the chart needs values the scan cannot supply"},
+	} {
+		got := helmFailureReason([]byte(tc.stderr))
+		if got != tc.want {
+			t.Errorf("helmFailureReason(%q) = %q, want %q", tc.stderr, got, tc.want)
+		}
+		if strings.Contains(got, "/") {
+			t.Errorf("helmFailureReason(%q) = %q carries a path", tc.stderr, got)
+		}
+	}
+}
+
+// A chart at the scan root is recorded as ".", also when the root is given with a trailing separator, and
+// its serialized reason carries no host path: neither the checkout path helm printed nor the scan root.
+func TestRootChartUnprocessedInputIsDotAndPathFree(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"Chart.yaml":            "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"templates/deploy.yaml": "kind: Deployment\n",
+	})
+	for _, stderr := range []string{
+		"Error: open /tmp/checkouts/demo/Chart.yaml: permission denied",
+		"Error: open " + root + string(os.PathSeparator) + "Chart.yaml: permission denied",
+	} {
+		for _, scanRoot := range []string{root, root + string(os.PathSeparator)} {
+			report, err := New().WithHelmRunner(stderrRunner{stderr: stderr}).ScanConfigsReport(context.Background(), scanRoot)
+			if err != nil {
+				t.Fatalf("ScanConfigsReport(%q): %v", scanRoot, err)
+			}
+			want := []ports.MisconfigUnprocessedInput{{Path: ".", Kind: ports.MisconfigInputHelmChart, Reason: helmUnknownFailure}}
+			if !reflect.DeepEqual(report.UnprocessedInputs, want) {
+				t.Errorf("root %q: unprocessed = %+v, want %+v", scanRoot, report.UnprocessedInputs, want)
+			}
+			data, err := json.Marshal(report.UnprocessedInputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, leak := range []string{"/tmp/checkouts", root, filepath.ToSlash(root)} {
+				if strings.Contains(string(data), leak) {
+					t.Errorf("root %q: serialized inputs %s carry the host path %q", scanRoot, data, leak)
+				}
+			}
+		}
+	}
+}
+
+// rootRelDir maps a directory to its root-relative slash path and the root itself to "", whether or not the
+// root carries a trailing separator.
+func TestRootRelDir(t *testing.T) {
+	root := filepath.Join(string(os.PathSeparator)+"srv", "checkouts", "demo")
+	for _, tc := range []struct {
+		root, dir, want string
+	}{
+		{root, root, ""},
+		{root + string(os.PathSeparator), root, ""},
+		{root + string(os.PathSeparator), filepath.Join(root, "charts", "web"), "charts/web"},
+		{root, filepath.Join(root, "deploy"), "deploy"},
+		{".", "deploy", "deploy"},
+		{".", ".", ""},
+		{root, filepath.Dir(root), ""},
+	} {
+		if got := rootRelDir(tc.root, tc.dir); got != tc.want {
+			t.Errorf("rootRelDir(%q, %q) = %q, want %q", tc.root, tc.dir, got, tc.want)
+		}
 	}
 }
