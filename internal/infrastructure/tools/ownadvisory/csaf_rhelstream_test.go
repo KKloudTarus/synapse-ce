@@ -135,8 +135,8 @@ func TestCSAFRedHatEUSReconcilesLabeledAssociations(t *testing.T) {
 	if !reflect.DeepEqual(coverage.Unresolved, eusExpectedUnresolved) {
 		t.Fatalf("unresolved bindings:\n got %+v\nwant %+v", coverage.Unresolved, eusExpectedUnresolved)
 	}
-	if coverage.BindingCount() != 3 || coverage.OmittedEntries != 0 {
-		t.Errorf("coverage totals: bindings=%d omitted=%d", coverage.BindingCount(), coverage.OmittedEntries)
+	if coverage.BindingCount() != 3 || coverage.Truncated() {
+		t.Errorf("coverage totals: bindings=%d truncated=%v", coverage.BindingCount(), coverage.Truncated())
 	}
 }
 
@@ -380,12 +380,56 @@ func TestCSAFCoverageBounds(t *testing.T) {
 	if len(coverage.Unresolved) != maxCSAFCoverageEntries {
 		t.Fatalf("want %d entries, got %d", maxCSAFCoverageEntries, len(coverage.Unresolved))
 	}
-	if coverage.OmittedEntries != 4 {
-		t.Errorf("want 4 omitted entries, got %d", coverage.OmittedEntries)
+	if !coverage.EntriesTruncated || !coverage.Truncated() {
+		t.Errorf("dropped entries must set the truncation flag: %+v", coverage.EntriesTruncated)
 	}
 	for _, entry := range coverage.Unresolved {
 		if entry.PlatformID == "P" && (!entry.AtBound || entry.Bindings != maxCSAFCoverageBindingsPerKey) {
 			t.Errorf("capped entry: %+v", entry)
+		}
+	}
+}
+
+// TestCSAFCoverageReplayIsStableAcrossBothLimits merges one report that hit both caps into an
+// accumulator twice. The retained entries, the truncation flag and the lower-bound total must not change
+// on the replay, and the dropped platform's two bindings must not inflate any count.
+func TestCSAFCoverageReplayIsStableAcrossBothLimits(t *testing.T) {
+	var report CSAFCoverage
+	for i := 0; i < maxCSAFCoverageBindingsPerKey+5; i++ {
+		report.record("P", "cpe:/o:redhat:rhel_eus:9::baseos", CSAFReasonStreamMinor, "binding-"+strconv.Itoa(i))
+	}
+	for i := 0; len(report.index) < maxCSAFCoverageEntries; i++ {
+		report.record("Q"+strconv.Itoa(i), "", CSAFReasonUnsupportedPlatform, "b")
+	}
+	// One more platform with two distinct bindings, past the entry cap.
+	report.record("OVER", "", CSAFReasonUnsupportedPlatform, "over-1")
+	report.record("OVER", "", CSAFReasonUnsupportedPlatform, "over-2")
+	report.publish()
+	if !report.EntriesTruncated || !report.Truncated() {
+		t.Fatalf("report must flag truncation: %+v", report.EntriesTruncated)
+	}
+
+	var merged CSAFCoverage
+	merged.Merge(report)
+	firstRows := append([]CSAFUnresolvedPlatform(nil), merged.Unresolved...)
+	firstTotal, firstTruncated := merged.BindingCount(), merged.EntriesTruncated
+	merged.Merge(report)
+	if !reflect.DeepEqual(merged.Unresolved, firstRows) {
+		t.Fatalf("replay changed the retained entries")
+	}
+	if merged.BindingCount() != firstTotal || merged.EntriesTruncated != firstTruncated || !merged.Truncated() {
+		t.Fatalf("replay changed the totals: bindings %d -> %d, truncated %v -> %v",
+			firstTotal, merged.BindingCount(), firstTruncated, merged.EntriesTruncated)
+	}
+	if len(merged.Unresolved) != maxCSAFCoverageEntries {
+		t.Fatalf("want %d retained entries, got %d", maxCSAFCoverageEntries, len(merged.Unresolved))
+	}
+	for _, entry := range merged.Unresolved {
+		if entry.PlatformID == "OVER" {
+			t.Fatalf("the dropped platform must not be itemised: %+v", entry)
+		}
+		if entry.PlatformID == "P" && (!entry.AtBound || entry.Bindings != maxCSAFCoverageBindingsPerKey) {
+			t.Fatalf("capped entry changed on replay: %+v", entry)
 		}
 	}
 }

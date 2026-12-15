@@ -25,13 +25,37 @@ func TestWriteCSAFCoverageWarning(t *testing.T) {
 					{PlatformID: "BaseOS-EUS", PlatformCPE: "cpe:/o:redhat:rhel_eus:9::baseos", Reason: ownadvisory.CSAFReasonStreamMinor, Bindings: 2},
 					{PlatformID: "7Server-ELS", Reason: ownadvisory.CSAFReasonUnsupportedPlatform, Bindings: 1024, AtBound: true},
 				},
-				OmittedEntries: 3,
+				EntriesTruncated: true,
 			},
 			want: []string{
-				"synapse-cli: warning: 1026 Red Hat package bindings in the CSAF input were not associated with a package:\n",
+				"synapse-cli: warning: at least 1026 Red Hat package bindings in the CSAF input were not associated with a package:\n",
 				"synapse-cli: warning:   BaseOS-EUS (cpe:/o:redhat:rhel_eus:9::baseos): release stream does not name one minor release, 2 bindings\n",
 				"synapse-cli: warning:   7Server-ELS: unsupported Red Hat Enterprise Linux platform, at least 1024 bindings\n",
-				"synapse-cli: warning:   3 more platform entries were not itemised\n",
+				"synapse-cli: warning:   further platform entries were not itemised; their bindings are not in the total\n",
+			},
+		},
+		{
+			name: "a capped entry alone makes the total a lower bound",
+			coverage: ownadvisory.CSAFCoverage{
+				Unresolved: []ownadvisory.CSAFUnresolvedPlatform{
+					{PlatformID: "7Server-ELS", Reason: ownadvisory.CSAFReasonUnsupportedPlatform, Bindings: 1024, AtBound: true},
+				},
+			},
+			want: []string{
+				"synapse-cli: warning: at least 1024 Red Hat package bindings in the CSAF input were not associated with a package:\n",
+				"synapse-cli: warning:   7Server-ELS: unsupported Red Hat Enterprise Linux platform, at least 1024 bindings\n",
+			},
+		},
+		{
+			name: "an untruncated report prints an exact total",
+			coverage: ownadvisory.CSAFCoverage{
+				Unresolved: []ownadvisory.CSAFUnresolvedPlatform{
+					{PlatformID: "BaseOS-EUS", Reason: ownadvisory.CSAFReasonStreamMinor, Bindings: 2},
+				},
+			},
+			want: []string{
+				"synapse-cli: warning: 2 Red Hat package bindings in the CSAF input were not associated with a package:\n",
+				"synapse-cli: warning:   BaseOS-EUS: release stream does not name one minor release, 2 bindings\n",
 			},
 		},
 	} {

@@ -1467,7 +1467,12 @@ func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
 	if coverage.Empty() {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "synapse-cli: warning: %d Red Hat package bindings in the CSAF input were not associated with a package:\n", coverage.BindingCount())
+	total := strconv.Itoa(coverage.BindingCount())
+	if coverage.Truncated() {
+		// A capped entry or an omitted platform means the retained rows undercount the input.
+		total = "at least " + total
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s Red Hat package bindings in the CSAF input were not associated with a package:\n", total)
 	for _, entry := range coverage.Unresolved {
 		count := strconv.Itoa(entry.Bindings)
 		if entry.AtBound {
@@ -1479,8 +1484,8 @@ func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
 		}
 		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", platform, entry.Reason, count)
 	}
-	if coverage.OmittedEntries > 0 {
-		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %d more platform entries were not itemised\n", coverage.OmittedEntries)
+	if coverage.EntriesTruncated {
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   further platform entries were not itemised; their bindings are not in the total\n")
 	}
 }
 

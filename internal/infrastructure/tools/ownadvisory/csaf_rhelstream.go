@@ -124,8 +124,10 @@ const (
 // replaying a document, or reading the same documents in another order, yields the same report.
 type CSAFCoverage struct {
 	Unresolved []CSAFUnresolvedPlatform
-	// OmittedEntries counts platform/reason entries dropped after maxCSAFCoverageEntries distinct entries.
-	OmittedEntries int
+	// EntriesTruncated is set once a platform/reason entry was dropped after maxCSAFCoverageEntries
+	// distinct entries. It is a flag, not a count: dropped entries are not stored, so a count could not
+	// tell a new platform from a replayed one, and merging the same report twice must not change it.
+	EntriesTruncated bool
 
 	index map[csafCoverageKey]*csafCoverageEntry
 }
@@ -148,7 +150,8 @@ type csafCoverageEntry struct {
 	atBound  bool
 }
 
-// BindingCount is the number of distinct unresolved bindings across all entries.
+// BindingCount is the number of distinct unresolved bindings across the retained entries. It is a
+// lower bound when Truncated reports true.
 func (c CSAFCoverage) BindingCount() int {
 	total := 0
 	for _, entry := range c.Unresolved {
@@ -157,8 +160,22 @@ func (c CSAFCoverage) BindingCount() int {
 	return total
 }
 
+// Truncated reports whether the report dropped an entry or capped an entry's bindings, so
+// BindingCount understates the true number of unresolved bindings.
+func (c CSAFCoverage) Truncated() bool {
+	if c.EntriesTruncated {
+		return true
+	}
+	for _, entry := range c.Unresolved {
+		if entry.AtBound {
+			return true
+		}
+	}
+	return false
+}
+
 // Empty reports whether every Red Hat binding was associated.
-func (c CSAFCoverage) Empty() bool { return len(c.Unresolved) == 0 && c.OmittedEntries == 0 }
+func (c CSAFCoverage) Empty() bool { return len(c.Unresolved) == 0 && !c.EntriesTruncated }
 
 func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	if c.index == nil {
@@ -168,7 +185,7 @@ func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	entry, found := c.index[key]
 	if !found {
 		if len(c.index) >= maxCSAFCoverageEntries {
-			c.OmittedEntries++
+			c.EntriesTruncated = true
 			return
 		}
 		entry = &csafCoverageEntry{bindings: map[string]bool{}}
@@ -201,7 +218,9 @@ func (c *CSAFCoverage) Merge(other CSAFCoverage) {
 			}
 		}
 	}
-	c.OmittedEntries += other.OmittedEntries
+	if other.EntriesTruncated {
+		c.EntriesTruncated = true
+	}
 	c.publish()
 }
 
