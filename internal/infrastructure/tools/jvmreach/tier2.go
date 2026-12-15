@@ -88,6 +88,10 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 	if err != nil {
 		return nil, err
 	}
+	entrySet := make(map[string]bool, len(g.entrypoints))
+	for _, entry := range g.entrypoints {
+		entrySet[entry] = true
+	}
 	results := make([]reachability.Result, 0, len(subjects))
 	seen := map[string]bool{}
 	for subjectIdx, raw := range subjects {
@@ -112,8 +116,12 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		if len(want.Segments) < 2 {
 			continue
 		}
-		best := ""
-		bestLen := int(^uint(0) >> 1)
+		wantDesc, hasDesc := subjectDescriptor(symbol)
+		// Overloads share owner and name, so only a supplied descriptor identifies one method. A
+		// descriptor the artifact does not declare cannot be honoured exactly; the match then falls
+		// back to the name and is labelled approximate rather than dropped.
+		declaredExact := false
+		var exactPick, namePick pathPick
 		methodIdx := 0
 		for method, coord := range g.coordByMethod {
 			if methodIdx&0x3ff == 0 {
@@ -122,24 +130,41 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 				}
 			}
 			methodIdx++
-			if coord != expectedCoord || !reached[method] {
+			if coord != expectedCoord || !symbolcanon.TailMatch(want, canonicalMethodKey(method), 2) {
 				continue
 			}
-			if !symbolcanon.TailMatch(want, canonicalMethodKey(method), 2) {
+			descMatches := false
+			if hasDesc {
+				_, _, desc, _ := splitMethodKey(method)
+				descMatches = desc == wantDesc
+				declaredExact = declaredExact || descMatches
+			}
+			if !reached[method] {
 				continue
 			}
-			path := methodPath(prev, method)
-			if len(path) > 0 && len(path) < bestLen {
-				best, bestLen = method, len(path)
+			keys := methodKeyPath(prev, method)
+			namePick.consider(method, keys)
+			if descMatches {
+				exactPick.consider(method, keys)
 			}
 		}
-		if best == "" {
+		pick, identity := namePick, identityNameOnlyNoDescriptor
+		switch {
+		case declaredExact:
+			pick, identity = exactPick, identityExact
+		case hasDesc:
+			identity = identityNameOnlyUndeclared
+		}
+		if pick.method == "" {
 			continue
 		}
-		path := methodPath(prev, best)
-		if coord := g.coordByMethod[best]; coord != "" && len(path) > 0 {
-			path[len(path)-1] = path[len(path)-1] + " [maven " + coord + "]"
+		path := displayPath(pick.keys)
+		path[0] += " [" + g.rootCategory(pick.keys[0], entrySet) + "]"
+		last := len(path) - 1
+		if coord := g.coordByMethod[pick.method]; coord != "" {
+			path[last] += " [maven " + coord + "]"
 		}
+		path[last] += " [" + identity + "]"
 		results = append(results, reachability.Result{Symbol: raw, Reachable: true, Path: path})
 	}
 	entries := append([]string(nil), g.entrypoints...)
@@ -501,6 +526,10 @@ func reachableMethods(ctx context.Context, edges map[string][]string, roots []st
 	reached := map[string]bool{}
 	prev := map[string]string{}
 	queue := make([]string, 0, len(roots))
+	// Seed in key order: a node reached from two roots at one depth keeps the same parent whatever
+	// order the classes were read in.
+	roots = append([]string(nil), roots...)
+	sort.Strings(roots)
 	for _, root := range roots {
 		if root == "" || reached[root] {
 			continue
@@ -533,7 +562,12 @@ func reachableMethods(ctx context.Context, edges map[string][]string, roots []st
 	return reached, prev, nil
 }
 
-func methodPath(prev map[string]string, target string) []string {
+// maxTier2PathFrames bounds a reported witness. A longer chain is cut at its target end, so its
+// first frame is no longer a recorded root and rootCategory says so.
+const maxTier2PathFrames = 128
+
+// methodKeyPath returns the BFS witness from a root to target as raw method keys, root first.
+func methodKeyPath(prev map[string]string, target string) []string {
 	if target == "" {
 		return nil
 	}
@@ -541,17 +575,131 @@ func methodPath(prev map[string]string, target string) []string {
 	for cur := target; prev[cur] != ""; {
 		cur = prev[cur]
 		path = append(path, cur)
-		if len(path) >= 128 {
+		if len(path) >= maxTier2PathFrames {
 			break
 		}
 	}
 	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
 		path[i], path[j] = path[j], path[i]
 	}
-	for i := range path {
-		path[i] = displayMethod(path[i])
-	}
 	return path
+}
+
+func displayPath(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, key := range keys {
+		out[i] = displayMethod(key)
+	}
+	return out
+}
+
+// pathPick keeps the shortest witness, breaking ties on the method key so the choice does not
+// depend on map iteration or class order.
+type pathPick struct {
+	method string
+	keys   []string
+}
+
+func (p *pathPick) consider(method string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	if p.method == "" || len(keys) < len(p.keys) || (len(keys) == len(p.keys) && method < p.method) {
+		p.method, p.keys = method, keys
+	}
+}
+
+const (
+	identityExact                = "identity: exact owner, name and descriptor"
+	identityNameOnlyNoDescriptor = "identity: approximate, name only, no JVM descriptor supplied"
+	identityNameOnlyUndeclared   = "identity: approximate, name only, descriptor not declared in the artifact"
+
+	rootApplicationMain   = "root: application main method"
+	rootApplicationMethod = "root: application method, assumed entry"
+	rootNotRecorded       = "root: not recorded, path truncated"
+)
+
+// rootCategory names why the first frame of a witness was treated as an entry. Every method of an
+// application class is a root, so only a static main(String[]) is an executable entry in its own
+// right; any other application method supports the path only if something outside invokes it.
+func (g *methodGraph) rootCategory(key string, entrySet map[string]bool) string {
+	if !entrySet[key] {
+		return rootNotRecorded
+	}
+	owner, name, desc, ok := splitMethodKey(key)
+	if !ok {
+		return rootNotRecorded
+	}
+	if cls := g.classes[owner]; cls != nil && name == "main" && desc == "([Ljava/lang/String;)V" {
+		if m := cls.methods[methodSig(name, desc)]; m != nil && m.access&accStatic != 0 {
+			return rootApplicationMain
+		}
+	}
+	return rootApplicationMethod
+}
+
+// subjectDescriptor returns the JVM method descriptor a subject supplies after the method name,
+// such as "(Ljava/lang/String;)V". Source-style parameter lists like "(String)" are not
+// descriptors and identify no single overload.
+func subjectDescriptor(symbol string) (string, bool) {
+	i := strings.IndexByte(symbol, '(')
+	if i < 0 {
+		return "", false
+	}
+	desc := strings.TrimSpace(symbol[i:])
+	if !validJVMMethodDescriptor(desc) {
+		return "", false
+	}
+	return desc, true
+}
+
+func validJVMMethodDescriptor(d string) bool {
+	if len(d) < 3 || d[0] != '(' {
+		return false
+	}
+	i := 1
+	for i < len(d) && d[i] != ')' {
+		n := jvmFieldTypeLen(d[i:])
+		if n == 0 {
+			return false
+		}
+		i += n
+	}
+	if i >= len(d) {
+		return false
+	}
+	ret := d[i+1:]
+	if ret == "V" {
+		return true
+	}
+	n := jvmFieldTypeLen(ret)
+	return n > 0 && n == len(ret)
+}
+
+// jvmFieldTypeLen returns the length of the field type at the start of s, or 0 when s does not
+// start with one (JVMS 4.3.2).
+func jvmFieldTypeLen(s string) int {
+	dims := 0
+	for dims < len(s) && s[dims] == '[' {
+		dims++
+	}
+	if dims > 255 || dims >= len(s) {
+		return 0
+	}
+	switch s[dims] {
+	case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z':
+		return dims + 1
+	case 'L':
+		end := strings.IndexByte(s[dims:], ';')
+		if end <= 1 {
+			return 0
+		}
+		if strings.ContainsAny(s[dims+1:dims+end], ".[();") {
+			return 0
+		}
+		return dims + end + 1
+	}
+	return 0
 }
 
 func fullMethodKey(owner, name, desc string) string { return owner + "\x00" + name + "\x00" + desc }
@@ -564,12 +712,13 @@ func splitMethodKey(key string) (owner, name, desc string, ok bool) {
 	return parts[0], parts[1], parts[2], true
 }
 
+// displayMethod renders a method key with its descriptor, so overloads stay distinct in a witness.
 func displayMethod(key string) string {
-	owner, name, _, ok := splitMethodKey(key)
+	owner, name, desc, ok := splitMethodKey(key)
 	if !ok {
 		return key
 	}
-	return strings.ReplaceAll(owner, "/", ".") + "." + name
+	return strings.ReplaceAll(owner, "/", ".") + "." + name + desc
 }
 
 func uniqueSorted(in []string) []string {
