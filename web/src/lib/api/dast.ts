@@ -193,10 +193,12 @@ function mapProofs(raw: any): DastProof[] {
     }
     if (claims) {
       // Only a nonempty hash with one consistent claim can confirm a proof. A missing hash or claims
-      // that disagree leave the proof unknown and unconfirmed.
+      // that disagree leave the proof unknown and unconfirmed. A claim is confirmed only when its
+      // support is supported: an unverified or unknown claim stays unconfirmed even if its stored
+      // flag says true, because the flag alone cannot outrank the support it contradicts.
       const claim = proof.hash === '' ? undefined : byHash.get(proof.hash)
       proof.support = claim ? claim.support : 'unknown'
-      proof.confirmed = claim ? claim.confirmed : false
+      proof.confirmed = claim ? claim.confirmed && claim.support === 'supported' : false
     }
     return proof
   })

@@ -86,6 +86,16 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ hash: 'h1', support: 'unknown', confirmed: false })
   })
 
+  it.each([
+    ['unverified support', { proof_hash: 'h1', support: 'unverified', confirmed: true }, 'unverified'],
+    ['unknown support token', { proof_hash: 'h1', support: 'something-new', confirmed: true }, 'unknown'],
+    ['missing support', { proof_hash: 'h1', confirmed: true }, 'unknown'],
+  ])('keeps a single claim unconfirmed when its flag contradicts its %s', async (_name, claim, support) => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }], claims: [claim] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: 'h1', support, confirmed: false })
+  })
+
   it('keeps a confirmation repeated identically under one hash', async () => {
     const claim = { proof_hash: 'h1', support: 'supported', confirmed: true }
     respond({ config_sha256: 'abc', proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }], claims: [claim, { ...claim }] })
