@@ -1,5 +1,5 @@
 import { AlertTriangle } from '@untitledui/icons'
-import type { IaCUnprocessedInput, ScanJob, ScanResult } from '../../../lib/types'
+import type { EngineOutcome, IaCUnprocessedInput, ScanJob, ScanResult } from '../../../lib/types'
 
 // The server caps the stored list at this many entries (ports.MaxMisconfigUnprocessedInputs).
 export const IAC_UNPROCESSED_INPUT_CAP = 200
@@ -25,7 +25,15 @@ export function iacUnprocessedInputsForDisplay(job: ScanJob | null, summary: Sca
   return summary.iacUnprocessedInputs ?? []
 }
 
-export function IaCUnprocessedInputs({ inputs }: { inputs: IaCUnprocessedInput[] }) {
+/**
+ * Reports whether the panel shows the iac engine's exact counts: an iac outcome with at least one count.
+ * The capped list may point readers at those counts only when they are on screen.
+ */
+export function iacExactCountsShown(outcomes: EngineOutcome[]): boolean {
+  return outcomes.some((outcome) => outcome.engine === 'iac' && Object.keys(outcome.counts ?? {}).length > 0)
+}
+
+export function IaCUnprocessedInputs({ inputs, exactCountsShown = false }: { inputs: IaCUnprocessedInput[]; exactCountsShown?: boolean }) {
   if (inputs.length === 0) return null
   const capped = inputs.length >= IAC_UNPROCESSED_INPUT_CAP
   return (
@@ -49,7 +57,12 @@ export function IaCUnprocessedInputs({ inputs }: { inputs: IaCUnprocessedInput[]
           </li>
         ))}
       </ul>
-      {capped ? <p className="mt-2 text-tertiary">Only the first {IAC_UNPROCESSED_INPUT_CAP} inputs are named. The iac engine counts above are the exact totals.</p> : null}
+      {capped ? (
+        <p className="mt-2 text-tertiary">
+          Only the first {IAC_UNPROCESSED_INPUT_CAP} inputs are named.
+          {exactCountsShown ? ' The iac engine counts above are the exact totals.' : ' At least this many were not processed.'}
+        </p>
+      ) : null}
     </details>
   )
 }

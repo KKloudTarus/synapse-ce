@@ -1,9 +1,9 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { mapScanResult } from '../../../lib/api/scan'
-import type { IaCUnprocessedInput, ScanJob, ScanResult } from '../../../lib/types'
+import type { EngineOutcome, IaCUnprocessedInput, ScanJob, ScanResult } from '../../../lib/types'
 import { engineCountsLabel } from '../ScanPanel'
-import { IAC_UNPROCESSED_INPUT_CAP, IaCUnprocessedInputs, iacUnprocessedInputsForDisplay } from './IaCUnprocessedInputs'
+import { IAC_UNPROCESSED_INPUT_CAP, IaCUnprocessedInputs, iacExactCountsShown, iacUnprocessedInputsForDisplay } from './IaCUnprocessedInputs'
 
 const overlay: IaCUnprocessedInput = {
   path: 'deploy/overlays/prd',
@@ -70,11 +70,32 @@ describe('IaCUnprocessedInputs', () => {
     expect(screen.queryByText(/Only the first/)).not.toBeInTheDocument()
   })
 
-  it('says the list is capped when the server stored the maximum', () => {
+  it('says the list is capped and points at the exact counts when they are shown', () => {
+    const inputs = Array.from({ length: IAC_UNPROCESSED_INPUT_CAP }, (_, i) => ({ ...overlay, path: `apps/a${i}` }))
+    render(<IaCUnprocessedInputs inputs={inputs} exactCountsShown />)
+    expect(screen.getByText(`${IAC_UNPROCESSED_INPUT_CAP}+ rendered infrastructure-as-code inputs not processed`)).toBeInTheDocument()
+    expect(screen.getByText(/Only the first 200 inputs are named/)).toHaveTextContent('The iac engine counts above are the exact totals.')
+  })
+
+  it('keeps the lower bound and names no counts when the exact counts are not shown', () => {
     const inputs = Array.from({ length: IAC_UNPROCESSED_INPUT_CAP }, (_, i) => ({ ...overlay, path: `apps/a${i}` }))
     render(<IaCUnprocessedInputs inputs={inputs} />)
     expect(screen.getByText(`${IAC_UNPROCESSED_INPUT_CAP}+ rendered infrastructure-as-code inputs not processed`)).toBeInTheDocument()
-    expect(screen.getByText(/Only the first 200 inputs are named/)).toBeInTheDocument()
+    const note = screen.getByText(/Only the first 200 inputs are named/)
+    expect(note).toHaveTextContent('At least this many were not processed.')
+    expect(note).not.toHaveTextContent(/counts/)
+  })
+})
+
+describe('iacExactCountsShown', () => {
+  const outcome = (engine: string, counts: Record<string, number>) => ({ engine, counts }) as EngineOutcome
+  it.each([
+    { name: 'no engine outcomes', outcomes: [], want: false },
+    { name: 'iac outcome with counts', outcomes: [outcome('iac', { unrendered_charts: 250 })], want: true },
+    { name: 'iac outcome without counts', outcomes: [outcome('iac', {})], want: false },
+    { name: 'only another engine has counts', outcomes: [outcome('sca', { components: 3 })], want: false },
+  ])('$name', ({ outcomes, want }) => {
+    expect(iacExactCountsShown(outcomes)).toBe(want)
   })
 })
 

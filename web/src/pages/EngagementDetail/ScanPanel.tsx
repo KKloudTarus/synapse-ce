@@ -12,7 +12,7 @@ import { ARCHIVED_REASON, isReadOnly } from './readOnly'
 import { EvidenceBadge, ScopeBadge } from './components/ScanBadges'
 import { ScanConfigModal, detectKind } from './components/ScanConfigModal'
 import { ScanDebugTimeline } from './components/ScanDebugTimeline'
-import { IaCUnprocessedInputs, iacUnprocessedInputsForDisplay } from './components/IaCUnprocessedInputs'
+import { IaCUnprocessedInputs, iacExactCountsShown, iacUnprocessedInputsForDisplay } from './components/IaCUnprocessedInputs'
 import { SourcePackageSummary } from '../../components/synapse/SourcePackageSummary'
 
 // Re-export shared helpers consumed by sibling modules (ReportBuilderModal).
@@ -423,7 +423,7 @@ export function ScanPanel({
         </details>
       )}
 
-      {!running && <IaCUnprocessedInputs inputs={iacUnprocessed} />}
+      {!running && <IaCUnprocessedInputs inputs={iacUnprocessed} exactCountsShown={iacExactCountsShown(engineOutcomes)} />}
 
       {/* ModalForm for Scan Configuration */}
       <ScanConfigModal
