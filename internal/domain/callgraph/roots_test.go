@@ -56,6 +56,13 @@ func TestExecutableView(t *testing.T) {
 		{"library only", Graph{Entrypoints: []string{"m.X", "m.init"}, RootKinds: map[string]RootKind{"m.X": RootExportedAPI, "m.init": RootPackageInit}}, ExecutableViewUnavailable},
 		{"program", Graph{Entrypoints: []string{"m.main", "m.X"}, RootKinds: map[string]RootKind{"m.main": RootProgramMain, "m.X": RootExportedAPI}}, ExecutableViewAvailable},
 		{"program initializer only", Graph{Entrypoints: []string{"m.init"}, RootKinds: map[string]RootKind{"m.init": RootProgramInit}}, ExecutableViewAvailable},
+		// One classified export does not prove the unclassified main is non-executable.
+		{"mixed known and unknown", Graph{Entrypoints: []string{"app.main", "lib.Public"}, RootKinds: map[string]RootKind{"lib.Public": RootExportedAPI}}, ExecutableViewUnclassified},
+		// A kind the reader does not recognize counts as unknown, not as non-executable.
+		{"known export beside an unrecognized kind", Graph{Entrypoints: []string{"app.main", "lib.Public"}, RootKinds: map[string]RootKind{"app.main": "future_kind", "lib.Public": RootExportedAPI}}, ExecutableViewUnclassified},
+		// A known executable root makes the view available even when another root is unknown.
+		{"executable beside unknown", Graph{Entrypoints: []string{"app.main", "lib.X"}, RootKinds: map[string]RootKind{"app.main": RootProgramMain}}, ExecutableViewAvailable},
+		{"no entrypoints", Graph{}, ExecutableViewUnclassified},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

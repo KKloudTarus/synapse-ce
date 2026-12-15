@@ -58,7 +58,7 @@ func NormalizeSourceProvenance(value SourceProvenance) (SourceProvenance, bool) 
 // Path is the library-view proof: it may start at any conservative root, including an exported symbol no
 // program in the module calls. RootKind says which kind of root Path starts at. ExecutablePath is set only
 // when an executable root (program main or program initializer) reaches the symbol; it is evidence for an
-// executable claim and is never used to decide Reachable (#2000).
+// executable claim and is never used to decide Reachable.
 type Result struct {
 	Symbol          string
 	Reachable       bool
@@ -76,9 +76,10 @@ type Result struct {
 // spots (e.g. the target uses reflection anywhere on the reachable surface): they taint EVERY not_reachable
 // verdict from this run, because any of them could be wrong for the same reason, so none may suppress.
 //
-// ExecutableView says whether executable paths could be computed: unclassified when the builder recorded no
-// root kinds, unavailable when no executable root exists, available otherwise. RootKinds is the builder's
-// entrypoint → kind table for the library view.
+// ExecutableView says whether executable paths could be computed: available when an executable root exists,
+// unavailable when every declared root is classified and none is executable, unclassified when no executable
+// root is known and some root has no usable kind. RootKinds is the builder's entrypoint → kind table for the
+// library view.
 type Analysis struct {
 	Results         []Result
 	Entrypoints     []string

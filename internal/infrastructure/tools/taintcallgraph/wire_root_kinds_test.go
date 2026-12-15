@@ -34,7 +34,9 @@ func TestEncodeParseCarriesRootKinds(t *testing.T) {
 }
 
 // TestParseRootKindsDropsUntrustedEntries pins the fail-safe parse: a kind for a symbol that is not a
-// declared entrypoint, or a kind the server does not know, never creates an executable root.
+// declared entrypoint, or a kind the server does not know, never creates an executable root. The
+// discarded kind leaves its entrypoint unclassified, so one classified export does not make the view
+// unavailable.
 func TestParseRootKindsDropsUntrustedEntries(t *testing.T) {
 	raw := `{"protocol_version":"` + protocolVersion + `","entrypoints":["l.X","l.Y"],` +
 		`"root_kinds":{"l.X":"exported_api","l.Y":"main","m.main":"program_main","":"program_main"}}`
@@ -46,8 +48,8 @@ func TestParseRootKindsDropsUntrustedEntries(t *testing.T) {
 	if !reflect.DeepEqual(g.RootKinds, want) {
 		t.Fatalf("root kinds = %v, want %v", g.RootKinds, want)
 	}
-	if g.ExecutableView() != callgraph.ExecutableViewUnavailable {
-		t.Errorf("executable view = %q, want unavailable", g.ExecutableView())
+	if g.ExecutableView() != callgraph.ExecutableViewUnclassified {
+		t.Errorf("executable view = %q, want unclassified", g.ExecutableView())
 	}
 }
 

@@ -5,7 +5,7 @@ import "sort"
 // RootKind explains why a symbol is an entrypoint. A Go builder marks every first-party exported symbol as a
 // root so a library's public surface is never reported unreachable, but that conservative set says nothing
 // about what an executable actually runs. The kind keeps the two apart: only program_main and program_init
-// are executable entry evidence; the other kinds belong to the library view (#2000).
+// are executable entry evidence; the other kinds belong to the library view.
 type RootKind string
 
 const (
@@ -81,11 +81,12 @@ func (k RootKind) Stronger(other RootKind) bool {
 type ExecutableView string
 
 const (
-	// ExecutableViewUnclassified: the builder recorded no root kinds, so executable and library roots cannot
-	// be told apart. No executable claim is made.
+	// ExecutableViewUnclassified: no executable root is known and at least one declared root has no usable
+	// kind (the builder recorded none, or recorded a value the reader does not recognize), so an executable
+	// root may still exist among them. No executable claim is made.
 	ExecutableViewUnclassified ExecutableView = "unclassified"
-	// ExecutableViewUnavailable: roots are classified but none is executable (a library-only module, or a
-	// program whose main package failed to load). No executable claim is made.
+	// ExecutableViewUnavailable: every declared root is classified and none is executable (a library-only
+	// module, or a program whose main package failed to load). No executable claim is made.
 	ExecutableViewUnavailable ExecutableView = "unavailable"
 	// ExecutableViewAvailable: at least one executable root exists; ExecutablePathTo answers from it.
 	ExecutableViewAvailable ExecutableView = "available"
@@ -116,22 +117,28 @@ func (g Graph) ExecutableRoots() []string {
 	return out
 }
 
-// ExecutableView reports whether the graph can support executable-path claims.
+// ExecutableView reports whether the graph can support executable-path claims. One known executable root
+// makes the view available. Otherwise the view is unavailable only when every declared root carries a
+// usable kind: a single classified export does not establish that the unclassified roots beside it are
+// non-executable, so any unclassified root keeps the view unclassified.
 func (g Graph) ExecutableView() ExecutableView {
-	classified := false
+	if len(g.ExecutableRoots()) > 0 {
+		return ExecutableViewAvailable
+	}
+	declared := false
 	for _, e := range g.Entrypoints {
-		if g.RootKindOf(e) != RootUnclassified {
-			classified = true
-			break
+		if e == "" {
+			continue
+		}
+		declared = true
+		if g.RootKindOf(e) == RootUnclassified {
+			return ExecutableViewUnclassified
 		}
 	}
-	if !classified {
+	if !declared {
 		return ExecutableViewUnclassified
 	}
-	if len(g.ExecutableRoots()) == 0 {
-		return ExecutableViewUnavailable
-	}
-	return ExecutableViewAvailable
+	return ExecutableViewUnavailable
 }
 
 // ExecutablePathTo returns a shortest call path to target that starts at an executable root, or nil when no

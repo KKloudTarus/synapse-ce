@@ -51,9 +51,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `route_handler` or `exported_api`. A reachability result keeps its existing path and verdict, adds the kind
   of root that path starts at, and adds an executable path when `main` or a program initializer reaches the
   symbol. A route handler is executable when the function that registers it is. A module without package
-  `main` reports its executable view as unavailable, and a call graph from a builder that records no kinds
-  (govulncheck, or an older `synapse-callgraph` binary) reports it as unclassified; neither makes an executable
-  claim. The root set itself is unchanged, so no verdict moves. (#2000)
+  `main`, whose roots are all classified, reports its executable view as unavailable. A call graph with no
+  known executable root and any root left without a usable kind (a builder that records no kinds, such as
+  govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
+  unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
 
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
