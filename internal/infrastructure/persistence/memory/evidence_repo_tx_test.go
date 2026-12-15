@@ -313,3 +313,148 @@ func TestApprovalRollbackKeepsAnIndependentlyCommittedDecision(t *testing.T) {
 	}
 	assertChain(t, ctx, store, "eng-1", "receipt-b")
 }
+
+// enqueueApproval adds one pending action under ctx's tenant.
+func enqueueApproval(t *testing.T, ctx context.Context, approvals *ApprovalStore, id shared.ID) {
+	t.Helper()
+	action := agent.ProposedAction{ID: id, SessionID: "session", EngagementID: "eng-1", Tool: "tool", Risk: agent.RiskIntrusive, ProposedAt: time.Unix(1_700_000_000, 0)}
+	if err := approvals.Enqueue(ctx, action); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One record decided inside an outer transaction stays private to it. A reader outside sees the
+// committed pending state, an independent transaction cannot consume the tentative approval or
+// commit a receipt for it, and the outer rollback leaves the record pending with no receipt.
+func TestApprovalSameRecordRollbackLeavesNoReceipt(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	approvals := NewApprovalStore()
+	enqueueApproval(t, ctx, approvals, "action-c")
+	store := NewEvidenceStore()
+	runner := NewTenantTransactionRunner()
+	interrupted := errors.New("outer transaction failed")
+	err := runner.Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := approvals.Decide(txCtx, agent.ApprovalDecision{ActionID: "action-c", State: agent.ApprovalApproved, DecidedBy: "reviewer"}); err != nil {
+			return err
+		}
+		if _, decision, err := approvals.Get(txCtx, "action-c"); err != nil || decision.State != agent.ApprovalApproved {
+			t.Errorf("outer transaction reads %s, %v; want its own approval", decision.State, err)
+		}
+		if _, decision, err := approvals.Get(ctx, "action-c"); err != nil || decision.State != agent.ApprovalPending {
+			t.Errorf("reader outside the transaction sees %s, %v; want the committed pending state", decision.State, err)
+		}
+		if pending, err := approvals.Pending(ctx, "eng-1"); err != nil || len(pending) != 1 {
+			t.Errorf("pending list outside the transaction = %+v, %v; want the committed pending action", pending, err)
+		}
+		inner := runner.RunIndependent(txCtx, tenant, func(innerCtx context.Context) error {
+			if _, decision, err := approvals.Get(innerCtx, "action-c"); err != nil || decision.State != agent.ApprovalPending {
+				t.Errorf("independent transaction reads %s, %v; want the committed pending state", decision.State, err)
+			}
+			if err := approvals.Consume(innerCtx, "action-c"); err != nil {
+				return err
+			}
+			return store.Append(innerCtx, []evidence.Evidence{sealedEvidence("receipt-c", "eng-1", "")})
+		})
+		if !errors.Is(inner, shared.ErrConflict) {
+			t.Errorf("independent consumption error = %v; want a conflict", inner)
+		}
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	if _, decision, err := approvals.Get(ctx, "action-c"); err != nil || decision.State != agent.ApprovalPending {
+		t.Fatalf("record after rollback = %s, %v; want pending", decision.State, err)
+	}
+	if items, err := store.ListByEngagement(ctx, "eng-1"); err != nil || len(items) != 0 {
+		t.Fatalf("receipts after rollback = %+v, %v; want none", items, err)
+	}
+}
+
+// A writer outside the transaction waits for the uncommitted decision and applies its own change
+// to the committed record once the transaction rolls back.
+func TestApprovalOutsideWriterWaitsForUncommittedDecision(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	approvals := NewApprovalStore()
+	enqueueApproval(t, ctx, approvals, "action-d")
+	done := make(chan error, 1)
+	interrupted := errors.New("outer transaction failed")
+	err := NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := approvals.Decide(txCtx, agent.ApprovalDecision{ActionID: "action-d", State: agent.ApprovalApproved, DecidedBy: "reviewer"}); err != nil {
+			return err
+		}
+		go func() {
+			done <- approvals.Decide(ctx, agent.ApprovalDecision{ActionID: "action-d", State: agent.ApprovalDenied, DecidedBy: "second-reviewer"})
+		}()
+		select {
+		case err := <-done:
+			t.Errorf("outside writer finished while a decision was uncommitted: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("outside writer after the rollback: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("outside writer still blocked after the rollback")
+	}
+	if _, decision, err := approvals.Get(ctx, "action-d"); err != nil || decision.State != agent.ApprovalDenied {
+		t.Fatalf("record after the outside write = %s, %v; want denied", decision.State, err)
+	}
+}
+
+// A writer cancelled while it waits for uncommitted links returns the cancellation and publishes
+// nothing, even after the transaction it waited for rolls back.
+func TestEvidenceCancelledWaitingWriterPublishesNothing(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	store := NewEvidenceStore()
+	first := sealedEvidence("A", "eng-1", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	writerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	rolledBack := errors.New("owner aborted")
+	err := NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := store.Append(txCtx, []evidence.Evidence{sealedEvidence("B", "eng-1", first.Hash)}); err != nil {
+			return err
+		}
+		go func() {
+			done <- store.Append(writerCtx, []evidence.Evidence{sealedEvidence("C", "eng-1", first.Hash)})
+		}()
+		select {
+		case err := <-done:
+			t.Errorf("writer finished while links were uncommitted: %v", err)
+			return rolledBack
+		case <-time.After(50 * time.Millisecond):
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("cancelled writer error = %v; want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("cancelled writer stayed blocked")
+		}
+		return rolledBack
+	})
+	if !errors.Is(err, rolledBack) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	assertChain(t, ctx, store, "eng-1", "A")
+	if err := store.Append(writerCtx, []evidence.Evidence{sealedEvidence("C", "eng-1", first.Hash)}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("append with a cancelled context = %v; want context.Canceled", err)
+	}
+	assertChain(t, ctx, store, "eng-1", "A")
+}

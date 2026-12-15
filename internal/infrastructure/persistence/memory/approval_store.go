@@ -14,68 +14,105 @@ import (
 // ApprovalStore is the in-memory ports.ApprovalStore (dev/tests). Decide is
 // idempotent: the first terminal decision wins; a second returns ErrConflict (so a
 // double-click / race cannot re-open an admitted action).
+//
+// A write inside an in-memory tenant transaction stays uncommitted until it commits. Like a
+// Postgres row, the uncommitted record is visible only to that transaction. Readers outside it see
+// the committed record, and a writer from outside waits for the transaction to finish before it
+// changes the same record. A rollback drops the uncommitted record without touching a decision
+// another transaction committed.
 type ApprovalStore struct {
 	mu        sync.Mutex
+	released  *sync.Cond // signalled on mu when uncommitted records commit or roll back
 	actions   map[shared.ID]agent.ProposedAction
 	decisions map[shared.ID]agent.ApprovalDecision
 	// tenants records the tenant an action was enqueued under, so EngagementsWithPending can
 	// hand the sweeper the same tenant-bound scopes the Postgres twin does.
 	tenants map[shared.ID]shared.ID
+	// pending holds uncommitted records by action id, each owned by one transaction.
+	pending map[shared.ID]*pendingApproval
+}
+
+// approvalRecord is one action with its decision and owning tenant.
+type approvalRecord struct {
+	action      agent.ProposedAction
+	decision    agent.ApprovalDecision
+	tenant      shared.ID
+	tenantKnown bool
+}
+
+// pendingApproval is a record written by a transaction that has not committed yet.
+type pendingApproval struct {
+	owner  *tenantTransaction
+	record approvalRecord
 }
 
 // NewApprovalStore returns an empty in-memory approval store.
 func NewApprovalStore() *ApprovalStore {
-	return &ApprovalStore{
+	s := &ApprovalStore{
 		actions:   map[shared.ID]agent.ProposedAction{},
 		decisions: map[shared.ID]agent.ApprovalDecision{},
 		tenants:   map[shared.ID]shared.ID{},
+		pending:   map[shared.ID]*pendingApproval{},
 	}
+	s.released = sync.NewCond(&s.mu)
+	return s
 }
 
 var _ ports.ApprovalStore = (*ApprovalStore)(nil)
 
 func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) error {
+	transaction := currentTenantTransaction(ctx)
+	stop := context.AfterFunc(ctx, s.wake)
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.actions[a.ID]; exists {
-		if tenantID, scoped := shared.TenantFrom(ctx); scoped && s.tenants[a.ID] != tenantID {
+	if err := s.awaitRecord(ctx, transaction, a.ID); err != nil {
+		return err
+	}
+	if current, exists := s.visible(transaction, a.ID); exists {
+		if tenantID, scoped := shared.TenantFrom(ctx); scoped && current.tenant != tenantID {
 			return fmt.Errorf("approval %s: %w", a.ID, shared.ErrNotFound)
 		}
 		return nil // already enqueued under this tenant (idempotent resume)
 	}
-	s.checkpoint(ctx, a.ID)
-	s.actions[a.ID] = a
-	s.decisions[a.ID] = agent.ApprovalDecision{ActionID: a.ID, State: agent.ApprovalPending}
-	if tenantID, ok := shared.TenantFrom(ctx); ok {
-		s.tenants[a.ID] = tenantID
-	}
+	tenantID, scoped := shared.TenantFrom(ctx)
+	s.put(ctx, transaction, a.ID, approvalRecord{
+		action:      a,
+		decision:    agent.ApprovalDecision{ActionID: a.ID, State: agent.ApprovalPending},
+		tenant:      tenantID,
+		tenantKnown: scoped,
+	})
 	return nil
 }
 
 func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]agent.ProposedAction, error) {
+	transaction := currentTenantTransaction(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []agent.ProposedAction
 	tenantID, scoped := shared.TenantFrom(ctx)
-	for id, a := range s.actions {
-		if (!scoped || s.tenants[id] == tenantID) && a.EngagementID == engagementID && s.decisions[id].State == agent.ApprovalPending {
-			out = append(out, a)
+	for _, id := range s.visibleIDs(transaction) {
+		record, _ := s.visible(transaction, id)
+		if (!scoped || record.tenant == tenantID) && record.action.EngagementID == engagementID && record.decision.State == agent.ApprovalPending {
+			out = append(out, record.action)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ProposedAt.Before(out[j].ProposedAt) })
 	return out, nil
 }
 
-func (s *ApprovalStore) EngagementsWithPending(_ context.Context) ([]ports.ApprovalSweepScope, error) {
+func (s *ApprovalStore) EngagementsWithPending(ctx context.Context) ([]ports.ApprovalSweepScope, error) {
+	transaction := currentTenantTransaction(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[ports.ApprovalSweepScope]bool{}
 	var out []ports.ApprovalSweepScope
-	for id, a := range s.actions {
-		if s.decisions[id].State != agent.ApprovalPending {
+	for _, id := range s.visibleIDs(transaction) {
+		record, _ := s.visible(transaction, id)
+		if record.decision.State != agent.ApprovalPending {
 			continue
 		}
-		scope := ports.ApprovalSweepScope{TenantID: s.tenants[id], EngagementID: a.EngagementID}
+		scope := ports.ApprovalSweepScope{TenantID: record.tenant, EngagementID: record.action.EngagementID}
 		if seen[scope] {
 			continue
 		}
@@ -92,91 +129,182 @@ func (s *ApprovalStore) EngagementsWithPending(_ context.Context) ([]ports.Appro
 }
 
 func (s *ApprovalStore) Get(ctx context.Context, actionID shared.ID) (agent.ProposedAction, agent.ApprovalDecision, error) {
+	transaction := currentTenantTransaction(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	a, ok := s.actions[actionID]
-	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || s.tenants[actionID] != tenantID) {
+	record, ok := s.visible(transaction, actionID)
+	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || record.tenant != tenantID) {
 		ok = false
 	}
 	if !ok {
 		return agent.ProposedAction{}, agent.ApprovalDecision{}, fmt.Errorf("approval %s: %w", actionID, shared.ErrNotFound)
 	}
-	return a, s.decisions[actionID], nil
+	return record.action, record.decision, nil
 }
 
 func (s *ApprovalStore) Decide(ctx context.Context, d agent.ApprovalDecision) error {
+	transaction := currentTenantTransaction(ctx)
+	stop := context.AfterFunc(ctx, s.wake)
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, ok := s.decisions[d.ActionID]
-	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || s.tenants[d.ActionID] != tenantID) {
+	if err := s.awaitRecord(ctx, transaction, d.ActionID); err != nil {
+		return err
+	}
+	record, ok := s.visible(transaction, d.ActionID)
+	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || record.tenant != tenantID) {
 		ok = false
 	}
 	if !ok {
 		return fmt.Errorf("approval %s: %w", d.ActionID, shared.ErrNotFound)
 	}
-	if cur.State != agent.ApprovalPending {
-		return fmt.Errorf("approval %s already decided (%s): %w", d.ActionID, cur.State, shared.ErrConflict)
+	if record.decision.State != agent.ApprovalPending {
+		return fmt.Errorf("approval %s already decided (%s): %w", d.ActionID, record.decision.State, shared.ErrConflict)
 	}
-	s.checkpoint(ctx, d.ActionID)
-	s.decisions[d.ActionID] = d
+	record.decision = d
+	s.put(ctx, transaction, d.ActionID, record)
 	return nil
 }
 
 func (s *ApprovalStore) Consume(ctx context.Context, actionID shared.ID) error {
+	transaction := currentTenantTransaction(ctx)
+	stop := context.AfterFunc(ctx, s.wake)
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, ok := s.decisions[actionID]
-	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || s.tenants[actionID] != tenantID) {
+	if err := s.awaitRecord(ctx, transaction, actionID); err != nil {
+		return err
+	}
+	record, ok := s.visible(transaction, actionID)
+	if tenantID, scoped := shared.TenantFrom(ctx); scoped && (!ok || record.tenant != tenantID) {
 		ok = false
 	}
 	if !ok {
 		return fmt.Errorf("approval %s: %w", actionID, shared.ErrNotFound)
 	}
-	if cur.State != agent.ApprovalApproved {
-		return fmt.Errorf("approval %s cannot be consumed from state %s: %w", actionID, cur.State, shared.ErrConflict)
+	if record.decision.State != agent.ApprovalApproved {
+		return fmt.Errorf("approval %s cannot be consumed from state %s: %w", actionID, record.decision.State, shared.ErrConflict)
 	}
-	s.checkpoint(ctx, actionID)
-	cur.State = agent.ApprovalConsumed
-	s.decisions[actionID] = cur
+	record.decision.State = agent.ApprovalConsumed
+	s.put(ctx, transaction, actionID, record)
 	return nil
 }
 
-// approvalRecordCheckpoint keys one record's checkpoint, so a transaction captures each record it
-// touches once.
-type approvalRecordCheckpoint struct {
-	store *ApprovalStore
-	id    shared.ID
+// wake lets waiting writers re-check their context after it is cancelled.
+func (s *ApprovalStore) wake() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released.Broadcast()
 }
 
-// checkpoint captures the prior state of one record before the current transaction changes it.
-// Rollback restores only the records this transaction touched. A record an independent
-// transaction commits after the checkpoint keeps its committed state, like a separate row in
-// Postgres. Callers hold s.mu.
-func (s *ApprovalStore) checkpoint(ctx context.Context, id shared.ID) {
-	registerTenantCheckpoint(ctx, approvalRecordCheckpoint{store: s, id: id}, func(shared.ID) func() {
-		action, existed := s.actions[id]
-		decision := s.decisions[id]
-		recordTenant, tenantKnown := s.tenants[id]
-		if existed {
-			action.Argv = append([]string(nil), action.Argv...)
-			action.EgressPreview = append([]string(nil), action.EgressPreview...)
+// awaitRecord waits until no other transaction holds an uncommitted write on id, as a Postgres
+// writer waits on a row lock. A transaction nested inside the holder cannot wait for it without
+// deadlocking, so it gets a conflict instead, as the evidence store does. A cancelled context stops
+// the wait. Callers hold s.mu.
+func (s *ApprovalStore) awaitRecord(ctx context.Context, transaction *tenantTransaction, id shared.ID) error {
+	for {
+		entry := s.pending[id]
+		if entry == nil || entry.owner == transaction {
+			return nil
 		}
-		return func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if !existed {
-				delete(s.actions, id)
-				delete(s.decisions, id)
-				delete(s.tenants, id)
-				return
-			}
-			s.actions[id] = action
-			s.decisions[id] = decision
-			if tenantKnown {
-				s.tenants[id] = recordTenant
-			} else {
-				delete(s.tenants, id)
-			}
+		if entry.owner.encloses(transaction) {
+			return fmt.Errorf("approval %s has an uncommitted change in an enclosing transaction: %w", id, shared.ErrConflict)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.released.Wait()
+	}
+}
+
+// committed returns the committed record. Callers hold s.mu.
+func (s *ApprovalStore) committed(id shared.ID) (approvalRecord, bool) {
+	action, ok := s.actions[id]
+	if !ok {
+		return approvalRecord{}, false
+	}
+	tenant, known := s.tenants[id]
+	return approvalRecord{action: action, decision: s.decisions[id], tenant: tenant, tenantKnown: known}, true
+}
+
+// visible returns the record as transaction sees it: its own uncommitted write, otherwise the
+// committed record. Callers hold s.mu.
+func (s *ApprovalStore) visible(transaction *tenantTransaction, id shared.ID) (approvalRecord, bool) {
+	if entry := s.pending[id]; entry != nil && transaction != nil && entry.owner == transaction {
+		return entry.record, true
+	}
+	return s.committed(id)
+}
+
+// visibleIDs lists the committed ids plus the ids transaction created and has not committed.
+// Callers hold s.mu.
+func (s *ApprovalStore) visibleIDs(transaction *tenantTransaction) []shared.ID {
+	ids := make([]shared.ID, 0, len(s.actions))
+	for id := range s.actions {
+		ids = append(ids, id)
+	}
+	if transaction == nil {
+		return ids
+	}
+	for id, entry := range s.pending {
+		if _, committed := s.actions[id]; !committed && entry.owner == transaction {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// put writes one record. Outside a transaction it commits at once. Inside one it stays private to
+// the transaction until commit, and a rollback drops it. Callers hold s.mu and have waited for
+// other writers with awaitRecord.
+func (s *ApprovalStore) put(ctx context.Context, transaction *tenantTransaction, id shared.ID, record approvalRecord) {
+	if transaction == nil {
+		s.publish(id, record)
+		return
+	}
+	s.track(ctx, transaction)
+	s.pending[id] = &pendingApproval{owner: transaction, record: record}
+}
+
+// publish stores a committed record. Callers hold s.mu.
+func (s *ApprovalStore) publish(id shared.ID, record approvalRecord) {
+	s.actions[id] = record.action
+	s.decisions[id] = record.decision
+	if record.tenantKnown {
+		s.tenants[id] = record.tenant
+	} else {
+		delete(s.tenants, id)
+	}
+}
+
+// approvalTransactionHooks keys the store's commit and rollback hooks, so a transaction registers
+// them once however many records it writes.
+type approvalTransactionHooks struct {
+	store *ApprovalStore
+}
+
+// track registers, once per transaction, the hooks that publish its records on commit and drop
+// them on rollback.
+func (s *ApprovalStore) track(ctx context.Context, transaction *tenantTransaction) {
+	registerTenantCheckpoint(ctx, approvalTransactionHooks{store: s}, func(shared.ID) func() {
+		registerTenantCommit(ctx, func() { s.release(transaction, true) })
+		return func() { s.release(transaction, false) }
 	})
+}
+
+// release ends a transaction's uncommitted records: a commit publishes them and a rollback drops
+// them. Either way, writers waiting on those records wake.
+func (s *ApprovalStore) release(transaction *tenantTransaction, commit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.pending {
+		if entry.owner != transaction {
+			continue
+		}
+		if commit {
+			s.publish(id, entry.record)
+		}
+		delete(s.pending, id)
+	}
+	s.released.Broadcast()
 }

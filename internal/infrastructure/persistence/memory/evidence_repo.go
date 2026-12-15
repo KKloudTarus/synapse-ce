@@ -49,10 +49,13 @@ var _ ports.EvidenceStore = (*EvidenceStore)(nil)
 func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) error {
 	tenantID, scoped := shared.TenantFrom(ctx)
 	transaction := currentTenantTransaction(ctx)
+	stop := context.AfterFunc(ctx, s.wake)
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Wait until no other transaction holds uncommitted links on these engagements, so this batch
-	// never chains onto a link that may still roll back.
+	// never chains onto a link that may still roll back. A cancelled caller stops waiting and
+	// publishes nothing, as a cancelled Postgres statement would.
 	for {
 		blocked, err := s.blockedByPending(transaction, items)
 		if err != nil {
@@ -61,7 +64,13 @@ func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 		if !blocked {
 			break
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.released.Wait()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// Validate the whole batch before mutating. Reserved-ID replay is resolved
 	// by the evidence service before append; this store preserves legacy ID
@@ -108,6 +117,13 @@ func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 	}
 	registerTenantCommit(ctx, func() { s.commitPending(transaction) })
 	return nil
+}
+
+// wake lets waiting writers re-check their context after it is cancelled.
+func (s *EvidenceStore) wake() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released.Broadcast()
 }
 
 // blockedByPending reports whether another transaction holds uncommitted links on an engagement in
