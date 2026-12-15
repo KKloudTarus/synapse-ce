@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
+import { CONFLICTING_REPORT, mergeOperation } from './api/capabilities'
 import type { Capability, CapabilityOperation, CapabilityOperationKey } from './types'
 
 /**
@@ -28,12 +29,44 @@ export interface CapabilityRead {
 
 let pending: Promise<CapabilityRead> | null = null
 
+const OPERATION_KEYS: readonly CapabilityOperationKey[] = ['history', 'verification', 'execution']
+
+/**
+ * Two rows for one capability key. Rows that agree collapse to one. Rows that disagree keep the
+ * first row's name, switch and dependencies for display, but every decision is order-independent:
+ * `enabled` only when both rows say so, `planned` when either does, and the result always carries an
+ * operations report in which an operation keeps its answer only when both rows report it the same
+ * way. An operation one row omits, or a row without operations against one with them, reads as
+ * conflicting, so neither ordering offers an action the other would withhold.
+ */
+function mergeCapability(a: Capability, b: Capability): Capability {
+  if (JSON.stringify(a) === JSON.stringify(b)) return a
+  const operations: CapabilityOperation[] = []
+  for (const key of OPERATION_KEYS) {
+    const left = a.operations?.find((o) => o.key === key)
+    const right = b.operations?.find((o) => o.key === key)
+    if (!left && !right) continue
+    operations.push(left && right ? mergeOperation(left, right) : { key, state: 'unknown', reason: CONFLICTING_REPORT })
+  }
+  return { ...a, enabled: a.enabled && b.enabled, planned: a.planned || b.planned, operations }
+}
+
+/** The catalog keyed by capability. A repeated key is merged by `mergeCapability`, never last-wins. */
+export function indexCapabilities(list: Capability[]): Map<string, Capability> {
+  const index = new Map<string, Capability>()
+  for (const capability of list) {
+    const seen = index.get(capability.key)
+    index.set(capability.key, seen ? mergeCapability(seen, capability) : capability)
+  }
+  return index
+}
+
 /** The catalog read, once per page load. Nothing it can throw escapes. */
 export function loadCapabilityRead(): Promise<CapabilityRead> {
   pending ??= (async (): Promise<CapabilityRead> => {
     try {
       const list = await api.listCapabilities()
-      return { index: list === null ? null : new Map(list.map((c) => [c.key, c])), failed: false }
+      return { index: list === null ? null : indexCapabilities(list), failed: false }
     } catch {
       return { index: null, failed: true }
     }
@@ -79,22 +112,19 @@ export function capabilityOperation(index: CapabilityIndex, key: string, op: Cap
 }
 
 /**
- * Whether the capability carries an operations report. False for no catalog, an unknown key, and a
- * server that predates operations; true for any modern report, even an empty or partial one.
- */
-function operationsReported(index: CapabilityIndex, key: string): boolean {
-  return index?.get(key)?.operations !== undefined
-}
-
-/**
- * Whether an action may be offered. A server that reports no operations keeps today's behaviour
- * (offer it and let the route answer). Once a capability reports operations, an action is offered
- * only when its operation is listed as `available`: an omitted, `unknown` or `unavailable` operation
- * never shows a button whose route may not be registered. This describes registration only; the
- * route still enforces the caller's permission.
+ * Whether an action may be offered. Only two answers confirm an older server and keep today's
+ * behaviour (offer it and let the route answer): no catalog at all (the route answered 404), or a
+ * catalog entry for this capability without an operations field. A catalog that does not list the
+ * capability, including an empty one, confirms neither and offers nothing. Once the entry reports
+ * operations, an action is offered only when its operation is listed as `available`: an omitted,
+ * `unknown`, `unavailable` or conflicting operation never shows a button whose route may not be
+ * registered. This describes registration only; the route still enforces the caller's permission.
  */
 export function operationOffered(index: CapabilityIndex, key: string, op: CapabilityOperationKey): boolean {
-  if (!operationsReported(index, key)) return true
+  if (index === null) return true
+  const capability = index.get(key)
+  if (!capability) return false
+  if (capability.operations === undefined) return true
   return capabilityOperation(index, key, op)?.state === 'available'
 }
 
@@ -112,6 +142,7 @@ const OPERATION_REASONS: Record<string, string> = {
   dispatch_only: 'this API only dispatches work and never runs the scanner',
   durable_verifier_not_configured: 'the durable verifier queue or its grant authority is not configured',
   not_reported: 'the server did not report whether it is available',
+  [CONFLICTING_REPORT]: 'the server reported it more than once with different answers',
   catalog_unreadable: 'the capability catalog could not be read',
 }
 
@@ -170,7 +201,7 @@ export function catalogOperationHint(catalog: CapabilityCatalog, key: string, op
   if (catalog.loading) return `Checking whether ${label.charAt(0).toLowerCase()}${label.slice(1)} is available here.`
   if (catalog.failed) return operationHint({ key: op, state: 'unknown', reason: 'catalog_unreadable' }, label)
   const reported = capabilityOperation(catalog.index, key, op)
-  if (reported === null && operationsReported(catalog.index, key)) {
+  if (reported === null && !operationOffered(catalog.index, key, op)) {
     return operationHint({ key: op, state: 'unknown', reason: 'not_reported' }, label)
   }
   return operationHint(reported, label)

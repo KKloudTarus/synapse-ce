@@ -49,8 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
   `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
   register the routes. The DAST tab disables an action that is not `available` and names the
-  reason, and treats an unreported state as not offered. Recorded outcomes stay readable when new
-  work is unavailable. The field never grants a permission.
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`, and
+  duplicate rows that disagree in either order, offer nothing. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

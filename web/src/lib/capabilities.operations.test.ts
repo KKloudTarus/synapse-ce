@@ -20,7 +20,11 @@ const FIXTURES = {
 }
 
 function serve(capability: object) {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ capabilities: [capability] }) } as Response)
+  serveAll([capability])
+}
+
+function serveAll(capabilities: object[]) {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ capabilities }) } as Response)
 }
 
 describe('capability operations', () => {
@@ -143,5 +147,105 @@ describe('capability operations', () => {
     expect(read.failed).toBe(false)
     expect(read.index?.get('dast')?.operations).toBeUndefined()
     expect(catalogOperationOffered({ loading: false, ...read }, 'dast', 'execution')).toBe(true)
+  })
+
+  it.each([
+    ['an empty catalog', []],
+    ['a catalog that lists only another capability', [{ key: 'sandbox', name: 'Sandboxed tool execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED' }]],
+  ] as const)('%s confirms no legacy entry and offers no action', async (_name, capabilities) => {
+    serveAll([...capabilities])
+    const read = await loadCapabilityRead()
+    expect(read.failed).toBe(false)
+    expect(read.index).not.toBeNull()
+    expect(read.index?.has('dast')).toBe(false)
+    expect(operationOffered(read.index, 'dast', 'execution')).toBe(false)
+    expect(operationOffered(read.index, 'dast', 'verification')).toBe(false)
+    const catalog = { loading: false, ...read }
+    expect(catalogOperationOffered(catalog, 'dast', 'execution')).toBe(false)
+    expect(catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+      'Starting a DAST scan is not available here: the server did not report whether it is available.',
+    )
+    // Reading recorded history never starts work, so an unlisted capability keeps the history view.
+    expect(historyVisible(read.index, 'dast')).toBe(true)
+  })
+
+  it('keeps offering actions for a matching legacy entry listed beside other capabilities', async () => {
+    serveAll([{ key: 'sandbox', name: 'Sandboxed tool execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED' }, base])
+    const read = await loadCapabilityRead()
+    expect(read.index?.get('dast')?.operations).toBeUndefined()
+    expect(catalogOperationOffered({ loading: false, ...read }, 'dast', 'execution')).toBe(true)
+    expect(catalogOperationHint({ loading: false, ...read }, 'dast', 'execution', 'Starting a DAST scan')).toBe('')
+  })
+
+  const conflictingOperationRows = [
+    { key: 'history', state: 'available' },
+    { key: 'execution', state: 'available' },
+    { key: 'execution', state: 'unavailable', reason: 'dispatch_only' },
+  ]
+
+  it.each([
+    ['available first', conflictingOperationRows],
+    ['unavailable first', [...conflictingOperationRows].reverse()],
+  ] as const)('duplicate operation rows that disagree offer nothing (%s)', async (_name, operations) => {
+    serve({ ...base, operations })
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.operations).toEqual([
+      { key: 'history', state: 'available', reason: '' },
+      { key: 'execution', state: 'unknown', reason: 'conflicting_report' },
+    ])
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+    expect(historyVisible(index, 'dast')).toBe(true)
+    expect(catalogOperationHint({ loading: false, index, failed: false }, 'dast', 'execution', 'Starting a DAST scan')).toBe(
+      'Starting a DAST scan is not available here: the server reported it more than once with different answers.',
+    )
+  })
+
+  it('keeps the answer of duplicate operation rows that agree', async () => {
+    serve({ ...base, operations: [{ key: 'execution', state: 'available' }, { key: 'execution', state: 'available' }] })
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.operations).toEqual([{ key: 'execution', state: 'available', reason: '' }])
+    expect(operationOffered(index, 'dast', 'execution')).toBe(true)
+  })
+
+  it.each([
+    ['full then verification only', [FIXTURES.full, FIXTURES.verificationOnly]],
+    ['verification only then full', [FIXTURES.verificationOnly, FIXTURES.full]],
+  ] as const)('duplicate capability rows that disagree withhold the contested action (%s)', async (_name, rows) => {
+    serveAll([...rows])
+    const index = await loadCapabilities()
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+    expect(capabilityOperation(index, 'dast', 'execution')).toEqual({ key: 'execution', state: 'unknown', reason: 'conflicting_report' })
+    // Both rows report verification and history available, so those answers stand.
+    expect(operationOffered(index, 'dast', 'verification')).toBe(true)
+    expect(historyVisible(index, 'dast')).toBe(true)
+  })
+
+  it.each([
+    ['legacy row first', [FIXTURES.unreported, FIXTURES.verificationOnly]],
+    ['modern row first', [FIXTURES.verificationOnly, FIXTURES.unreported]],
+  ] as const)('a legacy row duplicated by a modern row offers no action either row disputes (%s)', async (_name, rows) => {
+    serveAll([...rows])
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.operations).toBeDefined()
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+    expect(operationOffered(index, 'dast', 'verification')).toBe(false)
+    expect(historyVisible(index, 'dast')).toBe(true)
+  })
+
+  it.each([
+    ['enabled first', [base, { ...base, enabled: false }]],
+    ['disabled first', [{ ...base, enabled: false }, base]],
+  ] as const)('duplicate legacy rows that disagree on enabled offer nothing and read as disabled (%s)', async (_name, rows) => {
+    serveAll([...rows])
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.enabled).toBe(false)
+    expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+  })
+
+  it('collapses identical duplicate capability rows without changing their answer', async () => {
+    serveAll([FIXTURES.full, FIXTURES.full])
+    const index = await loadCapabilities()
+    expect(operationOffered(index, 'dast', 'execution')).toBe(true)
+    expect(operationOffered(index, 'dast', 'verification')).toBe(true)
   })
 })

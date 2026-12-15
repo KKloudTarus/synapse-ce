@@ -207,6 +207,19 @@ describe('DASTTab', () => {
     expect(api.proposeDastScan).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['is empty', []],
+    ['lists only another capability', [{ key: 'sandbox', name: 'Sandboxed tool execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED', requires: [], values: [], planned: false }]],
+  ])('keeps propose disabled when a settled catalog %s, unlike a server that reports no catalog', async (_name, catalog) => {
+    vi.mocked(api.listCapabilities).mockResolvedValue(catalog as never)
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    expect(await screen.findByText(/Starting a DAST scan is not available here: the server did not report whether it is available/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    expect(api.proposeDastScan).not.toHaveBeenCalled()
+  })
+
   it('keeps propose disabled after a failed catalog read, unlike a server that reports no catalog', async () => {
     vi.mocked(api.listCapabilities).mockRejectedValue(new Error('network down'))
     vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)

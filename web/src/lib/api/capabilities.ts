@@ -12,19 +12,35 @@ import { ApiError } from './errors'
  * here too. That is not an error to surface — it means "this deployment does not report
  * capabilities", and every caller falls back to showing everything.
  */
-const OPERATION_KEYS: ReadonlySet<string> = new Set(['history', 'verification', 'execution'])
+const OPERATION_KEYS: readonly CapabilityOperationKey[] = ['history', 'verification', 'execution']
+
+/** Reason recorded when one report names the same operation, or capability, with different answers. */
+export const CONFLICTING_REPORT = 'conflicting_report'
+
+/**
+ * Collapses rows that name the same operation. Identical rows keep their answer; rows that disagree
+ * become `unknown`, so neither answer is offered and the result does not depend on row order.
+ */
+export function mergeOperation(a: CapabilityOperation, b: CapabilityOperation): CapabilityOperation {
+  if (a.state === b.state && a.reason === b.reason) return a
+  return { key: a.key, state: 'unknown', reason: CONFLICTING_REPORT }
+}
 
 // An operation key this client does not know is dropped; a state it does not know becomes
-// `unknown`, which is never offered as an action.
+// `unknown`, which is never offered as an action. The result is in OPERATION_KEYS order with one
+// row per key, whatever order and repetition the server sent.
 function mapOperations(raw: any): CapabilityOperation[] {
   if (!Array.isArray(raw)) return []
-  const out: CapabilityOperation[] = []
+  const byKey = new Map<CapabilityOperationKey, CapabilityOperation>()
   for (const op of raw) {
-    if (!OPERATION_KEYS.has(op?.key)) continue
+    if (!OPERATION_KEYS.includes(op?.key)) continue
+    const key = op.key as CapabilityOperationKey
     const state = op?.state === 'available' || op?.state === 'unavailable' ? op.state : 'unknown'
-    out.push({ key: op.key as CapabilityOperationKey, state, reason: typeof op?.reason === 'string' ? op.reason : '' })
+    const row: CapabilityOperation = { key, state, reason: typeof op?.reason === 'string' ? op.reason : '' }
+    const seen = byKey.get(key)
+    byKey.set(key, seen ? mergeOperation(seen, row) : row)
   }
-  return out
+  return OPERATION_KEYS.flatMap((key) => byKey.get(key) ?? [])
 }
 
 // A server that predates operations omits the field, and only then does the capability carry no
