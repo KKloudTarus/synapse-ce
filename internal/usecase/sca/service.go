@@ -4714,7 +4714,13 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				// manifests behind it were still scanned, so coverage is partial rather than failed, and the
 				// difference between "nothing wrong" and "nothing applied" reaches the caller.
 				if misReport.UnassessedInputs > 0 {
-					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)})
+					// Keep the chart count from the branch above: updateEngine replaces counts, and a scan that
+					// left both charts and overlays unrendered must report both, as its named inputs do.
+					counts := map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)}
+					if misReport.UnrenderedCharts > 0 {
+						counts[scanrun.MeasureUnrenderedCharts] = int64(misReport.UnrenderedCharts)
+					}
+					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, counts)
 					warning := fmt.Sprintf("%d infrastructure-as-code input(s) were NOT evaluated by the capability that owns them",
 						misReport.UnassessedInputs)
 					if len(misReport.UnassessedReasons) > 0 {

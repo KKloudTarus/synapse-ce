@@ -152,3 +152,37 @@ func TestNoteIaCUnprocessedKeepsTheCombinedCap(t *testing.T) {
 		t.Fatalf("the second pass entry lost its scope: %+v", last)
 	}
 }
+
+// TestIaCOutcomeCountsBothUnrenderedChartsAndOverlays pins that a scan leaving both a chart and an overlay
+// unrendered reports both counts, so the engine outcome agrees with the inputs the result names.
+func TestIaCOutcomeCountsBothUnrenderedChartsAndOverlays(t *testing.T) {
+	workspace := t.TempDir()
+	for name, body := range map[string]string{
+		"helm/web/Chart.yaml":     "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"apps/kustomization.yaml": "resources: []\n",
+	} {
+		path := filepath.Join(workspace, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: workspace}, &fakeAudit{}, &fakeDetector{})
+	svc.SetMisconfigScanner(misconfig.New())
+	result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, ok := result.engineOutcome("iac")
+	if !ok || outcome.Coverage != scanrun.CoveragePartial {
+		t.Fatalf("iac outcome = %+v, want partial", outcome)
+	}
+	if outcome.Counts[scanrun.MeasureUnrenderedCharts] != 1 || outcome.Counts[scanrun.MeasureFilesUnscanned] != 1 {
+		t.Fatalf("iac counts = %v, want 1 unrendered chart and 1 unscanned overlay", outcome.Counts)
+	}
+	if len(result.IaCUnprocessedInputs) != 2 {
+		t.Fatalf("named inputs = %+v, want the chart and the overlay", result.IaCUnprocessedInputs)
+	}
+}

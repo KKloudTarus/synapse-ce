@@ -52,6 +52,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The `iac` engine outcome keeps its unrendered chart count when overlays were also left unrendered.** A scan
+  that left both a Helm chart and a Kustomize overlay unrendered recorded `files_unscanned` and dropped
+  `unrendered_charts`, because the second outcome update replaced the first one's counts. The outcome now
+  carries both, so its counts agree with the inputs the result names.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
