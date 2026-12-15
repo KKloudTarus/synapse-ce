@@ -1293,6 +1293,9 @@ type ScanResult struct {
 	// AnalysisCoverage makes semantic-analysis negative-proof coverage explicit. A partial analyzer can
 	// still produce positive witnesses, but an empty result must not be interpreted as clean.
 	AnalysisCoverage []ports.AnalysisCoverage `json:"analysis_coverage,omitempty"`
+	// ResultAccounting says, per bounded engine, how much input was evaluated and how many results were
+	// retained or omitted, so a capped result is never read as the whole answer.
+	ResultAccounting []ResultAccounting `json:"result_accounting,omitempty"`
 	// SuppressedFindings marks findings accepted by the repo's .synapseignore policy. The findings REMAIN in
 	// Findings (reported, persisted, evidence-sealed – never hidden); this is only an accepted-risk
 	// annotation a CI --fail-on gate consults to exempt them. Acceptance suppresses the GATE, not visibility.
@@ -4495,13 +4498,24 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.partialEngine("sast", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{
 						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
 						scanrun.MeasureFilesUnscanned: int64(report.UnscannedFiles), scanrun.MeasureSourceBudgetBytes: report.SourceBudget,
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
 					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, false))
 				default:
-					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles)})
+					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{
+						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
+					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, true))
 				}
 				sastRaws = report.Findings
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
+					// The generic line says the result is partial; this one says by how much, so a reader can
+					// tell retained results from omitted ones and evaluated files from ones the rules never reached.
+					if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" {
+						result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
+					}
 				}
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
