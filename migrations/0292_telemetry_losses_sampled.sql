@@ -15,7 +15,14 @@ ALTER TABLE telemetry_losses
     CHECK (disposition IN ('truncated', 'dropped', 'sampled'));
 
 -- +goose Down
+-- The narrower constraint refuses 'sampled', so the rollback deletes those rows first. A binary from before
+-- 0292 never reads them, and converting one to 'dropped' would report thinned events as lost data.
+-- telemetry_losses forces RLS and the migration owner is subject to it: with no tenant set the DELETE sees
+-- no row and the constraint then fails on every tenant's 'sampled' row. The rollback lifts FORCE for the
+-- DELETE and restores it in the same transaction.
+ALTER TABLE telemetry_losses NO FORCE ROW LEVEL SECURITY;
 DELETE FROM telemetry_losses WHERE disposition = 'sampled';
+ALTER TABLE telemetry_losses FORCE ROW LEVEL SECURITY;
 ALTER TABLE telemetry_losses DROP CONSTRAINT IF EXISTS telemetry_losses_disposition_check;
 ALTER TABLE telemetry_losses
     ADD CONSTRAINT telemetry_losses_disposition_check
