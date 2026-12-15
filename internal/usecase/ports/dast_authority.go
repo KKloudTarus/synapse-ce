@@ -53,6 +53,18 @@ func DASTConsumptionEvidenceID(runID shared.ID) shared.ID {
 	return shared.ID(runID.String() + "-approval-consumed")
 }
 
+// DASTConsumptionEvidenceKind is the evidence kind of a DAST approval consumption receipt.
+const DASTConsumptionEvidenceKind = "agent_approval_consumed"
+
+// DASTResultEvidenceID is the stable identity of the verdict a durable run seals. Binding the verdict to
+// the run lets a status read find it after a lost reply or a restart without scanning the ledger.
+func DASTResultEvidenceID(runID shared.ID) shared.ID {
+	return shared.ID(runID.String() + "-verifier-result")
+}
+
+// DASTResultEvidenceKind is the evidence kind of a sealed DAST verifier verdict.
+const DASTResultEvidenceKind = "dast_verifier_result"
+
 type DASTApprovalConsumption struct {
 	TenantID     shared.ID `json:"tenant_id"`
 	EngagementID shared.ID `json:"engagement_id"`

@@ -1,0 +1,103 @@
+package dastrun
+
+import "github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+
+// OutcomeState is what a caller can rely on about a run after losing the reply that reported it. It is
+// derived from the run record and the run's custody evidence, never stored, so reading it changes nothing.
+type OutcomeState string
+
+const (
+	// OutcomePending: the run is queued and nothing has been consumed or executed.
+	OutcomePending OutcomeState = "pending"
+	// OutcomeCommitted: the run has a recorded success, or its verdict is sealed in custody.
+	OutcomeCommitted OutcomeState = "committed"
+	// OutcomeFailed: the run failed, and when the record does not say why, no approval was consumed for it.
+	OutcomeFailed OutcomeState = "failed"
+	// OutcomeUnresolved: the evidence does not settle the outcome. The approval may have been consumed and
+	// the target may have been probed, so the run must not be treated as safe to repeat.
+	OutcomeUnresolved OutcomeState = "unresolved"
+)
+
+// OutcomeReason is the bounded machine reason for an OutcomeState.
+type OutcomeReason string
+
+const (
+	ReasonQueued           OutcomeReason = "queued"
+	ReasonRecordedSuccess  OutcomeReason = "recorded_success"
+	ReasonRecordedFailure  OutcomeReason = "recorded_failure"
+	ReasonResultSealed     OutcomeReason = "result_sealed"
+	ReasonNotConsumed      OutcomeReason = "approval_not_consumed"
+	ReasonConsumedNoResult OutcomeReason = "consumed_without_result"
+	ReasonAwaitingConsume  OutcomeReason = "running_before_consumption"
+	ReasonInconsistent     OutcomeReason = "inconsistent_custody"
+	ReasonCustodyUnread    OutcomeReason = "custody_unavailable"
+)
+
+// Custody is the run's custody evidence as found in the ledger. A zero id means the link is absent. The
+// caller has already checked that each present link is the expected kind and binds this run.
+type Custody struct {
+	// ReceiptID is the approval consumption receipt sealed in the same transaction that consumed the
+	// approval for this run.
+	ReceiptID shared.ID
+	// ResultID is the verdict the probe sealed for this run.
+	ResultID shared.ID
+	// Inconsistent marks a link that exists under the run's reserved id but does not bind this run.
+	Inconsistent bool
+	// Unread means the ledger was not consulted (no custody reader is wired). An absent id then proves
+	// nothing, so a run whose record does not name its end resolves as unresolved, never as failed.
+	Unread bool
+}
+
+// Outcome is the readable state of a run: the state, its reason, and the custody ids it rests on.
+type Outcome struct {
+	State     OutcomeState  `json:"state"`
+	Reason    OutcomeReason `json:"reason"`
+	ReceiptID shared.ID     `json:"receipt_id,omitempty"`
+	ResultID  shared.ID     `json:"result_evidence_id,omitempty"`
+}
+
+// recordedOutcomeUnknown lists failure codes written when the worker could not observe how the run
+// ended: a redelivery found it running, or the job was dead-lettered. Only for these codes does the
+// custody evidence decide the outcome.
+func recordedOutcomeUnknown(code string) bool {
+	return code == "interrupted" || code == "dead_lettered"
+}
+
+// ResolveOutcome derives the readable outcome of a run from its record and its custody evidence.
+//
+// The record decides when it observed the end of the run: queued, succeeded, or failed with a code that
+// names the cause. When it did not (the run is still running, or failed as interrupted or dead-lettered),
+// the custody evidence decides. A sealed verdict means the probe finished and its result is durable. A
+// receipt without a verdict means the approval was consumed but the probe's end is unknown, so the state
+// is unresolved. No receipt on an interrupted run means the approval was never consumed for it.
+func ResolveOutcome(r Run, c Custody) Outcome {
+	out := Outcome{ReceiptID: c.ReceiptID, ResultID: c.ResultID}
+	switch {
+	case c.Inconsistent:
+		out.State, out.Reason = OutcomeUnresolved, ReasonInconsistent
+	case r.Status == RunQueued:
+		out.State, out.Reason = OutcomePending, ReasonQueued
+	case r.Status == RunSucceeded:
+		out.State, out.Reason = OutcomeCommitted, ReasonRecordedSuccess
+		if out.ResultID.IsZero() {
+			out.ResultID = r.EvidenceID
+		}
+	case r.Status == RunFailed && !recordedOutcomeUnknown(r.ErrorCode):
+		out.State, out.Reason = OutcomeFailed, ReasonRecordedFailure
+	case c.Unread:
+		out.State, out.Reason = OutcomeUnresolved, ReasonCustodyUnread
+	case !c.ResultID.IsZero() && c.ReceiptID.IsZero():
+		// A verdict is sealed only after the consumption receipt commits; a verdict without one is not a
+		// state this product writes.
+		out.State, out.Reason = OutcomeUnresolved, ReasonInconsistent
+	case !c.ResultID.IsZero():
+		out.State, out.Reason = OutcomeCommitted, ReasonResultSealed
+	case !c.ReceiptID.IsZero():
+		out.State, out.Reason = OutcomeUnresolved, ReasonConsumedNoResult
+	case r.Status == RunRunning:
+		out.State, out.Reason = OutcomeUnresolved, ReasonAwaitingConsume
+	default:
+		out.State, out.Reason = OutcomeFailed, ReasonNotConsumed
+	}
+	return out
+}
