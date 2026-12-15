@@ -42,13 +42,36 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 			t.Fatalf("ingest %s: %v", c, err)
 		}
 	}
+	// A second host holds a protected and a sheddable batch that start 500ns past a whole microsecond,
+	// with a window over each batch's second event only. The sheddable window must still read as sampled
+	// once its only event is dropped, and the protected window must stay complete.
+	subAt := now.Add(-100 * time.Minute).Add(500 * time.Nanosecond)
+	for seq, c := range []detection.Class{detection.ClassPrivilege, detection.ClassProcess} {
+		events := []detection.Event{classEvent(c, subAt), classEvent(c, subAt.Add(time.Second))}
+		if err := store.Ingest(ctx, ports.TelemetryBatch{TenantID: tenant, HostID: "host-2", AssetID: "asset-1",
+			AgentID: "agent:1", Class: c, Sequence: uint64(seq + 1), SampleRate: 1, Events: events}); err != nil {
+			t.Fatalf("ingest sub-microsecond %s: %v", c, err)
+		}
+	}
+	subWindow := func(c detection.Class) ports.HuntQuery {
+		return ports.HuntQuery{HostID: "host-2", Class: c, Since: subAt.Add(time.Second), Until: subAt.Add(2 * time.Second)}
+	}
+	for _, c := range []detection.Class{detection.ClassPrivilege, detection.ClassProcess} {
+		res, err := store.Query(ctx, subWindow(c))
+		if err != nil {
+			t.Fatalf("sub-microsecond %s query before sweep: %v", c, err)
+		}
+		if len(res.Events) != 1 || res.Sampled || !res.Complete {
+			t.Fatalf("sub-microsecond %s window before sweep = %d events sampled=%v complete=%v, want 1 complete event", c, len(res.Events), res.Sampled, res.Complete)
+		}
+	}
 
 	for round := 1; round <= 2; round++ {
 		rep, err := store.RetentionSweep(ctx, now)
 		if err != nil {
 			t.Fatalf("sweep %d: %v", round, err)
 		}
-		wantDropped := int64(2)
+		wantDropped := int64(3) // two from the host-1 process batch, one from the host-2 process batch
 		if round == 2 {
 			wantDropped = 0
 		}
@@ -79,6 +102,27 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 				t.Errorf("sweep %d: %s warm window losses = %+v, want %d", round, tc.class, res.Losses, tc.losses)
 			}
 		}
+		for _, tc := range []struct {
+			class    detection.Class
+			events   int
+			sampled  bool
+			complete bool
+			rate     int
+			losses   int
+		}{
+			{detection.ClassPrivilege, 1, false, true, 1, 0},
+			{detection.ClassProcess, 0, true, false, 2, 1},
+		} {
+			res, err := store.Query(ctx, subWindow(tc.class))
+			if err != nil {
+				t.Fatalf("sweep %d: sub-microsecond %s query: %v", round, tc.class, err)
+			}
+			if len(res.Events) != tc.events || res.Sampled != tc.sampled || res.Complete != tc.complete || res.MaxSampleRate != tc.rate || len(res.Losses) != tc.losses {
+				t.Errorf("sweep %d: sub-microsecond %s window = %d events sampled=%v complete=%v rate=%d losses=%d, want %d events sampled=%v complete=%v rate=%d losses=%d",
+					round, tc.class, len(res.Events), res.Sampled, res.Complete, res.MaxSampleRate, len(res.Losses),
+					tc.events, tc.sampled, tc.complete, tc.rate, tc.losses)
+			}
+		}
 	}
 
 	// Protected rows still expire at the warm cutoff.
@@ -86,7 +130,7 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expiry sweep: %v", err)
 	}
-	if rep.Expired != 10 {
-		t.Errorf("expiry sweep expired %d rows, want all 10 survivors", rep.Expired)
+	if rep.Expired != 13 {
+		t.Errorf("expiry sweep expired %d rows, want all 13 survivors", rep.Expired)
 	}
 }
