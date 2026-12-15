@@ -109,16 +109,33 @@ type ResponseHaltView = {
 /** A halt view with the start order of the request that produced it. */
 type StartedHaltView = { view: ResponseHaltView | null; started: number }
 
+/** Whether the fence itself was read. An `unknown` fence carries a placeholder generation, not a confirmed one. */
+function fenceRead(view: ResponseHaltView): boolean {
+  return view.dispatchHalt !== 'unknown'
+}
+
+/** Whether a read left part of the halt state unknown: the fence, or the commands awaiting verification. */
+function incompleteRead(view: ResponseHaltView | null): boolean {
+  return view !== null && (!fenceRead(view) || !view.verificationKnown)
+}
+
 /**
  * Whether an incoming halt view should replace the one on screen. The stored fence generation only
- * grows, so a higher generation always wins and a lower one never does, whichever request returned
- * it and whenever it arrived. At equal generations the request that started later carries the
- * fresher verification state. A missing view (response not enabled) only orders by start.
+ * grows, so a higher confirmed generation always wins and a lower one never does, whichever request
+ * returned it and whenever it arrived. A read whose fence is `unknown` confirms no generation, so it
+ * never replaces a view whose fence was read, and any fence read replaces it. At equal generations
+ * the request that started later carries the fresher verification state. A missing view (response
+ * not enabled) only orders by start.
  */
 function newerHaltView(current: StartedHaltView | undefined, incoming: StartedHaltView): boolean {
   if (current === undefined) return true
-  if (current.view !== null && incoming.view !== null && current.view.generation !== incoming.view.generation) {
-    return incoming.view.generation > current.view.generation
+  if (current.view !== null && incoming.view !== null) {
+    const currentRead = fenceRead(current.view)
+    const incomingRead = fenceRead(incoming.view)
+    if (currentRead !== incomingRead) return incomingRead
+    if (currentRead && current.view.generation !== incoming.view.generation) {
+      return incoming.view.generation > current.view.generation
+    }
   }
   return incoming.started > current.started
 }
@@ -129,6 +146,10 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
   // undefined while the stored state loads; null when the response subsystem is not enabled.
   const [responseHalt, setResponseHalt] = useState<ResponseHaltView | null | undefined>(undefined)
   const [statusError, setStatusError] = useState<string | null>(null)
+  // True when the newest read (by start order) left the halt state incomplete and did not replace
+  // the view on screen. The header then keeps the last confirmed generation and says the newest
+  // verification read was incomplete, so an older pending count is not presented as current.
+  const [superseded, setSuperseded] = useState(false)
   // Every status read and every halt request takes a start ticket before it is sent. A result
   // replaces the view on screen only when `newerHaltView` says so, so a halt response that arrives
   // after a newer refresh cannot roll the header back. An error shows only when no request that
@@ -137,6 +158,7 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
   const started = useRef(0)
   const shown = useRef<StartedHaltView | undefined>(undefined)
   const errorStarted = useRef(0)
+  const newest = useRef<{ started: number; incomplete: boolean }>({ started: 0, incomplete: false })
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const apply = useCallback((view: ResponseHaltView | null, ticket: number) => {
@@ -146,9 +168,12 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
       setStatusError(null)
     }
     const incoming = { view, started: ticket }
-    if (!newerHaltView(shown.current, incoming)) return
-    shown.current = incoming
-    setResponseHalt(view)
+    if (newerHaltView(shown.current, incoming)) {
+      shown.current = incoming
+      setResponseHalt(view)
+    }
+    if (ticket > newest.current.started) newest.current = { started: ticket, incomplete: incompleteRead(view) }
+    setSuperseded(newest.current.incomplete && shown.current !== undefined && shown.current.started < newest.current.started)
   }, [])
   const fail = useCallback((message: string, ticket: number) => {
     if (!live.current) return
@@ -186,22 +211,26 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
         <Zap className="size-4" /> Halt offensive work
       </Button>
       {result && <span className="text-xs text-tertiary">{result}</span>}
-      <ResponseHaltLine view={responseHalt} error={statusError} />
+      <ResponseHaltLine view={responseHalt} error={statusError} superseded={superseded} />
     </div>
   )
 }
 
 /** The stored response dispatch fence and the commands it cannot retract, kept apart from the aggregate
  *  halt result: dispatch can be durably halted while earlier commands still await verification. */
-function ResponseHaltLine({ view, error }: { view: ResponseHaltView | null | undefined; error: string | null }) {
+function ResponseHaltLine({ view, error, superseded }: { view: ResponseHaltView | null | undefined; error: string | null; superseded: boolean }) {
   if (error) return <span className="text-xs text-error-primary" role="status">Response halt state unavailable: {error}</span>
   if (view === undefined) return <span className="text-xs text-tertiary" role="status">Reading response halt state…</span>
   if (view === null) return null
   // The verification read can fail on its own, after the fence itself was read (for example a
   // generation-zero fence followed by a journal failure), so it is reported whatever the generation.
-  const incomplete = !view.verificationKnown && <span className="text-warning-primary">· verification state could not be read</span>
+  // A newer incomplete read that did not replace this view is reported the same way: the view stays
+  // as the last confirmed state, and its details are no longer presented as current.
+  const incomplete = superseded
+    ? <span className="text-warning-primary">· newest read incomplete: verification state could not be read; showing the last confirmed state</span>
+    : !view.verificationKnown && <span className="text-warning-primary">· verification state could not be read</span>
   if (view.dispatchHalt === 'absent') {
-    if (view.verificationKnown) return null
+    if (view.verificationKnown && !superseded) return null
     return (
       <span className="inline-flex items-center gap-1 text-xs text-secondary" role="status">
         <span>Response dispatch not halted</span>
@@ -220,7 +249,7 @@ function ResponseHaltLine({ view, error }: { view: ResponseHaltView | null | und
   const pending = view.pendingVerification
   return (
     <span className="inline-flex items-center gap-1 text-xs text-secondary" role="status">
-      <span>Response dispatch halted (generation {view.generation})</span>
+      <span>Response dispatch halted ({superseded ? 'last confirmed generation' : 'generation'} {view.generation})</span>
       {pending.length > 0 && (
         <>
           <span className="text-warning-primary">· {pending.length} {pending.length === 1 ? 'command awaits' : 'commands await'} verification</span>

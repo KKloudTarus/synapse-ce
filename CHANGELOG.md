@@ -50,7 +50,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   commands awaiting verification, and outright failures. The aggregate `halted` flag and status code are
   unchanged. `GET /api/v1/blueteam/response/halt` reads the stored state back after a restart, and a read
   that fails answers 503 with `unknown` rather than claiming a halt or its absence. The Response
-  operations page shows the stored halt and the pending commands.
+  operations page shows the stored halt and the pending commands. A newer read that leaves the halt
+  state incomplete keeps the last confirmed generation on screen and marks it as no longer current.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
