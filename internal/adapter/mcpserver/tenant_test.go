@@ -15,6 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // tenantScopedStore mirrors a row-level-security store: a read without a bound tenant fails, and a
@@ -204,46 +205,90 @@ func TestMCPDistinguishesEmptyFromUnavailableReads(t *testing.T) {
 	}
 }
 
-// committedThenAuditFails models the analysis service when the proposal row is saved and the audit
-// write after it fails: the record exists, yet the call returns an infrastructure error.
-type committedThenAuditFails struct {
+// scriptedProposer stands in for the analysis service and returns err from every Propose call.
+type scriptedProposer struct {
 	mu    sync.Mutex
-	saved int
+	err   error
+	calls int
 }
 
-func (p *committedThenAuditFails) Propose(_ context.Context, _ string, _ shared.ID, _ judgment.Capability, _ judgment.SubjectKind, _ shared.ID, _ judgment.Claim) (judgment.Judgment, error) {
+func (p *scriptedProposer) Propose(_ context.Context, _ string, _ shared.ID, _ judgment.Capability, _ judgment.SubjectKind, _ shared.ID, _ judgment.Claim) (judgment.Judgment, error) {
 	p.mu.Lock()
-	p.saved++
+	p.calls++
 	p.mu.Unlock()
-	return judgment.Judgment{}, errors.New("audit judgment proposal: dial tcp 10.0.0.1:5432: connection reset by peer")
+	return judgment.Judgment{}, p.err
 }
 
-// A proposal that may have committed must not be described as a read to retry: a retry could
-// create a second judgment with a new id. The client gets a fixed outcome-unknown text instead.
+// A proposal that may have committed must not be described as a read to retry, and must not be
+// described as a refusal either: a retry could create a second judgment with a new id. The client
+// gets a fixed outcome-unknown text, also when the post-save audit error wraps a domain sentinel.
+// A refusal raised before anything is written keeps its own message.
 func TestMCPWriteWithUncertainCommitReportsUnknownOutcome(t *testing.T) {
-	store := &tenantScopedStore{}
-	cat, err := agenttools.New(store, tenantScopedEvidence{store}, nil, noAudit{}, idgen.SystemClock{}, idgen.RandomID{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	proposer := &committedThenAuditFails{}
-	cat.EnableJudgments(proposer)
-	srv, err := mcpserver.New(cat, "eng-1", "secret-token", "test", nil, mcpserver.WithTenant("acme"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := `{"subject_id":"f-1","verdict":"refuted","driver":"input_sanitized","confidence":80}`
-	_, out := rpc(t, srv.Handler(), "secret-token", toolCall("propose_critique", args))
-	text, isErr := toolText(t, out)
-	if !isErr || !strings.Contains(text, "outcome is unknown") {
-		t.Fatalf("isError=%v text=%q, want an outcome-unknown tool error", isErr, text)
-	}
-	for _, forbidden := range []string{"retry later", "temporarily unavailable", "10.0.0.1", "dial tcp", "audit judgment proposal"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("tool error contains %q: %q", forbidden, text)
-		}
-	}
-	if proposer.saved != 1 {
-		t.Fatalf("proposer called %d times, want 1", proposer.saved)
+	const marker = "inert-private-marker-51c2"
+	saved := shared.ID("judgment-1")
+	for _, tc := range []struct {
+		name      string
+		err       error
+		want      string
+		forbidden []string
+	}{
+		{
+			name:      "infrastructure error after the save",
+			err:       &ports.PartialWriteError{Operation: "judgment proposal", IDs: []shared.ID{saved}, Err: errors.New("deliver judgment proposal audit: dial tcp 10.0.0.1:5432: connection reset by peer")},
+			want:      "outcome is unknown",
+			forbidden: []string{"retry later", "temporarily unavailable", "10.0.0.1", "dial tcp", "deliver judgment"},
+		},
+		{
+			name:      "post-save audit error wrapping a conflict",
+			err:       &ports.PartialWriteError{Operation: "judgment proposal", IDs: []shared.ID{saved}, Err: fmt.Errorf("deliver judgment proposal audit: %w", errors.Join(errors.New(marker), shared.ErrConflict))},
+			want:      "outcome is unknown",
+			forbidden: []string{marker, "conflict", "retry later", "deliver judgment"},
+		},
+		{
+			name:      "post-save audit error wrapping a validation refusal",
+			err:       &ports.PartialWriteError{Operation: "judgment proposal", IDs: []shared.ID{saved}, Err: fmt.Errorf("%w: %s", shared.ErrValidation, marker)},
+			want:      "outcome is unknown",
+			forbidden: []string{marker, "validation error"},
+		},
+		{
+			name:      "unclassified error from a write",
+			err:       errors.New("persist judgment proposal: dial tcp 10.0.0.1:5432: i/o timeout"),
+			want:      "outcome is unknown",
+			forbidden: []string{"10.0.0.1", "retry later"},
+		},
+		{
+			name:      "refusal before any write",
+			err:       fmt.Errorf("%w: proposer is required", shared.ErrValidation),
+			want:      "validation error: proposer is required",
+			forbidden: []string{"outcome is unknown"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &tenantScopedStore{}
+			cat, err := agenttools.New(store, tenantScopedEvidence{store}, nil, noAudit{}, idgen.SystemClock{}, idgen.RandomID{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proposer := &scriptedProposer{err: tc.err}
+			cat.EnableJudgments(proposer)
+			srv, err := mcpserver.New(cat, "eng-1", "secret-token", "test", nil, mcpserver.WithTenant("acme"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := `{"subject_id":"f-1","verdict":"refuted","driver":"input_sanitized","confidence":80}`
+			_, out := rpc(t, srv.Handler(), "secret-token", toolCall("propose_critique", args))
+			text, isErr := toolText(t, out)
+			if !isErr || !strings.Contains(text, tc.want) {
+				t.Fatalf("isError=%v text=%q, want a tool error containing %q", isErr, text, tc.want)
+			}
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(text, forbidden) {
+					t.Fatalf("tool error contains %q: %q", forbidden, text)
+				}
+			}
+			if proposer.calls != 1 {
+				t.Fatalf("proposer called %d times, want 1", proposer.calls)
+			}
+		})
 	}
 }

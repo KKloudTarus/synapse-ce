@@ -26,6 +26,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // protocolVersion is the MCP revision this server speaks.
@@ -228,12 +229,19 @@ const unavailableText = "engagement data is temporarily unavailable: the read di
 // create a second proposal with a new id. It is fixed text, like unavailableText.
 const outcomeUnknownText = "the proposal outcome is unknown: it may have been recorded before the failure; check the engagement's proposals before submitting it again"
 
-// toolErrorText returns the client-facing text for a failed dispatch. Domain refusals (bad
-// arguments, an unknown record, an out-of-scope request, a conflict) carry their own message.
-// Anything else is an infrastructure failure, logged here. A read-only tool reports it as a read
-// that did not complete and may be retried; any other tool reports an unknown outcome, because a
-// proposal may have committed before the failure.
+// toolErrorText returns the client-facing text for a failed dispatch. A partial write (a record
+// saved before a follow-up such as its audit failed) always reports an unknown outcome, even when
+// the follow-up error wraps a domain sentinel, because the client must not read it as a refusal
+// and retry. Domain refusals (bad arguments, an unknown record, an out-of-scope request, a
+// conflict) carry their own message. Anything else is an infrastructure failure, logged here. A
+// read-only tool reports it as a read that did not complete and may be retried; any other tool
+// reports an unknown outcome, because a proposal may have committed before the failure.
 func (s *Server) toolErrorText(tool string, err error) string {
+	var partial *ports.PartialWriteError
+	if errors.As(err, &partial) {
+		s.log.Error("mcp tool write outcome unknown", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+		return outcomeUnknownText
+	}
 	for _, domain := range []error{shared.ErrValidation, shared.ErrNotFound, shared.ErrForbidden, shared.ErrConflict} {
 		if errors.Is(err, domain) {
 			return err.Error()

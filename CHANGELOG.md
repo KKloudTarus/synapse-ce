@@ -162,7 +162,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   engagement no tenant owns stops startup. A read the store cannot complete returns a fixed "temporarily
   unavailable" tool error with no driver, host or SQL detail, and an engagement with no records still returns
   a successful empty list. A proposal whose commit status is uncertain returns a fixed "outcome is unknown"
-  error instead of retry advice, so a client does not record it twice. Startup refuses a pool with fewer than
+  error instead of retry advice, so a client does not record it twice. This includes a proposal saved before
+  its audit delivery failed, even when that failure wraps a conflict or validation error. Startup refuses a pool with fewer than
   two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
   still only reads and proposes.
 
