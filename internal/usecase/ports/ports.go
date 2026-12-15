@@ -1096,6 +1096,17 @@ type ScanResultStore interface {
 	LatestResult(ctx context.Context, engagementID shared.ID) ([]byte, error)
 }
 
+// ConditionalScanResultStore publishes a cached result only while the cache still
+// holds the result the caller observed. A delivery that cannot prove it is the
+// newest uses it so a result written after its freshness check is never replaced.
+type ConditionalScanResultStore interface {
+	ScanResultStore
+	// SaveResultIfUnchanged writes result when the engagement's cached result still
+	// equals expected, or is still absent when expectedPresent is false. It reports
+	// whether the write happened; a changed cache is not an error.
+	SaveResultIfUnchanged(ctx context.Context, engagementID shared.ID, expected []byte, expectedPresent bool, result []byte) (bool, error)
+}
+
 // AITriageReviewFilter is the tenant-scoped review-queue query.
 type AITriageReviewFilter struct {
 	Severity  shared.Severity

@@ -50,26 +50,47 @@ func (coordinator *ShadowCoordinator) AssessmentScanRunSealed(ctx context.Contex
 	if err != nil {
 		return err
 	}
+	requestKey := "shadow:scan:" + runID.String()
+	expectedVersion := pointer.Version
+	// A callback replayed after its snapshot committed (for example a crash before
+	// the comparison was queued) must present the pointer version that admitted
+	// the snapshot. The current version has already moved past it, and the
+	// finalizer keeps the original precondition in the replay identity.
+	if replay, replayErr := coordinator.snapshots.GetByRequestKey(ctx, tenantID, assessmentID, requestKey); replayErr == nil {
+		expectedVersion = replay.DefaultVersion - 1
+	} else if !errors.Is(replayErr, shared.ErrNotFound) {
+		return replayErr
+	}
 	var current *assessmentsnapshot.Snapshot
 	created := false
+	var finalizeErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		current, created, err = coordinator.finalizer.Finalize(ctx, snapshotuc.FinalizeInput{
+		current, created, finalizeErr = coordinator.finalizer.Finalize(ctx, snapshotuc.FinalizeInput{
 			TenantID: tenantID, CycleID: cycle.ID, AssessmentID: assessmentID,
-			SelectedRunIDs: []string{runID.String()}, RequestKey: "shadow:scan:" + runID.String(),
-			ExpectedDefaultVersion: pointer.Version, Actor: "system:assessment-lifecycle-shadow",
+			SelectedRunIDs: []string{runID.String()}, RequestKey: requestKey,
+			ExpectedDefaultVersion: expectedVersion, Actor: "system:assessment-lifecycle-shadow",
 		})
-		if err == nil || !errors.Is(err, shared.ErrConflict) {
+		if finalizeErr == nil || !errors.Is(finalizeErr, shared.ErrConflict) {
 			break
 		}
-		baseline, pointer, err = coordinator.snapshots.GetDefault(ctx, tenantID, assessmentID)
-		if err != nil {
-			return err
+		var refreshErr error
+		baseline, pointer, refreshErr = coordinator.snapshots.GetDefault(ctx, tenantID, assessmentID)
+		if refreshErr != nil {
+			return refreshErr
 		}
+		expectedVersion = pointer.Version
 	}
-	if err != nil || current == nil {
-		return err
+	// Exhausted conflict retries surface to the caller instead of reading as a
+	// successful callback with no snapshot and no comparison.
+	if finalizeErr != nil {
+		return fmt.Errorf("finalize lifecycle snapshot for scan run %s: %w", runID, finalizeErr)
 	}
-	if !created && baseline != nil && baseline.ID == current.ID {
+	if current == nil {
+		return nil
+	}
+	if !created {
+		// A replay compares against the snapshot that preceded it, never against a
+		// default that moved on after the snapshot committed.
 		baseline = nil
 		items, listErr := snapshotuc.ReadComparisonHistory(ctx, coordinator.snapshots, tenantID, assessmentID)
 		if listErr != nil {

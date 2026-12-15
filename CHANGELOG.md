@@ -43,6 +43,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An async repository scan resumes after an interruption that followed its native seal (#2117).**
+  A queued scan interrupted after its native scan run committed left the job running, and the
+  redelivery failed with `scan run ... already exists`, so a finished scan ended as failed. The
+  redelivery now reuses the committed run when its tenant, assessment, lane target and stored
+  hashes match the rerun, and republishes findings and the lifecycle projection without a second
+  evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
+  refused instead of resumed. It does not overwrite a newer cached result. A mismatch, such as a
+  repository that moved to another commit, fails the job with the check that failed. The sweeper
+  names this case when every redelivery is lost. Both reasons tell the operator to start a new scan.
+
+- **An imported license scan resumes after an interruption that followed its native seal (#1981).**
+  A worker interrupted after the native scan run was sealed left the job running. The redelivery
+  then failed with `scan run ... already exists`. The redelivery now reuses the sealed run when its
+  tenant, assessment, admitted SBOM digest, license lane and stored hashes match this delivery,
+  and republishes findings and the lifecycle projection. It writes the cached result only while
+  the cache still holds what it read after confirming it is the newest job, so a result another
+  scan saves in between is kept. A replayed lifecycle callback queues the comparison its first
+  delivery lost, against the snapshot that preceded it, and exhausted snapshot retries now fail
+  the callback. A mismatch fails the job with the check that failed. The sweeper names this case when
+  every redelivery is lost. Both reasons tell the operator to start a new license scan.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on

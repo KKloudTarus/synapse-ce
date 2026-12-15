@@ -127,6 +127,57 @@ UPDATE scan_jobs
 
 Do not delete the row. The scan's evidence is chained to it.
 
+### An imported license scan fails after an interruption
+
+A license-only scan of an imported SBOM seals its native scan run under the job ID before it
+publishes findings, the result cache and the assessment lifecycle projection. When a worker is
+interrupted after the seal, the queue redelivers the job. The redelivery reuses the sealed run only
+when the tenant, the assessment, the lane target with the admitted SBOM digest, the license lane,
+and the stored manifest and evidence hashes all match what this delivery computes. It then
+republishes the remaining steps and completes the job once. It never overwrites a cached result
+from a newer job.
+
+Two failure reasons name this path:
+
+- `... sealed imported license run does not match this delivery; start a new license scan`. The
+  run under the job ID failed one of the checks, for example because its evidence hash no longer
+  verifies. The text before it names the check that failed. A job queued without an admitted
+  inventory generation also gets this reason, because republishing it would write a second SBOM
+  snapshot.
+- `imported license publication was interrupted after its native run was sealed and did not
+  resume; start a new license scan`. The sweeper wrote this after every redelivery of the job was
+  lost.
+
+In both cases the sealed run stays as recorded evidence. Re-import the SBOM if it changed, then
+start a new license-only scan. The new job gets its own run ID.
+
+### An async scan fails after an interruption
+
+A queued repository, image or source scan seals its scan evidence and its native scan run under
+the job ID before it publishes the scan snapshot, findings, the result cache and the assessment
+lifecycle projection. When a worker is interrupted after the run commits, the queue redelivers
+the job and the scan runs again. The redelivery reuses the committed run only when the tenant,
+the assessment, the lane target (including the evaluated commit or digest), and the stored
+manifest and evidence hashes all match what this delivery computes. It then republishes the
+remaining steps and completes the job once, with no second evidence link and no second run. It
+never overwrites a cached result from a newer job. An interruption before the run commits re-runs
+the scan as a fresh delivery.
+
+Two failure reasons name this path:
+
+- `... sealed scan run does not match this delivery; start a new scan`. The run under the job ID
+  failed one of the checks. The text before it names the check, for example `a lane target differs
+  from this delivery's target` when the repository moved to another commit between deliveries,
+  `the stored evidence differs from this delivery's result` when the rerun found different findings,
+  or `the delivery has no admitted inventory generation` when the queued job came from a binary that
+  did not record one. Without that generation the scan snapshot cannot be replayed and would be
+  written twice.
+- `scan publication was interrupted after its native run was sealed and did not resume; start a
+  new scan`. The sweeper wrote this after every redelivery of the job was lost.
+
+In both cases the committed run stays as recorded evidence. Start a new scan; it gets its own run
+ID.
+
 ### A scan times out part-way through
 
 `SYNAPSE_SCAN_TIMEOUT` bounds the whole pipeline, and the default is generous for a small

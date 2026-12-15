@@ -178,6 +178,140 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 	return runID, nil
 }
 
+// errSealedRunResumeRefused marks a redelivery that found a sealed native run under
+// its job ID but could not prove that run belongs to this delivery. The job fails
+// with this reason; the operator starts a new license scan.
+var errSealedRunResumeRefused = errors.New("sealed imported license run does not match this delivery; start a new license scan")
+
+// errSealedScanRunResumeRefused is the same refusal for an async repository, image
+// or source scan (#2117). The operator starts a new scan.
+var errSealedScanRunResumeRefused = errors.New("sealed scan run does not match this delivery; start a new scan")
+
+// sealedRunRecovery names what a redelivery must prove beyond the shared checks, and
+// the refusal the operator sees when it cannot.
+type sealedRunRecovery struct {
+	// requireDigest refuses a delivery without an admitted source digest. Imported
+	// SBOM jobs always carry one; repository scans take their revision from the commit.
+	requireDigest bool
+	// target names what the lane target must match, for the refusal reason.
+	target  string
+	refused error
+}
+
+var (
+	importedLicenseRecovery = sealedRunRecovery{requireDigest: true, target: "the admitted SBOM", refused: errSealedRunResumeRefused}
+	scanPipelineRecovery    = sealedRunRecovery{target: "this delivery's target", refused: errSealedScanRunResumeRefused}
+)
+
+// resumeSealedAssessmentScanRun lets a redelivery reuse the native run an interrupted
+// earlier delivery sealed under the same job ID: imported SBOM jobs (#1981) and the
+// async scan pipeline (#2117). It returns false with no error when no run exists, so
+// the caller persists one. A run that exists is reused only when its tenant,
+// assessment, lane identity, admitted digest (when recovery requires one) and stored
+// hashes all agree with this delivery. Any disagreement fails closed: the existing
+// row alone never proves the earlier delivery published this result.
+func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, recovery sealedRunRecovery, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
+	if s.runs == nil || s.runProvenance == nil || result == nil || runID.IsZero() {
+		return false, nil
+	}
+	item, err := s.engagements.GetByID(ctx, engagementID)
+	if err != nil {
+		return false, fmt.Errorf("load scan-run engagement: %w", err)
+	}
+	tenantID := shared.TenantOrDefault(item.TenantID)
+	if bound, ok := shared.TenantFrom(ctx); ok && shared.TenantOrDefault(bound) != tenantID {
+		return false, fmt.Errorf("%w: scan-run tenant context mismatch", shared.ErrValidation)
+	}
+	existing, err := s.runProvenance.GetScanRun(shared.WithTenant(ctx, tenantID), tenantID, runID.String())
+	if errors.Is(err, shared.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load sealed scan run for resume: %w", err)
+	}
+	refuse := func(reason string) (bool, error) {
+		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, recovery.refused)
+	}
+	if recovery.requireDigest && strings.TrimSpace(sourceDigest) == "" {
+		return refuse("the delivery has no admitted SBOM digest")
+	}
+	if existing.TenantID != tenantID || existing.EngagementID != engagementID || existing.ID != runID.String() {
+		return refuse("the run belongs to another assessment")
+	}
+	if existing.Provenance != scanrun.ProvenanceNative || !existing.IsSealed() || strings.TrimSpace(existing.ManifestHash) == "" || len(existing.Lanes) == 0 {
+		return refuse("the run is not a sealed native run")
+	}
+	if hash, hashErr := scanrun.ComputeRunManifestHash(existing.Lanes); hashErr != nil || hash != existing.ManifestHash {
+		return refuse("the run manifest hash does not verify")
+	}
+	for _, lane := range existing.Lanes {
+		if lane.TenantID != tenantID || lane.EngagementID != engagementID || lane.ScanRunID != existing.ID {
+			return refuse("a lane belongs to another run")
+		}
+		if hash, hashErr := scanrun.ComputeManifestHash(lane); hashErr != nil || hash != lane.ManifestHash {
+			return refuse("a lane manifest hash does not verify")
+		}
+	}
+	evidenceStore, ok := s.runProvenance.(ports.ScanRunEvidenceStore)
+	if !ok {
+		return refuse("native scan evidence is unavailable")
+	}
+	stored, err := evidenceStore.GetScanRunEvidence(shared.WithTenant(ctx, tenantID), tenantID, runID.String())
+	if err != nil {
+		if errors.Is(err, shared.ErrNotFound) {
+			return refuse("the run has no stored evidence")
+		}
+		return false, fmt.Errorf("load sealed scan-run evidence for resume: %w", err)
+	}
+	if digest := sha256.Sum256(stored.Payload); hex.EncodeToString(digest[:]) != stored.ContentHash {
+		return refuse("the stored evidence hash does not verify")
+	}
+
+	// Rebuild this delivery's primary lane identity and evidence the same way
+	// persistAssessmentScanRun does. Times differ between deliveries; identity and
+	// evidence content must not.
+	finishedAt := s.clock.Now().UTC()
+	expected, _, err := assessmentSCALane(item, runID.String(), startedAt.UTC(), finishedAt, request, result, sourceDigest)
+	if err != nil {
+		return false, err
+	}
+	if err := s.bindUploadedAssessmentSource(ctx, item, request, &expected); err != nil {
+		return false, err
+	}
+	evidence, err := buildAssessmentEvidence(result, expected.Target.TargetIdentityCanonical)
+	if err != nil {
+		return false, err
+	}
+	payload, err := json.Marshal(evidence)
+	if err != nil {
+		return false, err
+	}
+	digest := sha256.Sum256(payload)
+	if hex.EncodeToString(digest[:]) != stored.ContentHash {
+		return refuse("the stored evidence differs from this delivery's result")
+	}
+	producer := "sca"
+	if result.ScanMode == ScanModeLicenses {
+		producer = "license"
+	}
+	primary := false
+	for _, lane := range existing.Lanes {
+		if lane.ResultSHA256 != stored.ContentHash {
+			return refuse("a lane does not reference the stored evidence")
+		}
+		if lane.Target != expected.Target {
+			return refuse("a lane target differs from " + recovery.target)
+		}
+		if lane.LaneKey == producer && lane.Producer == producer {
+			primary = true
+		}
+	}
+	if !primary {
+		return refuse("the run has no " + producer + " lane")
+	}
+	return true, nil
+}
+
 // An uploaded revision changes bytes, not the logical application under test.
 // Use the Cycle's immutable root source as its namespace anchor, while keeping
 // the evaluated content digest on each run. Only explicit same-Cycle uploads are
