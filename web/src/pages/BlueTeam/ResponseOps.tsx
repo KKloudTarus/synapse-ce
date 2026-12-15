@@ -106,38 +106,74 @@ type ResponseHaltView = {
   verificationKnown: boolean
 }
 
+/** A halt view with the start order of the request that produced it. */
+type StartedHaltView = { view: ResponseHaltView | null; started: number }
+
+/**
+ * Whether an incoming halt view should replace the one on screen. The stored fence generation only
+ * grows, so a higher generation always wins and a lower one never does, whichever request returned
+ * it and whenever it arrived. At equal generations the request that started later carries the
+ * fresher verification state. A missing view (response not enabled) only orders by start.
+ */
+function newerHaltView(current: StartedHaltView | undefined, incoming: StartedHaltView): boolean {
+  if (current === undefined) return true
+  if (current.view !== null && incoming.view !== null && current.view.generation !== incoming.view.generation) {
+    return incoming.view.generation > current.view.generation
+  }
+  return incoming.started > current.started
+}
+
 function KillSwitch({ statusRead }: { statusRead: number }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
   // undefined while the stored state loads; null when the response subsystem is not enabled.
   const [responseHalt, setResponseHalt] = useState<ResponseHaltView | null | undefined>(undefined)
   const [statusError, setStatusError] = useState<string | null>(null)
-  // Every status read and every halt result takes the next ticket, and only the newest ticket may
-  // write. A read that settles after a newer read or a halt result, whether it resolves or rejects,
-  // is dropped, so it can never erase a newer confirmation. Unmounting retires every ticket.
-  const ticket = useRef(0)
-  useEffect(() => () => { ticket.current++ }, [])
+  // Every status read and every halt request takes a start ticket before it is sent. A result
+  // replaces the view on screen only when `newerHaltView` says so, so a halt response that arrives
+  // after a newer refresh cannot roll the header back. An error shows only when no request that
+  // started later has produced a view, and a view clears only errors from requests that started
+  // earlier. Unmounting drops every late result.
+  const started = useRef(0)
+  const shown = useRef<StartedHaltView | undefined>(undefined)
+  const errorStarted = useRef(0)
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  const apply = useCallback((view: ResponseHaltView | null, ticket: number) => {
+    if (!live.current) return
+    if (errorStarted.current !== 0 && errorStarted.current < ticket) {
+      errorStarted.current = 0
+      setStatusError(null)
+    }
+    const incoming = { view, started: ticket }
+    if (!newerHaltView(shown.current, incoming)) return
+    shown.current = incoming
+    setResponseHalt(view)
+  }, [])
+  const fail = useCallback((message: string, ticket: number) => {
+    if (!live.current) return
+    if (shown.current !== undefined && shown.current.started > ticket) return
+    if (errorStarted.current > ticket) return
+    errorStarted.current = ticket
+    setStatusError(message)
+  }, [])
   useEffect(() => {
     if (statusRead === 0) return
-    const mine = ++ticket.current
-    api.responseHaltStatus().then((status) => {
-      if (mine !== ticket.current) return
-      setResponseHalt(status)
-      setStatusError(null)
-    }).catch((e) => {
-      if (mine !== ticket.current) return
-      setResponseHalt((current) => (current === undefined ? null : current))
-      setStatusError(e instanceof Error ? e.message : 'Response halt state could not be read')
-    })
-  }, [statusRead])
+    const ticket = ++started.current
+    api.responseHaltStatus().then(
+      (status) => apply(status, ticket),
+      (e) => fail(e instanceof Error ? e.message : 'Response halt state could not be read', ticket),
+    )
+  }, [statusRead, apply, fail])
   const halt = async () => {
     if (!window.confirm('Halt ALL offensive work fleet-wide? Running work orders and exploitation chains stop immediately.')) return
+    const ticket = ++started.current
     setBusy(true)
     setResult(null)
     try {
       const r = await api.haltOffensive('operator halt from console')
       setResult(r.halted ? `Halted (${r.durationMs} ms)` : 'Halt reported incomplete')
-      if (r.responseHalt) { ticket.current++; setResponseHalt(r.responseHalt); setStatusError(null) }
+      if (r.responseHalt) apply(r.responseHalt, ticket)
     } catch (e) {
       setResult(e instanceof ApiError ? e.message : 'Halt failed')
     } finally {

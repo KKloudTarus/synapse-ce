@@ -372,6 +372,74 @@ describe('ResponseOps', () => {
       expect(screen.queryByText(/awaits verification/)).not.toBeInTheDocument()
     })
 
+    /** Holds the halt response so a test can settle it after other reads. The ledger stays empty, so polling never runs. */
+    function deferHalt() {
+      let settle: (v: unknown) => void = () => {}
+      vi.mocked(api.haltOffensive).mockReturnValue(new Promise((resolve) => { settle = resolve }) as never)
+      return (v: unknown) => act(async () => { settle(v) })
+    }
+
+    it('keeps a higher generation from a refresh when an older halt response arrives last', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'absent', generation: 0, pendingVerification: [], verificationKnown: true })
+      const settleHalt = deferHalt()
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      render(<ResponseOps />)
+      await waitFor(() => expect(screen.queryByText(/Reading response halt state/)).not.toBeInTheDocument())
+      fireEvent.click(screen.getByRole('button', { name: /Halt offensive work/ }))
+
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'confirmed', generation: 3, pendingVerification: [], verificationKnown: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      expect(await screen.findByText('Response dispatch halted (generation 3)')).toBeInTheDocument()
+
+      await settleHalt(haltResult)
+      expect(screen.getByText('Halt reported incomplete')).toBeInTheDocument()
+      expect(screen.getByText('Response dispatch halted (generation 3)')).toBeInTheDocument()
+      expect(screen.queryByText('Response dispatch halted (generation 2)')).not.toBeInTheDocument()
+      expect(screen.queryByText(/awaits verification/)).not.toBeInTheDocument()
+      vi.restoreAllMocks()
+    })
+
+    it('keeps fresher verification from a later refresh at the same generation', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'absent', generation: 0, pendingVerification: [], verificationKnown: true })
+      const settleHalt = deferHalt()
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      render(<ResponseOps />)
+      await waitFor(() => expect(screen.queryByText(/Reading response halt state/)).not.toBeInTheDocument())
+      fireEvent.click(screen.getByRole('button', { name: /Halt offensive work/ }))
+
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'confirmed', generation: 2, pendingVerification: [], verificationKnown: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      expect(await screen.findByText('Response dispatch halted (generation 2)')).toBeInTheDocument()
+      expect(screen.queryByText(/awaits verification/)).not.toBeInTheDocument()
+
+      await settleHalt(haltResult)
+      expect(screen.getByText('Response dispatch halted (generation 2)')).toBeInTheDocument()
+      expect(screen.queryByText(/awaits verification/)).not.toBeInTheDocument()
+      vi.restoreAllMocks()
+    })
+
+    it('keeps the halt result over an earlier-started refresh at the same generation', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      vi.mocked(api.responseHaltStatus).mockResolvedValueOnce({ dispatchHalt: 'absent', generation: 0, pendingVerification: [], verificationKnown: true })
+      vi.mocked(api.haltOffensive).mockResolvedValue(haltResult)
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      render(<ResponseOps />)
+      await waitFor(() => expect(screen.queryByText(/Reading response halt state/)).not.toBeInTheDocument())
+
+      let resolveOld: (v: unknown) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }) as never)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+      fireEvent.click(screen.getByRole('button', { name: /Halt offensive work/ }))
+      expect(await screen.findByText(/1 command awaits verification/)).toBeInTheDocument()
+
+      await act(async () => { resolveOld({ dispatchHalt: 'confirmed', generation: 2, pendingVerification: [], verificationKnown: true }) })
+      expect(screen.getByText('Response dispatch halted (generation 2)')).toBeInTheDocument()
+      expect(screen.getByText(/1 command awaits verification/)).toBeInTheDocument()
+      vi.restoreAllMocks()
+    })
+
     it('keeps the incomplete aggregate and shows the durable dispatch halt after a partial halt', async () => {
       vi.mocked(api.listResponses).mockResolvedValue([])
       vi.mocked(api.haltOffensive).mockResolvedValue({
