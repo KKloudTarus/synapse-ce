@@ -377,6 +377,75 @@ func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
 	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedScanRun {
 		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
 	}
+
+	// A newer scan becomes the engagement's latest job, then the swept job's
+	// still-queued payload is delivered. The delivery must find the swept job by its
+	// own id: it stays failed with its recovery reason and projects nothing again.
+	newer := ports.ScanJob{ID: "newer-ci-import", EngagementID: f.eng.ID.String(), Kind: "ci-import", Target: "ci", Status: ports.ScanRunning, StartedAt: time.Unix(400, 0).UTC()}
+	if err := f.jobs.CreateRunning(f.ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	links := f.scanEvidenceLinks()
+	redelivered := f.deliver(t, job.ID, delivery{})
+	if redelivered.Status != ports.ScanFailed || redelivered.Error != strandedScanReasonSealedScanRun {
+		t.Fatalf("swept job after its redelivery = %s (%q), want failed with the sealed-run recovery reason", redelivered.Status, redelivered.Error)
+	}
+	if redelivered.FinishedAt == nil || swept.FinishedAt == nil || !redelivered.FinishedAt.Equal(*swept.FinishedAt) {
+		t.Fatalf("redelivery rewrote the swept job's finish time: %v -> %v", swept.FinishedAt, redelivered.FinishedAt)
+	}
+	if projected := f.observer.projected(); len(projected) != 1 {
+		t.Fatalf("lifecycle projections = %v, want the interrupted delivery's one", projected)
+	}
+	if got := f.scanEvidenceLinks(); got != links {
+		t.Fatalf("scan evidence links = %d after the redelivery, %d before; want none added", got, links)
+	}
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 1 || stats.Queued != 0 || stats.Claimed != 0 || stats.Failed != 0 {
+		t.Fatalf("queue after the redelivery = %+v, want the delivery acknowledged", stats)
+	}
+	if current, err := f.jobs.GetJob(f.ctx, newer.ID); err != nil || current.Status != ports.ScanRunning {
+		t.Fatalf("newer job = %+v, err=%v; want it untouched and running", current, err)
+	}
+}
+
+// A claimed delivery that cannot read its own job is released without spending an
+// attempt, even at the attempt limit, and the next delivery resumes the sealed run.
+func TestRepositoryScanJobReadFailureKeepsDeliveryRetryable(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	f.maxAttempts = 1
+	f.svc.jobs = &flakyJobs{ScanJobStore: f.jobs, fail: 1, err: errTransientJobRead}
+
+	if got := f.deliver(t, job.ID, delivery{}); got.Status != ports.ScanRunning {
+		t.Fatalf("job after the failed read = %s (%q), want running", got.Status, got.Error)
+	}
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Failed != 0 || stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+		t.Fatalf("queue after the failed read = %+v, want the delivery queued, not dead-lettered", stats)
+	}
+	if projected := f.observer.projected(); len(projected) != 1 {
+		t.Fatalf("lifecycle projections = %v, want only the interrupted delivery's", projected)
+	}
+
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded || done.Error != "" {
+		t.Fatalf("job after the store recovered = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
+		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
+	}
 }
 
 // Exhausted retries after the native run was sealed keep the repository recovery

@@ -52,6 +52,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   refused instead of resumed. It does not overwrite a newer cached result. A mismatch, such as a
   repository that moved to another commit, fails the job with the check that failed. The sweeper
   names this case when every redelivery is lost. Both reasons tell the operator to start a new scan.
+  A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
+  hook already failed stays failed with its reason, even after a newer scan started for the same
+  assessment. A claimed delivery that cannot read its job is released without spending an attempt.
 
 - **An imported license scan resumes after an interruption that followed its native seal (#1981).**
   A worker interrupted after the native scan run was sealed left the job running. The redelivery

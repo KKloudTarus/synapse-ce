@@ -2976,15 +2976,27 @@ func retryableScanInterruption(ctx context.Context, err error) error {
 
 func (s *Service) runScanJob(ctx context.Context, actor string, engagementID shared.ID, now time.Time, req ports.AcquireRequest, opts ScanOptions, job ports.ScanJob) error {
 	// Idempotency (audit): the durable queue is at-least-once, so a redelivery can
-	// re-invoke a scan a prior delivery already finished. Re-running is read-only (findings
-	// dedup by advisory+component+version) but would seal a DUPLICATE "scan" evidence link
-	// and write a phantom ScanRun row. If this engagement's latest job is THIS job and is
-	// already terminal, skip – the worker then Completes the job. (A newer scan started
-	// between deliveries masks this guard; the only cost there is the duplicate seal.)
+	// re-invoke a scan a prior delivery already finished, or one the sweeper or the
+	// dead-letter hook already failed. Re-running would write progress over the terminal
+	// record, recover a sealed run into a success that drops the recorded reason, and
+	// project the lifecycle again. The guard reads the delivered job by its own id, so a
+	// newer scan for the same engagement cannot hide it, and a terminal job is skipped
+	// unchanged – the worker then Completes the delivery. A claimed delivery that cannot
+	// read its job is released without spending an attempt; with no stored record there
+	// is nothing to protect and the scan runs.
 	if s.jobs != nil {
-		if latest, err := s.jobs.LatestForEngagement(ctx, engagementID); err == nil &&
-			latest.ID == job.ID && (latest.Status == ports.ScanSucceeded || latest.Status == ports.ScanFailed) {
-			return nil
+		current, err := s.jobs.GetJob(ctx, job.ID)
+		switch {
+		case err == nil:
+			if current.Status == ports.ScanSucceeded || current.Status == ports.ScanFailed {
+				return nil
+			}
+		case errors.Is(err, shared.ErrNotFound):
+			// No stored record to protect: run the scan.
+		default:
+			if _, claimed := ports.QueueClaimFrom(ctx); claimed {
+				return fmt.Errorf("load scan job %s before execution: %w: %w", job.ID, err, ports.ErrRetryable)
+			}
 		}
 	}
 	if _, claimed := ports.QueueClaimFrom(ctx); claimed && s.jobs != nil && (s.completionTx == nil || s.leasedCompleter == nil) {
