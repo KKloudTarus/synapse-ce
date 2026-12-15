@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kubernetes container findings point at their own container (#2056).** The IaC scanner located a
+  container finding by searching the whole document for the key, so in a pod with two containers that
+  both set `privileged: true`, the second container's finding pointed at the first container's line.
+  Each app and init container's keys are now searched within its own list entry, and a missing-setting
+  finding falls back to that container's entry instead of the document's `kind` line. Rendered Helm
+  and Kustomize documents keep their remapped line.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
