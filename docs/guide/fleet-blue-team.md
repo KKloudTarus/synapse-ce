@@ -56,7 +56,52 @@ production: an argument is visible in process listings and shell history. After 
 authenticates with its certificate and the token is no longer needed.
 
 Certificate issuance requires `SYNAPSE_FLEET_CA_CERT` and `SYNAPSE_FLEET_CA_KEY`; treat the CA key as a
-production secret. `SYNAPSE_FLEET_CERT_TTL` (default `24h`) bounds certificate lifetime.
+production secret.
+
+### Client certificate lifetime
+
+`SYNAPSE_FLEET_CERT_TTL` sets the lifetime of certificates issued from now on. The default is `720h`
+(30 days). Changing it does not alter certificates already issued; each agent keeps the expiry encoded in
+its own certificate. The value is a Go duration such as `720h` or `90m`; there is no day unit. A value the parser
+rejects, such as `2d`, is ignored without a warning and the `720h` default applies. A zero or negative value stops
+the API at startup when the fleet CA is configured.
+
+The control plane issues the certificate during enrollment, at the API server's clock:
+
+- `notAfter` is the issuance time plus `SYNAPSE_FLEET_CERT_TTL`.
+- `notBefore` is the issuance time minus 60 seconds, to tolerate clock skew. It does not extend the
+  lifetime after issuance.
+- Both dates are encoded with whole-second precision, so the fraction of the issuance second is dropped.
+
+Worked example with the default: an enrollment at `2026-12-15 10:28:09.165 UTC` produces
+`notBefore=Dec 15 10:27:09 2026 GMT` and `notAfter=Jan 14 10:28:09 2027 GMT`. The certificate is valid
+for 720 hours after issuance; the encoded interval is 2,592,060 seconds because it includes the
+60-second start offset. With `SYNAPSE_FLEET_CERT_TTL=24h`, the same enrollment would yield
+`notAfter=Dec 16 10:28:09 2026 GMT` and an encoded interval of 86,460 seconds.
+
+To find when an existing certificate expires, read it from the agent's credential file. The file is
+`credential.json` in the agent state directory (`/var/lib/synapse-agent` on Linux and macOS,
+`%ProgramData%\synapse-agent` on Windows, or `SYNAPSE_AGENT_STATE_DIR`). It also holds the agent's bearer
+token, so read it as root and print only the certificate dates:
+
+```bash
+sudo jq -r .certificate_pem /var/lib/synapse-agent/credential.json | openssl x509 -noout -enddate
+# notAfter=Jan 14 10:28:09 2027 GMT
+sudo jq -r .certificate_pem /var/lib/synapse-agent/credential.json | openssl x509 -noout -checkend 604800
+# "Certificate will not expire" (exit 0) means at least 7 days remain
+```
+
+Remaining time is `notAfter` minus the current time. Compute it from the certificate, never from the
+configured TTL, because the TTL in force today may differ from the one used at issuance.
+
+An enrollment without a certificate signing request, or against an API without a configured CA, returns
+only the agent ID and bearer token, so it has no certificate expiry to read. The agent does not renew its
+certificate: after `notAfter` it keeps loading the same certificate and cannot authenticate with it. Plan
+re-enrollment before that date.
+
+The telemetry signing key is a separate credential. The agent registers a 30-day Ed25519 key through
+`POST /api/v1/fleet/keys` and replaces it about five minutes before it expires. A new signing-key
+registration does not issue or extend the client certificate.
 
 Set `SYNAPSE_FLEET_CLIENT_CERT_HEADER` **only** behind a reverse proxy that terminates mTLS, verifies the
 client certificate, and strips every client-supplied copy of that header before setting it. A proxy that
@@ -228,6 +273,34 @@ by default and has no authentication. Exported series have bounded labels (prior
 - `synapse_agent_spool_evicted_records_total`
 - `synapse_agent_spool_corruption_events_total`
 - `synapse_agent_spool_fsync_total` and `synapse_agent_spool_fsync_duration_seconds_total`
+
+### Switching coverage writers
+
+Migration 0288 adds a checkpoint for late sensor reports. The API repairs up to 1,000 coverage
+windows per request and stops starting new windows after ten seconds of work. It commits each
+partial page with its checkpoint and returns HTTP 503. The agent retains the source record in the
+WAL and retries the signed report from `sensor-state-reports/pending.json` in its state directory
+until the API acknowledges the final page. A single slow window can still exceed the request
+deadline. If the checkpoint stops advancing, check database latency and lock waits.
+
+An older API can acknowledge a retry after repairing only the first window. To keep all coverage
+writes on the same protocol during an upgrade, follow these steps.
+
+1. Apply the migration first. Pause both `POST /api/v1/fleet/sensor-states` and
+   `POST /api/v1/fleet/telemetry` (batches and gaps) at every ingress. Return HTTP 503 to new
+   requests and let in-flight writes finish. Keep the agent WAL and pending report journal intact.
+2. Replace all API writers. Verify that no older replica can receive either route, including
+   retries, before restoring traffic. Check that pending reports receive a matching acknowledgement
+   and that the oldest unacknowledged P0 record advances.
+3. Before rolling back, let the upgraded writers finish outstanding reports. Pause and drain both
+   routes again. In each tenant's database context, verify that
+   `SELECT count(*) FROM coverage_carry_progress WHERE NOT complete` returns zero. If a repair is
+   pending, keep both routes on compatible writers until the original report finishes. Preserve the
+   table, agent WAL and pending report journal through rollback.
+4. Keep `GET /api/v1/fleet/coverage-windows` on upgraded readers through rollback. Older readers
+   sort revisions of the same window by hash and can show a stale score even when all repairs
+   finished. If you must revert readers too, treat coverage as potentially stale until you restore
+   readers that order revisions by creation time.
 
 ## Alerting
 
