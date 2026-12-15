@@ -23,7 +23,7 @@ func classEvent(c detection.Class, at time.Time) detection.Event {
 	return e
 }
 
-// TestTelemetryWarmDownsampleKeepsMustNotShedClasses pins #2079: the warm down-sample never drops a class
+// TestTelemetryWarmDownsampleKeepsMustNotShedClasses: the warm down-sample never drops a class
 // telemetry.MustNotShed protects. Those rows move to warm at full fidelity and keep their rate, while
 // sheddable classes in the same window are down-sampled and reported sampled.
 func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
@@ -61,10 +61,11 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 			sampled  bool
 			complete bool
 			rate     int
+			losses   int
 		}{
-			{detection.ClassPrivilege, 4, false, true, 1},
-			{detection.ClassFile, 4, false, true, 1},
-			{detection.ClassProcess, 2, true, false, 2},
+			{detection.ClassPrivilege, 4, false, true, 1, 0},
+			{detection.ClassFile, 4, false, true, 1, 0},
+			{detection.ClassProcess, 2, true, false, 2, 1}, // one sampled loss for the thinned batch
 		} {
 			res, err := store.Query(ctx, ports.HuntQuery{HostID: "host-1", Class: tc.class, Since: now.Add(-2 * time.Hour), Until: now.Add(-time.Hour)})
 			if err != nil {
@@ -73,6 +74,9 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 			if len(res.Events) != tc.events || res.Sampled != tc.sampled || res.Complete != tc.complete || res.MaxSampleRate != tc.rate {
 				t.Errorf("sweep %d: %s warm window = %d events sampled=%v complete=%v rate=%d, want %d events sampled=%v complete=%v rate=%d",
 					round, tc.class, len(res.Events), res.Sampled, res.Complete, res.MaxSampleRate, tc.events, tc.sampled, tc.complete, tc.rate)
+			}
+			if len(res.Losses) != tc.losses {
+				t.Errorf("sweep %d: %s warm window losses = %+v, want %d", round, tc.class, res.Losses, tc.losses)
 			}
 		}
 	}

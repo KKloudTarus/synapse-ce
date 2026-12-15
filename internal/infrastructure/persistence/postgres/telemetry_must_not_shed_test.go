@@ -11,7 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// TestTelemetryWarmDownsampleKeepsMustNotShedClasses pins #2079 on the Postgres tier: the warm down-sample
+// TestTelemetryWarmDownsampleKeepsMustNotShedClasses pins the Postgres tier: the warm down-sample
 // never drops a class telemetry.MustNotShed protects, those rows keep their rate, sheddable classes in the
 // same window are down-sampled and reported sampled, and protected rows still expire at the warm cutoff.
 func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
@@ -36,6 +36,7 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 	t.Cleanup(func() {
 		bg := context.Background()
 		_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
 		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
 	})
 
@@ -81,10 +82,11 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 			sampled  bool
 			complete bool
 			rate     int
+			losses   int
 		}{
-			{detection.ClassPrivilege, 4, false, true, 1},
-			{detection.ClassFile, 4, false, true, 1},
-			{detection.ClassProcess, 2, true, false, 2},
+			{detection.ClassPrivilege, 4, false, true, 1, 0},
+			{detection.ClassFile, 4, false, true, 1, 0},
+			{detection.ClassProcess, 2, true, false, 2, 1}, // one sampled loss for the thinned batch
 		} {
 			res, err := repo.Query(tctx, ports.HuntQuery{HostID: "host-1", Class: tc.class, Since: now.Add(-2 * time.Hour), Until: now.Add(-time.Hour)})
 			if err != nil {
@@ -93,6 +95,9 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 			if len(res.Events) != tc.events || res.Sampled != tc.sampled || res.Complete != tc.complete || res.MaxSampleRate != tc.rate {
 				t.Errorf("sweep %d: %s warm window = %d events sampled=%v complete=%v rate=%d, want %d events sampled=%v complete=%v rate=%d",
 					round, tc.class, len(res.Events), res.Sampled, res.Complete, res.MaxSampleRate, tc.events, tc.sampled, tc.complete, tc.rate)
+			}
+			if len(res.Losses) != tc.losses {
+				t.Errorf("sweep %d: %s warm window losses = %+v, want %d", round, tc.class, res.Losses, tc.losses)
 			}
 		}
 	}
