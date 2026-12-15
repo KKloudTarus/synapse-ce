@@ -40,75 +40,45 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 		}
 	}
 	ephemeral, pod, scope := spec.EphemeralContainers, spec.SecurityContext, k8sContainerScope{ephemeral: true}
-	if doc.Kind == "EphemeralContainers" {
+	legacy := doc.Kind == "EphemeralContainers"
+	if legacy {
 		ephemeral, pod, scope = doc.EphemeralContainers, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
 	}
-	items := ephemeralContainerNodes(node, doc.Kind == "EphemeralContainers")
-	for i, c := range ephemeral {
-		ref := k8sContainerRef{class: "ephemeralContainer", container: c, node: node, fallback: docLine, pod: pod, scope: scope}
-		if i < len(items) && items[i].Kind == yaml.MappingNode {
-			ref.node, ref.fallback = items[i], items[i].Line
-		}
-		refs = append(refs, ref)
+	for i, loc := range ephemeralContainerLocs(node, legacy, len(ephemeral), docLine) {
+		refs = append(refs, k8sContainerRef{class: "ephemeralContainer", container: ephemeral[i], node: loc.node, fallback: loc.fallback, pod: pod, scope: scope})
 	}
 	return refs
 }
 
-// ephemeralContainerNodes returns the items of the ephemeralContainers list the decoder read, in declaration
-// order, so a finding on an ephemeral container points at that container rather than at the first app
-// container that happens to use the same key. It walks the same structural path as k8sSpec.podSpec: the
-// top-level list of a legacy EphemeralContainers object, otherwise spec, through jobTemplate.spec and
-// template.spec, to the pod spec's list. A same-named key elsewhere (an annotation, a ConfigMap entry) is
-// never matched. It returns nil when the list is not at that path.
-func ephemeralContainerNodes(node *yaml.Node, legacy bool) []*yaml.Node {
-	root := node
-	if root != nil && root.Kind == yaml.DocumentNode {
-		if len(root.Content) == 0 {
-			return nil
+// ephemeralContainerLocs pairs each decoded ephemeral container with its YAML list entry. It reads the list
+// from the same structural path the decoder used: the top-level list of a legacy EphemeralContainers object,
+// otherwise the pod spec's list resolved by podSpecNode. A same-named key elsewhere (an annotation, a
+// ConfigMap entry) is never matched, and a container without a pairable entry keeps the whole-document
+// lookup.
+func ephemeralContainerLocs(node *yaml.Node, legacy bool, n int, docLine int) []k8sContainerLoc {
+	if !legacy {
+		return k8sContainerLocs(node, "ephemeralContainers", n, docLine)
+	}
+	items := ephemeralContainerNodes(node, true)
+	locs := make([]k8sContainerLoc, n)
+	for i := range locs {
+		locs[i] = k8sContainerLoc{node: node, fallback: docLine}
+		if i < len(items) && items[i].Kind == yaml.MappingNode {
+			locs[i] = k8sContainerLoc{node: items[i], fallback: items[i].Line}
 		}
+	}
+	return locs
+}
+
+// ephemeralContainerNodes returns the items of the ephemeralContainers list the decoder read, in declaration
+// order, or nil when the list is not at that path.
+func ephemeralContainerNodes(node *yaml.Node, legacy bool) []*yaml.Node {
+	if !legacy {
+		return sequenceItems(mappingValue(podSpecNode(node), "ephemeralContainers"))
+	}
+	root := node
+	if root != nil && root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	var list *yaml.Node
-	if legacy {
-		list = mappingValue(root, "ephemeralContainers")
-	} else {
-		list = mappingValue(podSpecNode(mappingValue(root, "spec"), 0), "ephemeralContainers")
-	}
-	if list == nil || list.Kind != yaml.SequenceNode {
-		return nil
-	}
-	return list.Content
-}
-
-// podSpecNode mirrors k8sSpec.podSpec on the YAML tree: jobTemplate.spec is resolved first and recursively,
-// then template.spec, otherwise the spec itself. A key whose value is not a mapping decodes to a nil
-// pointer, so it is skipped here too.
-func podSpecNode(spec *yaml.Node, depth int) *yaml.Node {
-	if spec == nil || spec.Kind != yaml.MappingNode || depth > maxLocatorDepth {
-		return nil
-	}
-	if job := mappingValue(spec, "jobTemplate"); job != nil && job.Kind == yaml.MappingNode {
-		return podSpecNode(mappingValue(job, "spec"), depth+1)
-	}
-	if tmpl := mappingValue(spec, "template"); tmpl != nil && tmpl.Kind == yaml.MappingNode {
-		inner := mappingValue(tmpl, "spec")
-		if inner == nil || inner.Kind != yaml.MappingNode {
-			return nil
-		}
-		return inner
-	}
-	return spec
-}
-
-// mappingValue returns the value of key in mapping node m, or nil when m is not a mapping or lacks the key.
-func mappingValue(m *yaml.Node, key string) *yaml.Node {
-	if m == nil || m.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
-		}
-	}
-	return nil
+	return sequenceItems(mappingValue(root, "ephemeralContainers"))
 }
