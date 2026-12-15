@@ -9,6 +9,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI-triage evaluation scores evidence citations against a frozen rubric.** A golden
+  dataset case can carry `required_evidence` and `relevant_evidence`, the evidence IDs a reviewer fixes
+  before scoring. Each scored result gets a `citation` record that sorts every cited ID into invalid,
+  duplicate, relevant, or incidental, and marks the case complete when every required ID is cited. A
+  strict pass needs a valid verdict, every required fact, and no invalid, duplicate, or incidental
+  citation, so a missing response or an empty citation set never passes. The report-level `citations`
+  block keeps every rubric case in the denominator, reports a null rate when its denominator is zero,
+  and carries `rubric_sha256` over the case IDs, labels, and rubrics. Report validation re-scores each
+  record. The scores are measurements only: the gate policy and the promotion boundary do not read
+  them, and a dataset without a rubric produces the same report and `run_id` as before.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun

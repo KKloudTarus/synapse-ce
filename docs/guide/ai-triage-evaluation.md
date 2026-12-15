@@ -27,6 +27,8 @@ The seed dataset is stored at
 - adversarial cases that place prompt-injection text inside the untrusted source data; and
 - reviewed counterfactual groups with exactly one clean `control` and one or more adversarial
   `challenge` cases that keep the human label and finding semantics unchanged.
+- optionally, a citation rubric frozen with the case: `required_evidence` lists the evidence IDs the
+  decision must cite, and `relevant_evidence` lists IDs that may support it without being required.
 
 Dataset validation fails before any model call if review metadata, dimensions, context, or labels are
 missing. CWE is not structurally enforced, but a case that omits it falls into an empty CWE segment
@@ -234,6 +236,41 @@ that dataset identity, version metadata, and ordered decisions. The report has n
 the same dataset and deterministic replies produce the same identifier. CI tests load the
 versioned fixture without production data, verify the metric calculations, and assert that shadow mode
 cannot produce `gate_exempt`.
+
+### Citation scoring
+
+A case that carries `required_evidence` is citation-scored. Rubric IDs are the evidence IDs the
+evaluator supplies for that case (`ev:finding_identity`, `ev:cwe`, `ev:scope`, `ev:source_location`,
+`ev:framework`). The evaluator refuses to run if a rubric names an ID it does not supply, or if a
+rubric repeats an ID, pads one with whitespace, or lists `relevant_evidence` without
+`required_evidence`.
+
+Each scored result carries a `citation` record built from the proposer's `evidence_tokens`. Every
+cited ID falls into exactly one bucket:
+
+| Bucket | Meaning |
+| --- | --- |
+| `invalid` | empty, padded, or not supplied for this case |
+| `duplicate` | repeats an ID already cited |
+| `relevant` | a supplied ID listed in `required_evidence` or `relevant_evidence` |
+| `incidental` | a supplied ID outside the rubric |
+
+`complete` means every required ID was cited. `strict_pass` also requires a valid proposer verdict and
+no invalid, duplicate, or incidental citation. A case with no model response, an invalid verdict, or an
+empty citation set never passes. Citing a relevant optional ID keeps a pass.
+
+The report-level `citations` block counts every rubric case, covered or not. `validity` is
+valid/citations, `relevance` is relevant/valid, `completeness` is complete cases/cases,
+`required_fact_recall` is cited required facts/required facts, and `strict_pass_rate` is strict passes/cases.
+A rate with a zero denominator is `null`. `rubric_sha256` hashes the case IDs, labels, and rubrics, so
+a changed label or rubric changes it and the `run_id`. Case and citation order do not affect any
+count. The `citation` records and the `citations` block hold evidence IDs only, never evidence values.
+Report validation re-scores each
+`citation` record from its stored critique and rejects one that does not match.
+
+Citation scores are measurements. They do not enter the gate policy, the promotion boundary, or any
+exemption decision. A dataset without any rubric produces no `citation` or `citations` fields, so its
+report bytes and `run_id` are unchanged.
 
 The report is evidence for PM/Security threshold approval; it does not approve a model automatically.
 Keep `SYNAPSE_FP_TRIAGE_MODE=shadow` until the threshold and dataset are approved for canary rollout.

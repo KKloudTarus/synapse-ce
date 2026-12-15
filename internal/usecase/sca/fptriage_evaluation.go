@@ -70,6 +70,12 @@ type AIEvaluationCase struct {
 	File                string                         `json:"file"`
 	Line                int                            `json:"line"`
 	Source              string                         `json:"source"`
+	// RequiredEvidence and RelevantEvidence are the citation rubric a reviewer freezes with the case
+	// before scoring: evidence identifiers that must support the decision, and identifiers that may
+	// support it without being required. Any other supplied identifier the proposer cites is
+	// incidental. Both are optional; a case without RequiredEvidence is not citation-scored.
+	RequiredEvidence []string `json:"required_evidence,omitempty"`
+	RelevantEvidence []string `json:"relevant_evidence,omitempty"`
 }
 
 // AIEvaluationRun identifies the exact model/prompt/policy combination being evaluated.
@@ -101,6 +107,8 @@ type AIEvaluationResult struct {
 	WouldGateExempt        bool                           `json:"would_gate_exempt"`
 	GateExempt             bool                           `json:"gate_exempt"`
 	Critique               ports.AICritique               `json:"critique"`
+	// Citation is present only when the case carries a citation rubric.
+	Citation *AIEvaluationCitation `json:"citation,omitempty"`
 }
 
 // AIEvaluationMetrics are computed over a whole run or one segment. Precision/recall describe verified
@@ -193,6 +201,9 @@ type AIEvaluationReport struct {
 	Robustness     AIEvaluationRobustness                    `json:"robustness"`
 	Breakdowns     map[string]map[string]AIEvaluationMetrics `json:"breakdowns"`
 	Results        []AIEvaluationResult                      `json:"results"`
+	// Citations is present only when at least one case carries a citation rubric, so datasets without
+	// one keep their earlier report bytes and run IDs.
+	Citations *AIEvaluationCitationMetrics `json:"citations,omitempty"`
 }
 
 // Validate rejects incomplete or ambiguously labelled datasets before any model call is made.
@@ -223,6 +234,9 @@ func (d AIEvaluationDataset) Validate() error {
 		seenFiles[file] = struct{}{}
 		if c.Label != AIEvaluationTruePositive && c.Label != AIEvaluationFalsePositive && c.Label != AIEvaluationUncertain {
 			return fmt.Errorf("AI evaluation case %q has invalid label %q", id, c.Label)
+		}
+		if err := validateCitationRubric(c); err != nil {
+			return err
 		}
 		if (c.Kind != finding.KindSAST && c.Kind != finding.KindMisconfig) || !c.Severity.Valid() || strings.TrimSpace(c.Language) == "" ||
 			strings.TrimSpace(c.Framework) == "" || strings.TrimSpace(c.File) == "" || c.Line < 1 ||
@@ -392,6 +406,14 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 		Breakdowns: map[string]map[string]AIEvaluationMetrics{},
 		Results:    make([]AIEvaluationResult, 0, len(dataset.Cases)),
 	}
+	rubrics := make(map[string]*AIEvaluationCitation, len(findings))
+	for _, item := range findings {
+		rubric, err := newCitationRubric(caseByKey[item.DedupKey], evidence[item.DedupKey])
+		if err != nil {
+			return AIEvaluationReport{}, err
+		}
+		rubrics[item.DedupKey] = rubric
+	}
 	for _, item := range findings {
 		c := caseByKey[item.DedupKey]
 		critique, covered := critiqueByKey[item.DedupKey]
@@ -409,11 +431,16 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 		if entry.GateExempt {
 			return AIEvaluationReport{}, fmt.Errorf("shadow evaluation produced gate exemption for case %q", c.ID)
 		}
+		if rubric := rubrics[item.DedupKey]; rubric != nil {
+			scored := scoreCitation(*rubric, covered, critique)
+			entry.Citation = &scored
+		}
 		report.Results = append(report.Results, entry)
 	}
 	report.Metrics = evaluationMetrics(report.Results)
 	report.Robustness = evaluationRobustness(report.Results)
 	report.Breakdowns = evaluationBreakdowns(report.Results)
+	report.Citations = evaluationCitationMetrics(report.Results)
 	report.RunID = evaluationRunID(report)
 	return report, nil
 }
