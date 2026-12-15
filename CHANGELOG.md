@@ -69,8 +69,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   as `365d`, stops the worker at startup instead of falling back to `720h`. An event
   that a detection provenance transition references is never deleted; the delete statement carries that
   guard, and reference resolution takes a shared lock against it. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
-  from the time the agent reports. Events stored before the upgrade count from the upgrade. The telemetry
-  footprint now includes this table.
+  from the time the agent reports. Events stored before the upgrade count from the upgrade. The store
+  footprint counts this table and `telemetry_events` once each. The one-minute tenant budget covers the
+  tenant's audit deliveries as well as its steps, so a blocked audit sink delays only that tenant; a step
+  the budget cuts off is reported as an unknown outcome and its intent, if it committed, stays pending.
 
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in

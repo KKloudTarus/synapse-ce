@@ -48,9 +48,9 @@ service; only tests do. In a shipped deployment, therefore:
   `SYNAPSE_TELEMETRY_SAMPLE` settings in [Config](#config-proposed-not-implemented) do not exist in
   `internal/platform/config`. The hot and warm boundaries are constructor arguments
   (`NewTelemetryRepository(pool, hot, warm)`) that only tests pass;
-- the store footprint (`TelemetryRepository.Footprint`) measures only `telemetry_events`. The telemetry
-  service adds `telemetry_batch_events` to its footprint when a batch footprint reader is set, but no
-  binary constructs that service either.
+- the store footprint (`TelemetryRepository.Footprint`) counts `telemetry_events` and
+  `telemetry_batch_events`, each once, and reports the batch table's share separately. No binary
+  constructs the telemetry service that exposes it.
 
 To size the storage a deployment uses today, read the `table_rows` and `table_bytes` fields of the
 worker's `telemetry batch retention run completed` log line, or measure the table directly, for example
@@ -64,7 +64,11 @@ and a positive value below `24h` stop the worker at startup; the error never rep
 durations have no day unit, so a year is `8760h`.
 
 Every 15 minutes the runner walks each tenant in received order, 1,000 rows per step and at most one
-minute per tenant per run; a tenant whose budget ends keeps its cursor for the next run. One step:
+minute per tenant per run. The budget covers the tenant's whole pass: pending audit deliveries, the
+steps and the delivery of each step's intent, so a blocked audit sink holds up that tenant only. A
+tenant whose budget ends keeps its cursor for the next run, and an intent the budget cut off stays
+pending. A step the budget cuts off is reported with its error as an unknown outcome, because a lost
+commit acknowledgement looks the same as a rollback; the cursor does not move past it. One step:
 
 1. selects up to 1,000 rows with `received_at` strictly before `now - retention`, after the cursor;
 2. deletes the selected rows that no `detection_provenance_transitions` row of the tenant cites in
