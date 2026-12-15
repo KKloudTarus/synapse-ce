@@ -15,7 +15,7 @@ import (
 // name the originating telemetry of each one.
 func TestEngineEvidenceKeepsProducerSourceIdentity(t *testing.T) {
 	sourceFor := func(i int) detection.EventSource {
-		return detection.EventSource{EventID: shared.ID(fmt.Sprintf("evt-%d", i)), Digest: fmt.Sprintf("digest-%d", i)}
+		return detection.EventSource{EventID: shared.ID(fmt.Sprintf("evt-%d", i)), Digest: fmt.Sprintf("%064x", i)}
 	}
 	t.Run("plain rule context window", func(t *testing.T) {
 		sensor, sink := newFakeSensor(), &fakeSink{}

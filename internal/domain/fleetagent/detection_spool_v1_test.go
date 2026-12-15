@@ -3,6 +3,7 @@ package fleetagent
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func spoolV1Detection(sources ...detection.EventSource) detection.Detection {
 }
 
 func TestNewDetectionSpoolV1RecordsEverySource(t *testing.T) {
-	durable := detection.EventSource{EventID: "evt-1", Digest: "d1"}
+	durable := detection.EventSource{EventID: "evt-1", Digest: TelemetryEventDigest([]byte("evt-1"), "asset-1")}
 	notDurable := detection.EventSource{Gap: detection.SourceGapNotDurable}
 	record, err := NewDetectionSpoolV1(spoolV1Detection(durable, notDurable, detection.EventSource{}))
 	if err != nil {
@@ -37,11 +38,14 @@ func TestNewDetectionSpoolV1RecordsEverySource(t *testing.T) {
 	if _, err := NewDetectionSpoolV1(spoolV1Detection(detection.EventSource{EventID: "evt-1"})); err == nil {
 		t.Fatal("a source event without its digest was recorded")
 	}
+	if _, err := NewDetectionSpoolV1(spoolV1Detection(detection.EventSource{EventID: "evt-1", Digest: "not-a-digest"})); err == nil {
+		t.Fatal("a source event with a malformed digest was recorded")
+	}
 }
 
 func TestDecodeDetectionSpoolV1Dispositions(t *testing.T) {
-	a := detection.EventSource{EventID: "evt-a", Digest: "da"}
-	b := detection.EventSource{EventID: "evt-b", Digest: "db"}
+	a := detection.EventSource{EventID: "evt-a", Digest: TelemetryEventDigest([]byte("evt-a"), "asset-1")}
+	b := detection.EventSource{EventID: "evt-b", Digest: TelemetryEventDigest([]byte("evt-b"), "asset-1")}
 	gap := detection.EventSource{Gap: detection.SourceGapNotDurable}
 	encode := func(t *testing.T, value any) []byte {
 		t.Helper()
@@ -80,6 +84,27 @@ func TestDecodeDetectionSpoolV1Dispositions(t *testing.T) {
 		{"unknown gap reason", func(t *testing.T) []byte {
 			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{Gap: "near_in_time"}}})
 		}, SourceDispositionInconsistent, nil},
+		// A matching entry whose digest is not the hex SHA-256 TelemetryEventDigest produces cannot bind
+		// a reference, so the record is inconsistent, never attributed.
+		{"malformed digest", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{EventID: "evt-a", Digest: "not-a-digest"}}})
+		}, SourceDispositionInconsistent, nil},
+		{"uppercase digest", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{EventID: "evt-a", Digest: strings.ToUpper(a.Digest)}}})
+		}, SourceDispositionInconsistent, nil},
+		{"one malformed entry among valid ones", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a, b), EvidenceSources: []detection.EventSource{a, {EventID: "evt-b", Digest: "db"}}})
+		}, SourceDispositionInconsistent, nil},
+		// A gap must carry nothing of a reference, whitespace included: the alternatives are exclusive.
+		{"gap with whitespace digest", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{Digest: "   ", Gap: detection.SourceGapNotDurable}}})
+		}, SourceDispositionInconsistent, nil},
+		{"gap with whitespace event id", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{EventID: " ", Gap: detection.SourceGapNotRecorded}}})
+		}, SourceDispositionInconsistent, nil},
+		{"gap with a valid reference", func(t *testing.T) []byte {
+			return encode(t, DetectionSpoolV1{Detection: spoolV1Detection(a), EvidenceSources: []detection.EventSource{{EventID: a.EventID, Digest: a.Digest, Gap: detection.SourceGapNotDurable}}})
+		}, SourceDispositionInconsistent, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := DecodeDetectionSpoolV1(tc.payload(t))
@@ -115,7 +140,7 @@ func TestDecodeDetectionSpoolV1Dispositions(t *testing.T) {
 // Readers that predate source recording decode the record as a plain detection. They must see the same
 // detection, so its transported bytes and content hash do not depend on the recorded sources.
 func TestDetectionSpoolV1KeepsTheTransportedDetectionUnchanged(t *testing.T) {
-	value := spoolV1Detection(detection.EventSource{EventID: "evt-a", Digest: "da"})
+	value := spoolV1Detection(detection.EventSource{EventID: "evt-a", Digest: TelemetryEventDigest([]byte("evt-a"), "asset-1")})
 	spooled, err := NewDetectionSpoolV1(value)
 	if err != nil {
 		t.Fatal(err)

@@ -62,11 +62,20 @@ carries one bounded gap reason:
   WAL append failed, so no source event exists.
 - `not_recorded`: the event reached the engine without any source annotation.
 
+`detection.EventSource.Validate` accepts exactly one of two shapes. A source reference has a non-blank
+`event_id` with no surrounding whitespace and a `digest` of exactly 64 lowercase hex characters, the
+form `TelemetryEventDigest` returns, with no `gap`. A gap has a known reason and an empty `event_id` and
+`digest`; whitespace in either field counts as content and fails the gap shape. `NewDetectionSpoolV1`
+refuses to write an entry that fails this check.
+
 `fleetagent.DecodeDetectionSpoolV1` classifies every queued record as `attributed`, `partial`,
 `unattributed`, `legacy` or `inconsistent`. Records queued by releases before this field are the bare
 detection JSON and decode as `legacy`: they keep their queue id, ship unchanged and are never given a
-source after the fact. An `inconsistent` record (a source list that does not match its evidence) keeps
-its detection and drops the list. Neither condition blocks the records behind it.
+source after the fact. An `inconsistent` record keeps its detection and drops the list. A record is
+`inconsistent` when its source list has a different length from its evidence or any entry fails
+`Validate`, for example a reference whose digest is not hex SHA-256 or a gap that also carries a blank
+digest. One bad entry makes the whole record `inconsistent`, so it is never counted as `attributed`.
+Neither condition blocks the records behind it.
 
 `evidence_sources` is queue state. The detection inside the record keeps its flat JSON shape, so a
 reader that decodes the payload as a plain detection, including the shipper of an earlier release, sees

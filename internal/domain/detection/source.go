@@ -46,15 +46,26 @@ type EventSource struct {
 // IsZero reports whether no source fact was recorded at all.
 func (s EventSource) IsZero() bool { return s == EventSource{} }
 
-// Validate requires exactly one of a complete source reference (id and digest) or a known gap.
+// Validate requires exactly one of two shapes, with nothing from the other:
+//   - a source reference: a non-blank EventID with no surrounding whitespace, and a Digest that is the
+//     lowercase hex SHA-256 fleetagent.TelemetryEventDigest produces, with Gap empty;
+//   - a gap: one of the closed SourceGap reasons, with EventID and Digest both empty. Whitespace counts
+//     as content here, so a gap record cannot carry a blank-looking reference.
 func (s EventSource) Validate() error {
-	hasID := !s.EventID.IsZero() || strings.TrimSpace(s.Digest) != ""
+	hasRef := s.EventID != "" || s.Digest != ""
 	switch {
-	case hasID && s.Gap != "":
+	case hasRef && s.Gap != "":
 		return fmt.Errorf("%w: event source cannot carry both a source event and a gap", shared.ErrValidation)
-	case hasID:
-		if s.EventID.IsZero() || strings.TrimSpace(s.Digest) == "" {
+	case hasRef:
+		id := string(s.EventID)
+		if strings.TrimSpace(id) == "" || s.Digest == "" {
 			return fmt.Errorf("%w: event source needs both a source event id and its digest", shared.ErrValidation)
+		}
+		if strings.TrimSpace(id) != id {
+			return fmt.Errorf("%w: event source id has surrounding whitespace", shared.ErrValidation)
+		}
+		if !isSourceDigest(s.Digest) {
+			return fmt.Errorf("%w: event source digest is not a lowercase hex-encoded SHA-256", shared.ErrValidation)
 		}
 		return nil
 	case s.Gap == "":
@@ -63,4 +74,23 @@ func (s EventSource) Validate() error {
 		return fmt.Errorf("%w: event source has an unknown gap reason %q", shared.ErrValidation, s.Gap)
 	}
 	return nil
+}
+
+// sourceDigestLen is the length of a hex-encoded SHA-256 digest.
+const sourceDigestLen = 64
+
+// isSourceDigest reports whether d has the shape fleetagent.TelemetryEventDigest returns: hex.EncodeToString
+// of a SHA-256 sum, so exactly 64 lowercase hex characters. The detection package cannot import
+// fleetagent (fleetagent imports detection), so the shape is checked here.
+func isSourceDigest(d string) bool {
+	if len(d) != sourceDigestLen {
+		return false
+	}
+	for i := 0; i < len(d); i++ {
+		c := d[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

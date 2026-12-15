@@ -8,20 +8,31 @@ import (
 )
 
 func TestEventSourceValidate(t *testing.T) {
+	// testDigest has the shape fleetagent.TelemetryEventDigest returns: lowercase hex of a SHA-256 sum.
+	const testDigest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	for _, tc := range []struct {
 		name    string
 		source  EventSource
 		wantErr bool
 	}{
-		{"source event with digest", EventSource{EventID: "evt-1", Digest: "abc"}, false},
+		{"source event with digest", EventSource{EventID: "evt-1", Digest: testDigest}, false},
 		{"not durable gap", EventSource{Gap: SourceGapNotDurable}, false},
 		{"not recorded gap", EventSource{Gap: SourceGapNotRecorded}, false},
 		{"empty", EventSource{}, true},
 		{"id without digest", EventSource{EventID: "evt-1"}, true},
-		{"digest without id", EventSource{Digest: "abc"}, true},
+		{"digest without id", EventSource{Digest: testDigest}, true},
+		{"blank id", EventSource{EventID: "   ", Digest: testDigest}, true},
+		{"id with surrounding whitespace", EventSource{EventID: " evt-1", Digest: testDigest}, true},
 		{"blank digest", EventSource{EventID: "evt-1", Digest: "  "}, true},
-		{"id and gap", EventSource{EventID: "evt-1", Digest: "abc", Gap: SourceGapNotDurable}, true},
-		{"digest and gap", EventSource{Digest: "abc", Gap: SourceGapNotRecorded}, true},
+		{"digest not hex", EventSource{EventID: "evt-a", Digest: "not-a-digest"}, true},
+		{"digest too short", EventSource{EventID: "evt-1", Digest: testDigest[:63]}, true},
+		{"digest too long", EventSource{EventID: "evt-1", Digest: testDigest + "0"}, true},
+		{"digest uppercase hex", EventSource{EventID: "evt-1", Digest: strings.ToUpper(testDigest)}, true},
+		{"digest padded", EventSource{EventID: "evt-1", Digest: " " + testDigest[1:]}, true},
+		{"id and gap", EventSource{EventID: "evt-1", Digest: testDigest, Gap: SourceGapNotDurable}, true},
+		{"digest and gap", EventSource{Digest: testDigest, Gap: SourceGapNotRecorded}, true},
+		{"whitespace digest and gap", EventSource{Digest: "  ", Gap: SourceGapNotDurable}, true},
+		{"whitespace id and gap", EventSource{EventID: " ", Gap: SourceGapNotRecorded}, true},
 		{"unknown gap", EventSource{Gap: "guessed_from_timestamp"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +53,7 @@ func TestEventSourceStaysOutOfDetectionJSONAndSurvivesClone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	event.Source = EventSource{EventID: "evt-1", Digest: "abc"}
+	event.Source = EventSource{EventID: "evt-1", Digest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
 	annotated, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)
