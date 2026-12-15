@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The telemetry store ADR and fleet guide describe the shipped storage (#1908).** ADR 0001 described a
+  time-partitioned PostgreSQL tier with `SYNAPSE_TELEMETRY_HOT` and `SYNAPSE_TELEMETRY_WARM` settings. A
+  freshly migrated database has no partitioned table, those settings do not exist, and no binary wires the
+  retained `telemetry_events` store or its retention sweep. Delivered raw events land in
+  `telemetry_batch_events`, which has no time index and no retention. The ADR now has a verified current
+  state section: both relations with their keys, indexes and lifecycle, the exact sweep cutoffs and audit
+  counts, and which measurements are still missing. The fleet guide states where delivered telemetry is
+  stored and how to size it.
 - **Fleet client certificate lifetime docs match the issued certificates (#1903).** The fleet guide,
   the configuration reference and `.env.example` listed `24h` for `SYNAPSE_FLEET_CERT_TTL`; the packaged
   default is `720h`. The guide now explains how `notBefore` (60 seconds before issuance) and `notAfter`

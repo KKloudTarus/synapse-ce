@@ -461,10 +461,20 @@ Network errors, HTTP 429, and 5xx responses retain the local WAL/gap journal and
 `Retry-After` is honored when present. Terminal 4xx responses retain the durable local evidence but stop the
 transport loop rather than hot-looping a request the server has rejected.
 
-The retention, sampling, and ingest-budget behavior described in the
-[telemetry store ADR](repository/telemetry-store-adr.md) remains the columnar-tier contract; A3 adds the
-live signed delivery path and the coverage-honesty bridge into that tier without changing A5's permanent
-evidence/Merkle scope.
+### Where delivered telemetry is stored
+
+Accepted raw events are stored in `telemetry_batch_events`, an ordinary PostgreSQL table keyed by
+`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. It has no time index and no retention:
+`UPDATE` and `TRUNCATE` are rejected, and nothing deletes its rows. Size it with
+`pg_total_relation_size('telemetry_batch_events')`.
+
+The time-indexed retained store with hot and warm tiers, `telemetry_events`, is not wired into any binary.
+Delivered events are not copied into it, no retention sweep runs, and the `SYNAPSE_TELEMETRY_HOT` and
+`SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
+append-only `endpoint_timeline` projection instead. The
+[telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the
+verified layout, the sweep semantics, and which measurements are still missing. None of this changes
+A5's permanent evidence/Merkle scope.
 
 ## Purple coverage
 
