@@ -71,18 +71,12 @@ func main() {
 		} else {
 			log.Info("db auto-migration disabled; readiness requires current migrations")
 		}
-		pool, err := postgres.Connect(startup, cfg.DBDSN)
+		pool, err := openPostgres(startup, cfg.DBDSN, !cfg.DBAutoMigrate)
 		if err != nil {
-			log.Error("db connect failed", "err", err)
+			log.Error("synapse-mcp database startup refused", "err", err)
 			os.Exit(1)
 		}
 		defer pool.Close()
-		if !cfg.DBAutoMigrate {
-			if err := postgres.CheckMigrationsReady(startup, pool); err != nil {
-				log.Error("database migrations are not current", "err", err)
-				os.Exit(1)
-			}
-		}
 		lockConn, ok, lerr := postgres.AcquireSingletonLock(startup, pool, "mcp")
 		if lerr != nil {
 			log.Error("mcp single-instance lock check failed", "err", lerr)

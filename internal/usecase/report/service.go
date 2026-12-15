@@ -386,7 +386,7 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 		case SectionDetails:
 			sec, ok = detailsSection(current)
 		case SectionCompliance:
-			sec, ok = complianceSection(current)
+			sec, ok = complianceSection(current), true
 		case SectionScan:
 			sec, ok = scanSection(l.insight)
 		case SectionEvidence:
@@ -843,13 +843,9 @@ func complianceLabel(cwe, ruleKey string) string {
 // partial mapping for certification. It renders, per assessed framework, how many of its assessable controls a
 // finding maps to (FAILED) against the full assessable-control denominator; the rest are NOT ASSESSED, and
 // Synapse never asserts a control PASS. Only the curated frameworks are assessed; interpretive frameworks
-// (NIST 800-53, HIPAA, SOC 2, full PCI DSS) are deliberately not mapped (ADR 0009 / issue #1041). It self-omits
-// when no finding maps to any control, so a findings-only report is unchanged.
-func complianceSection(findings []finding.Finding) (ports.ReportSection, bool) {
+// (NIST 800-53, HIPAA, SOC 2, full PCI DSS) are deliberately excluded. An empty OWASP row states the evidence limit.
+func complianceSection(findings []finding.Finding) ports.ReportSection {
 	rollup := compliance.Rollup(findings)
-	if len(rollup) == 0 {
-		return ports.ReportSection{}, false
-	}
 	tbl := &ports.ReportTable{Headers: []string{"Framework", "Controls Failed", "Assessable Controls", "Findings Mapped"}}
 	for _, fc := range rollup {
 		tbl.Rows = append(tbl.Rows, []string{
@@ -862,11 +858,12 @@ func complianceSection(findings []finding.Finding) (ports.ReportSection, bool) {
 	return ports.ReportSection{
 		Heading: "Compliance Control Mapping",
 		Paragraphs: []string{
+			"Mapping applied at report generation to stored findings. " + narrative.CategorySummary(rollup),
 			"Each framework below is assessed by mapping findings to specific published controls. A control is either FAILED (a finding maps to it) or NOT ASSESSED (no finding maps, or Synapse does not evaluate it); Synapse never asserts that a control PASSES.",
 			"\"Controls Failed\" is counted against the assessable-control denominator only. This is a partial control mapping for the listed weakness classes, NOT a certification, attestation, or statement of full-framework compliance. Interpretive frameworks (NIST 800-53, HIPAA, SOC 2, and PCI DSS beyond requirement 6.2.4) are deliberately not assessed.",
 		},
 		Table: tbl,
-	}, true
+	}
 }
 
 func scanSection(insight ports.ReportInsight) (ports.ReportSection, bool) {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -145,11 +146,40 @@ func (s *Service) Analyze(ctx context.Context, root string) ([]finding.Finding, 
 	return findings, err
 }
 
-// analysisGaps is what the code analyzers did not cover: truncated when a cap stopped one of them, and the
-// paths the rule engine would have read and could not.
+// ASTOutcome records a requested analysis independently of its finding count.
+type ASTOutcome struct {
+	Dimension string `json:"dimension"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 type analysisGaps struct {
 	truncated  bool
 	unreadable ports.UnreadablePaths
+	ast        []ASTOutcome
+	astErr     error
+}
+
+// Keep provider diagnostics out of user-facing errors without losing errors.Is.
+type astFailure struct {
+	dimension string
+	cause     error
+}
+
+func (e astFailure) Error() string { return e.dimension + " analysis failed" }
+func (e astFailure) Unwrap() error { return e.cause }
+
+func (g *analysisGaps) recordAST(dimension string, available bool, err error) bool {
+	outcome := ASTOutcome{Dimension: dimension, Status: "completed"}
+	switch {
+	case err != nil:
+		outcome.Status, outcome.Reason = "failed", "analysis_failed"
+		g.astErr = errors.Join(g.astErr, astFailure{dimension, err})
+	case !available:
+		outcome.Status, outcome.Reason = "unavailable", "backend_unavailable"
+	}
+	g.ast = append(g.ast, outcome)
+	return err == nil && available
 }
 
 // analyze runs the rule engine + the metric bridges once, returning the findings, reports, and what the code
@@ -159,6 +189,9 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	var dupReport *measure.DuplicationReport
 	var compReport *measure.ComplexityReport
 
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, analysisGaps{}, err
+	}
 	analysis, err := s.analyzer.Analyze(ctx, root)
 	if err != nil {
 		return nil, nil, nil, analysisGaps{}, fmt.Errorf("code analysis: %w", err)
@@ -175,11 +208,13 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	appendRaws(analysis.Findings)
 	if s.structural != nil {
 		structural, serr := s.structural.Analyze(ctx, root)
-		if serr != nil {
-			return nil, nil, nil, analysisGaps{}, fmt.Errorf("structural analysis: %w", serr)
+		if ctx.Err() != nil {
+			return nil, nil, nil, analysisGaps{}, ctx.Err()
 		}
-		gaps.truncated = gaps.truncated || structural.Truncated
-		appendRaws(structural.Findings)
+		if gaps.recordAST("structural", !structural.Unavailable, serr) {
+			gaps.truncated = gaps.truncated || structural.Truncated
+			appendRaws(structural.Findings)
+		}
 	}
 
 	if s.dup != nil {
@@ -201,10 +236,10 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 
 	if s.metrics != nil {
 		rep, available, merr := s.metrics.Complexity(ctx, root)
-		if merr != nil {
-			return nil, nil, nil, analysisGaps{}, fmt.Errorf("complexity: %w", merr)
+		if ctx.Err() != nil {
+			return nil, nil, nil, analysisGaps{}, ctx.Err()
 		}
-		if available {
+		if gaps.recordAST("complexity", available, merr) {
 			compReport = &rep
 			gaps.truncated = gaps.truncated || rep.Truncated
 			if s.emitComplexityFindings {
@@ -241,10 +276,10 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 
 	if s.bugs != nil {
 		bugs, available, berr := s.bugs.Bugs(ctx, root)
-		if berr != nil {
-			return nil, nil, nil, analysisGaps{}, fmt.Errorf("bug detection: %w", berr)
+		if ctx.Err() != nil {
+			return nil, nil, nil, analysisGaps{}, ctx.Err()
 		}
-		if available {
+		if gaps.recordAST("bugs", available, berr) {
 			gaps.truncated = gaps.truncated || bugs.Truncated
 			for _, b := range bugs.Findings {
 				out = append(out, newFinding("reliability", b.Rule, bugCWE[b.Rule], shared.SeverityMedium, b.Message, b.Message, b.File, b.Line))
@@ -253,7 +288,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].DedupKey < out[j].DedupKey })
-	return out, dupReport, compReport, gaps, nil
+	return out, dupReport, compReport, gaps, gaps.astErr
 }
 
 // analyzerKinds maps the kind vocabulary the deterministic analyzers emit onto the three domain kinds
@@ -356,6 +391,7 @@ func isTestPath(p string) bool {
 // Report is the full code-quality dashboard payload for a source tree: the per-language inventory, the
 // findings, the duplication summary, and the rolled-up A-E health ratings + technical debt.
 type Report struct {
+	ASTCoverage        []ASTOutcome                      `json:"ast_coverage,omitempty"`
 	Inventory          measure.Inventory                 `json:"inventory"`
 	Findings           []finding.Finding                 `json:"findings"`
 	Duplication        *measure.DuplicationReport        `json:"duplication,omitempty"`
@@ -373,7 +409,7 @@ type Report struct {
 
 // BuildReport computes the full dashboard report for root. Findings come from Analyze (which already
 // bridges duplication + complexity); the inventory + duplication summary + ratings are added for display.
-// Missing optional dependencies degrade to empty sections rather than erroring.
+// A failed AST dimension returns its error alongside the independent findings and coverage.
 func (s *Service) BuildReport(ctx context.Context, root string) (Report, error) {
 	return s.buildReport(ctx, root, s.defaultHeadCommit)
 }
@@ -387,11 +423,11 @@ func (s *Service) BuildReportForCommit(ctx context.Context, root, headCommit str
 
 func (s *Service) buildReport(ctx context.Context, root, headCommit string) (Report, error) {
 	findings, dup, comp, gaps, err := s.analyze(ctx, root) // reuse the duplication report Analyze already computed
-	if err != nil {
+	if err != nil && gaps.astErr == nil {
 		return Report{}, err
 	}
 	rep := Report{
-		Findings: findings, Duplication: dup, Complexity: comp,
+		Findings: findings, Duplication: dup, Complexity: comp, ASTCoverage: gaps.ast,
 		Truncated: gaps.truncated || gaps.unreadable.Total > 0, Unreadable: gaps.unreadable,
 	}
 	if s.inventory != nil {
@@ -447,5 +483,5 @@ func (s *Service) buildReport(ctx context.Context, root, headCommit string) (Rep
 		rep.BehavioralHotspots = &hotspots
 	}
 	rep.Rating = rating.Compute(findings, rep.Inventory.Totals().CodeLines)
-	return rep, nil
+	return rep, err
 }
