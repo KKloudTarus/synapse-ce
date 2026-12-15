@@ -43,6 +43,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Go build metadata resolves dependency coverage on its own (#1977).** An image holding only a
+  Go executable reported `dependency_resolution` partial with "Only 29 of 29 components have pinned
+  versions; some dependencies are unresolved", and failed `--require-complete`. Adding one unrelated
+  installed Debian package made the same Go modules complete, citing only `os-package-db`. The build
+  metadata embedded in a Go executable lists every linked module at its exact version, so it is now
+  the resolving source for those modules (`go-build-metadata` in `completeness.lockfiles`) with or
+  without OS packages. Because it records no requirement edges, the result notes that dependency
+  paths for those modules are not reported. It vouches only for the modules it lists: a pinned
+  component of another ecosystem still needs a lockfile, also when the image has installed OS
+  packages, and a missing OS package inventory still
+  fails the gate. When every version is pinned but no source records how application components
+  were resolved, the warning now says that instead of calling the versions unresolved.
+
 - **Go reachability results say whether a path starts in a program or in an exported library symbol.** The
   owned Go call-graph builder treats every exported first-party symbol as a root, so a library's public surface
   is never reported unreachable. That also made a symbol reached only by an export nothing calls look the same
