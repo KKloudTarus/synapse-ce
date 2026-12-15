@@ -73,6 +73,9 @@ type checkSpec struct {
 
 func Run(mode string, strict bool, readyWait time.Duration) (Report, error) {
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return Report{}, err
+	}
 	// Strict conformance gates whether the worker may start at all. At first boot the
 	// delegated memory and PID controllers can appear moments after the unit starts,
 	// so wait a bounded time without weakening the fail-closed outcome.

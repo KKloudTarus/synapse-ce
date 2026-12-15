@@ -172,7 +172,7 @@ func TestReconcilerDeliversPendingAcceptanceOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			for round := 1; round <= 2; round++ {
-				if err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
+				if _, err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
 					t.Fatalf("reconcile round %d: %v", round, err)
 				}
 				events := acceptedEntries(audit)
@@ -247,16 +247,118 @@ func TestAcceptRetryAfterCommit(t *testing.T) {
 	}
 }
 
-// Once the acceptance is committed and delivered, repeating the call is rejected by the
-// domain (the judgment is no longer proposed) and changes nothing.
+type interruptedAcceptanceAudit struct {
+	*fakeAudit
+	failure error
+}
+
+func (a *interruptedAcceptanceAudit) RecordOnce(ctx context.Context, entry ports.AuditEntry) error {
+	if entry.Action == ports.JudgmentAcceptedAction && a.failure != nil {
+		return a.failure
+	}
+	return a.fakeAudit.RecordOnce(ctx, entry)
+}
+
+func TestReconcilerDeliversVerdictsDuringAcceptanceFailure(t *testing.T) {
+	ctx := t.Context()
+	svc, store, _, audit := newSvc()
+	narrative := proposeNarrative(t, svc)
+	gated, err := svc.Propose(ctx, "agent:s1", "e1", judgment.CapReachability, judgment.SubjectFinding, "f2", reach())
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit.fail = true
+	if _, err := svc.Accept(ctx, "human:bob", "e1", narrative.ID, 1); err == nil {
+		t.Fatal("expected pending acceptance")
+	}
+	if _, err := svc.Verify(ctx, "human:alice", "e1", gated.ID, 80, "verified", 1); err == nil {
+		t.Fatal("expected pending verdict")
+	}
+	if len(store.pending) != 2 || store.pending[0].Kind != ports.JudgmentAcceptanceAudit || store.pending[1].Kind != ports.JudgmentVerdictAudit {
+		t.Fatalf("unexpected outbox: %v", store.pending)
+	}
+	audit.fail = false
+	sink := &interruptedAcceptanceAudit{audit, errors.New("acceptance delivery interrupted")}
+	reconciler, err := NewGovernanceReconciler(store, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if ready, err := reconciler.Reconcile(ctx, "e1"); !ready || !errors.Is(err, sink.failure) {
+			t.Fatalf("missing delivery error: %v", err)
+		}
+		if len(store.pending) != 1 || store.pending[0].Kind != ports.JudgmentAcceptanceAudit || countKind(audit.actions, "judgment.verdict") != 1 {
+			t.Fatalf("unrelated verdict blocked or duplicated: pending=%d events=%v", len(store.pending), audit.actions)
+		}
+	}
+	sink.failure = nil
+	if ready, err := reconciler.Reconcile(ctx, "e1"); !ready || err != nil || len(store.pending) != 0 || len(acceptedEntries(audit)) != 1 {
+		t.Fatalf("acceptance recovery: %v pending=%d events=%v", err, len(store.pending), audit.actions)
+	}
+}
+
+func TestAcceptBindsTheValidatedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		version, seals int
+	}{
+		{"future version never reaches sealing", 2, 1},
+		{"competing valid version loses the write race", 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, store, sealer, audit := newSvc()
+			j := proposeNarrative(t, svc)
+			accept := func() {
+				if _, err := svc.Accept(ctx, "human:alice", "e1", j.ID, j.Version); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sealer.beforeSeal = accept
+			_, err := svc.Accept(ctx, "human:bob", "e1", j.ID, tc.version)
+			if !errors.Is(err, shared.ErrConflict) {
+				t.Fatalf("competing acceptance returned %v, stored v%d events=%d", err, store.saved[0].Version, len(acceptedEntries(audit)))
+			}
+			if tc.version != j.Version {
+				if len(acceptanceSealIDs(sealer)) != 0 {
+					t.Fatal("sealed a version that was never loaded")
+				}
+				sealer.beforeSeal = nil
+				accept()
+			}
+			events, seals := acceptedEntries(audit), acceptanceSealIDs(sealer)
+			if len(seals) != tc.seals || len(events) != 1 || events[0].Actor != "human:alice" ||
+				events[0].Metadata[acceptanceEvidenceKey] != seals[0].String() || store.saved[0].Version != 2 || len(pendingAcceptances(store)) != 0 {
+				t.Fatalf("version=%d seals=%v events=%v", store.saved[0].Version, seals, events)
+			}
+		})
+	}
+}
+
+func TestAcceptRequiresProofForCompletedRetry(t *testing.T) {
+	svc, store, sealer, audit := newSvc()
+	j := proposeNarrative(t, svc)
+	store.saved[0].State, store.saved[0].Version = judgment.StateConfirmed, 2
+	if _, err := svc.Accept(t.Context(), "human:bob", "e1", j.ID, j.Version); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("claimed a legacy decision without its reviewer: %v", err)
+	}
+	if len(acceptanceSealIDs(sealer)) != 0 || len(acceptedEntries(audit)) != 0 {
+		t.Fatal("retry without provenance wrote a decision")
+	}
+}
+
 func TestAcceptRepeatAfterDeliveryChangesNothing(t *testing.T) {
 	svc, store, sealer, audit := newSvc()
 	j := proposeNarrative(t, svc)
 	if _, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); !errors.Is(err, shared.ErrValidation) {
-		t.Fatalf("repeat after delivery: want ErrValidation, got %v", err)
+	calls := audit.once
+	if got, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); err != nil || got.Version != 2 || !got.Publishable() || audit.once != calls {
+		t.Fatalf("repeat after delivery: got v%d calls=%d err=%v", got.Version, audit.once, err)
+	}
+	if _, err := svc.Accept(context.Background(), "human:carol", "e1", j.ID, j.Version); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("another reviewer claimed the decision: %v", err)
 	}
 	if store.saved[0].Version != 2 || countKind(sealer.kinds, AcceptedEvidenceKind) != 1 || len(acceptedEntries(audit)) != 1 {
 		t.Fatalf("repeat changed state: version=%d seals=%d events=%d", store.saved[0].Version, countKind(sealer.kinds, AcceptedEvidenceKind), len(acceptedEntries(audit)))
@@ -310,7 +412,7 @@ func TestAcceptNamesTheWinningSealAcrossRetryAndRestart(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
+				if _, err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
 					t.Fatalf("reconcile: %v", err)
 				}
 			},
@@ -358,6 +460,10 @@ func TestAcceptNamesTheWinningSealAcrossRetryAndRestart(t *testing.T) {
 
 			audit.fail = false
 			tc.deliver(t, store, sealer, audit, j)
+			calls := audit.once
+			if got, err := svc.Accept(t.Context(), "human:bob", "e1", j.ID, j.Version); err != nil || got.Version != 2 || audit.once != calls {
+				t.Fatalf("retry after reconciliation: got v%d calls=%d err=%v", got.Version, audit.once, err)
+			}
 
 			events := acceptedEntries(audit)
 			if len(events) != 1 {

@@ -16,8 +16,9 @@ import (
 // --- in-package fakes (no infra import from a use-case test) ---
 
 type fakeStore struct {
-	saved   []judgment.Judgment
-	pending []ports.PendingJudgmentAudit
+	saved     []judgment.Judgment
+	pending   []ports.PendingJudgmentAudit
+	completed []ports.PendingJudgmentAudit
 	// acceptErr fails SetAcceptedStateWithAudit before anything is written, the way a
 	// rolled-back transaction leaves no state and no outbox row.
 	acceptErr error
@@ -118,6 +119,16 @@ func (f *fakeStore) SetAcceptedStateWithAudit(_ context.Context, eng, id shared.
 	}
 	return judgment.Judgment{}, shared.ErrNotFound
 }
+func (f *fakeStore) AcceptanceAudit(_ context.Context, eng, id shared.ID, version int) (ports.AuditEntry, bool, error) {
+	for i, items := range [][]ports.PendingJudgmentAudit{f.pending, f.completed} {
+		for _, p := range items {
+			if p.Kind == ports.JudgmentAcceptanceAudit && p.EngagementID == eng && p.JudgmentID == id && p.Version == version {
+				return p.Entry, i == 0, nil
+			}
+		}
+	}
+	return ports.AuditEntry{}, false, shared.ErrNotFound
+}
 func (f *fakeStore) ListPendingJudgmentAudits(_ context.Context, eng shared.ID) ([]ports.PendingJudgmentAudit, error) {
 	var out []ports.PendingJudgmentAudit
 	for _, p := range f.pending {
@@ -135,6 +146,7 @@ func (f *fakeStore) AcknowledgeJudgmentAudit(_ context.Context, kind ports.Judgm
 	}
 	for i, p := range f.pending {
 		if p.Kind == kind && p.JudgmentID == id && p.Version == version {
+			f.completed = append(f.completed, p)
 			f.pending = append(f.pending[:i], f.pending[i+1:]...)
 			return nil
 		}
@@ -143,13 +155,18 @@ func (f *fakeStore) AcknowledgeJudgmentAudit(_ context.Context, kind ports.Judgm
 }
 
 type fakeSealer struct {
-	kinds []string
+	beforeSeal func()
+	kinds      []string
 	// ids holds the evidence id returned for each seal, in the same order as kinds.
 	ids []shared.ID
 	err error
 }
 
 func (f *fakeSealer) Seal(_ context.Context, _ shared.ID, kind string, _ []byte, _ string) (evidence.Evidence, error) {
+	if call := f.beforeSeal; call != nil {
+		f.beforeSeal = nil
+		call()
+	}
 	if f.err != nil {
 		return evidence.Evidence{}, f.err
 	}
@@ -470,7 +487,7 @@ func TestGovernanceReconcilerDeliversPendingAuditOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
+	if _, err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.pending) != 0 || audit.once != 2 {

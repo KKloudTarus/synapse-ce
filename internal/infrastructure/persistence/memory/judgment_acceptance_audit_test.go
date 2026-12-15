@@ -105,10 +105,25 @@ func TestAcknowledgeAcceptanceByKind(t *testing.T) {
 	if n := len(pendingOf(t, st, ports.JudgmentAcceptanceAudit)); n != 1 {
 		t.Fatalf("verdict ack cleared the acceptance obligation: pending = %d", n)
 	}
+	entry, pending, err := st.AcceptanceAudit(ctx, "e1", "j1", 2)
+	if err != nil || !pending || entry.Actor != "human:bob" {
+		t.Fatalf("pending readback: %+v, pending=%t err=%v", entry, pending, err)
+	}
+	entry.Metadata["idempotency_key"] = "mutated"
+	if _, err := st.SetAcceptedStateWithAudit(ctx, "e1", "j1", 0, judgment.StateConfirmed, 2, acceptanceEntry("human:carol", "j1")); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("accepted a confirmed judgment: %v", err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := st.AcknowledgeJudgmentAudit(ctx, ports.JudgmentAcceptanceAudit, "j1", 2); err != nil {
 			t.Fatalf("ack %d: %v", i+1, err)
 		}
+	}
+	entry, pending, err = st.AcceptanceAudit(ctx, "e1", "j1", 2)
+	if err != nil || pending || entry.Metadata["idempotency_key"] != "judgment.accepted:j1:2" {
+		t.Fatalf("completed readback: %+v, pending=%t err=%v", entry, pending, err)
+	}
+	if _, _, err := st.AcceptanceAudit(ctx, "other", "j1", 2); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("wrong engagement readback: %v", err)
 	}
 	if n := len(pendingOf(t, st, ports.JudgmentAcceptanceAudit)); n != 0 {
 		t.Fatalf("pending after ack = %d", n)

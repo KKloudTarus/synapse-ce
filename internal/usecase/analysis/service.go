@@ -10,6 +10,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -249,10 +250,14 @@ func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind st
 }
 
 func (s *Service) deliverAudit(ctx context.Context, pending ports.PendingJudgmentAudit) error {
-	if err := s.audit.RecordOnce(ctx, pending.Entry); err != nil {
+	return deliverJudgmentAudit(ctx, s.store, s.audit, pending)
+}
+
+func deliverJudgmentAudit(ctx context.Context, store ports.JudgmentAuditStore, audit ports.IdempotentAuditLogger, pending ports.PendingJudgmentAudit) error {
+	if err := audit.RecordOnce(ctx, pending.Entry); err != nil {
 		return fmt.Errorf("deliver judgment %s audit: %w", pending.Kind, err)
 	}
-	if err := s.store.AcknowledgeJudgmentAudit(ctx, pending.Kind, pending.JudgmentID, pending.Version); err != nil {
+	if err := store.AcknowledgeJudgmentAudit(ctx, pending.Kind, pending.JudgmentID, pending.Version); err != nil {
 		return fmt.Errorf("acknowledge judgment %s audit: %w", pending.Kind, err)
 	}
 	return nil
@@ -296,27 +301,19 @@ func (s *Service) SetDASTRecorder(r ports.ConfirmedDASTRecorder) { s.dastRecorde
 
 func (s *Service) SetPromotionRecorder(r ports.ConfirmedPromotionRecorder) { s.promotionRecorder = r }
 
-// Accept confirms an UNGATED judgment by human acceptance (no score; there is nothing to refute at
-// 75). The acceptor must be a non-proposer human (enforced in the domain).
-//
-// Order and outcomes:
-//   - The acceptance is sealed into the evidence chain first. A seal failure changes nothing.
-//   - The state transition and its immutable pending audit entry then commit together
-//     (SetAcceptedStateWithAudit). The entry names the evidence id of this attempt's seal. A
-//     storage failure here leaves the judgment proposed with no audit obligation; the caller
-//     sees the error and may retry (the earlier seal is an orphan record of an attempt, the
-//     same as a verdict that loses its race, and no committed entry ever names it).
-//   - The audit entry is then delivered with RecordOnce under an idempotency key bound to the
-//     committed version. If delivery fails, the acceptance stays committed with a durable pending
-//     entry and the caller sees the delivery error. The governance reconciler, or a retry of this
-//     call by the same reviewer with the same expected version, delivers it exactly once.
+// Accept seals an ungated decision, then commits the transition and its audit obligation
+// together. A rollback can leave an unused seal. A lost commit reply or failed audit delivery
+// can leave a confirmed decision. The same reviewer can retry with the original version.
 func (s *Service) Accept(ctx context.Context, by string, engagementID, judgmentID shared.ID, expectedVersion int) (judgment.Judgment, error) {
 	cur, err := s.load(ctx, engagementID, judgmentID)
 	if err != nil {
 		return judgment.Judgment{}, err
 	}
-	if done, ok, err := s.resumeAcceptance(ctx, by, cur, expectedVersion); ok || err != nil {
-		return done, err
+	if cur.State == judgment.StateConfirmed && !cur.Capability.Gated() && cur.Version == expectedVersion+1 {
+		return s.resumeAcceptance(ctx, by, cur)
+	}
+	if cur.Version != expectedVersion {
+		return judgment.Judgment{}, shared.ErrConflict
 	}
 	updated, err := cur.Accept(by, s.clock.Now())
 	if err != nil {
@@ -338,10 +335,10 @@ func (s *Service) Accept(ctx context.Context, by string, engagementID, judgmentI
 	// when an earlier attempt sealed and then rolled back.
 	entry := ports.AuditEntry{
 		Actor: by, Action: ports.JudgmentAcceptedAction, Target: judgmentID.String(),
-		Metadata: map[string]string{"idempotency_key": acceptanceIdempotencyKey(judgmentID, expectedVersion+1), "engagement": engagementID.String(), "capability": string(updated.Capability), "state": string(updated.State), acceptanceEvidenceKey: sealed.ID.String()},
+		Metadata: map[string]string{"idempotency_key": acceptanceIdempotencyKey(judgmentID, cur.Version+1), "engagement": engagementID.String(), "capability": string(updated.Capability), "state": string(updated.State), acceptanceEvidenceKey: sealed.ID.String()},
 		At:       s.clock.Now(),
 	}
-	saved, err := s.store.SetAcceptedStateWithAudit(ctx, engagementID, judgmentID, updated.EvidenceScore, updated.State, expectedVersion, entry)
+	saved, err := s.store.SetAcceptedStateWithAudit(ctx, engagementID, judgmentID, updated.EvidenceScore, updated.State, cur.Version, entry)
 	if err != nil {
 		return judgment.Judgment{}, fmt.Errorf("apply judgment acceptance: %w", err)
 	}
@@ -351,34 +348,25 @@ func (s *Service) Accept(ctx context.Context, by string, engagementID, judgmentI
 	return saved, nil
 }
 
-// resumeAcceptance handles a retry of an acceptance that already committed: the judgment is
-// confirmed exactly one version past the caller's expected version and still has a pending
-// acceptance audit entry. The same reviewer gets the committed judgment back once the pending
-// entry is delivered, with no second seal and no second transition. A different reviewer gets
-// ErrConflict, because the recorded decision belongs to someone else. ok=false means "not a
-// resumable retry"; the caller continues with the normal path, whose domain checks reject a
-// judgment that is no longer proposed.
-func (s *Service) resumeAcceptance(ctx context.Context, by string, cur judgment.Judgment, expectedVersion int) (judgment.Judgment, bool, error) {
-	if cur.State != judgment.StateConfirmed || cur.Capability.Gated() || cur.Version != expectedVersion+1 {
-		return judgment.Judgment{}, false, nil
+// The outbox retains the reviewer and seal even after reconciliation acknowledges delivery.
+func (s *Service) resumeAcceptance(ctx context.Context, by string, cur judgment.Judgment) (judgment.Judgment, error) {
+	entry, pending, err := s.store.AcceptanceAudit(ctx, cur.EngagementID, cur.ID, cur.Version)
+	if errors.Is(err, shared.ErrNotFound) {
+		return judgment.Judgment{}, shared.ErrConflict
 	}
-	pending, err := s.store.ListPendingJudgmentAudits(ctx, cur.EngagementID)
 	if err != nil {
-		return judgment.Judgment{}, false, fmt.Errorf("list pending judgment audits: %w", err)
+		return judgment.Judgment{}, fmt.Errorf("load judgment acceptance: %w", err)
 	}
-	for _, item := range pending {
-		if item.Kind != ports.JudgmentAcceptanceAudit || item.JudgmentID != cur.ID || item.Version != cur.Version {
-			continue
-		}
-		if item.Entry.Actor != by {
-			return judgment.Judgment{}, false, fmt.Errorf("judgment %s was accepted by another reviewer: %w", cur.ID, shared.ErrConflict)
-		}
+	if entry.Actor != by || entry.Metadata[acceptanceEvidenceKey] == "" {
+		return judgment.Judgment{}, shared.ErrConflict
+	}
+	if pending {
+		item := ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: cur.ID, EngagementID: cur.EngagementID, Version: cur.Version, Entry: entry}
 		if err := s.deliverAudit(ctx, item); err != nil {
-			return judgment.Judgment{}, false, err
+			return judgment.Judgment{}, err
 		}
-		return cur, true, nil
 	}
-	return judgment.Judgment{}, false, nil
+	return cur, nil
 }
 
 // acceptanceEvidenceKey is the audit metadata key naming the sealed acceptance link that
@@ -427,21 +415,29 @@ func NewGovernanceReconciler(store ports.JudgmentAuditStore, audit ports.Idempot
 
 var _ ports.GovernanceReconciler = (*GovernanceReconciler)(nil)
 
-func (r *GovernanceReconciler) Reconcile(ctx context.Context, engagementID shared.ID) error {
+func (r *GovernanceReconciler) Reconcile(ctx context.Context, engagementID shared.ID) (bool, error) {
 	pending, err := r.store.ListPendingJudgmentAudits(ctx, engagementID)
 	if err != nil {
-		return fmt.Errorf("list pending judgment audits: %w", err)
+		return false, fmt.Errorf("list pending judgment audits: %w", err)
 	}
+	// Preserve proposal and verdict order. An ungated acceptance can fail
+	// independently without delaying another decision or its promotion.
+	var firstFailure error
 	for _, item := range pending {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
-		if err := r.audit.RecordOnce(ctx, item.Entry); err != nil {
-			return fmt.Errorf("deliver judgment %s audit: %w", item.Kind, err)
-		}
-		if err := r.store.AcknowledgeJudgmentAudit(ctx, item.Kind, item.JudgmentID, item.Version); err != nil {
-			return fmt.Errorf("acknowledge judgment %s audit: %w", item.Kind, err)
+		if err := deliverJudgmentAudit(ctx, r.store, r.audit, item); err != nil {
+			if item.Kind != ports.JudgmentAcceptanceAudit || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return false, err
+			}
+			if firstFailure == nil {
+				firstFailure = err
+			}
 		}
 	}
-	return nil
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, firstFailure
 }

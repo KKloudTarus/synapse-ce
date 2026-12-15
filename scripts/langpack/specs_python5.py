@@ -12,7 +12,7 @@ RULES = [
       remediation='Use hashlib.new("sha256") or hashlib.sha256.',
       source="https://cwe.mitre.org/data/definitions/327.html",
       re=r'''hashlib\.new\s*\(\s*["']sha1''', nc='h = hashlib.new("sha1")', c='h = hashlib.new("sha256")'),
-    r(id="python-django-ssl-redirect-off", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A05:2021",
+    r(id="python-django-ssl-redirect-off", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A02:2021",
       title="Django SECURE_SSL_REDIRECT disabled", desc="SECURE_SSL_REDIRECT = False allows plaintext HTTP.",
       rationale="Without an HTTPS redirect, requests can be served (and credentials sent) over plaintext HTTP.",
       remediation="Set SECURE_SSL_REDIRECT = True in production settings.",

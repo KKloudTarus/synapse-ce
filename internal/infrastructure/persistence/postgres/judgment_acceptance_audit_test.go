@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"sync"
 	"testing"
@@ -64,8 +65,9 @@ func proposeNarrativeJudgment(t *testing.T, ctx context.Context, pool *pgxpool.P
 func acceptanceRuntimePool(t *testing.T, ctx context.Context, admin *pgxpool.Pool, dsn string) *pgxpool.Pool {
 	t.Helper()
 	role := "ja_probe_" + randHex(t)
+	password := identityRandomHex(t, 24)
 	for _, stmt := range []string{
-		"CREATE ROLE " + role + " LOGIN PASSWORD 'test-password' NOSUPERUSER NOBYPASSRLS",
+		"CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "' NOSUPERUSER NOBYPASSRLS",
 		"GRANT USAGE ON SCHEMA public TO " + role,
 		"GRANT SELECT, INSERT ON audit_log TO " + role,
 		"GRANT USAGE, SELECT ON SEQUENCE audit_log_id_seq TO " + role,
@@ -79,7 +81,7 @@ func acceptanceRuntimePool(t *testing.T, ctx context.Context, admin *pgxpool.Poo
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.User = role
-	cfg.ConnConfig.Password = "test-password"
+	cfg.ConnConfig.Password = password
 	cfg.MaxConns = 1
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -138,6 +140,7 @@ func TestJudgmentAcceptanceAuditCommitDeliverAcknowledge(t *testing.T) {
 	repo := NewJudgmentRepository(pool)
 	eid, jid := proposeNarrativeJudgment(t, ctx, pool)
 	entry := pgAcceptanceEntry("human:bob", eid, jid)
+	entry.Metadata["evidence_id"] = "ev-" + randHex(t)
 
 	got, err := repo.SetAcceptedStateWithAudit(ctx, eid, jid, 0, judgment.StateConfirmed, 1, entry)
 	if err != nil {
@@ -148,12 +151,41 @@ func TestJudgmentAcceptanceAuditCommitDeliverAcknowledge(t *testing.T) {
 	}
 
 	// A restarted process sees the same obligation.
-	pool2, err := Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("reconnect: %v", err)
+	reconnect := func() *pgxpool.Pool {
+		t.Helper()
+		p, err := Connect(ctx, dsn)
+		if err != nil {
+			t.Fatalf("reconnect: %v", err)
+		}
+		t.Cleanup(p.Close)
+		return p
 	}
-	defer pool2.Close()
+	pool2 := reconnect()
 	repo2 := NewJudgmentRepository(pool2)
+	checkAcceptance := func(r *JudgmentRepository, wantPending bool) {
+		t.Helper()
+		saved, pending, err := r.AcceptanceAudit(ctx, eid, jid, got.Version)
+		if err != nil || pending != wantPending || saved.Actor != entry.Actor || saved.Action != entry.Action ||
+			saved.Target != entry.Target || !saved.At.Equal(entry.At) || !maps.Equal(saved.Metadata, entry.Metadata) {
+			t.Fatalf("AcceptanceAudit = %#v, pending=%v, err=%v, want %#v, pending=%v", saved, pending, err, entry, wantPending)
+		}
+	}
+	checkAcceptance(repo2, true)
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		eid, jid shared.ID
+		version  int
+	}{
+		{"tenant", shared.WithTenant(ctx, "other-tenant"), eid, jid, got.Version},
+		{"engagement", ctx, "other-" + eid, jid, got.Version},
+		{"judgment", ctx, eid, "other-" + jid, got.Version},
+		{"version", ctx, eid, jid, got.Version - 1},
+	} {
+		if _, _, err := repo2.AcceptanceAudit(tc.ctx, tc.eid, tc.jid, tc.version); !errors.Is(err, shared.ErrNotFound) {
+			t.Fatalf("AcceptanceAudit with wrong %s = %v, want ErrNotFound", tc.name, err)
+		}
+	}
 	pending := pendingAcceptances(t, ctx, repo2, eid)
 	if len(pending) != 1 {
 		t.Fatalf("pending acceptances after restart = %d, want 1", len(pending))
@@ -193,6 +225,10 @@ func TestJudgmentAcceptanceAuditCommitDeliverAcknowledge(t *testing.T) {
 	}
 	if n := len(pendingAcceptances(t, ctx, repo2, eid)); n != 0 {
 		t.Fatalf("pending after ack = %d, want 0", n)
+	}
+	checkAcceptance(NewJudgmentRepository(reconnect()), false)
+	if _, err := repo2.SetAcceptedStateWithAudit(ctx, eid, jid, 0, judgment.StateConfirmed, 2, pgAcceptanceEntry("human:carol", eid, jid)); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("accepted a confirmed judgment: %v", err)
 	}
 }
 
@@ -267,6 +303,9 @@ func TestJudgmentAcceptanceAuditRollsBackWithoutObligation(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO judgment_verdict_audit_status (tenant_id, judgment_id, version, engagement_id, actor, action, target, metadata, occurred_at) VALUES ($1,$2,2,$3,'human:mallory','judgment.verdict',$2,'{}',now())`,
 			shared.DefaultTenant.String(), jid.String(), eid.String()); err != nil {
 			t.Fatalf("seed conflicting outbox row: %v", err)
+		}
+		if _, _, err := repo.AcceptanceAudit(ctx, eid, jid, 2); !errors.Is(err, shared.ErrNotFound) {
+			t.Fatalf("AcceptanceAudit for verdict = %v, want ErrNotFound", err)
 		}
 		if _, err := repo.SetAcceptedStateWithAudit(ctx, eid, jid, 0, judgment.StateConfirmed, 1, pgAcceptanceEntry("human:bob", eid, jid)); err == nil {
 			t.Fatal("acceptance committed although its obligation could not be written")

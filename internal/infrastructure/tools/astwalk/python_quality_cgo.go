@@ -3,6 +3,8 @@
 package astwalk
 
 import (
+	"math"
+	"math/big"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -491,10 +493,87 @@ func canonicalLiteralKey(s string) (string, bool) {
 		// common quoted literals only; extend with a Python literal evaluator when escape-equivalent keys matter.
 		return "string:" + s[1:len(s)-1], true
 	}
-	if n, err := strconv.ParseFloat(strings.ReplaceAll(s, "_", ""), 64); err == nil {
-		return "number:" + strconv.FormatFloat(n, 'g', -1, 64), true
+	if v, ok := pythonNumberKey(s); ok {
+		return "number:" + v, true
 	}
 	return "", false
+}
+
+var (
+	pythonDecimalIntRE  = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
+	pythonPrefixedIntRE = map[byte]*regexp.Regexp{
+		'x': regexp.MustCompile(`^(?:_?[0-9a-fA-F])+$`),
+		'o': regexp.MustCompile(`^(?:_?[0-7])+$`),
+		'b': regexp.MustCompile(`^(?:_?[01])+$`),
+	}
+	pythonIntBase = map[byte]int{'x': 16, 'o': 8, 'b': 2}
+	pythonFloatRE = regexp.MustCompile(`^(?:[0-9](?:_?[0-9])*)?(?:\.(?:[0-9](?:_?[0-9])*)?)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?$`)
+)
+
+// isPythonFloatLiteral reports a Python float literal: a point or an exponent, and a digit in the
+// mantissa. A bare digit string is an int literal or a syntax error (010), never a float.
+func isPythonFloatLiteral(s string) bool {
+	if !pythonFloatRE.MatchString(s) || !strings.ContainsAny(s, ".eE") {
+		return false
+	}
+	mantissa, _, _ := strings.Cut(strings.ToLower(s), "e")
+	return strings.ContainsAny(mantissa, "0123456789")
+}
+
+// pythonNumberKey returns the exact value of a supported Python int or float literal (with an optional
+// unary sign) as a canonical string, so keys that Python treats as equal, such as 0x10, 0o20, 1_6, 16
+// and 16.0, share one key. Integers are compared as arbitrary-precision values, never through float64,
+// so adjacent integers above 2**53 stay distinct. Anything else, including names like inf, is unsupported.
+func pythonNumberKey(s string) (string, bool) {
+	neg := false
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
+	var n *big.Int
+	if i, ok := pythonIntLiteral(s); ok {
+		n = i
+	} else if isPythonFloatLiteral(s) {
+		f, err := strconv.ParseFloat(strings.ReplaceAll(s, "_", ""), 64)
+		if err != nil || math.IsInf(f, 0) {
+			return "", false
+		}
+		if f != math.Trunc(f) {
+			if neg {
+				f = -f
+			}
+			return strconv.FormatFloat(f, 'g', -1, 64), true
+		}
+		n, _ = new(big.Float).SetFloat64(f).Int(nil)
+	} else {
+		return "", false
+	}
+	if neg {
+		n.Neg(n)
+	}
+	return n.String(), true
+}
+
+// pythonIntLiteral parses a Python 3 integer literal: decimal without a leading zero (except zero
+// itself), or a 0x/0o/0b prefix in either case, with single underscores between digits.
+func pythonIntLiteral(s string) (*big.Int, bool) {
+	if len(s) > 2 && s[0] == '0' {
+		p := s[1] | 0x20 // lower-case the prefix letter
+		if re, ok := pythonPrefixedIntRE[p]; ok {
+			if !re.MatchString(s[2:]) {
+				return nil, false
+			}
+			return new(big.Int).SetString(strings.ReplaceAll(s[2:], "_", ""), pythonIntBase[p])
+		}
+	}
+	if !pythonDecimalIntRE.MatchString(s) {
+		return nil, false
+	}
+	digits := strings.ReplaceAll(s, "_", "")
+	if len(digits) > 1 && digits[0] == '0' && strings.Trim(digits, "0") != "" {
+		return nil, false // 010 is a syntax error in Python 3
+	}
+	return new(big.Int).SetString(digits, 10)
 }
 
 func directOpen(n *sitter.Node, src []byte) bool {

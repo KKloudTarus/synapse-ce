@@ -165,7 +165,7 @@ func (r *JudgmentRepository) setScoreState(ctx context.Context, engagementID, id
 	return out, err
 }
 
-// classifyJudgmentMiss distinguishes ErrConflict (the judgment exists but its version moved)
+// classifyJudgmentMiss distinguishes ErrConflict (the judgment exists but its version or state differs)
 // from ErrNotFound. Runs inside the caller's transaction.
 func classifyJudgmentMiss(ctx context.Context, tx pgx.Tx, engagementID, id shared.ID) error {
 	var exists bool
@@ -293,7 +293,9 @@ func (r *JudgmentRepository) SetAcceptedStateWithAudit(ctx context.Context, enga
 		return out, fmt.Errorf("marshal acceptance audit metadata: %w", err)
 	}
 	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
-		out, err = scanJudgment(tx.QueryRow(ctx, `UPDATE judgments SET evidence_score=$1, state=$2, version=version+1, updated_at=now() WHERE id=$3 AND engagement_id=$4 AND version=$5 RETURNING `+judgmentCols, score, string(state), id.String(), engagementID.String(), expectedVersion))
+		out, err = scanJudgment(tx.QueryRow(ctx, `UPDATE judgments SET evidence_score=$1, state=$2, version=version+1, updated_at=now()
+			WHERE id=$3 AND engagement_id=$4 AND version=$5 AND state=$6 RETURNING `+judgmentCols,
+			score, string(state), id.String(), engagementID.String(), expectedVersion, string(judgment.StateProposed)))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return classifyJudgmentMiss(ctx, tx, engagementID, id)
 		}
@@ -307,6 +309,25 @@ func (r *JudgmentRepository) SetAcceptedStateWithAudit(ctx context.Context, enga
 		return nil
 	})
 	return out, err
+}
+
+// AcceptanceAudit returns the original human acceptance even after its delivery is acknowledged.
+func (r *JudgmentRepository) AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (entry ports.AuditEntry, pending bool, err error) {
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		scanErr := tx.QueryRow(ctx, `SELECT actor, action, target, metadata, occurred_at, completed_at IS NULL
+			FROM judgment_verdict_audit_status
+			WHERE tenant_id=synapse_current_tenant() AND engagement_id=$1 AND judgment_id=$2 AND version=$3 AND action=$4`,
+			engagementID.String(), id.String(), version, ports.JudgmentAcceptedAction).
+			Scan(&entry.Actor, &entry.Action, &entry.Target, &entry.Metadata, &entry.At, &pending)
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if scanErr != nil {
+			return fmt.Errorf("get judgment acceptance audit: %w", scanErr)
+		}
+		return nil
+	})
+	return entry, pending, err
 }
 
 func (r *JudgmentRepository) ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) (out []ports.PendingJudgmentAudit, err error) {

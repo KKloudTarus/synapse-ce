@@ -11,14 +11,12 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// JudgmentStore is the in-memory judgment repository (dev/tests). It mirrors the Postgres adapter
-// to come: SetScoreState is the ONLY score/state mover and is guarded by optimistic concurrency
-// (expectedVersion → shared.ErrConflict on mismatch), the same discipline as the finding repo's
-// SetEvidenceScore. The score mover is deliberately not exposed on a broad read port.
+// JudgmentStore keeps judgment transitions and audit obligations under the same lock.
 type JudgmentStore struct {
 	mu           sync.Mutex
 	byEng        map[shared.ID][]judgment.Judgment
 	pendingAudit map[judgmentAuditKey]ports.PendingJudgmentAudit
+	accepted     map[judgmentAuditKey]ports.PendingJudgmentAudit
 }
 
 type judgmentAuditKey struct {
@@ -29,7 +27,7 @@ type judgmentAuditKey struct {
 
 // NewJudgmentStore returns an empty in-memory judgment store.
 func NewJudgmentStore() *JudgmentStore {
-	return &JudgmentStore{byEng: map[shared.ID][]judgment.Judgment{}, pendingAudit: map[judgmentAuditKey]ports.PendingJudgmentAudit{}}
+	return &JudgmentStore{byEng: map[shared.ID][]judgment.Judgment{}, pendingAudit: map[judgmentAuditKey]ports.PendingJudgmentAudit{}, accepted: map[judgmentAuditKey]ports.PendingJudgmentAudit{}}
 }
 
 var (
@@ -184,8 +182,8 @@ func (s *JudgmentStore) SetAcceptedStateWithAudit(ctx context.Context, engagemen
 		if list[i].ID != id {
 			continue
 		}
-		if list[i].Version != expectedVersion {
-			return judgment.Judgment{}, fmt.Errorf("%w: judgment %s version %d != expected %d", shared.ErrConflict, id, list[i].Version, expectedVersion)
+		if list[i].State != judgment.StateProposed || list[i].Version != expectedVersion {
+			return judgment.Judgment{}, shared.ErrConflict
 		}
 		list[i].EvidenceScore, list[i].State = score, state
 		list[i].Version++
@@ -195,6 +193,27 @@ func (s *JudgmentStore) SetAcceptedStateWithAudit(ctx context.Context, engagemen
 		return list[i], nil
 	}
 	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+}
+
+func (s *JudgmentStore) AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (ports.AuditEntry, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.AuditEntry{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := judgmentAuditKey{kind: ports.JudgmentAcceptanceAudit, judgmentID: id, version: version}
+	item, pending := s.pendingAudit[key]
+	if !pending {
+		var ok bool
+		item, ok = s.accepted[key]
+		if !ok {
+			return ports.AuditEntry{}, false, shared.ErrNotFound
+		}
+	}
+	if item.EngagementID != engagementID {
+		return ports.AuditEntry{}, false, shared.ErrNotFound
+	}
+	return cloneAuditEntry(item.Entry), pending, nil
 }
 
 func (s *JudgmentStore) ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]ports.PendingJudgmentAudit, error) {
@@ -222,6 +241,9 @@ func (s *JudgmentStore) AcknowledgeJudgmentAudit(ctx context.Context, kind ports
 	key := judgmentAuditKey{kind: kind, judgmentID: judgmentID, version: version}
 	if _, ok := s.pendingAudit[key]; !ok {
 		return nil
+	}
+	if kind == ports.JudgmentAcceptanceAudit {
+		s.accepted[key] = s.pendingAudit[key]
 	}
 	delete(s.pendingAudit, key)
 	return nil
