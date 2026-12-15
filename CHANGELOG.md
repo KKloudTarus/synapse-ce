@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
+  `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default
+  `SYNAPSE_AUP_FILE` and `SYNAPSE_AUDIT_FILE` are relative (`data/...`), resolved under `/data`, and
+  the first AUP acceptance returned 500 with `mkdir data: permission denied`. The target now runs from
+  `/home/synapse`, like the `control` and `production` targets. The `api` target already started in
+  `/home/nonroot` through its distroless base and now states that `WORKDIR` explicitly. Deployments
+  that set absolute paths are unaffected.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
