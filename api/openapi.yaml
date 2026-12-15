@@ -3526,9 +3526,12 @@ paths:
         Records the reviewer's decision. Approval resumes the exact pending action; a response awaiting
         independent post-condition verification remains pending and returns 202. The reviewer is the
         authenticated principal, never a request field. An approval that reaches dispatch while the
-        tenant's response halt is persisted answers 409 (code conflict, not retryable): the action is
-        cancelled with no execution attempt, and repeating the approval also answers 409. A storage
-        failure while recording that cancellation answers 500, never the halt conflict.
+        tenant's response halt is persisted answers 409 (code conflict, not retryable), and repeating
+        the approval also answers 409. The outcome depends on what was pending. For a pending action,
+        the action is cancelled with no execution attempt; a storage failure while recording that
+        cancellation answers 500, never the halt conflict. For a pending reversal of an applied
+        action, no rollback attempt is journaled and the action stays applied, as on the revert
+        route; it is not cancelled.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseDecisionRequest'}}}

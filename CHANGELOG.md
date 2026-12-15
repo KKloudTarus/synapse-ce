@@ -48,8 +48,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   execution attempt but answered HTTP 500, so the operator could not tell a halt from a server fault.
   The apply, decide and revert routes now answer 409 with code `conflict` that names the halt, only
   after the cancellation is stored. A storage failure while recording it, or a stored state other than
-  cancelled, still answers 500. A reversal blocked the same way journals no rollback attempt and keeps
-  the action applied. The response console keeps the server's explanation on screen and reloads the
+  cancelled, still answers 500. A reversal blocked the same way, on the revert route or approved
+  through decide, journals no rollback attempt and keeps the action applied. The response console keeps the server's explanation on screen and reloads the
   action into its stored state. After a decision, a reversal or a conflict, the row offers no control
   until a read that started after the change completes; a pending or failed read keeps it inactive.
 
