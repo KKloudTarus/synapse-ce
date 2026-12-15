@@ -84,7 +84,10 @@ ARG KUSTOMIZE_VERSION=v5.8.3
 ARG KUSTOMIZE_SHA256_AMD64=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
 ARG KUSTOMIZE_SHA256_ARM64=9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
-RUN set -eu; arch="${TARGETARCH:-amd64}"; \
+# The architecture comes from this stage's own platform, never from a default: a builder without
+# automatic platform arguments would otherwise verify and install amd64 binaries on an arm64 image.
+COPY deploy/iac-render-arch.sh /usr/local/bin/iac-render-arch
+RUN set -eu; arch="$(sh /usr/local/bin/iac-render-arch)"; \
     case "$arch" in \
       amd64) helm_sum="$HELM_SHA256_AMD64"; kustomize_sum="$KUSTOMIZE_SHA256_AMD64" ;; \
       arm64) helm_sum="$HELM_SHA256_ARM64"; kustomize_sum="$KUSTOMIZE_SHA256_ARM64" ;; \

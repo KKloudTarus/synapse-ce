@@ -1,13 +1,17 @@
 package deploy
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 // fullHelpers is what the `full` image must carry so `synapse-cli scan` inside it can run the
-// code-quality and IaC engines without host-mounted helpers (#1921): the tree-sitter AST helper, and the
+// code-quality and IaC engines without host-mounted helpers: the tree-sitter AST helper, and the
 // Helm and Kustomize renderers for charts and overlays. Each entry names the stage that produces the
 // binary and the path the image installs it at.
 var fullHelpers = []struct {
@@ -161,5 +165,87 @@ func TestDebianRelease(t *testing.T) {
 		if got := debianRelease(tc.base); got != tc.want {
 			t.Errorf("debianRelease(%q) = %q, want %q", tc.base, got, tc.want)
 		}
+	}
+}
+
+// TestIACRenderTakesArchFromTheStage pins that iac-render picks the download architecture with
+// iac-render-arch.sh, copied into the stage, and never falls back to a default such as
+// ${TARGETARCH:-amd64}, which installs amd64 binaries on an arm64 image when the builder supplies no
+// platform arguments.
+func TestIACRenderTakesArchFromTheStage(t *testing.T) {
+	stage, ok := parseStages(t, "Dockerfile")["iac-render"]
+	if !ok {
+		t.Fatal("deploy/Dockerfile has no iac-render stage")
+	}
+	copied, selects := false, false
+	for _, instruction := range stage.instructions {
+		if strings.Contains(instruction, "TARGETARCH:-") {
+			t.Errorf("iac-render defaults TARGETARCH: %q", instruction)
+		}
+		if strings.HasPrefix(instruction, "COPY ") && strings.Contains(instruction, "deploy/iac-render-arch.sh /usr/local/bin/iac-render-arch") {
+			copied = true
+		}
+		if strings.HasPrefix(instruction, "RUN ") && strings.Contains(instruction, `arch="$(sh /usr/local/bin/iac-render-arch)"`) {
+			selects = true
+		}
+	}
+	if !copied || !selects {
+		t.Errorf("iac-render must copy and run iac-render-arch.sh to choose the architecture (copied=%v, run=%v)", copied, selects)
+	}
+}
+
+// TestIACRenderArchSelection runs iac-render-arch.sh against a stub dpkg for an absent, matching and
+// mismatching TARGETARCH, and for an architecture without pinned checksums.
+func TestIACRenderArchSelection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("iac-render-arch.sh is a POSIX sh script for the Linux build stage")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh on PATH")
+	}
+	script, err := filepath.Abs("iac-render-arch.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := t.TempDir()
+	dpkg := "#!/bin/sh\n[ \"$1\" = --print-architecture ] || exit 2\nprintf '%s\\n' \"$STUB_DPKG_ARCH\"\n"
+	if err := os.WriteFile(filepath.Join(stub, "dpkg"), []byte(dpkg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, stage, target string
+		targetSet           bool
+		want                string // "" means the script must fail
+	}{
+		{name: "absent TARGETARCH on an arm64 stage", stage: "arm64", want: "arm64"},
+		{name: "absent TARGETARCH on an amd64 stage", stage: "amd64", want: "amd64"},
+		{name: "empty TARGETARCH on an arm64 stage", stage: "arm64", targetSet: true, want: "arm64"},
+		{name: "explicit amd64", stage: "amd64", target: "amd64", targetSet: true, want: "amd64"},
+		{name: "explicit arm64", stage: "arm64", target: "arm64", targetSet: true, want: "arm64"},
+		{name: "TARGETARCH disagrees with the stage", stage: "arm64", target: "amd64", targetSet: true},
+		{name: "no pinned checksum", stage: "riscv64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(sh, script)
+			env := []string{"PATH=" + stub + string(os.PathListSeparator) + os.Getenv("PATH"), "STUB_DPKG_ARCH=" + tc.stage}
+			if tc.targetSet {
+				env = append(env, "TARGETARCH="+tc.target)
+			}
+			cmd.Env = env
+			out, err := cmd.Output()
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("selected %q, want a build failure", strings.TrimSpace(string(out)))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("selection failed: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != tc.want {
+				t.Fatalf("selected %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

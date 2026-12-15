@@ -149,9 +149,14 @@ inside it needs no host-mounted binaries:
 `synapse-ast` is cgo-linked, so the `full` image builds it in its own bookworm stage
 (`ast-build-full`) against the glibc it runs on. The `production` image keeps its separate trixie
 build. Helm and Kustomize come from the `iac-render` stage, which downloads the release archives for
-the target architecture (amd64 or arm64) and checks each against its published SHA-256 before
-unpacking it. A mismatch fails the build. `deploy/full_image_test.go` fails when a helper is
-missing, unpinned, unverified or built for a different Debian release.
+the stage's own architecture and checks each against its published SHA-256 before unpacking it. A
+mismatch fails the build. `deploy/iac-render-arch.sh` reads that architecture from the stage
+(`dpkg --print-architecture`), which runs on the same target platform as the `full` image, so a
+builder that supplies no `TARGETARCH` still gets binaries for the CPU the image runs on. When
+`TARGETARCH` is set it must match, and any architecture other than amd64 or arm64 fails the build
+because no checksum is pinned for it. `deploy/full_image_test.go` fails when a helper is missing,
+unpinned, unverified or built for a different Debian release, and runs the architecture selection for
+an absent, matching and mismatching `TARGETARCH`.
 
 Which engine uses the helpers depends on how the scan runs:
 

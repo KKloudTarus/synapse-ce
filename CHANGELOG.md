@@ -49,7 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the binaries from the host. The `full` target now carries `synapse-ast` built against bookworm's glibc
   (the trixie build the production image uses does not start on bookworm), Helm v4.3.3 and Kustomize
   v5.8.3, each archive checked against its published SHA-256 for amd64 and arm64, and sets
-  `SYNAPSE_AST_BIN`. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
+  `SYNAPSE_AST_BIN`. The download architecture is read from the build stage's own platform, so a
+  builder without `TARGETARCH` cannot install amd64 binaries on an arm64 image, and a `TARGETARCH`
+  that disagrees with the stage fails the build. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
   off and says so per input. The production target is unchanged.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
