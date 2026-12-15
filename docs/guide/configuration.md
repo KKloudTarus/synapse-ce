@@ -13,11 +13,14 @@ Conventions: an empty value means unset, so the built-in default applies. Boolea
 `1/0/true/false`. Durations use Go syntax such as `30s`, `10m`, `1h`. Sizes are byte counts.
 Surrounding whitespace is ignored.
 
-Every binary checks the syntax of its boolean, duration and integer settings at startup. A value that
-does not parse, such as `2d` for a duration or `yes` for a boolean, stops the process with an error
-that names each such variable and the syntax it accepts. The error never repeats the value. Earlier
-releases ignored such a value and ran on the default. Range checks, such as a minimum interval, stay
-with the setting that needs them.
+Every binary that reads its settings through the shared configuration loader (`config.Load`) checks
+the syntax of those boolean, duration and integer settings at startup, before any other startup check.
+A value that does not parse, such as `2d` for a duration or `yes` for a boolean, stops the process with
+an error that names each such variable and the syntax it accepts. The error never repeats the value.
+Earlier releases ignored such a value and ran on the default. Range checks, such as a minimum interval,
+stay with the setting that needs them. A few agent settings are read outside that loader and keep the
+old behaviour: for example `synapse-cluster-agent` still uses its default for a malformed
+`SYNAPSE_CLUSTER_RESYNC`.
 
 ## Reading the enabled set back
 

@@ -29,7 +29,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and `synapse-fptriage-eval` now exit 1 at startup, and `synapse-cli scan` and `sync-advisories` exit
   2, with one error that names every malformed variable and the syntax it accepts. The error never
   repeats the value. Unset, empty and blank values still mean the default, surrounding whitespace is
-  ignored, and range checks are unchanged. Upgrade step: before deploying, check that every boolean,
+  ignored, and range checks are unchanged. Settings an agent reads outside the shared configuration
+  loader, such as `SYNAPSE_CLUSTER_RESYNC` in `synapse-cluster-agent`, keep their old fallback. Upgrade
+  step: before deploying, check that every boolean,
   duration and integer `SYNAPSE_*` variable parses; a deployment that started before with a typo now
   refuses to start until the value is fixed or removed. See
   [Configuration](docs/guide/configuration.md).
