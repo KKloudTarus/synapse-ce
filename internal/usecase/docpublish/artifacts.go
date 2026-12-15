@@ -428,7 +428,7 @@ func (b *ArtifactBuilder) closureEvidence(ctx context.Context, tenant, cycleID, 
 		if err != nil {
 			return "", nil, fmt.Errorf("read closure assessment evidence: %w", err)
 		}
-		if insight.EvidenceCount > 0 && !insight.EvidenceIntact {
+		if insight.EvidenceBlocksPublication() {
 			return "", nil, fmt.Errorf("%w: evidence chain verification failed – document blocked", shared.ErrValidation)
 		}
 		head := strings.TrimSpace(insight.EvidenceHead)
@@ -516,7 +516,7 @@ func (b *ArtifactBuilder) projectQualityEvidence(ctx context.Context, tenant, pr
 	if err != nil {
 		return "", fmt.Errorf("read project quality evidence: %w", err)
 	}
-	if insight.EvidenceCount > 0 && !insight.EvidenceIntact {
+	if insight.EvidenceBlocksPublication() {
 		return "", fmt.Errorf("%w: evidence chain verification failed – document blocked", shared.ErrValidation)
 	}
 	head := strings.TrimSpace(insight.EvidenceHead)

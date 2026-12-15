@@ -245,11 +245,11 @@ synapse-cli scan <path|image-ref> [flags]
 
 | Flag | Description |
 | --- | --- |
-| `--mode full\|vulnerabilities\|licenses` | What to scan. Default is full. |
+| `--mode full\|vulnerabilities\|licenses` | What to scan. Default is full. `licenses` matches no vulnerability, so it needs no detection source or advisory database, `--offline` included. |
 | `--fail-on critical\|high\|medium\|low\|info` | Exit non-zero if a finding at or above this severity is present. Default is high. |
 | `--require-complete` | After the report is written, exit non-zero unless every required scan engine completed with complete coverage. This is opt-in; it does not change the existing finding-severity gate. |
 | `--image` | Treat the argument as a container image reference, pulled daemonlessly in-process, instead of a local path. |
-| `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, the scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
+| `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
 | `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). |
@@ -413,9 +413,8 @@ them, and an inventory that missed a path is never cached. A directory an engine
 is not read and not reported: SAST, secret scanning, IaC and code quality skip `dist`, and the
 inventory skips `node_modules`. A target that cannot be read at all still fails with exit code 3.
 
-`quality`, `rating` and `gate` report no coverage, so they still exit 3 when code analysis, or
-for `rating` and `gate` the SAST analyzer, cannot read part of the tree, and the error names the
-paths.
+`quality`, `rating` and `gate` exit 3 and name the affected paths when code analysis cannot read
+part of the tree. The same rule applies to the SAST analyzer for `rating` and `gate`.
 
 ## False-positive gate
 
@@ -932,9 +931,8 @@ synapse-cli coverage coverage.info --fail-below 80
 
 ### Code-health commands
 
-These commands run the same analyzers the gate composes, but each reports one dimension on its own. None
-of them needs a database or a server; all are safe in CI. Complexity and structural analysis use the
-`synapse-ast` sidecar, and degrade to Go-only counts when it is unavailable rather than failing.
+These commands run locally without a database or server. Structural checks, complexity
+measurements and bug checks use the `synapse-ast` helper.
 
 ```
 synapse-cli inventory <path>
@@ -954,6 +952,16 @@ synapse-cli rating <path> [--json] [--fail-below GRADE]
 
 `--top N` limits how many entries are printed. `quality --sarif` writes a SARIF report, and
 `quality --include-test-smells` adds test-code smells that are otherwise suppressed.
+
+`quality` lists each requested AST check as `completed`, `unavailable` or `failed`.
+In SARIF, read `runs[0].properties["synapse.astCoverage"]` for the same dimensions,
+statuses and optional reasons. A completed check can have zero findings. A missing
+helper or unavailable backend leaves independent results intact. Coverage notices
+do not count toward `--fail-on`.
+
+If a check fails to execute, the CLI writes the available results and exits 3.
+Otherwise it writes the report before applying the severity gate, which exits 1
+when a finding meets the threshold.
 
 ```bash
 # gate a build on complexity and duplication without a server
