@@ -24,11 +24,11 @@ import (
 // The child half of TestDASTRunOutcomeSurvivesProcessRestart reads these. The runtime DSN carries the
 // fixture's per-process random role password, so it is passed through the child's environment only.
 const (
-	restartChildEnv  = "SYNAPSE_DAST2010_CHILD"
-	restartDSNEnv    = "SYNAPSE_DAST2010_RUNTIME_DSN"
-	restartTenantEnv = "SYNAPSE_DAST2010_TENANT"
-	restartRunsEnv   = "SYNAPSE_DAST2010_RUNS"
-	restartOutEnv    = "SYNAPSE_DAST2010_OUT"
+	restartChildEnv  = "SYNAPSE_DAST_RESTART_FIXTURE_CHILD"
+	restartDSNEnv    = "SYNAPSE_DAST_RESTART_FIXTURE_RUNTIME_DSN"
+	restartTenantEnv = "SYNAPSE_DAST_RESTART_FIXTURE_TENANT"
+	restartRunsEnv   = "SYNAPSE_DAST_RESTART_FIXTURE_RUNS"
+	restartOutEnv    = "SYNAPSE_DAST_RESTART_FIXTURE_OUT"
 )
 
 type restartClock struct{}
