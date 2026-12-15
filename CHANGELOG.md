@@ -43,6 +43,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **JVM reachability keeps overloads apart and says what its root and match are worth (#2001).** The
+  bytecode analyzer matched an affected method by owner and name only, so a subject naming
+  `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
+  and the witness path printed every overload the same way. A subject that carries a JVM descriptor now
+  matches only the method with that descriptor, and every frame of the path shows its descriptor. A
+  subject without a descriptor, with a source-style parameter list such as `(String)`, or with a
+  descriptor the artifact does not declare still matches by name, and the path labels that identity as
+  approximate. The first frame names its root category: a static `main(String[])` is an application
+  entry, while any other application method is an assumed entry that supports the path only if
+  something outside calls it. The chosen witness no longer depends on class or archive order.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
