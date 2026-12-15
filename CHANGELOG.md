@@ -49,7 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   immutable pending audit entry, keyed by the committed version, now commit in one transaction in
   the Postgres and in-memory stores. The governance reconciler delivers a pending acceptance exactly
   once through the idempotent audit log, and a retry by the same reviewer completes delivery
-  without a second transition. A different reviewer gets a conflict. No migration: acceptances
+  without a second transition. A different reviewer gets a conflict. The pending entry and the
+  delivered `judgment.accepted` event carry `evidence_id`, the sealed acceptance link of the
+  attempt that committed, so a seal from a rolled-back attempt is never named. No migration: acceptances
   reuse the judgment transition outbox from migration 0087 under the `judgment.accepted` action.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

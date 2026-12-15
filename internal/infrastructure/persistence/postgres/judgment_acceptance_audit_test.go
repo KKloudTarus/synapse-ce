@@ -196,6 +196,65 @@ func TestJudgmentAcceptanceAuditCommitDeliverAcknowledge(t *testing.T) {
 	}
 }
 
+// A rolled-back attempt names one seal, the committing retry names another. After a
+// restart the pending obligation and the delivered audit row carry the retry's evidence
+// id, and the rolled-back seal appears nowhere.
+func TestJudgmentAcceptanceAuditDeliversTheWinningEvidenceAfterRestart(t *testing.T) {
+	ctx, dsn, pool := acceptanceFixture(t)
+	repo := NewJudgmentRepository(pool)
+	eid, jid := proposeNarrativeJudgment(t, ctx, pool)
+	lost := "ev-lost-" + randHex(t)
+	winner := "ev-winner-" + randHex(t)
+
+	// First attempt fails and writes nothing (the store refuses its entry), the way a
+	// rolled-back attempt leaves no state and no obligation behind.
+	first := pgAcceptanceEntry("human:bob", eid, jid)
+	first.Metadata["evidence_id"] = lost
+	first.Action = "judgment.verdict"
+	if _, err := repo.SetAcceptedStateWithAudit(ctx, eid, jid, 0, judgment.StateConfirmed, 1, first); err == nil {
+		t.Fatal("first attempt committed")
+	}
+	if stored := storedJudgment(t, ctx, repo, eid); stored.Version != 1 || stored.State != judgment.StateProposed {
+		t.Fatalf("rolled-back attempt moved the judgment: %#v", stored)
+	}
+
+	// Retry by the same reviewer with its own seal commits.
+	retry := pgAcceptanceEntry("human:bob", eid, jid)
+	retry.Metadata["evidence_id"] = winner
+	if _, err := repo.SetAcceptedStateWithAudit(ctx, eid, jid, 0, judgment.StateConfirmed, 1, retry); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+
+	// Restart: a new pool reads the obligation.
+	pool2, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	defer pool2.Close()
+	repo2 := NewJudgmentRepository(pool2)
+	pending := pendingAcceptances(t, ctx, repo2, eid)
+	if len(pending) != 1 || pending[0].Entry.Metadata["evidence_id"] != winner {
+		t.Fatalf("pending after restart = %#v, want one obligation naming %s", pending, winner)
+	}
+
+	audit := NewAuditLog(acceptanceRuntimePool(t, ctx, pool, dsn))
+	if err := audit.RecordOnce(ctx, pending[0].Entry); err != nil {
+		t.Fatalf("RecordOnce: %v", err)
+	}
+	var delivered string
+	if err := pool2.QueryRow(ctx, `SELECT metadata->>'evidence_id' FROM audit_log WHERE action=$1 AND idempotency_key=$2`,
+		ports.JudgmentAcceptedAction, retry.Metadata["idempotency_key"]).Scan(&delivered); err != nil {
+		t.Fatalf("read delivered audit row: %v", err)
+	}
+	if delivered != winner {
+		t.Fatalf("delivered audit row names evidence %q, want %q", delivered, winner)
+	}
+	var lostRows int
+	if err := pool2.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE metadata->>'evidence_id'=$1`, lost).Scan(&lostRows); err != nil || lostRows != 0 {
+		t.Fatalf("audit rows naming the rolled-back seal = %d err=%v, want 0", lostRows, err)
+	}
+}
+
 // If the obligation cannot be written, the state change rolls back with it.
 func TestJudgmentAcceptanceAuditRollsBackWithoutObligation(t *testing.T) {
 	ctx, _, pool := acceptanceFixture(t)

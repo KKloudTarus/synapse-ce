@@ -144,7 +144,9 @@ func (f *fakeStore) AcknowledgeJudgmentAudit(_ context.Context, kind ports.Judgm
 
 type fakeSealer struct {
 	kinds []string
-	err   error
+	// ids holds the evidence id returned for each seal, in the same order as kinds.
+	ids []shared.ID
+	err error
 }
 
 func (f *fakeSealer) Seal(_ context.Context, _ shared.ID, kind string, _ []byte, _ string) (evidence.Evidence, error) {
@@ -152,7 +154,9 @@ func (f *fakeSealer) Seal(_ context.Context, _ shared.ID, kind string, _ []byte,
 		return evidence.Evidence{}, f.err
 	}
 	f.kinds = append(f.kinds, kind)
-	return evidence.Evidence{}, nil
+	id := shared.ID(fmt.Sprintf("seal-%d", len(f.kinds)))
+	f.ids = append(f.ids, id)
+	return evidence.Evidence{ID: id}, nil
 }
 
 type fakeAudit struct {

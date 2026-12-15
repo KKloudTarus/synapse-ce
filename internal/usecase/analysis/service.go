@@ -302,9 +302,10 @@ func (s *Service) SetPromotionRecorder(r ports.ConfirmedPromotionRecorder) { s.p
 // Order and outcomes:
 //   - The acceptance is sealed into the evidence chain first. A seal failure changes nothing.
 //   - The state transition and its immutable pending audit entry then commit together
-//     (SetAcceptedStateWithAudit). A storage failure here leaves the judgment proposed with no
-//     audit obligation; the caller sees the error and may retry (the earlier seal is an orphan
-//     record of an attempt, the same as a verdict that loses its race).
+//     (SetAcceptedStateWithAudit). The entry names the evidence id of this attempt's seal. A
+//     storage failure here leaves the judgment proposed with no audit obligation; the caller
+//     sees the error and may retry (the earlier seal is an orphan record of an attempt, the
+//     same as a verdict that loses its race, and no committed entry ever names it).
 //   - The audit entry is then delivered with RecordOnce under an idempotency key bound to the
 //     committed version. If delivery fails, the acceptance stays committed with a durable pending
 //     entry and the caller sees the delivery error. The governance reconciler, or a retry of this
@@ -325,12 +326,19 @@ func (s *Service) Accept(ctx context.Context, by string, engagementID, judgmentI
 	if err != nil {
 		return judgment.Judgment{}, fmt.Errorf("marshal judgment acceptance: %w", err)
 	}
-	if _, err := s.evidence.Seal(ctx, engagementID, AcceptedEvidenceKind, payload, by); err != nil {
+	sealed, err := s.evidence.Seal(ctx, engagementID, AcceptedEvidenceKind, payload, by)
+	if err != nil {
 		return judgment.Judgment{}, fmt.Errorf("seal judgment acceptance: %w", err)
 	}
+	if sealed.ID.IsZero() {
+		return judgment.Judgment{}, fmt.Errorf("seal judgment acceptance: sealed link has no evidence id: %w", shared.ErrValidation)
+	}
+	// The pending entry carries the seal of THIS attempt. Only the attempt whose state
+	// transition commits writes an entry, so the delivered event names the winning seal even
+	// when an earlier attempt sealed and then rolled back.
 	entry := ports.AuditEntry{
 		Actor: by, Action: ports.JudgmentAcceptedAction, Target: judgmentID.String(),
-		Metadata: map[string]string{"idempotency_key": acceptanceIdempotencyKey(judgmentID, expectedVersion+1), "engagement": engagementID.String(), "capability": string(updated.Capability), "state": string(updated.State)},
+		Metadata: map[string]string{"idempotency_key": acceptanceIdempotencyKey(judgmentID, expectedVersion+1), "engagement": engagementID.String(), "capability": string(updated.Capability), "state": string(updated.State), acceptanceEvidenceKey: sealed.ID.String()},
 		At:       s.clock.Now(),
 	}
 	saved, err := s.store.SetAcceptedStateWithAudit(ctx, engagementID, judgmentID, updated.EvidenceScore, updated.State, expectedVersion, entry)
@@ -372,6 +380,10 @@ func (s *Service) resumeAcceptance(ctx context.Context, by string, cur judgment.
 	}
 	return judgment.Judgment{}, false, nil
 }
+
+// acceptanceEvidenceKey is the audit metadata key naming the sealed acceptance link that
+// belongs to the committed version.
+const acceptanceEvidenceKey = "evidence_id"
 
 func acceptanceIdempotencyKey(judgmentID shared.ID, version int) string {
 	return ports.JudgmentAcceptedAction + ":" + judgmentID.String() + ":" + strconv.Itoa(version)

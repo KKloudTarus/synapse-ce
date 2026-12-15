@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -26,6 +27,17 @@ func pendingAcceptances(store *fakeStore) []ports.PendingJudgmentAudit {
 	for _, p := range store.pending {
 		if p.Kind == ports.JudgmentAcceptanceAudit {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// acceptanceSealIDs returns the evidence ids of the acceptance seals, oldest first.
+func acceptanceSealIDs(sealer *fakeSealer) []shared.ID {
+	var out []shared.ID
+	for i, k := range sealer.kinds {
+		if k == AcceptedEvidenceKind {
+			out = append(out, sealer.ids[i])
 		}
 	}
 	return out
@@ -128,6 +140,9 @@ func TestAcceptOutcomesAtTheStorageBoundary(t *testing.T) {
 					p.Entry.Metadata["idempotency_key"] != "judgment.accepted:"+j.ID.String()+":2" ||
 					p.Entry.Metadata["engagement"] != "e1" || p.Entry.Metadata["state"] != string(judgment.StateConfirmed) {
 					t.Fatalf("pending acceptance does not identify the recorded decision: %#v", p)
+				}
+				if seals := acceptanceSealIDs(sealer); len(seals) != 1 || p.Entry.Metadata[acceptanceEvidenceKey] != seals[0].String() {
+					t.Fatalf("pending acceptance names evidence %q, want the committed seal %v", p.Entry.Metadata[acceptanceEvidenceKey], seals)
 				}
 			}
 		})
@@ -276,4 +291,121 @@ func TestAcceptKeepsReviewerSeparationAndGating(t *testing.T) {
 	if store.saved[0].State != judgment.StateProposed || store.saved[0].Version != 1 {
 		t.Fatalf("stale acceptance moved the judgment: %#v", store.saved[0])
 	}
+}
+
+// An attempt that seals and then rolls back is followed by a retry that seals again and
+// commits. The durable obligation, and the event delivered after a restart, name the
+// retry's seal and never the rolled-back one.
+func TestAcceptNamesTheWinningSealAcrossRetryAndRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// deliver completes the pending obligation on a service rebuilt over the same
+		// durable store, the way a restarted process would.
+		deliver func(t *testing.T, store *fakeStore, sealer *fakeSealer, audit *fakeAudit, j judgment.Judgment)
+	}{
+		{
+			name: "governance reconciler after restart",
+			deliver: func(t *testing.T, store *fakeStore, _ *fakeSealer, audit *fakeAudit, _ judgment.Judgment) {
+				reconciler, err := NewGovernanceReconciler(store, audit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := reconciler.Reconcile(context.Background(), "e1"); err != nil {
+					t.Fatalf("reconcile: %v", err)
+				}
+			},
+		},
+		{
+			name: "same reviewer retries on a restarted service",
+			deliver: func(t *testing.T, store *fakeStore, sealer *fakeSealer, audit *fakeAudit, j judgment.Judgment) {
+				restarted, err := NewService(store, sealer, audit, fakeClock{}, &fakeIDs{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := restarted.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); err != nil {
+					t.Fatalf("retry after restart: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, sealer, audit := newSvc()
+			j := proposeNarrative(t, svc)
+
+			// First attempt: the seal lands, the transaction rolls back.
+			store.acceptErr = errors.New("database unavailable")
+			if _, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); err == nil {
+				t.Fatal("first Accept must report the rolled-back transaction")
+			}
+			store.acceptErr = nil
+			if n := len(pendingAcceptances(store)); n != 0 {
+				t.Fatalf("rolled-back attempt left %d obligations", n)
+			}
+
+			// Retry: a second seal, the transition commits, delivery is interrupted.
+			audit.fail = true
+			if _, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); err == nil {
+				t.Fatal("retry must report the interrupted delivery")
+			}
+			seals := acceptanceSealIDs(sealer)
+			if len(seals) != 2 || seals[0] == seals[1] {
+				t.Fatalf("acceptance seals = %v, want two distinct seals", seals)
+			}
+			pending := pendingAcceptances(store)
+			if len(pending) != 1 || pending[0].Entry.Metadata[acceptanceEvidenceKey] != seals[1].String() {
+				t.Fatalf("pending obligation = %#v, want it to name the committed seal %s", pending, seals[1])
+			}
+
+			audit.fail = false
+			tc.deliver(t, store, sealer, audit, j)
+
+			events := acceptedEntries(audit)
+			if len(events) != 1 {
+				t.Fatalf("judgment.accepted events = %d, want 1", len(events))
+			}
+			got := events[0].Metadata[acceptanceEvidenceKey]
+			if got != seals[1].String() {
+				t.Fatalf("delivered event names evidence %q, want the committed seal %s (rolled-back seal %s)", got, seals[1], seals[0])
+			}
+			if events[0].Actor != "human:bob" || events[0].Metadata["idempotency_key"] != "judgment.accepted:"+j.ID.String()+":2" {
+				t.Fatalf("delivered event does not match the committed version: %#v", events[0])
+			}
+			if n := len(acceptanceSealIDs(sealer)); n != 2 {
+				t.Fatalf("delivery after restart sealed again: acceptance seals = %d", n)
+			}
+			if n := len(pendingAcceptances(store)); n != 0 {
+				t.Fatalf("pending acceptances after delivery = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// A sealer that returns a link without an id cannot bind the acceptance to its
+// evidence, so nothing commits.
+func TestAcceptRefusesASealWithoutAnEvidenceID(t *testing.T) {
+	store, audit := &fakeStore{}, &fakeAudit{}
+	svc, err := NewService(store, idlessSealer{}, audit, fakeClock{}, &fakeIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := proposeNarrative(t, svc)
+	if _, err := svc.Accept(context.Background(), "human:bob", "e1", j.ID, j.Version); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("Accept with an id-less seal: want ErrValidation, got %v", err)
+	}
+	if stored := store.saved[0]; stored.State != judgment.StateProposed || stored.Version != 1 {
+		t.Fatalf("judgment moved without a bound seal: %s v%d", stored.State, stored.Version)
+	}
+	if n := len(pendingAcceptances(store)); n != 0 {
+		t.Fatalf("pending acceptances = %d, want 0", n)
+	}
+	if n := len(acceptedEntries(audit)); n != 0 {
+		t.Fatalf("judgment.accepted events = %d, want 0", n)
+	}
+}
+
+// idlessSealer seals successfully but returns a link with no id.
+type idlessSealer struct{}
+
+func (idlessSealer) Seal(context.Context, shared.ID, string, []byte, string) (evidence.Evidence, error) {
+	return evidence.Evidence{}, nil
 }
