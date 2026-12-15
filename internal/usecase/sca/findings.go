@@ -594,7 +594,33 @@ func misconfigDescription(mr ports.MisconfigRawFinding) string {
 	if note := misconfigLocationNote(mr.Location); note != "" {
 		out += " " + note
 	}
+	if note := misconfigRenderNote(mr.Rendered); note != "" {
+		out += " " + note
+	}
 	return out
+}
+
+// misconfigRenderNote names the render and the namespace of a finding evaluated on rendered manifests.
+// Rendered resources that differ only in namespace share File:Line, rule and resource label, so without
+// this their expanded records read the same. rendered is "kustomization|namespace", empty for a file
+// scanned as written.
+func misconfigRenderNote(rendered string) string {
+	if rendered == "" {
+		return ""
+	}
+	render, namespace := rendered, ""
+	if i := strings.LastIndex(rendered, "|"); i >= 0 {
+		render, namespace = rendered[:i], rendered[i+1:]
+	}
+	switch {
+	case render != "" && namespace != "":
+		return fmt.Sprintf("Rendered by %s in namespace %s.", render, namespace)
+	case render != "":
+		return fmt.Sprintf("Rendered by %s.", render)
+	case namespace != "":
+		return fmt.Sprintf("Rendered in namespace %s.", namespace)
+	}
+	return ""
 }
 
 // misconfigLocationNote says what File:Line points at when the finding was evaluated on a rendered manifest

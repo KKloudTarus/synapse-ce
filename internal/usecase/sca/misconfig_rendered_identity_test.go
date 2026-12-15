@@ -181,3 +181,44 @@ func TestMisconfigDedupKeyForRenderedFindings(t *testing.T) {
 		t.Errorf("a file scanned as written must keep its key: got %q, want %q", plain[0].DedupKey, want)
 	}
 }
+
+// Rendered resources that differ only in namespace share File:Line, rule and resource label. Their expanded
+// records must still differ, so the description names the render and the namespace. A file scanned as written
+// carries no render note.
+func TestMisconfigDescriptionNamesRenderAndNamespace(t *testing.T) {
+	base := ports.MisconfigRawFinding{
+		File: "base/deployment.yaml", Line: 16, RuleID: "kubernetes-image-no-digest", Resource: "Deployment/web container=web",
+		Description: "image has no digest", Location: ports.MisconfigLocationField,
+	}
+	cases := []struct {
+		name     string
+		rendered string
+		want     string
+	}{
+		{name: "plain file", rendered: "", want: ""},
+		{name: "default namespace", rendered: "dev/kustomization.yaml|default", want: "Rendered by dev/kustomization.yaml in namespace default."},
+		{name: "staging namespace", rendered: "dev/kustomization.yaml|staging", want: "Rendered by dev/kustomization.yaml in namespace staging."},
+		{name: "no namespace part", rendered: "dev/kustomization.yaml", want: "Rendered by dev/kustomization.yaml."},
+	}
+	seen := map[string]string{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mr := base
+			mr.Rendered = tc.rendered
+			got := misconfigDescription(mr)
+			if !strings.HasPrefix(got, "Deployment/web container=web [kubernetes-image-no-digest]. image has no digest") {
+				t.Fatalf("the rule description must lead unchanged, got %q", got)
+			}
+			if tc.want == "" && strings.Contains(got, "Rendered") {
+				t.Errorf("a file scanned as written carries no render note, got %q", got)
+			}
+			if tc.want != "" && !strings.HasSuffix(got, " "+tc.want) {
+				t.Errorf("want suffix %q in %q", tc.want, got)
+			}
+			if prev, dup := seen[got]; dup {
+				t.Errorf("%s and %s render the same description %q", prev, tc.name, got)
+			}
+			seen[got] = tc.name
+		})
+	}
+}
