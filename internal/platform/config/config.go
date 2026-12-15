@@ -2384,7 +2384,7 @@ type malformedSetting struct {
 
 // envReader reads Load's typed settings. An unset, empty or blank value keeps the default. A set
 // value that does not parse also keeps the default, and envReader records it, so startup can refuse
-// the typo instead of silently running on a value the operator never chose (#2042).
+// the typo instead of silently running on a value the operator never chose.
 type envReader struct {
 	malformed []malformedSetting
 }
