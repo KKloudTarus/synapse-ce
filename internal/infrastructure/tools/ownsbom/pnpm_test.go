@@ -388,6 +388,10 @@ func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
 		{name: "alias", value: "npm:1.0.0_tool@2.0.0", want: "1.0.0_tool@2.0.0"},
 		{name: "alias", value: "/1.0.0_tool@2.0.0(react@18.2.0)", want: "1.0.0_tool@2.0.0(react@18.2.0)"},
 		{name: "alias", value: "/@scope/1.0.0_tool@2.0.0", want: "@scope/1.0.0_tool@2.0.0"},
+		// A v5 lock writes the aliased package ID as /name/version.
+		{name: "alias", value: "/safe-execa/0.1.1", want: "safe-execa@0.1.1"},
+		{name: "alias", value: "/@scope/pkg/1.0.0", want: "@scope/pkg@1.0.0"},
+		{name: "alias", value: "/safe-execa", want: ""},
 		{name: "thing", value: "1.0.0_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},

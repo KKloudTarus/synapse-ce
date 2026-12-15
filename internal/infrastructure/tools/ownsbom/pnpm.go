@@ -62,16 +62,26 @@ var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+
 // Only the part before the first peer group can identify an alias. A v6 lock
 // writes the aliased package ID with a leading slash (/ms@2.1.3); the slash is
 // dropped here exactly as it is dropped from the snapshot keys, so the alias
-// resolves to the same coordinate. A slash or npm: prefix marks the value as an
+// resolves to the same coordinate. A v5 lock writes it as /name/version
+// (/safe-execa/0.1.1), the form of its packages keys, and resolves to the
+// same name@version key. A slash or npm: prefix marks the value as an
 // explicit package ID, so a package whose name opens with a full version and an
 // underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
-	explicit := strings.HasPrefix(value, "npm:") || strings.HasPrefix(value, "/")
+	slashed := strings.HasPrefix(value, "/")
+	explicit := slashed || strings.HasPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "/")
 	bare, _, _ := strings.Cut(value, "(")
 	if name == "" || strings.Contains(bare, ":") {
 		return ""
+	}
+	if slashed && strings.LastIndexByte(bare, '@') <= 0 {
+		pkg, version, ok := pnpmSpecNameVersion(bare)
+		if !ok || strings.Contains(version, "_") {
+			return ""
+		}
+		return pkg + "@" + version
 	}
 	if i := strings.LastIndexByte(bare, '@'); i > 0 {
 		// A bare legacy v5 version_peer@version must not be mistaken for an alias.
@@ -95,13 +105,24 @@ func pnpmCoordinate(key string) string {
 func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 	var deps []pnpmDep
 	for name, row := range pnpmFields(pnpmField(node, field)) {
+		aliased := false
 		if row.Kind == yaml.MappingNode {
+			// A v6 or v9 importer row keeps its specifier. An npm: specifier marks the
+			// version as the aliased package ID (1.0.0_tool@2.0.0), never as a legacy
+			// v5 peer suffix, even without a leading slash.
+			if spec := pnpmField(row, "specifier"); spec != nil && spec.Kind == yaml.ScalarNode {
+				aliased = strings.HasPrefix(spec.Value, "npm:")
+			}
 			row = pnpmField(row, "version")
 		}
 		if row == nil || row.Kind != yaml.ScalarNode {
 			continue
 		}
-		if key := pnpmDepKey(name, row.Value); key != "" {
+		value := row.Value
+		if aliased && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "npm:") {
+			value = "npm:" + value
+		}
+		if key := pnpmDepKey(name, value); key != "" {
 			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies"})
 		}
 	}
