@@ -20,7 +20,7 @@ func (f fakeResponseHalter) HaltResponsesReport(context.Context, shared.ID, stri
 	return f.report, f.err
 }
 
-// TestHaltCarriesResponseDispatchSeparatelyFromTheAggregate (#1918): the response layer's durable
+// TestHaltCarriesResponseDispatchSeparatelyFromTheAggregate: the response layer's durable
 // dispatch fence and pending verification reach the result and the audit record, while the aggregate
 // Halted() contract still requires every response operation to be proven safe.
 func TestHaltCarriesResponseDispatchSeparatelyFromTheAggregate(t *testing.T) {

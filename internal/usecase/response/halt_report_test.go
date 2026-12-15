@@ -69,7 +69,7 @@ func seedCommandAwaitingVerification(t *testing.T, h *harness, id shared.ID) {
 	}
 }
 
-// TestHaltReportSeparatesDurableDispatchFromPendingVerification covers both scenarios of #1918 for a
+// TestHaltReportSeparatesDurableDispatchFromPendingVerification covers a halt with commands still awaiting verification and one without, for a
 // first and a repeated halt, and compares the report with the stored state each time.
 func TestHaltReportSeparatesDurableDispatchFromPendingVerification(t *testing.T) {
 	type want struct {

@@ -8,7 +8,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// responseHaltStatusReader is the read-only halt readback (#1918). The response service satisfies it;
+// responseHaltStatusReader is the read-only halt readback. The response service satisfies it;
 // the route registers only when the wired service does.
 type responseHaltStatusReader interface {
 	HaltStatus(ctx context.Context, tenantID shared.ID) (ports.ResponseHaltStatus, error)

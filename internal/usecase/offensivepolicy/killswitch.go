@@ -65,7 +65,7 @@ type AgentHalter interface {
 // production system must be as haltable as an offensive one. Optional; nil means no response layer.
 //
 // The report carries the durable dispatch fence and the commands awaiting verification separately from
-// the error (#1918), so the result can say "dispatch is halted" without claiming every effect is safe.
+// the error, so the result can say "dispatch is halted" without claiming every effect is safe.
 type ResponseHalter interface {
 	HaltResponsesReport(ctx context.Context, tenantID shared.ID, actor, reason string) (ports.ResponseHaltReport, error)
 }

@@ -43,7 +43,7 @@ type haltResponse struct {
 	ChainHaltError string            `json:"chain_halt_error,omitempty"`
 	AuditRecorded  bool              `json:"audit_recorded"`
 	EstateStopNote string            `json:"estate_stop_note"`
-	// ResponseHalt reports the defensive-response layer (#1918). Omitted when that layer is not wired.
+	// ResponseHalt reports the defensive-response layer. Omitted when that layer is not wired.
 	ResponseHalt *responseHaltDTO `json:"response_halt,omitempty"`
 }
 

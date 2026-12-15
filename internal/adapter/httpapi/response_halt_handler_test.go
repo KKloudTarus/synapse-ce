@@ -36,7 +36,7 @@ type fakeResponseSvcWithHaltStatus struct {
 
 var pendingPrior = []ports.ResponsePendingVerification{{ActionID: "prior", State: responsesaga.StateVerifying}}
 
-// TestHaltBodyCarriesResponseDispatchBesideTheAggregate (#1918): a halt whose only shortfall is a
+// TestHaltBodyCarriesResponseDispatchBesideTheAggregate: a halt whose only shortfall is a
 // command awaiting verification keeps the 500 and halted=false contract, and the body says response
 // dispatch is durably halted and names the pending command.
 func TestHaltBodyCarriesResponseDispatchBesideTheAggregate(t *testing.T) {

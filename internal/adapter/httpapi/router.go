@@ -940,7 +940,7 @@ func (rt *Router) routes() *http.ServeMux {
 		mux.HandleFunc("POST /api/v1/blueteam/response/{id}/revert", rt.authz(userdom.PermOperate, rt.revertResponse))
 		mux.HandleFunc("GET /api/v1/blueteam/response", rt.authz(userdom.PermView, rt.listResponses))
 		if rt.responseHaltStatus != nil {
-			// Read-only halt readback (#1918): the durable dispatch fence and the commands still awaiting
+			// Read-only halt readback: the durable dispatch fence and the commands still awaiting
 			// verification, visible after a restart without issuing another halt.
 			mux.HandleFunc("GET /api/v1/blueteam/response/halt", rt.authz(userdom.PermView, rt.getResponseHaltStatus))
 		}

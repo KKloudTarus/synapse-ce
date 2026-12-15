@@ -56,7 +56,7 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 // ResponseHalter the #418 kill switch drives. A single operator action, audited with the operator and
 // reason.
 //
-// The report keeps three facts apart (#1918):
+// The report keeps three facts apart:
 //   - DispatchHalt is confirmed once the halt generation is durably written, and stays confirmed whatever
 //     happens afterwards. It is unknown when that write fails, because a failed write cannot prove the
 //     fence is absent either.
