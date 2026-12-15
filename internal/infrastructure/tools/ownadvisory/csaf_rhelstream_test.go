@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
@@ -78,17 +79,6 @@ func associationsOf(advs []advisory.Advisory) []eusAssociation {
 		}
 		return a.pkg < b.pkg
 	})
-	return out
-}
-
-func dedupAssociations(rows []eusAssociation) []eusAssociation {
-	var out []eusAssociation
-	for i, row := range rows {
-		if i > 0 && row == rows[i-1] {
-			continue
-		}
-		out = append(out, row)
-	}
 	return out
 }
 
@@ -236,6 +226,8 @@ func TestScanRedHatEUSNeighbourStreamNeverInherits(t *testing.T) {
 
 // TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable replays the EUS documents shuffled and duplicated, both as
 // a complete snapshot and through the directory feed, and checks identical associations, counts and coverage.
+// The feed run compares what it actually delivered, without deduplicating in the test: the delivered count
+// is what sync-advisories reports as ingested, and it must equal the distinct records a store keeps.
 func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 	baseOS := readFixture(t, eusBaseOSFixture)
 	appStream := readFixture(t, eusAppStreamFixture)
@@ -268,6 +260,8 @@ func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 	t.Run("directory feed", func(t *testing.T) {
 		type run struct {
 			associations []eusAssociation
+			ingested     int // advisories delivered to the writer, as the ingest service counts them
+			stored       int // distinct records a store keyed by advisory id keeps
 			skipped      int
 			coverage     []CSAFUnresolvedPlatform
 		}
@@ -278,18 +272,24 @@ func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
 			}
 			feed := NewCSAFDirFeed(dir)
 			var advs []advisory.Advisory
+			store := map[string]bool{}
 			skipped, err := feed.Each(context.Background(), func(a advisory.Advisory) error {
 				advs = append(advs, a)
+				store[a.ID] = true
 				return nil
 			})
 			if err != nil {
 				t.Fatalf("Each: %v", err)
 			}
-			return run{associations: dedupAssociations(associationsOf(advs)), skipped: skipped, coverage: feed.Coverage().Unresolved}
+			got := run{associations: associationsOf(advs), ingested: len(advs), stored: len(store), skipped: skipped, coverage: feed.Coverage().Unresolved}
+			if got.ingested != got.stored {
+				t.Fatalf("delivered %d advisories for %d distinct stored records", got.ingested, got.stored)
+			}
+			return got
 		}
 		reference := readDir(map[string][]byte{"a.json": baseOS, "b.json": appStream})
-		if len(reference.associations) != len(eusLabeledAssociations)+1 || reference.skipped != 0 {
-			t.Fatalf("reference run: %d associations, skipped %d", len(reference.associations), reference.skipped)
+		if len(reference.associations) != len(eusLabeledAssociations)+1 || reference.ingested != 4 || reference.skipped != 0 {
+			t.Fatalf("reference run: %d associations, %d ingested, skipped %d", len(reference.associations), reference.ingested, reference.skipped)
 		}
 		if !reflect.DeepEqual(reference.coverage, eusExpectedUnresolved) {
 			t.Fatalf("reference coverage:\n got %+v\nwant %+v", reference.coverage, eusExpectedUnresolved)
@@ -401,9 +401,10 @@ func TestCSAFCoverageReplayIsStableAcrossBothLimits(t *testing.T) {
 	for i := 0; len(report.index) < maxCSAFCoverageEntries; i++ {
 		report.record("Q"+strconv.Itoa(i), "", CSAFReasonUnsupportedPlatform, "b")
 	}
-	// One more platform with two distinct bindings, past the entry cap.
-	report.record("OVER", "", CSAFReasonUnsupportedPlatform, "over-1")
-	report.record("OVER", "", CSAFReasonUnsupportedPlatform, "over-2")
+	// One more platform with two distinct bindings, past the entry cap. It sorts after every retained
+	// platform, so the bound drops it.
+	report.record("ZZ-OVER", "", CSAFReasonUnsupportedPlatform, "over-1")
+	report.record("ZZ-OVER", "", CSAFReasonUnsupportedPlatform, "over-2")
 	report.publish()
 	if !report.EntriesTruncated || !report.Truncated() {
 		t.Fatalf("report must flag truncation: %+v", report.EntriesTruncated)
@@ -425,11 +426,159 @@ func TestCSAFCoverageReplayIsStableAcrossBothLimits(t *testing.T) {
 		t.Fatalf("want %d retained entries, got %d", maxCSAFCoverageEntries, len(merged.Unresolved))
 	}
 	for _, entry := range merged.Unresolved {
-		if entry.PlatformID == "OVER" {
+		if entry.PlatformID == "ZZ-OVER" {
 			t.Fatalf("the dropped platform must not be itemised: %+v", entry)
 		}
 		if entry.PlatformID == "P" && (!entry.AtBound || entry.Bindings != maxCSAFCoverageBindingsPerKey) {
 			t.Fatalf("capped entry changed on replay: %+v", entry)
+		}
+	}
+}
+
+// TestCSAFCoverageCappedMergeIsOrderIndependent fills the entry bound to one short of the cap, then merges
+// two new platforms with seven and one bindings. Only one of them fits. The retained platform must be the
+// one that sorts first, whatever the merge order, document order or map traversal, so the reported total
+// is 255+7 every time and never 255+1.
+func TestCSAFCoverageCappedMergeIsOrderIndependent(t *testing.T) {
+	const reason = CSAFReasonUnsupportedPlatform
+	prefill := func() CSAFCoverage {
+		var report CSAFCoverage
+		for i := 0; i < maxCSAFCoverageEntries-1; i++ {
+			report.record("P"+strconv.Itoa(1000+i), "", reason, "b")
+		}
+		report.publish()
+		return report
+	}
+	seven := func() CSAFCoverage {
+		var report CSAFCoverage
+		for i := 0; i < 7; i++ {
+			report.record("Q-seven", "", reason, "seven-"+strconv.Itoa(i))
+		}
+		report.publish()
+		return report
+	}
+	one := func() CSAFCoverage {
+		var report CSAFCoverage
+		report.record("R-one", "", reason, "one-0")
+		report.publish()
+		return report
+	}
+	both := func() CSAFCoverage {
+		var report CSAFCoverage
+		report.record("R-one", "", reason, "one-0")
+		for i := 0; i < 7; i++ {
+			report.record("Q-seven", "", reason, "seven-"+strconv.Itoa(i))
+		}
+		report.publish()
+		return report
+	}
+	wantTotal := maxCSAFCoverageEntries - 1 + 7
+	check := func(t *testing.T, name string, got CSAFCoverage, reference []CSAFUnresolvedPlatform) {
+		t.Helper()
+		if got.BindingCount() != wantTotal || !got.EntriesTruncated || !got.Truncated() || len(got.Unresolved) != maxCSAFCoverageEntries {
+			t.Fatalf("%s: total %d truncated %v entries %d, want total %d truncated true entries %d",
+				name, got.BindingCount(), got.EntriesTruncated, len(got.Unresolved), wantTotal, maxCSAFCoverageEntries)
+		}
+		for _, entry := range got.Unresolved {
+			if entry.PlatformID == "R-one" {
+				t.Fatalf("%s: the platform that sorts last must be the one dropped: %+v", name, entry)
+			}
+		}
+		if reference != nil && !reflect.DeepEqual(got.Unresolved, reference) {
+			t.Fatalf("%s: retained rows differ from the reference", name)
+		}
+	}
+
+	// The reported case: one report carrying both new platforms, merged into the prefilled accumulator.
+	// Map traversal of that report used to pick which platform fit, so repeat it.
+	var reference []CSAFUnresolvedPlatform
+	for run := 0; run < 64; run++ {
+		merged := prefill()
+		merged.Merge(both())
+		check(t, "prefill then both, run "+strconv.Itoa(run), merged, reference)
+		if reference == nil {
+			reference = append([]CSAFUnresolvedPlatform(nil), merged.Unresolved...)
+		}
+	}
+
+	// Every merge order of the three documents, and a replay of each.
+	reports := map[string]func() CSAFCoverage{"prefill": prefill, "seven": seven, "one": one}
+	for _, order := range [][]string{
+		{"prefill", "seven", "one"}, {"prefill", "one", "seven"},
+		{"seven", "prefill", "one"}, {"one", "prefill", "seven"},
+		{"seven", "one", "prefill"}, {"one", "seven", "prefill"},
+		{"one", "prefill", "seven", "one", "seven", "prefill"},
+	} {
+		var merged CSAFCoverage
+		for _, name := range order {
+			merged.Merge(reports[name]())
+		}
+		check(t, "merge order "+strings.Join(order, ","), merged, reference)
+	}
+
+	// Recording every binding directly, in forward and reverse document order, must agree with the merges.
+	var forward, reverse CSAFCoverage
+	for _, report := range []CSAFCoverage{prefill(), seven(), one()} {
+		for _, row := range report.Unresolved {
+			for id := range report.index[csafCoverageKey{platformID: row.PlatformID, platformCPE: row.PlatformCPE, reason: row.Reason}].bindings {
+				forward.record(row.PlatformID, row.PlatformCPE, row.Reason, id)
+			}
+		}
+	}
+	for _, report := range []CSAFCoverage{one(), seven(), prefill()} {
+		for i := len(report.Unresolved) - 1; i >= 0; i-- {
+			row := report.Unresolved[i]
+			for id := range report.index[csafCoverageKey{platformID: row.PlatformID, platformCPE: row.PlatformCPE, reason: row.Reason}].bindings {
+				reverse.record(row.PlatformID, row.PlatformCPE, row.Reason, id)
+			}
+		}
+	}
+	forward.publish()
+	reverse.publish()
+	check(t, "forward records", forward, reference)
+	check(t, "reverse records", reverse, reference)
+}
+
+// TestCSAFCoverageBindingCapKeepsTheFirstIDs records more bindings than the per-entry cap in ascending,
+// descending and split order. Each run must retain the same smallest ids, report the same lower-bound
+// total and flag the bound.
+func TestCSAFCoverageBindingCapKeepsTheFirstIDs(t *testing.T) {
+	total := maxCSAFCoverageBindingsPerKey + 9
+	id := func(i int) string { return "binding-" + strconv.Itoa(100000+i) }
+	want := map[string]bool{}
+	for i := 0; i < maxCSAFCoverageBindingsPerKey; i++ {
+		want[id(i)] = true
+	}
+	key := csafCoverageKey{platformID: "P", platformCPE: "cpe:/o:redhat:rhel_eus:9::baseos", reason: CSAFReasonStreamMinor}
+	run := func(order []int) CSAFCoverage {
+		var coverage CSAFCoverage
+		for _, i := range order {
+			coverage.record(key.platformID, key.platformCPE, key.reason, id(i))
+		}
+		coverage.publish()
+		return coverage
+	}
+	ascending := make([]int, total)
+	descending := make([]int, total)
+	for i := range ascending {
+		ascending[i] = i
+		descending[i] = total - 1 - i
+	}
+	split := append(append([]int{}, ascending[total/2:]...), ascending[:total/2]...)
+	var halves CSAFCoverage
+	halves.Merge(run(ascending[total/2:]))
+	halves.Merge(run(ascending[:total/2]))
+	for name, coverage := range map[string]CSAFCoverage{
+		"ascending": run(ascending), "descending": run(descending), "split": run(split), "merged halves": halves,
+	} {
+		if coverage.BindingCount() != maxCSAFCoverageBindingsPerKey || !coverage.Truncated() || len(coverage.Unresolved) != 1 || !coverage.Unresolved[0].AtBound {
+			t.Fatalf("%s: total %d truncated %v rows %+v", name, coverage.BindingCount(), coverage.Truncated(), coverage.Unresolved)
+		}
+		if got := coverage.index[key].bindings; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: retained %d ids, want the %d smallest", name, len(got), len(want))
+		}
+		if len(coverage.index[key].retained) != maxCSAFCoverageBindingsPerKey {
+			t.Fatalf("%s: eviction heap holds %d ids, want %d", name, len(coverage.index[key].retained), maxCSAFCoverageBindingsPerKey)
 		}
 	}
 }

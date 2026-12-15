@@ -50,7 +50,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a neighbouring stream or the main 9.x line does not inherit an EUS fix. `sync-advisories --csaf`
   prints a warning for every Red Hat package binding it read but could not associate (a stream without
   one minor release, an unsupported platform family, a modular package, a release that contradicts its
-  platform), counted once per binding however often documents repeat it.
+  platform), counted once per binding however often documents repeat it. When the warning hits its
+  bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
+  in any document order. An identical advisory repeated across documents is ingested once, so the ingested count
+  matches the stored records.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

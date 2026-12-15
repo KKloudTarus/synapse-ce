@@ -1,6 +1,7 @@
 package ownadvisory
 
 import (
+	"container/heap"
 	"sort"
 	"strings"
 )
@@ -113,7 +114,9 @@ const (
 )
 
 // Coverage bounds. A real vendor feed can name thousands of bindings, so the report keeps a bounded number of
-// platform entries and distinct bindings per entry. Counts at a bound are lower bounds and are flagged.
+// platform entries and distinct bindings per entry. Counts at a bound are lower bounds and are flagged. At a
+// bound the report keeps the entries and bindings that sort first, never the ones that arrived first, so the
+// retained rows and totals do not depend on document order, merge order or map traversal.
 const (
 	maxCSAFCoverageEntries        = 256
 	maxCSAFCoverageBindingsPerKey = 1024
@@ -124,9 +127,10 @@ const (
 // replaying a document, or reading the same documents in another order, yields the same report.
 type CSAFCoverage struct {
 	Unresolved []CSAFUnresolvedPlatform
-	// EntriesTruncated is set once a platform/reason entry was dropped after maxCSAFCoverageEntries
-	// distinct entries. It is a flag, not a count: dropped entries are not stored, so a count could not
-	// tell a new platform from a replayed one, and merging the same report twice must not change it.
+	// EntriesTruncated is set once more than maxCSAFCoverageEntries distinct platform/reason entries were
+	// seen. The entries past the bound in (reason, platform id, platform CPE) order are dropped. It is a
+	// flag, not a count: dropped entries are not stored, so a count could not tell a new platform from a
+	// replayed one, and merging the same report twice must not change it.
 	EntriesTruncated bool
 
 	index map[csafCoverageKey]*csafCoverageEntry
@@ -137,7 +141,7 @@ type CSAFUnresolvedPlatform struct {
 	PlatformID  string // platform product_id, e.g. "BaseOS-9.4.0.Z.EUS"
 	PlatformCPE string // platform CPE as published
 	Reason      string // one of the CSAFReason* constants
-	Bindings    int    // distinct composite product ids, capped at maxCSAFCoverageBindingsPerKey
+	Bindings    int    // distinct composite product ids, capped at maxCSAFCoverageBindingsPerKey (the smallest ids)
 	AtBound     bool   // Bindings reached the cap; the true count may be larger
 }
 
@@ -145,9 +149,35 @@ type csafCoverageKey struct {
 	platformID, platformCPE, reason string
 }
 
+// before orders keys as the published rows are sorted: reason, then platform id, then platform CPE.
+func (k csafCoverageKey) before(other csafCoverageKey) bool {
+	if k.reason != other.reason {
+		return k.reason < other.reason
+	}
+	if k.platformID != other.platformID {
+		return k.platformID < other.platformID
+	}
+	return k.platformCPE < other.platformCPE
+}
+
 type csafCoverageEntry struct {
 	bindings map[string]bool
+	retained bindingMaxHeap // the same ids as bindings; the root is the largest, the first to evict
 	atBound  bool
+}
+
+// bindingMaxHeap is a max-heap of binding ids, so a capped entry finds the id to evict in O(log n).
+type bindingMaxHeap []string
+
+func (h bindingMaxHeap) Len() int           { return len(h) }
+func (h bindingMaxHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h bindingMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *bindingMaxHeap) Push(x any)        { *h = append(*h, x.(string)) }
+func (h *bindingMaxHeap) Pop() any {
+	old := *h
+	last := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return last
 }
 
 // BindingCount is the number of distinct unresolved bindings across the retained entries. It is a
@@ -177,6 +207,9 @@ func (c CSAFCoverage) Truncated() bool {
 // Empty reports whether every Red Hat binding was associated.
 func (c CSAFCoverage) Empty() bool { return len(c.Unresolved) == 0 && !c.EntriesTruncated }
 
+// record adds one binding. At either bound it keeps the smallest keys and ids. A key or id among the
+// smallest of everything seen is admitted when it arrives and never evicted later, because nothing seen
+// before it can outrank it. So the retained set, and each flag, depend only on the distinct inputs.
 func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	if c.index == nil {
 		c.index = map[csafCoverageKey]*csafCoverageEntry{}
@@ -186,7 +219,11 @@ func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	if !found {
 		if len(c.index) >= maxCSAFCoverageEntries {
 			c.EntriesTruncated = true
-			return
+			largest, ok := c.largestKey()
+			if !ok || !key.before(largest) {
+				return
+			}
+			delete(c.index, largest)
 		}
 		entry = &csafCoverageEntry{bindings: map[string]bool{}}
 		c.index[key] = entry
@@ -196,14 +233,40 @@ func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	}
 	if len(entry.bindings) >= maxCSAFCoverageBindingsPerKey {
 		entry.atBound = true
-		return
+		if binding >= entry.retained[0] {
+			return
+		}
+		delete(entry.bindings, heap.Pop(&entry.retained).(string))
 	}
 	entry.bindings[binding] = true
+	heap.Push(&entry.retained, binding)
+}
+
+// largestKey returns the retained key that sorts last. It scans at most maxCSAFCoverageEntries keys and
+// runs only when a new key arrives at the entry bound.
+func (c *CSAFCoverage) largestKey() (csafCoverageKey, bool) {
+	var largest csafCoverageKey
+	found := false
+	for key := range c.index {
+		if !found || largest.before(key) {
+			largest, found = key, true
+		}
+	}
+	return largest, found
 }
 
 // Merge folds another report into c. Distinct bindings stay distinct, so merging a report twice is idempotent.
+// The other report holds the smallest keys and ids of its own input, which include every key and id that
+// ranks among the smallest of the union, so merging retained sets gives the same result as recording the
+// union directly, in any order.
 func (c *CSAFCoverage) Merge(other CSAFCoverage) {
-	for key, entry := range other.index {
+	keys := make([]csafCoverageKey, 0, len(other.index))
+	for key := range other.index {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].before(keys[j]) })
+	for _, key := range keys {
+		entry := other.index[key]
 		ids := make([]string, 0, len(entry.bindings))
 		for id := range entry.bindings {
 			ids = append(ids, id)
@@ -237,13 +300,8 @@ func (c *CSAFCoverage) publish() {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Reason != out[j].Reason {
-			return out[i].Reason < out[j].Reason
-		}
-		if out[i].PlatformID != out[j].PlatformID {
-			return out[i].PlatformID < out[j].PlatformID
-		}
-		return out[i].PlatformCPE < out[j].PlatformCPE
+		return csafCoverageKey{platformID: out[i].PlatformID, platformCPE: out[i].PlatformCPE, reason: out[i].Reason}.before(
+			csafCoverageKey{platformID: out[j].PlatformID, platformCPE: out[j].PlatformCPE, reason: out[j].Reason})
 	})
 	c.Unresolved = out
 }
