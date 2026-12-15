@@ -252,7 +252,9 @@ func affectedRanges(ecosystem, version string, ranges []Range) bool {
 // affectedInRange walks one range's events in version order. OSV semantics: events partition the version
 // line into alternating not-affected / affected intervals; "introduced" opens an affected interval, "fixed"
 // closes it (exclusive), "last_affected" closes it (inclusive). A version is affected iff the most recent
-// boundary at or before it is an "introduced".
+// boundary at or before it is an "introduced", or an earlier interval ended at a close the scheme could not
+// place against the version while that interval held it. The verdict for one range with several intervals
+// therefore matches the same intervals given as separate ranges.
 func affectedInRange(version string, events []Event, sc scheme) bool {
 	type bound struct {
 		v    string
@@ -295,17 +297,28 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 	sort.SliceStable(bounds, func(i, j int) bool {
 		return sc.sortOrder(bounds[i].v, bounds[j].v) < 0
 	})
-	affected := false
+	// affected is the state of the interval the walk is in. held records an interval that already ended
+	// with the version inside it, so a later interval cannot erase that interval's share of the union.
+	affected, held := false, false
 	for _, b := range bounds {
 		cmp, resolved := sc.relation(version, b.v)
 		if !resolved {
 			// The scheme cannot place the version against this bound. Take the reading that keeps the
 			// version affected: an opening bound counts as reached, a closing bound as not yet reached, and an
 			// inclusive last_affected as matched. RangesEvaluable reports the same input as unresolved.
-			if b.kind == 1 {
-				cmp = -1
-			} else {
+			switch b.kind {
+			case 0:
 				cmp = 0
+			case 1:
+				// The open interval, if any, still holds the version at its close. Keep that result and
+				// start the next interval clear, as it would be in a range of its own.
+				held = held || affected
+				affected = false
+				continue
+			case 2:
+				held = true
+				affected = false
+				continue
 			}
 		}
 		if cmp < 0 {
@@ -324,5 +337,5 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 			affected = cmp <= 0
 		}
 	}
-	return affected
+	return held || affected
 }

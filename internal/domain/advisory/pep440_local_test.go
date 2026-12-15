@@ -147,7 +147,8 @@ func TestPEP440PublicRelationsUnchanged(t *testing.T) {
 
 // TestPEP440LocalMultiIntervalMatchesSeparateRanges checks that one range holding several intervals gives the
 // same verdict as the same intervals in separate ranges. A resolved bound above the version must not end the
-// walk before a later opening that is unresolved at the same public version.
+// walk before a later opening that is unresolved at the same public version, and an earlier interval that
+// keeps the version at an unresolved close must not be erased by a later interval the version has passed.
 func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -159,6 +160,12 @@ func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
 			[][]Event{{{Introduced: "1.0+a.2"}, {Fixed: "1.0+a.3"}}, {{Introduced: "1.0+b"}, {Fixed: "2.0"}}}, true},
 		{"later unresolved opening after a resolved last_affected above the version", "1.0+a.1",
 			[][]Event{{{Introduced: "1.0+a.2"}, {LastAffected: "1.0+a.3"}}, {{Introduced: "1.0+b"}, {Fixed: "2.0"}}}, true},
+		{"earlier unresolved close survives a later resolved interval below the version", "1.0+b.2",
+			[][]Event{{{Introduced: "0.9"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}}, true},
+		{"earlier unresolved last_affected survives a later resolved interval below the version", "1.0+b.2",
+			[][]Event{{{Introduced: "0.9"}, {LastAffected: "1.0+a.1"}}, {{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}}, true},
+		{"earlier resolved close below the version stays clear before a later passed interval", "1.0+b.2",
+			[][]Event{{{Introduced: "0.9"}, {Fixed: "1.0"}}, {{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}}, false},
 		{"resolved intervals on both sides of the version stay clear", "1.0+a.2",
 			[][]Event{{{Introduced: "1.0+a.0"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+a.3"}, {Fixed: "2.0"}}}, false},
 		{"version inside the first resolved interval stays affected", "1.0+a.2",
