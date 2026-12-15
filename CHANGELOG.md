@@ -69,7 +69,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
   on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
-  also under `--new-code-only`, and a failed `total_critical` condition stays a failure under a cap. Refs #2091.
+  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
+  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
+  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
 
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in
