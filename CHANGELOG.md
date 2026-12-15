@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
+  (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
+  finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published
+  category (CWE-95, 90, 643 in A03; 611 in A05; 326, 338, 347, 916 in A02; 284, 601, 639 in A01).
+  Those rows add the OWASP tag only; their PCI DSS and ISO 27001 tags are unchanged. The memberships
+  are checked against the OWASP/Top10 repository at a pinned revision, exposed as
+  `compliance.OWASPReference`.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
