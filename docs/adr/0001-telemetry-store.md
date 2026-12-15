@@ -1,10 +1,229 @@
-# ADR 0001 — Columnar telemetry store for retro hunting (#424)
+# ADR 0001: Columnar telemetry store for retro hunting (#424)
 
-**Status:** Accepted · **Date:** 2026-08-11 · **Deciders:** blue-team pillar (#405)
+**Status:** Accepted · **Date:** 2026-08-11 · **Amended:** 2026-12-15 (#1908) · **Deciders:** blue-team pillar (#405)
 
 This is the written spike issue #424 gates its implementation behind: a comparison of candidate stores
 for raw blue-team telemetry, naming the decision and the reason, with a cost estimate at a stated fleet
 size. The implementation PR references this ADR.
+
+The 2026-12-15 amendment adds [Current state](#current-state-verified-2026-12-15), which records the
+layout that actually ships. Where the decision below describes time partitioning or `SYNAPSE_TELEMETRY_*`
+settings, it describes a proposed design, not shipped behavior.
+
+## Current state (verified 2026-12-15)
+
+This section was checked against a freshly migrated PostgreSQL database and the code on `main`. The
+commands are listed in [Verification](#verification).
+
+### Relations
+
+No telemetry relation is partitioned. Both relations below are ordinary tables (`relkind = 'r'`), and the
+database has no partitioned table at all. Both enforce tenant row-level security (`FORCE ROW LEVEL
+SECURITY`).
+
+| | `telemetry_events` | `telemetry_batch_events` |
+|---|---|---|
+| Role | Retained event store behind `ports.TelemetryStore` | Raw signed delivery records of the A3 transport |
+| Created by | migration 0075 | migrations 0109 and 0122 |
+| Written by | `TelemetryRepository.Ingest`, which no binary constructs (see below) | `POST /api/v1/fleet/telemetry` through `TelemetryTransportRepository`, when `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED=true` |
+| Primary key | `(tenant_id, host_id, class, seq, idx)` | `(tenant_id, agent_id, stream_id, epoch, sequence, event_id)` |
+| Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | none; the only other index is btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
+| Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | none: triggers reject `UPDATE` and `TRUNCATE`, and no code path deletes rows, so the table grows without bound |
+
+Migration 0109's comment calls the transport rows expirable. No code implements that expiry. Rows in
+`telemetry_losses` (migration 0106) are also never touched by the retention sweep.
+
+The retro-hunt API (`POST /api/v1/fleet/assets/{id}/retro-hunt`) reads neither table. It reads
+`endpoint_timeline` (migration 0111), an append-only projection of endpoint transitions.
+
+### What runs in a shipped deployment
+
+No binary under `cmd/` constructs `postgres.TelemetryRepository` or the `usecase/fleet/telemetry`
+service; only tests do. In a shipped deployment, therefore:
+
+- `telemetry_events` receives no writes, and the transport does not copy delivered events into it;
+- no retention sweep is scheduled, and no `telemetry.retention_sweep` audit entry is written;
+- the `SYNAPSE_TELEMETRY_ENABLED`, `SYNAPSE_TELEMETRY_HOT`, `SYNAPSE_TELEMETRY_WARM` and
+  `SYNAPSE_TELEMETRY_SAMPLE` settings in [Config](#config-proposed-not-implemented) do not exist in
+  `internal/platform/config`. The hot and warm boundaries are constructor arguments
+  (`NewTelemetryRepository(pool, hot, warm)`) that only tests pass;
+- the store footprint (`TelemetryRepository.Footprint`) measures only `telemetry_events`, so it does not
+  report the relation that actually grows, `telemetry_batch_events`.
+
+To size the storage a deployment uses today, measure `telemetry_batch_events` directly, for example with
+`pg_total_relation_size('telemetry_batch_events')`.
+
+### Retention sweep semantics
+
+These semantics describe the code path the tests exercise. They apply to `telemetry_events` only.
+
+`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs three
+statements in one transaction scoped to the caller's tenant:
+
+1. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`.
+2. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
+   The count is reported as `warm_downsampled`.
+3. **Mark:** set `tier = 'warm'` on the remaining rows in that window. This count is not reported.
+
+Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
+exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
+positions 0, 2, 4 and so on of each batch. A batch of one event keeps that event; it is not a 1-in-2 sample
+of a host's events overall. Running the sweep again with the same `now` changes nothing.
+
+A probe with `hot = 7d`, `warm = 30d` and seven batches of four events gave these results:
+
+| Batch observed at | Before | After one sweep |
+|---|---|---|
+| `now - 1h` | 4 hot | 4 hot |
+| `now - 7d + 1s` | 4 hot | 4 hot |
+| `now - 7d` (exactly `hotCut`) | 4 hot | 2 warm (`idx` 0, 2) |
+| `now - 14d` | 4 hot | 2 warm (`idx` 0, 2) |
+| `now - 30d + 1s` | 4 hot | 2 warm (`idx` 0, 2) |
+| `now - 30d` (exactly `warmCut`) | 4 hot | expired |
+| `now - 40d` | 4 hot | expired |
+
+The report was `expired=8 warm_downsampled=6`; a second sweep reported `expired=0 warm_downsampled=0`.
+
+The audit entry `Service.Sweep` writes carries exactly those two counts. They are rows deleted by that one
+sweep in that one tenant. They do not count rows marked warm, rows retained, or rows committed while the
+sweep ran.
+
+**Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity) and a hunt reports
+a window as sampled when any row has `sample_rate > 1`. Down-sampling does not change `sample_rate`, so a
+hunt over a down-sampled warm window reports `sampled=false` and `complete=true` while returning half the
+rows. In the probe, a hunt over `now - 20d` to `now - 10d` returned 2 of the 4 stored events with
+`complete=true`. This contradicts the consequence below that a sampled window is never presented as
+complete. It is a defect, not intended behavior; until it is fixed, treat any hunt that overlaps the warm
+window as incomplete.
+
+### Sizing and measurements
+
+The [candidate estimates](#candidates-compared) came from the original spike. The measurements
+below cover only the current indexed `telemetry_events` table. No binary schedules this service.
+Use [the raw relation](#relations) to size a running transport deployment.
+
+#### Reproducing the workload
+
+Use a disposable PostgreSQL cluster. Set `SYNAPSE_TEST_DB_DSN` privately to a superuser URL
+whose path names a dedicated test database distinct from the maintenance database `postgres`.
+Omit `dbname` and `database` query parameters because they can override that path. The boundary
+test migrates the named database. Each measurement creates a fresh database and restricted runtime
+role, migrates from empty, runs a cluster-wide checkpoint and drops its database and roles.
+
+```sh
+SYNAPSE_MEASURE_RETENTION=1 go test -count=1 -v -timeout 15m \
+  -run '^TestTelemetryRetention(Boundaries|Measurement)$' ./internal/infrastructure/persistence/postgres
+```
+
+Both studies used PostgreSQL 16.16 with a 3 CPU quota, 1 GiB memory and memory-plus-swap limit,
+128 MiB shared memory, 128 PID limit, 64 MiB shared buffers, 4 MiB work memory and 8 KiB blocks.
+Autovacuum was off. `fsync`, full-page writes, synchronous commit and I/O timing were on. The service
+ran on a shared four-core Linux ARM64 host with Go 1.27, `GOMAXPROCS=3` and a 6 GiB Go memory
+target. Its pgx clients used the private container network.
+The SQL study used local psql on x86-64 with extracted DDL. The service used the full migrations
+through 0288. Both enforced tenant RLS.
+
+At 00:00 UTC on 1 November 2026 the hot and warm limits were one and two hours. For each seed
+size, 10% expired, 10% were already warm, 10% were odd hot positions to delete, 10% were even
+hot positions to mark warm, and 60% were recent. Each ten-event group used one sequence number.
+The 32 sources rotated by group. Both exact cutoffs landed at position 9. The boundary test also
+checked both parities and adjacent microseconds, a repeat sweep, another tenant and raw transport.
+
+Each run added 16 warm-up batches of eight rows before vacuum, analyze, checkpoint and readback.
+Starting counts were 24,128 and 240,128. A separate writer committed 640 sequential transactions,
+each with eight individual prepared inserts. The target sweep start was 3 ms after the writer.
+Only actual intervals determine overlap.
+
+#### Instrumented SQL
+
+The SQL baseline at `8182c72e` contained six writer controls and 24 sweeps, three repeats of each
+combination below. Elapsed milliseconds include transaction setup, client exchanges, plan reporting,
+row-count queries and commit. The clock starts after connection and preparation. No audit ran.
+
+| Seed | Plan | Median alone (range) | Median with writer (range) |
+|---:|---|---:|---:|
+| 24,000 | First custom | 48.445 (43.667–53.611) | 50.958 (43.019–52.004) |
+| 24,000 | Forced generic | 48.735 (39.928–60.675) | 46.484 (45.111–48.625) |
+| 240,000 | First custom | 380.461 (371.769–901.256) | 353.137 (321.226–401.191) |
+| 240,000 | Forced generic | 370.603 (350.123–370.764) | 407.830 (361.140–573.204) |
+
+Of 72 plans, 36 used a custom plan on first execution under `auto` and 36 used
+`force_generic_plan`. Each used a bitmap heap scan over `idx_telemetry_observed`. For
+`q = seed / 10`, the direct child of each ModifyTable node saw q rows. Cumulative transaction
+counts (deletes, updates) were (q, 0), (2q, 0) and (2q, q). The table sums shared block counters
+once per statement root, across all 24 sweeps. Execution time excludes the rest of the transaction.
+
+| Operation | Rows | Hits | Reads | Dirtied | Written | Execution ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Expire | 316,800 | 333,318 | 6 | 6,948 | 0 | 321.212 |
+| Down-sample | 316,800 | 354,876 | 0 | 13,884 | 0 | 563.099 |
+| Mark warm | 316,800 | 4,120,889 | 9,563 | 22,196 | 7,375 | 4,502.124 |
+
+All 11,520 writer transactions committed. Of those, 588 overlapped a sweep and 564 ran entirely
+inside one. The original preflight pilot was outside the 30-trial series.
+
+#### Ordinary service
+
+The measurement on the service from `5ca24e5b` called `Service.Sweep` with the real repository and audit log.
+Each `retention_trial=` JSON line records nanosecond intervals from a common monotonic origin.
+The transaction spans repository entry through commit and return. Audit spans the subsequent
+`Record` call. The service includes both and the intervening work. Setup, plan collection,
+diagnostic counts and independent readback are outside these intervals. No plans were collected
+during service calls. Each row below gives one pair. Times are in milliseconds.
+
+| Seed | Repeat | Service | Transaction | Audit | Overlapping batches | Fully inside |
+|---:|---:|---:|---:|---:|---:|---:|
+| 24,000 | 1 | 52.740 | 47.800 | 4.737 | 14 | 12 |
+| 24,000 | 2 | 51.720 | 47.387 | 4.326 | 12 | 10 |
+| 24,000 | 3 | 52.765 | 48.102 | 4.657 | 15 | 13 |
+| 240,000 | 1 | 486.841 | 482.319 | 4.514 | 119 | 117 |
+| 240,000 | 2 | 713.616 | 708.429 | 5.177 | 31 | 29 |
+| 240,000 | 3 | 479.009 | 474.249 | 4.749 | 122 | 120 |
+
+The writer columns show **control / concurrent**. Throughput divides 5,120 rows by the interval
+from the first transaction start to the last return from commit. Median and nearest-rank p95
+cover all 640 batches per run, including tenant setup. For the last two columns, select the
+concurrent batches that overlapped the service and the same ordinals in the control. Calculate
+each run's median and nearest-rank p95 separately, then subtract each control statistic from
+its concurrent counterpart. A batch overlaps if it starts before the service returns and ends
+after the service starts. A fully
+contained batch starts and ends within the call, including either boundary.
+
+| Seed | Repeat | Rows/s | Median ms | p95 ms | Paired median Δ ms | Paired p95 Δ ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 24,000 | 1 | 2581 / 2748 | 3.031 / 2.835 | 3.560 / 3.438 | +0.702 | +3.831 |
+| 24,000 | 2 | 2384 / 2773 | 2.718 / 2.856 | 3.503 / 3.326 | +1.940 | +2.773 |
+| 24,000 | 3 | 2886 / 2856 | 2.749 / 2.700 | 3.069 / 3.579 | +0.670 | +1.930 |
+| 240,000 | 1 | 2829 / 2669 | 2.808 / 2.766 | 3.347 / 3.953 | +0.909 | +2.929 |
+| 240,000 | 2 | 2883 / 1695 | 2.797 / 2.900 | 3.130 / 22.045 | +20.375 | +26.784 |
+| 240,000 | 3 | 2757 / 2653 | 2.905 / 2.815 | 3.309 / 3.832 | +0.850 | +3.605 |
+
+The control ran first in repeats 1 and 3. Repeat 2 reversed the order. All six pairs are included.
+A separate 24,000-row setup pilot checked the harness and was excluded before the series.
+Readback verified every key, tier and timestamp, including all 5,120 fresh rows per run. Controls
+ended at 29,248 and 245,248 rows with no audit. Sweeps left 24,448 and 197,248 rows with one
+audit each. Each sweep expired q rows, down-sampled q and marked q warm. Only the first two
+counts appeared in the audit.
+
+Service calls took 51.720–52.765 ms at 24,000 and 479.009–713.616 ms at 240,000. The overlapping
+samples depend on both sessions. In the second large pair, only 31 batches overlapped and
+full-run writer p95 rose from 3.130 to 22.045 ms. These samples are too small to establish
+a tail-latency threshold.
+The studies used different clients, machines and timing boundaries. They establish no service
+speedup, sustained capacity, production limit or partitioning benefit.
+
+#### When to evaluate a migration
+
+Evaluating a storage migration, such as time partitioning, needs observed evidence first:
+
+- the sweep's elapsed time or lock waits exceed a stated budget, or delay concurrent ingest, at a declared
+  seed size, with generic and custom plans and buffer counts recorded;
+- table or index bloat after repeated sweeps that autovacuum does not recover;
+- growth of `telemetry_batch_events`, which has no lifecycle, beyond a deployment's storage budget.
+
+Any migration must keep tenant row-level security, the primary-key uniqueness of each relation, and the
+exact sweep counts the audit reports. It must also be compared against the current layout under the same
+workload; a gain from an unmeasured alternative is not evidence.
 
 ## Context
 
@@ -24,6 +243,8 @@ largest cost fork in the platform. Hence this gate.
 
 ## Candidates compared
 
+The figures below are the spike's estimates. None was measured on this repository.
+
 | Store | Ingest (1 node, rough) | Retro-hunt latency (hot window) | Compression | Ops burden | Cost @ 1k-host fleet (self-hosted, 7d hot) |
 |---|---|---|---|---|---|
 | **ClickHouse** | 500k–1M+ rows/s | sub-second to seconds on a column+time scan over billions | ~10–30× (columnar + codecs) | Moderate: a real distributed system to run, but purpose-built | ~a few TB hot on disk after compression; a handful of nodes |
@@ -39,8 +260,10 @@ largest cost fork in the platform. Hence this gate.
    right columnar engine for the volume and the three retro-hunt patterns. When a deployment runs a real
    fleet, telemetry is served by ClickHouse behind the `TelemetryStore` port.
 
-2. **The CE milestone ships a Postgres-backed, time-partitioned telemetry tier behind the same port.**
-   synapse-ce must be self-contained — it cannot require an operator to stand up and learn ClickHouse to
+2. **The CE milestone ships a Postgres-backed telemetry tier behind the same port.** The original decision
+   called this tier time-partitioned. The shipped tier is an ordinary table with a time index, and
+   partitioning remains a proposed option (see [Current state](#current-state-verified-2026-12-15)).
+   synapse-ce must be self-contained: it cannot require an operator to stand up and learn ClickHouse to
    run or test the platform. The CE tier proves the *contract* (bounded/backpressured ingest, tiered
    retention with audited expiry, explicit sampling, batch-sequence gap visibility, and the three
    retro-hunt query shapes) on a **seeded volume within a stated latency bound**, at a scale a single
@@ -71,7 +294,10 @@ than an assumption.
 - **Cost is observable:** the store reports its footprint (rows + bytes) per tenant/fleet so an operator
   predicts spend rather than discovers it.
 
-## Config
+## Config (proposed, not implemented)
+
+These keys were proposed with the decision. None of them is read by `internal/platform/config`, and setting
+them has no effect (see [Current state](#current-state-verified-2026-12-15)).
 
 | Key | Default |
 |---|---|
@@ -83,3 +309,33 @@ than an assumption.
 ## Out of scope
 
 Response actions (#425); cross-region telemetry federation.
+
+## Verification
+
+The [Current state](#current-state-verified-2026-12-15) section rests on these checks, run on 2026-12-15
+against a database migrated from empty by `postgres.MigrateLocked`:
+
+```sql
+-- relation kind, partitioning and row-level security
+SELECT relname, relkind, relispartition, relrowsecurity, relforcerowsecurity
+  FROM pg_class
+ WHERE relname IN ('telemetry_events', 'telemetry_batch_events', 'telemetry_losses', 'telemetry_batch_commits');
+SELECT count(*) FROM pg_partitioned_table;            -- 0
+
+-- indexes and triggers of the two relations
+SELECT tablename, indexname, indexdef FROM pg_indexes
+ WHERE tablename IN ('telemetry_events', 'telemetry_batch_events');
+SELECT tgrelid::regclass, tgname FROM pg_trigger
+ WHERE NOT tgisinternal AND tgrelid::regclass::text IN ('telemetry_events', 'telemetry_batch_events');
+```
+
+```sh
+# which code writes, deletes and wires each relation
+grep -rn 'telemetry_events\|telemetry_batch_events' --include=*.go internal cmd | grep -v _test.go
+grep -rn 'NewTelemetryRepository' --include=*.go cmd internal | grep -v _test.go
+grep -rln 'usecase/fleet/telemetry"' --include=*.go cmd internal
+grep -rnE 'SYNAPSE_TELEMETRY_(ENABLED|HOT|WARM|SAMPLE)' internal/platform/config
+```
+
+The sweep table came from a throwaway test that called `TelemetryRepository.Ingest`, `RetentionSweep`
+(twice) and `Query` against that database with a fixed `now`.

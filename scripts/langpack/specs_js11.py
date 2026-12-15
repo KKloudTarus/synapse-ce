@@ -26,7 +26,7 @@ RULES = [
       remediation="Sanitize with $sanitize, or bind as text.",
       source="https://cwe.mitre.org/data/definitions/79.html",
       re=r"trustAsHtml\s*\(", nc="$scope.html = $sce.trustAsHtml(userHtml);", c="$scope.html = $sanitize(userHtml);"),
-    r(id="js-sessionstorage-sensitive", type="hotspot", qual="sec", sev="medium", cwe="CWE-522", owasp="A05:2021",
+    r(id="js-sessionstorage-sensitive", type="hotspot", qual="sec", sev="medium", cwe="CWE-522", owasp="A04:2021",
       title="Sensitive data in sessionStorage", desc="Storing tokens/secrets in sessionStorage exposes them to any script (XSS).",
       rationale="Web storage is readable by any JavaScript on the origin, so a token there is XSS-exfiltratable.",
       remediation="Keep session tokens in HttpOnly cookies, not web storage.",
