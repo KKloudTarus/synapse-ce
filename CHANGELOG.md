@@ -43,6 +43,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Go reachability results say whether a path starts in a program or in an exported library symbol.** The
+  owned Go call-graph builder treats every exported first-party symbol as a root, so a library's public surface
+  is never reported unreachable. That also made a symbol reached only by an export nothing calls look the same
+  as one the program runs, and a path to a called symbol could start at the export instead of at `main`. Each
+  root now carries a kind: `program_main`, `program_init` (an initializer of package `main`), `package_init`,
+  `route_handler` or `exported_api`. A reachability result keeps its existing path and verdict, adds the kind
+  of root that path starts at, and adds an executable path when `main` or a program initializer reaches the
+  symbol. A route handler is executable when the function that registers it is. A module without package
+  `main`, whose roots are all classified, reports its executable view as unavailable. A call graph with no
+  known executable root and any root left without a usable kind (a builder that records no kinds, such as
+  govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
+  unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
+
 - **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
   The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
   embedded copy of a third-party utility, tied the package to an unrelated namespace and made it look
