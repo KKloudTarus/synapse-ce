@@ -40,26 +40,32 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 	ingest("host-1", 3, 1, now.Add(-10*time.Minute), 2)  // hot window
 	narrowAt := now.Add(-100 * time.Minute)
 	ingest("host-3", 1, 1, narrowAt, 2) // warm window: events at t and t+1s
+	// The same shape 500ns past a whole microsecond: the loss span must keep the dropped event's precision.
+	subMicroAt := narrowAt.Add(500 * time.Nanosecond)
+	ingest("host-4", 1, 1, subMicroAt, 2)
 
 	warm := ports.HuntQuery{HostID: "host-1", Class: detection.ClassProcess, Since: now.Add(-2 * time.Hour), Until: now.Add(-time.Hour)}
 	hot := ports.HuntQuery{HostID: "host-1", Class: detection.ClassProcess, Since: now.Add(-time.Hour), Until: now}
 	// Only the second event of the host-3 batch lies in this window; the sweep drops exactly that event.
 	narrow := ports.HuntQuery{HostID: "host-3", Class: detection.ClassProcess, Since: narrowAt.Add(time.Second), Until: narrowAt.Add(2 * time.Second)}
+	subMicro := ports.HuntQuery{HostID: "host-4", Class: detection.ClassProcess, Since: subMicroAt.Add(time.Second), Until: subMicroAt.Add(2 * time.Second)}
 
-	before, err := store.Query(ctx, narrow)
-	if err != nil {
-		t.Fatalf("narrow query before sweep: %v", err)
-	}
-	if len(before.Events) != 1 || before.Sampled || !before.Complete {
-		t.Fatalf("narrow window before sweep = %d events sampled=%v complete=%v, want 1 complete event", len(before.Events), before.Sampled, before.Complete)
+	for label, q := range map[string]ports.HuntQuery{"narrow": narrow, "sub-microsecond": subMicro} {
+		before, err := store.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s query before sweep: %v", label, err)
+		}
+		if len(before.Events) != 1 || before.Sampled || !before.Complete {
+			t.Fatalf("%s window before sweep = %d events sampled=%v complete=%v, want 1 complete event", label, len(before.Events), before.Sampled, before.Complete)
+		}
 	}
 
 	rep, err := store.RetentionSweep(ctx, now)
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if rep.WarmDownsampled != 4 || rep.Expired != 0 {
-		t.Fatalf("sweep report = %+v, want 4 downsampled, 0 expired", rep)
+	if rep.WarmDownsampled != 5 || rep.Expired != 0 {
+		t.Fatalf("sweep report = %+v, want 5 downsampled, 0 expired", rep)
 	}
 
 	check := func(label string) {
@@ -93,19 +99,28 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 			t.Errorf("%s: hot window = %d events sampled=%v complete=%v rate=%d, want 2 events, complete, rate 1",
 				label, len(h.Events), h.Sampled, h.Complete, h.MaxSampleRate)
 		}
-		n, err := store.Query(ctx, narrow)
-		if err != nil {
-			t.Fatalf("%s: narrow query: %v", label, err)
-		}
-		if len(n.Events) != 0 || !n.Sampled || n.Complete || n.MaxSampleRate != 2 {
-			t.Errorf("%s: narrow thinned window = %d events sampled=%v complete=%v rate=%d, want 0 events, sampled, incomplete, rate 2",
-				label, len(n.Events), n.Sampled, n.Complete, n.MaxSampleRate)
-		}
-		dropped := narrowAt.Add(time.Second)
-		if len(n.Losses) != 1 || n.Losses[0].Disposition != telemetry.Sampled || n.Losses[0].Reason != telemetry.WarmDownsampleReason ||
-			n.Losses[0].ObservedCount != 2 || n.Losses[0].KeptCount != 1 || n.Losses[0].DroppedCount != 1 ||
-			!n.Losses[0].FromAt.Equal(dropped) || !n.Losses[0].ToAt.Equal(dropped) {
-			t.Errorf("%s: narrow window losses = %+v, want one sampled loss for 1 of 2 events spanning %s", label, n.Losses, dropped)
+		for _, tc := range []struct {
+			name  string
+			q     ports.HuntQuery
+			start time.Time
+		}{
+			{"narrow", narrow, narrowAt},
+			{"sub-microsecond", subMicro, subMicroAt},
+		} {
+			n, err := store.Query(ctx, tc.q)
+			if err != nil {
+				t.Fatalf("%s: %s query: %v", label, tc.name, err)
+			}
+			if len(n.Events) != 0 || !n.Sampled || n.Complete || n.MaxSampleRate != 2 {
+				t.Errorf("%s: %s thinned window = %d events sampled=%v complete=%v rate=%d, want 0 events, sampled, incomplete, rate 2",
+					label, tc.name, len(n.Events), n.Sampled, n.Complete, n.MaxSampleRate)
+			}
+			dropped := tc.start.Add(time.Second)
+			if len(n.Losses) != 1 || n.Losses[0].Disposition != telemetry.Sampled || n.Losses[0].Reason != telemetry.WarmDownsampleReason ||
+				n.Losses[0].ObservedCount != 2 || n.Losses[0].KeptCount != 1 || n.Losses[0].DroppedCount != 1 ||
+				!n.Losses[0].FromAt.Equal(dropped) || !n.Losses[0].ToAt.Equal(dropped) {
+				t.Errorf("%s: %s window losses = %+v, want one sampled loss for 1 of 2 events spanning %s", label, tc.name, n.Losses, dropped)
+			}
 		}
 	}
 	check("first sweep")

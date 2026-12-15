@@ -241,8 +241,13 @@ type telemetryBatchKey struct {
 	seq   uint64
 }
 
+// recordThinnedEvent widens the batch's sampled loss to cover one dropped event. The span keeps the
+// event's own precision: this store keeps event times and hunt boundaries at full nanosecond precision,
+// so a span cut to microseconds could end before a boundary that still admits the dropped event, and a
+// hunt over that window would read as complete. The Postgres twin stores events, boundaries and the
+// span at the same microsecond precision, so both twins compare like with like.
 func recordThinnedEvent(thinned map[telemetryBatchKey]*ports.TelemetryLoss, key telemetryBatchKey, r telemetryRow) {
-	at := r.event.At.UTC().Truncate(time.Microsecond)
+	at := r.event.At.UTC()
 	loss, ok := thinned[key]
 	if !ok {
 		thinned[key] = &ports.TelemetryLoss{
