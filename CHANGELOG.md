@@ -43,6 +43,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A finding on a rendered kustomization points at the line that set the field (#1935).** Every
+  finding on a resource used to name the kind line of the manifest that declared it, so a field an
+  overlay patch added was reported against the base file. The location is now the last patch that
+  set the field (strategic merge, JSON 6902 or inline literal), or the base line when no patch
+  touched it. Bases referenced as directories are followed through `namePrefix`, `nameSuffix` and
+  `namespace`. A finding about the resource as a whole, a field a selector-targeted or component
+  patch reaches, or a value a transformer changed keeps the declaration and its description says so.
+  A value set by a folded inline patch points at that patch's entry in the kustomization, labelled
+  as a patch location. A generated resource is reported against the kustomization and labelled as
+  such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup
+  keys, because the key includes the line.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
