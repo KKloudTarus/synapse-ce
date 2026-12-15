@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The two OpenAPI authentication rules report under OWASP A07:2021 (#2028).**
+  `openapi-no-global-security` and `openapi-operation-security-empty` flag CWE-306 (Missing
+  Authentication for Critical Function) but were tagged `A01:2021`. The OWASP Top 10 2021 lists
+  CWE-306 only under A07:2021 Identification and Authentication Failures, where the catalog's other
+  CWE-306 rules already sit. Their findings now count in the A07 bucket of OWASP views and exports.
+
 - **An offline license-only scan runs without a detection source (#1968).** `synapse-cli scan --mode licenses`
   matches no vulnerability, but the CLI resolved detection sources first, so with no `SYNAPSE_DB_DSN` and no
   `SYNAPSE_DETECTION_SOURCES` an `--offline` run exited 3 with no output in both `--json` and `--sbom`. License

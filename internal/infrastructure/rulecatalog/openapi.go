@@ -22,7 +22,7 @@ func openAPIRules() []rule.Rule {
 			Key: "openapi-no-global-security", Name: "API declares no security requirement", Language: "OpenAPI",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity},
 			DefaultSeverity: shared.SeverityMedium, Tags: []string{"openapi", "authentication"},
-			CWE: []string{"CWE-306"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			CWE: []string{"CWE-306"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description: "The document states no top-level `security` requirement.",
 			Rationale: "An OpenAPI document is the contract a gateway enforces, so what it omits is what the gateway will not check. " +
 				"With no document-level requirement every operation that does not declare its own is published unauthenticated, and a route " +
@@ -37,7 +37,7 @@ func openAPIRules() []rule.Rule {
 			Key: "openapi-operation-security-empty", Name: "Operation opts out of authentication", Language: "OpenAPI",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity},
 			DefaultSeverity: shared.SeverityHigh, Tags: []string{"openapi", "authentication"},
-			CWE: []string{"CWE-306"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			CWE: []string{"CWE-306"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description: "An operation declares an empty `security` list, removing the document's requirement for that one route.",
 			Rationale: "An empty list is not an omission, it is an explicit override: the route is published without the authentication every " +
 				"other route has, and nothing at the document level restores it. A gateway generated from the specification honours the hole.\n\n" +
