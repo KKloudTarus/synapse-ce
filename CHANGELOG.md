@@ -48,7 +48,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
   few weaknesses. `--json` and server scan results now carry `sast_language_coverage`: per admitted source
   language, the files admitted, evaluated, unsupported and missing, the language-specific and
-  language-agnostic security rule counts, and the CWE identifiers the language rules evaluate. A language
+  language-agnostic security rule counts, the CWE identifiers the catalogue's language rules can
+  evaluate (`available_properties`), and those the scan actually evaluated (`properties`, absent when
+  no admitted file of the language was evaluated). A language
   with no rule of its own reads `unsupported`, a language whose files the source or finding budget dropped
   reads `partial` or `not_evaluated`, and each of those prints a source warning. A language that was fully
   evaluated and found nothing reads `evaluated` with no warning.

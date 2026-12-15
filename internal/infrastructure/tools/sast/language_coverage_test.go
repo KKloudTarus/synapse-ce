@@ -2,9 +2,11 @@ package sast
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -174,6 +176,28 @@ func TestLanguageTallyReport(t *testing.T) {
 	}
 	if goRow.Status != ports.SASTLanguageNotEvaluated || goRow.Reason != ports.SASTLanguageReasonFindingBudget || goRow.FilesMissing != 1 {
 		t.Fatalf("a retained file the loop never reached is missing on the finding budget: %+v", goRow)
+	}
+	// Catalogue availability stays apart from evaluation: the go rules exist, but none ran, so the
+	// serialized row offers the catalogue properties and lists no evaluated property.
+	if len(goRow.AvailableProperties) == 0 || len(goRow.Properties) != 0 {
+		t.Fatalf("zero evaluated files: want catalogue properties and no evaluated ones: %+v", goRow)
+	}
+	raw, err := json.Marshal(goRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"properties"`) || !strings.Contains(string(raw), `"available_properties"`) {
+		t.Fatalf("serialized zero-evaluated row lists evaluated properties or omits the catalogue: %s", raw)
+	}
+	if len(py.Properties) == 0 || !slices.Equal(py.Properties, py.AvailableProperties) {
+		t.Fatalf("an evaluated language lists the catalogue properties as evaluated: %+v", py)
+	}
+	pyRaw, err := json.Marshal(py)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pyRaw), `"properties"`) {
+		t.Fatalf("serialized evaluated row omits its evaluated properties: %s", pyRaw)
 	}
 	if newLanguageTally().report(a) != nil {
 		t.Fatal("an empty walk reports no language rows")

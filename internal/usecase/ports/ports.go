@@ -2458,20 +2458,24 @@ const (
 
 // SASTLanguageCoverage separates file admission from property evaluation for one source language.
 // FilesAdmitted = FilesEvaluated + FilesMissing. FilesUnsupported counts evaluated files that only
-// language-agnostic rules could inspect. Properties lists the CWE identifiers of the language-specific
-// security rules that ran, so a reviewer can check whether a requested property was evaluated at all.
+// language-agnostic rules could inspect. AvailableProperties lists the CWE identifiers the
+// language-specific security rules in the catalogue can evaluate. Properties lists those that
+// actually ran: it equals AvailableProperties when the language rules ran over at least one
+// admitted file (FilesEvaluated files, all of them when Status is evaluated) and is empty otherwise,
+// so a reviewer can tell catalogue availability from a measurement that was made.
 // Every field is closed catalogue metadata or a count: no path, source text or tool output.
 type SASTLanguageCoverage struct {
-	Language         string             `json:"language"`
-	Status           SASTLanguageStatus `json:"status"`
-	Reason           SASTLanguageReason `json:"reason,omitempty"`
-	FilesAdmitted    int                `json:"files_admitted"`
-	FilesEvaluated   int                `json:"files_evaluated"`
-	FilesUnsupported int                `json:"files_unsupported"`
-	FilesMissing     int                `json:"files_missing"`
-	LanguageRules    int                `json:"language_rules"`
-	GenericRules     int                `json:"generic_rules"`
-	Properties       []string           `json:"properties,omitempty"`
+	Language            string             `json:"language"`
+	Status              SASTLanguageStatus `json:"status"`
+	Reason              SASTLanguageReason `json:"reason,omitempty"`
+	FilesAdmitted       int                `json:"files_admitted"`
+	FilesEvaluated      int                `json:"files_evaluated"`
+	FilesUnsupported    int                `json:"files_unsupported"`
+	FilesMissing        int                `json:"files_missing"`
+	LanguageRules       int                `json:"language_rules"`
+	GenericRules        int                `json:"generic_rules"`
+	AvailableProperties []string           `json:"available_properties,omitempty"`
+	Properties          []string           `json:"properties,omitempty"`
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the

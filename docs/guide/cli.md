@@ -401,8 +401,11 @@ reports `not_selected`.
 A file the SAST walk admits is not proof that any rule checked it for a given weakness. `--json`
 carries one `sast_language_coverage` row per admitted source language with `files_admitted`,
 `files_evaluated`, `files_unsupported` and `files_missing` (admitted equals evaluated plus missing),
-the count of language-specific and language-agnostic security rules, and `properties`: the CWE
-identifiers the language-specific rules evaluate. `status` is one of:
+the count of language-specific and language-agnostic security rules, `available_properties`: the
+CWE identifiers the language-specific rules in the catalogue can evaluate, and `properties`: the CWE
+identifiers those rules actually evaluated. `properties` equals `available_properties` when the
+language rules ran over at least one admitted file and is absent when none did, so a
+`not_evaluated` or `unsupported` row never lists an evaluated property. `status` is one of:
 
 | Status | Meaning |
 |---|---|
@@ -412,7 +415,8 @@ identifiers the language-specific rules evaluate. `status` is one of:
 | `unsupported` | No security rule targets the language (`reason: no_language_rules`). Only language-agnostic rules such as credential shapes can inspect it, and only over the `files_evaluated` files; when that is 0 no rule inspected the language at all. Either way an empty result there is not evidence that a property was checked. |
 
 Every status other than `evaluated` also prints a source warning naming the language. A CWE missing
-from `properties` was not evaluated for that language even when its status is `evaluated`. The
+from `properties` was not evaluated for that language even when its status is `evaluated`; on a
+`partial` row, the listed CWEs were evaluated over the `files_evaluated` files only. The
 SAST engine outcome still describes the walk as a whole; these rows do not change `--require-complete`.
 
 ### Paths the scan cannot read

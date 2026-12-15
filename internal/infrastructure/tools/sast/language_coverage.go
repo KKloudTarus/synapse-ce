@@ -145,7 +145,13 @@ func (t *languageTally) report(a *Analyzer) []ports.SASTLanguageCoverage {
 		}
 		row := ports.SASTLanguageCoverage{
 			Language: lang, FilesAdmitted: admitted, FilesEvaluated: evaluated, FilesMissing: admitted - evaluated,
-			LanguageRules: rules.languageRules, GenericRules: rules.genericRules, Properties: rules.properties,
+			LanguageRules: rules.languageRules, GenericRules: rules.genericRules, AvailableProperties: rules.properties,
+		}
+		// The catalogue says which properties the language rules could evaluate. Only a language
+		// whose rules ran over at least one admitted file evaluated them, so a not_evaluated or
+		// unsupported row lists no evaluated property.
+		if rules.languageRules > 0 && evaluated > 0 {
+			row.Properties = append([]string(nil), rules.properties...)
 		}
 		missingReason := ports.SASTLanguageReasonFindingBudget
 		if t.budgetMissed[lang] {
