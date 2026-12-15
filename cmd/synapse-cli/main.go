@@ -726,16 +726,28 @@ func runRating(args []string) error {
 	}
 
 	rep := rating.Compute(findings, loc)
+	// A capped analysis reported a lower bound of findings, so the security grade is a best case unless it
+	// is already the worst grade.
+	securityBestCase := sastReport.Truncated && !securityGradeSettled(rep)
 
 	if jsonOut {
+		out := ratingOutput{Report: rep, SecurityBestCase: securityBestCase}
+		if securityBestCase {
+			out.Incomplete = "static_analysis_capped"
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
+		if err := enc.Encode(out); err != nil {
 			return fmt.Errorf("encode json: %w", err)
 		}
 	} else {
 		fmt.Printf("\nSynapse code health – %s\n", dir)
-		fmt.Printf("  security:        %s\n", rep.Security)
+		if securityBestCase {
+			fmt.Printf("  ! %s\n", cappedSASTNote)
+			fmt.Printf("  security:        %s or worse\n", rep.Security)
+		} else {
+			fmt.Printf("  security:        %s\n", rep.Security)
+		}
 		fmt.Printf("  reliability:     %s\n", rep.Reliability)
 		fmt.Printf("  maintainability: %s\n", rep.Maintainability)
 		fmt.Printf("  technical debt:  %dh %dm (ratio %.1f%% of ~%d code lines)\n", rep.TechDebtMinutes/60, rep.TechDebtMinutes%60, rep.DebtRatioPct, rep.LinesOfCode)
@@ -754,7 +766,13 @@ func runRating(args []string) error {
 			}
 		}
 		if worst > threshold {
+			// Findings a capped analysis missed can only lower a grade, so a grade already below the bar
+			// fails whatever they were.
 			return gateFailed("a health grade is below %s (security %s, reliability %s, maintainability %s)", failBelow, rep.Security, rep.Reliability, rep.Maintainability)
+		}
+		if securityBestCase {
+			return fmt.Errorf("no verdict for --fail-below %s: %s, so security %s may still fall below it; narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
+				failBelow, cappedSASTNote, rep.Security)
 		}
 	}
 	return nil
@@ -937,6 +955,16 @@ func runGate(args []string) error {
 		gate = qualitygate.Default()
 	}
 	result := qualitygate.Evaluate(gate, snap)
+	// A capped static analysis reported a lower bound of findings. A failure that more findings cannot undo
+	// still stands, but a pass it could undo is unearned: the gate then has no verdict, and it is rendered
+	// and decorated as failed so no summary or PR check reads green.
+	var capped cappedGateVerdict
+	if sastReport.Truncated {
+		capped = assessCappedGate(result)
+		if capped.noVerdict() {
+			result.Passed = false
+		}
+	}
 
 	scopeLabel := "whole codebase"
 	if newCodeOnly {
@@ -947,15 +975,24 @@ func runGate(args []string) error {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
 	summary := qualitygate.RenderMarkdown(scopeLabel, rep, dupRep.Density(), covLabel, result)
+	if sastReport.Truncated {
+		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
+	}
 	if markdown {
 		fmt.Print(summary)
 	} else {
 		fmt.Printf("\nSynapse quality gate – %s (%s)\n", dir, scopeLabel)
+		if sastReport.Truncated {
+			fmt.Printf("  ! %s\n", cappedSASTNote)
+		}
 		fmt.Printf("  ratings: security %s · reliability %s · maintainability %s · duplication %.1f%% · coverage %s\n", rep.Security, rep.Reliability, rep.Maintainability, dupRep.Density(), covLabel)
 		for _, cr := range result.Results {
 			mark := "PASS"
-			if !cr.Passed {
+			switch {
+			case !cr.Passed:
 				mark = "FAIL"
+			case sastReport.Truncated && !conditionSettledUnderCap(cr):
+				mark = "PASS, best case"
 			}
 			fmt.Printf("  [%s] %s (%s)\n", mark, cr.Condition, conditionActual(cr))
 		}
@@ -966,6 +1003,9 @@ func runGate(args []string) error {
 		fmt.Fprintf(os.Stderr, "warning: PR decoration is not configured; the quality gate result is unchanged: %v\n", decErr)
 	}
 	triggerGateDecorationFromEnv(ctx, decorator, result, summary, scoped)
+	if capped.noVerdict() {
+		return cappedGateNoVerdict(capped)
+	}
 	if !result.Passed {
 		return gateFailed("quality gate FAILED: %d condition(s) not met", len(result.Failures()))
 	}
