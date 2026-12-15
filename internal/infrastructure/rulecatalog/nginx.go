@@ -107,7 +107,7 @@ func nginxRules() []rule.Rule {
 			Key: "nginx-h2c-smuggling", Name: "Client chooses the protocol to upgrade to", Language: "Nginx",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity},
 			DefaultSeverity: shared.SeverityHigh, Tags: []string{"nginx", "smuggling"},
-			CWE: []string{"CWE-444"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			CWE: []string{"CWE-444"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description: "`proxy_set_header Upgrade $http_upgrade` is set beside a Connection upgrade header.",
 			Rationale: "Forwarding the Upgrade value verbatim lets the caller pick the protocol, so a request asking for h2c is answered with an " +
 				"HTTP/2 cleartext connection straight to the upstream, and everything this configuration enforces per request stops applying. A " +
@@ -136,7 +136,7 @@ func nginxRules() []rule.Rule {
 			Key: "nginx-proxy-ssl-verify-off", Name: "Upstream TLS certificate is not verified", Language: "Nginx",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity},
 			DefaultSeverity: shared.SeverityMedium, Tags: []string{"nginx", "transport"},
-			CWE: []string{"CWE-295"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			CWE: []string{"CWE-295"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description: "`proxy_ssl_verify` is off.",
 			Rationale: "nginx then accepts any certificate the upstream presents, including one an attacker on that path substitutes, so the " +
 				"connection is encrypted and unauthenticated. Encryption without authentication protects against a passive reader and against " +

@@ -29,7 +29,7 @@ import (
 const (
 	ToolAuthenticatedScan   = "run_authenticated_dast"
 	ActionAuthenticatedScan = "dast.authenticated_scan"
-	evidenceKindScanProofs  = "dast_scan_proofs"
+	evidenceKindScanProofs  = EvidenceKindScanProofs
 	evidenceKindScanProof   = "dast_scan_proof"
 	scanProposerIdentity    = "system:dast-engine"
 	scanVerifierIdentity    = "system:dast-verifier"

@@ -33,6 +33,10 @@ import (
 func main() {
 	cfg := config.Load()
 	log := logging.New(cfg.LogLevel)
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		log.Error("invalid setting", "err", err)
+		os.Exit(1)
+	}
 	log.Info("starting synapse-mcp", "env", cfg.Environment)
 
 	// Fail closed: a token + a target engagement are required (no anonymous, no global scope).
