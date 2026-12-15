@@ -255,10 +255,12 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 			case !r.event.At.After(hotCut):
 				// Entered the warm window: reduce resolution by dropping every other event (deterministic
 				// by index), and mark the survivors warm.
+				// Classes telemetry.MustNotShed protects are never dropped and keep their rate.
 				if r.warm {
 					alreadyWarm[key]++
 				}
-				if !r.warm && r.idx%2 == 1 {
+				protected := telemetry.MustNotShed(r.class)
+				if !r.warm && !protected && r.idx%2 == 1 {
 					rep.WarmDownsampled++
 					recordThinnedEvent(thinned, key, r)
 					s.markThinned(tenant, r)
@@ -269,7 +271,9 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 					// A warm row stands for itself and the dropped row next to it: record the reduced
 					// resolution WITH the data so a hunt reports the window as sampled. Only the hot->warm
 					// transition doubles it, so a rerun never compounds the factor.
-					r.sampleRate = warmSampleRate(r.sampleRate)
+					if !protected {
+						r.sampleRate = warmSampleRate(r.sampleRate)
+					}
 					r.warm = true
 				}
 			}

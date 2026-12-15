@@ -312,11 +312,12 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 	return res, nil
 }
 
-// warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut) and,
-// in the same statement, keeps one Sampled loss per thinned batch: the span of the dropped events, the
-// dropped count, and the batch's survivors in the window. A hunt windows the loss by its span, so a window
-// that held only dropped events is reported sampled even though no survivor matches it. Every CTE reads the
-// statement's snapshot, so the entering rows are seen before the UPDATE that marks them warm.
+// warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut),
+// skipping the never-shed classes in $5 (telemetry.MustNotShedClasses). In the same statement it keeps
+// one Sampled loss per thinned batch: the span of the dropped events, the dropped count, and the batch's
+// survivors in the window. A hunt windows the loss by its span, so a window that held only dropped events
+// is reported sampled even though no survivor matches it. Every CTE reads the statement's snapshot, so
+// the entering rows are seen before the UPDATE that marks them warm.
 //
 // The counts follow each event once. A batch that straddles hotCut is thinned over several sweeps, and a
 // survivor can turn warm in a sweep that drops nothing from its batch. In recorded, a batch with drops in
@@ -342,6 +343,7 @@ const warmDownsampleSQL = `
 WITH dropped AS (
     DELETE FROM telemetry_events
     WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier = 'hot' AND (idx % 2) = 1
+      AND NOT (class = ANY($5::text[]))
     RETURNING host_id, asset_id, class, seq, idx, observed_at
 ),
 thinned AS (
@@ -487,17 +489,21 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		}
 		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution), and record
 		// each thinned batch as a Sampled loss spanning its dropped events. This runs before the expiry, so
-		// a batch's first loss still counts the warm survivors that expire in this sweep...
-		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason).Scan(&rep.WarmDownsampled); err != nil {
+		// a batch's first loss still counts the warm survivors that expire in this sweep. Classes
+		// telemetry.MustNotShed protects are never dropped: they move to warm at full fidelity...
+		protected := mustNotShedClassNames()
+		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason, protected).Scan(&rep.WarmDownsampled); err != nil {
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}
 		// ...and mark the survivors warm. A warm row stands for itself and the dropped row next to it, so
 		// its sample rate doubles (capped at the INT range): a hunt over the warm window then reports
 		// Sampled and never presents the reduced-resolution window as complete. Only rows still 'hot' are
 		// touched, so a rerun never compounds the factor.
+		// A protected-class row lost nothing, so it keeps its rate.
 		if _, err := tx.Exec(ctx, `UPDATE telemetry_events
-			SET tier='warm', sample_rate = LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int
-			WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut, tenant.String()); err != nil {
+			SET tier='warm', sample_rate = CASE WHEN class = ANY($4::text[]) THEN sample_rate
+				ELSE LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int END
+			WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut, tenant.String(), protected); err != nil {
 			return fmt.Errorf("mark warm: %w", err)
 		}
 		// Keep the count of expiring survivors whose batch has no Sampled loss yet. This runs after the
@@ -525,6 +531,16 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		return ports.SweepReport{}, err
 	}
 	return rep, nil
+}
+
+// mustNotShedClassNames is the never-shed class list as a text[] query parameter.
+func mustNotShedClassNames() []string {
+	classes := telemetry.MustNotShedClasses()
+	out := make([]string, len(classes))
+	for i, c := range classes {
+		out[i] = string(c)
+	}
+	return out
 }
 
 // Footprint reports the GLOBAL store size — an operator spend metric across all tenants, not a

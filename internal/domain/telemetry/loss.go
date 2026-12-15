@@ -68,6 +68,18 @@ func MustNotShed(c detection.Class) bool {
 	}
 }
 
+// MustNotShedClasses returns every class MustNotShed protects, in detection.Classes() order. Stores that
+// filter in a query take the list from here so the never-shed set stays defined in one place.
+func MustNotShedClasses() []detection.Class {
+	var out []detection.Class
+	for _, c := range detection.Classes() {
+		if MustNotShed(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // ValidateLossCounts checks the honest-accounting invariant shared by every loss record: the counts add
 // up (kept + dropped == observed) and are non-negative, and each disposition carries what it needs — a
 // Truncated/Dropped record must actually report a drop, a Complete record must report none. It keeps the

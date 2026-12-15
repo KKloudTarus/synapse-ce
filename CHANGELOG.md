@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The warm telemetry down-sample keeps privilege and file events.** The retention sweep dropped every
+  other event of every class when a window moved from the hot to the warm tier, including the privilege
+  and sensitive-file classes the ingest path refuses to shed. Those classes now move to the warm tier at
+  full fidelity with their sample rate unchanged, so a hunt over them still reports complete; they expire
+  at the warm cutoff as before. The class list comes from `telemetry.MustNotShed`. (#2079)
+
 - **A retro-hunt over a down-sampled warm window now reports it as sampled.** The telemetry retention sweep
   drops every other event when a window moves from the hot to the warm tier, but it left the survivors at
   their original sample rate. A hunt over that window then returned half of the events and still reported
