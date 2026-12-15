@@ -28,19 +28,36 @@ const readinessStates = new Set(['available', 'unavailable', 'unknown'])
 const readinessSources = new Set(['configuration', 'this_process', 'none'])
 
 /**
- * Absent readiness (an older server) stays absent, so callers fall back to `enabled`. Present but
- * unsupported readiness maps to `unknown`: metadata this build cannot read never confirms a
- * subsystem ready.
+ * The state and source pairs `project` in internal/usecase/capabilities/readiness.go emits.
+ * Configuration alone only ever rules a subsystem out, `none` never claims a state, and only this
+ * process's own observation can report `available`.
+ */
+const readinessPairs = new Set([
+  'configuration/unavailable',
+  'this_process/available',
+  'this_process/unavailable',
+  'this_process/unknown',
+  'none/unknown',
+])
+
+/**
+ * Absent readiness (an older server) stays absent, so callers fall back to `enabled`. Present
+ * readiness whose state, source or pairing this build does not support maps to `unknown` with
+ * source `none` and no observation: metadata this build cannot read never confirms a subsystem ready.
  */
 function mapReadiness(raw: any): CapabilityReadiness | undefined {
   if (raw === undefined || raw === null) return undefined
-  const state = typeof raw?.state === 'string' && readinessStates.has(raw.state) ? raw.state : 'unknown'
-  const source = typeof raw?.source === 'string' && readinessSources.has(raw.source) ? raw.source : 'none'
+  const reason = typeof raw?.reason === 'string' ? raw.reason : ''
+  const state = typeof raw?.state === 'string' && readinessStates.has(raw.state) ? raw.state : ''
+  const source = typeof raw?.source === 'string' && readinessSources.has(raw.source) ? raw.source : ''
+  if (!state || !source || !readinessPairs.has(`${source}/${state}`)) {
+    return { state: 'unknown', source: 'none', reason, observedAt: '', observedAgeSeconds: null }
+  }
   const age = raw?.observed_age_seconds
   return {
     state,
     source,
-    reason: typeof raw?.reason === 'string' ? raw.reason : '',
+    reason,
     observedAt: typeof raw?.observed_at === 'string' ? raw.observed_at : '',
     observedAgeSeconds: typeof age === 'number' && Number.isFinite(age) && age >= 0 ? age : null,
   }

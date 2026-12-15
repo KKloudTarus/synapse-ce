@@ -100,7 +100,7 @@ describe('capability gating', () => {
   })
 })
 
-describe('capability readiness (#2014)', () => {
+describe('capability readiness', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
@@ -137,6 +137,21 @@ describe('capability readiness (#2014)', () => {
         readiness: { state: 'ready', source: 'oracle', reason: 'trust me', observed_age_seconds: -5 },
       },
       { key: 'fleet', name: 'Agent fleet transport', enabled: true, switch: 'SYNAPSE_FLEET_ENABLED' },
+      {
+        key: 'notifications', name: 'Notifications', enabled: true, switch: 'SYNAPSE_NOTIFICATIONS_ENABLED',
+        readiness: {
+          state: 'available', source: 'unsupported', reason: 'unknown observer',
+          observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+        },
+      },
+      {
+        key: 'ticketing', name: 'Ticketing', enabled: true, switch: 'SYNAPSE_TICKETING_ENABLED',
+        readiness: { state: 'available', source: 'configuration', reason: 'switch is on', observed_age_seconds: 0 },
+      },
+      {
+        key: 'search', name: 'Search', enabled: true, switch: 'SYNAPSE_SEARCH_ENABLED',
+        readiness: { state: 'available', source: 'none', reason: 'nothing recorded' },
+      },
     ],
   }
 
@@ -161,12 +176,36 @@ describe('capability readiness (#2014)', () => {
     expect(index?.get('fleet')?.readiness).toBeUndefined()
   })
 
+  it('reads a supported state with an unsupported source as unknown, apart from an older server', async () => {
+    const index = await load()
+    expect(index?.get('notifications')?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: 'unknown observer', observedAt: '', observedAgeSeconds: null,
+    })
+    expect(capabilityActionable(index, 'notifications')).toBe(false)
+    expect(index?.get('fleet')?.readiness).toBeUndefined()
+    expect(capabilityActionable(index, 'fleet')).toBe(true)
+  })
+
+  it.each([
+    ['ticketing', 'configuration'],
+    ['search', 'none'],
+  ])('reads available from %s with source %s as unknown, because that pair is never emitted', async (key) => {
+    const index = await load()
+    expect(index?.get(key)?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: expect.any(String), observedAt: '', observedAgeSeconds: null,
+    })
+    expect(capabilityActionable(index, key)).toBe(false)
+  })
+
   it.each([
     ['sandbox', true],
     ['dast', false],
     ['cspm', false],
     ['agent', false],
     ['fleet', true],
+    ['notifications', false],
+    ['ticketing', false],
+    ['search', false],
     ['time_travel', false],
   ])('offers actions for %s only when ready: %s', async (key, want) => {
     expect(capabilityActionable(await load(), key)).toBe(want)
