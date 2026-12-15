@@ -38,7 +38,7 @@ type CSAFDirFeed struct {
 // keeps afterwards.
 type CSAFDelivery struct {
 	Delivered   int // advisories passed to the callback, one per change to an id's current record
-	DistinctIDs int // distinct advisory ids among them: the current records the run leaves in the store
+	DistinctIDs int // distinct advisory ids among the deliveries; the writer decides which of them it persists
 }
 
 // NewCSAFDirFeed returns a feed over the given directory of CSAF 2.0 JSON advisories.

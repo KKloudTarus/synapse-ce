@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,13 +110,96 @@ func TestCSAFDirFeedCoverageReachesTheWarning(t *testing.T) {
 	}
 }
 
-// The CSAF summary keeps deliveries and distinct ids apart, so a revised advisory is not read as two
-// stored records.
+// The CSAF summary keeps deliveries, distinct input ids and persisted records apart, and names the
+// current revision as the last one the writer accepted. A skipped final revision is reported, because
+// the revision last in path order is then not the stored one.
 func TestWriteCSAFDeliverySummary(t *testing.T) {
-	var out bytes.Buffer
-	writeCSAFDeliverySummary(&out, ownadvisory.CSAFDelivery{Delivered: 4, DistinctIDs: 2})
-	want := "synapse-cli: CSAF input delivered 4 advisory records for 2 distinct advisory ids; for an id with several revisions, the one last in path order is stored\n"
-	if out.String() != want {
-		t.Fatalf("summary = %q, want %q", out.String(), want)
+	type delivery struct {
+		id      string
+		skipped bool
+	}
+	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n"
+	for _, tc := range []struct {
+		name       string
+		deliveries []delivery
+		distinct   int
+		want       string
+	}{
+		{
+			name:       "every revision accepted",
+			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", false}, {"RHSA-2", false}, {"RHSA-2", false}},
+			distinct:   2,
+			want:       fmt.Sprintf(head, 4, 2, 4, 0),
+		},
+		{
+			name:       "final revision skipped after an accepted one",
+			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-2", false}},
+			distinct:   2,
+			want: fmt.Sprintf(head, 3, 2, 2, 1) +
+				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 1 keep an earlier revision accepted in this run, 0 had no revision accepted in this run\n",
+		},
+		{
+			name:       "only revision skipped",
+			deliveries: []delivery{{"RHSA-1", true}, {"RHSA-2", false}},
+			distinct:   2,
+			want: fmt.Sprintf(head, 2, 2, 1, 1) +
+				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 0 keep an earlier revision accepted in this run, 1 had no revision accepted in this run\n",
+		},
+		{
+			name:       "skipped revision followed by an accepted one",
+			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-1", false}},
+			distinct:   1,
+			want:       fmt.Sprintf(head, 3, 1, 2, 1),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outcomes := newAdvisoryOutcomes()
+			for _, d := range tc.deliveries {
+				outcomes.record(d.id, d.skipped)
+			}
+			var out bytes.Buffer
+			writeCSAFDeliverySummary(&out, ownadvisory.CSAFDelivery{Delivered: len(tc.deliveries), DistinctIDs: tc.distinct}, outcomes)
+			if out.String() != tc.want {
+				t.Fatalf("summary = %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+// skippingWriter stands in for the materializing writer: it reports a conflict through the skip callback
+// and still returns success for the summaries listed in skip.
+type skippingWriter struct {
+	skip   map[string]bool
+	onSkip func()
+}
+
+func (w skippingWriter) Upsert(_ context.Context, a advisory.Advisory) error {
+	if w.skip[a.Summary] {
+		w.onSkip()
+	}
+	return nil
+}
+
+// The recording writer attributes each skip to the delivery in progress, so a later revision B that the
+// writer skips after accepting A leaves A current and is reported as a skipped final revision.
+func TestOutcomeRecordingWriterAttributesSkipsToTheirDelivery(t *testing.T) {
+	outcomes := newAdvisoryOutcomes()
+	w := outcomeRecordingWriter{
+		inner:    skippingWriter{skip: map[string]bool{"B": true}, onSkip: outcomes.markSkipped},
+		outcomes: outcomes,
+	}
+	for _, a := range []advisory.Advisory{{ID: "RHSA-1", Summary: "A"}, {ID: "RHSA-1", Summary: "B"}, {ID: "RHSA-2", Summary: "A"}} {
+		if err := w.Upsert(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if outcomes.persisted != 2 || outcomes.skipped != 1 {
+		t.Fatalf("persisted=%d skipped=%d; want 2 and 1", outcomes.persisted, outcomes.skipped)
+	}
+	if kept, none := outcomes.finalSkipped(); kept != 1 || none != 0 {
+		t.Fatalf("finalSkipped = %d, %d; want 1, 0", kept, none)
+	}
+	if outcomes.lastSkipped["RHSA-2"] {
+		t.Fatal("the skip of RHSA-1 leaked into the next delivery")
 	}
 }

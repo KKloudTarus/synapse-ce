@@ -1436,16 +1436,16 @@ func syncAdvisories(args []string) error {
 	if err := postgres.CheckMigrationsReady(ctx, pool); err != nil {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
-	writerSkipped := 0
+	outcomes := newAdvisoryOutcomes()
 	onSkip := func(id string, cause error) {
-		writerSkipped++
+		outcomes.markSkipped()
 		fmt.Fprintf(os.Stderr, "synapse-cli: skipped advisory %s: %v\n", id, cause)
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
-	ingest, err := advisoryingest.NewService(feed, writer)
+	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
 	if err != nil {
 		return err
 	}
@@ -1453,19 +1453,28 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
+	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, src)
 	if csafFeed, ok := feed.(*ownadvisory.CSAFDirFeed); ok {
-		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery())
+		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
 	}
 	return nil
 }
 
-// writeCSAFDeliverySummary separates the deliveries a CSAF import made from the distinct advisory ids it left
-// current. A revised advisory is delivered once per change, so the two differ when the input carries more
-// than one revision of an id; the revision last in path order is the one stored.
-func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery) {
-	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; for an id with several revisions, the one last in path order is stored\n", delivery.Delivered, delivery.DistinctIDs)
+// writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
+// advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
+// more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
+// revision of an id is the last one the writer accepted, which need not be the last one in path order. A
+// second line names the ids whose last delivered revision was skipped.
+func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n",
+		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
+	keptEarlier, noneAccepted := outcomes.finalSkipped()
+	if keptEarlier+noneAccepted == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d had no revision accepted in this run\n",
+		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
 }
 
 // writeCSAFCoverageWarning prints one warning line per Red Hat platform stream (or package class) whose
