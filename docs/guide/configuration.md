@@ -31,6 +31,28 @@ broken one both answer `404`. Read this endpoint first and render a disabled sub
 still report `enabled: false`. The response carries booleans and variable names, never a configured
 value. Any authenticated role may read it.
 
+`enabled` is configuration. Each entry also carries `readiness`, which is what the server observed:
+
+```json
+{"key": "dast", "name": "Governed DAST", "enabled": true,
+ "switch": "SYNAPSE_SANDBOX_ENABLED", "requires": ["sandbox", "judgments"],
+ "readiness": {"state": "unavailable", "source": "this_process",
+   "reason": "DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.",
+   "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `available` | This API process wired the subsystem at startup (`source: this_process`). |
+| `unavailable` | Switched off, missing a required capability, or observed not wired. |
+| `unknown` | Switched on, but the work runs somewhere this server records nothing about. |
+
+`unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
+`SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
+probes from the worker), and `agent`, `ai_triage` and `taint`, which depend on a model provider or a
+sandboxed helper. Treat only `available` as ready. `observed_at` and `observed_age_seconds` appear only
+when an observation exists. `reason` is fixed text and never contains a host path or worker identity.
+
 Some entries carry more than a switch:
 
 - `notifications.channel_types` lists, in `values`, the channel types this build can deliver to

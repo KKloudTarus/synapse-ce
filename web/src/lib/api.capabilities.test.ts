@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { capabilityHint, disabledCapability, loadCapabilities, resetCapabilityCache } from './capabilities'
+import { capabilityActionable, capabilityHint, disabledCapability, loadCapabilities, resetCapabilityCache } from './capabilities'
 
 /**
  * Wire shape: `capabilityView` in internal/adapter/httpapi/capability_handler.go.
@@ -97,5 +97,97 @@ describe('capability gating', () => {
 
   it('does not name a switch for a subsystem this build does not ship', () => {
     expect(capabilityHint(index.get('ticketing')!)).toBe('Ticketing is not available in this build yet.')
+  })
+})
+
+describe('capability readiness (#2014)', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    resetCapabilityCache()
+    fetchSpy = vi.spyOn(globalThis, 'fetch')
+  })
+
+  /** sandbox and dast are verbatim from a running synapse-api (sandbox + judgments, no egress); agent carries unsupported metadata on purpose. */
+  const observed = {
+    capabilities: [
+      {
+        key: 'sandbox', name: 'Sandboxed tool execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED',
+        readiness: {
+          state: 'available', source: 'this_process', reason: 'The sandbox runner passed its startup self-check in this API process.',
+          observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+        },
+      },
+      {
+        key: 'dast', name: 'Governed DAST', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED',
+        requires: ['sandbox', 'judgments'],
+        readiness: {
+          state: 'unavailable', source: 'this_process',
+          reason: 'DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.',
+          observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+        },
+      },
+      {
+        key: 'cspm', name: 'Cloud security posture management', enabled: true, switch: 'SYNAPSE_CSPM_ENABLED',
+        requires: ['fleet_assets'],
+        readiness: { state: 'unknown', source: 'none', reason: 'Work runs on synapse-worker; this server records no worker readiness.' },
+      },
+      {
+        key: 'agent', name: 'AI agent', enabled: true, switch: 'SYNAPSE_AGENT_ENABLED',
+        readiness: { state: 'ready', source: 'oracle', reason: 'trust me', observed_age_seconds: -5 },
+      },
+      { key: 'fleet', name: 'Agent fleet transport', enabled: true, switch: 'SYNAPSE_FLEET_ENABLED' },
+    ],
+  }
+
+  async function load() {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => observed } as Response)
+    return loadCapabilities()
+  }
+
+  it('maps readiness, keeps it absent for an older server, and reads unsupported metadata as unknown', async () => {
+    const index = await load()
+    expect(index?.get('sandbox')?.readiness).toEqual({
+      state: 'available', source: 'this_process', reason: 'The sandbox runner passed its startup self-check in this API process.',
+      observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 3,
+    })
+    expect(index?.get('cspm')?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: 'Work runs on synapse-worker; this server records no worker readiness.',
+      observedAt: '', observedAgeSeconds: null,
+    })
+    expect(index?.get('agent')?.readiness).toEqual({
+      state: 'unknown', source: 'none', reason: 'trust me', observedAt: '', observedAgeSeconds: null,
+    })
+    expect(index?.get('fleet')?.readiness).toBeUndefined()
+  })
+
+  it.each([
+    ['sandbox', true],
+    ['dast', false],
+    ['cspm', false],
+    ['agent', false],
+    ['fleet', true],
+    ['time_travel', false],
+  ])('offers actions for %s only when ready: %s', async (key, want) => {
+    expect(capabilityActionable(await load(), key)).toBe(want)
+  })
+
+  it('keeps acting on a deployment that reports no catalog', () => {
+    expect(capabilityActionable(null, 'dast')).toBe(true)
+  })
+
+  it('gates navigation to an enabled subsystem whose routes were observed unwired, not to an unknown one', async () => {
+    const index = await load()
+    expect(disabledCapability(index, 'dast')?.key).toBe('dast')
+    expect(disabledCapability(index, 'cspm')).toBeNull()
+    expect(disabledCapability(index, 'sandbox')).toBeNull()
+  })
+
+  it('explains an enabled subsystem that is not ready with the server reason', async () => {
+    const index = await load()
+    expect(capabilityHint(index!.get('dast')!)).toBe(
+      'Governed DAST is switched on but not available. DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.',
+    )
+    expect(capabilityHint(index!.get('cspm')!)).toContain('readiness is unconfirmed')
   })
 })

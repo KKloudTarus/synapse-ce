@@ -43,6 +43,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`GET /api/v1/capabilities` no longer presents a switched-on subsystem as ready (#2014).** The
+  catalog reported configuration only, so with `SYNAPSE_SANDBOX_ENABLED=true` and judgments on, `dast`
+  answered `enabled: true` while the API had logged `DAST execution workflows DISABLED` and served none
+  of its routes. Every entry now carries `readiness`: `state` (`available`, `unavailable` or
+  `unknown`), `source`, a fixed one-line `reason`, and `observed_at` with `observed_age_seconds` when an
+  observation exists. `dast` reports `unavailable` when its routes were not wired, and `js_reachability`
+  when startup skipped it because judgments are off. `sandbox`, `dast` and
+  `cspm` report `unknown` when their work runs on `synapse-worker`, and `agent`, `ai_triage` and `taint`
+  report `unknown` because this server records no model-provider or helper readiness. `available`
+  means this API process wired the subsystem. The console gates navigation on `unavailable`, and its new
+  `capabilityActionable` helper offers an action only for `available`; unsupported readiness metadata
+  reads as `unknown`. A server without the field keeps the old behaviour.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

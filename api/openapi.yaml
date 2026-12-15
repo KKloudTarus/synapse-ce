@@ -1643,8 +1643,12 @@ paths:
         Every optional subsystem registers its routes only when its `SYNAPSE_*` switch is on, so a
         disabled subsystem and a broken one both answer 404. This endpoint reports, per subsystem, a
         stable key, a human name, whether it is enabled, and the environment variable that controls
-        it, so a client can render "disabled" rather than a dead link. It returns configuration
-        booleans and variable NAMES only, never a configured value, and is gated at the view floor.
+        it, so a client can render "disabled" rather than a dead link. Each entry also carries a
+        `readiness` projection: `enabled` is configuration, `readiness.state` is what this server
+        observed. A switched-on subsystem whose work depends on a worker, a helper or a model
+        provider that this server does not observe answers `unknown`, never `available`. It returns
+        configuration booleans, variable NAMES and fixed readiness text only, never a configured
+        value, host path or worker identity, and is gated at the view floor.
       responses:
         "200":
           description: The deployment's capability catalog
@@ -10743,7 +10747,7 @@ components:
 
     Capability:
       type: object
-      required: [key, name, enabled, switch]
+      required: [key, name, enabled, switch, readiness]
       properties:
         key:
           type: string
@@ -10784,6 +10788,44 @@ components:
           description: >
             True for a declared subsystem this build does not ship yet.
             It is always disabled and names no switch. Omitted when false.
+        readiness: {$ref: "#/components/schemas/CapabilityReadiness"}
+
+    CapabilityReadiness:
+      type: object
+      required: [state, source, reason]
+      description: >
+        Whether the capability can do work now, as far as this server knows. A client must enable an
+        action only for `available`; `unknown` and `unavailable` both keep it disabled. Servers built
+        before this field omit it, and a client then falls back to `enabled`.
+      properties:
+        state:
+          type: string
+          enum: [available, unavailable, unknown]
+          description: >
+            `available`: this API process observed the subsystem wired and the observation is current.
+            `unavailable`: switched off, missing a required capability, not shipped, or observed not
+            wired. `unknown`: switched on, but readiness depends on something this server does not
+            record, or the last observation is no longer current.
+        source:
+          type: string
+          enum: [configuration, this_process, none]
+          description: >
+            What the state rests on: switches alone, an observation this API process made while wiring
+            the subsystem, or nothing this server records.
+        reason:
+          type: string
+          maxLength: 200
+          description: Fixed one-line explanation. Never a host path, worker identity or error text.
+          example: Work runs on synapse-worker; this server records no worker readiness.
+        observed_at:
+          type: string
+          format: date-time
+          description: When the observation was made. Omitted when there is no observation.
+        observed_age_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Seconds since `observed_at` when the catalog was read. Present exactly when `observed_at` is.
 
     TenantLocale:
       type: string

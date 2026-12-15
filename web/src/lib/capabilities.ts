@@ -40,16 +40,37 @@ export function resetCapabilityCache(): void {
 /**
  * The capability that gates a nav target, or null when the deployment reports it enabled, does not
  * report capabilities at all, or does not know the key. All three mean "render the live link".
+ * An enabled capability the server observed `unavailable` (its routes were not wired) is gated too.
+ * `unknown` keeps the link: the routes exist, only the work behind them is unconfirmed.
  */
 export function disabledCapability(index: CapabilityIndex, key: string | undefined): Capability | null {
   if (!index || !key) return null
   const capability = index.get(key)
-  if (!capability || capability.enabled) return null
+  if (!capability) return null
+  if (capability.enabled && capability.readiness?.state !== 'unavailable') return null
   return capability
+}
+
+/**
+ * Whether an action that makes the subsystem do work may be offered. Only a reported `available`
+ * state allows it; `unknown` and `unavailable` do not. A server that predates readiness falls back
+ * to `enabled`, and a deployment that reports no catalog keeps today's "assume on" behaviour.
+ */
+export function capabilityActionable(index: CapabilityIndex, key: string): boolean {
+  if (!index) return true
+  const capability = index.get(key)
+  if (!capability || !capability.enabled) return false
+  return capability.readiness === undefined || capability.readiness.state === 'available'
 }
 
 /** One sentence naming the switch an operator sets, for a tooltip on a disabled nav item. */
 export function capabilityHint(capability: Capability): string {
+  if (capability.enabled && capability.readiness && capability.readiness.state !== 'available') {
+    const why = capability.readiness.reason ? ` ${capability.readiness.reason}` : ''
+    return capability.readiness.state === 'unavailable'
+      ? `${capability.name} is switched on but not available.${why}`
+      : `${capability.name} is switched on, but its readiness is unconfirmed.${why}`
+  }
   if (capability.planned || !capability.switch) return `${capability.name} is not available in this build yet.`
   const unmet = capability.requires.length > 0 ? ` It also needs: ${capability.requires.join(', ')}.` : ''
   return `${capability.name} is disabled. Set ${capability.switch}=true on the API and restart it.${unmet}`

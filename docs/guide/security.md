@@ -145,7 +145,9 @@ its own tenant out.
 
 `GET /api/v1/capabilities` is readable by any authenticated caller, including the read-only role. It
 reports which optional subsystems this deployment has switched on and names the `SYNAPSE_*` variable
-that controls each, never a variable's value. That is deployment topology, and it is exposed
+that controls each, never a variable's value. Its `readiness` object adds a state, a fixed one-line
+reason and an observation time, never a host path, worker identity or error text. That is deployment
+topology, and it is exposed
 deliberately so the dashboard can explain a disabled feature to the person looking at it rather than
 showing a bare `404`.
 

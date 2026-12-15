@@ -17,7 +17,8 @@ Run these four before diagnosing anything specific. Each one answers a different
 ```bash
 # 1. Which optional subsystems does this server actually serve?
 curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
-  http://localhost:8080/api/v1/capabilities | jq -r '.[] | "\(.enabled)\t\(.name)"'
+  http://localhost:8080/api/v1/capabilities \
+  | jq -r '.capabilities[] | "\(.enabled)\t\(.readiness.state)\t\(.name)"'
 
 # 2. Can this host run the sandbox and reach the network under it?
 synapse-cli doctor .
@@ -277,8 +278,11 @@ invisible until CI's second pass.
 
 ### A tab reports its feature as switched off
 
-Read `/api/v1/capabilities` first; it is the authority. Two cases are worth calling out because the
-screen alone is misleading:
+Read `/api/v1/capabilities` first; it is the authority. `enabled` is the switch and
+`readiness.state` is what the server observed: `enabled: true` with `unavailable` means the switch is
+on but the routes were not wired (`readiness.reason` says why), and `unknown` means the work runs on a
+worker or provider the API does not observe. Two cases are worth calling out because the screen alone
+is misleading:
 
 - **Data governance** (legal hold, subject-access export, erasure) rides the detection ledger,
   because its projection is the data being governed. It needs `SYNAPSE_FLEET_ENABLED=true` and
