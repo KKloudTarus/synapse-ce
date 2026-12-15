@@ -274,6 +274,39 @@ describe('malformed readiness never enables an action', () => {
       entry('text_age', {
         state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: '3',
       }),
+      entry('non_leap_february_29', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-02-29T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('april_31', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-04-31T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('century_february_29', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2100-02-29T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('month_13', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-13-01T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('day_zero', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-00T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('hour_24', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T24:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('leap_second', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-31T23:59:60Z', observed_age_seconds: 3,
+      }),
+      entry('offset_minute_60', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-12-15T12:02:48+07:60', observed_age_seconds: 3,
+      }),
+      entry('leap_day_2024', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2024-02-29T12:00:00Z', observed_age_seconds: 3,
+      }),
+      entry('leap_day_2000_offset', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2000-02-29T23:30:00-05:00', observed_age_seconds: 3,
+      }),
+      entry('april_30', {
+        state: 'available', source: 'this_process', reason: 'wired', observed_at: '2026-04-30T12:00:00Z', observed_age_seconds: 3,
+      }),
       entry('missing_reason', {
         state: 'available', source: 'this_process', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
       }),
@@ -315,6 +348,14 @@ describe('malformed readiness never enables an action', () => {
     'time_without_offset',
     'fractional_age',
     'text_age',
+    'non_leap_february_29',
+    'april_31',
+    'century_february_29',
+    'month_13',
+    'day_zero',
+    'hour_24',
+    'leap_second',
+    'offset_minute_60',
     'missing_reason',
     'null_reason',
     'overlong_reason',
@@ -344,6 +385,18 @@ describe('malformed readiness never enables an action', () => {
       observedAgeSeconds: 12,
     })
     expect(capabilityActionable(index, 'well_formed_offset')).toBe(true)
+  })
+
+  it.each([
+    ['leap_day_2024', '2024-02-29T12:00:00Z'],
+    ['leap_day_2000_offset', '2000-02-29T23:30:00-05:00'],
+    ['april_30', '2026-04-30T12:00:00Z'],
+  ])('keeps the real calendar date %s available', async (key, observedAt) => {
+    const index = await load()
+    expect(index?.get(key)?.readiness).toEqual({
+      state: 'available', source: 'this_process', reason: 'wired', observedAt, observedAgeSeconds: 3,
+    })
+    expect(capabilityActionable(index, key)).toBe(true)
   })
 
   it('drops a malformed observation on a source that claims no state', async () => {

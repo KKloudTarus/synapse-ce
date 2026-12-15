@@ -54,8 +54,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   report `unknown` because this server records no model-provider or helper readiness. `available`
   means this API process wired the subsystem. The console gates navigation on `unavailable`, and its new
   `capabilityActionable` helper offers an action only for `available`. Readiness outside the published
-  contract (an unsupported pairing, a missing `reason`, a partial date, a fractional age) reads as
-  `unknown`. A server without the field keeps the old behaviour.
+  contract (an unsupported pairing, a missing `reason`, a partial date, a calendar date that does not
+  exist such as 2026-02-29, a fractional age) reads as `unknown`. A server without the field keeps the old behaviour.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

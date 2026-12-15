@@ -45,13 +45,33 @@ const readinessReasonMax = 200
 
 /**
  * An RFC 3339 `date-time`: a full date, a full time and an offset. `Date.parse` alone accepts partial
- * forms such as a bare date, so the shape is checked before the value. The server writes
- * `time.RFC3339` (`newReadinessView` in internal/adapter/httpapi/capability_handler.go).
+ * forms such as a bare date, and rolls an impossible day such as 2026-04-31 into the next month, so
+ * every field is range-checked here before the value is parsed. The server writes `time.RFC3339`
+ * (`newReadinessView` in internal/adapter/httpapi/capability_handler.go), whose parser rejects the
+ * same out-of-range fields, including a leap second.
  */
-const rfc3339DateTime = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/
+const rfc3339DateTime =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/
+
+/** Days in `month` (1 to 12) of the proleptic Gregorian `year`. */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+    return leap ? 29 : 28
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
+}
 
 function isDateTime(value: unknown): value is string {
-  return typeof value === 'string' && rfc3339DateTime.test(value) && Number.isFinite(Date.parse(value))
+  if (typeof value !== 'string') return false
+  const m = rfc3339DateTime.exec(value)
+  if (!m) return false
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number)
+  if (month < 1 || month > 12) return false
+  if (day < 1 || day > daysInMonth(year, month)) return false
+  if (hour > 23 || minute > 59 || second > 59) return false
+  if (m[8] !== undefined && (Number(m[8]) > 23 || Number(m[9]) > 59)) return false
+  return Number.isFinite(Date.parse(value))
 }
 
 /** `observed_age_seconds` is a non-negative int64 in the contract, so a fraction is malformed. */
