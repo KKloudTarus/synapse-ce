@@ -581,10 +581,26 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 
 func misconfigDescription(mr ports.MisconfigRawFinding) string {
 	res := strings.TrimSpace(mr.Resource)
+	out := fmt.Sprintf("[%s] %s", mr.RuleID, mr.Description)
 	if res != "" {
-		return fmt.Sprintf("%s [%s]. %s", res, mr.RuleID, mr.Description)
+		out = fmt.Sprintf("%s [%s]. %s", res, mr.RuleID, mr.Description)
 	}
-	return fmt.Sprintf("[%s] %s", mr.RuleID, mr.Description)
+	if note := misconfigLocationNote(mr.Location); note != "" {
+		out += " " + note
+	}
+	return out
+}
+
+// misconfigLocationNote says what File:Line points at when the finding was evaluated on a rendered manifest
+// and the location is not the authored line of the reported field.
+func misconfigLocationNote(location string) string {
+	switch location {
+	case ports.MisconfigLocationResource:
+		return "Location: the resource declaration. The rule describes the resource as a whole or a field it lacks, or no single authored line supplied the rendered value."
+	case ports.MisconfigLocationRender:
+		return "Location: the kustomization that produced the resource. No scanned file declares it, so it was generated or renamed during the build."
+	}
+	return ""
 }
 
 func sastDescription(sr ports.SASTRawFinding) string {

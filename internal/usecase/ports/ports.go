@@ -2510,7 +2510,23 @@ type MisconfigRawFinding struct {
 	Severity    shared.Severity
 	Resource    string // what it applies to, e.g. "Deployment/api" or "Dockerfile FROM"
 	Description string // what is wrong + how to fix
+	// Location says how File:Line was obtained for a finding evaluated on RENDERED manifests (a kustomize
+	// build). Empty for a file scanned as written, whose position needs no qualification.
+	Location string
 }
+
+// Location values for a finding on a rendered manifest.
+const (
+	// MisconfigLocationField: File:Line is the authored line that supplied the reported field, in the base
+	// manifest or in the patch that last set it.
+	MisconfigLocationField = "field"
+	// MisconfigLocationResource: File:Line is the resource declaration. The finding is about the resource as
+	// a whole or a field it lacks, or the field's authored line could not be pinned to one file.
+	MisconfigLocationResource = "resource"
+	// MisconfigLocationRender: no scanned file declares the rendered resource (a generator output or a
+	// renamed resource), so File is the kustomization that produced it.
+	MisconfigLocationRender = "render"
+)
 
 // ImageConfigChecker runs owned hardening checks over a scanned container image's recovered config and build
 // history (root user, credential in an ENV variable, sensitive build commands). It is PURE and READ-ONLY over

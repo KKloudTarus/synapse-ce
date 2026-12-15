@@ -222,6 +222,7 @@ type k8sWorkloadFact struct {
 	namespace string
 	file      string
 	line      int
+	location  string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
 	resource  string
 }
 
@@ -240,6 +241,7 @@ type k8sBindingFact struct {
 	subjects []string // the subject kinds the binding grants to
 	file     string
 	line     int
+	location string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
 	resource string
 	roleName string
 }
@@ -270,11 +272,21 @@ type k8sScanResult struct {
 // right.
 type k8sOrigin func(doc k8sDoc) (string, int)
 
+// k8sFieldOrigin resolves ONE finding on a rendered document to the authored file and line that supplied the
+// reported field. renderLine is the line the rule computed inside the render stream and rule is its ID. It
+// returns the file, the line inside that file and a ports.MisconfigLocation* value.
+type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule string) (string, int, string)
+
 func scanKubernetes(rel string, data []byte) k8sScanResult {
 	return scanKubernetesFrom(rel, data, nil)
 }
 
 func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult {
+	return scanKubernetesAttributed(rel, data, origin, nil)
+}
+
+// scanKubernetesAttributed is scanKubernetesFrom with a per-finding field resolver for rendered documents.
+func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields k8sFieldOrigin) k8sScanResult {
 	out := k8sScanResult{policyNamespaces: make(map[string]struct{}), secretReaders: make(map[string]k8sRoleFact)}
 	// Refuse pathologically deep documents BEFORE decoding: yaml.v3 recurses per nesting level with no
 	// depth cap, so a crafted deep document would overflow the goroutine stack (an unrecoverable fatal),
@@ -309,7 +321,12 @@ func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult
 			}
 		}
 		found := checkK8sDoc(docRel, doc, &node)
-		if docLine > 0 {
+		switch {
+		case fields != nil:
+			for i := range found {
+				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID)
+			}
+		case docLine > 0:
 			for i := range found {
 				found[i].Line = docLine
 			}
@@ -321,7 +338,11 @@ func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult
 			if doc.Metadata.Name != "" {
 				resource += "/" + clip(doc.Metadata.Name)
 			}
-			out.workloads = append(out.workloads, k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), resource: resource})
+			fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), resource: resource}
+			if fields != nil {
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "")
+			}
+			out.workloads = append(out.workloads, fact)
 		}
 		if doc.Kind == "NetworkPolicy" {
 			out.policyNamespaces[namespace] = struct{}{}
@@ -333,14 +354,18 @@ func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult
 			}
 		}
 		if isRBACBindingKind(doc.Kind) {
-			out.bindings = append(out.bindings, k8sBindingFact{
+			fact := k8sBindingFact{
 				roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
 				subjects: subjectKinds(doc.Subjects),
 				file:     docRel,
 				line:     k8sLine(docLine, &node, "roleRef"),
 				resource: resourceName(doc),
 				roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
-			})
+			}
+			if fields != nil {
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "")
+			}
+			out.bindings = append(out.bindings, fact)
 		}
 	}
 	return out
@@ -430,7 +455,7 @@ func secretReaderFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		}
 		seen[key] = struct{}{}
 		out = append(out, ports.MisconfigRawFinding{
-			File: binding.file, Line: binding.line, RuleID: "kubernetes-rbac-read-all-secrets",
+			File: binding.file, Line: binding.line, Location: binding.location, RuleID: "kubernetes-rbac-read-all-secrets",
 			Title:    "Binding lets a workload identity read every Secret",
 			Severity: shared.SeverityHigh, Resource: binding.resource,
 			Description: "The binding grants " + role.resource + " to a ServiceAccount or Node, and that role reads Secrets with no resourceNames, so the holder reads every Secret in scope: database passwords, TLS keys and other services' tokens. The token sits in a pod, so one application flaw is enough to collect them. List the Secrets the workload needs in resourceNames, or bind a Role scoped to its own namespace.",
@@ -451,7 +476,7 @@ func networkPolicyFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		}
 		seen[workload.namespace] = struct{}{}
 		out = append(out, ports.MisconfigRawFinding{
-			File: workload.file, Line: workload.line, RuleID: "kubernetes-namespace-no-network-policy",
+			File: workload.file, Line: workload.line, Location: workload.location, RuleID: "kubernetes-namespace-no-network-policy",
 			Title: "Namespace has no NetworkPolicy", Severity: shared.SeverityLow, Resource: workload.resource,
 			Description: "No NetworkPolicy manifest declares coverage for namespace " + clip(workload.namespace) + ". Add a default-deny policy and explicit traffic rules for this workload namespace.",
 		})
