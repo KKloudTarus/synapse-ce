@@ -49,6 +49,42 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   CWE-306 only under A07:2021 Identification and Authentication Failures, where the catalog's other
   CWE-306 rules already sit. Their findings now count in the A07 bucket of OWASP views and exports.
 
+- **An offline license-only scan runs without a detection source (#1968).** `synapse-cli scan --mode licenses`
+  matches no vulnerability, but the CLI resolved detection sources first, so with no `SYNAPSE_DB_DSN` and no
+  `SYNAPSE_DETECTION_SOURCES` an `--offline` run exited 3 with no output in both `--json` and `--sbom`. License
+  mode now builds no detection source and opens no advisory database. `full` and `vulnerabilities` still stop
+  with `no detection sources resolved` when none is available.
+
+- **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
+  `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default
+  `SYNAPSE_AUP_FILE` and `SYNAPSE_AUDIT_FILE` are relative (`data/...`), resolved under `/data`, and
+  the first AUP acceptance returned 500 with `mkdir data: permission denied`. The target now runs from
+  `/home/synapse`, like the `control` and `production` targets. The `api` target already started in
+  `/home/nonroot` through its distroless base and now states that `WORKDIR` explicitly. Deployments
+  that set absolute paths are unaffected.
+
+- **The telemetry store ADR and fleet guide describe the shipped storage (#1908).** ADR 0001 described a
+  time-partitioned PostgreSQL tier with `SYNAPSE_TELEMETRY_HOT` and `SYNAPSE_TELEMETRY_WARM` settings. A
+  freshly migrated database has no partitioned table, those settings do not exist, and no binary wires the
+  retained `telemetry_events` store or its retention sweep. Delivered raw events land in
+  `telemetry_batch_events`, which has no time index and no retention. The ADR now has a verified current
+  state section: both relations with their keys, indexes and lifecycle, the exact sweep cutoffs and audit
+  counts, and which measurements are still missing. The fleet guide states where delivered telemetry is
+  stored and how to size it.
+- **Fleet client certificate lifetime docs match the issued certificates (#1903).** The fleet guide,
+  the configuration reference and `.env.example` listed `24h` for `SYNAPSE_FLEET_CERT_TTL`; the packaged
+  default is `720h`. The guide now explains how `notBefore` (60 seconds before issuance) and `notAfter`
+  are set, how to read an agent's actual expiry from `credential.json`, and how the client certificate
+  differs from the telemetry signing key. See
+  [client certificate lifetime](docs/guide/fleet-blue-team.md#client-certificate-lifetime).
+- **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
+  (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
+  finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published
+  category (CWE-95, 90, 643 in A03; 611 in A05; 326, 338, 347, 916 in A02; 284, 601, 639 in A01).
+  Those rows add the OWASP tag only; their PCI DSS and ISO 27001 tags are unchanged. The memberships
+  are checked against the OWASP/Top10 repository at a pinned revision, exposed as
+  `compliance.OWASPReference`.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
@@ -57,6 +93,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `--halt-writer-pg-dsn-env NAME`, refuses to run without it, and passes the DSN to the migrator. Add
   the flag to existing invocations, and create the halt-writer role with its grant to the migration
   role first, as [backup, restore, and upgrade](docs/guide/backup-restore-upgrade.md) describes.
+- **`python-duplicate-dict-key` compares integer keys by value (#1901).** The rule read numeric keys
+  through a float conversion that rejects base prefixes, so `{0x10: a, 16: b}` went unreported, and
+  integers above 2**53 that differ by one were reported as duplicates. It now evaluates Python int
+  literals exactly, with `0x`, `0o` and `0b` prefixes in either case and underscore separators, and
+  compares an integral float such as `16.0` with the int of the same value. Names such as `inf` and
+  `nan`, which the float conversion parsed as numbers, are no longer given a value.
+
 - **The first host of a new staging stack waits for its launch gate (#1816).** The worker Auto Scaling
   group was created before its lifecycle hooks, so on an AWS drill the first host was `InService` 5
   seconds after launch without passing its gate. The group now creates both hooks as
@@ -153,6 +196,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
+  the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
+  evidence reads filter by engagement and rely on row level security for the tenant boundary, so a
+  SUPERUSER or BYPASSRLS `SYNAPSE_DB_DSN` served them with no tenant filter at all.
+  Startup now exits with `the mcp DB role cannot enforce row level security` for such a role (#2058).
+- **AI triage requests no longer send link credentials to the model provider.** The advisory request
+  carried a finding's title, detail and source excerpt verbatim, so a link with credentials in its
+  userinfo (`https://user:token@host`, a `postgres://` DSN) reached the provider unchanged. All three
+  fields now pass through the shared redaction policy before the request is serialized, and the link
+  reaches the provider as `https://***@host` with the rest of the text intact. Redaction runs before the
+  detail and excerpt are clipped, so a cut cannot leave a partial credential. Stored findings are not
+  modified.
+- **MCP finding titles drop credentials embedded in links (#1939).** `get_finding_detail` scrubbed
+  link userinfo from the description, but the finding title went out verbatim in `list_findings`,
+  `get_finding_detail`, `list_sast_validation` and `plan_runtime_verification`, so an `https://user:token@host`
+  in a title reached the MCP client. Every title projection now applies the same shared redaction as the
+  description (`https://***@host`), the rest of the title is kept, and the stored finding is unchanged.
 - **A malformed database DSN no longer prints its password at startup.** With live response enabled, the
   role-separation check parses the migration, runtime and halt-writer DSNs. A URL that did not parse, such
   as one with an unescaped character in the password or a space in the host, returned Go's `*url.Error`,
