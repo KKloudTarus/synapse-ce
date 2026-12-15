@@ -68,3 +68,56 @@ func TestResolveOutcome(t *testing.T) {
 		})
 	}
 }
+
+// ApprovalDecides is true exactly when the approval's stored state can change the outcome: whenever
+// it is false, every approval state resolves to the same outcome.
+func TestApprovalDecidesMatchesResolveOutcome(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	runs := []Run{
+		{ID: "r1", Status: RunQueued},
+		{ID: "r1", Status: RunRunning},
+		{ID: "r1", Status: RunSucceeded, EvidenceID: "ev-1", FinishedAt: &at},
+		{ID: "r1", Status: RunFailed, ErrorCode: "egress_unavailable", FinishedAt: &at},
+		{ID: "r1", Status: RunFailed, ErrorCode: "interrupted", FinishedAt: &at},
+		{ID: "r1", Status: RunFailed, ErrorCode: "dead_lettered", FinishedAt: &at},
+	}
+	ledgers := []Custody{
+		{},
+		{Unread: true},
+		{Inconsistent: true},
+		{ReceiptID: "r1-approval-consumed"},
+		{ReceiptID: "r1-approval-consumed", ResultID: "r1-verifier-result"},
+		{ResultID: "r1-verifier-result"},
+	}
+	approvals := []ApprovalCustody{
+		{},
+		{Read: true},
+		{Read: true, Consumed: true},
+		{Read: true, Consumed: true, ConsumedBy: "r1"},
+		{Read: true, Consumed: true, ConsumedBy: "r2"},
+	}
+	decidingRecords := 0
+	for _, r := range runs {
+		for _, ledger := range ledgers {
+			outcomes := map[Outcome]bool{}
+			for _, approval := range approvals {
+				c := ledger
+				c.Approval = approval
+				outcomes[ResolveOutcome(r, c)] = true
+			}
+			decides := ApprovalDecides(r, ledger)
+			if !decides && len(outcomes) != 1 {
+				t.Fatalf("run %s/%s with ledger %+v: approval changes the outcome %v, but ApprovalDecides is false", r.Status, r.ErrorCode, ledger, outcomes)
+			}
+			if decides {
+				decidingRecords++
+				if len(outcomes) == 1 {
+					t.Fatalf("run %s/%s with ledger %+v: ApprovalDecides is true, but every approval gives %v", r.Status, r.ErrorCode, ledger, outcomes)
+				}
+			}
+		}
+	}
+	if decidingRecords != 2 {
+		t.Fatalf("approval decides %d record and ledger pairs; want 2 (interrupted and dead-lettered with an empty ledger)", decidingRecords)
+	}
+}

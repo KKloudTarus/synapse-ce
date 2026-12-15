@@ -55,7 +55,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `unresolved` with reason `legacy_custody`. The record is read again after its custody, so a queued
   record is never returned beside a receipt that committed in between. The response carries the
   receipt id. The read has no side effects, and a redelivery still never re-executes the probe. The
-  interrupted record now links the sealed verdict.
+  interrupted record now links the sealed verdict. The approval is read only when its state can decide
+  the outcome, so a recorded failure stays readable when its approval row is absent, and an interrupted
+  run without a receipt or an approval row stays `unresolved` with reason `approval_unavailable`.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

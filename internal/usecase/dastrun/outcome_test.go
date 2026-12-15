@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -29,9 +30,11 @@ type custodyWorld struct {
 type fakeApprovalOwnership struct {
 	owner ports.DASTApprovalOwnership
 	err   error
+	reads int
 }
 
 func (f *fakeApprovalOwnership) DASTApprovalOwnership(context.Context, shared.ID) (ports.DASTApprovalOwnership, error) {
+	f.reads++
 	return f.owner, f.err
 }
 
@@ -423,5 +426,58 @@ func TestGetRunStatusUnresolvedWhileRecordKeepsChanging(t *testing.T) {
 	}
 	if outcome.State != ddast.OutcomeUnresolved || outcome.Reason != ddast.ReasonRecordChanging {
 		t.Fatalf("outcome = %+v, want unresolved/%s", outcome, ddast.ReasonRecordChanging)
+	}
+}
+
+// A recorded failure that names its cause stays readable when the run's approval row is absent, also
+// from a service reopened over the same stores. The record decides that outcome, so the approval is
+// never read. An interrupted run with no receipt and no approval row stays unresolved, and a run that
+// does not exist is still not found.
+func TestGetRunStatusReadsRecordedFailureWithoutApproval(t *testing.T) {
+	w := newCustodyWorld(t)
+	w.approvals.err = fmt.Errorf("%w: approval", shared.ErrNotFound)
+	run := w.startRun(t)
+	run.Fail("egress_unavailable", t0)
+	if won, err := w.runs.FinishRun(tenantCtx(), "t1", run); err != nil || !won {
+		t.Fatalf("finish run: %v %v", won, err)
+	}
+
+	reopened, err := NewService(w.runs, nil, &fakeAudit{}, fixedClock{}, &fixedIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.SetCustodyReader(w.evidence)
+	reopened.SetApprovalOwnershipReader(w.approvals)
+	for name, svc := range map[string]*Service{"original": w.svc, "reopened": reopened} {
+		got, outcome, err := svc.GetRunStatus(context.Background(), "t1", run.ID)
+		if err != nil {
+			t.Fatalf("%s: status of a recorded failure without its approval: %v", name, err)
+		}
+		if got.Status != ddast.RunFailed || got.ErrorCode != "egress_unavailable" {
+			t.Fatalf("%s: record = %s/%s, want failed/egress_unavailable", name, got.Status, got.ErrorCode)
+		}
+		if outcome.State != ddast.OutcomeFailed || outcome.Reason != ddast.ReasonRecordedFailure {
+			t.Fatalf("%s: outcome = %s/%s, want failed/%s", name, outcome.State, outcome.Reason, ddast.ReasonRecordedFailure)
+		}
+	}
+	if w.approvals.reads != 0 {
+		t.Fatalf("approval read %d times for a recorded failure; want none", w.approvals.reads)
+	}
+
+	interrupted := w.startRun(t)
+	w.redeliver(t, interrupted)
+	_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", interrupted.ID)
+	if err != nil {
+		t.Fatalf("status of an interrupted run without its approval: %v", err)
+	}
+	if outcome.State != ddast.OutcomeUnresolved || outcome.Reason != ddast.ReasonApprovalUnread {
+		t.Fatalf("interrupted outcome = %s/%s, want unresolved/%s", outcome.State, outcome.Reason, ddast.ReasonApprovalUnread)
+	}
+	if w.approvals.reads == 0 {
+		t.Fatal("approval not read for an interrupted run without a receipt")
+	}
+
+	if _, _, err := w.svc.GetRunStatus(context.Background(), "t1", "run-absent"); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("absent run error = %v, want not found", err)
 	}
 }

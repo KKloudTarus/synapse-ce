@@ -88,6 +88,26 @@ func recordedOutcomeUnknown(code string) bool {
 	return code == "interrupted" || code == "dead_lettered"
 }
 
+// ApprovalDecides reports whether the approval's stored state can change the outcome ResolveOutcome
+// returns for this record and ledger custody. The record and the ledger decide every other case: a
+// queued run, a recorded success, a failure that names its cause, an unread ledger, a run still
+// running, and any run with a receipt, a verdict or an inconsistent link. Callers read the approval
+// only when this returns true, so a run whose approval row is gone still reads from its record.
+func ApprovalDecides(r Run, c Custody) bool {
+	switch {
+	case c.Inconsistent, c.Unread:
+		return false
+	case r.Status == RunQueued, r.Status == RunSucceeded, r.Status == RunRunning:
+		return false
+	case r.Status == RunFailed && !recordedOutcomeUnknown(r.ErrorCode):
+		return false
+	case !c.ResultID.IsZero(), !c.ReceiptID.IsZero():
+		return false
+	default:
+		return true
+	}
+}
+
 // ResolveOutcome derives the readable outcome of a run from its record and its custody evidence.
 //
 // The record decides when it observed the end of the run: queued, succeeded, or failed with a code that

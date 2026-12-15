@@ -149,9 +149,10 @@ func sameRunState(a, b ddast.Run) bool {
 	return a.FinishedAt == nil || a.FinishedAt.Equal(*b.FinishedAt)
 }
 
-// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids, and the
-// stored consumption state of its approval. A link found under a reserved id that does not bind this run
-// is reported as inconsistent rather than trusted.
+// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids. It reads
+// the stored consumption state of the run's approval only when that state can decide the outcome, so a
+// run whose record or ledger already decides it never depends on the approval row. A link found under a
+// reserved id that does not bind this run is reported as inconsistent rather than trusted.
 func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
 	if s.custody == nil {
 		return ddast.Custody{Unread: true}, nil
@@ -183,13 +184,20 @@ func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast
 			c.ResultID = result.ID
 		}
 	}
-	if s.approvals != nil {
-		owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
-		if err != nil {
-			return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
-		}
-		c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
+	if s.approvals == nil || !ddast.ApprovalDecides(run, c) {
+		return c, nil
 	}
+	owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
+	if errors.Is(err, shared.ErrNotFound) {
+		// A run may be submitted for an approval that does not exist, and the approval row may be gone.
+		// Without it a missing receipt proves nothing, so the approval stays unread and the outcome
+		// unresolved.
+		return c, nil
+	}
+	if err != nil {
+		return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
+	}
+	c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
 	return c, nil
 }
 
