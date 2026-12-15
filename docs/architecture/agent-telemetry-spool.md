@@ -45,6 +45,34 @@ The quota counts WAL segment bytes, not state/gap journal bytes. This reservatio
 data allocation must not make the evidence of loss impossible to write. Operators must still monitor
 gap-journal growth.
 
+## Detection record source identity
+
+An ordinary (schema version 1) P1 record is `fleetagent.DetectionSpoolV1`: the detection exactly as it
+is transported, plus `evidence_sources`, one entry per evidence event in the same order. The durable
+sensor fills each entry after the raw observation is in the WAL: the telemetry envelope's `EventID` and
+`TelemetryEventDigest` of the enqueued payload, the digest the telemetry shipper later computes for the
+same record. The envelope id is derived from the stream and sequence, so two distinct observations with
+identical content at the same instant keep distinct ids, and the detection record id (a digest of the
+whole payload) stays distinct as well. A retry of the same detection produces the same record id.
+
+An entry never guesses a source from a timestamp, host or rendered evidence. Without a source event it
+carries one bounded gap reason:
+
+- `telemetry_not_durable`: the sensor observed the event but normalization, redaction, encoding or the
+  WAL append failed, so no source event exists.
+- `not_recorded`: the event reached the engine without any source annotation.
+
+`fleetagent.DecodeDetectionSpoolV1` classifies every queued record as `attributed`, `partial`,
+`unattributed`, `legacy` or `inconsistent`. Records queued by releases before this field are the bare
+detection JSON and decode as `legacy`: they keep their queue id, ship unchanged and are never given a
+source after the fact. An `inconsistent` record (a source list that does not match its evidence) keeps
+its detection and drops the list. Neither condition blocks the records behind it.
+
+`evidence_sources` is queue state. The detection inside the record keeps its flat JSON shape, so a
+reader that decodes the payload as a plain detection, including the shipper of an earlier release, sees
+the same detection and computes the same content hash. Binding these sources to the control plane's
+stored telemetry coordinates is the transport's job.
+
 ## Frame format
 
 Each WAL frame has a fixed 48-byte little-endian header followed by JSON metadata and the producer's raw
