@@ -62,8 +62,11 @@ var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+
 // Only the part before the first peer group can identify an alias. A v6 lock
 // writes the aliased package ID with a leading slash (/ms@2.1.3); the slash is
 // dropped here exactly as it is dropped from the snapshot keys, so the alias
-// resolves to the same coordinate.
+// resolves to the same coordinate. A slash or npm: prefix marks the value as an
+// explicit package ID, so a package whose name opens with a full version and an
+// underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
+	explicit := strings.HasPrefix(value, "npm:") || strings.HasPrefix(value, "/")
 	value = strings.TrimPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "/")
 	bare, _, _ := strings.Cut(value, "(")
@@ -71,8 +74,8 @@ func pnpmDepKey(name, value string) string {
 		return ""
 	}
 	if i := strings.LastIndexByte(bare, '@'); i > 0 {
-		// A legacy v5 version_peer@version must not be mistaken for an alias.
-		if prefix, _, ok := strings.Cut(bare, "_"); ok && pnpmLegacyPeerVersion.MatchString(prefix) {
+		// A bare legacy v5 version_peer@version must not be mistaken for an alias.
+		if prefix, _, ok := strings.Cut(bare, "_"); ok && !explicit && pnpmLegacyPeerVersion.MatchString(prefix) {
 			return ""
 		}
 		name, value = bare[:i], value[i+1:]

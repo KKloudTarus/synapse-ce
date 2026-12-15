@@ -382,6 +382,12 @@ func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
 		{name: "alias", value: "/3d_tool@1.0.0", want: "3d_tool@1.0.0"},
 		{name: "alias", value: "3d_tool@1.0.0", want: "3d_tool@1.0.0"},
 		{name: "alias", value: "/@scope/3d_tool@1.0.0", want: "@scope/3d_tool@1.0.0"},
+		// A slash or npm: prefix marks a package ID even when the name opens with a
+		// full version and an underscore.
+		{name: "alias", value: "/1.0.0_tool@2.0.0", want: "1.0.0_tool@2.0.0"},
+		{name: "alias", value: "npm:1.0.0_tool@2.0.0", want: "1.0.0_tool@2.0.0"},
+		{name: "alias", value: "/1.0.0_tool@2.0.0(react@18.2.0)", want: "1.0.0_tool@2.0.0(react@18.2.0)"},
+		{name: "alias", value: "/@scope/1.0.0_tool@2.0.0", want: "@scope/1.0.0_tool@2.0.0"},
 		{name: "thing", value: "1.0.0_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},

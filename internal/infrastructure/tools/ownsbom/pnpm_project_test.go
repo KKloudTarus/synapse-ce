@@ -96,7 +96,8 @@ packages:
 
 // pnpm 8 writes an aliased direct dependency's resolved package ID with a leading slash, in the "."
 // importer of a workspace lock and at the top of a single-project lock. 3d_tool starts with a digit and
-// holds an underscore, the shape a legacy v5 peer suffix check must not mistake for version_peer.
+// holds an underscore, and 1.0.0_tool opens with a full version and an underscore: the shapes a legacy
+// v5 peer suffix check must not mistake for version_peer once the slash marks a package ID.
 const pnpmAliasV6Importer = `lockfileVersion: '6.0'
 importers:
   .:
@@ -104,9 +105,11 @@ importers:
       msalias: {specifier: 'npm:ms@2.1.3', version: /ms@2.1.3}
       scoped: {specifier: 'npm:@scope/pkg@1.0.0', version: /@scope/pkg@1.0.0}
       tool3d: {specifier: 'npm:3d_tool@1.0.0', version: /3d_tool@1.0.0}
+      toolv: {specifier: 'npm:1.0.0_tool@2.0.0', version: /1.0.0_tool@2.0.0}
 packages:
   /ms@2.1.3: {}
   /3d_tool@1.0.0: {}
+  /1.0.0_tool@2.0.0: {}
   /@scope/pkg@1.0.0:
     dependencies:
       inner: /ms@2.1.3
@@ -120,9 +123,13 @@ dependencies:
   tool3d:
     specifier: npm:3d_tool@1.0.0
     version: /3d_tool@1.0.0
+  toolv:
+    specifier: npm:1.0.0_tool@2.0.0
+    version: /1.0.0_tool@2.0.0
 packages:
   /ms@2.1.3: {}
   /3d_tool@1.0.0: {}
+  /1.0.0_tool@2.0.0: {}
 `
 
 type pnpmProjectRow struct {
@@ -163,11 +170,11 @@ func TestPnpmProjectImporterOwnsDirectChildren(t *testing.T) {
 		},
 		{
 			name: "v6 root importer alias", lock: pnpmAliasV6Importer, manifest: named, ref: app,
-			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/%40scope/pkg@1.0.0", "pkg:npm/3d_tool@1.0.0", "pkg:npm/ms@2.1.3"}}},
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/%40scope/pkg@1.0.0", "pkg:npm/1.0.0_tool@2.0.0", "pkg:npm/3d_tool@1.0.0", "pkg:npm/ms@2.1.3"}}},
 		},
 		{
 			name: "v6 single-project alias", lock: pnpmAliasV6Single, manifest: named, ref: app,
-			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/3d_tool@1.0.0", "pkg:npm/ms@2.1.3"}}},
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/1.0.0_tool@2.0.0", "pkg:npm/3d_tool@1.0.0", "pkg:npm/ms@2.1.3"}}},
 		},
 		{name: "only another importer declares a child", lock: pnpmWorkspaceOnlyV9, manifest: named},
 		{name: "no package.json", lock: pnpmProjectV9},
