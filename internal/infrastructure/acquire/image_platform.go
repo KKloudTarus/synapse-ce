@@ -3,7 +3,6 @@ package acquire
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -56,7 +55,7 @@ const maxPlatformStringLen = 64
 // platformString renders a platform as os/arch[/variant] for display. A byte outside the OCI
 // platform alphabet is rendered as '?' and the result is truncated, because the fields may come from
 // a registry. Two different platforms can render alike, so the result never identifies, selects or
-// deduplicates an index entry; platformKey and the manifest digest do that.
+// deduplicates an index entry; the manifest digest does that.
 func platformString(p v1.Platform) string {
 	s := p.OS + "/" + p.Architecture
 	if p.Variant != "" {
@@ -74,39 +73,16 @@ func platformString(p v1.Platform) string {
 	return string(b)
 }
 
-// platformKey is the full identity of an index entry's platform: every field of v1.Platform,
-// untruncated, unsanitized and length-prefixed, so two platforms share a key only when every field is
-// equal.
-func platformKey(p v1.Platform) string {
-	var b strings.Builder
-	field := func(s string) {
-		b.WriteString(strconv.Itoa(len(s)))
-		b.WriteByte(':')
-		b.WriteString(s)
-	}
-	list := func(items []string) {
-		b.WriteString(strconv.Itoa(len(items)))
-		b.WriteByte('#')
-		for _, item := range items {
-			field(item)
-		}
-	}
-	field(p.OS)
-	field(p.Architecture)
-	field(p.Variant)
-	field(p.OSVersion)
-	list(p.OSFeatures)
-	list(p.Features)
-	return b.String()
-}
-
 // runnableManifests returns the index entries that hold a runnable image, in index order, without
 // duplicates. Attestation manifests, unknown/unknown placeholders, nested indexes and entries without
-// a platform are left out: none of them is an image a container could run. Duplicates are entries
-// whose full platform (platformKey) is equal; the first one in index order is kept.
+// a platform are left out: none of them is an image a container could run. A duplicate is an entry
+// whose manifest digest an earlier entry already carries, so a repeated descriptor is listed once and
+// the first one in index order is kept. Two entries with different digests are two images even when
+// every platform field is equal, and both are kept: dropping one would leave an image unscanned while
+// --platform all reported every listed platform as covered.
 func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 	out := make([]v1.Descriptor, 0, len(manifests))
-	seen := make(map[string]bool, len(manifests))
+	seen := make(map[v1.Hash]bool, len(manifests))
 	for _, d := range manifests {
 		if d.Platform == nil || !isImageManifest(d.MediaType) {
 			continue
@@ -117,11 +93,10 @@ func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 		if d.Platform.OS == "" || d.Platform.Architecture == "" || d.Platform.OS == "unknown" || d.Platform.Architecture == "unknown" {
 			continue
 		}
-		key := platformKey(*d.Platform)
-		if seen[key] {
+		if seen[d.Digest] {
 			continue
 		}
-		seen[key] = true
+		seen[d.Digest] = true
 		out = append(out, d)
 	}
 	return out

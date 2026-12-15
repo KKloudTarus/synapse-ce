@@ -357,7 +357,9 @@ Rules that apply to `--platform`:
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
   pulls keep reading the index the run started from, and a pull fails if the registry no longer serves
   it. Two entries whose platform names render alike (for example, names that differ past the 64-character
-  display limit) are still scanned separately. A tag that names a single image is pinned to that manifest.
+  display limit) are still scanned separately, and so are two entries with different digests on the same
+  platform. A descriptor the index repeats with the same digest is scanned once. A tag that names a single
+  image is pinned to that manifest.
 - Under `all`, each platform's report starts with a `== platform os/arch (sha256:...) ==` header naming the
   entry's manifest digest. The exit code covers
   every platform: `3` if any platform could not be scanned (a missing platform outranks a gate result,

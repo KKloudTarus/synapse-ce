@@ -81,7 +81,7 @@ func TestRunnableManifestsAndSelectPlatform(t *testing.T) {
 		desc("unkarch", "linux", "unknown", "", types.OCIManifestSchema1, nil),
 		desc("nested", "linux", "s390x", "", types.OCIImageIndex, nil),
 		desc("noplat", "", "", "", types.OCIManifestSchema1, nil),
-		desc("dup", "linux", "amd64", "", types.OCIManifestSchema1, nil),
+		desc("a1", "linux", "amd64", "", types.OCIManifestSchema1, nil), // a repeated descriptor
 	}
 	runnable := runnableManifests(manifests)
 	if got, want := platformStrings(runnable, v1.Hash{}), []string{"linux/amd64", "linux/arm64/v8", "linux/arm/v7", "linux/arm/v6"}; !reflect.DeepEqual(got, want) {
@@ -536,7 +536,7 @@ func TestImagePlatforms(t *testing.T) {
 }
 
 // Two platforms that render alike (they differ past the display cap) are two entries: identity is
-// the full platform, never its display form.
+// the manifest digest, never the display form.
 func TestRunnableManifestsKeepsFullPlatformIdentity(t *testing.T) {
 	long := strings.Repeat("a", maxPlatformStringLen)
 	first := desc(strings.Repeat("1", 64), "linux", long+"x", "", types.OCIManifestSchema1, nil)
@@ -552,21 +552,99 @@ func TestRunnableManifestsKeepsFullPlatformIdentity(t *testing.T) {
 	if entries[0].Digest == entries[1].Digest {
 		t.Fatalf("entries share digest %s", entries[0].Digest)
 	}
-	for _, tt := range []struct {
-		name string
-		a, b v1.Platform
-		same bool
-	}{
-		{name: "equal", a: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, b: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, same: true},
-		{name: "past the display cap", a: *first.Platform, b: *second.Platform},
-		{name: "sanitized byte", a: v1.Platform{OS: "linux", Architecture: "amd64\n"}, b: v1.Platform{OS: "linux", Architecture: "amd64\t"}},
-		{name: "os.version", a: v1.Platform{OS: "windows", Architecture: "amd64", OSVersion: "10.0.17763.1"}, b: v1.Platform{OS: "windows", Architecture: "amd64", OSVersion: "10.0.20348.1"}},
-		{name: "features", a: v1.Platform{OS: "linux", Architecture: "amd64", Features: []string{"sse4"}}, b: v1.Platform{OS: "linux", Architecture: "amd64"}},
-		{name: "field boundary", a: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, b: v1.Platform{OS: "linux", Architecture: "armv", Variant: "7"}},
-	} {
-		if got := platformKey(tt.a) == platformKey(tt.b); got != tt.same {
-			t.Errorf("%s: platformKey equal = %v, want %v", tt.name, got, tt.same)
+}
+
+// A descriptor listed twice is one image and is scanned once. The index lists the same digest twice;
+// keeping both would scan the image twice and report it as two platforms.
+func TestRunnableManifestsDropsARepeatedDescriptor(t *testing.T) {
+	amd := desc(strings.Repeat("1", 64), "linux", "amd64", "", types.OCIManifestSchema1, nil)
+	arm := desc(strings.Repeat("3", 64), "linux", "arm64", "", types.OCIManifestSchema1, nil)
+	runnable := runnableManifests([]v1.Descriptor{amd, arm, amd})
+	if len(runnable) != 2 || runnable[0].Digest != amd.Digest || runnable[1].Digest != arm.Digest {
+		t.Fatalf("runnable = %v, want the amd64 and arm64 entries once each, in index order", runnable)
+	}
+	if got, want := platformStrings(runnable, amd.Digest), []string{"linux/arm64"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("unscanned beside the amd64 pull = %v, want %v: the repeat is the scanned image", got, want)
+	}
+}
+
+// Two entries with different digests are two images even when every platform field is equal. Both are
+// listed, so --platform all scans both, and a single-platform pull names the one it did not scan instead
+// of reading as full coverage of the index.
+func TestRunnableManifestsKeepsDistinctDigestsOnOnePlatform(t *testing.T) {
+	first := desc(strings.Repeat("1", 64), "linux", "amd64", "", types.OCIManifestSchema1, nil)
+	second := desc(strings.Repeat("2", 64), "linux", "amd64", "", types.OCIManifestSchema1, nil)
+	arm := desc(strings.Repeat("3", 64), "linux", "arm64", "", types.OCIManifestSchema1, nil)
+	runnable := runnableManifests([]v1.Descriptor{first, second, arm})
+	if len(runnable) != 3 {
+		t.Fatalf("runnable = %d entries, want 3: an amd64 image was dropped", len(runnable))
+	}
+	entries := platformEntries(runnable)
+	if got, want := []string{entries[0].Digest, entries[1].Digest, entries[2].Digest}, []string{first.Digest.String(), second.Digest.String(), arm.Digest.String()}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("entry digests = %v, want %v", got, want)
+	}
+	chosen, ok := selectPlatform(runnable, v1.Platform{OS: "linux", Architecture: "amd64"})
+	if !ok || chosen.Digest != first.Digest {
+		t.Fatalf("selectPlatform(linux/amd64) = %v %v, want the first amd64 entry", chosen.Digest, ok)
+	}
+	if got, want := platformStrings(runnable, chosen.Digest), []string{"linux/amd64", "linux/arm64"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("unscanned beside the first amd64 pull = %v, want %v", got, want)
+	}
+	if got, ok := entryByDigest(runnable, second.Digest.String()); !ok || got.Digest != second.Digest {
+		t.Fatalf("entryByDigest(second amd64) = %v %v, want it selectable by digest", got.Digest, ok)
+	}
+}
+
+// The same index served by a registry: the listing --platform all scans from carries both amd64
+// images, and a default pull of one reports the other as not scanned.
+func TestImagePlatformsKeepsTwoImagesOfOnePlatform(t *testing.T) {
+	regHost := newTestRegistry(t)
+	ref, err := name.ParseReference(regHost + "/synapse/twin:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd := v1.Platform{OS: "linux", Architecture: "amd64"}
+	arm := v1.Platform{OS: "linux", Architecture: "arm64"}
+	images := []v1.Image{platformImage(t, amd, 256), platformImage(t, amd, 384), platformImage(t, arm, 256)}
+	platforms := []v1.Platform{amd, amd, arm}
+	var adds []mutate.IndexAddendum
+	var want []string
+	for i, img := range images {
+		digest, err := img.Digest()
+		if err != nil {
+			t.Fatal(err)
 		}
+		want = append(want, digest.String())
+		p := platforms[i]
+		adds = append(adds, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &p}})
+	}
+	if want[0] == want[1] {
+		t.Fatal("fixture amd64 images must differ")
+	}
+	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), adds...)
+	if err := remote.WriteIndex(ref, idx, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	acq := New()
+	acq.allowInternalHosts = true
+	set, err := acq.ImagePlatforms(context.Background(), ref.Name())
+	if err != nil {
+		t.Fatalf("ImagePlatforms: %v", err)
+	}
+	var got []string
+	for _, e := range set.Entries {
+		got = append(got, e.Digest)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("listed digests = %v, want all three images %v", got, want)
+	}
+	ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: ref.Name()})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer func() { _ = ws.Cleanup() }()
+	if ws.Image == nil || ws.Image.Digest != want[0] || !reflect.DeepEqual(ws.Image.UnscannedPlatforms, []string{"linux/amd64", "linux/arm64"}) {
+		t.Fatalf("image = %+v, want the second amd64 image and the arm64 image named as not scanned", ws.Image)
 	}
 }
 
