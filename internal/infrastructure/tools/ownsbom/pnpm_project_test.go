@@ -146,6 +146,22 @@ packages:
   /@scope/pkg/1.0.0: {}
 `
 
+// pnpm 7 (lock 5.4) writes an aliased dependency resolved in a peer context as /name/version_peers, the
+// key of its packages row. The @ in the peer suffix must not split the package ID.
+const pnpmAliasV5Peer = `lockfileVersion: 5.4
+specifiers:
+  alias: npm:plugin@^1.0.0
+  react: ^18.2.0
+dependencies:
+  alias: /plugin/1.0.0_react@18.2.0
+  react: 18.2.0
+packages:
+  /plugin/1.0.0_react@18.2.0:
+    dependencies:
+      react: 18.2.0
+  /react/18.2.0: {}
+`
+
 // pnpm 9 writes an aliased importer version without a slash. Its npm: specifier is the alias context
 // that keeps 1.0.0_tool@2.0.0 from reading as a legacy v5 peer suffix.
 const pnpmAliasV9VersionName = `lockfileVersion: '9.0'
@@ -206,6 +222,10 @@ func TestPnpmProjectImporterOwnsDirectChildren(t *testing.T) {
 		{
 			name: "v5 alias package ID", lock: pnpmAliasV5, manifest: `{"name":"app"}`, ref: "pkg:npm/app",
 			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/%40scope/pkg@1.0.0", "pkg:npm/safe-execa@0.1.1"}}},
+		},
+		{
+			name: "v5 alias in a peer context", lock: pnpmAliasV5Peer, manifest: `{"name":"app"}`, ref: "pkg:npm/app",
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/plugin@1.0.0", "pkg:npm/react@18.2.0"}}},
 		},
 		{
 			name: "v9 alias to a version-led name", lock: pnpmAliasV9VersionName, manifest: `{"name":"app"}`, ref: "pkg:npm/app",
@@ -348,4 +368,38 @@ func TestPnpmAliasV6PackageEdge(t *testing.T) {
 		}
 	}
 	t.Fatalf("no edge from the scoped package to its aliased dependency: %+v", deps)
+}
+
+// TestPnpmV5AliasPeerContextIdentity checks the component and the package edge behind a v5 alias with a
+// peer context. The package must be plugin@1.0.0, never a name that swallowed the peer suffix, and its
+// own dependency on react must come from the peer-context row.
+func TestPnpmV5AliasPeerContextIdentity(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pnpm-lock.yaml")
+	mustWrite(t, path, pnpmAliasV5Peer)
+	mustWrite(t, filepath.Join(dir, "package.json"), `{"name":"app"}`)
+	comps, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Dir: dir, Path: path, Root: dir, Content: []byte(pnpmAliasV5Peer)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range comps {
+		ids = append(ids, c.PURL)
+		if c.Scope != sbom.ScopeProduction {
+			t.Errorf("component %s scope %q, want %q", c.PURL, c.Scope, sbom.ScopeProduction)
+		}
+	}
+	slices.Sort(ids)
+	if want := []string{"pkg:npm/plugin@1.0.0", "pkg:npm/react@18.2.0"}; !slices.Equal(ids, want) {
+		t.Fatalf("components %v, want %v", ids, want)
+	}
+	var pluginOn []string
+	for _, row := range deps {
+		if row.Ref == "pkg:npm/plugin@1.0.0" && !row.ProjectRoot {
+			pluginOn = append(pluginOn, row.DependsOn...)
+		}
+	}
+	if !slices.Equal(pluginOn, []string{"pkg:npm/react@18.2.0"}) {
+		t.Fatalf("plugin@1.0.0 depends on %v, want [pkg:npm/react@18.2.0]", pluginOn)
+	}
 }

@@ -49,7 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   now links the project, named by the `package.json` beside the lock, to each external package its
   own `.` importer declares, resolved through aliases and peer contexts, with development and optional
   markers kept. Other workspace importers, local links and declarations without a collected package
-  add no project link. An unnamed project keeps the previous rootless graph.
+  add no project link. An unnamed project keeps the previous rootless graph. A pnpm 7 package ID with
+  a peer suffix, such as `/plugin/1.0.0_react@18.2.0`, now reads as `plugin@1.0.0` instead of a
+  package named `plugin/1.0.0_react`.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

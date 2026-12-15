@@ -64,7 +64,9 @@ var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+
 // dropped here exactly as it is dropped from the snapshot keys, so the alias
 // resolves to the same coordinate. A v5 lock writes it as /name/version
 // (/safe-execa/0.1.1), the form of its packages keys, and resolves to the
-// same name@version key. A slash or npm: prefix marks the value as an
+// same name@version key. A v5 alias with a peer context
+// (/plugin/1.0.0_react@18.2.0) resolves to the graph key of that packages row,
+// whose coordinate is plugin@1.0.0. A slash or npm: prefix marks the value as an
 // explicit package ID, so a package whose name opens with a full version and an
 // underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
@@ -75,6 +77,11 @@ func pnpmDepKey(name, value string) string {
 	bare, _, _ := strings.Cut(value, "(")
 	if name == "" || strings.Contains(bare, ":") {
 		return ""
+	}
+	if slashed {
+		if _, _, key, ok := pnpmV5PeerKey(bare); ok {
+			return key
+		}
 	}
 	if slashed && strings.LastIndexByte(bare, '@') <= 0 {
 		pkg, version, ok := pnpmSpecNameVersion(bare)
@@ -172,7 +179,9 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			continue
 		}
 		key := strings.TrimPrefix(spec, "/")
-		if strings.HasSuffix(key, "/"+version) { // v5 stores /name/version
+		if _, _, peerKey, ok := pnpmV5PeerKey(key); ok { // v5 stores /name/version_peers
+			key = peerKey
+		} else if strings.HasSuffix(key, "/"+version) { // v5 stores /name/version
 			key = name + "@" + version
 		}
 		if _, dup := graph[key]; dup {
@@ -389,15 +398,19 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 //
 //	v9: lodash@4.17.21 @babel/core@7.23.0
 //	v6: /lodash@4.17.21(react@18.0.0) /@babel/core@7.23.0
-//	v5: /lodash/4.17.21 /@babel/core/7.23.0
+//	v5: /lodash/4.17.21 /@babel/core/7.23.0 /plugin/1.0.0_react@18.2.0
 //
-// It strips a leading `/` and any `(peer…)` suffix, then splits on the version separator: the last `@`
-// AFTER index 0 (v6/v9 – a leading `@` is the scope, not the separator), else the last `/` (v5). The
-// version must be a resolved (pinned) version, else the key is dropped.
+// It strips a leading `/` and any `(peer…)` suffix. A v5 key with a `_peer` suffix is split on the slash
+// after the name first, because the suffix may itself hold `@`. Otherwise it splits on the version
+// separator: the last `@` AFTER index 0 (v6/v9 – a leading `@` is the scope, not the separator), else the
+// last `/` (v5). The version must be a resolved (pinned) version, else the key is dropped.
 func pnpmSpecNameVersion(spec string) (name, version string, ok bool) {
 	spec = strings.TrimPrefix(spec, "/")
 	if i := strings.IndexByte(spec, '('); i >= 0 {
 		spec = spec[:i] // drop the peer-deps suffix (v6); it may itself contain '@', so strip before splitting
+	}
+	if name, version, _, ok := pnpmV5PeerKey(spec); ok {
+		return name, version, true
 	}
 	sep := -1
 	for i := 1; i < len(spec); i++ { // last '@' after index 0 = the v6/v9 separator
@@ -416,4 +429,34 @@ func pnpmSpecNameVersion(spec string) (name, version string, ok bool) {
 		return "", "", false
 	}
 	return name, version, true
+}
+
+// pnpmV5PeerKey reads a v5 package ID that carries a peer suffix, name/version_peers, with the leading
+// slash removed: plugin/1.0.0_react@18.2.0 or @scope/pkg/1.0.0_@babel+core@7.23.0. The slash after the
+// name separates the version, and the version ends at the first underscore, so an @ in the peer suffix
+// is never read as the version separator. v5 writes a scoped peer as scope+name, so the suffix holds no
+// slash. The key it returns, name@version(peers), keeps one peer context apart from another, and its
+// coordinate is name@version. Any other shape, including a v6 or v9 ID and a v5 ID without peers, is
+// left to the general split.
+func pnpmV5PeerKey(spec string) (name, version, key string, ok bool) {
+	if strings.ContainsAny(spec, "()") { // a v6 or v9 peer context, never a v5 ID
+		return "", "", "", false
+	}
+	parts := strings.Split(spec, "/")
+	want := 2
+	if strings.HasPrefix(spec, "@") {
+		want = 3
+	}
+	if len(parts) != want {
+		return "", "", "", false
+	}
+	version, peers, cut := strings.Cut(parts[want-1], "_")
+	if !cut || peers == "" || !pnpmLegacyPeerVersion.MatchString(version) || !sbom.IsResolvedVersion(version) {
+		return "", "", "", false
+	}
+	name = strings.Join(parts[:want-1], "/")
+	if !validNPMName(name) {
+		return "", "", "", false
+	}
+	return name, version, name + "@" + version + "(" + peers + ")", true
 }

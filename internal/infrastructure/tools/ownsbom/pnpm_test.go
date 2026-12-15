@@ -94,6 +94,10 @@ func TestPnpmSpecNameVersion(t *testing.T) {
 		{"/lodash@4.17.21(react@18)", "lodash", "4.17.21", true},
 		{"/lodash/4.17.21", "lodash", "4.17.21", true},
 		{"/@babel/core/7.23.0", "@babel/core", "7.23.0", true},
+		// a v5 peer suffix may hold '@'; the slash after the name still separates the version
+		{"/plugin/1.0.0_react@18.2.0", "plugin", "1.0.0", true},
+		{"/plugin/1.0.0_react-dom@18.2.0+react@18.2.0", "plugin", "1.0.0", true},
+		{"/@scope/pkg/1.0.0-rc.1_@babel+core@7.23.0", "@scope/pkg", "1.0.0-rc.1", true},
 		{"lodash@", "", "", false},         // empty version
 		{"lodash", "", "", false},          // no version
 		{"@scope/x@latest", "", "", false}, // floating version not resolved
@@ -392,6 +396,9 @@ func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
 		{name: "alias", value: "/safe-execa/0.1.1", want: "safe-execa@0.1.1"},
 		{name: "alias", value: "/@scope/pkg/1.0.0", want: "@scope/pkg@1.0.0"},
 		{name: "alias", value: "/safe-execa", want: ""},
+		// A v5 alias with a peer context resolves to the graph key of its packages row.
+		{name: "alias", value: "/plugin/1.0.0_react@18.2.0", want: "plugin@1.0.0(react@18.2.0)"},
+		{name: "alias", value: "/@scope/pkg/1.0.0_@babel+core@7.23.0", want: "@scope/pkg@1.0.0(@babel+core@7.23.0)"},
 		{name: "thing", value: "1.0.0_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: ""},
 		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},
