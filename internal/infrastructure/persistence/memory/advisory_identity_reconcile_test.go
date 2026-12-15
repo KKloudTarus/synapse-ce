@@ -9,6 +9,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityintel"
 )
 
 // identityFixture is a sanitized version of the conflicting npm input: three source records for
@@ -204,6 +205,36 @@ func TestMaterializerRetiresRekeyedCanonical(t *testing.T) {
 	aliased, err := m.GetCanonicalAtRevision(ctx, "GHSA-BBBB-BBBB-BBBB", 3)
 	if err != nil || aliased.Advisory.ID != "CVE-2099-0001" {
 		t.Fatalf("alias without history at revision 3 = %+v, %v; want the successor", aliased.Advisory.ID, err)
+	}
+
+	// The public history of the retired id lists only its own revisions, so a single-revision read
+	// built on it finds revisions 2 and 1 and no revision 3.
+	tenantCtx := shared.WithTenant(ctx, shared.DefaultTenant)
+	history := func(id string, before int64, limit int) []vulnerabilityintel.AdvisoryRevisionItem {
+		t.Helper()
+		page, err := m.ListVulnerabilityAdvisoryRevisions(tenantCtx, vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: id, BeforeRevision: before, Limit: limit})
+		if err != nil {
+			t.Fatalf("history of %s before %d: %v", id, before, err)
+		}
+		return page.Items
+	}
+	if items := history("GHSA-AAAA-AAAA-AAAA", 0, 10); len(items) != 2 ||
+		items[0].Revision != 2 || items[0].Canonical.Advisory.ID != "GHSA-AAAA-AAAA-AAAA" || items[0].Canonical.SupersededBy != "CVE-2099-0001" ||
+		items[1].Revision != 1 || items[1].Canonical.Advisory.ID != "GHSA-AAAA-AAAA-AAAA" {
+		t.Fatalf("retired id history = %+v; want its own revisions 2 and 1", items)
+	}
+	for _, tc := range []struct {
+		before  int64
+		wantRev int64
+	}{{before: successorRevision + 1, wantRev: 2}, {before: 3, wantRev: 2}, {before: 2, wantRev: 1}} {
+		items := history("GHSA-AAAA-AAAA-AAAA", tc.before, 1)
+		if len(items) != 1 || items[0].Revision != tc.wantRev || items[0].Canonical.Advisory.ID != "GHSA-AAAA-AAAA-AAAA" {
+			t.Fatalf("retired id history before %d = %+v; want its own revision %d", tc.before, items, tc.wantRev)
+		}
+	}
+	if items := history("GHSA-BBBB-BBBB-BBBB", 0, 10); len(items) != int(successorRevision) ||
+		items[0].Revision != successorRevision || items[0].Canonical.Advisory.ID != "CVE-2099-0001" {
+		t.Fatalf("alias without history = %+v; want the successor's history from revision %d", items, successorRevision)
 	}
 }
 

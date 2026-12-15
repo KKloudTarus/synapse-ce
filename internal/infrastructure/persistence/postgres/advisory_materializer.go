@@ -1855,12 +1855,21 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	if query.AdvisoryID == "" || query.BeforeRevision < 0 {
 		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("%w: advisory revision query is invalid", shared.ErrValidation)
 	}
-	var canonicalID string
-	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, query.AdvisoryID).Scan(&canonicalID); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("resolve advisory alias: %w", err)
+	// An id with history of its own lists that history, including a canonical later retired into a
+	// successor that now owns the id as an alias. Only an id with no history resolves through the
+	// alias table, so a retired id never lists its successor's revisions.
+	var ownHistory bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM advisory_revisions WHERE advisory_id=$1)`, query.AdvisoryID).Scan(&ownHistory); err != nil {
+		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("check advisory history: %w", err)
+	}
+	canonicalID := query.AdvisoryID
+	if !ownHistory {
+		if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, query.AdvisoryID).Scan(&canonicalID); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("resolve advisory alias: %w", err)
+			}
+			canonicalID = query.AdvisoryID
 		}
-		canonicalID = query.AdvisoryID
 	}
 	page := vulnerabilityintel.AdvisoryRevisionPage{}
 	err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {

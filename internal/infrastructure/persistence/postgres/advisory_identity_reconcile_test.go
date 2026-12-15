@@ -12,6 +12,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityintel"
 )
 
 // TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the
@@ -144,9 +145,9 @@ func TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent(t *testing
 	}
 }
 
-// TestAdvisoryRevisionAtPinsRetiredIDHistory is the PostgreSQL twin of the memory test. A snapshot read
-// for an id with its own history stays on that history across a re-key, and an alias the retired
-// canonical carried but the successor does not stops resolving in both stores.
+// TestAdvisoryRevisionAtPinsRetiredIDHistory is the PostgreSQL twin of the memory tests. A snapshot
+// read and a history listing for an id with its own history stay on that history across a re-key, and
+// an alias the retired canonical carried but the successor does not stops resolving in both stores.
 func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
 	if dsn == "" {
@@ -223,6 +224,44 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 	aliased, err := materializer.AdvisoryRevisionAt(ctx, ghsaB, afterRekey.Add(time.Second))
 	if err != nil || aliased.ID != cve {
 		t.Fatalf("alias without history = %+v, %v; want the successor %s", aliased, err, cve)
+	}
+
+	// The public history of the retired id stays its own after the successor reaches revision 3.
+	for _, fixed := range []string{"1.2.0", "1.3.0"} {
+		update := record(ghsaB, []string{cve, ghsaA})
+		update.Observation.Advisory.Affected[0].Ranges[0].Events[1].Fixed = fixed
+		if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{update}); err != nil {
+			t.Fatalf("update successor to %s: %v", fixed, err)
+		}
+	}
+	if successorRevision, err := materializer.CurrentRevision(ctx, cve); err != nil || successorRevision != 3 {
+		t.Fatalf("successor revision = %d, %v; want 3", successorRevision, err)
+	}
+	tenantCtx := shared.WithTenant(ctx, shared.DefaultTenant)
+	history := func(id string, before int64, limit int) []vulnerabilityintel.AdvisoryRevisionItem {
+		t.Helper()
+		page, err := materializer.ListVulnerabilityAdvisoryRevisions(tenantCtx, vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: id, BeforeRevision: before, Limit: limit})
+		if err != nil {
+			t.Fatalf("history of %s before %d: %v", id, before, err)
+		}
+		return page.Items
+	}
+	if items := history(ghsaA, 0, 10); len(items) != 2 ||
+		items[0].Revision != 2 || items[0].Canonical.Advisory.ID != ghsaA || items[0].Canonical.SupersededBy != cve ||
+		items[1].Revision != 1 || items[1].Canonical.Advisory.ID != ghsaA {
+		t.Fatalf("retired id history = %+v; want %s revisions 2 and 1", items, ghsaA)
+	}
+	for _, tc := range []struct {
+		before  int64
+		wantRev int64
+	}{{before: 4, wantRev: 2}, {before: 3, wantRev: 2}, {before: 2, wantRev: 1}} {
+		items := history(ghsaA, tc.before, 1)
+		if len(items) != 1 || items[0].Revision != tc.wantRev || items[0].Canonical.Advisory.ID != ghsaA {
+			t.Fatalf("retired id history before %d = %+v; want %s revision %d", tc.before, items, ghsaA, tc.wantRev)
+		}
+	}
+	if items := history(ghsaB, 0, 10); len(items) != 3 || items[0].Revision != 3 || items[0].Canonical.Advisory.ID != cve {
+		t.Fatalf("alias without history = %+v; want the successor %s from revision 3", items, cve)
 	}
 
 	// The same provider record now names a CVE and no longer carries the OSV alias.

@@ -981,8 +981,12 @@ func (m *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if canonicalID, ok := m.aliases[query.AdvisoryID]; ok {
-		query.AdvisoryID = canonicalID
+	// An id with history of its own lists that history, so a retired id never lists its
+	// successor's revisions. Only an id with no history resolves through its alias.
+	if len(m.revisions[query.AdvisoryID]) == 0 {
+		if canonicalID, ok := m.aliases[query.AdvisoryID]; ok {
+			query.AdvisoryID = canonicalID
+		}
 	}
 	revisions := m.revisions[query.AdvisoryID]
 	if len(revisions) == 0 {
