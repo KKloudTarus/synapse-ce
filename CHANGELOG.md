@@ -155,6 +155,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   disagrees with the published categories. Rule IDs and severities are unchanged.
   Tags on CWEs that OWASP does not list stay as review decisions.
 
+- **`synapse-mcp` reads the configured engagement under its recorded owner (#1938).** With PostgreSQL
+  configured, the server bound no tenant to a tool call, so every row-level-security read failed and
+  `list_findings` and `list_evidence` returned an error instead of the stored records. At startup the server
+  now looks up the tenant recorded on `SYNAPSE_MCP_ENGAGEMENT_ID` and binds it to every tool call; an
+  engagement no tenant owns stops startup. A read the store cannot complete returns a fixed "temporarily
+  unavailable" tool error with no driver, host or SQL detail, and an engagement with no records still returns
+  a successful empty list. Evidence stays metadata only, and the server still only reads and proposes.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
