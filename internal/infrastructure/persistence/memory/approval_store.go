@@ -43,7 +43,7 @@ func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) err
 		}
 		return nil // already enqueued under this tenant (idempotent resume)
 	}
-	s.checkpoint(ctx)
+	s.checkpoint(ctx, a.ID)
 	s.actions[a.ID] = a
 	s.decisions[a.ID] = agent.ApprovalDecision{ActionID: a.ID, State: agent.ApprovalPending}
 	if tenantID, ok := shared.TenantFrom(ctx); ok {
@@ -117,7 +117,7 @@ func (s *ApprovalStore) Decide(ctx context.Context, d agent.ApprovalDecision) er
 	if cur.State != agent.ApprovalPending {
 		return fmt.Errorf("approval %s already decided (%s): %w", d.ActionID, cur.State, shared.ErrConflict)
 	}
-	s.checkpoint(ctx)
+	s.checkpoint(ctx, d.ActionID)
 	s.decisions[d.ActionID] = d
 	return nil
 }
@@ -135,39 +135,47 @@ func (s *ApprovalStore) Consume(ctx context.Context, actionID shared.ID) error {
 	if cur.State != agent.ApprovalApproved {
 		return fmt.Errorf("approval %s cannot be consumed from state %s: %w", actionID, cur.State, shared.ErrConflict)
 	}
-	s.checkpoint(ctx)
+	s.checkpoint(ctx, actionID)
 	cur.State = agent.ApprovalConsumed
 	s.decisions[actionID] = cur
 	return nil
 }
 
-func (s *ApprovalStore) checkpoint(ctx context.Context) {
-	registerTenantCheckpoint(ctx, s, func(tenantID shared.ID) func() {
-		actions := make(map[shared.ID]agent.ProposedAction)
-		decisions := make(map[shared.ID]agent.ApprovalDecision)
-		for id, action := range s.actions {
-			if s.tenants[id] != tenantID {
-				continue
-			}
+// approvalRecordCheckpoint keys one record's checkpoint, so a transaction captures each record it
+// touches once.
+type approvalRecordCheckpoint struct {
+	store *ApprovalStore
+	id    shared.ID
+}
+
+// checkpoint captures the prior state of one record before the current transaction changes it.
+// Rollback restores only the records this transaction touched. A record an independent
+// transaction commits after the checkpoint keeps its committed state, like a separate row in
+// Postgres. Callers hold s.mu.
+func (s *ApprovalStore) checkpoint(ctx context.Context, id shared.ID) {
+	registerTenantCheckpoint(ctx, approvalRecordCheckpoint{store: s, id: id}, func(shared.ID) func() {
+		action, existed := s.actions[id]
+		decision := s.decisions[id]
+		recordTenant, tenantKnown := s.tenants[id]
+		if existed {
 			action.Argv = append([]string(nil), action.Argv...)
 			action.EgressPreview = append([]string(nil), action.EgressPreview...)
-			actions[id] = action
-			decisions[id] = s.decisions[id]
 		}
 		return func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			for id, recordTenant := range s.tenants {
-				if recordTenant == tenantID {
-					delete(s.actions, id)
-					delete(s.decisions, id)
-					delete(s.tenants, id)
-				}
+			if !existed {
+				delete(s.actions, id)
+				delete(s.decisions, id)
+				delete(s.tenants, id)
+				return
 			}
-			for id, action := range actions {
-				s.actions[id] = action
-				s.decisions[id] = decisions[id]
-				s.tenants[id] = tenantID
+			s.actions[id] = action
+			s.decisions[id] = decision
+			if tenantKnown {
+				s.tenants[id] = recordTenant
+			} else {
+				delete(s.tenants, id)
 			}
 		}
 	})

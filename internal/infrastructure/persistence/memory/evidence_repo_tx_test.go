@@ -261,3 +261,55 @@ func TestEvidenceNestedIndependentAppendConflictsWithEnclosingPending(t *testing
 	}
 	assertChain(t, ctx, store, "eng-1", "A", "B")
 }
+
+// An outer rollback restores only the approval records the outer transaction changed. A decision
+// an independent transaction committed in between, with its receipt, stays committed.
+func TestApprovalRollbackKeepsAnIndependentlyCommittedDecision(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	approvals := NewApprovalStore()
+	for _, id := range []shared.ID{"action-a", "action-b"} {
+		action := agent.ProposedAction{ID: id, SessionID: "session", EngagementID: "eng-1", Tool: "tool", Risk: agent.RiskIntrusive, ProposedAt: time.Unix(1_700_000_000, 0)}
+		if err := approvals.Enqueue(ctx, action); err != nil {
+			t.Fatal(err)
+		}
+		if err := approvals.Decide(ctx, agent.ApprovalDecision{ActionID: id, State: agent.ApprovalApproved, DecidedBy: "reviewer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewEvidenceStore()
+	runner := NewTenantTransactionRunner()
+	interrupted := errors.New("outer transaction failed")
+	err := runner.Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := approvals.Consume(txCtx, "action-a"); err != nil {
+			return err
+		}
+		if err := runner.RunIndependent(txCtx, tenant, func(innerCtx context.Context) error {
+			if err := approvals.Consume(innerCtx, "action-b"); err != nil {
+				return err
+			}
+			head, err := store.Head(innerCtx, "eng-1")
+			if err != nil {
+				return err
+			}
+			return store.Append(innerCtx, []evidence.Evidence{sealedEvidence("receipt-b", "eng-1", head)})
+		}); err != nil {
+			return err
+		}
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	if _, decision, err := approvals.Get(ctx, "action-a"); err != nil || decision.State != agent.ApprovalApproved {
+		t.Fatalf("A after rollback = %s, %v; want approved", decision.State, err)
+	}
+	if _, decision, err := approvals.Get(ctx, "action-b"); err != nil || decision.State != agent.ApprovalConsumed {
+		t.Fatalf("B after outer rollback = %s, %v; want consumed", decision.State, err)
+	}
+	assertChain(t, ctx, store, "eng-1", "receipt-b")
+	if err := approvals.Consume(ctx, "action-b"); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("repeated B consumption error = %v; want a conflict", err)
+	}
+	assertChain(t, ctx, store, "eng-1", "receipt-b")
+}
