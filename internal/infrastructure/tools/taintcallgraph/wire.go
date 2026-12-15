@@ -51,6 +51,10 @@ type wireGraph struct {
 	// so v1.2.0 gates it: a stale binary is rejected, not trusted (EPIC #1042 #1065).
 	BlindConstructs []string            `json:"blind_constructs,omitempty"`
 	BlindSymbols    map[string][]string `json:"blind_symbols,omitempty"`
+	// RootKinds is the OPTIONAL entrypoint → root kind table. Additive like Positions: its absence
+	// reads as ExecutableViewUnclassified, which never supports an executable claim, so an older binary fails
+	// safe without a protocol bump. Unknown kinds and kinds for non-entrypoints are dropped on parse.
+	RootKinds map[string]string `json:"root_kinds,omitempty"`
 }
 
 type wireEdge struct {
@@ -84,6 +88,15 @@ func EncodeGraphWithFacts(w io.Writer, g *callgraph.Graph, facts taint.ExecFacts
 	}
 	for _, e := range g.Edges {
 		wg.Edges = append(wg.Edges, wireEdge{Caller: e.Caller, Callees: e.Callees})
+	}
+	for sym, k := range g.RootKinds {
+		if sym == "" || !k.Valid() {
+			continue
+		}
+		if wg.RootKinds == nil {
+			wg.RootKinds = map[string]string{}
+		}
+		wg.RootKinds[sym] = string(k)
 	}
 	for sym, f := range facts.Funcs {
 		sinks := make([]string, 0, len(f.SafeSinks))
@@ -130,6 +143,7 @@ func parseCallgraph(data []byte) (*callgraph.Graph, taint.ExecFacts, error) {
 	for _, e := range wg.Edges {
 		g.Edges = append(g.Edges, callgraph.Edge{Caller: e.Caller, Callees: e.Callees})
 	}
+	g.RootKinds = parseRootKinds(wg.RootKinds, wg.Entrypoints)
 	var facts taint.ExecFacts
 	for sym, f := range wg.ExecFacts {
 		safe := make(map[string]bool, len(f.SafeSinks))
@@ -147,4 +161,29 @@ func parseCallgraph(data []byte) (*callgraph.Graph, taint.ExecFacts, error) {
 		facts.Funcs[sym] = taint.ExecFuncFacts{SafeSinks: safe}
 	}
 	return g, facts, nil
+}
+
+// parseRootKinds keeps only valid kinds recorded for a declared entrypoint. The producer is untrusted: a kind
+// for a symbol that is not an entrypoint, or an unknown kind, must not create an executable root, so it is
+// dropped and that entrypoint reads as unclassified.
+func parseRootKinds(raw map[string]string, entrypoints []string) map[string]callgraph.RootKind {
+	if len(raw) == 0 {
+		return nil
+	}
+	isEntry := make(map[string]bool, len(entrypoints))
+	for _, e := range entrypoints {
+		isEntry[e] = true
+	}
+	var out map[string]callgraph.RootKind
+	for sym, value := range raw {
+		k := callgraph.RootKind(value)
+		if sym == "" || !isEntry[sym] || !k.Valid() {
+			continue
+		}
+		if out == nil {
+			out = map[string]callgraph.RootKind{}
+		}
+		out[sym] = k
+	}
+	return out
 }

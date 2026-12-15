@@ -77,6 +77,10 @@ func (c *CA) Issue(csrPEM []byte, agentID, tenantID string, now time.Time) (cert
 	if err := checkKeyStrength(csr.PublicKey); err != nil {
 		return nil, "", err
 	}
+	return c.issueClient(csr.PublicKey, pkix.Name{CommonName: agentID, OrganizationalUnit: []string{tenantID}}, now)
+}
+
+func (c *CA) issueClient(publicKey any, subject pkix.Name, now time.Time) ([]byte, string, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, "", fmt.Errorf("fleetca: serial: %w", err)
@@ -84,13 +88,13 @@ func (c *CA) Issue(csrPEM []byte, agentID, tenantID string, now time.Time) (cert
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		// CN = agent id, OU = tenant id: the auth path reads both from the verified certificate.
-		Subject:     pkix.Name{CommonName: agentID, OrganizationalUnit: []string{tenantID}},
-		NotBefore:   now.Add(-time.Minute), // small backdate for clock skew
+		Subject:     subject,
+		NotBefore:   now.Add(-clientClockSkew),
 		NotAfter:    now.Add(c.ttl),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, csr.PublicKey, c.key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, publicKey, c.key)
 	if err != nil {
 		return nil, "", fmt.Errorf("fleetca: create certificate: %w", err)
 	}

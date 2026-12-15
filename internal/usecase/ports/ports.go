@@ -189,8 +189,9 @@ type FleetAgentStore interface {
 	CreateAgent(ctx context.Context, a *fleetagent.Agent) error
 	GetAgent(ctx context.Context, tenantID, id shared.ID) (*fleetagent.Agent, error)
 	Heartbeat(ctx context.Context, tenantID, id shared.ID, platform, osVersion, agentVersion string, capabilities []string, now time.Time) error
-	// SetFingerprint records the SHA-256 of the client certificate issued to the agent from a CSR.
-	SetFingerprint(ctx context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error
+	// ReplaceFingerprint atomically audits and replaces the current certificate. A missing agent
+	// returns ErrNotFound. A terminal state or changed fingerprint returns ErrConflict.
+	ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry AuditEntry) error
 	// Revoke marks the agent revoked with operator attribution and a reason.
 	Revoke(ctx context.Context, tenantID, id, by shared.ID, reason string, now time.Time) error
 	// Decommission marks the agent cleanly decommissioned on its own report (#412). It must NOT
@@ -1510,6 +1511,13 @@ type CorrelationNote struct {
 type ReportRenderer interface {
 	Render(ctx context.Context, eng *engagement.Engagement, findings []finding.Finding, insight ReportInsight, generatedAt time.Time, version string) ([]byte, error)
 }
+
+// EvidenceBlocksPublication reports whether the stored evidence verdict forbids publishing
+// a document built from this insight. Only an explicit intact verdict passes, at any record
+// count: an intact empty ledger is publishable, while a failed verdict, or an insight whose
+// provider never verified the chain, blocks even with zero records. Every report and document
+// publication path calls this one predicate so they cannot disagree.
+func (i ReportInsight) EvidenceBlocksPublication() bool { return !i.EvidenceIntact }
 
 // ReportInsightProvider supplies the scan-level report context for an engagement
 // (implemented by the SCA service, which owns the scan result + evidence chain).
