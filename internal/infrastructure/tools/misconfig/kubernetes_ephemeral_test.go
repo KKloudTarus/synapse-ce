@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -297,5 +299,170 @@ func TestKubernetesEphemeralContainerThroughRenderIsStable(t *testing.T) {
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("repeated renders differ:\n%+v\n%+v", first, second)
+	}
+}
+
+// lineAfter returns the 1-indexed line of the first line containing marker that follows the first line
+// containing anchor, so expected lines are read from the fixture instead of being counted by hand.
+func lineAfter(t *testing.T, doc, anchor, marker string) int {
+	t.Helper()
+	seenAnchor := false
+	for i, line := range strings.Split(doc, "\n") {
+		if !seenAnchor {
+			seenAnchor = strings.Contains(line, anchor)
+			continue
+		}
+		if strings.Contains(line, marker) {
+			return i + 1
+		}
+	}
+	t.Fatalf("marker %q after %q not found in fixture", marker, anchor)
+	return 0
+}
+
+// An annotation named ephemeralContainers sits before spec in a valid Pod. The ephemeral container's
+// findings must still point at its own fields in spec.ephemeralContainers, never at the annotation and never
+// at the first app or init container that uses the same key.
+func TestKubernetesEphemeralContainerIgnoresSameNamedAnnotation(t *testing.T) {
+	ephemeral := `  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        allowPrivilegeEscalation: true
+`
+	pod := strings.Replace(ephemeralPod(ephemeral), "  namespace: prod\n",
+		"  namespace: prod\n  annotations:\n    ephemeralContainers: debug\n", 1)
+	want := lineAfter(t, pod, "spec:", "allowPrivilegeEscalation: true")
+	got := findingsFor(scan(t, map[string]string{"pod.yaml": pod}), "Pod/web ephemeralContainer=debug")
+	found := false
+	for _, f := range got {
+		if f.RuleID != "kubernetes-allow-priv-escalation" {
+			continue
+		}
+		found = true
+		if f.Line != want {
+			t.Errorf("allow-priv-escalation line = %d, want %d (the ephemeral container's own field)", f.Line, want)
+		}
+	}
+	if !found {
+		t.Fatalf("the ephemeral container's allowPrivilegeEscalation: true was not reported: %+v", got)
+	}
+}
+
+// ephemeralContainerNodes follows the decoder's path for every pod-bearing shape and matches no same-named
+// key outside it.
+func TestEphemeralContainerNodesFollowsPodSpecPath(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		doc    string
+		legacy bool
+		// wantLine is the line of the single list item, 0 when no list is expected.
+		wantLine int
+	}{
+		{
+			name: "pod with same-named annotation",
+			doc: `kind: Pod
+metadata:
+  annotations:
+    ephemeralContainers: debug
+spec:
+  ephemeralContainers:
+    - name: debug
+`,
+			wantLine: 7,
+		},
+		{
+			name: "annotation only",
+			doc: `kind: Pod
+metadata:
+  annotations:
+    ephemeralContainers: debug
+spec:
+  containers:
+    - name: web
+`,
+		},
+		{
+			name: "deployment template",
+			doc: `kind: Deployment
+metadata:
+  labels:
+    ephemeralContainers: x
+spec:
+  template:
+    metadata:
+      annotations:
+        ephemeralContainers: x
+    spec:
+      ephemeralContainers:
+        - name: debug
+`,
+			wantLine: 12,
+		},
+		{
+			name: "cronjob job template",
+			doc: `kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          ephemeralContainers:
+            - name: debug
+`,
+			wantLine: 8,
+		},
+		{
+			name: "list beside template is not the pod spec",
+			doc: `kind: Deployment
+spec:
+  ephemeralContainers:
+    - name: stray
+  template:
+    spec:
+      containers:
+        - name: web
+`,
+		},
+		{
+			name: "configmap data key",
+			doc: `kind: ConfigMap
+data:
+  ephemeralContainers: debug
+`,
+		},
+		{
+			name: "legacy update object",
+			doc: `kind: EphemeralContainers
+metadata:
+  annotations:
+    ephemeralContainers: x
+ephemeralContainers:
+  - name: debug
+`,
+			legacy:   true,
+			wantLine: 6,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
+				t.Fatalf("parse fixture: %v", err)
+			}
+			items := ephemeralContainerNodes(&root, tc.legacy)
+			if tc.wantLine == 0 {
+				if items != nil {
+					t.Fatalf("expected no list, got %d items", len(items))
+				}
+				return
+			}
+			if len(items) != 1 || items[0].Line != tc.wantLine {
+				var lines []int
+				for _, it := range items {
+					lines = append(lines, it.Line)
+				}
+				t.Fatalf("items at lines %v, want one item at line %d", lines, tc.wantLine)
+			}
+		})
 	}
 }
