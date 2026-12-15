@@ -95,7 +95,9 @@ count. A passive crawl that stops early makes no claim, but the approver seals a
 `dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
 `context_cancelled`, `authentication_failed`, `request_not_authorized`, `request_failed`,
 `session_lost`), the number of requests the crawl issued, and the number of discovered requests it
-did not issue. The report shows that phase as `incomplete` with those counts, so a stopped scan reads
+did not issue. The record is written even when the scan request was cancelled after the partial
+result existed: that single write runs detached from the cancellation and is bounded to 10 seconds.
+The report shows that phase as `incomplete` with those counts, so a stopped scan reads
 differently from one that never ran. A record that cannot be decoded shows as
 `unreadable` and never as `complete`. That covers an active record whose proof list is missing or
 null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. An

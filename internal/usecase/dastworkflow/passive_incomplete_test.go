@@ -12,7 +12,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastcrawl"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastsession"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
@@ -152,5 +156,120 @@ func TestReportPhasesReadsPassiveIncompleteRecords(t *testing.T) {
 				t.Fatalf("ReportPhases=%+v, want %+v", phases, tc.want)
 			}
 		})
+	}
+}
+
+// cancellingScanSession returns its partial result after cancelling the scan's context, as a crawl
+// does when the request is cancelled once the partial result already exists.
+type cancellingScanSession struct {
+	result          dastcrawl.Result
+	cancel          context.CancelFunc
+	store           *cancellationAwareEvidenceStore
+	appendsAtCancel int
+}
+
+func (f *cancellingScanSession) CrawlWithRate(context.Context, safety.AdmittedAction, string, string, dastsession.Config, dastcrawl.Input, dastcrawl.Limits, int, int) (dastcrawl.Result, error) {
+	f.appendsAtCancel = f.store.appends
+	f.cancel()
+	return f.result, nil
+}
+
+// cancellationAwareEvidenceStore refuses Head and Append once their context is done, as a
+// database-backed store does. It records whether each append ran under a deadline.
+type cancellationAwareEvidenceStore struct {
+	inner          ports.EvidenceStore
+	appends        int
+	unboundedWrite bool
+}
+
+func (s *cancellationAwareEvidenceStore) Append(ctx context.Context, items []evdom.Evidence) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		s.unboundedWrite = true
+	}
+	s.appends++
+	return s.inner.Append(ctx, items)
+}
+
+func (s *cancellationAwareEvidenceStore) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]evdom.Evidence, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.inner.ListByEngagement(ctx, engagementID)
+}
+
+func (s *cancellationAwareEvidenceStore) Head(ctx context.Context, engagementID shared.ID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.inner.Head(ctx, engagementID)
+}
+
+func TestRunScanSealsStoppedCrawlAfterCancellation(t *testing.T) {
+	wf, store := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
+	evidenceStore := &cancellationAwareEvidenceStore{inner: memory.NewEvidenceStore()}
+	ev, err := evidence.NewService(evidenceStore, nil, fakeAudit{}, fakeClock{time.Unix(1_700_100_000, 0).UTC()}, &seqIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.evidence = ev
+	config := validScanConfig()
+	judgments := &fakeScanJudgments{}
+	verifier := &fakeScanVerifier{}
+	evaluator := &fakeScanEvaluator{}
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &cancellingScanSession{result: stoppedCrawl("context_cancelled"), cancel: cancel, store: evidenceStore}
+	if err := wf.SetScan(session, "synapse-dast-helper", wf.evidence, evaluator, evaluator, judgments, verifier, DefaultScanCeilings()); err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := wf.ProposeScan(context.Background(), "alice", "eng-1", config)
+	if err != nil && !errors.Is(err, safety.ErrPendingApproval) {
+		t.Fatal(err)
+	}
+	if err := store.Decide(context.Background(), agent.ApprovalDecision{ActionID: proposal.Action.ID, State: agent.ApprovalApproved, DecidedBy: "bob", DecidedAt: time.Unix(1_700_100_000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := wf.RunScan(runCtx, "alice", "eng-1", proposal.Action.ID, config)
+	if err != nil {
+		t.Fatalf("RunScan after cancellation: %v", err)
+	}
+	if runCtx.Err() == nil {
+		t.Fatal("the session did not cancel the scan context before finalization")
+	}
+	if _, err := evidenceStore.Head(runCtx, "eng-1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("store Head on the cancelled context = %v, want context.Canceled", err)
+	}
+	if !out.Incomplete || out.Reason != "context_cancelled" {
+		t.Fatalf("result=%+v, want the partial outcome", out)
+	}
+	if got := evidenceStore.appends - session.appendsAtCancel; got != 1 {
+		t.Fatalf("appends after cancellation = %d, want exactly the stopped-crawl record", got)
+	}
+	if evidenceStore.unboundedWrite {
+		t.Fatal("the stopped-crawl record was written without a deadline")
+	}
+	if len(judgments.proposed) != 0 || len(verifier.results) != 0 {
+		t.Fatalf("a cancelled partial crawl made a claim: judgments=%d verdicts=%d", len(judgments.proposed), len(verifier.results))
+	}
+	items, err := wf.evidence.List(context.Background(), "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stopped []evdom.Evidence
+	for _, item := range items {
+		if strings.HasPrefix(item.Kind, "dast_") {
+			stopped = append(stopped, item)
+		}
+	}
+	if len(stopped) != 1 || stopped[0].Kind != EvidenceKindStoppedCrawl {
+		t.Fatalf("sealed DAST records=%v, want one %s", stopped, EvidenceKindStoppedCrawl)
+	}
+	phases, omitted := ReportPhases(stopped)
+	want := ports.ReportDASTPhase{EvidenceID: stopped[0].ID.String(), Phase: "passive", State: "incomplete", Reason: "context_cancelled", HasRequestCounts: true, Requests: 2, Skipped: 3}
+	if omitted != 0 || len(phases) != 1 || !reflect.DeepEqual(phases[0], want) {
+		t.Fatalf("ReportPhases=%+v omitted=%d, want %+v", phases, omitted, want)
 	}
 }

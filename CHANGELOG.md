@@ -61,7 +61,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   no claim, but it also sealed nothing. A report could not tell that scan from one that never ran.
   The approver now seals a `dast_passive_incomplete` record with the stop reason from a closed set and
   the request and skipped counts, with no response content and no judgment. Reports show it as an
-  incomplete passive phase. Complete crawls are unchanged.
+  incomplete passive phase. A crawl stopped by a cancelled request still records its partial
+  outcome: that one write runs on a context detached from the cancellation and bounded to 10
+  seconds. Complete crawls are unchanged.
 
 - **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
   at its request budget, wall clock or a refused request kept `incomplete` and its reason in

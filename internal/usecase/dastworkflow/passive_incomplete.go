@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -46,6 +47,12 @@ func passiveStopReason(reason string) string {
 	}
 }
 
+// passiveIncompleteSealTimeout bounds the write of a stopped crawl's record. A crawl often stops
+// because its request context was cancelled after the partial result already existed. That record
+// is written on a context detached from the cancellation, and this bound keeps that write from
+// running without a deadline.
+const passiveIncompleteSealTimeout = 10 * time.Second
+
 func (s *Service) sealPassiveIncomplete(ctx context.Context, engagementID shared.ID, result dastcrawl.Result, decidedBy string) error {
 	skipped := 0
 	for _, entry := range result.Coverage.Entries {
@@ -59,7 +66,11 @@ func (s *Service) sealPassiveIncomplete(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("marshal incomplete DAST passive phase: %w", err)
 	}
-	if _, err := s.evidence.Seal(ctx, engagementID, EvidenceKindStoppedCrawl, payload, decidedBy); err != nil {
+	// Only this write runs past a cancellation: it persists the result the crawl already returned,
+	// keeps the context values that carry the tenant, and stops at passiveIncompleteSealTimeout.
+	sealCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), passiveIncompleteSealTimeout)
+	defer cancel()
+	if _, err := s.evidence.Seal(sealCtx, engagementID, EvidenceKindStoppedCrawl, payload, decidedBy); err != nil {
 		return fmt.Errorf("seal incomplete DAST passive phase: %w", err)
 	}
 	return nil
