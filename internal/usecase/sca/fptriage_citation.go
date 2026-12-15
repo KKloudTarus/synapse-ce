@@ -23,11 +23,20 @@ const maxAIEvaluationRubricIDs = 32
 // evidence values never enter the report.
 //
 // Required, RelevantOptional and Supplied are stored so a report can be re-scored offline. All three
-// are sorted and unique.
+// are sorted and unique, and Required and RelevantOptional are disjoint.
+//
+// CitationSource names what was scored. "reply" means the identifiers the proposer reply contained
+// before the reply parser normalized them, kept in ReplyCitations, so a padded, repeated or unknown
+// identifier counts against validity even when the parser trimmed it or rejected the whole reply.
+// "critique" means the parsed critique's identifiers, used when the triager records no reply
+// diagnostics.
 type AIEvaluationCitation struct {
 	Required         []string `json:"required"`
 	RelevantOptional []string `json:"relevant_optional,omitempty"`
 	Supplied         []string `json:"supplied"`
+
+	CitationSource string   `json:"citation_source"`
+	ReplyCitations []string `json:"reply_citations,omitempty"`
 
 	Cited      int `json:"cited"`
 	Valid      int `json:"valid"`
@@ -77,6 +86,12 @@ type AIEvaluationCitationMetrics struct {
 	RequiredFactRecall *float64 `json:"required_fact_recall"`
 	StrictPassRate     *float64 `json:"strict_pass_rate"`
 }
+
+// Citation sources: what scoreCitation read.
+const (
+	citationSourceReply    = "reply"
+	citationSourceCritique = "critique"
+)
 
 // validateCitationRubric checks the frozen rubric shape a dataset case may carry. A case without a
 // rubric is valid and is not citation-scored.
@@ -128,19 +143,33 @@ func newCitationRubric(c AIEvaluationCase, supplied []ports.AITriageEvidenceToke
 		Required:         uniqueSorted(c.RequiredEvidence),
 		RelevantOptional: uniqueSorted(c.RelevantEvidence),
 		Supplied:         suppliedIDs,
+		CitationSource:   citationSourceCritique,
 	}, nil
 }
 
+// withReplyCitations scores the proposer reply's raw identifiers in place of the parsed critique's.
+func (c AIEvaluationCitation) withReplyCitations(raw []string) AIEvaluationCitation {
+	c.CitationSource = citationSourceReply
+	c.ReplyCitations = append([]string(nil), raw...)
+	return c
+}
+
 // scoreCitation fills the counters of a rubric-bound citation record from the proposer's cited
-// identifiers. It reads only IDs, so it is safe to recompute from a stored report.
+// identifiers. It reads only IDs, so it is safe to recompute from a stored report. With a reply
+// source it scores the raw reply identifiers, even for a reply the parser rejected; otherwise it
+// scores the parsed critique of a covered case.
 func scoreCitation(rubric AIEvaluationCitation, covered bool, critique ports.AICritique) AIEvaluationCitation {
 	out := AIEvaluationCitation{
 		Required:         append([]string(nil), rubric.Required...),
 		RelevantOptional: append([]string(nil), rubric.RelevantOptional...),
 		Supplied:         append([]string(nil), rubric.Supplied...),
+		CitationSource:   rubric.CitationSource,
 	}
 	if len(out.RelevantOptional) == 0 {
 		out.RelevantOptional = nil
+	}
+	if out.CitationSource == citationSourceReply && len(rubric.ReplyCitations) > 0 {
+		out.ReplyCitations = append([]string(nil), rubric.ReplyCitations...)
 	}
 	required := setOf(out.Required)
 	relevant := setOf(out.RelevantOptional)
@@ -150,7 +179,10 @@ func scoreCitation(rubric AIEvaluationCitation, covered bool, critique ports.AIC
 	}).Validate() == nil
 
 	var tokens []string
-	if covered {
+	switch {
+	case out.CitationSource == citationSourceReply:
+		tokens = out.ReplyCitations
+	case covered:
 		tokens = critique.EvidenceTokens
 	}
 	seen := make(map[string]struct{}, len(tokens))
@@ -192,9 +224,10 @@ func scoreCitation(rubric AIEvaluationCitation, covered bool, critique ports.AIC
 	}
 	sort.Strings(incidental)
 	out.IncidentalIDs = incidental
-	// An uncovered case cites nothing, so it can never be complete, and a complete case has cited at
-	// least one required identifier, so an empty citation set can never pass.
-	out.Complete = len(out.Required) > 0 && out.RequiredCited == len(out.Required)
+	// A rejected reply's citations still count toward validity, but a missing decision never earns
+	// completeness. A complete case has cited at least one required identifier, so an empty citation
+	// set can never pass.
+	out.Complete = covered && len(out.Required) > 0 && out.RequiredCited == len(out.Required)
 	out.StrictPass = out.VerdictPresent && out.Complete &&
 		out.Invalid == 0 && out.Duplicate == 0 && out.Incidental == 0
 	return out
@@ -274,6 +307,26 @@ func validateCitationResult(r AIEvaluationResult) error {
 	}
 	if len(c.Required) == 0 || !sortedUnique(c.Required) || !sortedUnique(c.RelevantOptional) || !sortedUnique(c.Supplied) {
 		return fmt.Errorf("AI evaluation report case %q has a malformed citation rubric", r.CaseID)
+	}
+	// The same limits the dataset validator applies: a bounded rubric whose required and optional
+	// identifiers are disjoint.
+	if len(c.Required)+len(c.RelevantOptional) > maxAIEvaluationRubricIDs {
+		return fmt.Errorf("AI evaluation report case %q citation rubric exceeds %d identifiers", r.CaseID, maxAIEvaluationRubricIDs)
+	}
+	required := setOf(c.Required)
+	for _, id := range c.RelevantOptional {
+		if _, overlap := required[id]; overlap {
+			return fmt.Errorf("AI evaluation report case %q citation rubric lists %q as both required and optional", r.CaseID, id)
+		}
+	}
+	switch c.CitationSource {
+	case citationSourceReply:
+	case citationSourceCritique:
+		if len(c.ReplyCitations) > 0 {
+			return fmt.Errorf("AI evaluation report case %q stores reply citations under a critique source", r.CaseID)
+		}
+	default:
+		return fmt.Errorf("AI evaluation report case %q has unknown citation source %q", r.CaseID, c.CitationSource)
 	}
 	supplied := setOf(c.Supplied)
 	for _, list := range [][]string{c.Required, c.RelevantOptional} {

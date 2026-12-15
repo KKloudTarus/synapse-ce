@@ -372,11 +372,24 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 			})
 		}
 	}
+	// Bind every rubric to the supplied identifiers before any model call, so a dataset error never
+	// costs a paid request.
+	rubrics := make(map[string]*AIEvaluationCitation, len(findings))
+	for _, item := range findings {
+		rubric, err := newCitationRubric(caseByKey[item.DedupKey], evidence[item.DedupKey])
+		if err != nil {
+			return AIEvaluationReport{}, err
+		}
+		rubrics[item.DedupKey] = rubric
+	}
+	// The collector keeps each proposer reply's citations as written, for scoring only.
+	diagnostics := ports.NewAITriageCitationDiagnostics()
+	triageCtx := ports.WithAITriageCitationDiagnostics(ctx, diagnostics)
 	var critiques []ports.AICritique
 	if contextual, ok := triager.(ports.EvidenceAwareFPTriager); ok {
-		critiques = contextual.TriageWithEvidence(ctx, findings, "", evidence)
+		critiques = contextual.TriageWithEvidence(triageCtx, findings, "", evidence)
 	} else {
-		critiques = triager.Triage(ctx, findings, "")
+		critiques = triager.Triage(triageCtx, findings, "")
 	}
 	result := &ScanResult{Findings: findings, AITriage: critiques}
 	applyAIGatePolicyWithIndependence(result, true, aiTriageModeShadow, run.IndependencePolicy)
@@ -406,14 +419,6 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 		Breakdowns: map[string]map[string]AIEvaluationMetrics{},
 		Results:    make([]AIEvaluationResult, 0, len(dataset.Cases)),
 	}
-	rubrics := make(map[string]*AIEvaluationCitation, len(findings))
-	for _, item := range findings {
-		rubric, err := newCitationRubric(caseByKey[item.DedupKey], evidence[item.DedupKey])
-		if err != nil {
-			return AIEvaluationReport{}, err
-		}
-		rubrics[item.DedupKey] = rubric
-	}
 	for _, item := range findings {
 		c := caseByKey[item.DedupKey]
 		critique, covered := critiqueByKey[item.DedupKey]
@@ -432,7 +437,11 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 			return AIEvaluationReport{}, fmt.Errorf("shadow evaluation produced gate exemption for case %q", c.ID)
 		}
 		if rubric := rubrics[item.DedupKey]; rubric != nil {
-			scored := scoreCitation(*rubric, covered, critique)
+			bound := *rubric
+			if raw, recorded := diagnostics.Raw(item.DedupKey); recorded {
+				bound = bound.withReplyCitations(raw)
+			}
+			scored := scoreCitation(bound, covered, critique)
 			entry.Citation = &scored
 		}
 		report.Results = append(report.Results, entry)

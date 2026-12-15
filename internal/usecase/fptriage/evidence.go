@@ -243,6 +243,23 @@ func ValidateEvidenceReceiptAgainst(c ports.AICritique, item finding.Finding, se
 	return nil
 }
 
+// rawEvidenceCitations returns the evidence_tokens a reply contains before any trimming,
+// de-duplication or allow-list check. A reply without a decodable JSON object yields an empty list.
+// It feeds offline citation diagnostics only and never decides a critique.
+func rawEvidenceCitations(content string) []string {
+	obj := extractJSONObject(content)
+	if obj == "" {
+		return []string{}
+	}
+	var raw struct {
+		EvidenceTokens []string `json:"evidence_tokens"`
+	}
+	if err := json.Unmarshal([]byte(obj), &raw); err != nil || raw.EvidenceTokens == nil {
+		return []string{}
+	}
+	return raw.EvidenceTokens
+}
+
 func parseCritiqueWithEvidence(content string, evidence []ports.AITriageEvidenceToken) (judgment.CritiqueClaim, []string, error) {
 	obj := extractJSONObject(content)
 	if obj == "" {

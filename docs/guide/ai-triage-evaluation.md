@@ -243,10 +243,16 @@ A case that carries `required_evidence` is citation-scored. Rubric IDs are the e
 evaluator supplies for that case (`ev:finding_identity`, `ev:cwe`, `ev:scope`, `ev:source_location`,
 `ev:framework`). The evaluator refuses to run if a rubric names an ID it does not supply, or if a
 rubric repeats an ID, pads one with whitespace, or lists `relevant_evidence` without
-`required_evidence`.
+`required_evidence`. It checks every rubric before the first model call, so a dataset error costs no
+provider request.
 
-Each scored result carries a `citation` record built from the proposer's `evidence_tokens`. Every
-cited ID falls into exactly one bucket:
+Each scored result carries a `citation` record. With `citation_source: reply` it scores the
+`evidence_tokens` the proposer reply contained before the reply parser trimmed, de-duplicated or
+rejected them, kept in `reply_citations`. A padded required ID therefore counts as invalid, and a
+reply the parser rejected for a repeated or unknown ID keeps its citations in the validity
+denominator. The parser's production decisions do not change: only the evaluator collects the raw
+replies. `citation_source: critique` scores the parsed critique and applies when the triager records
+no reply. Every cited ID falls into exactly one bucket:
 
 | Bucket | Meaning |
 | --- | --- |
@@ -255,9 +261,9 @@ cited ID falls into exactly one bucket:
 | `relevant` | a supplied ID listed in `required_evidence` or `relevant_evidence` |
 | `incidental` | a supplied ID outside the rubric |
 
-`complete` means every required ID was cited. `strict_pass` also requires a valid proposer verdict and
-no invalid, duplicate, or incidental citation. A case with no model response, an invalid verdict, or an
-empty citation set never passes. Citing a relevant optional ID keeps a pass.
+`complete` means a covered case cited every required ID; a rejected reply never counts as complete.
+`strict_pass` also requires a valid proposer verdict and no invalid, duplicate, or incidental
+citation. A case with no model response, an invalid verdict, or an empty citation set never passes. Citing a relevant optional ID keeps a pass.
 
 The report-level `citations` block counts every rubric case, covered or not. `validity` is
 valid/citations, `relevance` is relevant/valid, `completeness` is complete cases/cases,
@@ -266,7 +272,9 @@ A rate with a zero denominator is `null`. `rubric_sha256` hashes the case IDs, l
 a changed label or rubric changes it and the `run_id`. Case and citation order do not affect any
 count. The `citation` records and the `citations` block hold evidence IDs only, never evidence values.
 Report validation re-scores each
-`citation` record from its stored critique and rejects one that does not match.
+`citation` record from its stored citations and rejects one that does not match. It also applies the
+dataset limits to the stored rubric: at most 32 IDs, required and optional IDs disjoint, and a known
+citation source.
 
 Citation scores are measurements. They do not enter the gate policy, the promotion boundary, or any
 exemption decision. A dataset without any rubric produces no `citation` or `citations` fields, so its

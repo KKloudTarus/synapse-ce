@@ -83,7 +83,7 @@ func citationDataset(cases ...AIEvaluationCase) AIEvaluationDataset {
 	}
 }
 
-// recordedRoundFixture rebuilds the shape of one recorded round from #1926: nine cases, one without a
+// recordedRoundFixture rebuilds the shape of one recorded evaluation round: nine cases, one without a
 // verdict, 33 citations that all name supplied evidence, 17 relevant and 16 incidental, eight cases
 // citing every required fact, and no strict pass.
 func recordedRoundFixture() (AIEvaluationDataset, citationTriager) {
@@ -155,6 +155,7 @@ func TestFPTriageScoreCitationStrictControls(t *testing.T) {
 		Required:         []string{citeCWE, citeLocation},
 		RelevantOptional: []string{citeFrame},
 		Supplied:         []string{citeCWE, citeFrame, citeIdentity, citeScope, citeLocation},
+		CitationSource:   citationSourceCritique,
 	}
 	slices.Sort(rubric.Supplied)
 	sound := ports.AICritique{Verdict: "sound", Driver: "attacker_controlled", Confidence: 90}
@@ -277,11 +278,35 @@ func TestAIEvaluationDatasetRejectsMalformedCitationRubric(t *testing.T) {
 	}
 }
 
+// countingTriager counts triage calls, so a test can prove a dataset error stops before any model call.
+type countingTriager struct {
+	citationTriager
+	calls *int
+}
+
+func (t countingTriager) Triage(ctx context.Context, candidates []finding.Finding, model string) []ports.AICritique {
+	*t.calls++
+	return t.citationTriager.Triage(ctx, candidates, model)
+}
+
+func (t countingTriager) TriageWithEvidence(ctx context.Context, candidates []finding.Finding, model string, evidence map[string][]ports.AITriageEvidenceToken) []ports.AICritique {
+	*t.calls++
+	return t.citationTriager.TriageWithEvidence(ctx, candidates, model, evidence)
+}
+
 func TestEvaluateFPTriageRejectsRubricNamingUnsuppliedEvidence(t *testing.T) {
-	dataset := citationDataset(citationCase("unsupplied", AIEvaluationTruePositive, []string{"ev:taint_path"}, nil))
-	triager := citationTriager{citations: map[string][]string{"unsupplied": {citeCWE}}}
+	// The bad rubric is on the second case, so a per-case check after triage would still call once.
+	dataset := citationDataset(
+		citationCase("supplied", AIEvaluationTruePositive, []string{citeCWE}, nil),
+		citationCase("unsupplied", AIEvaluationTruePositive, []string{"ev:taint_path"}, nil),
+	)
+	calls := 0
+	triager := countingTriager{citationTriager: citationTriager{citations: map[string][]string{"supplied": {citeCWE}, "unsupplied": {citeCWE}}}, calls: &calls}
 	if _, err := EvaluateFPTriage(context.Background(), dataset, citationRun(), triager); err == nil || !strings.Contains(err.Error(), "does not supply") {
 		t.Fatalf("rubric naming unsupplied evidence: err = %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("triager called %d times before the rubric was rejected, want 0", calls)
 	}
 }
 
@@ -310,6 +335,26 @@ func TestAIEvaluationReportRejectsTamperedCitationScores(t *testing.T) {
 		}},
 		{name: "unsorted rubric", tamper: func(r *AIEvaluationReport) {
 			rescoreWithRubric(r, 1, []string{citeLocation, citeCWE})
+		}},
+		{name: "identifier both required and optional", tamper: func(r *AIEvaluationReport) {
+			rubric := *r.Results[1].Citation
+			rubric.RelevantOptional = []string{citeCWE}
+			scored := scoreCitation(rubric, r.Results[1].Covered, r.Results[1].Critique)
+			r.Results[1].Citation = &scored
+			r.Citations = evaluationCitationMetrics(r.Results)
+		}},
+		{name: "rubric over the identifier limit", tamper: func(r *AIEvaluationReport) {
+			required := make([]string, 0, maxAIEvaluationRubricIDs+1)
+			for i := 0; i <= maxAIEvaluationRubricIDs; i++ {
+				required = append(required, fmt.Sprintf("ev:id%03d", i))
+			}
+			rescoreWithRubric(r, 1, required)
+		}},
+		{name: "unknown citation source", tamper: func(r *AIEvaluationReport) {
+			r.Results[1].Citation.CitationSource = "guess"
+			scored := scoreCitation(*r.Results[1].Citation, r.Results[1].Covered, r.Results[1].Critique)
+			r.Results[1].Citation = &scored
+			r.Citations = evaluationCitationMetrics(r.Results)
 		}},
 	}
 	for _, tt := range tests {
