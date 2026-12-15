@@ -226,6 +226,9 @@ func (p *Provider) Complexity(ctx context.Context, root string) (measure.Complex
 	if err := json.Unmarshal(out, &wire); err != nil {
 		return measure.ComplexityReport{}, false, fmt.Errorf("parse synapse-ast metrics: %w", err)
 	}
+	if wire.Functions == nil {
+		return measure.ComplexityReport{}, false, errors.New("synapse-ast metrics missing functions array")
+	}
 	return measure.ComplexityReport{Functions: wire.Functions, Files: wire.Files, Truncated: wire.Truncated}, true, nil
 }
 
@@ -254,6 +257,9 @@ func (p *Provider) Bugs(ctx context.Context, root string) (ports.BugReport, bool
 	if err := json.Unmarshal(out, &wire); err != nil {
 		return ports.BugReport{}, false, fmt.Errorf("parse synapse-ast bugs: %w", err)
 	}
+	if wire.Bugs == nil {
+		return ports.BugReport{}, false, errors.New("synapse-ast bugs missing bugs array")
+	}
 	findings := make([]ports.BugFinding, 0, len(wire.Bugs))
 	for _, b := range wire.Bugs {
 		findings = append(findings, ports.BugFinding{Rule: b.Rule, Message: b.Message, File: b.File, Line: b.Line})
@@ -262,14 +268,14 @@ func (p *Provider) Bugs(ctx context.Context, root string) (ports.BugReport, bool
 }
 
 // Analyze runs `synapse-ast quality <root>` and returns language-aware structural findings. An absent or
-// CGO-free sidecar is optional enrichment and returns no findings without an error.
+// CGO-free sidecar reports Unavailable, independently of the finding count.
 func (p *Provider) Analyze(ctx context.Context, root string) (ports.CodeAnalysisReport, error) {
 	if strings.TrimSpace(root) == "" {
-		return ports.CodeAnalysisReport{}, nil
+		return ports.CodeAnalysisReport{Unavailable: true}, nil
 	}
 	out, exit, err := p.run(ctx, "quality", root)
 	if exit == exitUnavailable {
-		return ports.CodeAnalysisReport{}, nil
+		return ports.CodeAnalysisReport{Unavailable: true}, nil
 	}
 	if err != nil {
 		return ports.CodeAnalysisReport{}, err
@@ -290,6 +296,9 @@ func (p *Provider) Analyze(ctx context.Context, root string) (ports.CodeAnalysis
 	if err := json.Unmarshal(out, &wire); err != nil {
 		return ports.CodeAnalysisReport{}, fmt.Errorf("parse synapse-ast quality: %w", err)
 	}
+	if wire.Findings == nil {
+		return ports.CodeAnalysisReport{}, errors.New("synapse-ast quality missing findings array")
+	}
 	findings := make([]ports.CodeAnalysisRawFinding, 0, len(wire.Findings))
 	for _, f := range wire.Findings {
 		findings = append(findings, ports.CodeAnalysisRawFinding{Kind: f.Kind, RuleID: f.Rule, CWE: f.CWE, Severity: f.Severity, Title: f.Title, Description: f.Description, File: f.File, Line: f.Line})
@@ -300,7 +309,11 @@ func (p *Provider) Analyze(ctx context.Context, root string) (ports.CodeAnalysis
 // run executes the sidecar (sandboxed when a runner is set, else direct os/exec) and returns stdout, the
 // process exit code, and any error. argv only (no shell).
 func (p *Provider) run(ctx context.Context, cmd, root string) ([]byte, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	args := []string{cmd, root}
+	quality := cmd == "quality" || cmd == "metrics" || cmd == "bugs"
 	if p.runner != nil {
 		res, err := p.runner.Run(ctx, ports.ToolSpec{
 			Name:           p.bin,
@@ -308,11 +321,14 @@ func (p *Provider) run(ctx context.Context, cmd, root string) ([]byte, int, erro
 			ReadOnlyPaths:  []string{root},
 			MaxOutputBytes: maxASTOutputBytes,
 		})
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		if res.TimedOut && err == nil {
+			return nil, 0, context.DeadlineExceeded
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, 0, ctx.Err()
-			}
-			if res.TimedOut {
+			if res.TimedOut || (quality && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, exec.ErrNotFound)) {
 				return nil, 0, err
 			}
 			// The sidecar could not be run (absent binary / sandbox setup). Like the direct path, degrade
@@ -338,6 +354,9 @@ func (p *Provider) run(ctx context.Context, cmd, root string) ([]byte, int, erro
 	ec.Stderr = &stderr
 	err := ec.Run()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			code := ee.ExitCode()
@@ -346,8 +365,9 @@ func (p *Provider) run(ctx context.Context, cmd, root string) ([]byte, int, erro
 			}
 			return nil, code, fmt.Errorf("synapse-ast %q: exit %d", root, code)
 		}
-		// The process could not be started (binary absent / not executable). The sidecar is optional
-		// enrichment, so degrade to Go-only counting rather than failing the whole inventory.
+		if quality && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, exec.ErrNotFound) {
+			return nil, 0, fmt.Errorf("start synapse-ast: %w", err)
+		}
 		return nil, exitUnavailable, nil
 	}
 	if stdout.truncated || stderr.truncated {

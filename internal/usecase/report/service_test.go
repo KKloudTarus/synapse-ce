@@ -145,7 +145,7 @@ func sampleFindings() []finding.Finding {
 }
 
 func TestRenderUnsupportedFormat(t *testing.T) {
-	svc, _ := newService(ports.ReportInsight{}, sampleFindings())
+	svc, _ := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	_, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: "pdf"})
 	if !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("want ErrValidation for unregistered format, got %v", err)
@@ -220,7 +220,10 @@ func TestRenderDeliverableSections(t *testing.T) {
 	wantOrder := []string{
 		"Engagement Summary", "Scope Statement", "Methodology", "Executive Summary",
 		"Risk Overview", "Top Findings", "Findings Overview", "Finding Details",
-		"Scan & SBOM Insight", "Evidence & Chain of Custody",
+		"Compliance Control Mapping", "Scan & SBOM Insight", "Evidence & Chain of Custody",
+	}
+	if !sectionMentions(cap.last, "Compliance Control Mapping", "No supplied findings map") {
+		t.Error("the two unmapped findings must be distinguished from an empty input")
 	}
 	var gotOrder []string
 	for _, s := range cap.last.Sections {
@@ -306,7 +309,7 @@ func TestReportQualifiesMixedCurrentAndRetainedResults(t *testing.T) {
 }
 
 func TestRenderStatusFilterAndTitle(t *testing.T) {
-	svc, cap := newService(ports.ReportInsight{}, sampleFindings())
+	svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	_, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Statuses: []string{"confirmed"}, Title: "Custom Title"})
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -321,7 +324,7 @@ func TestRenderStatusFilterAndTitle(t *testing.T) {
 }
 
 func TestRenderSectionSelection(t *testing.T) {
-	svc, cap := newService(ports.ReportInsight{}, sampleFindings())
+	svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	_, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Sections: []string{SectionSummary}})
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -340,7 +343,7 @@ func TestRenderBlocksTamperedEvidence(t *testing.T) {
 }
 
 func TestGeneratePDFStillWorks(t *testing.T) {
-	svc, _ := newService(ports.ReportInsight{}, sampleFindings())
+	svc, _ := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	pdf, sum, err := svc.Generate(context.Background(), "", "e1")
 	if err != nil {
 		t.Fatalf("generate: %v", err)
@@ -355,7 +358,7 @@ func TestGeneratePDFWithoutScanUsesStoredEngagementTime(t *testing.T) {
 	pdf := &timestampPDF{}
 	svc := NewService(
 		fakeEngRepo{eng: &engagement.Engagement{ID: "e1", TenantID: "default", Name: "stored", Audit: shared.Audit{UpdatedAt: stored}}},
-		fakeFindingRepo{}, nil, nil, pdf, fakeInsight{}, fakeClock{}, "v1",
+		fakeFindingRepo{}, nil, nil, pdf, fakeInsight{ins: ports.ReportInsight{EvidenceIntact: true}}, fakeClock{}, "v1",
 	)
 	if _, _, err := svc.Generate(context.Background(), "", "e1"); err != nil {
 		t.Fatalf("generate: %v", err)
@@ -366,7 +369,7 @@ func TestGeneratePDFWithoutScanUsesStoredEngagementTime(t *testing.T) {
 }
 
 func TestRenderRejectsUnknownType(t *testing.T) {
-	svc, _ := newService(ports.ReportInsight{}, sampleFindings())
+	svc, _ := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	_, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: "marketing"})
 	if !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("unknown report type must be rejected, got %v", err)
@@ -374,7 +377,7 @@ func TestRenderRejectsUnknownType(t *testing.T) {
 }
 
 func TestExternalReportFramesAndDropsScanSection(t *testing.T) {
-	insight := ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1, RawFindings: 1}
+	insight := ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1, RawFindings: 1, EvidenceIntact: true}
 	svc, cap := newService(insight, sampleFindings())
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeExternal}); err != nil {
 		t.Fatalf("render: %v", err)
@@ -392,7 +395,7 @@ func TestExternalReportFramesAndDropsScanSection(t *testing.T) {
 }
 
 func TestInternalReportFraming(t *testing.T) {
-	svc, cap := newService(ports.ReportInsight{}, sampleFindings())
+	svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeInternal}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -406,7 +409,7 @@ func TestInternalReportFraming(t *testing.T) {
 
 func TestReportProfilesDoNotImplyWork(t *testing.T) {
 	for _, kind := range []string{TypeSCA, TypeExternal, TypeInternal, TypeRetest} {
-		svc, cap := newService(ports.ReportInsight{}, nil)
+		svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, nil)
 		if _, _, _, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML, Type: kind}); err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +432,7 @@ func TestReportCountsOnlyIncludedManualRecords(t *testing.T) {
 		{ID: "hidden", Kind: finding.KindManual, Status: finding.StatusConfirmed, ProposedBy: "machine"},
 		{ID: "manual", Kind: finding.KindManual, Status: finding.StatusOpen},
 	}
-	svc, cap := newService(ports.ReportInsight{}, findings)
+	svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, findings)
 	for _, tc := range []struct {
 		status string
 		count  string
@@ -458,7 +461,7 @@ func TestRetestReportSurfacesRemediationVerdicts(t *testing.T) {
 		},
 		"f2": {{FindingID: "f2", Outcome: finding.RetestStillVulnerable, Tester: "bob", At: when}},
 	}
-	svc, cap := newServiceWithRetests(ports.ReportInsight{}, findings, retests)
+	svc, cap := newServiceWithRetests(ports.ReportInsight{EvidenceIntact: true}, findings, retests)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeRetest}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -499,7 +502,7 @@ func TestRetestReportPreservesHistoricalVerdicts(t *testing.T) {
 		"recent": {{FindingID: "recent", Outcome: finding.RetestRemediated, At: when}},
 	}
 	for _, n := range []int{1, 2} {
-		svc, cap := newServiceWithRetests(ports.ReportInsight{}, fs[:n], history)
+		svc, cap := newServiceWithRetests(ports.ReportInsight{EvidenceIntact: true}, fs[:n], history)
 		if _, _, _, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML, Type: TypeRetest}); err != nil {
 			t.Fatal(err)
 		}
@@ -515,7 +518,7 @@ func TestRetestReportPreservesHistoricalVerdicts(t *testing.T) {
 
 func TestRetestReportWithoutVerdictsOmitsRemediation(t *testing.T) {
 	// Retest type but no retest data → the remediation section is omitted, not empty.
-	svc, cap := newServiceWithRetests(ports.ReportInsight{}, sampleFindings(), nil)
+	svc, cap := newServiceWithRetests(ports.ReportInsight{EvidenceIntact: true}, sampleFindings(), nil)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeRetest}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -535,7 +538,7 @@ func TestExhibitsEmbedRasterImagesOnly(t *testing.T) {
 			"bbb": []byte("plain"),
 		},
 	}
-	svc, cap := newServiceFull(ports.ReportInsight{}, sampleFindings(), nil, ev)
+	svc, cap := newServiceFull(ports.ReportInsight{EvidenceIntact: true}, sampleFindings(), nil, ev)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeExternal}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -577,7 +580,7 @@ func TestExhibitsRespectTotalByteBudget(t *testing.T) {
 	// Once an eligible image exceeds the budget, smaller images cannot jump ahead of it.
 	ev.bytesBySHA["last"] = tinyPNG
 	ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{SHA256: "last"})
-	svc, cap := newServiceFull(ports.ReportInsight{}, sampleFindings(), nil, ev)
+	svc, cap := newServiceFull(ports.ReportInsight{EvidenceIntact: true}, sampleFindings(), nil, ev)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeExternal}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -601,7 +604,7 @@ func TestExhibitsOmittedWhenNoImages(t *testing.T) {
 		artifacts:  []ports.EvidenceArtifact{{Kind: "http", Filename: "r.txt", SHA256: "x", Size: 3}},
 		bytesBySHA: map[string][]byte{"x": []byte("abc")},
 	}
-	svc, cap := newServiceFull(ports.ReportInsight{}, sampleFindings(), nil, ev)
+	svc, cap := newServiceFull(ports.ReportInsight{EvidenceIntact: true}, sampleFindings(), nil, ev)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Type: TypeExternal}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -616,7 +619,7 @@ func TestExhibitsSkippedWhenDeselected(t *testing.T) {
 		artifacts:  []ports.EvidenceArtifact{{Kind: "screenshot", Filename: "a.png", SHA256: "aaa", Size: len(tinyPNG)}},
 		bytesBySHA: map[string][]byte{"aaa": tinyPNG},
 	}
-	svc, cap := newServiceFull(ports.ReportInsight{}, sampleFindings(), nil, ev)
+	svc, cap := newServiceFull(ports.ReportInsight{EvidenceIntact: true}, sampleFindings(), nil, ev)
 	if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML, Sections: []string{SectionFindings}}); err != nil {
 		t.Fatalf("render: %v", err)
 	}
