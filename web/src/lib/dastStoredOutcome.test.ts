@@ -73,6 +73,18 @@ describe('latestStoredDastOutcome', () => {
 
   it('keeps a missing count unknown instead of zero', () => {
     const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall clock reached' })]))
-    expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null, proofs: 0 } })
+    expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null, proofs: null } })
+  })
+
+  it('shows zero proofs only for an explicit empty collection', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, proofs: [] })]))
+    expect(view).toMatchObject({ state: 'record', outcome: { proofs: 0 } })
+  })
+
+  it('skips an imported summary and keeps the latest one sealed here', () => {
+    const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
+    const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [{}, {}]), imported: true }
+    expect(latestStoredDastOutcome(ledger([local, imported]))).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
+    expect(latestStoredDastOutcome(ledger([imported]))).toEqual({ state: 'empty' })
   })
 })

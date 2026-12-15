@@ -47,7 +47,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   scan result only for a scan run in the same session, so an operator returning to an engagement
   could not see that the last active phase stopped incomplete, or why. It now reads the newest
   server-sealed DAST record from the engagement's evidence ledger on entry and shows its phase,
-  complete or incomplete state, bounded reason and counts. The panel needs only view access, does
+  complete or incomplete state, bounded reason and counts. Records that arrived in an imported
+  bundle are not shown as this instance's outcome, and a count the record does not store stays
+  hidden instead of reading as zero. The panel needs only view access, does
   not depend on whether a new scan can be started, and starts no work. A chain that fails
   verification, an unreadable record, an empty history and a failed read each show their own state,
   and a pending read from the previous engagement is discarded on switch.

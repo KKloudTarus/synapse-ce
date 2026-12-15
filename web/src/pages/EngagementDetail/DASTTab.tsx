@@ -83,7 +83,7 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
           {o.requests !== null && <Stat label="Requests" value={o.requests} />}
           {o.insertionPoints !== null && <Stat label="Insertion points" value={o.insertionPoints} />}
           {o.skipped !== null && <Stat label="Skipped" value={o.skipped} />}
-          <Stat label="Proofs" value={o.proofs} />
+          {o.proofs !== null && <Stat label="Proofs" value={o.proofs} />}
           {o.confirmed !== null && <Stat label="Confirmed" value={o.confirmed} />}
         </div>
         <p className="font-mono text-[11px] text-quaternary" title={o.hash}>evidence {o.evidenceId}</p>

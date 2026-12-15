@@ -11,6 +11,7 @@ function mapEvidenceItem(r: any): EvidenceItem {
     storageRef: r.StorageRef ?? '',
     createdBy: r.CreatedBy ?? '',
     createdAt: r.CreatedAt ?? null,
+    imported: r.Imported === true,
   }
 }
 

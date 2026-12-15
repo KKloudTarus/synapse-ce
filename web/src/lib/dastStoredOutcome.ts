@@ -18,7 +18,8 @@ export interface StoredDastOutcome {
   requests: number | null
   insertionPoints: number | null
   skipped: number | null
-  proofs: number
+  // null when the record stores no proof collection; 0 only for an explicit empty one.
+  proofs: number | null
   confirmed: number | null
   evidenceId: string
   hash: string
@@ -49,7 +50,7 @@ function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'h
   if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
   const c = content as Record<string, unknown>
   if (typeof c.incomplete !== 'boolean') return null
-  const proofs = Array.isArray(c.proofs) ? c.proofs.length : 0
+  const proofs = Array.isArray(c.proofs) ? c.proofs.length : null
   const findings = Array.isArray(c.findings) ? c.findings : null
   return {
     phase: 'active',
@@ -72,10 +73,11 @@ function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
 /**
  * Projects the latest stored DAST scan outcome from the engagement's evidence ledger.
  *
- * Only server-sealed summaries count: an operator-captured artifact always carries a blob
- * storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome. Nothing
- * from a chain that failed verification is shown, and a record that cannot be decoded is reported
- * as unreadable rather than guessed at.
+ * Only summaries sealed on this instance count: an operator-captured artifact always carries a
+ * blob storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome, and
+ * a link that arrived in an imported bundle is another instance's history, not a scan run here.
+ * Nothing from a chain that failed verification is shown, and a record that cannot be decoded is
+ * reported as unreadable rather than guessed at.
  */
 export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView {
   if (!ledger.intact) {
@@ -83,7 +85,7 @@ export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView 
   }
   let latest: EvidenceItem | null = null
   for (const item of ledger.items) {
-    if ((item.kind === DAST_PASSIVE_KIND || item.kind === DAST_ACTIVE_KIND) && item.storageRef === '') latest = item
+    if ((item.kind === DAST_PASSIVE_KIND || item.kind === DAST_ACTIVE_KIND) && item.storageRef === '' && !item.imported) latest = item
   }
   if (!latest) return { state: 'empty' }
   let content: unknown

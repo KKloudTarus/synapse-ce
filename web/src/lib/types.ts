@@ -1384,6 +1384,8 @@ export interface EvidenceItem {
   storageRef: string // blob sha256 for an artifact; '' for a sealed summary
   createdBy: string
   createdAt: string | null
+  // True for a link that arrived in an imported engagement bundle instead of being sealed here.
+  imported?: boolean
 }
 
 export interface EvidenceLedger {
