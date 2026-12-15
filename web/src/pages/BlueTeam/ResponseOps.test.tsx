@@ -204,8 +204,11 @@ describe('ResponseOps', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(halted)
   })
 
-  /** Holds every list read issued while `held` is true until the test releases or fails them. */
-  function holdReads(rows: (state: string) => ResponseRecord[]) {
+  /**
+   * Holds every list read issued while `held` is true until the test releases or fails them.
+   * `rows` receives the state filter as `listResponses` does: `undefined` for an unfiltered read.
+   */
+  function holdReads(rows: (state: string | undefined) => ResponseRecord[]) {
     let held = false
     let release: () => void = () => {}
     let fail: (e: Error) => void = () => {}
@@ -227,7 +230,7 @@ describe('ResponseOps', () => {
   it('keeps a conflicted record nonactionable through a pending and a failed refresh, then recovers', async () => {
     const processId = `pe_${'a'.repeat(32)}`
     const record: ResponseRecord = { id: 'r-5', kind: 'stop_process', target: processId, state: 'pending', approvalState: 'pending', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }
-    const reads = holdReads((s) => s === 'pending' ? [record] : [])
+    const reads = holdReads((s) => s === undefined || s === 'pending' ? [record] : [])
     const { ApiError } = await import('../../lib/api')
     const halted = 'response r-5 was not dispatched because tenant response dispatch is halted'
     vi.mocked(api.decideResponse).mockRejectedValue(new ApiError(409, halted))
@@ -262,7 +265,7 @@ describe('ResponseOps', () => {
     const processId = `pe_${'b'.repeat(32)}`
     let approvalState: 'pending' | 'approved' = 'pending'
     const record = (): ResponseRecord => ({ id: 'r-6', kind: 'stop_process', target: processId, state: 'pending', approvalState, submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
-    const reads = holdReads((s) => s === 'pending' ? [record()] : [])
+    const reads = holdReads((s) => s === undefined || s === 'pending' ? [record()] : [])
     vi.mocked(api.decideResponse).mockImplementation(async () => { approvalState = 'approved'; return record() })
     render(<ResponseOps />)
     const approve = await screen.findByRole('button', { name: 'Approve' })
