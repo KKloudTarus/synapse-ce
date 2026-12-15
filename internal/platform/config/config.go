@@ -15,6 +15,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/consolelink"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/selfhosted"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const (
@@ -196,6 +197,10 @@ type Config struct {
 	// monorepo, where the unretained part of the tree is scanned by no rule at all. 0 keeps the built-in
 	// default.
 	SASTSourceBudgetBytes int64
+	// SASTMaxFindings and SASTMaxFindingsPerFile are the pattern SAST analyzer's whole-report and per-file
+	// finding caps, each per finding class. 0 keeps the default; ValidateSASTFindingBudget bounds them.
+	SASTMaxFindings        int
+	SASTMaxFindingsPerFile int
 	// ProjectGitComparisonDepth bounds history fetched to resolve an immutable
 	// Code comparison base; comparison degrades gracefully when insufficient.
 	ProjectGitComparisonDepth int
@@ -995,6 +1000,8 @@ func Load() Config {
 		ProjectSourceMaxFiles:          getint("SYNAPSE_PROJECT_SOURCE_MAX_FILES", 10_000),
 		ProjectSourceMaxBytes:          getint64("SYNAPSE_PROJECT_SOURCE_MAX_BYTES", 500<<20),
 		SASTSourceBudgetBytes:          getint64("SYNAPSE_SAST_SOURCE_BUDGET_BYTES", 0),
+		SASTMaxFindings:                getint("SYNAPSE_SAST_MAX_FINDINGS", ports.DefaultSASTMaxFindings),
+		SASTMaxFindingsPerFile:         getint("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", ports.DefaultSASTMaxFindingsPerFile),
 		ProjectGitComparisonDepth:      getint("SYNAPSE_PROJECT_GIT_COMPARISON_DEPTH", 256),
 		BlobEndpoint:                   getenv("SYNAPSE_BLOB_ENDPOINT", ""),
 		BlobAccessKey:                  getenv("SYNAPSE_BLOB_ACCESS_KEY", ""),
@@ -1466,6 +1473,29 @@ func (c Config) LeaderSafetyMargin() time.Duration {
 // and one retry: a leader stops reporting leadership the margin before its last renewal expires, and a
 // failed renewal is retried after a fifth of the renew interval. A single transient failure therefore
 // keeps the group running only while renew, that retry, and the margin are shorter than the term.
+// SASTFindingBudget is the configured finding cap of the pattern SAST analyzer. A zero field keeps its
+// default, as SYNAPSE_SAST_SOURCE_BUDGET_BYTES=0 does, so a Config built without Load still scans.
+func (c Config) SASTFindingBudget() ports.SASTFindingBudget {
+	b := ports.DefaultSASTFindingBudget()
+	if c.SASTMaxFindings != 0 {
+		b.Total = c.SASTMaxFindings
+	}
+	if c.SASTMaxFindingsPerFile != 0 {
+		b.PerFile = c.SASTMaxFindingsPerFile
+	}
+	return b
+}
+
+// ValidateSASTFindingBudget refuses a finding cap outside 1 <= per-file <= whole-report <= the hard bound.
+// The cap also stops the rules once the report is full, so an unbounded value would make every remaining
+// file match every rule; a zero value would report nothing and read as clean.
+func (c Config) ValidateSASTFindingBudget() error {
+	if err := c.SASTFindingBudget().Validate(); err != nil {
+		return fmt.Errorf("SYNAPSE_SAST_MAX_FINDINGS / SYNAPSE_SAST_MAX_FINDINGS_PER_FILE: %w", err)
+	}
+	return nil
+}
+
 func (c Config) ValidateLeaderStopBound() error {
 	if c.LeaderStopBound <= 0 {
 		return fmt.Errorf("SYNAPSE_LEADER_STOP_BOUND must be positive")

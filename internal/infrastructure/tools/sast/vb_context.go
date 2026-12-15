@@ -31,7 +31,7 @@ func (a *Analyzer) vbContextualFindings(ctx context.Context, rel, ext string, li
 		}
 		code := vbCodeOnly(raw)
 		if a.vbRuleLineMatches("vb:empty-catch", code) && !vbCatchContainsNestedTry(lines, i) && vbCatchBodyEmpty(lines, i) {
-			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:empty-catch", lines, project); ok {
+			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:empty-catch", lines, project); ok && a.lineInScope(rel, i+1) {
 				*out = append(*out, h)
 			}
 		}
@@ -40,7 +40,7 @@ func (a *Analyzer) vbContextualFindings(ctx context.Context, rel, ext string, li
 		}
 		match := vbDisposableAcquisitionRE.FindStringSubmatch(code)
 		if len(match) == 2 && !vbDisposedOnLine(code, match[1]) && !vbLocalDisposed(lines, i, match[1]) {
-			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:idisposable-not-disposed", lines, project); ok {
+			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:idisposable-not-disposed", lines, project); ok && a.lineInScope(rel, i+1) {
 				*out = append(*out, h)
 			}
 		}
