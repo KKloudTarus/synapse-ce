@@ -303,19 +303,57 @@ func TestInvalidFindingBudgetIsUsageBeforeTheTarget(t *testing.T) {
 	}
 }
 
-// TestScanRejectsAnInvalidFindingBudgetBeforeSetup: scan checks the finding budget at startup, before it
-// connects to the configured database or reads the target. The DSN points at a closed local port, so a
-// budget checked after the database connection would surface as that runtime failure (exit 3).
-func TestScanRejectsAnInvalidFindingBudgetBeforeSetup(t *testing.T) {
-	t.Setenv("SYNAPSE_SAST_ENABLED", "true")
-	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", "-1")
-	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
-	t.Setenv("SYNAPSE_DB_DSN", "postgres://synapse@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
-	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	_, err := captureStdout(t, func() error {
-		return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, true, false, false, "", false, false, false, false, pushTarget{})
-	})
-	if err == nil || exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), "SYNAPSE_SAST_MAX_FINDINGS") {
-		t.Fatalf("scan err=%v (exit %d), want usage exit %d about the finding budget", err, exitCodeFor(err), exitUsage)
+// TestScanRejectsInvalidSettingsBeforeSetup: scan checks a malformed typed setting and an out-of-range
+// finding budget at startup, before it connects to the configured database or reads the target. Each case
+// sets only one invalid value, so the two checks are exercised separately. The DSN points at a closed local
+// port, so a check that ran after the database connection would surface as that runtime failure (exit 3).
+// The typed-setting check is unconditional, so it also fires with static analysis disabled.
+func TestScanRejectsInvalidSettingsBeforeSetup(t *testing.T) {
+	cases := []struct {
+		name       string
+		sast       string
+		budget     string
+		leaderTerm string
+		want       []string
+	}{
+		{
+			name:   "out-of-range finding budget",
+			sast:   "true",
+			budget: "-1",
+			want:   []string{"SYNAPSE_SAST_MAX_FINDINGS"},
+		},
+		{
+			name:       "malformed typed setting",
+			sast:       "true",
+			leaderTerm: "soon",
+			want:       []string{"malformed setting", "SYNAPSE_LEADER_TERM"},
+		},
+		{
+			name:       "malformed typed setting with static analysis disabled",
+			sast:       "false",
+			leaderTerm: "soon",
+			want:       []string{"malformed setting", "SYNAPSE_LEADER_TERM"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SYNAPSE_SAST_ENABLED", tc.sast)
+			t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", tc.budget)
+			t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
+			t.Setenv("SYNAPSE_LEADER_TERM", tc.leaderTerm)
+			t.Setenv("SYNAPSE_DB_DSN", "postgres://synapse@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
+			missing := filepath.Join(t.TempDir(), "does-not-exist")
+			_, err := captureStdout(t, func() error {
+				return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, true, false, false, "", false, false, false, false, pushTarget{})
+			})
+			if err == nil || exitCodeFor(err) != exitUsage {
+				t.Fatalf("scan err=%v (exit %d), want usage exit %d", err, exitCodeFor(err), exitUsage)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("scan err=%q, want it to mention %q", err, w)
+				}
+			}
+		})
 	}
 }
