@@ -2591,7 +2591,9 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 // contendedScanDelivery decides a delivery whose run lease is held elsewhere. It
 // acknowledges the delivery (nil) only when the stored scan job is already terminal.
 // A running, missing or unreadable job keeps the delivery retryable: ErrRetryable
-// releases the claim without consuming an attempt, and a read error is retried.
+// releases the claim without consuming an attempt. A failed read wraps both its cause
+// and ErrRetryable, so a temporary storage error cannot spend the last attempt and
+// dead-letter a scan whose live owner still holds the lease.
 func (s *Service) contendedScanDelivery(ctx context.Context, jobID string) error {
 	if s.jobs == nil {
 		return fmt.Errorf("scan %s is held by another delivery and its status cannot be read: %w", jobID, ports.ErrRetryable)
@@ -2601,7 +2603,7 @@ func (s *Service) contendedScanDelivery(ctx context.Context, jobID string) error
 	case errors.Is(err, shared.ErrNotFound):
 		return fmt.Errorf("scan %s is held by another delivery and has no stored status: %w", jobID, ports.ErrRetryable)
 	case err != nil:
-		return fmt.Errorf("load contended scan job %s: %w", jobID, err)
+		return fmt.Errorf("load contended scan job %s: %w: %w", jobID, err, ports.ErrRetryable)
 	case job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed:
 		return nil
 	default:

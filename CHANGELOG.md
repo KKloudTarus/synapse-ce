@@ -52,7 +52,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   scan saves in between is kept. A replayed lifecycle callback queues the comparison its first
   delivery lost, against the snapshot that preceded it, and exhausted snapshot retries now fail
   the callback. A mismatch fails the job with the check that failed. The sweeper names this case when
-  every redelivery is lost. Both reasons tell the operator to start a new license scan.
+  every redelivery is lost. Both reasons tell the operator to start a new license scan. A
+  redelivery that finds the run lease held elsewhere is released without spending an attempt
+  until the stored job is terminal, including when its status read fails, so a transient storage
+  error at the attempt limit no longer dead-letters a scan that is still running.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

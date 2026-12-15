@@ -138,6 +138,7 @@ type importedLicenseFixture struct {
 	tx          *memory.TenantTransactionRunner
 	observer    *interruptingObserver
 	scans       *countingScans
+	maxAttempts int // worker attempt limit for deliver; zero keeps the default of 10
 }
 
 var importedLicenseCatalog = []byte(`{"bomFormat":"CycloneDX","specVersion":"1.4","metadata":{"component":{"name":"catalog"}},"components":[{"name":"sample","licenses":[{"license":{"id":"MIT"}}]}]}`)
@@ -232,7 +233,11 @@ func (f importedLicenseFixture) deliver(t *testing.T, jobID string, plan ...deli
 		}
 		return err
 	})
-	w := worker.New(f.queue, map[string]worker.Handler{ScanJobKind: handler}, worker.Config{DrainTimeout: time.Second, Backoff: time.Millisecond, Poll: time.Millisecond, MaxAttempts: 10}, nil)
+	maxAttempts := f.maxAttempts
+	if maxAttempts == 0 {
+		maxAttempts = 10
+	}
+	w := worker.New(f.queue, map[string]worker.Handler{ScanJobKind: handler}, worker.Config{DrainTimeout: time.Second, Backoff: time.Millisecond, Poll: time.Millisecond, MaxAttempts: maxAttempts}, nil)
 	if err := w.Run(stopCtx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("worker exit = %v", err)
 	}
@@ -809,16 +814,41 @@ func TestImportedLicenseResumeKeepsDeliveryWhileRunLockIsBusy(t *testing.T) {
 	}
 }
 
+// flakyJobs fails the next fail GetJob calls with err, as a storage backend with a
+// transient outage, then reads through to the wrapped store.
+type flakyJobs struct {
+	*memory.ScanJobStore
+	mu   sync.Mutex
+	fail int
+	err  error
+}
+
+func (s *flakyJobs) GetJob(ctx context.Context, id string) (ports.ScanJob, error) {
+	s.mu.Lock()
+	if s.fail > 0 {
+		s.fail--
+		s.mu.Unlock()
+		return ports.ScanJob{}, s.err
+	}
+	s.mu.Unlock()
+	return s.ScanJobStore.GetJob(ctx, id)
+}
+
+var errTransientJobRead = errors.New("scan job store temporarily unavailable")
+
 func TestContendedScanDeliveryCompletesOnlyTerminalJobs(t *testing.T) {
 	ctx := shared.WithTenant(t.Context(), "tenant")
 	for _, tc := range []struct {
 		name         string
 		status       ports.ScanStatus
 		stored       bool
+		readFails    bool
 		acknowledged bool
 	}{
 		{name: "running", status: ports.ScanRunning, stored: true},
 		{name: "missing", stored: false},
+		{name: "unreadable running", status: ports.ScanRunning, stored: true, readFails: true},
+		{name: "unreadable succeeded", status: ports.ScanSucceeded, stored: true, readFails: true},
 		{name: "succeeded", status: ports.ScanSucceeded, stored: true, acknowledged: true},
 		{name: "failed", status: ports.ScanFailed, stored: true, acknowledged: true},
 	} {
@@ -836,13 +866,63 @@ func TestContendedScanDeliveryCompletesOnlyTerminalJobs(t *testing.T) {
 					}
 				}
 			}
-			err := (&Service{jobs: jobs}).contendedScanDelivery(ctx, "job-1")
+			var store ports.ScanJobStore = jobs
+			if tc.readFails {
+				store = &flakyJobs{ScanJobStore: jobs, fail: 1, err: errTransientJobRead}
+			}
+			err := (&Service{jobs: store}).contendedScanDelivery(ctx, "job-1")
 			if tc.acknowledged && err != nil {
 				t.Fatalf("contended %s job = %v, want acknowledged", tc.name, err)
 			}
 			if !tc.acknowledged && !errors.Is(err, ports.ErrRetryable) {
 				t.Fatalf("contended %s job = %v, want ErrRetryable", tc.name, err)
 			}
+			// A failed read keeps its cause next to the retryable classification.
+			if tc.readFails && !errors.Is(err, errTransientJobRead) {
+				t.Fatalf("contended %s job = %v, want the storage error kept", tc.name, err)
+			}
 		})
+	}
+}
+
+func TestContendedScanReadFailureAtAttemptLimitKeepsDelivery(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	f.sealedRun(t, job.ID)
+
+	// Every claim now sits at the attempt limit: any failure that consumes the
+	// attempt dead-letters the delivery. The lease is held elsewhere and the one
+	// status read fails transiently.
+	f.maxAttempts = 1
+	f.svc.SetRunLock(&busyRunLock{inner: memory.NewRunLock(), busy: 1})
+	f.svc.jobs = &flakyJobs{ScanJobStore: f.jobs, fail: 1, err: errTransientJobRead}
+
+	busy := f.deliver(t, job.ID, delivery{})
+	if busy.Status != ports.ScanRunning {
+		t.Fatalf("job after the failed status read = %s (%s), want running", busy.Status, busy.Error)
+	}
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Failed != 0 || stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+		t.Fatalf("queue after the failed status read = %+v, want the delivery queued, not dead-lettered", stats)
+	}
+
+	// The lease is released and the store reads again: one delivery, still at the
+	// attempt limit, resumes the sealed run and completes.
+	done := f.deliver(t, job.ID, delivery{})
+	if done.Status != ports.ScanSucceeded || done.Error != "" {
+		t.Fatalf("job after the lease release = %s (%s), want succeeded", done.Status, done.Error)
+	}
+	stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
+		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
 	}
 }
