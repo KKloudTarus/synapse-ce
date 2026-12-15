@@ -21,17 +21,27 @@ describe('mapScanResult iac_unprocessed_inputs', () => {
   ])('$name', ({ raw, want }) => {
     expect(mapScanResult(raw).iacUnprocessedInputs).toEqual(want)
   })
+
+  it('maps the scan id that ties a stored result to its job', () => {
+    expect(mapScanResult({ scan_id: 'job-b' }).scanId).toBe('job-b')
+    expect(mapScanResult({}).scanId).toBe('')
+  })
 })
 
 describe('iacUnprocessedInputsForDisplay', () => {
-  const summary = { iacUnprocessedInputs: [overlay] } as ScanResult
+  const summary = { iacUnprocessedInputs: [overlay], scanId: 'job-b' } as ScanResult
   it.each([
     { name: 'no job shows the stored result', job: null, want: [overlay] },
-    { name: 'succeeded job shows the stored result', job: { status: 'succeeded' } as ScanJob, want: [overlay] },
-    { name: 'running job hides the previous result', job: { status: 'running' } as ScanJob, want: [] },
-    { name: 'failed job hides the previous result', job: { status: 'failed' } as ScanJob, want: [] },
+    { name: 'succeeded job shows its own stored result', job: { id: 'job-b', status: 'succeeded' } as ScanJob, want: [overlay] },
+    { name: 'succeeded job hides an older run left in the cache', job: { id: 'job-c', status: 'succeeded' } as ScanJob, want: [] },
+    { name: 'running job hides the previous result', job: { id: 'job-b', status: 'running' } as ScanJob, want: [] },
+    { name: 'failed job hides the previous result', job: { id: 'job-b', status: 'failed' } as ScanJob, want: [] },
   ])('$name', ({ job, want }) => {
     expect(iacUnprocessedInputsForDisplay(job, summary)).toEqual(want)
+  })
+
+  it('hides a cached result that carries no scan id beside a job', () => {
+    expect(iacUnprocessedInputsForDisplay({ id: 'job-b', status: 'succeeded' } as ScanJob, { iacUnprocessedInputs: [overlay] } as ScanResult)).toEqual([])
   })
 
   it('returns nothing before a result loads', () => {

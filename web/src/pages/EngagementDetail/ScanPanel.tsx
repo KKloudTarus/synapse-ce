@@ -158,13 +158,17 @@ export function ScanPanel({
     api
       .scanStatus(eng.id)
       .then(async (j) => {
-        if (!live || !j || j.engagementId !== eng.id) return
-        setJob(j)
-        if (j.status === 'failed') setError(j.error || 'Scan failed')
-        else if (j.status === 'succeeded') {
-          const res = await api.latestScan(eng.id).catch(() => null)
-          if (live && res) setSummary(res)
+        if (!live) return
+        const own = j && j.engagementId === eng.id ? j : null
+        if (own) {
+          setJob(own)
+          if (own.status === 'failed') setError(own.error || 'Scan failed')
+          if (own.status !== 'succeeded') return
         }
+        // A succeeded job, or no job record at all (a stored result reopened after the job is gone),
+        // both read the stored result.
+        const res = await api.latestScan(eng.id).catch(() => null)
+        if (live && res) setSummary(res)
       })
       .catch(() => undefined)
     return () => {

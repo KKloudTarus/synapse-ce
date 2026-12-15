@@ -10,12 +10,19 @@ const KIND_LABEL: Record<string, string> = {
 }
 
 /**
- * Returns the unprocessed inputs recorded by the stored result. A job that has not succeeded owns the
- * panel, so a previous result's inputs are never shown against a newer attempt.
+ * Returns the unprocessed inputs recorded by the stored result. A job owns the panel's coverage counts, so
+ * its names are shown only when the stored result is that job's own result (an async scan seals under its
+ * job ID). The result cache is written best-effort: after a failed write the cache still holds an older
+ * run, and its names must never sit beside the newer job's counts. Without a job, the stored result is the
+ * only record and is shown as is.
  */
 export function iacUnprocessedInputsForDisplay(job: ScanJob | null, summary: ScanResult | null): IaCUnprocessedInput[] {
-  if (job && job.status !== 'succeeded') return []
-  return summary?.iacUnprocessedInputs ?? []
+  if (!summary) return []
+  if (job) {
+    if (job.status !== 'succeeded') return []
+    if (!summary.scanId || summary.scanId !== job.id) return []
+  }
+  return summary.iacUnprocessedInputs ?? []
 }
 
 export function IaCUnprocessedInputs({ inputs }: { inputs: IaCUnprocessedInput[] }) {

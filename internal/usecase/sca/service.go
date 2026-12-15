@@ -1291,6 +1291,11 @@ type ScanResult struct {
 	// helper is installed or removed still shows the original coverage. Capped at
 	// ports.MaxMisconfigUnprocessedInputs; the iac engine outcome counts stay the exact totals.
 	IaCUnprocessedInputs []ports.MisconfigUnprocessedInput `json:"iac_unprocessed_inputs,omitempty"`
+	// ScanID is the sealed evidence link of the run that produced this result. An async scan seals under its
+	// job ID, so a reader can tell whether a cached result belongs to the job it is showing; a failed
+	// best-effort cache write would otherwise leave an older run's result beside a newer job. It is set after
+	// sealing and is not part of the sealed content.
+	ScanID string `json:"scan_id,omitempty"`
 	// RiskUnavailable names each risk feed the scan needed but could not read, with the cause class
 	// ("kev": "http 403"). Absent when every needed feed was read, so a consumer can tell "the catalogue
 	// had no match" (risk_matches.kev == 0) from "the catalogue was never consulted".
@@ -3318,6 +3323,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	if err != nil {
 		return result, err
 	}
+	result.ScanID = evidenceRef.String()
 	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
@@ -5196,6 +5202,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if err != nil {
 		return nil, err
 	}
+	result.ScanID = evidenceRef.String()
 	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {
 		return nil, err

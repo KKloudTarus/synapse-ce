@@ -1220,6 +1220,8 @@ export interface ScanResult {
   engineOutcomes?: EngineOutcome[]
   engineCoverage?: EngineCoverage
   iacUnprocessedInputs?: IaCUnprocessedInput[]
+  /** Sealed evidence link of the run that produced this result; an async scan seals under its job ID. */
+  scanId?: string
   languages: DetectedLanguage[]
   components: Component[]
   dependencies: Dependency[]

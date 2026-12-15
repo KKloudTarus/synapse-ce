@@ -12804,6 +12804,12 @@ components:
               kind: {type: string, enum: [helm_chart, kustomization]}
               reason: {type: string}
               scope: {type: string, enum: [image_filesystem], description: Present only for an input found in a container image's root filesystem.}
+        scan_id:
+          type: string
+          description: >-
+            Sealed evidence link of the run that produced this result. An async scan seals under its job ID,
+            so a client can tell whether a cached result belongs to the job it shows. Absent when no evidence
+            vault is configured.
         languages:
           type: array
           items: {type: object}

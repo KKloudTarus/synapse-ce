@@ -15,8 +15,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded at scan time, and an `image_filesystem` scope for inputs inside a container image (at most 200
   entries; the engine counts stay exact). The scan panel lists them and shows each engine's counts, so an
   incomplete scan with no findings reads differently from a complete one. The CLI human report prints the
-  same list. A stored result keeps the coverage of the run that produced it after a renderer is installed or
-  removed.
+  same list, and both label a list at its cap as a lower bound. The result also carries `scan_id`, its sealed
+  evidence link, and the panel shows the names beside a job only when that job produced the stored result. A
+  stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
 
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,

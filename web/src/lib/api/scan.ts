@@ -232,6 +232,7 @@ export function mapScanResult(r: any): ScanResult {
       reason: input.reason ?? '',
       scope: input.scope ?? '',
     })),
+    scanId: r.scan_id ?? '',
     languages: (r.languages ?? []).map((l: any) => ({ name: l.Name ?? '', percent: l.Percent ?? 0 })),
     components: (r.sbom?.Components ?? []).map(mapComponent),
     dependencies: (r.sbom?.Dependencies ?? []).map((d: any) => ({ ref: d.Ref ?? '', dependsOn: d.DependsOn ?? [] })),

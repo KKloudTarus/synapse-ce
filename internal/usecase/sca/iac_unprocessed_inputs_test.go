@@ -15,6 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/misconfig"
+	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -184,5 +185,58 @@ func TestIaCOutcomeCountsBothUnrenderedChartsAndOverlays(t *testing.T) {
 	}
 	if len(result.IaCUnprocessedInputs) != 2 {
 		t.Fatalf("named inputs = %+v, want the chart and the overlay", result.IaCUnprocessedInputs)
+	}
+}
+
+// TestStoredResultCarriesItsScanID pins that the cached result names the sealed evidence link of the run
+// that produced it, so a reader can tell a newer job's result from an older run's cache that a failed
+// best-effort write left behind. The sealed content itself does not carry the ID.
+func TestStoredResultCarriesItsScanID(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "deploy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "deploy", "kustomization.yaml"), []byte("resources: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
+	clock := fakeClock{t: time.Unix(0, 0).UTC()}
+	audit := &fakeAudit{}
+	links := &fakeEvidence{}
+	vault, err := evidenceuc.NewService(links, nil, audit, clock, fakeIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.NewScanResultStore()
+	svc := NewService(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, memory.NewFindingRepository(), nil, store, nil, nil, vault, nil,
+		ports.Provenance{}, clock, audit, shared.SeverityHigh, 0,
+		&fakeAcquirer{dir: workspace}, &fakeDetector{}, fakeSBOM{}, []ports.DetectionSource{fakeVuln{}}, nil, fakeLic{}, nil)
+	svc.SetMisconfigScanner(misconfig.New())
+	result, err := svc.Scan(ctx, "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links.items) != 1 {
+		t.Fatalf("want one sealed scan link, got %d", len(links.items))
+	}
+	sealed := links.items[0]
+	if result.ScanID == "" || result.ScanID != sealed.ID.String() {
+		t.Fatalf("result scan_id = %q, want the sealed link %q", result.ScanID, sealed.ID)
+	}
+	if bytes.Contains(sealed.Content, []byte(`"scan_id"`)) {
+		t.Fatal("the sealed content must not carry the scan_id set after sealing")
+	}
+	stored, err := svc.LatestResult(ctx, "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		ScanID string `json:"scan_id"`
+	}
+	if err := json.Unmarshal(stored, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ScanID != result.ScanID {
+		t.Fatalf("stored scan_id = %q, want %q", decoded.ScanID, result.ScanID)
 	}
 }
