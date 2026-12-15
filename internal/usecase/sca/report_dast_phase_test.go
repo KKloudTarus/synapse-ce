@@ -34,7 +34,7 @@ func TestStoredDASTPhasesInEveryReportFormat(t *testing.T) {
 		kind    string
 		content []byte
 	}
-	passive := record{dastworkflow.EvidenceKindScanProofs, marshal([]ports.DASTProof{{}})}
+	passive := record{dastworkflow.EvidenceKindScanProofs, marshal([]ports.DASTProof{{CheckID: "missing-hsts", Hash: "sha256-passive"}})}
 	activeComplete := record{dastworkflow.EvidenceKindActiveSet, marshal(dastworkflow.ActiveScanResult{Requests: 41, InsertionPoints: 6, Proofs: []ports.DASTActiveProof{}})}
 	activeBudget := record{dastworkflow.EvidenceKindActiveSet, marshal(dastworkflow.ActiveScanResult{Requests: 137, InsertionPoints: 9, Skipped: 4, Incomplete: true, Reason: "request_budget", Proofs: []ports.DASTActiveProof{}})}
 	unrelated := record{"agent_approval_consumed", []byte(`{"incomplete":false}`)}

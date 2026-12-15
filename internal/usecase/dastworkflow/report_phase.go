@@ -70,11 +70,12 @@ func ReportPhases(items []evdom.Evidence) (phases []ports.ReportDASTPhase, omitt
 }
 
 // passivePhase reads a sealed passive proof set. The workflow seals it only after a complete crawl,
-// so a decodable record is a complete phase.
+// so a record whose every element is a proof is a complete phase. An empty array is a measured
+// empty set.
 func passivePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	row := ports.ReportDASTPhase{EvidenceID: item.ID.String(), Phase: ports.ReportDASTPhasePassive}
 	var proofs []json.RawMessage
-	if err := json.Unmarshal(item.Content, &proofs); err != nil || proofs == nil {
+	if err := json.Unmarshal(item.Content, &proofs); err != nil || proofs == nil || !storedProofs(proofs) {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
@@ -87,7 +88,7 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	var stored reportActiveRecord
 	if err := json.Unmarshal(item.Content, &stored); err != nil || stored.Incomplete == nil ||
 		!measuredCount(stored.Requests) || !measuredCount(stored.InsertionPoints) || !measuredCount(stored.Skipped) ||
-		(!*stored.Incomplete && stored.Reason != "") {
+		!storedProofs(stored.Proofs) || (!*stored.Incomplete && stored.Reason != "") {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
@@ -112,4 +113,43 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 // measuredCount reports whether a stored count was recorded: present, not null and not negative.
 func measuredCount(count *int) bool {
 	return count != nil && *count >= 0
+}
+
+// storedProofElement is the part of a sealed proof a report counts on. Both the passive and the
+// active proof seal a check identifier and a content hash.
+type storedProofElement struct {
+	CheckID *string `json:"check_id"`
+	Hash    *string `json:"hash"`
+}
+
+// storedProofs reports whether every element of a stored proof list is a proof: a JSON object
+// carrying a nonempty check identifier and hash. A null or scalar element, or an object without
+// those fields, makes the whole record unreadable, so it is never counted as a proof.
+func storedProofs(proofs []json.RawMessage) bool {
+	for _, raw := range proofs {
+		if !isJSONObject(raw) {
+			return false
+		}
+		var element storedProofElement
+		if err := json.Unmarshal(raw, &element); err != nil ||
+			element.CheckID == nil || *element.CheckID == "" || element.Hash == nil || *element.Hash == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// isJSONObject reports whether raw holds a JSON object, ignoring leading whitespace.
+func isJSONObject(raw json.RawMessage) bool {
+	for _, c := range raw {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
