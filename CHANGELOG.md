@@ -174,6 +174,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   disagrees with the published categories. Rule IDs and severities are unchanged.
   Tags on CWEs that OWASP does not list stay as review decisions.
 
+- **`synapse-mcp` reads the configured engagement under its recorded owner (#1938).** With PostgreSQL
+  configured, the server bound no tenant to a tool call, so every row-level-security read failed and
+  `list_findings` and `list_evidence` returned an error instead of the stored records. At startup the server
+  now looks up the tenant recorded on `SYNAPSE_MCP_ENGAGEMENT_ID` and binds it to every tool call; an
+  engagement no tenant owns stops startup. A read the store cannot complete returns a fixed "temporarily
+  unavailable" tool error with no driver, host or SQL detail, and an engagement with no records still returns
+  a successful empty list. A proposal whose commit status is uncertain returns a fixed "outcome is unknown"
+  error instead of retry advice, so a client does not record it twice. This includes a proposal saved before
+  its audit delivery failed, even when that failure wraps a conflict or validation error. Startup refuses a pool with fewer than
+  two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
+  still only reads and proposes.
+
 - **Queued agent detections keep the identity of the telemetry they came from (#1914).** The agent's
   detection queue stored a detection without any reference to the raw observations behind it, so a
   queued detection could not be traced to its source events. Two distinct observations with identical
