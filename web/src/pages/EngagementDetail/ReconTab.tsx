@@ -3,7 +3,7 @@ import { AlertTriangle, Play, Target04, ShieldZap, ShieldTick, XClose } from '@u
 import { Button, Card, EmptyState, ErrorState, Field, Input, Select, Spinner, cn } from '../../components/ui'
 import { useParallelFetch, usePolling } from '../../hooks'
 import { api, streamReconLogs } from '../../lib/api'
-import type { Engagement, ReconCertificateAssessment, ReconRun, ReconRunResults, ReconTool } from '../../lib/types'
+import type { Engagement, ReconCertificateAssessment, ReconResult, ReconRun, ReconRunResults, ReconTool } from '../../lib/types'
 import type { Tab } from './tabs'
 
 export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) => void }) {
@@ -347,6 +347,17 @@ function certificateExplanation(cert: ReconCertificateAssessment): string {
   return CERTIFICATE_REASON_TEXT[cert.reason] ?? cert.reason
 }
 
+// resultCertificate returns the certificate verdict to show for a result, or null when the column
+// does not apply. A URL row always has a verdict: a missing assessment on an https URL is missing
+// evidence, so it reads unchecked/not_recorded, and a plain http URL reads unchecked/plaintext.
+// Only non-URL rows, which never carry a TLS observation, are not applicable.
+export function resultCertificate(r: ReconResult): ReconCertificateAssessment | null {
+  if (r.certificate) return r.certificate
+  if (r.kind !== 'url') return null
+  if (/^http:\/\//i.test(r.value)) return { trust: 'unchecked', reason: 'plaintext' }
+  return { trust: 'unchecked', reason: 'not_recorded' }
+}
+
 export function ReconCertificatePill({ cert }: { cert: ReconCertificateAssessment }) {
   const cls: Record<ReconCertificateAssessment['trust'], string> = {
     verified: 'bg-accent/10 text-accent ring-accent/25',
@@ -433,7 +444,10 @@ export function ReconResults({ engagementId, runId }: { engagementId: string; ru
                     {r.httpStatus ? r.httpStatus : <span className="text-quaternary">not recorded</span>}
                   </td>
                   <td className="px-4 py-2">
-                    {r.certificate ? <ReconCertificatePill cert={r.certificate} /> : <span className="text-quaternary">not applicable</span>}
+                    {(() => {
+                      const cert = resultCertificate(r)
+                      return cert ? <ReconCertificatePill cert={cert} /> : <span className="text-quaternary">not applicable</span>
+                    })()}
                   </td>
                 </tr>
               ))}

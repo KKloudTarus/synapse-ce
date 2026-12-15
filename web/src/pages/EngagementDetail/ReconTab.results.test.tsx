@@ -53,9 +53,10 @@ describe('ReconResults', () => {
     expect(subdomain.getByText('not applicable')).toBeInTheDocument()
   })
 
-  // The same twelve records the Go read-back test compares after sealing, serialization and a
-  // service restart. Every row keeps its recorded status and stays unchecked.
-  it('renders every archived record with its recorded status and unchecked trust', async () => {
+  // The same twelve sanitized stand-ins for the archived records that the Go read-back test
+  // compares after sealing, serialization and a service restart. Every row keeps its recorded
+  // status and stays unchecked.
+  it('renders every sanitized stand-in record with its recorded status and unchecked trust', async () => {
     const records = archive as unknown as ReconResult[]
     expect(records).toHaveLength(12)
     vi.mocked(api.reconRunResults).mockResolvedValue({ runId: 'run-1', evidenceId: 'ev-1', available: true, results: records })
@@ -67,6 +68,35 @@ describe('ReconResults', () => {
       expect(cells.getByText('unchecked')).toBeInTheDocument()
       expect(cells.queryByText('verified')).not.toBeInTheDocument()
     }
+  })
+
+  // An https row whose certificate assessment is missing has missing evidence, so it reads
+  // unchecked. Only a row the column cannot apply to reads not applicable.
+  it('shows missing certificate evidence on a URL row as unchecked', async () => {
+    vi.mocked(api.reconRunResults).mockResolvedValue({
+      runId: 'run-1',
+      evidenceId: 'ev-1',
+      available: true,
+      results: [
+        { kind: 'url', value: 'https://example.invalid', detail: '', httpStatus: 200 },
+        { kind: 'url', value: 'http://plain.example.invalid', detail: '', httpStatus: 301 },
+        { kind: 'host', value: 'host.example.invalid', detail: '' },
+      ],
+    })
+    render(<ReconResults engagementId="eng-1" runId="run-1" />)
+    expect(await screen.findByText('https://example.invalid')).toBeInTheDocument()
+
+    const https = within(row('https://example.invalid'))
+    expect(https.getByText('200')).toBeInTheDocument()
+    expect(https.getByText('unchecked')).toHaveAttribute('title', 'The record holds no certificate data')
+    expect(https.queryByText('not applicable')).not.toBeInTheDocument()
+
+    const plain = within(row('http://plain.example.invalid'))
+    expect(plain.getByText('301')).toBeInTheDocument()
+    expect(plain.getByText('unchecked')).toHaveAttribute('title', 'Plain HTTP: no TLS session to judge')
+    expect(plain.queryByText('not applicable')).not.toBeInTheDocument()
+
+    expect(within(row('host.example.invalid')).getByText('not applicable')).toBeInTheDocument()
   })
 
   it('tells an absent observation apart from a run with no results', async () => {
