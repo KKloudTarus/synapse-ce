@@ -43,6 +43,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
+  `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
+  matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
+  Merge now trims and keeps `limit` events, so the capped range stays capped in the stored advisory.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
