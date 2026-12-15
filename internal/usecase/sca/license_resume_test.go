@@ -133,6 +133,7 @@ type importedLicenseFixture struct {
 	jobs        *memory.ScanJobStore
 	queue       *memory.JobQueue
 	results     *memory.ScanResultStore
+	race        *racingResults
 	evidence    *fakeEvidence
 	tx          *memory.TenantTransactionRunner
 	observer    *interruptingObserver
@@ -161,8 +162,9 @@ func newImportedLicenseFixture(t *testing.T) importedLicenseFixture {
 		t.Fatal(err)
 	}
 	tx, results := memory.NewTenantTransactionRunner(), memory.NewScanResultStore()
+	race := &racingResults{ScanResultStore: results}
 	scans := &countingScans{ScanRepository: memory.NewScanRepository()}
-	svc := NewService(engagements, nil, scans, results, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, fakeLic{}, nil)
+	svc := NewService(engagements, nil, scans, race, jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, fakeLic{}, nil)
 	svc.SetImportedSBOMStore(memory.NewImportedSBOMStore())
 	svc.SetScanRunProvenance(runs, tx)
 	svc.SetQueue(queue)
@@ -172,7 +174,7 @@ func newImportedLicenseFixture(t *testing.T) importedLicenseFixture {
 	if _, err := svc.ImportSBOMFile(ctx, "operator", eng.TenantID, eng.ID, "catalog.cdx.json", importedLicenseCatalog); err != nil {
 		t.Fatal(err)
 	}
-	return importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, evidence: store, tx: tx, observer: observer, scans: scans}
+	return importedLicenseFixture{ctx: ctx, svc: svc, eng: eng, engagements: engagements, runs: runs, jobs: jobs, queue: queue, results: results, race: race, evidence: store, tx: tx, observer: observer, scans: scans}
 }
 
 type delivery struct {
@@ -523,5 +525,94 @@ func TestSweepStaleScansNamesSealedImportedRunRecovery(t *testing.T) {
 	swept, err := f.jobs.GetJob(f.ctx, job.ID)
 	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedRun {
 		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
+	}
+}
+
+// racingResults runs before() inside the conditional publication, immediately
+// before the store compares and writes, to land a newer scan's writes in the
+// window after the resumed delivery's freshness check.
+type racingResults struct {
+	*memory.ScanResultStore
+	mu     sync.Mutex
+	before func()
+}
+
+func (r *racingResults) SaveResultIfUnchanged(ctx context.Context, engagementID shared.ID, expected []byte, expectedPresent bool, result []byte) (bool, error) {
+	r.mu.Lock()
+	before := r.before
+	r.before = nil
+	r.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	return r.ScanResultStore.SaveResultIfUnchanged(ctx, engagementID, expected, expectedPresent, result)
+}
+
+func TestImportedLicenseResumeKeepsResultSavedAfterFreshnessCheck(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	f.deliver(t, job.ID, delivery{interrupt: true})
+	marker := []byte(`{"target":"newer-ci-import"}`)
+	f.race.mu.Lock()
+	f.race.before = func() {
+		newer := ports.ScanJob{ID: "newer-ci-import", EngagementID: f.eng.ID.String(), Kind: "ci-import", Target: "ci", Status: ports.ScanRunning, StartedAt: time.Unix(400, 0).UTC()}
+		if err := f.jobs.CreateRunning(f.ctx, newer); err != nil {
+			t.Error(err)
+		}
+		if err := f.results.SaveResult(f.ctx, f.eng.ID, marker); err != nil {
+			t.Error(err)
+		}
+	}
+	f.race.mu.Unlock()
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+		t.Fatalf("resumed job = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	f.race.mu.Lock()
+	raced := f.race.before == nil
+	f.race.mu.Unlock()
+	if !raced {
+		t.Fatal("the resumed delivery never reached the conditional publication")
+	}
+	cached, err := f.results.LatestResult(f.ctx, f.eng.ID)
+	if err != nil || string(cached) != string(marker) {
+		t.Fatalf("resume replaced a result saved after its freshness check: %s, err=%v", cached, err)
+	}
+	latest, err := f.jobs.LatestForEngagement(f.ctx, f.eng.ID)
+	if err != nil || latest.ID != "newer-ci-import" {
+		t.Fatalf("latest job = %q, err=%v; want newer-ci-import", latest.ID, err)
+	}
+}
+
+// A store without a conditional write cannot prove freshness, so a resumed
+// delivery leaves the cache alone.
+type plainResults struct{ inner *memory.ScanResultStore }
+
+func (p plainResults) SaveResult(ctx context.Context, engagementID shared.ID, result []byte) error {
+	return p.inner.SaveResult(ctx, engagementID, result)
+}
+
+func (p plainResults) LatestResult(ctx context.Context, engagementID shared.ID) ([]byte, error) {
+	return p.inner.LatestResult(ctx, engagementID)
+}
+
+func TestPublishScanResultSkipsResumeWithoutConditionalStore(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	inner := memory.NewScanResultStore()
+	prior := []byte(`{"target":"prior"}`)
+	if err := inner.SaveResult(ctx, "assessment", prior); err != nil {
+		t.Fatal(err)
+	}
+	jobs := memory.NewScanJobStore()
+	if err := jobs.CreateRunning(ctx, ports.ScanJob{ID: "job-1", EngagementID: "assessment", Kind: "sbom", Target: "t", Status: ports.ScanRunning, StartedAt: time.Unix(100, 0).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{results: plainResults{inner: inner}, jobs: jobs}
+	svc.publishScanResult(ctx, "assessment", "job-1", true, &ScanResult{})
+	if cached, err := inner.LatestResult(ctx, "assessment"); err != nil || string(cached) != string(prior) {
+		t.Fatalf("resumed publication without a conditional store wrote %s, err=%v", cached, err)
+	}
+	svc.publishScanResult(ctx, "assessment", "job-1", false, &ScanResult{})
+	if cached, _ := inner.LatestResult(ctx, "assessment"); string(cached) == string(prior) {
+		t.Fatal("first delivery did not publish its result")
 	}
 }

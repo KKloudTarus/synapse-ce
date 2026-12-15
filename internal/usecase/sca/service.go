@@ -3388,11 +3388,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 			return result, fmt.Errorf("record AI-triage reviews: %w", err)
 		}
 	}
-	if s.results != nil && (!resumed || s.isLatestScanJob(ctx, engagementID, job.ID)) {
-		if data, mErr := json.Marshal(result); mErr == nil {
-			_ = s.results.SaveResult(ctx, engagementID, data)
-		}
-	}
+	s.publishScanResult(ctx, engagementID, job.ID, resumed, result)
 	if err := s.ownershipSourceReady(ctx, ownershipSource); err != nil {
 		return result, err
 	}
@@ -3402,9 +3398,43 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	return result, nil
 }
 
+// publishScanResult writes the best-effort result cache. A first delivery writes it
+// unconditionally. A resumed delivery may be older than a scan that started after
+// the interruption, so it publishes only when the store can compare and write in
+// one step: it reads the cached result, confirms its job is still the newest, then
+// writes only if the cache still holds what it read. A newer scan creates its job
+// before it saves a result, so a result saved after the job check changes the
+// cache and the write is skipped. When freshness cannot be established the resumed
+// result is not published.
+func (s *Service) publishScanResult(ctx context.Context, engagementID shared.ID, jobID string, resumed bool, result *ScanResult) {
+	if s.results == nil {
+		return
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	if !resumed {
+		_ = s.results.SaveResult(ctx, engagementID, data)
+		return
+	}
+	conditional, ok := s.results.(ports.ConditionalScanResultStore)
+	if !ok {
+		return
+	}
+	expected, readErr := s.results.LatestResult(ctx, engagementID)
+	if readErr != nil && !errors.Is(readErr, shared.ErrNotFound) {
+		return
+	}
+	if !s.isLatestScanJob(ctx, engagementID, jobID) {
+		return
+	}
+	if _, err := conditional.SaveResultIfUnchanged(ctx, engagementID, expected, readErr == nil, data); err != nil {
+		s.logger().Warn("resumed scan result was not published (best-effort cache)", "job_id", jobID, "err", err)
+	}
+}
+
 // isLatestScanJob reports whether jobID is still the assessment's newest scan job.
-// A resumed delivery republishes the best-effort result cache only then, so it
-// never replaces a result from a scan that started after the interruption.
 func (s *Service) isLatestScanJob(ctx context.Context, engagementID shared.ID, jobID string) bool {
 	if s.jobs == nil {
 		return false
