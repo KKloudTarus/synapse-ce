@@ -147,6 +147,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **AI triage requests no longer send link credentials to the model provider.** The advisory request
+  carried a finding's title, detail and source excerpt verbatim, so a link with credentials in its
+  userinfo (`https://user:token@host`, a `postgres://` DSN) reached the provider unchanged. All three
+  fields now pass through the shared redaction policy before the request is serialized, and the link
+  reaches the provider as `https://***@host` with the rest of the text intact. Redaction runs before the
+  detail and excerpt are clipped, so a cut cannot leave a partial credential. Stored findings are not
+  modified.
 - **A malformed database DSN no longer prints its password at startup.** With live response enabled, the
   role-separation check parses the migration, runtime and halt-writer DSNs. A URL that did not parse, such
   as one with an unescaped character in the password or a space in the host, returned Go's `*url.Error`,
