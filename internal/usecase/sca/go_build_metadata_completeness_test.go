@@ -90,6 +90,42 @@ func TestGoBuildMetadataCompletenessIgnoresUnrelatedOSPackages(t *testing.T) {
 			wantConfident: true, wantSources: []string{"package-lock.json", goBuildMetadata, osPackageDB}, wantNotice: true,
 		},
 		{
+			name:          "an unrelated lockfile does not vouch for the npm component beside the binary",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}),
+			lockfiles:     []string{"go.sum"},
+			wantConfident: false, wantSources: []string{"go.sum", goBuildMetadata},
+			wantWarning: "1 application component(s) beside the Go build metadata belong to npm", forbidWarning: "no lockfile, package database",
+		},
+		{
+			name:          "an unrelated lockfile and an OS package do not vouch for the npm component beside the binary",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}, installedMarker()),
+			lockfiles:     []string{"go.sum"},
+			wantConfident: false, wantSources: []string{"go.sum", goBuildMetadata, osPackageDB},
+			wantWarning: "found: go.sum",
+		},
+		{
+			name:          "a lockfile for the other ecosystem restores confidence beside the binary without an OS package",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}),
+			lockfiles:     []string{"package-lock.json"},
+			wantConfident: true, wantSources: []string{"package-lock.json", goBuildMetadata}, wantNotice: true,
+		},
+		{
+			name:          "the npm resolver marker resolves the npm component beside the binary",
+			comps:         with(sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"}),
+			lockfiles:     []string{"npm-resolved-tree"},
+			wantConfident: true, wantSources: []string{"npm-resolved-tree", goBuildMetadata}, wantNotice: true,
+		},
+		{
+			name: "every uncovered ecosystem needs its own lockfile beside the binary",
+			comps: with(
+				sbom.Component{Name: "widget", Version: "1.0.0", PURL: "pkg:npm/widget@1.0.0"},
+				sbom.Component{Name: "requests", Version: "2.32.3", PURL: "pkg:pypi/requests@2.32.3"},
+			),
+			lockfiles:     []string{"package-lock.json"},
+			wantConfident: false, wantSources: []string{"package-lock.json", goBuildMetadata},
+			wantWarning: "belong to pypi",
+		},
+		{
 			name:          "unresolved build system still fails with the binary present",
 			comps:         with(installedMarker()),
 			unresolved:    []string{"maven"},
@@ -170,5 +206,36 @@ func TestAllPinnedWithoutResolvingSourceDoesNotClaimUnresolvedVersions(t *testin
 	}
 	if !strings.Contains(got.Warning, "All 2 components have pinned versions") || !strings.Contains(got.Warning, "2 application component(s)") {
 		t.Fatalf("warning must state what is missing: %q", got.Warning)
+	}
+}
+
+// TestLockfileEcosystemBindsEachSourceToOneEcosystem pins the mapping the Go binary rule relies on: a
+// lockfile vouches only for its own ecosystem, and an unknown source vouches for nothing.
+func TestLockfileEcosystemBindsEachSourceToOneEcosystem(t *testing.T) {
+	for source, want := range map[string]string{
+		"package-lock.json":      "npm",
+		"Gemfile.lock":           "gem",
+		"poetry.lock":            "pypi",
+		"go.sum":                 "golang",
+		"Cargo.lock":             "cargo",
+		"composer.lock":          "composer",
+		"gradle.lockfile":        "maven",
+		"maven-dependency-tree":  "maven",
+		"npm-resolved-tree":      "npm",
+		"pypi-resolved-tree":     "pypi",
+		"rubygems-resolved-tree": "gem",
+		"go-resolved-tree":       "golang",
+		"-resolved-tree":         "",
+		"requirements.txt":       "",
+		goBuildMetadata:          "",
+		osPackageDB:              "",
+	} {
+		if got := lockfileEcosystem(source); got != want {
+			t.Errorf("lockfileEcosystem(%q) = %q, want %q", source, got, want)
+		}
+	}
+	missing, components := lockfileMissingEcosystems([]string{"go.sum", "yarn.lock"}, map[string]int{"npm": 2, "pypi": 1, "": 1})
+	if !slices.Equal(missing, []string{"pypi", "unknown"}) || components != 2 {
+		t.Fatalf("missing = %v (%d components), want [pypi unknown] (2)", missing, components)
 	}
 }

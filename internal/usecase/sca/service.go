@@ -6234,6 +6234,9 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// or not the image also carries an OS package database. It records no requirement edges, so it
 	// supports versions, not the graph; the notice below says so when the graph is absent.
 	goBuild, goBuildOutsideGraph := 0, 0
+	// uncoveredApp counts, by PURL type, the application components Go build metadata does not vouch
+	// for. Beside a Go binary a lockfile counts only when it resolves each of these ecosystems.
+	uncoveredApp := map[string]int{}
 	linked := dependencyGraphNodes(doc.Dependencies)
 	for _, c := range doc.Components {
 		// A GitHub Action a workflow uses is pinned by tag or commit, not by a lockfile, and a SHA pin is
@@ -6255,13 +6258,15 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		appTotal++ // non-OS (application) dependency
 		if pinned {
 			appResolved++
-			if len(c.GoBinaryOccurrences) > 0 {
-				goBuild++
-				if !linked[c.DependencyID()] {
-					goBuildOutsideGraph++
-				}
-			}
 		}
+		if pinned && len(c.GoBinaryOccurrences) > 0 {
+			goBuild++
+			if !linked[c.DependencyID()] {
+				goBuildOutsideGraph++
+			}
+			continue
+		}
+		uncoveredApp[purlType(c.PURL)]++
 	}
 	c := ports.Completeness{Lockfiles: lockfiles, ComponentsTotal: total, ComponentsResolved: resolved}
 	// Confidence is judged on the APPLICATION (non-OS) components ONLY. OS packages are read
@@ -6293,11 +6298,16 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// next to a Go binary needs its own evidence whether or not the image also has a dpkg database. Without
 	// Go build metadata the OS database keeps its existing role for container scans.
 	osResolvesApp := osScan && (goBuild == 0 || goBuildCoversApp)
-	// Confident when a resolving source exists (a manifest lockfile, the OS DB, or Go build metadata for
-	// every application component), the APP components are well-resolved, and no app build system is
-	// left unresolved (Gradle/Maven without a lockfile under-reports that ecosystem's transitive tree –
-	// honesty fix).
-	c.Confident = (len(lockfiles) > 0 || osResolvesApp || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
+	// The same rule binds a manifest lockfile. Without Go build metadata any lockfile keeps its existing
+	// role. Beside it, a go.sum resolves Go modules and says nothing about an npm component, so the
+	// lockfiles present must resolve every ecosystem the build metadata leaves uncovered.
+	missingEco, missingComponents := lockfileMissingEcosystems(lockfiles, uncoveredApp)
+	lockfileResolvesApp := len(lockfiles) > 0 && (goBuild == 0 || goBuildCoversApp || len(missingEco) == 0)
+	// Confident when a resolving source exists (a manifest lockfile for the application ecosystems, the
+	// OS DB, or Go build metadata for every application component), the APP components are
+	// well-resolved, and no app build system is left unresolved (Gradle/Maven without a lockfile
+	// under-reports that ecosystem's transitive tree – honesty fix).
+	c.Confident = (lockfileResolvesApp || osResolvesApp || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
 	for _, source := range lockfiles {
 		if eco, ok := strings.CutSuffix(source, resolvedTreeSuffix); ok {
 			c.ResolvedAtScan = append(c.ResolvedAtScan, eco)
@@ -6336,6 +6346,12 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		c.Warning = fmt.Sprintf("No application lockfile found; only %d of %d application components have pinned versions. "+
 			"Those dependencies are unresolved, so this result is INCOMPLETE for the application – a low vulnerability count does "+
 			"NOT mean clean. Provide a lockfile (package-lock.json, yarn.lock, Gemfile.lock, poetry.lock, go.sum, ...) for a complete scan.", appResolved, appTotal)
+	case goBuild > 0 && len(lockfiles) > 0 && !lockfileResolvesApp:
+		// A lockfile is present but records a different ecosystem. Saying "no lockfile" would be false;
+		// naming the ecosystem without one tells the operator which file is missing.
+		c.Warning = fmt.Sprintf("%d application component(s) beside the Go build metadata belong to %s, and no lockfile "+
+			"present records that ecosystem (found: %s), so dependencies they pull in may be under-reported.",
+			missingComponents, strings.Join(missingEco, ", "), strings.Join(lockfiles, ", "))
 	case resolved == total:
 		// Every version is pinned, so none is unresolved. What is missing is a record of how the
 		// application components were resolved, which is what an operator has to supply.
@@ -6354,6 +6370,67 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 // goBuildMetadata is the synthetic resolving source recorded when Go build metadata embedded in a
 // scanned executable supplied module versions.
 const goBuildMetadata = "go-build-metadata"
+
+// lockfileEcosystem returns the PURL type a resolving source covers: a recognised lockfile basename,
+// a synthetic resolver marker, or "<ecosystem>-resolved-tree". It returns "" when the source is not
+// known, so an unknown source never vouches for a component.
+func lockfileEcosystem(source string) string {
+	name := strings.ToLower(strings.TrimSpace(source))
+	switch name {
+	case "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock":
+		return "npm"
+	case "gemfile.lock":
+		return "gem"
+	case "poetry.lock", "pipfile.lock", "uv.lock":
+		return "pypi"
+	case "go.sum":
+		return "golang"
+	case "cargo.lock":
+		return "cargo"
+	case "composer.lock":
+		return "composer"
+	case "gradle.lockfile", "maven-dependency-tree", "gradle-dependency-tree", "maven-local-repository":
+		return "maven"
+	}
+	eco, ok := strings.CutSuffix(name, resolvedTreeSuffix)
+	if !ok || eco == "" {
+		return ""
+	}
+	// Resolver ecosystem names match their PURL type except these two.
+	switch eco {
+	case "rubygems":
+		return "gem"
+	case "go":
+		return "golang"
+	}
+	return eco
+}
+
+// lockfileMissingEcosystems returns, sorted, the ecosystems in want that no source in lockfiles
+// resolves, and how many components they hold. A component with no PURL type is reported as
+// "unknown"; no lockfile resolves it.
+func lockfileMissingEcosystems(lockfiles []string, want map[string]int) ([]string, int) {
+	have := make(map[string]bool, len(lockfiles))
+	for _, source := range lockfiles {
+		if eco := lockfileEcosystem(source); eco != "" {
+			have[eco] = true
+		}
+	}
+	var missing []string
+	components := 0
+	for eco, count := range want {
+		if have[eco] {
+			continue
+		}
+		components += count
+		if eco == "" {
+			eco = "unknown"
+		}
+		missing = append(missing, eco)
+	}
+	sort.Strings(missing)
+	return missing, components
+}
 
 // goBuildGraphNotice says what Go build metadata does not record: which module requires which.
 func goBuildGraphNotice(modules int) string {
