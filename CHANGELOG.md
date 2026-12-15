@@ -59,6 +59,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `--halt-writer-pg-dsn-env NAME`, refuses to run without it, and passes the DSN to the migrator. Add
   the flag to existing invocations, and create the halt-writer role with its grant to the migration
   role first, as [backup, restore, and upgrade](docs/guide/backup-restore-upgrade.md) describes.
+- **`python-duplicate-dict-key` compares integer keys by value (#1901).** The rule read numeric keys
+  through a float conversion that rejects base prefixes, so `{0x10: a, 16: b}` went unreported, and
+  integers above 2**53 that differ by one were reported as duplicates. It now evaluates Python int
+  literals exactly, with `0x`, `0o` and `0b` prefixes in either case and underscore separators, and
+  compares an integral float such as `16.0` with the int of the same value. Names such as `inf` and
+  `nan`, which the float conversion parsed as numbers, are no longer given a value.
+
 - **The first host of a new staging stack waits for its launch gate (#1816).** The worker Auto Scaling
   group was created before its lifecycle hooks, so on an AWS drill the first host was `InService` 5
   seconds after launch without passing its gate. The group now creates both hooks as
