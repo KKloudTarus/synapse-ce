@@ -3,13 +3,16 @@ package dastworkflow
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
@@ -242,5 +245,61 @@ func TestRunScanSealsApprovalConsumption(t *testing.T) {
 	}
 	if records != 1 {
 		t.Fatalf("consumption records=%d want=1", records)
+	}
+}
+
+func TestRunScanSealsPolicyStatusWithoutHeaderValues(t *testing.T) {
+	wf, store := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
+	ctx := context.Background()
+	config := validScanConfig()
+	session := &fakeScanSession{result: dastcrawl.Result{Observations: []ports.DASTObservation{
+		{Method: "GET", URL: config.Target + "/b?token=inert-query", Status: 200, HeadersCaptured: true,
+			Headers: []string{"Strict-Transport-Security: disabled", "Set-Cookie: secure;httponly;samesite=none"}},
+		{Method: "GET", URL: config.Target + "/b", Status: 200, HeadersCaptured: true,
+			Headers: []string{"Strict-Transport-Security: valid"}},
+		{Method: "GET", URL: config.Target + "/a", Status: 200},
+	}}}
+	evaluator := &fakeScanEvaluator{}
+	if err := wf.SetScan(session, "synapse-dast-helper", wf.evidence, evaluator, evaluator, &fakeScanJudgments{}, &fakeScanVerifier{}, DefaultScanCeilings()); err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := wf.ProposeScan(ctx, "alice", "eng-1", config)
+	if err != nil && !errors.Is(err, safety.ErrPendingApproval) {
+		t.Fatal(err)
+	}
+	if err := store.Decide(ctx, agent.ApprovalDecision{ActionID: proposal.Action.ID, State: agent.ApprovalApproved, DecidedBy: "bob", DecidedAt: time.Unix(1_700_100_000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := wf.RunScan(ctx, "alice", "eng-1", proposal.Action.ID, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []dastcheck.PolicyStatus{
+		{Endpoint: config.Target + "/a", HSTS: dastcheck.PolicyNotCaptured, Cookies: dastcheck.PolicyNotCaptured},
+		{Endpoint: config.Target + "/b", HSTS: dastcheck.PolicyWeak, Cookies: dastcheck.PolicyWeak, CookieStates: map[dastcheck.PolicyState]int{dastcheck.PolicyWeak: 1}},
+	}
+	if !reflect.DeepEqual(result.PolicyStatus, want) {
+		t.Fatalf("policy status = %+v, want %+v", result.PolicyStatus, want)
+	}
+	items, err := wf.evidence.List(ctx, "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := 0
+	for _, item := range items {
+		if item.Kind != "dast_policy_status" {
+			continue
+		}
+		sealed++
+		var stored []dastcheck.PolicyStatus
+		if err := json.Unmarshal(item.Content, &stored); err != nil || !reflect.DeepEqual(stored, want) {
+			t.Fatalf("sealed policy status = %s err=%v", item.Content, err)
+		}
+		if strings.Contains(string(item.Content), "inert-query") {
+			t.Fatalf("sealed policy status kept a query value: %s", item.Content)
+		}
+	}
+	if sealed != 1 {
+		t.Fatalf("sealed policy status records = %d, want 1", sealed)
 	}
 }
