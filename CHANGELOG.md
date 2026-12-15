@@ -128,6 +128,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Those rows add the OWASP tag only; their PCI DSS and ISO 27001 tags are unchanged. The memberships
   are checked against the OWASP/Top10 repository at a pinned revision, exposed as
   `compliance.OWASPReference`.
+- **Rule OWASP Top 10 2021 tags follow the published CWE lists (#2040).** 206 of
+  3384 catalog rules carried an OWASP 2021 category that the "List of Mapped CWEs"
+  on the OWASP pages contradicts for the rule's CWE, for example SSRF rules under
+  A01 instead of A10, log-injection taint rules under A03 instead of A09, and
+  hard-coded private keys (CWE-321) under A07 instead of A02. The rule API, rule
+  search and SARIF `properties.tags` exposed the wrong category. The metadata
+  audit also copied any rule's explicit tag onto every untagged rule with the same
+  CWE, so one wrong tag spread across the catalog. The audit now fills untagged
+  rules from the published lists (OWASP/Top10 revision `3a31f353`, pinned in
+  `rulecatalog/testdata`) and falls back to the reviewed table only for CWEs OWASP
+  does not list. A catalog-wide test fails when a tagged rule with a listed CWE
+  disagrees with the published categories. Rule IDs and severities are unchanged.
+  Tags on CWEs that OWASP does not list stay as review decisions.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
