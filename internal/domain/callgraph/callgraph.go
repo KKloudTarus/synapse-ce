@@ -49,7 +49,7 @@ type Graph struct {
 	BlindSymbols map[string][]string
 	// RootKinds is an OPTIONAL side table: an entrypoint → why it is a root (program main, initializer,
 	// route handler, exported library symbol). Entrypoints stays the conservative library-view root set; the
-	// kinds let a consumer limit an executable claim to executable entry evidence (#2000). A builder that
+	// kinds let a consumer limit an executable claim to executable entry evidence. A builder that
 	// omits it yields ExecutableViewUnclassified, never an executable claim. Reachable/PathTo never read it.
 	RootKinds map[string]RootKind
 }

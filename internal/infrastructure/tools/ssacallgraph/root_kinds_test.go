@@ -154,7 +154,7 @@ func observeRoot(g *domaincg.Graph, symbol string) rootObservation {
 }
 
 // TestRootKindsSeparateExecutableFromLibraryRoots reconciles 16 labels across a program module and a
-// library-only module (#2000): the eight symbols the program calls (including one reached only through a
+// library-only module: the eight symbols the program calls (including one reached only through a
 // package initializer and one only through a registered route handler) have executable paths; uncalled
 // exports stay reachable in the library view with their exported_api reason but get no executable path;
 // uncalled unexported symbols are unreachable; and a module without package main reports the executable

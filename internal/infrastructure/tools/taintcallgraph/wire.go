@@ -51,7 +51,7 @@ type wireGraph struct {
 	// so v1.2.0 gates it: a stale binary is rejected, not trusted (EPIC #1042 #1065).
 	BlindConstructs []string            `json:"blind_constructs,omitempty"`
 	BlindSymbols    map[string][]string `json:"blind_symbols,omitempty"`
-	// RootKinds is the OPTIONAL entrypoint → root kind table (#2000). Additive like Positions: its absence
+	// RootKinds is the OPTIONAL entrypoint → root kind table. Additive like Positions: its absence
 	// reads as ExecutableViewUnclassified, which never supports an executable claim, so an older binary fails
 	// safe without a protocol bump. Unknown kinds and kinds for non-entrypoints are dropped on parse.
 	RootKinds map[string]string `json:"root_kinds,omitempty"`

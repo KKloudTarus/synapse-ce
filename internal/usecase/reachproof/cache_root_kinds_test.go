@@ -9,7 +9,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachability"
 )
 
-// TestCacheKeepsRootKindsAndExecutablePaths pins that a cached Analysis returns the #2000 fields intact and
+// TestCacheKeepsRootKindsAndExecutablePaths pins that a cached Analysis returns the root-kind fields intact and
 // shares no mutable slice or map with the stored copy.
 func TestCacheKeepsRootKindsAndExecutablePaths(t *testing.T) {
 	stored := &reachability.Analysis{

@@ -173,7 +173,7 @@ func TestNormalizeSourceProvenance(t *testing.T) {
 	}
 }
 
-// TestAnalyzeReportsRootKindsAndExecutablePaths pins #2000: Reachable still follows the conservative library
+// TestAnalyzeReportsRootKindsAndExecutablePaths pins that Reachable still follows the conservative library
 // view, while RootKind explains where that path starts and ExecutablePath is set only for symbols an
 // executable root reaches.
 func TestAnalyzeReportsRootKindsAndExecutablePaths(t *testing.T) {

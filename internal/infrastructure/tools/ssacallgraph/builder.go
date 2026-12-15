@@ -117,7 +117,7 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 
 	adj := map[string]map[string]bool{}
 	entry := map[string]bool{}
-	kinds := map[string]domaincg.RootKind{} // entrypoint → strongest root kind seen for it (#2000)
+	kinds := map[string]domaincg.RootKind{} // entrypoint → strongest root kind seen for it
 	setKind := func(id string, k domaincg.RootKind) {
 		if cur, ok := kinds[id]; !ok || k.Stronger(cur) {
 			kinds[id] = k
@@ -169,7 +169,7 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 				entry[h] = true // EPIC #1042 #1065: a handler registered on an HTTP router is a reachability root
 				setKind(h, domaincg.RootRouteHandler)
 				// The registration is what makes the handler run, so the registering function leads to it.
-				// The edge lets an executable root that performs the registration reach the handler (#2000);
+				// The edge lets an executable root that performs the registration reach the handler;
 				// it only adds reachability from a function that already reaches the router call.
 				if h != caller {
 					if adj[caller] == nil {
@@ -809,7 +809,7 @@ func recvTypeName(t types.Type) string {
 // entrypointKind reports whether fn is a reachability root and why: a first-party package main's main func,
 // a first-party initializer, or an exported function/method of a FIRST-PARTY (loaded-module) package. These
 // are where external callers / the runtime enter the first-party code. The kind separates executable entry
-// evidence (main, and the initializers of package main) from the conservative library surface (#2000).
+// evidence (main, and the initializers of package main) from the conservative library surface.
 func entrypointKind(fn *ssa.Function, firstParty map[string]bool) (domaincg.RootKind, bool) {
 	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil {
 		return "", false
@@ -824,7 +824,7 @@ func entrypointKind(fn *ssa.Function, firstParty map[string]bool) (domaincg.Root
 		if isFunc {
 			return domaincg.RootProgramMain, true
 		}
-		// A method named main is not the program entry. It stays a root (the root set predates #2000 and
+		// A method named main is not the program entry. It stays a root (the root set predates root kinds and
 		// shrinking it could turn a reachable verdict into not_reachable), but only in the library view.
 		return domaincg.RootExportedAPI, true
 	}
