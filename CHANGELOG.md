@@ -47,8 +47,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   container finding by searching the whole document for the key, so in a pod with two containers that
   both set `privileged: true`, the second container's finding pointed at the first container's line.
   Each app and init container's keys are now searched within its own list entry, and a missing-setting
-  finding falls back to that container's entry instead of the document's `kind` line. Rendered Helm
-  and Kustomize documents keep their remapped line.
+  finding falls back to that container's entry instead of the document's `kind` line. Entries are
+  paired the way the decoder reads the list: a null item (`-`, `~`, `null`) is skipped, aliases and
+  merge keys are followed, and a container left without an entry uses the list's line rather than a
+  sibling's key. Rendered Helm and Kustomize documents keep their remapped line.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

@@ -154,9 +154,9 @@ spec:
 	}
 }
 
-// A container list that is not a plain sequence of mappings (an alias here) keeps the previous
-// whole-document lookup instead of guessing, so the finding still carries a line in the file.
-func TestKubernetesContainerLocatorKeepsDocumentLookupForAliases(t *testing.T) {
+// An aliased container list is followed to the entries it names, the way the decoder reads it, so the
+// aliased initContainers finding lands on the key inside the shared entry.
+func TestKubernetesContainerLocatorFollowsAliasedLists(t *testing.T) {
 	manifest := `apiVersion: v1
 kind: Pod
 metadata:
@@ -177,10 +177,80 @@ spec:
 			lines = append(lines, f.Line)
 		}
 	}
-	// One finding from containers (located in its own entry) and one from the aliased initContainers
-	// (whole-document lookup). Both resolve to the privileged key the file actually has.
+	// One finding from containers and one from the aliased initContainers. Both are located in the one
+	// entry the alias names, at the privileged key the file actually has.
 	if len(lines) != 2 || lines[0] != 11 || lines[1] != 11 {
 		t.Errorf("privileged findings at lines %v, want [11 11]", lines)
+	}
+}
+
+// A null item in a container list survives in the YAML tree but is left out of the decoded slice. Pairing
+// by raw position would shift every later container onto the null item and fall back to a whole-document
+// search, which finds the earlier sibling's key. Both the explicit key and the missing-key fallback of the
+// container after the null item must stay inside that container's own entry.
+func TestKubernetesContainerFindingsSkipNullListItems(t *testing.T) {
+	const manifest = `apiVersion: v1
+kind: Pod
+metadata:
+  name: gap
+  namespace: prod
+spec:
+  containers:
+    - name: app1
+      image: a:1@sha256:abc
+      securityContext:
+        privileged: true
+        readOnlyRootFilesystem: false
+    NULL_ITEM
+    - name: app2
+      image: b:1@sha256:abc
+      securityContext:
+        privileged: true
+`
+	for _, item := range []string{"-", "- ~", "- null"} {
+		t.Run(item, func(t *testing.T) {
+			got := scan(t, map[string]string{"pod.yaml": strings.Replace(manifest, "NULL_ITEM", item, 1)})
+			want := map[string]int{
+				"kubernetes-privileged|container=app1":           11,
+				"kubernetes-no-read-only-root-fs|container=app1": 12,
+				// Explicit key: app2's own privileged line, not app1's line 11.
+				"kubernetes-privileged|container=app2": 17,
+				// Missing key: app2's entry line, not app1's readOnlyRootFilesystem on line 12.
+				"kubernetes-no-read-only-root-fs|container=app2": 14,
+			}
+			for key, line := range want {
+				rule, res, _ := strings.Cut(key, "|")
+				if at := findingAt(got, rule, res); at != line {
+					t.Errorf("%s on %s: line %d, want %d", rule, res, at, line)
+				}
+			}
+		})
+	}
+}
+
+// A decoded container with no list entry of its own gets no key lookup, so its finding uses the list's line
+// and never a key inside a sibling's entry.
+func TestKubernetesUnpairedContainerUsesTheListLine(t *testing.T) {
+	node := mustYAML(t, "spec:\n  containers:\n    - name: a\n      securityContext:\n        privileged: true\n")
+	seq := mappingValue(podSpecNode(node), "containers")
+	if seq == nil {
+		t.Fatal("containers list not found")
+	}
+	locs := pairContainerLocs(seq, 2, 1)
+	if len(locs) != 2 {
+		t.Fatalf("%d locations, want 2", len(locs))
+	}
+	if locs[0].node == nil || firstKeyLine(locs[0].node, "privileged") != 5 {
+		t.Errorf("paired container: privileged at line %d, want 5", firstKeyLine(locs[0].node, "privileged"))
+	}
+	if locs[1].node != nil {
+		t.Errorf("unpaired container searches a node starting on line %d, want none", locs[1].node.Line)
+	}
+	if firstKeyLine(locs[1].node, "privileged") != 0 {
+		t.Error("unpaired container found the sibling's privileged key")
+	}
+	if locs[1].fallback != seq.Line {
+		t.Errorf("unpaired container falls back to line %d, want the list line %d", locs[1].fallback, seq.Line)
 	}
 }
 
