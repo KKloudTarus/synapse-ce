@@ -15470,6 +15470,26 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         }
       }
     ],
+    "iac_unprocessed_inputs": [
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      },
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      },
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      }
+    ],
     "includes_previous_results": true,
     "languages": [
       {},
@@ -15482,6 +15502,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       {}
     ],
     "sbom": {},
+    "scan_id": "scan-001",
     "target": "demo",
     "tool_versions": {
       "demo": "demo"
