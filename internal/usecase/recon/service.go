@@ -349,17 +349,18 @@ func (s *Service) SweepStaleRuns(ctx context.Context, staleFor time.Duration) (i
 		}
 		reclaimed, candidateErr := func() (bool, error) {
 			defer release()
-			// Re-read under the lock: a final delivery may have just finished it.
-			if fresh, gerr := s.runs.Get(ctx, run.ID); gerr == nil && fresh.Status.Terminal() {
-				return false, nil
-			}
 			if stale.TenantID.IsZero() {
 				return false, fmt.Errorf("stranded run %s has no authoritative tenant", run.ID)
 			}
 			// The maintenance loop has no request tenant. ListStaleRunning obtained the
-			// tenant from the owning engagement; verify that binding before its terminal
-			// write so the run cannot move across tenants.
+			// tenant from the owning engagement; every read and write of this run is bound
+			// to it, and the binding is verified before the terminal write so the run
+			// cannot move across tenants.
 			runCtx := shared.WithTenant(ctx, stale.TenantID)
+			// Re-read under the lock: a final delivery may have just finished it.
+			if fresh, gerr := s.runs.Get(runCtx, run.ID); gerr == nil && fresh.Status.Terminal() {
+				return false, nil
+			}
 			eng, gerr := s.engagements.GetByID(runCtx, run.EngagementID)
 			if gerr != nil {
 				return false, fmt.Errorf("load engagement for stranded run %s: %w", run.ID, gerr)
