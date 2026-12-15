@@ -5295,6 +5295,75 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
 
+  /api/v1/fleet/certificate/prepare:
+    post:
+      tags: [fleet]
+      operationId: prepareFleetCertificate
+      summary: Issue a pending client certificate for the authenticated agent
+      description: Requires the active leaf on the configured mTLS host. The current fingerprint stays active.
+      security:
+      - fleetClientCertificate: []
+      parameters:
+      - $ref: '#/components/parameters/FleetProtocolVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Public replacement leaf for the current key, agent and tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [certificate_pem]
+                properties:
+                  certificate_pem: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: The configured lifetime would not extend expiry}
+        '429': {description: Fleet rate limit reached}
+        '503': {description: Renewal unavailable}
+
+  /api/v1/fleet/certificate/activate:
+    post:
+      tags: [fleet]
+      operationId: activateFleetCertificate
+      summary: Confirm the replacement through a new mTLS connection
+      description: Present the staged leaf via mTLS and the previous public certificate in the body. Retrying the same accepted replacement confirms its fingerprint.
+      security:
+      - fleetClientCertificate: []
+      parameters:
+      - $ref: '#/components/parameters/FleetProtocolVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous_certificate_pem]
+              properties:
+                previous_certificate_pem: {type: string}
+      responses:
+        '200':
+          description: Active certificate fingerprint, computed over the DER leaf
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fingerprint]
+                properties:
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: The active fingerprint changed}
+        '429': {description: Fleet rate limit reached}
+        '503': {description: Renewal unavailable}
+
   /api/v1/fleet/keys:
     post:
       tags: [fleet]
@@ -8215,6 +8284,9 @@ components:
         cookie; the client retries discovery once.
         An OIDC callback for a subject without an approved link answers 403 `access_denied` and
         creates no user or session.
+    fleetClientCertificate:
+      type: mutualTLS
+      description: Verified Fleet client certificate on the configured mTLS host.
     fleetAgentAuth:
       type: http
       scheme: bearer
