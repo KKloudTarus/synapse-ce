@@ -488,6 +488,43 @@ func TestTelemetryBatchEventFootprintCountsTheTable(t *testing.T) {
 	}
 }
 
+// TestTelemetryFootprintCountsEachRelationOnce drives the default store Footprint with a populated
+// batch table. The totals are the sum of telemetry_events and telemetry_batch_events, each read once
+// from the catalog, and the batch share equals the batch relation alone.
+func TestTelemetryFootprintCountsEachRelationOnce(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := context.Background()
+	for seq := uint64(1); seq <= 3; seq++ {
+		f.insert(t, retentionEvent{name: fmt.Sprintf("footprint-%d", seq), tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: seq, receivedAt: f.cutoff})
+	}
+	if _, err := f.pool.Exec(ctx, `ANALYZE telemetry_events, telemetry_batch_events`); err != nil {
+		t.Fatal(err)
+	}
+	var eventRows, eventBytes, batchRows, batchBytes int64
+	if err := f.pool.QueryRow(ctx, `SELECT GREATEST(reltuples, 0)::bigint, pg_total_relation_size(oid)
+		FROM pg_class WHERE oid = 'telemetry_events'::regclass`).Scan(&eventRows, &eventBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT GREATEST(reltuples, 0)::bigint, pg_total_relation_size(oid)
+		FROM pg_class WHERE oid = 'telemetry_batch_events'::regclass`).Scan(&batchRows, &batchBytes); err != nil {
+		t.Fatal(err)
+	}
+	if batchRows < 3 || batchBytes <= 0 {
+		t.Fatalf("batch relation = %d rows, %d bytes; want the three seeded rows counted", batchRows, batchBytes)
+	}
+	fp, err := NewTelemetryRepository(f.pool, time.Hour, 2*time.Hour).Footprint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ports.TelemetryFootprint{
+		Rows: eventRows + batchRows, Bytes: eventBytes + batchBytes,
+		BatchEventRows: batchRows, BatchEventBytes: batchBytes,
+	}
+	if fp != want {
+		t.Fatalf("footprint = %+v, want %+v (each relation counted once)", fp, want)
+	}
+}
+
 // TestTelemetryBatchRetentionDefaultsReceivedAtToInsertTime: an insert that names no received_at,
 // as a binary from before migration 0290 does, gets the server's time.
 func TestTelemetryBatchRetentionDefaultsReceivedAtToInsertTime(t *testing.T) {

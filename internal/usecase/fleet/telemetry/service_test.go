@@ -329,40 +329,6 @@ func TestFootprintIsObservable(t *testing.T) {
 	}
 }
 
-type fakeBatchFootprint struct {
-	fp  ports.TelemetryFootprint
-	err error
-}
-
-func (f fakeBatchFootprint) BatchEventFootprint(context.Context) (ports.TelemetryFootprint, error) {
-	return f.fp, f.err
-}
-
-// TestFootprintCountsBatchEvents (#2052): the accepted raw batch events the ingest path stores outside
-// the columnar store add to the totals and appear as their own share, and a failed read fails the
-// footprint instead of understating it.
-func TestFootprintCountsBatchEvents(t *testing.T) {
-	svc, _, _ := newSvc(t, 1000, 7*24*time.Hour, 30*24*time.Hour)
-	_, _ = svc.Ingest(tctx(), batch(1, 1, procEventAt("ps", time.Unix(1_000_000, 0)), procEventAt("top", time.Unix(1_000_000, 0))))
-	columnar, err := svc.Footprint(tctx())
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.SetBatchEventFootprint(fakeBatchFootprint{fp: ports.TelemetryFootprint{Rows: 5, Bytes: 4096}})
-	fp, err := svc.Footprint(tctx())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := ports.TelemetryFootprint{Rows: columnar.Rows + 5, Bytes: columnar.Bytes + 4096, BatchEventRows: 5, BatchEventBytes: 4096}
-	if fp != want {
-		t.Fatalf("footprint = %+v, want %+v", fp, want)
-	}
-	svc.SetBatchEventFootprint(fakeBatchFootprint{err: errors.New("catalog unavailable")})
-	if _, err := svc.Footprint(tctx()); err == nil {
-		t.Fatal("a failed batch event read must fail the footprint")
-	}
-}
-
 // TestRetroHuntLatencyOnSeededVolume seeds a volume and REPORTS the measured retro-hunt latency (#424
 // acceptance: the three patterns within a stated bound on a stated volume).
 func TestRetroHuntLatencyOnSeededVolume(t *testing.T) {
