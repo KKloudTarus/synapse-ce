@@ -67,22 +67,44 @@ func TestStartupReportsCSPMDependencyWithValidSyntax(t *testing.T) {
 }
 
 // TestMainChecksSettingsRightAfterLoad pins that main runs startupSettingsError immediately after the
-// logger exists and exits non-zero on failure, before any other startup work.
+// logger exists and exits non-zero on failure, before any other startup work. The source is normalized
+// to LF first, so a checkout with CRLF line endings (Windows with autocrlf) reads the same sequence.
 func TestMainChecksSettingsRightAfterLoad(t *testing.T) {
 	source, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(source)
+	src := normalizeLineEndings(string(source))
 	const sequence = "\tcfg := config.Load()\n\tlog := logging.New(cfg.LogLevel)\n\tif err := startupSettingsError(cfg); err != nil {"
 	at := strings.Index(src, sequence)
 	if at < 0 || strings.Count(src, "startupSettingsError(cfg)") != 1 {
 		t.Fatal("main.go must call startupSettingsError(cfg) once, right after config.Load and the logger")
 	}
-	if !strings.Contains(src[at:at+400], "os.Exit(1)") {
+	if !strings.Contains(src[at:min(len(src), at+400)], "os.Exit(1)") {
 		t.Fatal("an invalid startup setting must stop startup with a non-zero exit")
 	}
 	if strings.Contains(src, "if err := cfg.ValidateSettingSyntax(); err != nil {") {
 		t.Fatal("main.go must check setting syntax only through startupSettingsError")
+	}
+}
+
+// normalizeLineEndings turns CRLF and lone CR line endings into LF, so a source assertion does not
+// depend on how git checked the file out.
+func normalizeLineEndings(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+// TestNormalizeLineEndingsMatchesTheMainSequence pins the normalization against a CRLF copy of the
+// sequence the main.go assertion looks for, so the assertion holds on a CRLF checkout.
+func TestNormalizeLineEndingsMatchesTheMainSequence(t *testing.T) {
+	const lf = "\tcfg := config.Load()\n\tlog := logging.New(cfg.LogLevel)\n\tif err := startupSettingsError(cfg); err != nil {\n\t\tos.Exit(1)\n"
+	for name, in := range map[string]string{
+		"lf":   lf,
+		"crlf": strings.ReplaceAll(lf, "\n", "\r\n"),
+		"cr":   strings.ReplaceAll(lf, "\n", "\r"),
+	} {
+		if got := normalizeLineEndings(in); got != lf {
+			t.Errorf("%s: normalizeLineEndings() = %q, want %q", name, got, lf)
+		}
 	}
 }
