@@ -43,6 +43,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An approval blocked by a response halt answers 409 instead of 500 (#1919).** After the kill switch
+  latched a tenant's response dispatch, approving a pending response action cancelled it with no
+  execution attempt but answered HTTP 500, so the operator could not tell a halt from a server fault.
+  The apply, decide and revert routes now answer 409 with code `conflict` that names the halt, only
+  after the cancellation is stored. A storage failure while recording it, or a stored state other than
+  cancelled, still answers 500. A reversal blocked the same way journals no rollback attempt and keeps
+  the action applied. The response console keeps the server's explanation on screen and reloads the
+  action into its stored state.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

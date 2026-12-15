@@ -246,6 +246,10 @@ function PlanApply({ onApplied }: { onApplied: () => void }) {
 
 function ResponseList({ records, loadError, onChanged }: { records: ResponseRecord[] | null | undefined; loadError: string | null; onChanged: () => void }) {
   const [filter, setFilter] = useState<string>('all')
+  // A 409 means the stored action moved (for example a response halt cancelled it). The row reloads
+  // into its durable state, which removes its controls, so the server's explanation is kept here.
+  const [conflict, setConflict] = useState<string | null>(null)
+  const onConflict = (message: string) => { setConflict(message); onChanged() }
   const states = useMemo(() => ['all', 'pending', 'applied', 'reverted', 'cancelled', 'violation'], [])
   const visible = (records ?? []).filter((r) => filter === 'all' || r.state === filter)
 
@@ -266,6 +270,7 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
       bodyClass="p-0"
     >
       {loadError && <div className="p-4"><ErrorState message={loadError} /></div>}
+      {conflict && <p role="alert" className="border-b border-secondary px-4 py-3 text-sm text-error-primary">{conflict}</p>}
       {records === undefined && <div className="p-6"><Spinner label="Loading responses…" /></div>}
       {records && visible.length === 0 && !loadError && (
         <div className="p-6"><EmptyState icon={ShieldTick} title="No response actions" hint="Plan and apply one above." /></div>
@@ -294,8 +299,8 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
                   <td className="px-3 py-2.5 text-xs text-tertiary">{r.approver || '—'}{r.submittedBy && <div>Submitted by {r.submittedBy}</div>}</td>
                   <td className="px-3 py-2.5 font-mono text-xs text-tertiary" title={r.evidenceId}>{r.evidenceId || '—'}</td>
                   <td className="px-4 py-2.5 text-right">
-                    {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={onChanged} />}
-                    {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={onChanged} />}
+                    {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={onChanged} onConflict={onConflict} />}
+                    {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={onChanged} onConflict={onConflict} />}
                   </td>
                 </tr>
               ))}
@@ -307,7 +312,7 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
   )
 }
 
-function RevertButton({ record, onDone }: { record: ResponseRecord; onDone: () => void }) {
+function RevertButton({ record, onDone, onConflict }: { record: ResponseRecord; onDone: () => void; onConflict: (message: string) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fingerprint = record.fingerprint
@@ -326,6 +331,7 @@ function RevertButton({ record, onDone }: { record: ResponseRecord; onDone: () =
       await api.revertResponse(record.id, { target: record.target, target_kind: record.targetKind, fingerprint })
       onDone()
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) { onConflict(e.message); return }
       setError(e instanceof Error ? e.message : 'Revert failed')
     } finally { setBusy(false) }
   }
@@ -336,7 +342,7 @@ function RevertButton({ record, onDone }: { record: ResponseRecord; onDone: () =
   )
 }
 
-function DecisionControls({ record, onDone }: { record: ResponseRecord; onDone: () => void }) {
+function DecisionControls({ record, onDone, onConflict }: { record: ResponseRecord; onDone: () => void; onConflict: (message: string) => void }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -347,6 +353,7 @@ function DecisionControls({ record, onDone }: { record: ResponseRecord; onDone: 
       await api.decideResponse(record.id, { approve, reason: reason.trim() })
       onDone()
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) { onConflict(e.message); return }
       setError(e instanceof Error ? e.message : 'Decision failed')
     } finally { setBusy(false) }
   }

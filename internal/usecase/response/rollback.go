@@ -210,6 +210,11 @@ func (s *Service) Revert(ctx context.Context, actionID shared.ID, target engagem
 	}
 	attempt, _, err = s.store.StartAttempt(ctx, attempt)
 	if err != nil {
+		if haltFencedDispatch(err) {
+			// The fence refused the journal insert, so no rollback attempt exists and the action keeps its
+			// applied state. Name the halt as a conflict instead of an internal failure.
+			return Record{}, fmt.Errorf("%w: reversal %s was not dispatched because tenant response dispatch is halted; no rollback attempt was journaled (%w)", shared.ErrConflict, actionID, err)
+		}
 		return Record{}, fmt.Errorf("journal reversal %s before execution: %w", actionID, err)
 	}
 	switch attempt.State {

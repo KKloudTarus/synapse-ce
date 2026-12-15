@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, type ResponseRecord } from '../../lib/api'
 import { ResponseOps } from './ResponseOps'
 
 vi.mock('../../lib/api', () => ({
@@ -186,6 +186,22 @@ describe('ResponseOps', () => {
     fireEvent.change(screen.getByLabelText('Decision reason for r-1'), { target: { value: 'Not approved' } })
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(api.decideResponse).toHaveBeenCalledWith('r-1', { approve: false, reason: 'Not approved' }))
+  })
+
+  it('keeps a halt conflict visible and reloads the action into its cancelled state', async () => {
+    const processId = `pe_${'d'.repeat(32)}`
+    let state: 'pending' | 'cancelled' = 'pending'
+    const record = (): ResponseRecord => ({ id: 'r-3', kind: 'stop_process', target: processId, state, approvalState: state === 'pending' ? 'pending' : 'approved', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
+    vi.mocked(api.listResponses).mockImplementation(async (s) => s === state ? [record()] : [])
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'response r-3 was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt'
+    vi.mocked(api.decideResponse).mockImplementation(async () => { state = 'cancelled'; throw new ApiError(409, halted) })
+    render(<ResponseOps />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(halted)
+    await waitFor(() => expect(screen.getByText('cancelled', { selector: 'td' })).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(halted)
   })
 
   it('allows a reviewer to resume a requested reversal and surfaces a refused decision', async () => {

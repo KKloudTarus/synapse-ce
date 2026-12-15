@@ -301,3 +301,38 @@ func (s *Service) advanceHaltGeneration(ctx context.Context, tenantID shared.ID,
 		}
 	}
 }
+
+// haltFencedDispatch reports whether the attempt journal refused a new attempt because of the durable
+// response halt fence: a latched halt, or a generation that advanced while the operation was admitted.
+func haltFencedDispatch(err error) bool {
+	return errors.Is(err, responsesaga.ErrHaltLatched) || errors.Is(err, responsesaga.ErrStaleHaltGeneration)
+}
+
+// cancelHaltFencedApply settles an approved apply that the halt fence refused before any execution
+// attempt was journaled. The action is cancelled and the caller receives a conflict that names the
+// halt. The conflict is returned only once the cancellation is durable: a failed write or a state that
+// is not cancelled stays a distinct error, so an operator never reads a cancellation nobody persisted.
+func (s *Service) cancelHaltFencedApply(ctx context.Context, pending Record, fenceErr error) (Record, error) {
+	cancelled := pending
+	cancelled.State = StateCancelled
+	cancelled.UpdatedAt = s.clock.Now().UTC()
+	transitioned, err := s.store.Transition(ctx, cancelled, StatePending)
+	if err != nil {
+		return Record{}, fmt.Errorf("cancel response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+	}
+	if !transitioned {
+		current, found, err := s.store.Get(ctx, pending.ID)
+		if err != nil {
+			return Record{}, fmt.Errorf("read response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+		}
+		if !found || current.State != StateCancelled {
+			state := "absent"
+			if found {
+				state = string(current.State)
+			}
+			return Record{}, fmt.Errorf("response %s was refused by the halt fence (%v) but its stored state is %s, not cancelled", pending.ID, fenceErr, state)
+		}
+		cancelled = current
+	}
+	return cancelled, fmt.Errorf("%w: response %s was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt (%w)", shared.ErrConflict, pending.ID, fenceErr)
+}
