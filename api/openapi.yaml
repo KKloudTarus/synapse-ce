@@ -1922,6 +1922,36 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
 
+  /api/v1/engagements/{id}/recon/runs/{rid}/results:
+    parameters:
+    - $ref: "#/components/parameters/EngagementId"
+    - name: rid
+      in: path
+      required: true
+      schema: {type: string}
+    get:
+      tags: [engagements]
+      operationId: getReconRunResults
+      summary: Read a recon run's results from its sealed tool output
+      description: >
+        Re-parses the tool output sealed into the evidence chain and returns the results inside the
+        engagement's current scope. Nothing is executed and no network operation happens. A URL result
+        carries the recorded HTTP status and, separately, the certificate verdict that record supports:
+        `verified` only when the record states verification succeeded, `failed` when it states a
+        certificate failure, otherwise `unchecked`. A successful status never implies trust. When no
+        sealed output can be read, `available` is false and `reason` says why, so an absent observation is
+        never shown as an empty result set. Only parsed fields are returned, never raw headers, bodies or
+        certificate fields.
+      responses:
+        "200":
+          description: Results read back from sealed output
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconRunResults'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
   /api/v1/engagements/{id}/dast/runs/{rid}:
     parameters:
     - $ref: "#/components/parameters/EngagementId"
@@ -11377,6 +11407,41 @@ components:
       properties:
         client_idempotency_key: {type: string, maxLength: 256}
 
+    ReconRunResults:
+      type: object
+      required: [runId, available, results]
+      properties:
+        runId: {type: string}
+        evidenceId: {type: string}
+        available: {type: boolean, description: True when the sealed tool output was read and parsed}
+        reason:
+          type: string
+          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable]
+          description: Why no sealed output could be read; absent when available is true
+        results:
+          type: array
+          items: {$ref: '#/components/schemas/ReconResult'}
+    ReconResult:
+      type: object
+      required: [kind, value, detail]
+      properties:
+        kind: {type: string, enum: [subdomain, url, port, host]}
+        value: {type: string}
+        detail: {type: string, description: Tool-specific summary kept for compatibility (status and title for httpx)}
+        httpStatus: {type: integer, description: Recorded HTTP status for a URL result; absent when the record has none}
+        certificate: {$ref: '#/components/schemas/ReconCertificateAssessment'}
+    ReconCertificateAssessment:
+      type: object
+      required: [trust, reason]
+      description: Certificate trust judged from the record alone, independently of httpStatus. Present on URL results only.
+      properties:
+        trust: {type: string, enum: [verified, failed, unchecked]}
+        reason:
+          type: string
+          description: >
+            Fixed code. For unchecked: `plaintext`, `not_recorded` or `no_verdict`. For verified: `verified`.
+            For failed: one or more of `expired`, `revoked`, `self_signed`, `mismatched`, `untrusted`,
+            joined by commas in that order.
     VulnerabilityReconcileAccepted:
       type: object
       required: [run_id, job_id, scope, state, created]

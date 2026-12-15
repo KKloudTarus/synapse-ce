@@ -1477,6 +1477,32 @@ export interface ReconRun {
   finishedAt: string | null
 }
 
+// ReconCertificateAssessment is the certificate verdict a recorded HTTP observation supports, judged
+// independently of the HTTP status. reason is a fixed code (plaintext, not_recorded, no_verdict,
+// verified, or comma-joined failures: expired, revoked, self_signed, mismatched, untrusted).
+export interface ReconCertificateAssessment {
+  trust: 'verified' | 'failed' | 'unchecked'
+  reason: string
+}
+
+export interface ReconResult {
+  kind: 'subdomain' | 'url' | 'port' | 'host'
+  value: string
+  detail: string
+  httpStatus?: number
+  certificate?: ReconCertificateAssessment
+}
+
+// ReconRunResults is a run's results re-read from its sealed tool output. available=false means no
+// sealed output could be read (reason says why); it is distinct from a run that found nothing.
+export interface ReconRunResults {
+  runId: string
+  evidenceId?: string
+  available: boolean
+  reason?: 'no_sealed_output' | 'evidence_missing' | 'unexpected_kind' | 'tool_unavailable'
+  results: ReconResult[]
+}
+
 export interface ReconTool {
   name: string
   action: string

@@ -3,7 +3,7 @@ import { AlertTriangle, Play, Target04, ShieldZap, ShieldTick, XClose } from '@u
 import { Button, Card, EmptyState, ErrorState, Field, Input, Select, Spinner, cn } from '../../components/ui'
 import { useParallelFetch, usePolling } from '../../hooks'
 import { api, streamReconLogs } from '../../lib/api'
-import type { Engagement, ReconRun, ReconTool } from '../../lib/types'
+import type { Engagement, ReconCertificateAssessment, ReconRun, ReconRunResults, ReconTool } from '../../lib/types'
 import type { Tab } from './tabs'
 
 export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) => void }) {
@@ -32,6 +32,8 @@ export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) 
   useEffect(() => {
     if (polledRuns) setRuns(polledRuns)
   }, [polledRuns])
+
+  const activeRun = runs.find((r) => r.id === active)
 
   if (loading) return <Spinner label="Loading recon…" />
   if (err) return <ErrorState message={err} />
@@ -67,6 +69,7 @@ export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) 
           onDone={() => api.reconRuns(eng.id).then(setRuns).catch(() => {})}
         />
       )}
+      {activeRun?.status === 'succeeded' && <ReconResults engagementId={eng.id} runId={activeRun.id} />}
     </div>
   )
 }
@@ -320,6 +323,105 @@ export function ReconConsole({ engagementId, runId, onClose, onDone }: { engagem
           ))
         )}
       </div>
+    </Card>
+  )
+}
+
+const CERTIFICATE_REASON_TEXT: Record<string, string> = {
+  plaintext: 'Plain HTTP: no TLS session to judge',
+  not_recorded: 'The record holds no certificate data',
+  no_verdict: 'Certificate data was recorded without a verification outcome',
+  verified: 'The record states certificate verification succeeded',
+  expired: 'expired',
+  revoked: 'revoked',
+  self_signed: 'self-signed',
+  mismatched: 'host name mismatch',
+  untrusted: 'untrusted issuer',
+}
+
+function certificateExplanation(cert: ReconCertificateAssessment): string {
+  if (cert.trust === 'failed') {
+    const causes = cert.reason.split(',').map((code) => CERTIFICATE_REASON_TEXT[code] ?? code)
+    return `The record states a certificate failure: ${causes.join(', ')}`
+  }
+  return CERTIFICATE_REASON_TEXT[cert.reason] ?? cert.reason
+}
+
+export function ReconCertificatePill({ cert }: { cert: ReconCertificateAssessment }) {
+  const cls: Record<ReconCertificateAssessment['trust'], string> = {
+    verified: 'bg-accent/10 text-accent ring-accent/25',
+    failed: 'bg-critical/10 text-critical ring-critical/25',
+    unchecked: 'bg-secondary text-tertiary ring-secondary',
+  }
+  const explanation = certificateExplanation(cert)
+  return (
+    <span
+      className={cn('inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset', cls[cert.trust])}
+      title={explanation}
+    >
+      {cert.trust}
+      <span className="sr-only">: {explanation}</span>
+    </span>
+  )
+}
+
+const RESULTS_UNAVAILABLE_TEXT: Record<NonNullable<ReconRunResults['reason']>, string> = {
+  no_sealed_output: 'This run sealed no tool output, so there are no recorded results to read.',
+  evidence_missing: 'The evidence link this run names is not in the chain.',
+  unexpected_kind: 'The evidence this run links is not recon tool output.',
+  tool_unavailable: 'This build no longer includes the tool that produced the run.',
+}
+
+export function ReconResults({ engagementId, runId }: { engagementId: string; runId: string }) {
+  const { data, loading, error } = useParallelFetch<[ReconRunResults]>(
+    () => Promise.all([api.reconRunResults(engagementId, runId)]),
+    { deps: [engagementId, runId] },
+  )
+  const res = data?.[0]
+  return (
+    <Card title="Recorded results" bodyClass="p-0">
+      {loading ? (
+        <div className="p-4">
+          <Spinner label="Reading sealed output…" />
+        </div>
+      ) : error ? (
+        <div className="p-4">
+          <ErrorState message={error} />
+        </div>
+      ) : !res ? null : !res.available ? (
+        <p className="px-4 py-3 text-sm text-tertiary">
+          {res.reason ? RESULTS_UNAVAILABLE_TEXT[res.reason] : 'No recorded results could be read for this run.'}
+        </p>
+      ) : res.results.length === 0 ? (
+        <p className="px-4 py-3 text-sm text-tertiary">The tool output was read. It holds no in-scope results.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-xs uppercase tracking-wide text-quaternary">
+              <tr className="border-b border-secondary">
+                <th scope="col" className="px-4 py-2 font-medium">Result</th>
+                <th scope="col" className="px-4 py-2 font-medium">HTTP status</th>
+                <th scope="col" className="px-4 py-2 font-medium">Certificate</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-secondary">
+              {res.results.map((r) => (
+                <tr key={`${r.kind}:${r.value}`}>
+                  <td className="max-w-md truncate px-4 py-2 font-mono text-primary" title={r.value}>
+                    {r.value}
+                  </td>
+                  <td className="px-4 py-2 font-mono tabular-nums text-secondary">
+                    {r.httpStatus ? r.httpStatus : <span className="text-quaternary">not recorded</span>}
+                  </td>
+                  <td className="px-4 py-2">
+                    {r.certificate ? <ReconCertificatePill cert={r.certificate} /> : <span className="text-quaternary">not applicable</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Card>
   )
 }

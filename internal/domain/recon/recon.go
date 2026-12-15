@@ -68,4 +68,10 @@ type Result struct {
 	Kind   ResultKind `json:"kind"`
 	Value  string     `json:"value"`  // the discovered host / url / host:port
 	Detail string     `json:"detail"` // tool-specific extra (status code, title, …)
+	// HTTPStatus is the response status the tool recorded for a URL result, kept exactly as recorded.
+	// Zero means the record carries no status. It says nothing about certificate trust.
+	HTTPStatus int `json:"httpStatus,omitempty"`
+	// Certificate is the certificate trust the record supports, judged independently of HTTPStatus.
+	// Nil for results that are not HTTP observations.
+	Certificate *CertificateAssessment `json:"certificate,omitempty"`
 }
