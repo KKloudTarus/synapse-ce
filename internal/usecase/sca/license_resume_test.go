@@ -434,6 +434,28 @@ func TestImportedLicenseResumeRefusesUnprovenSealedRun(t *testing.T) {
 				rehash(t, run)
 			}
 		}},
+		// The primary lane is checked against this delivery: its result reference,
+		// and its status even when the header keeps the expected partial outcome.
+		{name: "primary lane result of another run", reason: "result reference differs", tamper: func(t *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) {
+				for i := range run.Lanes {
+					if run.Lanes[i].LaneKey == "license" {
+						run.Lanes[i].ResultRef = "scan-result/another-run"
+					}
+				}
+				rehash(t, run)
+			}
+		}},
+		{name: "failed primary lane under a partial header", reason: "lane terminal status differs", tamper: func(t *testing.T, s *tamperingRuns) {
+			s.run = func(run *scanrun.ScanRun) {
+				for i := range run.Lanes {
+					if run.Lanes[i].LaneKey == "license" {
+						run.Lanes[i].TerminalStatus = scanrun.StatusFailed
+					}
+				}
+				rehash(t, run)
+			}
+		}},
 		{name: "no license lane", reason: "has no license lane", tamper: func(t *testing.T, s *tamperingRuns) {
 			s.run = func(run *scanrun.ScanRun) {
 				for i := range run.Lanes {
@@ -568,6 +590,48 @@ func TestSweepStaleScansNamesSealedImportedRunRecovery(t *testing.T) {
 	swept, err := f.jobs.GetJob(f.ctx, job.ID)
 	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedRun {
 		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
+	}
+}
+
+// When the worker exhausts its retries after the native run was sealed, the
+// dead-letter hook keeps the documented recovery action, not the last error.
+func TestDeadLetteredScanNamesSealedImportedRunRecovery(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	f.sealedRun(t, job.ID)
+	payload, err := json.Marshal(scaJobPayload{TenantID: strPtr(f.eng.TenantID.String()), EngagementID: f.eng.ID.String(), Job: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.FailStrandedScanJob(f.ctx, payload, errors.New("scan job dead-lettered after exhausting retries")); err != nil {
+		t.Fatalf("FailStrandedScanJob: %v", err)
+	}
+	failed, err := f.jobs.GetJob(f.ctx, job.ID)
+	if err != nil || failed.Status != ports.ScanFailed || failed.Stage != "dead-letter" || failed.Error != strandedScanReasonSealedRun {
+		t.Fatalf("dead-lettered job = %+v, err=%v; want the sealed-run recovery reason", failed, err)
+	}
+	if projected := f.observer.projected(); len(projected) != 1 {
+		t.Fatalf("dead-letter projected the run again: %v", projected)
+	}
+}
+
+// Without a sealed run the dead-letter hook keeps the delivery error.
+func TestDeadLetteredScanWithoutSealedRunKeepsCause(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	payload, err := json.Marshal(scaJobPayload{TenantID: strPtr(f.eng.TenantID.String()), EngagementID: f.eng.ID.String(), Job: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.FailStrandedScanJob(f.ctx, payload, errors.New("acquire failed")); err != nil {
+		t.Fatalf("FailStrandedScanJob: %v", err)
+	}
+	failed, err := f.jobs.GetJob(f.ctx, job.ID)
+	if err != nil || failed.Status != ports.ScanFailed || failed.Error != "acquire failed" {
+		t.Fatalf("dead-lettered job = %+v, err=%v; want the delivery error", failed, err)
 	}
 }
 

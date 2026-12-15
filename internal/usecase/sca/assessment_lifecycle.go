@@ -279,10 +279,27 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		return refuse("the stored evidence differs from this delivery's result")
 	}
 	producer := "sca"
+	primaryStatus := expectedStatus
 	if result.ScanMode == ScanModeLicenses {
 		producer = "license"
+		primaryStatus = scanrun.StatusPartial
 	}
 	primary := false
+	for _, lane := range existing.Lanes {
+		if lane.LaneKey == producer && lane.Producer == producer {
+			primary = true
+		}
+	}
+	if !primary {
+		return refuse("the run has no " + producer + " lane")
+	}
+	// Every stored lane status is checked against the status this delivery would
+	// seal, never against the other stored statuses: a failed primary lane under a
+	// partial header must not read as the expected partial outcome.
+	expectedLanes := expectedAssessmentLaneStatuses(producer, primaryStatus, result, evidence)
+	if len(existing.Lanes) != len(expectedLanes) {
+		return refuse("the run lanes differ from this delivery's result")
+	}
 	for _, lane := range existing.Lanes {
 		if lane.ResultSHA256 != stored.ContentHash {
 			return refuse("a lane does not reference the stored evidence")
@@ -290,22 +307,50 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		if lane.Target != expected.Target {
 			return refuse("a lane target differs from the admitted SBOM")
 		}
-		if lane.LaneKey == producer && lane.Producer == producer {
-			primary = true
+		if lane.ResultRef != expected.ResultRef {
+			return refuse("a lane result reference differs from this delivery")
+		}
+		want, ok := expectedLanes[lane.LaneKey]
+		if !ok || lane.Producer != lane.LaneKey {
+			return refuse("a lane is not part of this delivery's result")
+		}
+		if lane.TerminalStatus != want {
+			return refuse("a lane terminal status differs from this delivery's outcome")
 		}
 		// persistAssessmentScanRun seals the run as partial when any lane is not
 		// succeeded; the same rule gives the outcome this delivery expects.
-		if lane.TerminalStatus != scanrun.StatusSucceeded {
+		if want != scanrun.StatusSucceeded {
 			expectedStatus = scanrun.StatusPartial
 		}
-	}
-	if !primary {
-		return refuse("the run has no " + producer + " lane")
 	}
 	if existing.TerminalStatus != expectedStatus {
 		return refuse("the run terminal status differs from this delivery's outcome")
 	}
 	return true, nil
+}
+
+// expectedAssessmentLaneStatuses mirrors the lane set persistAssessmentScanRun
+// seals for one result: the primary producer lane, a lane for each other
+// producer with engine outcomes, and a partial lane for each producer that only
+// has evidence records. It returns each lane's terminal status by lane key.
+func expectedAssessmentLaneStatuses(producer string, primary scanrun.TerminalStatus, result *ScanResult, evidence lineageuc.NativeEvidence) map[string]scanrun.TerminalStatus {
+	statuses := map[string]scanrun.TerminalStatus{producer: primary}
+	for other, outcomeSet := range assessmentProducerOutcomes(result.EngineOutcomes) {
+		if other == producer {
+			continue
+		}
+		if _, ok := assessmentProducerFindingKind(other); !ok {
+			continue
+		}
+		statuses[other] = assessmentProducerStatus(outcomeSet)
+	}
+	for _, record := range evidence.Records {
+		if _, exists := statuses[record.ProducerKind]; exists {
+			continue
+		}
+		statuses[record.ProducerKind] = scanrun.StatusPartial
+	}
+	return statuses
 }
 
 // An uploaded revision changes bytes, not the logical application under test.

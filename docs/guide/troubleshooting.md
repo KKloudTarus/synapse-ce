@@ -135,7 +135,9 @@ interrupted after the seal, the queue redelivers the job. The redelivery reuses 
 when the tenant, the assessment, the lane target with the admitted SBOM digest, the license lane,
 and the stored manifest and evidence hashes all match what this delivery computes. The run header
 must also record the outcome this delivery expects: a failed, cancelled or unknown run never
-resumes into a successful job, and the stored evidence must belong to the same run. It then
+resumes into a successful job, and the stored evidence must belong to the same run. Each stored
+lane must carry the result reference and terminal status this delivery would seal, so a failed
+license lane under a partial header is refused. It then
 republishes the remaining steps and completes the job once. It never overwrites a cached result
 from a newer job.
 
@@ -148,7 +150,7 @@ Two failure reasons name this path:
   snapshot.
 - `imported license publication was interrupted after its native run was sealed and did not
   resume; start a new license scan`. The sweeper wrote this after every redelivery of the job was
-  lost.
+  lost, or the worker wrote it when the job ran out of retries.
 
 In both cases the sealed run stays as recorded evidence. Re-import the SBOM if it changed, then
 start a new license-only scan. The new job gets its own run ID.
