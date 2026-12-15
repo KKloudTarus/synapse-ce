@@ -49,7 +49,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   credential committed in several places came out as one finding per sighting. The decode pass now
   fingerprints the decoded value with the same one-way digest as a plain match: every history copy
   of one credential becomes one finding, and an encoded copy shares an identity with a plain copy.
-  The fingerprint stays out of reports and dedup keys.
+  The fingerprint stays out of reports and dedup keys. The representative sighting is the earliest
+  by instant rather than by date text, so a sighting dated `2026-01-01T01:00:00+03:00` precedes one
+  dated `2025-12-31T23:00:00Z`, and the earliest date shown is the representative's own.
+
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
