@@ -18,8 +18,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   When a tag is an index and only one platform was scanned, the result names the platforms left out in
   `source_warnings` and in the new `image.index_digest` and `image.unscanned_platforms` fields, so a clean
   `linux/amd64` result is not read as a clean image. BuildKit attestation manifests are not treated as
-  platforms. Each platform's pull keeps the registry allow-list, layer cap and workspace byte cap, and
-  platform names read from a registry are sanitized and listed at most 32 at a time.
+  platforms. `--platform all` resolves the tag once and pins every pull to that index digest, selecting
+  each entry by manifest digest, so a tag pushed again mid-run cannot mix two pushes and two entries whose
+  names render alike are both scanned. Each platform's pull keeps the registry allow-list, layer cap and
+  workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
+  time.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun

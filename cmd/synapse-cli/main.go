@@ -1378,15 +1378,17 @@ func runScan() {
 		fmt.Fprintf(os.Stderr, "synapse-cli: %v\n", err)
 		os.Exit(2)
 	}
-	scanOne := func(p string) error {
-		return run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, p, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, push)
+	scanOne := func(p string, pin ports.ImagePin) error {
+		return run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, p, pin, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, push)
 	}
 	var err error
 	if platform == acquire.ImagePlatformAll {
 		lister := acquire.New().WithMaxWorkspaceBytes(config.Load().MaxWorkspaceBytes)
-		err = scanAllPlatforms(context.Background(), os.Stdout, os.Stderr, os.Args[2], lister.ImagePlatforms, scanOne)
+		err = scanAllPlatforms(context.Background(), os.Stdout, os.Stderr, os.Args[2], lister.ImagePlatforms, func(pin ports.ImagePin) error {
+			return scanOne("", pin)
+		})
 	} else {
-		err = scanOne(platform)
+		err = scanOne(platform, ports.ImagePin{})
 	}
 	if err != nil {
 		fail(err)
@@ -1636,7 +1638,7 @@ func selectSBOMGenerator(cfg config.Config) (ports.SBOMGenerator, error) {
 	return reg, nil
 }
 
-func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image bool, platform string, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete bool, push pushTarget) error {
+func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image bool, platform string, pin ports.ImagePin, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete bool, push pushTarget) error {
 	// An image target is an OCI reference (acquired in-process into an OCI layout); a local
 	// target is a filesystem path that must be absolute for the scope check.
 	target := strings.TrimSpace(path)
@@ -1993,7 +1995,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			scanOpts.LineCoverage = &report
 		}
 	}
-	res, err := sca.ScanWithOptions(ctx, "synapse-cli", eng.ID, ports.AcquireRequest{Kind: acqKind, Value: target, Platform: platform}, scanOpts)
+	res, err := sca.ScanWithOptions(ctx, "synapse-cli", eng.ID, ports.AcquireRequest{Kind: acqKind, Value: target, Platform: platform, ImagePin: pin}, scanOpts)
 	if err != nil {
 		return fmt.Errorf("scan: %w", err)
 	}

@@ -197,7 +197,7 @@ func (a *Acquirer) Acquire(ctx context.Context, req ports.AcquireRequest) (*port
 	case ports.TargetArchive:
 		return acquireArchive(req.Value, a.maxWorkspaceBytes)
 	case ports.TargetImage:
-		return a.acquireImage(ctx, req.Value, req.Platform)
+		return a.acquireImage(ctx, req.Value, req.Platform, req.ImagePin)
 	default:
 		return nil, fmt.Errorf("%w: unknown target kind %q", shared.ErrValidation, req.Kind)
 	}
@@ -901,10 +901,21 @@ type resolvedImage struct {
 // error naming the platforms it does carry. A single-platform manifest is checked against an
 // explicitly requested platform so a mismatched image is refused rather than scanned under the
 // wrong label.
-func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.Platform, explicit bool) (resolvedImage, error) {
-	desc, err := remote.Get(target.parsed, remote.WithContext(ctx), remote.WithTransport(target.transport))
+//
+// A pin replaces the reference's tag with the pinned digest, so the registry serves exactly what an
+// earlier lookup saw or the pull fails; ggcr checks the fetched manifest against a digest reference.
+// A pinned manifest selects the index entry by digest instead of by platform.
+func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.Platform, explicit bool, pin ports.ImagePin) (resolvedImage, error) {
+	fetch := target.parsed
+	if pin.Digest != "" {
+		fetch = target.parsed.Context().Digest(pin.Digest)
+	}
+	desc, err := remote.Get(fetch, remote.WithContext(ctx), remote.WithTransport(target.transport))
 	if err != nil {
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	if !desc.MediaType.IsIndex() && pin.Manifest != "" {
+		return resolvedImage{}, fmt.Errorf("%w: the pinned image %s is not an index, so it has no entry %s", shared.ErrValidation, desc.Digest, pin.Manifest)
 	}
 	if !desc.MediaType.IsIndex() {
 		img, err := desc.Image()
@@ -931,6 +942,20 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
 	runnable := runnableManifests(manifest.Manifests)
+	if pin.Manifest != "" {
+		chosen, ok := entryByDigest(runnable, pin.Manifest)
+		if !ok {
+			return resolvedImage{}, fmt.Errorf("%w: image index %s has no runnable entry %s", shared.ErrValidation, desc.Digest, pin.Manifest)
+		}
+		if explicit && !platformSatisfies(*chosen.Platform, want) {
+			return resolvedImage{}, fmt.Errorf("%w: index entry %s is %s, not the requested %s", shared.ErrValidation, pin.Manifest, platformString(*chosen.Platform), platformString(want))
+		}
+		img, err := idx.Image(chosen.Digest)
+		if err != nil {
+			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+		}
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
+	}
 	chosen, ok := selectPlatform(runnable, want)
 	if !ok && !explicit && len(runnable) == 1 {
 		// No platform was requested and the index carries exactly one runnable image (an arm64-only
@@ -951,44 +976,49 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
 }
 
-// ImagePlatforms lists the runnable platforms (os/arch[/variant], index order) of a registry image
-// reference, through the same validation and egress-pinned transport a pull uses. A reference that
-// names a single-platform manifest, or a local image archive, returns isIndex=false: there is one
-// image and nothing to choose. Only the index manifest is fetched; no layer is downloaded.
-func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (platforms []string, isIndex bool, err error) {
+// ImagePlatforms resolves a registry image reference once, through the same validation and
+// egress-pinned transport a pull uses, and returns the digest it resolved to with, for an index, every
+// runnable entry by manifest digest in index order. A caller that pulls each entry passes the set's
+// digest and the entry's digest as a ports.ImagePin, so every pull reads the same index even if the
+// tag moves mid-run. A local image archive returns the zero set: there is one image and no registry.
+// Only the index manifest is fetched; no layer is downloaded.
+func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (ImagePlatformSet, error) {
 	ref = strings.TrimSpace(ref)
 	if isLocalImageArchive(ref) {
-		return nil, false, nil
+		return ImagePlatformSet{}, nil
 	}
 	target, err := a.openRemoteImage(ref)
 	if err != nil {
-		return nil, false, err
+		return ImagePlatformSet{}, err
 	}
 	defer target.transport.closeIdleConnections()
 	desc, err := remote.Get(target.parsed, remote.WithContext(ctx), remote.WithTransport(target.transport))
 	if err != nil {
-		return nil, false, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
+	set := ImagePlatformSet{Digest: desc.Digest.String()}
 	if !desc.MediaType.IsIndex() {
-		return nil, false, nil
+		return set, nil
 	}
+	set.IsIndex = true
 	idx, err := desc.ImageIndex()
 	if err != nil {
-		return nil, false, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
 	manifest, err := idx.IndexManifest()
 	if err != nil {
-		return nil, false, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
 	runnable := runnableManifests(manifest.Manifests)
 	switch {
 	case len(runnable) == 0:
-		return nil, true, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
 	case len(runnable) > maxListedPlatforms:
 		// One scan per platform; an index this wide is not a real multi-arch image.
-		return nil, true, fmt.Errorf("%w: image index lists %d runnable platforms, more than the %d one run scans", shared.ErrValidation, len(runnable), maxListedPlatforms)
+		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists %d runnable platforms, more than the %d one run scans", shared.ErrValidation, len(runnable), maxListedPlatforms)
 	}
-	return platformStrings(runnable, v1.Hash{}), true, nil
+	set.Entries = platformEntries(runnable)
+	return set, nil
 }
 
 // acquireImage pulls a container image into an OCI layout for SCA: a DAEMONLESS,
@@ -1001,16 +1031,22 @@ func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (platforms []
 // platform is os/arch[/variant]; empty selects linux/amd64. When the reference is a multi-platform
 // index, the pulled image records the index digest and the runnable platforms that were not pulled,
 // so a single-platform scan never reads as coverage of the whole index.
-func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string) (*ports.Workspace, error) {
+func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string, pin ports.ImagePin) (*ports.Workspace, error) {
 	ref = strings.TrimSpace(ref)
 	want, explicit, err := ParseImagePlatform(platform)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateImagePin(pin); err != nil {
 		return nil, err
 	}
 	// Airgapped path: a local `docker save` tarball (offline delivery, e.g. an SFTP bundle)
 	// is loaded in-process into an OCI layout — no registry. A bare registry reference has no
 	// archive suffix / is not a file on disk, so this never intercepts one.
 	if isLocalImageArchive(ref) {
+		if pin != (ports.ImagePin{}) {
+			return nil, fmt.Errorf("%w: an image pin applies to a registry reference, not a local archive", shared.ErrValidation)
+		}
 		// A tarball on the server's disk is a local target like any other: under a floor it must be
 		// an absolute path below an allowed root. Without this a relative ref such as
 		// "data/../../srv/bundles/app.tar" passes the image-reference syntax and reads any archive
@@ -1045,7 +1081,7 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string) (*por
 
 	// The descriptor and the selected manifest are fetched through the egress-pinned transport; the
 	// blobs are downloaded lazily and written by layout.AppendImage below.
-	resolved, err := resolveRemoteImage(ctx, target, want, explicit)
+	resolved, err := resolveRemoteImage(ctx, target, want, explicit, pin)
 	if err != nil {
 		_ = cleanup()
 		return nil, err

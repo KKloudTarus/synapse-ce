@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/acquire"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // validatePlatformFlag checks --platform before anything is acquired. It applies only to an image
@@ -34,44 +35,52 @@ func validatePlatformFlag(platform string, image, jsonOut, sarifOut, sbomOut boo
 	return nil
 }
 
-// platformLister lists the runnable platforms of an image reference; isIndex is false when the
-// reference names a single image.
-type platformLister func(ctx context.Context, ref string) (platforms []string, isIndex bool, err error)
+// platformLister resolves an image reference once: the digest it names and, for an index, every
+// runnable entry by manifest digest.
+type platformLister func(ctx context.Context, ref string) (acquire.ImagePlatformSet, error)
 
-// scanAllPlatforms runs scan once for every runnable platform of an image index, in index order,
-// and folds the outcomes into one exit status. A platform that could not be scanned outranks a
-// failed gate (exit 3 before exit 1): a pipeline must not read "the gate failed" when part of the
-// image was never analyzed. A reference that names a single image is scanned once.
-func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string, list platformLister, scan func(platform string) error) error {
-	platforms, isIndex, err := list(ctx, strings.TrimSpace(ref))
+// scanAllPlatforms resolves the reference once, then runs scan once for every runnable entry of the
+// index, in index order, and folds the outcomes into one exit status. Every scan is pinned to the
+// resolved index digest and selects its entry by manifest digest, so a tag pushed again mid-run cannot
+// mix two pushes into one result, and two entries whose platforms render alike are both scanned. A
+// platform that could not be scanned outranks a failed gate (exit 3 before exit 1): a pipeline must
+// not read "the gate failed" when part of the image was never analyzed. A reference that names a
+// single image is scanned once, pinned to that manifest.
+func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string, list platformLister, scan func(pin ports.ImagePin) error) error {
+	set, err := list(ctx, strings.TrimSpace(ref))
 	if err != nil {
 		return fmt.Errorf("list image platforms: %w", err)
 	}
-	if !isIndex {
+	if !set.IsIndex {
 		_, _ = fmt.Fprintln(stderr, "synapse-cli: the image is not a multi-platform index; scanning its single image")
-		return scan("")
+		return scan(ports.ImagePin{Digest: set.Digest})
 	}
-	_, _ = fmt.Fprintf(stderr, "synapse-cli: scanning %d platform(s): %s\n", len(platforms), strings.Join(platforms, ", "))
+	names := make([]string, 0, len(set.Entries))
+	for _, e := range set.Entries {
+		names = append(names, e.Platform)
+	}
+	_, _ = fmt.Fprintf(stderr, "synapse-cli: scanning %d platform(s) of index %s: %s\n", len(set.Entries), set.Digest, strings.Join(names, ", "))
 	var runtimeFailures, gateFailures []string
 	var firstRuntime error
-	for _, p := range platforms {
-		_, _ = fmt.Fprintf(stdout, "\n== platform %s ==\n", p)
-		err := scan(p)
+	for _, e := range set.Entries {
+		_, _ = fmt.Fprintf(stdout, "\n== platform %s (%s) ==\n", e.Platform, e.Digest)
+		err := scan(ports.ImagePin{Digest: set.Digest, Manifest: e.Digest})
 		if err == nil {
 			continue
 		}
+		label := e.Platform + " (" + e.Digest + ")"
 		if exitCodeFor(err) == exitGate {
-			gateFailures = append(gateFailures, p+": "+err.Error())
+			gateFailures = append(gateFailures, label+": "+err.Error())
 			continue
 		}
-		runtimeFailures = append(runtimeFailures, p+": "+err.Error())
+		runtimeFailures = append(runtimeFailures, label+": "+err.Error())
 		if firstRuntime == nil {
 			firstRuntime = err
 		}
 	}
 	switch {
 	case len(runtimeFailures) > 0:
-		msg := fmt.Sprintf("%d of %d platform(s) could not be scanned: %s", len(runtimeFailures), len(platforms), strings.Join(runtimeFailures, "; "))
+		msg := fmt.Sprintf("%d of %d platform(s) could not be scanned: %s", len(runtimeFailures), len(set.Entries), strings.Join(runtimeFailures, "; "))
 		if len(gateFailures) > 0 {
 			msg += fmt.Sprintf("; %d platform(s) failed the gate: %s", len(gateFailures), strings.Join(gateFailures, "; "))
 		}
@@ -82,7 +91,7 @@ func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string,
 		}
 		return errors.New(msg)
 	case len(gateFailures) > 0:
-		return gateFailed("%d of %d platform(s) failed the gate: %s", len(gateFailures), len(platforms), strings.Join(gateFailures, "; "))
+		return gateFailed("%d of %d platform(s) failed the gate: %s", len(gateFailures), len(set.Entries), strings.Join(gateFailures, "; "))
 	}
 	return nil
 }

@@ -353,7 +353,13 @@ Rules that apply to `--platform`:
   applies to a local `docker save` archive.
 - `all` cannot be combined with `--json`, `--sarif`, `--sarif-out` or `--sbom`, which each produce one
   document. Run one scan per `--platform` for those outputs.
-- Under `all`, each platform's report starts with a `== platform os/arch ==` header. The exit code covers
+- `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
+  by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
+  pulls keep reading the index the run started from, and a pull fails if the registry no longer serves
+  it. Two entries whose platform names render alike (for example, names that differ past the 64-character
+  display limit) are still scanned separately. A tag that names a single image is pinned to that manifest.
+- Under `all`, each platform's report starts with a `== platform os/arch (sha256:...) ==` header naming the
+  entry's manifest digest. The exit code covers
   every platform: `3` if any platform could not be scanned (a missing platform outranks a gate result,
   because part of the image was never analyzed), else `1` if any platform failed the gate, else `0`. A tag
   that is not an index is scanned once.

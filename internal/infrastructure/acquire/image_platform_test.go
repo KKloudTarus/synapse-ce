@@ -479,26 +479,38 @@ func TestImagePlatforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := remote.Write(singleRef, platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512), remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+	single := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512)
+	singleDigest, err := single.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(singleRef, single, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	acq := New()
 	acq.allowInternalHosts = true
 
-	got, isIndex, err := acq.ImagePlatforms(context.Background(), fx.ref)
-	if err != nil || !isIndex {
-		t.Fatalf("ImagePlatforms(index) = %v, %v, %v", got, isIndex, err)
+	set, err := acq.ImagePlatforms(context.Background(), fx.ref)
+	if err != nil || !set.IsIndex || set.Digest != fx.index.String() {
+		t.Fatalf("ImagePlatforms(index) = %+v, %v; want index %s", set, err, fx.index)
+	}
+	var got []string
+	for _, e := range set.Entries {
+		got = append(got, e.Platform)
+		if want := fx.digests[e.Platform].String(); e.Digest != want {
+			t.Errorf("entry %s digest = %s, want %s", e.Platform, e.Digest, want)
+		}
 	}
 	if want := []string{"linux/amd64", "linux/arm64", "linux/arm/v7"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("platforms = %v, want %v (attestation excluded)", got, want)
 	}
-	got, isIndex, err = acq.ImagePlatforms(context.Background(), singleRef.Name())
-	if err != nil || isIndex || got != nil {
-		t.Fatalf("ImagePlatforms(single) = %v, %v, %v; want nil, false, nil", got, isIndex, err)
+	set, err = acq.ImagePlatforms(context.Background(), singleRef.Name())
+	if err != nil || set.IsIndex || set.Entries != nil || set.Digest != singleDigest.String() {
+		t.Fatalf("ImagePlatforms(single) = %+v, %v; want the manifest digest and no entries", set, err)
 	}
 	tarPath := writeImageTar(t, platformImage(t, v1.Platform{OS: "linux", Architecture: "arm64"}, 512))
-	if got, isIndex, err := acq.ImagePlatforms(context.Background(), tarPath); err != nil || isIndex || got != nil {
-		t.Fatalf("ImagePlatforms(archive) = %v, %v, %v; want nil, false, nil", got, isIndex, err)
+	if set, err := acq.ImagePlatforms(context.Background(), tarPath); err != nil || !reflect.DeepEqual(set, ImagePlatformSet{}) {
+		t.Fatalf("ImagePlatforms(archive) = %+v, %v; want the zero set", set, err)
 	}
 	// An index wider than one run scans is refused rather than truncated.
 	wideRef, err := name.ParseReference(regHost + "/synapse/wide:1")
@@ -514,11 +526,188 @@ func TestImagePlatforms(t *testing.T) {
 	if err := remote.WriteIndex(wideRef, wide, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
 		t.Fatalf("push wide index: %v", err)
 	}
-	if _, _, err := acq.ImagePlatforms(context.Background(), wideRef.Name()); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "more than the 32") {
+	if _, err := acq.ImagePlatforms(context.Background(), wideRef.Name()); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "more than the 32") {
 		t.Fatalf("wide index err = %v, want a refusal", err)
 	}
 	// The listing goes through the same SSRF guard as a pull.
-	if _, _, err := New().ImagePlatforms(context.Background(), fx.ref); err == nil {
+	if _, err := New().ImagePlatforms(context.Background(), fx.ref); err == nil {
 		t.Fatal("loopback registry listed without the internal-host escape")
+	}
+}
+
+// Two platforms that render alike (they differ past the display cap) are two entries: identity is
+// the full platform, never its display form.
+func TestRunnableManifestsKeepsFullPlatformIdentity(t *testing.T) {
+	long := strings.Repeat("a", maxPlatformStringLen)
+	first := desc(strings.Repeat("1", 64), "linux", long+"x", "", types.OCIManifestSchema1, nil)
+	second := desc(strings.Repeat("2", 64), "linux", long+"y", "", types.OCIManifestSchema1, nil)
+	if platformString(*first.Platform) != platformString(*second.Platform) {
+		t.Fatal("fixture platforms must render alike")
+	}
+	runnable := runnableManifests([]v1.Descriptor{first, second})
+	if len(runnable) != 2 {
+		t.Fatalf("runnable = %d entries, want 2: a display collision collapsed them", len(runnable))
+	}
+	entries := platformEntries(runnable)
+	if entries[0].Digest == entries[1].Digest {
+		t.Fatalf("entries share digest %s", entries[0].Digest)
+	}
+	for _, tt := range []struct {
+		name string
+		a, b v1.Platform
+		same bool
+	}{
+		{name: "equal", a: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, b: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, same: true},
+		{name: "past the display cap", a: *first.Platform, b: *second.Platform},
+		{name: "sanitized byte", a: v1.Platform{OS: "linux", Architecture: "amd64\n"}, b: v1.Platform{OS: "linux", Architecture: "amd64\t"}},
+		{name: "os.version", a: v1.Platform{OS: "windows", Architecture: "amd64", OSVersion: "10.0.17763.1"}, b: v1.Platform{OS: "windows", Architecture: "amd64", OSVersion: "10.0.20348.1"}},
+		{name: "features", a: v1.Platform{OS: "linux", Architecture: "amd64", Features: []string{"sse4"}}, b: v1.Platform{OS: "linux", Architecture: "amd64"}},
+		{name: "field boundary", a: v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, b: v1.Platform{OS: "linux", Architecture: "armv", Variant: "7"}},
+	} {
+		if got := platformKey(tt.a) == platformKey(tt.b); got != tt.same {
+			t.Errorf("%s: platformKey equal = %v, want %v", tt.name, got, tt.same)
+		}
+	}
+}
+
+func TestValidateImagePin(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tt := range []struct {
+		name    string
+		pin     ports.ImagePin
+		wantErr bool
+	}{
+		{name: "zero"},
+		{name: "index only", pin: ports.ImagePin{Digest: digest}},
+		{name: "index and entry", pin: ports.ImagePin{Digest: digest, Manifest: digest}},
+		{name: "entry without index", pin: ports.ImagePin{Manifest: digest}, wantErr: true},
+		{name: "tag instead of digest", pin: ports.ImagePin{Digest: "latest"}, wantErr: true},
+		{name: "short digest", pin: ports.ImagePin{Digest: "sha256:abc"}, wantErr: true},
+		{name: "bad entry", pin: ports.ImagePin{Digest: digest, Manifest: "sha256:../../x"}, wantErr: true},
+	} {
+		err := validateImagePin(tt.pin)
+		if tt.wantErr != (err != nil) {
+			t.Errorf("%s: err = %v, wantErr %v", tt.name, err, tt.wantErr)
+		}
+		if err != nil && !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("%s: err = %v, want a validation error", tt.name, err)
+		}
+	}
+}
+
+// A tag pushed again between the listing and the pulls must not mix two pushes into one run: every
+// pinned pull reads the index the listing saw, and a listed entry cannot be pulled out of the index
+// the tag names afterwards.
+func TestImagePinSurvivesATagMove(t *testing.T) {
+	regHost := newTestRegistry(t)
+	acq := New()
+	acq.allowInternalHosts = true
+	ctx := context.Background()
+
+	first := pushMultiArchIndex(t, regHost, 1024)
+	set, err := acq.ImagePlatforms(ctx, first.ref)
+	if err != nil || set.Digest != first.index.String() {
+		t.Fatalf("ImagePlatforms = %+v, %v; want index %s", set, err, first.index)
+	}
+	second := pushMultiArchIndex(t, regHost, 1024) // same tag, new random images
+	if second.ref != first.ref || second.index == first.index {
+		t.Fatalf("fixture did not move the tag: %s %s -> %s %s", first.ref, first.index, second.ref, second.index)
+	}
+
+	// Unpinned, the tag now resolves to the second push.
+	ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: first.ref, Platform: "linux/amd64"})
+	if err != nil {
+		t.Fatalf("unpinned acquire: %v", err)
+	}
+	if got := pulledDigest(t, ws.Dir); got != second.digests["linux/amd64"] {
+		t.Fatalf("unpinned pull = %s, want the second push %s", got, second.digests["linux/amd64"])
+	}
+	_ = ws.Cleanup()
+
+	// Pinned, every entry comes from the first push, and the result records that index.
+	for _, e := range set.Entries {
+		ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: first.ref, ImagePin: ports.ImagePin{Digest: set.Digest, Manifest: e.Digest}})
+		if err != nil {
+			t.Fatalf("pinned acquire %s: %v", e.Platform, err)
+		}
+		if got := pulledDigest(t, ws.Dir); got != first.digests[e.Platform] {
+			t.Errorf("pinned pull %s = %s, want the first push %s", e.Platform, got, first.digests[e.Platform])
+		}
+		if ws.Image == nil || ws.Image.IndexDigest != first.index.String() {
+			t.Errorf("pinned pull %s recorded index %+v, want %s", e.Platform, ws.Image, first.index)
+		}
+		_ = ws.Cleanup()
+	}
+
+	// A mixed run (an entry listed from the first push, pulled from the index the tag names now) fails.
+	if ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: first.ref, ImagePin: ports.ImagePin{Digest: second.index.String(), Manifest: set.Entries[0].Digest}}); err == nil {
+		_ = ws.Cleanup()
+		t.Fatal("an entry of the first push was pulled out of the second index")
+	} else if !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("mixed pin err = %v, want a validation error", err)
+	}
+	// A pinned index the registry does not serve fails rather than falling back to the tag.
+	missing := "sha256:" + strings.Repeat("0", 64)
+	if ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: first.ref, Platform: "linux/amd64", ImagePin: ports.ImagePin{Digest: missing}}); err == nil {
+		_ = ws.Cleanup()
+		t.Fatal("a missing pinned index fell back to the tag")
+	}
+	// An entry pin needs an index: a single-platform manifest has no entries.
+	if ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: first.ref, ImagePin: ports.ImagePin{Digest: first.digests["linux/amd64"].String(), Manifest: first.digests["linux/amd64"].String()}}); err == nil {
+		_ = ws.Cleanup()
+		t.Fatal("an entry pin on a single-platform manifest was accepted")
+	}
+	// A local archive takes no pin.
+	tarPath := writeImageTar(t, platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512))
+	if ws, err := acq.Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetImage, Value: tarPath, ImagePin: ports.ImagePin{Digest: set.Digest}}); err == nil {
+		_ = ws.Cleanup()
+		t.Fatal("an image pin was accepted for a local archive")
+	}
+}
+
+// An entry pin selects by manifest digest, so two index entries whose platforms render alike are
+// pulled separately.
+func TestImagePinSelectsEntriesThatRenderAlike(t *testing.T) {
+	regHost := newTestRegistry(t)
+	ref, err := name.ParseReference(regHost + "/synapse/alike:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", maxPlatformStringLen)
+	platforms := []v1.Platform{{OS: "linux", Architecture: long + "x"}, {OS: "linux", Architecture: long + "y"}}
+	var adds []mutate.IndexAddendum
+	var digests []v1.Hash
+	for _, p := range platforms {
+		pp := p
+		img := platformImage(t, p, 256)
+		d, err := img.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests = append(digests, d)
+		adds = append(adds, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &pp}})
+	}
+	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), adds...)
+	if err := remote.WriteIndex(ref, idx, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	acq := New()
+	acq.allowInternalHosts = true
+	set, err := acq.ImagePlatforms(context.Background(), ref.Name())
+	if err != nil || len(set.Entries) != 2 {
+		t.Fatalf("ImagePlatforms = %+v, %v; want both entries", set, err)
+	}
+	if set.Entries[0].Platform != set.Entries[1].Platform {
+		t.Fatalf("fixture entries render as %q and %q, want a display collision", set.Entries[0].Platform, set.Entries[1].Platform)
+	}
+	for i, e := range set.Entries {
+		ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: ref.Name(), ImagePin: ports.ImagePin{Digest: set.Digest, Manifest: e.Digest}})
+		if err != nil {
+			t.Fatalf("acquire entry %d: %v", i, err)
+		}
+		if got := pulledDigest(t, ws.Dir); got != digests[i] {
+			t.Errorf("entry %d pulled %s, want %s", i, got, digests[i])
+		}
+		_ = ws.Cleanup()
 	}
 }

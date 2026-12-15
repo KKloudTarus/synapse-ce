@@ -3,12 +3,14 @@ package acquire
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // ImagePlatformAll is the --platform value that asks for every runnable platform of an image index.
@@ -51,8 +53,10 @@ func ParseImagePlatform(raw string) (platform v1.Platform, explicit bool, err er
 // hostile index cannot push an unbounded or control-character string into a log line or report.
 const maxPlatformStringLen = 64
 
-// platformString renders a platform as os/arch[/variant]. A byte outside the OCI platform alphabet
-// is rendered as '?' and the result is truncated, because the fields may come from a registry.
+// platformString renders a platform as os/arch[/variant] for display. A byte outside the OCI
+// platform alphabet is rendered as '?' and the result is truncated, because the fields may come from
+// a registry. Two different platforms can render alike, so the result never identifies, selects or
+// deduplicates an index entry; platformKey and the manifest digest do that.
 func platformString(p v1.Platform) string {
 	s := p.OS + "/" + p.Architecture
 	if p.Variant != "" {
@@ -70,9 +74,36 @@ func platformString(p v1.Platform) string {
 	return string(b)
 }
 
+// platformKey is the full identity of an index entry's platform: every field of v1.Platform,
+// untruncated, unsanitized and length-prefixed, so two platforms share a key only when every field is
+// equal.
+func platformKey(p v1.Platform) string {
+	var b strings.Builder
+	field := func(s string) {
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+	}
+	list := func(items []string) {
+		b.WriteString(strconv.Itoa(len(items)))
+		b.WriteByte('#')
+		for _, item := range items {
+			field(item)
+		}
+	}
+	field(p.OS)
+	field(p.Architecture)
+	field(p.Variant)
+	field(p.OSVersion)
+	list(p.OSFeatures)
+	list(p.Features)
+	return b.String()
+}
+
 // runnableManifests returns the index entries that hold a runnable image, in index order, without
 // duplicates. Attestation manifests, unknown/unknown placeholders, nested indexes and entries without
-// a platform are left out: none of them is an image a container could run.
+// a platform are left out: none of them is an image a container could run. Duplicates are entries
+// whose full platform (platformKey) is equal; the first one in index order is kept.
 func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 	out := make([]v1.Descriptor, 0, len(manifests))
 	seen := make(map[string]bool, len(manifests))
@@ -86,7 +117,7 @@ func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 		if d.Platform.OS == "" || d.Platform.Architecture == "" || d.Platform.OS == "unknown" || d.Platform.Architecture == "unknown" {
 			continue
 		}
-		key := platformString(*d.Platform)
+		key := platformKey(*d.Platform)
 		if seen[key] {
 			continue
 		}
@@ -154,6 +185,64 @@ func platformStrings(entries []v1.Descriptor, skip v1.Hash) []string {
 		out = append(out, fmt.Sprintf("+%d more", extra))
 	}
 	return out
+}
+
+// ImagePlatformEntry is one runnable entry of an image index. Digest is its identity and is what a
+// pull selects it by; Platform is the display form and may collide with another entry's.
+type ImagePlatformEntry struct {
+	Platform string
+	Digest   string
+}
+
+// ImagePlatformSet is one resolution of an image reference. Digest is what the reference named at
+// that moment: an image index when IsIndex, otherwise a single-platform manifest. Entries lists the
+// index's runnable entries in index order. The zero set means a local archive.
+type ImagePlatformSet struct {
+	Digest  string
+	IsIndex bool
+	Entries []ImagePlatformEntry
+}
+
+// platformEntries maps runnable index entries to their digest identity and display form.
+func platformEntries(runnable []v1.Descriptor) []ImagePlatformEntry {
+	out := make([]ImagePlatformEntry, 0, len(runnable))
+	for _, d := range runnable {
+		out = append(out, ImagePlatformEntry{Platform: platformString(*d.Platform), Digest: d.Digest.String()})
+	}
+	return out
+}
+
+// entryByDigest returns the runnable entry whose manifest digest is digest.
+func entryByDigest(runnable []v1.Descriptor, digest string) (v1.Descriptor, bool) {
+	for _, d := range runnable {
+		if d.Digest.String() == digest {
+			return d, true
+		}
+	}
+	return v1.Descriptor{}, false
+}
+
+// validateImagePin requires each set pin field to be a well-formed digest, and a pinned manifest to
+// come with the index it belongs to.
+func validateImagePin(pin ports.ImagePin) error {
+	if pin.Manifest != "" && pin.Digest == "" {
+		return fmt.Errorf("%w: a pinned index entry needs the pinned index digest", shared.ErrValidation)
+	}
+	for _, d := range []string{pin.Digest, pin.Manifest} {
+		if d == "" {
+			continue
+		}
+		if _, err := v1.NewHash(d); err != nil {
+			return fmt.Errorf("%w: image pin must be a sha256:<hex> digest", shared.ErrValidation)
+		}
+	}
+	return nil
+}
+
+// platformSatisfies reports whether an index entry's platform satisfies want. A requested variant
+// must match; without one any variant of the architecture does.
+func platformSatisfies(p, want v1.Platform) bool {
+	return p.OS == want.OS && p.Architecture == want.Architecture && (want.Variant == "" || p.Variant == want.Variant)
 }
 
 // configMatchesPlatform reports whether an image config's platform satisfies want. A requested
