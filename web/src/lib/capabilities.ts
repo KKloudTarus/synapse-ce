@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import type { Capability } from './types'
+import type { Capability, CapabilityOperation, CapabilityOperationKey } from './types'
 
 /**
  * Deployment capability catalog, read once per page load.
@@ -53,6 +53,48 @@ export function capabilityHint(capability: Capability): string {
   if (capability.planned || !capability.switch) return `${capability.name} is not available in this build yet.`
   const unmet = capability.requires.length > 0 ? ` It also needs: ${capability.requires.join(', ')}.` : ''
   return `${capability.name} is disabled. Set ${capability.switch}=true on the API and restart it.${unmet}`
+}
+
+/**
+ * The reported operation behind a capability, or null when the deployment does not report
+ * capabilities, does not know the key, or reports no operations for it (an older server).
+ */
+export function capabilityOperation(index: CapabilityIndex, key: string, op: CapabilityOperationKey): CapabilityOperation | null {
+  return index?.get(key)?.operations?.find((o) => o.key === op) ?? null
+}
+
+/**
+ * Whether an action may be offered. A server that reports nothing keeps today's behaviour (offer
+ * it and let the route answer). A reported operation is offered only when it is `available`, so an
+ * `unknown` or `unavailable` operation never shows a button whose route was not registered. This
+ * describes registration only; the route still enforces the caller's permission.
+ */
+export function operationOffered(index: CapabilityIndex, key: string, op: CapabilityOperationKey): boolean {
+  const reported = capabilityOperation(index, key, op)
+  return reported === null || reported.state === 'available'
+}
+
+/**
+ * Whether recorded history should be shown. Reading never starts work, so only an explicit
+ * `unavailable` hides it; `unknown` and unreported keep the history view.
+ */
+export function historyVisible(index: CapabilityIndex, key: string): boolean {
+  return capabilityOperation(index, key, 'history')?.state !== 'unavailable'
+}
+
+const OPERATION_REASONS: Record<string, string> = {
+  judgments_disabled: 'the judgment lifecycle is off (SYNAPSE_JUDGMENTS_ENABLED)',
+  no_egress_enforcement: 'this API cannot enforce scope egress in its sandbox',
+  dispatch_only: 'this API only dispatches work and never runs the scanner',
+  durable_verifier_not_configured: 'the durable verifier queue or its grant authority is not configured',
+  not_reported: 'the server did not report whether it is available',
+}
+
+/** One sentence explaining why an operation is not offered, for a note next to the disabled action. */
+export function operationHint(operation: CapabilityOperation | null, label: string): string {
+  if (!operation || operation.state === 'available') return ''
+  const why = OPERATION_REASONS[operation.reason] ?? 'the server reported it as unavailable'
+  return `${label} is not available here: ${why}.`
 }
 
 export function useCapabilities(): CapabilityIndex {

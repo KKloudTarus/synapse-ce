@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../../components/synapse/Toast'
 import { api } from '../../lib/api'
+import { resetCapabilityCache } from '../../lib/capabilities'
 import { DASTTab } from './DASTTab'
 
 vi.mock('../../lib/api', () => ({
@@ -15,6 +16,7 @@ vi.mock('../../lib/api', () => ({
     proposeRuntimeVerification: vi.fn(),
     runRuntimeVerification: vi.fn(),
     getDastRun: vi.fn(),
+    listCapabilities: vi.fn(),
   },
 }))
 
@@ -27,7 +29,9 @@ function renderTab() {
 describe('DASTTab', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    resetCapabilityCache()
     vi.mocked(api.judgments).mockResolvedValue([] as never)
+    vi.mocked(api.listCapabilities).mockResolvedValue(null)
   })
 
   it('proposes, approves and runs a scan as an admin', async () => {
@@ -67,6 +71,81 @@ describe('DASTTab', () => {
     renderTab()
     expect(await screen.findByText('Runtime verification')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Propose probe/ })).toBeInTheDocument()
+  })
+
+  function serveDast(operations: { key: string; state: string; reason?: string }[]) {
+    vi.mocked(api.listCapabilities).mockResolvedValue([
+      { key: 'dast', name: 'Governed DAST', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED', requires: [], values: [], planned: false, operations: operations.map((o) => ({ reason: '', ...o })) },
+    ] as never)
+  }
+
+  it('keeps runtime verification but offers no scan on a verification-only deployment', async () => {
+    serveDast([
+      { key: 'history', state: 'available' },
+      { key: 'verification', state: 'available' },
+      { key: 'execution', state: 'unavailable', reason: 'dispatch_only' },
+    ])
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    vi.mocked(api.judgments).mockResolvedValue([{ id: 'jud-fixture', capability: 'reachability', version: 1 }] as never)
+    renderTab()
+    expect(await screen.findByText(/Starting a DAST scan is not available here: this API only dispatches work/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    expect(screen.queryByText(/Proposing a scan needs the operator role/)).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Judgment to verify' }))
+    fireEvent.click(screen.getByRole('option', { name: 'reachability · jud-fixt' }))
+    fireEvent.change(screen.getByLabelText('Probe URL'), { target: { value: 'https://example.test/fixture' } })
+    expect(screen.getByRole('button', { name: /Propose probe/ })).toBeEnabled()
+  })
+
+  it.each([
+    ['unavailable', 'judgments_disabled', /the judgment lifecycle is off/],
+    ['unknown', 'not_reported', /the server did not report whether it is available/],
+  ])('offers neither a scan nor a probe when both are %s', async (state, reason, why) => {
+    serveDast([
+      { key: 'history', state: 'available' },
+      { key: 'verification', state, reason },
+      { key: 'execution', state, reason },
+    ])
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    vi.mocked(api.judgments).mockResolvedValue([{ id: 'jud-fixture', capability: 'reachability', version: 1 }] as never)
+    renderTab()
+    expect(await screen.findAllByText(why)).toHaveLength(2)
+    fireEvent.change(screen.getByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Judgment to verify' }))
+    fireEvent.click(screen.getByRole('option', { name: 'reachability · jud-fixt' }))
+    fireEvent.change(screen.getByLabelText('Probe URL'), { target: { value: 'https://example.test/fixture' } })
+    expect(screen.getByRole('button', { name: /Propose probe/ })).toBeDisabled()
+  })
+
+  it('names the unavailable operation, not the role, to a read-only user', async () => {
+    serveDast([
+      { key: 'history', state: 'available' },
+      { key: 'verification', state: 'available' },
+      { key: 'execution', state: 'unavailable', reason: 'dispatch_only' },
+    ])
+    vi.mocked(api.me).mockResolvedValue({ id: 'u2', name: 'Ro', role: 'readonly' } as never)
+    vi.mocked(api.judgments).mockResolvedValue([{ id: 'jud-fixture', capability: 'reachability', version: 1 }] as never)
+    renderTab()
+    expect(await screen.findByText(/Starting a DAST scan is not available here/)).toBeInTheDocument()
+    await waitFor(() => expect(api.me).toHaveBeenCalled())
+    expect(screen.queryByText(/Proposing a scan needs the operator role/)).not.toBeInTheDocument()
+    expect(await screen.findByText(/Proposing a probe needs the operator role/)).toBeInTheDocument()
+  })
+
+  it('offers every action on a fully described deployment', async () => {
+    serveDast([
+      { key: 'history', state: 'available' },
+      { key: 'verification', state: 'available' },
+      { key: 'execution', state: 'available' },
+    ])
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+    await waitFor(() => expect(api.listCapabilities).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled()
+    expect(screen.queryByText(/is not available here/)).not.toBeInTheDocument()
   })
 
   async function launchQueuedProbe() {
