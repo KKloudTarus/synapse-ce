@@ -35,9 +35,10 @@ func writeVBBudgetFixture(t *testing.T, dir string, sql, gc, catches, disposable
 	}
 }
 
-// The share is per class. A full quality share drops and counts the extra quality matches while the file
-// keeps being evaluated, so such a file fills a share without stopping early; only a full security share
-// stops it. The mixed-class case keeps 49 security and 50 quality results from one file.
+// The share is per class. A quality share that refuses a match drops and counts it while the file keeps
+// being evaluated, so the file is counted at the share without stopping early; only a security share that
+// refuses a match stops it. A share holding exactly its limit refused nothing and is not counted. The
+// mixed-class case keeps 49 security and 50 quality results from one file with 12 exact omissions.
 func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 	type want struct {
 		security, quality, contextual, omitted, fileLimit, stopped int
@@ -52,15 +53,15 @@ func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 			want: want{quality: 10, contextual: 10, exact: true}},
 		{name: "exactly the share", catches: maxFindingsPerFile,
 			want: want{quality: maxFindingsPerFile, contextual: maxFindingsPerFile, exact: true}},
-		{name: "contextual pass fills the share", catches: maxFindingsPerFile + 10,
+		{name: "contextual pass overflows the share", catches: maxFindingsPerFile + 10,
 			want: want{quality: maxFindingsPerFile, contextual: maxFindingsPerFile, omitted: 10, fileLimit: 1, truncated: true, exact: true}},
-		{name: "disposables fill the share", disposables: maxFindingsPerFile + 4,
+		{name: "disposables overflow the share", disposables: maxFindingsPerFile + 4,
 			want: want{quality: maxFindingsPerFile, contextual: maxFindingsPerFile, omitted: 4, fileLimit: 1, truncated: true, exact: true}},
 		{name: "security findings do not shrink the quality share", sql: 5, catches: maxFindingsPerFile + 10,
 			want: want{security: 5, quality: maxFindingsPerFile, contextual: maxFindingsPerFile, omitted: 10, fileLimit: 1, truncated: true, exact: true}},
 		{name: "file already past the share before the pass", sql: maxFindingsPerFile - 1, gc: 2, catches: maxFindingsPerFile + 10,
 			want: want{security: maxFindingsPerFile - 1, quality: maxFindingsPerFile, contextual: maxFindingsPerFile - 2, omitted: 12, fileLimit: 1, truncated: true, exact: true}},
-		{name: "security share fills and stops the file", sql: maxFindingsPerFile + 3, catches: 5,
+		{name: "security share refuses a match and stops the file", sql: maxFindingsPerFile + 3, catches: 5,
 			want: want{security: maxFindingsPerFile, fileLimit: 1, stopped: 1, truncated: true}},
 	}
 	for _, tc := range cases {
