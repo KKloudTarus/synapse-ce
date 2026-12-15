@@ -1454,7 +1454,34 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
 	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
+	if csafFeed, ok := feed.(*ownadvisory.CSAFDirFeed); ok {
+		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
+	}
 	return nil
+}
+
+// writeCSAFCoverageWarning prints one warning line per Red Hat platform stream (or package class) whose
+// bindings a CSAF import read but could not associate, so an unresolved stream is visible instead of reading
+// as a complete catalog. It prints nothing when every binding was associated.
+func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
+	if coverage.Empty() {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: warning: %d Red Hat package bindings in the CSAF input were not associated with a package:\n", coverage.BindingCount())
+	for _, entry := range coverage.Unresolved {
+		count := strconv.Itoa(entry.Bindings)
+		if entry.AtBound {
+			count = "at least " + count
+		}
+		platform := entry.PlatformID
+		if entry.PlatformCPE != "" {
+			platform += " (" + entry.PlatformCPE + ")"
+		}
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", platform, entry.Reason, count)
+	}
+	if coverage.OmittedEntries > 0 {
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %d more platform entries were not itemised\n", coverage.OmittedEntries)
+	}
 }
 
 // stderrAudit keeps scan actions attributable without a database

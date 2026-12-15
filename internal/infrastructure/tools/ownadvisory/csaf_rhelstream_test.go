@@ -1,0 +1,391 @@
+package ownadvisory
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+)
+
+const (
+	eusBaseOSFixture    = "testdata/csaf-redhat-rhel94-eus-baseos.json"
+	eusAppStreamFixture = "testdata/csaf-redhat-rhel94-eus-appstream.json"
+)
+
+// eusAssociation is one labeled (advisory, ecosystem, package) association with the bound it must carry.
+type eusAssociation struct {
+	cve, ecosystem, pkg, fixed, lastAffected string
+}
+
+// The six package associations the two sanitized RHEL 9.4 EUS documents label. Every one is keyed to the
+// exact 9.4 release, never to the major-wide "Red Hat:9" key.
+var eusLabeledAssociations = []eusAssociation{
+	{cve: "CVE-2099-10001", ecosystem: "Red Hat:9.4", pkg: "openssl", fixed: "1:3.0.7-28.el9_4"},
+	{cve: "CVE-2099-10001", ecosystem: "Red Hat:9.4", pkg: "openssl-libs", fixed: "1:3.0.7-28.el9_4"},
+	{cve: "CVE-2099-10002", ecosystem: "Red Hat:9.4", pkg: "kernel", fixed: "0:5.14.0-427.50.1.el9_4"},
+	{cve: "CVE-2099-10003", ecosystem: "Red Hat:9.4", pkg: "python3.11", fixed: "0:3.11.7-1.el9_4"},
+	{cve: "CVE-2099-10003", ecosystem: "Red Hat:9.4", pkg: "python3.11-libs", fixed: "0:3.11.7-1.el9_4"},
+	{cve: "CVE-2099-10004", ecosystem: "Red Hat:9.4", pkg: "git", lastAffected: "0:2.43.5-1.el9_4"},
+}
+
+// The neighbouring 9.2 EUS stream in the same document keeps its own association and its own fix.
+var eusNeighbourAssociation = eusAssociation{cve: "CVE-2099-10001", ecosystem: "Red Hat:9.2", pkg: "openssl", fixed: "1:3.0.7-20.el9_2"}
+
+// The bindings the fixtures name but cannot be associated, each with its reason.
+var eusExpectedUnresolved = []CSAFUnresolvedPlatform{
+	{PlatformID: "AppStream-9.4.0.Z.EUS", PlatformCPE: "cpe:/a:redhat:rhel_eus:9.4::appstream", Reason: CSAFReasonModularPackage, Bindings: 1},
+	{PlatformID: "BaseOS-EUS", PlatformCPE: "cpe:/o:redhat:rhel_eus:9::baseos", Reason: CSAFReasonStreamMinor, Bindings: 1},
+	{PlatformID: "7Server-ELS", PlatformCPE: "cpe:/o:redhat:rhel_els:7", Reason: CSAFReasonUnsupportedPlatform, Bindings: 1},
+}
+
+func readFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", path, err)
+	}
+	return data
+}
+
+// associationsOf flattens advisories into sorted association rows.
+func associationsOf(advs []advisory.Advisory) []eusAssociation {
+	var out []eusAssociation
+	for _, adv := range advs {
+		for _, ap := range adv.Affected {
+			row := eusAssociation{cve: adv.ID, ecosystem: ap.Ecosystem, pkg: ap.Package, fixed: ap.FixedVersion}
+			for _, r := range ap.Ranges {
+				for _, ev := range r.Events {
+					if ev.LastAffected != "" {
+						row.lastAffected = ev.LastAffected
+					}
+				}
+			}
+			out = append(out, row)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.cve != b.cve {
+			return a.cve < b.cve
+		}
+		if a.ecosystem != b.ecosystem {
+			return a.ecosystem < b.ecosystem
+		}
+		return a.pkg < b.pkg
+	})
+	return out
+}
+
+func dedupAssociations(rows []eusAssociation) []eusAssociation {
+	var out []eusAssociation
+	for i, row := range rows {
+		if i > 0 && row == rows[i-1] {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func parseEUSFixtures(t *testing.T) ([]advisory.Advisory, CSAFCoverage) {
+	t.Helper()
+	var all []advisory.Advisory
+	var coverage CSAFCoverage
+	for _, path := range []string{eusBaseOSFixture, eusAppStreamFixture} {
+		advs, docCoverage, err := ParseCSAFWithCoverage(readFixture(t, path))
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		all = append(all, advs...)
+		coverage.Merge(docCoverage)
+	}
+	return all, coverage
+}
+
+// TestCSAFRedHatEUSReconcilesLabeledAssociations parses the two EUS documents and reconciles every labeled
+// association, the neighbouring stream's own association, and every binding that cannot be associated.
+func TestCSAFRedHatEUSReconcilesLabeledAssociations(t *testing.T) {
+	advs, coverage := parseEUSFixtures(t)
+
+	want := append(append([]eusAssociation{}, eusLabeledAssociations...), eusNeighbourAssociation)
+	want = associationsOfRows(want)
+	got := associationsOf(advs)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("associations:\n got %+v\nwant %+v", got, want)
+	}
+
+	labeled := 0
+	for _, row := range got {
+		if row.ecosystem == "Red Hat:9.4" {
+			labeled++
+		}
+		if row.ecosystem == "Red Hat:9" {
+			t.Errorf("a release-stream binding must never widen to the major-wide key: %+v", row)
+		}
+	}
+	if labeled != len(eusLabeledAssociations) {
+		t.Errorf("want %d labeled 9.4 associations, got %d", len(eusLabeledAssociations), labeled)
+	}
+
+	if !reflect.DeepEqual(coverage.Unresolved, eusExpectedUnresolved) {
+		t.Fatalf("unresolved bindings:\n got %+v\nwant %+v", coverage.Unresolved, eusExpectedUnresolved)
+	}
+	if coverage.BindingCount() != 3 || coverage.OmittedEntries != 0 {
+		t.Errorf("coverage totals: bindings=%d omitted=%d", coverage.BindingCount(), coverage.OmittedEntries)
+	}
+}
+
+// associationsOfRows sorts expected rows with the same order associationsOf uses.
+func associationsOfRows(rows []eusAssociation) []eusAssociation {
+	out := append([]eusAssociation{}, rows...)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.cve != b.cve {
+			return a.cve < b.cve
+		}
+		if a.ecosystem != b.ecosystem {
+			return a.ecosystem < b.ecosystem
+		}
+		return a.pkg < b.pkg
+	})
+	return out
+}
+
+// TestScanRedHatEUSNeighbourStreamNeverInherits runs the parsed EUS advisories through the owned matcher. A
+// 9.4 component is judged by the 9.4 fix, a 9.2 component by its own 9.2 fix, and a component on the main 9.6
+// line inherits nothing from either stream.
+func TestScanRedHatEUSNeighbourStreamNeverInherits(t *testing.T) {
+	advs, _ := parseEUSFixtures(t)
+	store := memStore{byKey: map[string][]advisory.Advisory{}}
+	for _, adv := range advs {
+		for _, ap := range adv.Affected {
+			key := ap.Ecosystem + "|" + ap.Package
+			store.byKey[key] = append(store.byKey[key], adv)
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		component sbom.Component
+		wantCVE   string
+		wantFixed string
+	}{
+		{
+			name:      "9.4 build below the EUS fix",
+			component: sbom.Component{Name: "openssl", Version: "3.0.7-27.el9_4", PURL: "pkg:rpm/rhel/openssl@3.0.7-27.el9_4?arch=x86_64&distro=rhel-9.4&epoch=1"},
+			wantCVE:   "CVE-2099-10001", wantFixed: "1:3.0.7-28.el9_4",
+		},
+		{
+			name:      "9.4 build at the EUS fix",
+			component: sbom.Component{Name: "openssl", Version: "3.0.7-28.el9_4", PURL: "pkg:rpm/rhel/openssl@3.0.7-28.el9_4?arch=x86_64&distro=rhel-9.4&epoch=1"},
+		},
+		{
+			name:      "9.2 build is judged by its own stream",
+			component: sbom.Component{Name: "openssl", Version: "3.0.7-19.el9_2", PURL: "pkg:rpm/rhel/openssl@3.0.7-19.el9_2?arch=x86_64&distro=rhel-9.2&epoch=1"},
+			wantCVE:   "CVE-2099-10001", wantFixed: "1:3.0.7-20.el9_2",
+		},
+		{
+			name:      "9.2 build at its own fix is not affected by the higher 9.4 fix",
+			component: sbom.Component{Name: "openssl", Version: "3.0.7-20.el9_2", PURL: "pkg:rpm/rhel/openssl@3.0.7-20.el9_2?arch=x86_64&distro=rhel-9.2&epoch=1"},
+		},
+		{
+			name:      "main 9.6 line inherits no stream association",
+			component: sbom.Component{Name: "openssl", Version: "3.0.7-27.el9_4", PURL: "pkg:rpm/rhel/openssl@3.0.7-27.el9_4?arch=x86_64&distro=rhel-9.6&epoch=1"},
+		},
+		{
+			// Only the 9.4 stream fixes this kernel, so a widened major key would flag the main line here.
+			name:      "main 9.6 line inherits no stream-only fix",
+			component: sbom.Component{Name: "kernel", Version: "5.14.0-427.40.1.el9_4", PURL: "pkg:rpm/rhel/kernel@5.14.0-427.40.1.el9_4?arch=x86_64&distro=rhel-9.6"},
+		},
+		{
+			name:      "9.4 git at the last affected build",
+			component: sbom.Component{Name: "git", Version: "2.43.5-1.el9_4", PURL: "pkg:rpm/rhel/git@2.43.5-1.el9_4?arch=x86_64&distro=rhel-9.4"},
+			wantCVE:   "CVE-2099-10004",
+		},
+		{
+			name:      "9.4 kernel below the fix",
+			component: sbom.Component{Name: "kernel", Version: "5.14.0-427.40.1.el9_4", PURL: "pkg:rpm/rhel/kernel@5.14.0-427.40.1.el9_4?arch=x86_64&distro=rhel-9.4"},
+			wantCVE:   "CVE-2099-10002", wantFixed: "0:5.14.0-427.50.1.el9_4",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raws, err := New(store).Scan(context.Background(), &sbom.SBOM{Components: []sbom.Component{tc.component}})
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if tc.wantCVE == "" {
+				if len(raws) != 0 {
+					t.Fatalf("want no finding, got %+v", raws)
+				}
+				return
+			}
+			if len(raws) != 1 || raws[0].AdvisoryID != tc.wantCVE {
+				t.Fatalf("want one %s finding, got %+v", tc.wantCVE, raws)
+			}
+			if tc.wantFixed != "" && raws[0].FixedVersion != tc.wantFixed {
+				t.Errorf("fixed version = %q, want %q", raws[0].FixedVersion, tc.wantFixed)
+			}
+		})
+	}
+}
+
+// TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable replays the EUS documents shuffled and duplicated, both as
+// a complete snapshot and through the directory feed, and checks identical associations, counts and coverage.
+func TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable(t *testing.T) {
+	baseOS := readFixture(t, eusBaseOSFixture)
+	appStream := readFixture(t, eusAppStreamFixture)
+
+	t.Run("snapshot", func(t *testing.T) {
+		var reference []advisory.Advisory
+		for i, documents := range [][][]byte{
+			{baseOS, appStream},
+			{appStream, baseOS},
+			{baseOS, appStream, baseOS, appStream},
+			{appStream, appStream, baseOS},
+		} {
+			got, err := ParseCSAFSnapshot(documents)
+			if err != nil {
+				t.Fatalf("order %d: %v", i, err)
+			}
+			if i == 0 {
+				reference = got
+				if len(reference) != 4 {
+					t.Fatalf("want 4 CVE records, got %d", len(reference))
+				}
+				continue
+			}
+			if !reflect.DeepEqual(got, reference) {
+				t.Fatalf("order %d changed the snapshot:\n got %+v\nwant %+v", i, got, reference)
+			}
+		}
+	})
+
+	t.Run("directory feed", func(t *testing.T) {
+		type run struct {
+			associations []eusAssociation
+			skipped      int
+			coverage     []CSAFUnresolvedPlatform
+		}
+		readDir := func(files map[string][]byte) run {
+			dir := t.TempDir()
+			for name, data := range files {
+				writeFile(t, dir, name, string(data))
+			}
+			feed := NewCSAFDirFeed(dir)
+			var advs []advisory.Advisory
+			skipped, err := feed.Each(context.Background(), func(a advisory.Advisory) error {
+				advs = append(advs, a)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("Each: %v", err)
+			}
+			return run{associations: dedupAssociations(associationsOf(advs)), skipped: skipped, coverage: feed.Coverage().Unresolved}
+		}
+		reference := readDir(map[string][]byte{"a.json": baseOS, "b.json": appStream})
+		if len(reference.associations) != len(eusLabeledAssociations)+1 || reference.skipped != 0 {
+			t.Fatalf("reference run: %d associations, skipped %d", len(reference.associations), reference.skipped)
+		}
+		if !reflect.DeepEqual(reference.coverage, eusExpectedUnresolved) {
+			t.Fatalf("reference coverage:\n got %+v\nwant %+v", reference.coverage, eusExpectedUnresolved)
+		}
+		for name, files := range map[string]map[string][]byte{
+			"shuffled":   {"a.json": appStream, "b.json": baseOS},
+			"duplicated": {"a.json": baseOS, "b.json": appStream, "c.json": baseOS, "d.json": appStream},
+		} {
+			if got := readDir(files); !reflect.DeepEqual(got, reference) {
+				t.Errorf("%s replay differs:\n got %+v\nwant %+v", name, got, reference)
+			}
+		}
+	})
+}
+
+// TestCSAFDirFeedCoverageResetsBetweenRuns checks a second Each on the same feed reports only that run.
+func TestCSAFDirFeedCoverageResetsBetweenRuns(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.json", string(readFixture(t, eusBaseOSFixture)))
+	feed := NewCSAFDirFeed(dir)
+	for run := 0; run < 2; run++ {
+		if _, err := feed.Each(context.Background(), func(advisory.Advisory) error { return nil }); err != nil {
+			t.Fatalf("Each: %v", err)
+		}
+		if got := feed.Coverage().BindingCount(); got != 1 {
+			t.Fatalf("run %d: want 1 unresolved binding, got %d", run, got)
+		}
+	}
+}
+
+func TestRHELStreamFromCPE(t *testing.T) {
+	for _, tc := range []struct {
+		cpe, major, minor, stream string
+		ok                        bool
+	}{
+		{cpe: "cpe:/o:redhat:rhel_eus:9.4::baseos", major: "9", minor: "4", stream: "EUS", ok: true},
+		{cpe: "cpe:/a:redhat:rhel_eus:9.4::appstream", major: "9", minor: "4", stream: "EUS", ok: true},
+		{cpe: "cpe:2.3:o:redhat:rhel_aus:8.6:*:baseos:*:*:*:*:*", major: "8", minor: "6", stream: "AUS", ok: true},
+		{cpe: "cpe:/a:redhat:rhel_e4s:9.2::appstream", major: "9", minor: "2", stream: "E4S", ok: true},
+		{cpe: "cpe:/o:redhat:rhel_tus:8.8::baseos", major: "8", minor: "8", stream: "TUS", ok: true},
+		{cpe: "cpe:/o:redhat:rhel_eus_long_life:8.4::baseos", major: "8", minor: "4", stream: "EUS Long-Life", ok: true},
+		{cpe: "cpe:/o:redhat:rhel_eus:9::baseos", major: "9", stream: "EUS", ok: true},
+		{cpe: "cpe:/o:redhat:enterprise_linux:9::baseos"},
+		{cpe: "cpe:/o:redhat:rhel_els:7"},
+		{cpe: "cpe:/o:redhat:rhel_eus:*::baseos"},
+		{cpe: "cpe:/o:redhat:rhel_eus:9.x::baseos"},
+		{cpe: "cpe:/o:other:rhel_eus:9.4::baseos"},
+		{cpe: "not-a-cpe"},
+	} {
+		major, minor, stream, ok := rhelStreamFromCPE(tc.cpe)
+		if major != tc.major || minor != tc.minor || stream != tc.stream || ok != tc.ok {
+			t.Errorf("rhelStreamFromCPE(%q) = (%q,%q,%q,%v), want (%q,%q,%q,%v)", tc.cpe, major, minor, stream, ok, tc.major, tc.minor, tc.stream, tc.ok)
+		}
+	}
+}
+
+func TestRHELStreamEcosystem(t *testing.T) {
+	for _, tc := range []struct {
+		name, major, cpeMinor, productID, productName, want string
+		ok                                                  bool
+	}{
+		{name: "cpe and labels agree", major: "9", cpeMinor: "4", productID: "BaseOS-9.4.0.Z.EUS", productName: "Red Hat Enterprise Linux BaseOS EUS (v.9.4)", want: "Red Hat:9.4", ok: true},
+		{name: "labels supply the minor", major: "9", productID: "BaseOS-9.4.0.Z.EUS", productName: "Red Hat Enterprise Linux BaseOS EUS", want: "Red Hat:9.4", ok: true},
+		{name: "cpe alone", major: "8", cpeMinor: "6", productID: "BaseOS-AUS", productName: "RHEL AUS", want: "Red Hat:8.6", ok: true},
+		{name: "no minor anywhere", major: "9", productID: "BaseOS-EUS", productName: "Red Hat Enterprise Linux BaseOS EUS"},
+		{name: "cpe and id disagree", major: "9", cpeMinor: "4", productID: "BaseOS-9.2.0.Z.EUS", productName: "x"},
+		{name: "ambiguous name", major: "9", cpeMinor: "4", productID: "BaseOS-9.4.0.Z.EUS", productName: "EUS 9.4 and 9.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := rhelStreamEcosystem(tc.major, tc.cpeMinor, tc.productID, tc.productName)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("rhelStreamEcosystem = (%q,%v), want (%q,%v)", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestCSAFCoverageBounds checks the per-entry and entry caps are honoured and flagged.
+func TestCSAFCoverageBounds(t *testing.T) {
+	var coverage CSAFCoverage
+	for i := 0; i < maxCSAFCoverageBindingsPerKey+5; i++ {
+		coverage.record("P", "cpe:/o:redhat:rhel_eus:9::baseos", CSAFReasonStreamMinor, "binding-"+strconv.Itoa(i))
+	}
+	for i := 0; i < maxCSAFCoverageEntries+3; i++ {
+		coverage.record("Q"+strconv.Itoa(i), "", CSAFReasonUnsupportedPlatform, "b")
+	}
+	coverage.publish()
+	if len(coverage.Unresolved) != maxCSAFCoverageEntries {
+		t.Fatalf("want %d entries, got %d", maxCSAFCoverageEntries, len(coverage.Unresolved))
+	}
+	if coverage.OmittedEntries != 4 {
+		t.Errorf("want 4 omitted entries, got %d", coverage.OmittedEntries)
+	}
+	for _, entry := range coverage.Unresolved {
+		if entry.PlatformID == "P" && (!entry.AtBound || entry.Bindings != maxCSAFCoverageBindingsPerKey) {
+			t.Errorf("capped entry: %+v", entry)
+		}
+	}
+}
