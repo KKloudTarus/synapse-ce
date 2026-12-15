@@ -43,6 +43,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Recon results show the recorded HTTP status and certificate trust separately (#2024).** A
+  recon run's results were only lines in its live log, where an `httpx` result read `200 · Title`
+  and said nothing about the certificate. The new **Recorded results** panel and
+  `GET /api/v1/engagements/{id}/recon/runs/{rid}/results` re-read a succeeded run's sealed tool output
+  and return each URL's recorded status next to a certificate verdict of `verified`, `failed` or
+  `unchecked`, judged from the record alone. A `200` without certificate data stays `unchecked`, and
+  explicit `httpx` failure flags become `failed` with their codes. Historical runs gain the verdict
+  without re-running anything, and a run whose output cannot be read reports why.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

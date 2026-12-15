@@ -1174,6 +1174,7 @@ func (rt *Router) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/engagements/{id}/recon/runs", rt.authz(userdom.PermView, rt.withEngTenant(rt.listReconRuns)))
 	mux.HandleFunc("GET /api/v1/engagements/{id}/recon/runs/{rid}", rt.authz(userdom.PermView, rt.withEngTenant(rt.getReconRun)))
 	mux.HandleFunc("GET /api/v1/engagements/{id}/recon/runs/{rid}/logs", rt.authz(userdom.PermView, rt.withEngTenant(rt.streamReconLogs)))
+	mux.HandleFunc("GET /api/v1/engagements/{id}/recon/runs/{rid}/results", rt.authz(userdom.PermView, rt.withEngTenant(rt.getReconRunResults)))
 
 	// AI agent orchestration (only when wired via EnableAgent). decide = sign-off →
 	// PermReview (a machine role is granted nothing, so it cannot approve its own actions).
