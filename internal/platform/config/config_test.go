@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1443,45 +1444,65 @@ func TestTelemetryBatchRetentionDefaultAndBounds(t *testing.T) {
 	}
 }
 
-// TestTelemetryBatchRetentionRefusesMalformedValue covers the four startup inputs: unset and explicit
-// zero are accepted, a valid duration is used as given, and a value that is not a Go duration is refused
-// instead of silently falling back to the 30-day default. The error must not echo the value.
-func TestTelemetryBatchRetentionRefusesMalformedValue(t *testing.T) {
+// telemetryRetentionStartupErr runs the two checks synapse-worker's startup applies to
+// SYNAPSE_TELEMETRY_BATCH_RETENTION, in the worker's order: the shared syntax check first, then the
+// retention-specific zero and minimum bounds.
+func telemetryRetentionStartupErr(cfg Config) error {
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return err
+	}
+	return cfg.ValidateTelemetryBatchRetention()
+}
+
+// TestTelemetryBatchRetentionStartupValidation covers the startup inputs. Unset, empty and blank values
+// take the 30-day default. Surrounding whitespace is trimmed like every typed setting. Explicit zero turns
+// retention off. A value that is not a Go duration is refused as a malformed setting instead of silently
+// falling back to the default, and a short one is refused by the retention bound. No error echoes the value.
+func TestTelemetryBatchRetentionStartupValidation(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		value string
-		unset bool
-		want  time.Duration
-		ok    bool
+		name      string
+		value     string
+		unset     bool
+		want      time.Duration
+		ok        bool
+		malformed bool
 	}{
 		{name: "unset", unset: true, want: DefaultTelemetryBatchRetention, ok: true},
+		{name: "empty", value: "", want: DefaultTelemetryBatchRetention, ok: true},
+		{name: "blank", value: "   ", want: DefaultTelemetryBatchRetention, ok: true},
+		{name: "tab and newline", value: "\t\n", want: DefaultTelemetryBatchRetention, ok: true},
 		{name: "explicit zero", value: "0", want: 0, ok: true},
 		{name: "valid duration", value: "8760h", want: 365 * 24 * time.Hour, ok: true},
-		{name: "day unit", value: "365d", want: DefaultTelemetryBatchRetention, ok: false},
-		{name: "year unit", value: "1y", want: DefaultTelemetryBatchRetention, ok: false},
-		{name: "not a number", value: "forever-secret", want: DefaultTelemetryBatchRetention, ok: false},
+		{name: "padded duration", value: " 8760h ", want: 365 * 24 * time.Hour, ok: true},
+		{name: "padded zero", value: "\t0\n", want: 0, ok: true},
+		{name: "padded short duration", value: " 1h ", want: time.Hour, ok: false},
+		{name: "day unit", value: "365d", want: DefaultTelemetryBatchRetention, ok: false, malformed: true},
+		{name: "padded day unit", value: " 365d ", want: DefaultTelemetryBatchRetention, ok: false, malformed: true},
+		{name: "year unit", value: "1y", want: DefaultTelemetryBatchRetention, ok: false, malformed: true},
+		{name: "not a number", value: "forever-secret", want: DefaultTelemetryBatchRetention, ok: false, malformed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", tc.value)
 			if tc.unset {
-				t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", "")
 				if err := os.Unsetenv("SYNAPSE_TELEMETRY_BATCH_RETENTION"); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", tc.value)
 			}
 			cfg := Load()
 			if cfg.TelemetryBatchRetention != tc.want {
 				t.Fatalf("retention = %s, want %s", cfg.TelemetryBatchRetention, tc.want)
 			}
-			if cfg.TelemetryBatchRetentionMalformed == tc.ok {
-				t.Fatalf("malformed = %t, want %t", cfg.TelemetryBatchRetentionMalformed, !tc.ok)
-			}
-			err := cfg.ValidateTelemetryBatchRetention()
+			err := telemetryRetentionStartupErr(cfg)
 			if tc.ok != (err == nil) {
 				t.Fatalf("err = %v, want ok=%t", err, tc.ok)
 			}
-			if err != nil && tc.value != "" && strings.Contains(err.Error(), tc.value) {
+			if got := errors.Is(err, ErrMalformedSetting); got != tc.malformed {
+				t.Fatalf("malformed-setting error = %t (%v), want %t", got, err, tc.malformed)
+			}
+			if err != nil && !strings.Contains(err.Error(), "SYNAPSE_TELEMETRY_BATCH_RETENTION") {
+				t.Fatalf("error %q does not name the setting", err)
+			}
+			if trimmed := strings.TrimSpace(tc.value); err != nil && trimmed != "" && strings.Contains(err.Error(), trimmed) {
 				t.Fatalf("error %q repeats the configured value", err)
 			}
 		})

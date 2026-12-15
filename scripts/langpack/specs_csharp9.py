@@ -43,7 +43,7 @@ RULES = [
       re=r'SecurityMode\.None\b',
       nc='var b = new WSHttpBinding(SecurityMode.None);',
       c='var b = new WSHttpBinding(SecurityMode.Transport);'),
-    r(id="cs-wcf-exception-detail", type="vuln", qual="sec", sev="medium", cwe="CWE-209", owasp="A05:2021",
+    r(id="cs-wcf-exception-detail", type="vuln", qual="sec", sev="medium", cwe="CWE-209", owasp="A04:2021",
       title="WCF IncludeExceptionDetailInFaults enabled",
       desc="A service behavior sets IncludeExceptionDetailInFaults to true.",
       rationale="Returning exception details in faults leaks stack traces and internals to clients (CWE-209).",

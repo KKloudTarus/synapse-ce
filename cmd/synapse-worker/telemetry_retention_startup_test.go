@@ -7,10 +7,11 @@ import (
 )
 
 // TestMainRefusesInvalidTelemetryBatchRetentionBeforeAnyDependency pins the startup refusal for
-// SYNAPSE_TELEMETRY_BATCH_RETENTION: main validates the setting once, after the logger exists and before
-// it reaches the database, and exits non-zero on failure. A malformed value such as 365d therefore stops
-// the worker before any retention sweep can delete with the 30-day default. The config package covers the
-// unset, zero, valid and malformed inputs themselves.
+// SYNAPSE_TELEMETRY_BATCH_RETENTION. Load reads the setting through the shared typed reader, so main's
+// ValidateSettingSyntax refuses a malformed value such as 365d, and ValidateTelemetryBatchRetention then
+// applies the zero and minimum bounds. Both run after the logger exists and before the database, and both
+// exit non-zero, so no retention sweep can delete with the 30-day default. The config package covers the
+// unset, blank, padded, zero, valid and malformed inputs themselves.
 func TestMainRefusesInvalidTelemetryBatchRetentionBeforeAnyDependency(t *testing.T) {
 	source, err := os.ReadFile("main.go")
 	if err != nil {
@@ -27,6 +28,14 @@ func TestMainRefusesInvalidTelemetryBatchRetentionBeforeAnyDependency(t *testing
 	retention := strings.Index(src, "telemetryBatchRetentionTask(cfg,")
 	if logger < 0 || database < 0 || retention < 0 || !(logger < at && at < database && at < retention) {
 		t.Fatalf("order logger=%d check=%d database=%d retention=%d, want logger < check < database and check < retention", logger, at, database, retention)
+	}
+	const syntaxCheck = "if err := cfg.ValidateSettingSyntax(); err != nil {"
+	syntax := strings.Index(src, syntaxCheck)
+	if syntax < 0 || !(logger < syntax && syntax < at) {
+		t.Fatalf("order logger=%d syntax=%d check=%d, want logger < syntax < check", logger, syntax, at)
+	}
+	if !strings.Contains(src[syntax:syntax+200], "os.Exit(1)") {
+		t.Fatal("a malformed setting must stop startup with a non-zero exit")
 	}
 	if !strings.Contains(src[at:at+200], "os.Exit(1)") {
 		t.Fatal("an invalid telemetry batch retention must stop startup with a non-zero exit")
