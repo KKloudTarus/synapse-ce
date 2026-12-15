@@ -72,7 +72,7 @@ func (s interruptibleRunStore) SaveScanRun(ctx context.Context, run scanrun.Scan
 
 // An imported license job interrupted before or after its native seal must finish
 // through durable redelivery with one sealed run, one scan evidence link and one
-// terminal success (#1981).
+// terminal success.
 func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 	ctx, pool := setupScanRunTestDB(t)
 	for _, tc := range []struct {

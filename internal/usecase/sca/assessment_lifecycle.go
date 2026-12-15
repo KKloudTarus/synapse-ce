@@ -184,7 +184,7 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 var errSealedRunResumeRefused = errors.New("sealed imported license run does not match this delivery; start a new license scan")
 
 // resumeSealedAssessmentScanRun lets an imported-SBOM redelivery reuse the native run
-// an interrupted earlier delivery sealed under the same job ID (#1981). It returns
+// an interrupted earlier delivery sealed under the same job ID. It returns
 // false with no error when no run exists, so the caller persists one. A run that
 // exists is reused only when its tenant, assessment, lane identity, admitted digest
 // and stored hashes all agree with this delivery. Any disagreement fails closed:

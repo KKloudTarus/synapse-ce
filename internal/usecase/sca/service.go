@@ -2734,7 +2734,7 @@ const (
 )
 
 // strandedScanReason names the sweeper's failure. An imported SBOM job that already
-// sealed its native run gets the specific recovery action from the guide (#1981).
+// sealed its native run gets the specific recovery action from the guide.
 func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
 	if job.Kind != importedSBOMKind || s.runProvenance == nil {
 		return strandedScanReasonDefault
@@ -3336,7 +3336,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	runRequest := ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}
 	// A redelivery after an interruption can find the run this job already sealed.
 	// Reuse it only when it verifies against this delivery, then republish the
-	// idempotent steps below (#1981).
+	// idempotent steps below.
 	resumed, err := s.resumeSealedAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
