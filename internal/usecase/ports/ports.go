@@ -1617,6 +1617,7 @@ type AcquireRequest struct {
 	BaseRef                   string // optional validated Git comparison base ref
 	BaseCommit                string // optional immutable base commit from a previous analysis
 	RequireCodeQualityHistory bool   // optional hint to clone bounded history for code-quality behavioral hotspots
+	Platform                  string // image targets only: os/arch[/variant] such as "linux/arm64"; empty selects linux/amd64
 }
 
 // ProjectSourceSelection binds a local Project subtree to the server-owned

@@ -9,6 +9,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
+  The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
+  multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and
+  `--platform all` scans each runnable platform with its own report and gate (exit `3` if any platform could
+  not be scanned, else `1` if any failed the gate). A platform the index does not list is refused with the
+  list of platforms it does carry, and an explicit platform must match a single-platform image or archive.
+  When a tag is an index and only one platform was scanned, the result names the platforms left out in
+  `source_warnings` and in the new `image.index_digest` and `image.unscanned_platforms` fields, so a clean
+  `linux/amd64` result is not read as a clean image. BuildKit attestation manifests are not treated as
+  platforms. Each platform's pull keeps the registry allow-list, layer cap and workspace byte cap, and
+  platform names read from a registry are sanitized and listed at most 32 at a time.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun
