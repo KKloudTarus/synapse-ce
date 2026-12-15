@@ -2,8 +2,9 @@ import { act, render, screen, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
-import type { ReconRunResults } from '../../lib/types'
+import type { ReconResult, ReconRunResults } from '../../lib/types'
 import { ReconResults } from './ReconTab'
+import archive from './testdata/recon-archive-results.json'
 
 vi.mock('../../lib/api', () => ({
   api: { reconRunResults: vi.fn() },
@@ -50,6 +51,22 @@ describe('ReconResults', () => {
     const subdomain = within(row('api.example.com'))
     expect(subdomain.getByText('not recorded')).toBeInTheDocument()
     expect(subdomain.getByText('not applicable')).toBeInTheDocument()
+  })
+
+  // The same twelve records the Go read-back test compares after sealing, serialization and a
+  // service restart. Every row keeps its recorded status and stays unchecked.
+  it('renders every archived record with its recorded status and unchecked trust', async () => {
+    const records = archive as unknown as ReconResult[]
+    expect(records).toHaveLength(12)
+    vi.mocked(api.reconRunResults).mockResolvedValue({ runId: 'run-1', evidenceId: 'ev-1', available: true, results: records })
+    render(<ReconResults engagementId="eng-1" runId="run-1" />)
+    expect(await screen.findByText(records[0].value)).toBeInTheDocument()
+    for (const r of records) {
+      const cells = within(row(r.value))
+      expect(cells.getByText(String(r.httpStatus))).toBeInTheDocument()
+      expect(cells.getByText('unchecked')).toBeInTheDocument()
+      expect(cells.queryByText('verified')).not.toBeInTheDocument()
+    }
   })
 
   it('tells an absent observation apart from a run with no results', async () => {
