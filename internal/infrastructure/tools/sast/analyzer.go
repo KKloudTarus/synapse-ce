@@ -546,7 +546,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	droppedQuality := false
 	// Result accounting: how much of the retained input the rules evaluated, and how many matches were
 	// dropped. omitted is exact until a file is abandoned early or a line or statement limit is hit.
-	evaluated, fileLimitFiles, omitted := 0, 0, 0
+	evaluated, fileLimitFiles, stoppedFiles, omitted := 0, 0, 0, 0
 	omissionsExact := true
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -568,6 +568,9 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		evaluated++
 		if status.findingsTruncated {
 			fileLimitFiles++
+		}
+		if status.stoppedEarly {
+			stoppedFiles++
 		}
 		omitted += status.droppedQuality
 		// The VB contextual pass stops at the file's share without saying so, so a full VB file makes the
@@ -620,6 +623,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		EvaluatedFiles:    evaluated,
 		NotEvaluatedFiles: len(files) - evaluated,
 		FileLimitFiles:    fileLimitFiles,
+		StoppedEarlyFiles: stoppedFiles,
 		FindingLimit:      maxFindings,
 		OmittedFindings:   omitted,
 		OmissionsExact:    omissionsExact,

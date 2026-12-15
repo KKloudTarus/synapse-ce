@@ -14,12 +14,17 @@ import (
 // hold fewer than ResultLimit entries and still be incomplete, or exactly ResultLimit and be complete.
 // ResultsOmitted is exact only when OmissionsExact is true; otherwise it is a lower bound because the
 // rules stopped early on some input and the matches after that point were never counted.
+//
+// InputsAtInputLimit counts evaluated inputs where a per-input class share filled. Only
+// InputsStoppedEarly of them were abandoned; the rest dropped further matches of the full class and kept
+// being evaluated, which is why their omissions can still be exact.
 type ResultAccounting struct {
 	Engine             string `json:"engine"`
 	InputsRetained     int    `json:"inputs_retained"`
 	InputsEvaluated    int    `json:"inputs_evaluated"`
 	InputsNotEvaluated int    `json:"inputs_not_evaluated"`
 	InputsAtInputLimit int    `json:"inputs_at_input_limit"`
+	InputsStoppedEarly int    `json:"inputs_stopped_early"`
 	InputsUnscanned    int    `json:"inputs_unscanned"`
 	ResultsRetained    int    `json:"results_retained"`
 	ResultLimit        int    `json:"result_limit"`
@@ -39,6 +44,7 @@ func sastResultAccounting(report ports.SASTSourceReport, complete bool) ResultAc
 		InputsEvaluated:    report.EvaluatedFiles,
 		InputsNotEvaluated: report.NotEvaluatedFiles,
 		InputsAtInputLimit: report.FileLimitFiles,
+		InputsStoppedEarly: report.StoppedEarlyFiles,
 		InputsUnscanned:    report.UnscannedFiles,
 		ResultsRetained:    retained,
 		ResultLimit:        report.FindingLimit,
@@ -64,7 +70,8 @@ func (a ResultAccounting) Summary() string {
 	if !a.Complete {
 		status = "incomplete"
 	}
-	return fmt.Sprintf("results %s: %d retained (limit %d, %s), %s omitted; rules evaluated %d of %d retained file(s), %d not evaluated, %d stopped at the per-file share, %d not retained",
+	return fmt.Sprintf("results %s: %d retained (limit %d, %s), %s omitted; rules evaluated %d of %d retained file(s), %d not evaluated, %d filled a per-file class share (%d stopped early, %d kept evaluating), %d not retained",
 		status, a.ResultsRetained, a.ResultLimit, limit, omitted,
-		a.InputsEvaluated, a.InputsRetained, a.InputsNotEvaluated, a.InputsAtInputLimit, a.InputsUnscanned)
+		a.InputsEvaluated, a.InputsRetained, a.InputsNotEvaluated,
+		a.InputsAtInputLimit, a.InputsStoppedEarly, a.InputsAtInputLimit-a.InputsStoppedEarly, a.InputsUnscanned)
 }

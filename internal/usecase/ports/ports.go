@@ -2431,13 +2431,17 @@ type SASTSourceReport struct {
 	//
 	// RetainedFiles is the number of source units held for the rules. EvaluatedFiles is how many of them
 	// the rules ran over; NotEvaluatedFiles were retained but skipped once the whole-report limit was full.
-	// FileLimitFiles counts evaluated files whose per-file share was exhausted, which stops that file early.
+	// The per-file share is per finding class: a file keeps at most a fixed number of security findings and
+	// as many quality findings. FileLimitFiles counts evaluated files where either share filled. A full
+	// quality share drops later quality matches while the file keeps being evaluated; StoppedEarlyFiles
+	// counts the files whose security share filled, which abandons the file.
 	// OmittedFindings counts matches the analyzer found and dropped. It is exact only when OmissionsExact is
 	// true; otherwise rules stopped early somewhere and further matches were never counted.
 	RetainedFiles     int
 	EvaluatedFiles    int
 	NotEvaluatedFiles int
 	FileLimitFiles    int
+	StoppedEarlyFiles int
 	FindingLimit      int
 	OmittedFindings   int
 	OmissionsExact    bool

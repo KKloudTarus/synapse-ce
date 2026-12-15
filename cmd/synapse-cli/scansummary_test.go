@@ -149,6 +149,37 @@ func TestScanCompletionSummaryPrintsWarningsInFull(t *testing.T) {
 	}
 }
 
+// A complete static-analysis result that reached its limit carries no source warning, so the summary
+// must still name the reached limit and the zero omissions, labelled complete. An incomplete row is
+// already covered by its warning and gets no note.
+func TestScanCompletionSummaryNotesACompleteResultAtItsLimit(t *testing.T) {
+	outcomes := []scanrun.EngineOutcome{completed("inventory"), completed("sast")}
+	atLimit := scauc.ResultAccounting{Engine: "sast", InputsRetained: 10, InputsEvaluated: 10, ResultsRetained: 500,
+		ResultLimit: 500, ResultLimitReached: true, OmissionsExact: true, Complete: true}
+	res := &scauc.ScanResult{EngineOutcomes: outcomes, EngineCoverage: scanrun.ComputeEngineCoverage(outcomes),
+		ResultAccounting: []scauc.ResultAccounting{atLimit}}
+	var buf bytes.Buffer
+	writeScanCompletionSummary(&buf, res)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	want := "synapse-cli: note: static analysis results complete: 500 retained (limit 500, reached), 0 omitted; " +
+		"rules evaluated 10 of 10 retained file(s), 0 not evaluated, 0 filled a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained"
+	if !contains(lines, want) {
+		t.Fatalf("summary lacks the reached-limit note %q:\n%s", want, strings.Join(lines, "\n"))
+	}
+	if got := incompleteLines(lines); len(got) != 0 {
+		t.Fatalf("a complete result at its limit reported incomplete lines: %q", got)
+	}
+
+	for _, row := range []scauc.ResultAccounting{
+		{Engine: "sast", ResultsRetained: 12, ResultLimit: 500, Complete: true},
+		{Engine: "sast", ResultsRetained: 500, ResultLimit: 500, ResultLimitReached: true},
+	} {
+		if notes := resultLimitNotes(&scauc.ScanResult{ResultAccounting: []scauc.ResultAccounting{row}}); len(notes) != 0 {
+			t.Fatalf("row %+v got notes %q, want none", row, notes)
+		}
+	}
+}
+
 func contains(lines []string, want string) bool {
 	for _, line := range lines {
 		if line == want {

@@ -46,27 +46,43 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				FindingLimit: 500, OmissionsExact: true},
 			want: ResultAccounting{Engine: "sast", InputsRetained: 10, InputsEvaluated: 10, ResultsRetained: 500,
 				ResultLimit: 500, ResultLimitReached: true, OmissionsExact: true, Complete: true},
+			// No warning: a source warning would mark the run partial. The CLI prints the reached limit as a
+			// note from the accounting row.
 			wantCoverage: scanrun.CoverageComplete,
 		},
 		{
 			name: "over the limit",
 			report: ports.SASTSourceReport{Findings: sastFindings(500), Truncated: true, RetainedFiles: 15, EvaluatedFiles: 10,
-				NotEvaluatedFiles: 5, FileLimitFiles: 10, FindingLimit: 500, OmittedFindings: 250},
+				NotEvaluatedFiles: 5, FileLimitFiles: 10, StoppedEarlyFiles: 10, FindingLimit: 500, OmittedFindings: 250},
 			want: ResultAccounting{Engine: "sast", InputsRetained: 15, InputsEvaluated: 10, InputsNotEvaluated: 5,
-				InputsAtInputLimit: 10, ResultsRetained: 500, ResultLimit: 500, ResultLimitReached: true, ResultsOmitted: 250},
+				InputsAtInputLimit: 10, InputsStoppedEarly: 10, ResultsRetained: 500, ResultLimit: 500, ResultLimitReached: true,
+				ResultsOmitted: 250},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 500 retained (limit 500, reached), at least 250 omitted; " +
-				"rules evaluated 10 of 15 retained file(s), 5 not evaluated, 10 stopped at the per-file share, 0 not retained",
+				"rules evaluated 10 of 15 retained file(s), 5 not evaluated, 10 filled a per-file class share (10 stopped early, 0 kept evaluating), 0 not retained",
 		},
 		{
-			name: "under the limit but incomplete",
-			report: ports.SASTSourceReport{Findings: sastFindings(12), Truncated: true, RetainedFiles: 4, EvaluatedFiles: 4,
-				FileLimitFiles: 1, FindingLimit: 500, OmittedFindings: 3, OmissionsExact: true},
-			want: ResultAccounting{Engine: "sast", InputsRetained: 4, InputsEvaluated: 4, InputsAtInputLimit: 1,
-				ResultsRetained: 12, ResultLimit: 500, ResultsOmitted: 3, OmissionsExact: true},
+			// A file whose security share filled is abandoned, so its omissions are a lower bound.
+			name: "under the limit with a file stopped early",
+			report: ports.SASTSourceReport{Findings: sastFindings(50), Truncated: true, RetainedFiles: 1, EvaluatedFiles: 1,
+				FileLimitFiles: 1, StoppedEarlyFiles: 1, FindingLimit: 500},
+			want: ResultAccounting{Engine: "sast", InputsRetained: 1, InputsEvaluated: 1, InputsAtInputLimit: 1,
+				InputsStoppedEarly: 1, ResultsRetained: 50, ResultLimit: 500},
 			wantCoverage: scanrun.CoveragePartial,
-			wantSummary: "static analysis results incomplete: 12 retained (limit 500, within), 3 omitted; " +
-				"rules evaluated 4 of 4 retained file(s), 0 not evaluated, 1 stopped at the per-file share, 0 not retained",
+			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), at least 0 omitted; " +
+				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 filled a per-file class share (1 stopped early, 0 kept evaluating), 0 not retained",
+		},
+		{
+			// 57 quality results in one file: the quality share drops 7 and the file keeps being evaluated,
+			// so the omissions are exact and the line must not say the file stopped.
+			name: "quality share filled and evaluation continued",
+			report: ports.SASTSourceReport{Findings: sastFindings(50), Truncated: true, RetainedFiles: 1, EvaluatedFiles: 1,
+				FileLimitFiles: 1, FindingLimit: 500, OmittedFindings: 7, OmissionsExact: true},
+			want: ResultAccounting{Engine: "sast", InputsRetained: 1, InputsEvaluated: 1, InputsAtInputLimit: 1,
+				ResultsRetained: 50, ResultLimit: 500, ResultsOmitted: 7, OmissionsExact: true},
+			wantCoverage: scanrun.CoveragePartial,
+			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), 7 omitted; " +
+				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 filled a per-file class share (0 stopped early, 1 kept evaluating), 0 not retained",
 		},
 		{
 			name: "unreadable path without truncation",
@@ -76,7 +92,7 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				OmissionsExact: true},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 0 retained (limit 500, within), 0 omitted; " +
-				"rules evaluated 3 of 3 retained file(s), 0 not evaluated, 0 stopped at the per-file share, 0 not retained",
+				"rules evaluated 3 of 3 retained file(s), 0 not evaluated, 0 filled a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained",
 			wantPath: "locked.py",
 		},
 	}
@@ -130,7 +146,8 @@ func TestResultAccountingJSONFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, field := range []string{`"result_accounting":[{`, `"engine":"sast"`, `"inputs_retained":0`, `"inputs_evaluated":0`,
-		`"inputs_not_evaluated":0`, `"inputs_at_input_limit":0`, `"inputs_unscanned":0`, `"results_retained":0`,
+		`"inputs_not_evaluated":0`, `"inputs_at_input_limit":0`, `"inputs_stopped_early":0`, `"inputs_unscanned":0`,
+		`"results_retained":0`,
 		`"result_limit":500`, `"result_limit_reached":false`, `"results_omitted":0`, `"omissions_exact":false`, `"complete":false`} {
 		if !strings.Contains(string(raw), field) {
 			t.Fatalf("serialized result lacks %s: %s", field, raw)

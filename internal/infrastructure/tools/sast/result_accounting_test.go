@@ -32,8 +32,8 @@ func writeAccountingFixture(t *testing.T, dir string, files, securityLines, qual
 
 func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 	type want struct {
-		findings, retained, evaluated, notEvaluated, fileLimit, omitted int
-		exact, truncated                                                bool
+		findings, retained, evaluated, notEvaluated, fileLimit, stopped, omitted int
+		exact, truncated                                                         bool
 	}
 	cases := []struct {
 		name                     string
@@ -46,7 +46,9 @@ func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 		{name: "over the whole-report limit", files: maxFindings/maxFindingsPerFile + 1, security: maxFindingsPerFile,
 			want: want{findings: maxFindings, retained: 11, evaluated: 10, notEvaluated: 1, truncated: true}},
 		{name: "over the per-file security share", files: 1, security: maxFindingsPerFile + 10,
-			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, truncated: true}},
+			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, stopped: 1, truncated: true}},
+		// A full quality share drops the extra quality matches and the file keeps being evaluated, so it
+		// fills a share without stopping early.
 		{name: "quality over the per-file share is counted exactly", files: 1, quality: maxFindingsPerFile + 7,
 			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, omitted: 7, exact: true, truncated: true}},
 	}
@@ -60,7 +62,8 @@ func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 			}
 			got := want{
 				findings: len(first.Findings), retained: first.RetainedFiles, evaluated: first.EvaluatedFiles,
-				notEvaluated: first.NotEvaluatedFiles, fileLimit: first.FileLimitFiles, omitted: first.OmittedFindings,
+				notEvaluated: first.NotEvaluatedFiles, fileLimit: first.FileLimitFiles, stopped: first.StoppedEarlyFiles,
+				omitted: first.OmittedFindings,
 				exact: first.OmissionsExact, truncated: first.Truncated,
 			}
 			if got != tc.want {

@@ -4515,6 +4515,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				// The summary follows the accounting verdict, not Truncated alone: an unreadable path or an
 				// unscanned file makes the row incomplete too, and the JSON row and the human line must agree.
 				// The unreadable and unscanned warnings below still name the paths and the budget separately.
+				// A complete row that reached the limit gets no warning: any source warning marks the run
+				// partial, and that row is complete. The CLI prints its line as a note instead.
 				if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" && !result.ResultAccounting[n-1].Complete {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
 				}
