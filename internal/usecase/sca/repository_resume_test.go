@@ -18,7 +18,7 @@ import (
 )
 
 // repositoryScanFixture drives an async repository scan through the durable worker
-// with the same interruption hooks as the imported license fixture (#2117).
+// with the same interruption hooks as the imported license fixture.
 type repositoryScanFixture struct {
 	importedLicenseFixture
 	acquirer *fakeAcquirer

@@ -2770,13 +2770,13 @@ const (
 	// An imported license job whose deliveries kept failing after its native run was
 	// sealed. The run stays as recorded evidence; a new scan republishes the results.
 	strandedScanReasonSealedRun = "imported license publication was interrupted after its native run was sealed and did not resume; start a new license scan"
-	// Any other async scan whose deliveries kept failing after its native run was sealed (#2117).
+	// Any other async scan whose deliveries kept failing after its native run was sealed.
 	strandedScanReasonSealedScanRun = "scan publication was interrupted after its native run was sealed and did not resume; start a new scan"
 )
 
 // strandedScanReason names the sweeper's failure. A job that already sealed its native
-// run gets the specific recovery action from the guide: imported SBOM jobs (#1981) and
-// every other async scan (#2117).
+// run gets the specific recovery action from the guide: imported SBOM jobs and
+// every other async scan.
 func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
 	if s.runProvenance == nil {
 		return strandedScanReasonDefault
@@ -3381,7 +3381,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	runRequest := ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}
 	// A redelivery after an interruption can find the run this job already sealed.
 	// Reuse it only when it verifies against this delivery, then republish the
-	// idempotent steps below (#1981).
+	// idempotent steps below.
 	resumed, err := s.resumeSealedAssessmentScanRun(ctx, importedLicenseRecovery, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
@@ -5295,7 +5295,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	}
 	// An async redelivery after an interruption can find the run this job already
 	// sealed under its job ID. Reuse it only when it verifies against this delivery,
-	// then republish the steps below (#2117). A synchronous scan has no job ID and
+	// then republish the steps below. A synchronous scan has no job ID and
 	// always persists a fresh run.
 	resumed, err := s.resumeSealedAssessmentScanRun(ctx, scanPipelineRecovery, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {

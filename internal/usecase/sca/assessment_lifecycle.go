@@ -184,7 +184,7 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 var errSealedRunResumeRefused = errors.New("sealed imported license run does not match this delivery; start a new license scan")
 
 // errSealedScanRunResumeRefused is the same refusal for an async repository, image
-// or source scan (#2117). The operator starts a new scan.
+// or source scan. The operator starts a new scan.
 var errSealedScanRunResumeRefused = errors.New("sealed scan run does not match this delivery; start a new scan")
 
 // sealedRunRecovery names what a redelivery must prove beyond the shared checks, and
@@ -204,8 +204,8 @@ var (
 )
 
 // resumeSealedAssessmentScanRun lets a redelivery reuse the native run an interrupted
-// earlier delivery sealed under the same job ID: imported SBOM jobs (#1981) and the
-// async scan pipeline (#2117). It returns false with no error when no run exists, so
+// earlier delivery sealed under the same job ID: imported SBOM jobs and the
+// async scan pipeline. It returns false with no error when no run exists, so
 // the caller persists one. A run that exists is reused only when its tenant,
 // assessment, lane identity, admitted digest (when recovery requires one) and stored
 // hashes all agree with this delivery. Any disagreement fails closed: the existing

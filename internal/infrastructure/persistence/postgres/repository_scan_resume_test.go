@@ -21,7 +21,7 @@ import (
 // An async repository scan interrupted before or after its native run commits must
 // finish through durable redelivery with one sealed run, one scan evidence link and
 // one terminal success. The PostgreSQL store still rejects a second insert of the
-// same run ID, so the redelivery has to reuse the committed run (#2117).
+// same run ID, so the redelivery has to reuse the committed run.
 func TestPostgresRepositoryScanJobResumesAcrossNativeSeal(t *testing.T) {
 	ctx, pool := setupScanRunTestDB(t)
 	for _, tc := range []struct {
