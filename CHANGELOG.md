@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A failed evidence verification blocks reports at every record count (#1910).** The report and
+  document publication gates blocked a broken custody chain only when it held at least one record,
+  so a failed or missing verification over an empty ledger (for example a fully truncated chain)
+  could still publish PDF, HTML, DOCX and project documents. The stored verdict now decides alone:
+  an intact empty ledger still publishes, and a failed or absent verdict blocks every format before
+  any renderer runs. The PDF and document custody lines report such a ledger as broken, not as
+  "no evidence recorded".
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
