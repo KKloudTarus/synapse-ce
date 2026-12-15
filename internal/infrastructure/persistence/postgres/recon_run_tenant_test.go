@@ -11,6 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 )
 
 // TestReconRunStoreBindsEveryRecordToItsTenant: the recon run store reads and writes only inside
@@ -142,6 +143,14 @@ func TestReconRunStoreRefusesConcurrentFirstWriteFromAnotherEngagement(t *testin
 	}
 	engA := engagementFor("recon-race-history-a")
 	engB := engagementFor("recon-race-history-b")
+	// Activate notifications before either writer starts. Without the activation record the outbox
+	// writes nothing, so neither the zero count after the refused write nor the one after the owner's
+	// terminal save would prove anything.
+	eventRepo := NewNotificationRepository(pool)
+	eventRepo.SetEventProjector(notificationuc.NewEventBuilders())
+	if _, err := NewNotificationSource(pool, eventRepo, time.Minute).Poll(ctx, at, 100); err != nil {
+		t.Fatal(err)
+	}
 	store := NewReconRunStore(pool)
 	const runID = shared.ID("recon-race-run")
 
