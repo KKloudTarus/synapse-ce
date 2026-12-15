@@ -32,6 +32,11 @@ An unverified or unknown claim keeps its sealed proof and its judgment, so a ver
 later. It is not refuted. The `claims` entries carry identifiers and closed tokens only, never response
 content.
 
+The console matches a claim to its proof by the proof hash. It shows a proof as confirmed only when
+that hash is not blank, names a single proof (one check, version and endpoint), and carries one
+consistent `supported` claim. A blank hash, a hash two distinct proofs share, or claims that disagree
+leave the proof `unknown` and unconfirmed.
+
 ## Active checks
 
 The active suite is selected with the `active` object of the scan request. Each check replaces one

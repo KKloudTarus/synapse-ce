@@ -161,13 +161,19 @@ interface ClaimState {
   confirmed: boolean
 }
 
-// claimStates keys each claim by its nonempty proof hash. Claims that repeat a hash with a different
+// usableHash reports whether a stored proof hash can associate a claim with a proof. A missing,
+// empty or whitespace-only hash identifies nothing.
+function usableHash(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+// claimStates keys each claim by its usable proof hash. Claims that repeat a hash with a different
 // support or confirmation disagree, so that hash maps to null and no proof is confirmed through it.
 function claimStates(claims: any[]): Map<string, ClaimState | null> {
   const byHash = new Map<string, ClaimState | null>()
   for (const c of claims) {
     const key = c?.proof_hash
-    if (typeof key !== 'string' || key === '') continue
+    if (!usableHash(key)) continue
     const state: ClaimState = { support: claimSupport(c.support), confirmed: c.confirmed === true }
     if (!byHash.has(key)) {
       byHash.set(key, state)
@@ -179,29 +185,46 @@ function claimStates(claims: any[]): Map<string, ClaimState | null> {
   return byHash
 }
 
+// sharedHashes returns the usable hashes that more than one distinct proof carries. A proof's identity
+// is its check, version and endpoint; repeating one identical proof does not make its hash shared.
+// A claim keyed by a shared hash cannot say which proof it belongs to.
+function sharedHashes(proofs: DastProof[]): Set<string> {
+  const identities = new Map<string, string>()
+  const shared = new Set<string>()
+  for (const proof of proofs) {
+    if (!usableHash(proof.hash)) continue
+    const identity = JSON.stringify([proof.checkId, proof.version, proof.normalizedEndpoint])
+    const seen = identities.get(proof.hash)
+    if (seen === undefined) identities.set(proof.hash, identity)
+    else if (seen !== identity) shared.add(proof.hash)
+  }
+  return shared
+}
+
 function mapProofs(raw: any): DastProof[] {
-  const proofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
+  const rawProofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
   // A server that predates claim eligibility sends no claims; leave support unset rather than guess.
   const claims: any[] | null = Array.isArray(raw?.claims) ? raw.claims : null
-  const byHash = claimStates(claims ?? [])
-  return proofs.map((p: any) => {
-    const proof: DastProof = {
-      checkId: p?.check_id ?? '',
-      version: proofVersion(p?.version),
-      normalizedEndpoint: p?.normalized_endpoint ?? '',
-      hash: typeof p?.hash === 'string' ? p.hash : '',
-    }
-    if (claims) {
-      // Only a nonempty hash with one consistent claim can confirm a proof. A missing hash or claims
-      // that disagree leave the proof unknown and unconfirmed. A claim is confirmed only when its
-      // support is supported: an unverified or unknown claim stays unconfirmed even if its stored
-      // flag says true, because the flag alone cannot outrank the support it contradicts.
-      const claim = proof.hash === '' ? undefined : byHash.get(proof.hash)
-      proof.support = claim ? claim.support : 'unknown'
-      proof.confirmed = claim ? claim.confirmed && claim.support === 'supported' : false
-    }
-    return proof
-  })
+  const proofs: DastProof[] = rawProofs.map((p: any) => ({
+    checkId: p?.check_id ?? '',
+    version: proofVersion(p?.version),
+    normalizedEndpoint: p?.normalized_endpoint ?? '',
+    hash: typeof p?.hash === 'string' ? p.hash : '',
+  }))
+  if (!claims) return proofs
+  const byHash = claimStates(claims)
+  const shared = sharedHashes(proofs)
+  for (const proof of proofs) {
+    // Only a usable hash that names one proof, with one consistent claim, can confirm a proof. A
+    // missing or blank hash, a hash two distinct proofs share, or claims that disagree leave the
+    // proof unknown and unconfirmed. A claim is confirmed only when its support is supported: an
+    // unverified or unknown claim stays unconfirmed even if its stored flag says true, because the
+    // flag alone cannot outrank the support it contradicts.
+    const claim = usableHash(proof.hash) && !shared.has(proof.hash) ? byHash.get(proof.hash) : undefined
+    proof.support = claim ? claim.support : 'unknown'
+    proof.confirmed = claim ? claim.confirmed && claim.support === 'supported' : false
+  }
+  return proofs
 }
 
 function scanBody(input: DastScanInput) {
