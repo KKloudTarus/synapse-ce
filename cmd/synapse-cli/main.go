@@ -1746,8 +1746,16 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// single-tenant dogfood path, so bind the default tenant, same as the other CLI commands.
 	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
 	cfg := config.Load()
+	// A malformed typed setting and an out-of-range finding budget are invalid invocations (exit 2).
+	// Check both before the database, network or target is touched, so a failure there cannot turn a
+	// misconfiguration into exit 3. Image mode skips source SAST, so the budget does not apply to it.
 	if err := cfg.ValidateSettingSyntax(); err != nil {
 		return usageFailed("%v", err)
+	}
+	if cfg.SASTEnabled && !image {
+		if err := cfg.ValidateSASTFindingBudget(); err != nil {
+			return usageFailed("%v", err)
+		}
 	}
 	if verifySecrets { // --verify-secrets opts this run into active secret verification (default-off)
 		cfg.SecretVerifyEnabled = true

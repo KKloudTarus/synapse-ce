@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
 // newCodeBacklogRepo commits a file whose weak-hash calls fill the static analyzer's per-file finding share,
@@ -297,5 +300,22 @@ func TestInvalidFindingBudgetIsUsageBeforeTheTarget(t *testing.T) {
 				t.Fatalf("%s err=%v (exit %d), want usage exit %d about the budget", name, err, exitCodeFor(err), exitUsage)
 			}
 		})
+	}
+}
+
+// TestScanRejectsAnInvalidFindingBudgetBeforeSetup: scan checks the finding budget at startup, before it
+// connects to the configured database or reads the target. The DSN points at a closed local port, so a
+// budget checked after the database connection would surface as that runtime failure (exit 3).
+func TestScanRejectsAnInvalidFindingBudgetBeforeSetup(t *testing.T) {
+	t.Setenv("SYNAPSE_SAST_ENABLED", "true")
+	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", "-1")
+	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
+	t.Setenv("SYNAPSE_DB_DSN", "postgres://synapse@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	_, err := captureStdout(t, func() error {
+		return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, true, false, false, "", false, false, false, false, pushTarget{})
+	})
+	if err == nil || exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), "SYNAPSE_SAST_MAX_FINDINGS") {
+		t.Fatalf("scan err=%v (exit %d), want usage exit %d about the finding budget", err, exitCodeFor(err), exitUsage)
 	}
 }
