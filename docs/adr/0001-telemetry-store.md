@@ -61,11 +61,11 @@ These semantics describe the code path the tests exercise. They apply to `teleme
 `RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs five
 statements in one transaction scoped to the caller's tenant:
 
-1. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
-   The count is reported as `warm_downsampled`. The same statement writes one `telemetry_losses` row with
-   disposition `sampled` per batch it thinned (below).
-2. **Mark:** set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`.
-   This count is not reported.
+1. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`,
+   except rows of an exempt class (below). The count is reported as `warm_downsampled`. The same statement
+   writes one `telemetry_losses` row with disposition `sampled` per batch it thinned (below).
+2. **Mark:** set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`,
+   except on rows of an exempt class, which keep theirs. This count is not reported.
 3. **Carry:** for each batch with rows about to expire and no `sampled` loss yet, add the expiring warm
    survivors, and any count those rows already carry, to `carried_kept` on the batch's oldest remaining
    row. A batch with no remaining row keeps the count in `telemetry_expired_survivors`. Either way that
@@ -82,10 +82,18 @@ statements in one transaction scoped to the caller's tenant:
    later delivery's events are thinned, and the table holds at most one row per batch that expired within
    the last warm period.
 
+**Exempt classes.** The `privilege` and `file` classes are never down-sampled. They are the classes
+`telemetry.MustNotShed` protects, the same set the ingest path refuses to sample or truncate. Both
+stores take the set from that function: the in-memory store calls it per row, and Postgres receives
+`telemetry.MustNotShedClasses()` as a `text[]` parameter. Rows of these classes move to the warm tier at
+full fidelity with `sample_rate` unchanged and no `sampled` loss, so a hunt over them stays complete when
+nothing else is missing. They still expire at `warmCut`. The `process` and `network` classes are
+down-sampled.
+
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
-positions 0, 2, 4 and so on of each batch. A batch of one event keeps that event; it is not a 1-in-2 sample
-of a host's events overall. Running the sweep again with the same `now` changes nothing.
+positions 0, 2, 4 and so on of each batch of a non-exempt class. A batch of one event keeps that event; it
+is not a 1-in-2 sample of a host's events overall. Running the sweep again with the same `now` changes nothing.
 
 A probe with `hot = 7d`, `warm = 30d` and seven batches of four events gave these results:
 
