@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **CloudFormation IAM wildcard check reads single-object `Statement` blocks (#1851).**
+  `cloudformation-iam-wildcard` iterated `Statement` only as a list, so an `AWS::IAM::Policy`,
+  `AWS::IAM::ManagedPolicy` or `AWS::IAM::Role` inline policy written as `Statement: { ... }` (valid
+  IAM grammar) was never checked, and a wildcard Allow passed a `--fail-on medium` gate. Both forms
+  now produce the same medium finding in YAML and JSON templates; `AssumeRolePolicyDocument` stays
+  excluded.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
