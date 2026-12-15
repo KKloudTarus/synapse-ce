@@ -377,17 +377,36 @@ export function ReconResults({ engagementId, runId }: { engagementId: string; ru
     () => Promise.all([api.reconRunResults(engagementId, runId)]),
     { deps: [engagementId, runId] },
   )
-  const res = data?.[0]
+  // The fetch hook clears the previous answer in an effect after commit, so the first render after
+  // a switch still holds the previous record's result or error. Remember what was in hand when the
+  // record changed and withhold it until the new request has started.
+  const requestKey = `${engagementId}\u0000${runId}`
+  const [shownKey, setShownKey] = useState(requestKey)
+  const [held, setHeld] = useState<{ data: typeof data; error: typeof error } | null>(null)
+  if (shownKey !== requestKey) {
+    setShownKey(requestKey)
+    setHeld({ data, error })
+  } else if (held && loading) {
+    setHeld(null)
+  }
+  const switching = held !== null
+  const current = switching ? undefined : data?.[0]
+  const currentError = switching ? null : error
+  // An answer that names another run is not this record's result, whatever arrived last.
+  const res = current && current.runId === runId ? current : undefined
+  const mismatched = current !== undefined && res === undefined
   return (
     <Card title="Recorded results" bodyClass="p-0">
-      {loading ? (
+      {loading || switching ? (
         <div className="p-4">
           <Spinner label="Reading sealed output…" />
         </div>
-      ) : error ? (
+      ) : currentError ? (
         <div className="p-4">
-          <ErrorState message={error} />
+          <ErrorState message={currentError} />
         </div>
+      ) : mismatched ? (
+        <p className="px-4 py-3 text-sm text-tertiary">The server answered for a different run, so no results are shown for this one.</p>
       ) : !res ? null : !res.available ? (
         <p className="px-4 py-3 text-sm text-tertiary">
           {res.reason ? RESULTS_UNAVAILABLE_TEXT[res.reason] : 'No recorded results could be read for this run.'}

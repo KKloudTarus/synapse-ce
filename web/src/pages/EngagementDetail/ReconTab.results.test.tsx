@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { ReconRunResults } from '../../lib/types'
@@ -66,5 +67,75 @@ describe('ReconResults', () => {
     vi.mocked(api.reconRunResults).mockRejectedValue(new Error('results HTTP 500'))
     render(<ReconResults engagementId="eng-1" runId="run-1" />)
     expect(await screen.findByText(/results HTTP 500/)).toBeInTheDocument()
+  })
+
+  it('withholds the previous record on the first commit after a switch, without unmounting', async () => {
+    const other: ReconRunResults = {
+      runId: 'run-2',
+      available: true,
+      results: [{ kind: 'subdomain', value: 'b.example.com', detail: '' }],
+    }
+    let resolveB: (value: ReconRunResults) => void = () => {}
+    vi.mocked(api.reconRunResults).mockImplementation((_eng, runId) =>
+      runId === 'run-1'
+        ? Promise.resolve(recorded)
+        : new Promise<ReconRunResults>((resolve) => {
+            resolveB = resolve
+          }),
+    )
+    // A sibling after ReconResults records the document on every commit, before passive effects run.
+    const commits: string[] = []
+    function Probe({ runId }: { runId: string }) {
+      useLayoutEffect(() => {
+        commits.push(`${runId}|${document.body.textContent ?? ''}`)
+      })
+      return null
+    }
+    function View({ runId }: { runId: string }) {
+      return (
+        <>
+          <ReconResults engagementId="eng-1" runId={runId} />
+          <Probe runId={runId} />
+        </>
+      )
+    }
+    const { rerender } = render(<View runId="run-1" />)
+    expect(await screen.findByText('https://www.example.com')).toBeInTheDocument()
+
+    commits.length = 0
+    rerender(<View runId="run-2" />)
+    const firstB = commits.find((c) => c.startsWith('run-2|'))
+    expect(firstB).toBeDefined()
+    expect(firstB).not.toContain('https://www.example.com')
+    expect(screen.queryByText('https://www.example.com')).not.toBeInTheDocument()
+    expect(screen.getByText(/Reading sealed output/)).toBeInTheDocument()
+
+    await act(async () => resolveB(other))
+    expect(await screen.findByText('b.example.com')).toBeInTheDocument()
+    expect(screen.queryByText('https://www.example.com')).not.toBeInTheDocument()
+  })
+
+  it('withholds a previous error after a switch', async () => {
+    let resolveB: (value: ReconRunResults) => void = () => {}
+    vi.mocked(api.reconRunResults).mockImplementation((_eng, runId) =>
+      runId === 'run-1'
+        ? Promise.reject(new Error('results HTTP 500'))
+        : new Promise<ReconRunResults>((resolve) => {
+            resolveB = resolve
+          }),
+    )
+    const { rerender } = render(<ReconResults engagementId="eng-1" runId="run-1" />)
+    expect(await screen.findByText(/results HTTP 500/)).toBeInTheDocument()
+    rerender(<ReconResults engagementId="eng-1" runId="run-2" />)
+    expect(screen.queryByText(/results HTTP 500/)).not.toBeInTheDocument()
+    await act(async () => resolveB({ runId: 'run-2', available: true, results: [] }))
+    expect(await screen.findByText(/holds no in-scope results/i)).toBeInTheDocument()
+  })
+
+  it('does not show a response that names another run', async () => {
+    vi.mocked(api.reconRunResults).mockResolvedValue(recorded)
+    render(<ReconResults engagementId="eng-1" runId="run-2" />)
+    expect(await screen.findByText(/answered for a different run/i)).toBeInTheDocument()
+    expect(screen.queryByText('https://www.example.com')).not.toBeInTheDocument()
   })
 })
