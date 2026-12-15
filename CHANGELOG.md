@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
+  #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
+  `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
+  identifiers ending in `u` before a quote. The skip now lives in the spec. A new test regenerates
+  both language-pack files with `genrules.py --out-dir` and fails when the committed Go differs.
+
 - **A failed evidence verification blocks reports at every record count (#1910).** The report and
   document publication gates blocked a broken custody chain only when it held at least one record,
   so a failed or missing verification over an empty ledger (for example a fully truncated chain)
