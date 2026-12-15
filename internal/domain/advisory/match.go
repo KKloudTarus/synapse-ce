@@ -309,7 +309,11 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 			}
 		}
 		if cmp < 0 {
-			break // all remaining boundaries are above the version
+			// This bound is above the version. A later bound can still be unresolved at the same public
+			// version (an opening that names another build tag), and that opening counts as reached, so
+			// the walk continues instead of stopping here. Resolved relations follow the sort order, so a
+			// later resolved bound is above the version too and changes nothing.
+			continue
 		}
 		switch b.kind {
 		case 0: // introduced: affected from here on (until a close)

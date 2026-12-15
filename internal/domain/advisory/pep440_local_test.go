@@ -145,6 +145,48 @@ func TestPEP440PublicRelationsUnchanged(t *testing.T) {
 	}
 }
 
+// TestPEP440LocalMultiIntervalMatchesSeparateRanges checks that one range holding several intervals gives the
+// same verdict as the same intervals in separate ranges. A resolved bound above the version must not end the
+// walk before a later opening that is unresolved at the same public version.
+func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
+	cases := []struct {
+		name      string
+		version   string
+		intervals [][]Event
+		affected  bool
+	}{
+		{"later unresolved opening after a resolved interval above the version", "1.0+a.1",
+			[][]Event{{{Introduced: "1.0+a.2"}, {Fixed: "1.0+a.3"}}, {{Introduced: "1.0+b"}, {Fixed: "2.0"}}}, true},
+		{"later unresolved opening after a resolved last_affected above the version", "1.0+a.1",
+			[][]Event{{{Introduced: "1.0+a.2"}, {LastAffected: "1.0+a.3"}}, {{Introduced: "1.0+b"}, {Fixed: "2.0"}}}, true},
+		{"resolved intervals on both sides of the version stay clear", "1.0+a.2",
+			[][]Event{{{Introduced: "1.0+a.0"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+a.3"}, {Fixed: "2.0"}}}, false},
+		{"version inside the first resolved interval stays affected", "1.0+a.2",
+			[][]Event{{{Introduced: "1.0+a.1"}, {Fixed: "1.0+a.3"}}, {{Introduced: "1.1"}, {Fixed: "2.0"}}}, true},
+		{"public intervals are unchanged", "1.5",
+			[][]Event{{{Introduced: "1.0"}, {Fixed: "1.2"}}, {{Introduced: "1.4"}, {Fixed: "2.0"}}}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var separate []Range
+			var combined []Event
+			for _, events := range c.intervals {
+				separate = append(separate, Range{Type: "ECOSYSTEM", Events: events})
+				combined = append(combined, events...)
+			}
+			joined := []Range{{Type: "ECOSYSTEM", Events: combined}}
+			gotSeparate := Affected("PyPI", c.version, separate, nil)
+			gotCombined := Affected("PyPI", c.version, joined, nil)
+			if gotSeparate != c.affected || gotCombined != c.affected {
+				t.Errorf("Affected separate = %v, combined = %v, want %v for both", gotSeparate, gotCombined, c.affected)
+			}
+			if a, b := RangesEvaluable("PyPI", c.version, separate), RangesEvaluable("PyPI", c.version, joined); a != b {
+				t.Errorf("RangesEvaluable separate = %v, combined = %v, want equal", a, b)
+			}
+		})
+	}
+}
+
 func TestSplitLocal(t *testing.T) {
 	got := splitLocal("Ubuntu-1_2.B")
 	want := []string{"ubuntu", "1", "2", "b"}
