@@ -183,13 +183,34 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 // with this reason; the operator starts a new license scan.
 var errSealedRunResumeRefused = errors.New("sealed imported license run does not match this delivery; start a new license scan")
 
-// resumeSealedAssessmentScanRun lets an imported-SBOM redelivery reuse the native run
-// an interrupted earlier delivery sealed under the same job ID (#1981). It returns
-// false with no error when no run exists, so the caller persists one. A run that
-// exists is reused only when its tenant, assessment, lane identity, admitted digest
-// and stored hashes all agree with this delivery. Any disagreement fails closed:
-// the existing row alone never proves the earlier delivery published this result.
-func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
+// errSealedScanRunResumeRefused is the same refusal for an async repository, image
+// or source scan (#2117). The operator starts a new scan.
+var errSealedScanRunResumeRefused = errors.New("sealed scan run does not match this delivery; start a new scan")
+
+// sealedRunRecovery names what a redelivery must prove beyond the shared checks, and
+// the refusal the operator sees when it cannot.
+type sealedRunRecovery struct {
+	// requireDigest refuses a delivery without an admitted source digest. Imported
+	// SBOM jobs always carry one; repository scans take their revision from the commit.
+	requireDigest bool
+	// target names what the lane target must match, for the refusal reason.
+	target  string
+	refused error
+}
+
+var (
+	importedLicenseRecovery = sealedRunRecovery{requireDigest: true, target: "the admitted SBOM", refused: errSealedRunResumeRefused}
+	scanPipelineRecovery    = sealedRunRecovery{target: "this delivery's target", refused: errSealedScanRunResumeRefused}
+)
+
+// resumeSealedAssessmentScanRun lets a redelivery reuse the native run an interrupted
+// earlier delivery sealed under the same job ID: imported SBOM jobs (#1981) and the
+// async scan pipeline (#2117). It returns false with no error when no run exists, so
+// the caller persists one. A run that exists is reused only when its tenant,
+// assessment, lane identity, admitted digest (when recovery requires one) and stored
+// hashes all agree with this delivery. Any disagreement fails closed: the existing
+// row alone never proves the earlier delivery published this result.
+func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, recovery sealedRunRecovery, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
 	if s.runs == nil || s.runProvenance == nil || result == nil || runID.IsZero() {
 		return false, nil
 	}
@@ -209,9 +230,9 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		return false, fmt.Errorf("load sealed scan run for resume: %w", err)
 	}
 	refuse := func(reason string) (bool, error) {
-		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, errSealedRunResumeRefused)
+		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, recovery.refused)
 	}
-	if strings.TrimSpace(sourceDigest) == "" {
+	if recovery.requireDigest && strings.TrimSpace(sourceDigest) == "" {
 		return refuse("the delivery has no admitted SBOM digest")
 	}
 	if existing.TenantID != tenantID || existing.EngagementID != engagementID || existing.ID != runID.String() {
@@ -279,7 +300,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 			return refuse("a lane does not reference the stored evidence")
 		}
 		if lane.Target != expected.Target {
-			return refuse("a lane target differs from the admitted SBOM")
+			return refuse("a lane target differs from " + recovery.target)
 		}
 		if lane.LaneKey == producer && lane.Producer == producer {
 			primary = true

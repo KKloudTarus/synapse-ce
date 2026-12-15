@@ -447,7 +447,7 @@ func TestImportedLicenseResumeFailsClosedOnDeliveryIdentity(t *testing.T) {
 		f := newImportedLicenseFixture(t)
 		job := f.start(t)
 		f.deliver(t, job.ID, delivery{interrupt: true})
-		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, f.eng.ID, shared.ID(job.ID), time.Unix(300, 0), ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: ScanModeLicenses}, "")
+		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, importedLicenseRecovery, f.eng.ID, shared.ID(job.ID), time.Unix(300, 0), ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: ScanModeLicenses}, "")
 		if resumed || !errors.Is(err, errSealedRunResumeRefused) || !errors.Is(err, shared.ErrConflict) || !strings.Contains(err.Error(), "no admitted SBOM digest") {
 			t.Fatalf("resume without digest = %v, %v; want refusal", resumed, err)
 		}

@@ -2731,19 +2731,25 @@ const (
 	// An imported license job whose deliveries kept failing after its native run was
 	// sealed. The run stays as recorded evidence; a new scan republishes the results.
 	strandedScanReasonSealedRun = "imported license publication was interrupted after its native run was sealed and did not resume; start a new license scan"
+	// Any other async scan whose deliveries kept failing after its native run was sealed (#2117).
+	strandedScanReasonSealedScanRun = "scan publication was interrupted after its native run was sealed and did not resume; start a new scan"
 )
 
-// strandedScanReason names the sweeper's failure. An imported SBOM job that already
-// sealed its native run gets the specific recovery action from the guide (#1981).
+// strandedScanReason names the sweeper's failure. A job that already sealed its native
+// run gets the specific recovery action from the guide: imported SBOM jobs (#1981) and
+// every other async scan (#2117).
 func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
-	if job.Kind != importedSBOMKind || s.runProvenance == nil {
+	if s.runProvenance == nil {
 		return strandedScanReasonDefault
 	}
 	run, err := s.runProvenance.GetScanRun(ctx, tenantID, job.ID)
 	if err != nil || run.EngagementID.String() != job.EngagementID || !run.IsSealed() {
 		return strandedScanReasonDefault
 	}
-	return strandedScanReasonSealedRun
+	if job.Kind == importedSBOMKind {
+		return strandedScanReasonSealedRun
+	}
+	return strandedScanReasonSealedScanRun
 }
 
 // LatestJob returns the engagement's most recent scan job (for the status poll).
@@ -3337,7 +3343,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	// A redelivery after an interruption can find the run this job already sealed.
 	// Reuse it only when it verifies against this delivery, then republish the
 	// idempotent steps below (#1981).
-	resumed, err := s.resumeSealedAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, importedLicenseRecovery, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
 	}
@@ -5248,9 +5254,25 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if err != nil {
 		return nil, err
 	}
-	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, "")
+	// An async redelivery after an interruption can find the run this job already
+	// sealed under its job ID. Reuse it only when it verifies against this delivery,
+	// then republish the steps below (#2117). A synchronous scan has no job ID and
+	// always persists a fresh run.
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, scanPipelineRecovery, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {
 		return nil, err
+	}
+	if resumed && s.scans != nil && snap.InventoryAdmission.Generation <= 0 {
+		// SaveScan replays the first delivery's SBOM snapshot by the generation
+		// StartScan admitted and the payload carries. Without one it admits a fresh
+		// generation and writes a second snapshot, so such a payload cannot resume.
+		return nil, fmt.Errorf("%w: run %s: the delivery has no admitted inventory generation: %w", shared.ErrConflict, evidenceID, scanPipelineRecovery.refused)
+	}
+	assessmentRunID := evidenceID
+	if !resumed {
+		if assessmentRunID, err = s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, ""); err != nil {
+			return nil, err
+		}
 	}
 
 	ctx = s.ownershipFindingContext(ctx, ownershipSource, ws.Dir, result)
@@ -5302,8 +5324,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	}
 	// Cache the full result so the UI can re-display it after a reload (best-effort;
-	// a cache-write failure must not fail an otherwise-successful scan).
-	if s.results != nil {
+	// a cache-write failure must not fail an otherwise-successful scan). A resumed
+	// delivery never replaces a result from a scan that started after it.
+	if s.results != nil && (!resumed || s.isLatestScanJob(ctx, engagementID, evidenceID.String())) {
 		if data, mErr := json.Marshal(result); mErr == nil {
 			_ = s.results.SaveResult(ctx, engagementID, data)
 		}
