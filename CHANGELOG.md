@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A recon run with no in-scope results says why the count is empty.** A succeeded run stored only the
+  in-scope result count, so the Recon tab showed "0 in-scope" whether the tool reported nothing or every result
+  it reported was out of scope and dropped. Runs now also store how many results the tool reported before the
+  scope filter (migration 0291, `observed_count`), and the runs list names the state: no results reported, all
+  results out of scope, or results with the number dropped. Runs stored before this change carry no such
+  count and are labelled "outcome not recorded" instead of being read as empty. A failed run shows its stage
+  and a one-line reason. The list reads saved records only and starts no work.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

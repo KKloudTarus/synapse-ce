@@ -16,7 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-const reconRunCols = `id, engagement_id, tool, target, status, stage, error, result_count, evidence_id, started_at, finished_at, containment`
+const reconRunCols = `id, engagement_id, tool, target, status, stage, error, result_count, evidence_id, started_at, finished_at, containment, observed_count`
 
 // ReconRunStore persists recon-run records.
 type ReconRunStore struct{ pool *pgxpool.Pool }
@@ -36,6 +36,9 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 	}
 	if run.Status.Terminal() && run.FinishedAt == nil {
 		return fmt.Errorf("%w: terminal recon run requires finished_at", shared.ErrValidation)
+	}
+	if !run.ValidOutcomeCounts() {
+		return fmt.Errorf("%w: inconsistent recon run result counts", shared.ErrValidation)
 	}
 	tenantID, ok := shared.TenantFrom(ctx)
 	if !ok {
@@ -59,14 +62,14 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 		}
 		_, err = tx.Exec(ctx,
 			`INSERT INTO recon_runs (`+reconRunCols+`)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		 ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, stage=EXCLUDED.stage,
 		     error=EXCLUDED.error, result_count=EXCLUDED.result_count,
 		     evidence_id=EXCLUDED.evidence_id, finished_at=EXCLUDED.finished_at,
-		     containment=EXCLUDED.containment
+		     containment=EXCLUDED.containment, observed_count=EXCLUDED.observed_count
 		 WHERE recon_runs.status NOT IN ('succeeded','failed')`,
 			run.ID.String(), run.EngagementID.String(), run.Tool, run.Target, string(run.Status),
-			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment)
+			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment, run.ObservedCount)
 		if err != nil {
 			return err
 		}
@@ -134,7 +137,7 @@ func (r *ReconRunStore) ListStaleRunning(ctx context.Context, olderThan time.Tim
 	for _, tenantID := range tenants {
 		err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx,
-				`SELECT r.id, r.engagement_id, r.tool, r.target, r.status, r.stage, r.error, r.result_count, r.evidence_id, r.started_at, r.finished_at, r.containment
+				`SELECT r.id, r.engagement_id, r.tool, r.target, r.status, r.stage, r.error, r.result_count, r.evidence_id, r.started_at, r.finished_at, r.containment, r.observed_count
 				 FROM recon_runs r
 				 JOIN engagements e ON e.id = r.engagement_id AND e.tenant_id = $3
 				 WHERE r.status = 'running' AND r.started_at < $1
@@ -177,8 +180,9 @@ func scanReconRun(row rowScanner) (recon.Run, error) {
 		evID       string
 		status     string
 		finishedAt *time.Time
+		observed   *int32
 	)
-	if err := row.Scan(&id, &eng, &run.Tool, &run.Target, &status, &run.Stage, &run.Error, &run.ResultCount, &evID, &run.StartedAt, &finishedAt, &run.Containment); err != nil {
+	if err := row.Scan(&id, &eng, &run.Tool, &run.Target, &status, &run.Stage, &run.Error, &run.ResultCount, &evID, &run.StartedAt, &finishedAt, &run.Containment, &observed); err != nil {
 		return recon.Run{}, err
 	}
 	run.ID = shared.ID(id)
@@ -186,5 +190,9 @@ func scanReconRun(row rowScanner) (recon.Run, error) {
 	run.EvidenceID = shared.ID(evID)
 	run.Status = recon.Status(status)
 	run.FinishedAt = finishedAt
+	if observed != nil {
+		count := int(*observed)
+		run.ObservedCount = &count
+	}
 	return run, nil
 }
