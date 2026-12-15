@@ -172,6 +172,26 @@ func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 		{name: "foreign assessment", reason: "belongs to another assessment", change: func(_ *testing.T, f repositoryScanFixture) {
 			f.runs.run = func(run *scanrun.ScanRun) { run.EngagementID = "another-assessment" }
 		}},
+		// Header status is outside the run manifest hash, so these keep every stored
+		// hash valid and must still refuse.
+		{name: "failed header", reason: "did not finish successfully", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusFailed }
+		}},
+		{name: "cancelled header", reason: "did not finish successfully", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { run.TerminalStatus = scanrun.StatusCancelled }
+		}},
+		{name: "header outcome flipped", reason: "terminal status differs", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) {
+				if run.TerminalStatus == scanrun.StatusSucceeded {
+					run.TerminalStatus = scanrun.StatusPartial
+				} else {
+					run.TerminalStatus = scanrun.StatusSucceeded
+				}
+			}
+		}},
+		{name: "evidence of another run", reason: "stored evidence belongs to another run", change: func(_ *testing.T, f repositoryScanFixture) {
+			f.runs.evidence = func(item *ports.ScanRunEvidence) { item.RunID = "another-run" }
+		}},
 		{name: "run manifest hash", reason: "run manifest hash does not verify", change: func(_ *testing.T, f repositoryScanFixture) {
 			f.runs.run = func(run *scanrun.ScanRun) { run.ManifestHash = strings.Repeat("0", 64) }
 		}},
@@ -204,6 +224,9 @@ func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 			}
 			if projected := f.observer.projected(); len(projected) != 1 {
 				t.Fatalf("refused resume projected the run: %v", projected)
+			}
+			if snap := done.NotificationSnapshot; snap.Kind != "" || snap.TargetKey != "" || len(snap.Keys) != 0 || snap.Total != 0 {
+				t.Fatalf("refused resume kept a success notification snapshot: %+v", snap)
 			}
 			if got := f.scanEvidenceLinks(); got != links {
 				t.Fatalf("refused resume sealed %d new scan evidence links", got-links)
