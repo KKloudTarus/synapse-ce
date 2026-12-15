@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
@@ -160,7 +161,7 @@ func (s *JudgmentStore) SetVerdictStateWithAudit(ctx context.Context, engagement
 		list[i].Version++
 		s.byEng[engagementID] = list
 		key := judgmentAuditKey{kind: ports.JudgmentVerdictAudit, judgmentID: id, version: list[i].Version}
-		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentVerdictAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: entry}
+		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentVerdictAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: cloneAuditEntry(entry)}
 		return list[i], nil
 	}
 	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
@@ -190,7 +191,7 @@ func (s *JudgmentStore) SetAcceptedStateWithAudit(ctx context.Context, engagemen
 		list[i].Version++
 		s.byEng[engagementID] = list
 		key := judgmentAuditKey{kind: ports.JudgmentAcceptanceAudit, judgmentID: id, version: list[i].Version}
-		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: entry}
+		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: cloneAuditEntry(entry)}
 		return list[i], nil
 	}
 	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
@@ -205,6 +206,7 @@ func (s *JudgmentStore) ListPendingJudgmentAudits(ctx context.Context, engagemen
 	out := make([]ports.PendingJudgmentAudit, 0)
 	for _, pending := range s.pendingAudit {
 		if pending.EngagementID == engagementID {
+			pending.Entry = cloneAuditEntry(pending.Entry)
 			out = append(out, pending)
 		}
 	}
@@ -223,4 +225,12 @@ func (s *JudgmentStore) AcknowledgeJudgmentAudit(ctx context.Context, kind ports
 	}
 	delete(s.pendingAudit, key)
 	return nil
+}
+
+// cloneAuditEntry copies the entry's metadata map. A pending audit is an immutable payload:
+// neither the caller that wrote it nor a reader of the outbox may change the idempotency key
+// a later retry passes to RecordOnce.
+func cloneAuditEntry(entry ports.AuditEntry) ports.AuditEntry {
+	entry.Metadata = maps.Clone(entry.Metadata)
+	return entry
 }

@@ -158,3 +158,36 @@ func TestSetAcceptedStateWithAuditRace(t *testing.T) {
 		}
 	}
 }
+
+// The pending payload is immutable: mutating the caller's entry after the write, or a
+// list result after a read, must not change what a later retry reads.
+func TestPendingAcceptanceAuditIsCopied(t *testing.T) {
+	ctx := context.Background()
+	const wantKey = "judgment.accepted:j1:2"
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, st *JudgmentStore, entry ports.AuditEntry)
+	}{
+		{name: "caller mutates its entry after the write", mutate: func(_ *testing.T, _ *JudgmentStore, entry ports.AuditEntry) {
+			entry.Metadata["idempotency_key"] = "tampered"
+		}},
+		{name: "reader mutates a list result", mutate: func(t *testing.T, st *JudgmentStore, _ ports.AuditEntry) {
+			pending := pendingOf(t, st, ports.JudgmentAcceptanceAudit)
+			pending[0].Entry.Metadata["idempotency_key"] = "tampered"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewJudgmentStore()
+			seedNarrative(t, st, "j1")
+			entry := acceptanceEntry("human:bob", "j1")
+			if _, err := st.SetAcceptedStateWithAudit(ctx, "e1", "j1", 0, judgment.StateConfirmed, 1, entry); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(t, st, entry)
+			pending := pendingOf(t, st, ports.JudgmentAcceptanceAudit)
+			if len(pending) != 1 || pending[0].Entry.Metadata["idempotency_key"] != wantKey {
+				t.Fatalf("pending = %#v, want idempotency_key %q", pending, wantKey)
+			}
+		})
+	}
+}
