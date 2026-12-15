@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -293,4 +294,64 @@ func buildFixtureClass(name string, methods []fixtureMethod) []byte {
 		out = append(out, e...)
 	}
 	return append(out, body...)
+}
+
+// chainPrev builds a BFS predecessor chain of n frames ending at target, rooted at a frame with no
+// predecessor. Frame names carry the prefix so two chains never share a node.
+func chainPrev(prev map[string]string, prefix, target string, n int) {
+	cur := target
+	for i := 1; i < n; i++ {
+		next := prefix + ".f" + strconv.Itoa(i) + "()V"
+		prev[cur] = next
+		cur = next
+	}
+}
+
+func TestPathPickRanksFullDepthAcrossDisplayCap(t *testing.T) {
+	const targetA, targetZ = "a.A.m()V", "z.Z.m()V"
+	for _, tc := range []struct {
+		name           string
+		depthA, depthZ int
+		want           string
+		wantDepth      int
+		wantKeys       int
+	}{
+		// Both cross the cap. A sorts first lexically but is longer, so Z must win on full depth.
+		{"both truncated", 131, 129, targetZ, 129, maxTier2PathFrames},
+		// Z is a complete witness exactly at the cap; A is longer and truncated to the same length.
+		{"complete beats truncated", 130, maxTier2PathFrames, targetZ, maxTier2PathFrames, maxTier2PathFrames},
+		// Equal full depth still breaks the tie on the method key.
+		{"equal depth tie", 129, 129, targetA, 129, maxTier2PathFrames},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := map[string]string{}
+			chainPrev(prev, "a", targetA, tc.depthA)
+			chainPrev(prev, "z", targetZ, tc.depthZ)
+			keysA, depthA := methodKeyPath(prev, targetA)
+			keysZ, depthZ := methodKeyPath(prev, targetZ)
+			if depthA != tc.depthA || depthZ != tc.depthZ {
+				t.Fatalf("depths = %d, %d; want %d, %d", depthA, depthZ, tc.depthA, tc.depthZ)
+			}
+			if len(keysA) > maxTier2PathFrames || len(keysZ) > maxTier2PathFrames {
+				t.Fatalf("display keys exceed cap: %d, %d", len(keysA), len(keysZ))
+			}
+			for _, order := range [][2]string{{targetA, targetZ}, {targetZ, targetA}} {
+				var pick pathPick
+				for _, m := range order {
+					if m == targetA {
+						pick.consider(m, keysA, depthA)
+					} else {
+						pick.consider(m, keysZ, depthZ)
+					}
+				}
+				if pick.method != tc.want || pick.depth != tc.wantDepth || len(pick.keys) != tc.wantKeys {
+					t.Fatalf("order %v: pick = %s depth %d keys %d; want %s depth %d keys %d",
+						order, pick.method, pick.depth, len(pick.keys), tc.want, tc.wantDepth, tc.wantKeys)
+				}
+				if last := pick.keys[len(pick.keys)-1]; last != tc.want {
+					t.Fatalf("display path ends at %s; want the target %s", last, tc.want)
+				}
+			}
+		})
+	}
 }

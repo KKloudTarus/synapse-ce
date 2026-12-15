@@ -142,10 +142,10 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 			if !reached[method] {
 				continue
 			}
-			keys := methodKeyPath(prev, method)
-			namePick.consider(method, keys)
+			keys, depth := methodKeyPath(prev, method)
+			namePick.consider(method, keys, depth)
 			if descMatches {
-				exactPick.consider(method, keys)
+				exactPick.consider(method, keys, depth)
 			}
 		}
 		pick, identity := namePick, identityNameOnlyNoDescriptor
@@ -563,26 +563,30 @@ func reachableMethods(ctx context.Context, edges map[string][]string, roots []st
 }
 
 // maxTier2PathFrames bounds a reported witness. A longer chain is cut at its target end, so its
-// first frame is no longer a recorded root and rootCategory says so.
+// first frame is no longer a recorded root and rootCategory says so. The cap applies to display
+// only: candidates are ranked on their full depth before any frame is dropped.
 const maxTier2PathFrames = 128
 
-// methodKeyPath returns the BFS witness from a root to target as raw method keys, root first.
-func methodKeyPath(prev map[string]string, target string) []string {
+// methodKeyPath returns the BFS witness from a root to target as raw method keys, root first,
+// capped at maxTier2PathFrames frames kept from the target end, and the full depth of the chain
+// in frames. The BFS predecessor map is a tree, so the walk ends at a root.
+func methodKeyPath(prev map[string]string, target string) ([]string, int) {
 	if target == "" {
-		return nil
+		return nil, 0
 	}
 	path := []string{target}
+	depth := 1
 	for cur := target; prev[cur] != ""; {
 		cur = prev[cur]
-		path = append(path, cur)
-		if len(path) >= maxTier2PathFrames {
-			break
+		depth++
+		if len(path) < maxTier2PathFrames {
+			path = append(path, cur)
 		}
 	}
 	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
 		path[i], path[j] = path[j], path[i]
 	}
-	return path
+	return path, depth
 }
 
 func displayPath(keys []string) []string {
@@ -593,19 +597,21 @@ func displayPath(keys []string) []string {
 	return out
 }
 
-// pathPick keeps the shortest witness, breaking ties on the method key so the choice does not
-// depend on map iteration or class order.
+// pathPick keeps the shortest witness by full chain depth, breaking ties on the method key so the
+// choice does not depend on map iteration or class order. keys may be capped for display; depth is
+// never capped, so a complete witness is never dropped for a longer truncated one.
 type pathPick struct {
 	method string
 	keys   []string
+	depth  int
 }
 
-func (p *pathPick) consider(method string, keys []string) {
-	if len(keys) == 0 {
+func (p *pathPick) consider(method string, keys []string, depth int) {
+	if len(keys) == 0 || depth <= 0 {
 		return
 	}
-	if p.method == "" || len(keys) < len(p.keys) || (len(keys) == len(p.keys) && method < p.method) {
-		p.method, p.keys = method, keys
+	if p.method == "" || depth < p.depth || (depth == p.depth && method < p.method) {
+		p.method, p.keys, p.depth = method, keys, depth
 	}
 }
 
