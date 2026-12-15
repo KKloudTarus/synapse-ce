@@ -165,7 +165,7 @@ func (s *DurableSensor) pump(ctx context.Context) {
 			if !ok {
 				return
 			}
-			// #1914: the engine receives the identity of the telemetry record the event was persisted as,
+			// The engine receives the identity of the telemetry record the event was persisted as,
 			// or the reason none exists, so every detection it emits can name its source events.
 			event.Source = source
 			select {

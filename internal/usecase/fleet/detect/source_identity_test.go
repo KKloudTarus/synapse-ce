@@ -10,7 +10,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// #1914: every evidence event keeps the source identity its producer recorded, for a plain rule (the
+// Every evidence event keeps the source identity its producer recorded, for a plain rule (the
 // context window) and for a windowed rule (the burst the evaluator retained), so the queue record can
 // name the originating telemetry of each one.
 func TestEngineEvidenceKeepsProducerSourceIdentity(t *testing.T) {

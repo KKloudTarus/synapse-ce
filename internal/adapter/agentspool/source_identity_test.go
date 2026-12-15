@@ -68,7 +68,7 @@ func startSensor(t *testing.T, wal ports.TelemetrySpool) (*fakeSensor, *DurableS
 
 // TestDetectionSourceIdentitySurvivesWALRestart drives the production path (durable sensor, then
 // detection sink) against the on-disk WAL and reopens it, as an agent restart does. It covers the
-// #1914 acceptance: distinct same-instant inputs keep distinct identities, a retry keeps the original
+// acceptance criteria: distinct same-instant inputs keep distinct identities, a retry keeps the original
 // id, the source survives the restart, and a record queued by the previous release still progresses
 // with its missing attribution visible.
 func TestDetectionSourceIdentitySurvivesWALRestart(t *testing.T) {

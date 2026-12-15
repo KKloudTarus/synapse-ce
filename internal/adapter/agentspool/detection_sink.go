@@ -54,7 +54,7 @@ func (s *DetectionSink) Emit(ctx context.Context, value detection.Detection) err
 	if err != nil {
 		return fmt.Errorf("redact detection evidence: %w", err)
 	}
-	// #1914: the record keeps the source event of every evidence event beside the detection, so the
+	// The record keeps the source event of every evidence event beside the detection, so the
 	// originating telemetry stays identifiable across restarts and retries. The id covers the sources
 	// too: two distinct observations that render the same detection at the same instant stay two
 	// records instead of collapsing into one.
