@@ -9,6 +9,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
+  complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
+  `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
+  interpolation, CryptoKit `Insecure` and CommonCrypto MD5/SHA-1 digests, DES/3DES/RC2/RC4/Blowfish/CAST
+  ciphers and ECB mode, `URLCredential(trust:)` in authentication challenges, `http://` URLs, credentials
+  written to `UserDefaults` or `@AppStorage`, file-URL access in `WKWebView`, JavaScript evaluated from an
+  interpolated string, credentials interpolated into `print`/`NSLog`/`os_log`, `kSecAttrAccessibleAlways`
+  Keychain items, and `sh -c` commands built with interpolation. Swift lines are read through a small
+  lexer: a comment never matches, and a string literal that only names a CommonCrypto, CryptoKit or
+  Keychain token is not reported as a call. Hard-coded secrets in Swift stay with the existing
+  credential rule and secret scanner, so the same line is not reported twice.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun

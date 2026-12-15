@@ -63,14 +63,31 @@ func TestSwiftCatalogRuntimeMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List(): %v", err)
 	}
+	// The Swift catalog holds two packs: the 120 AST rules keyed "swift:" and the line-pattern
+	// security pack keyed "swift-" that the SAST engine runs (#2095).
 	byKey := map[rule.Key]rule.Rule{}
+	patternPack := 0
 	for _, r := range rules {
-		if r.Language == "Swift" {
+		if r.Language != "Swift" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(string(r.Key), "swift:"):
 			byKey[r.Key] = r
+		case strings.HasPrefix(string(r.Key), "swift-"):
+			patternPack++
+			if r.Detection != rule.DetectionPattern || r.Type == rule.TypeCodeSmell {
+				t.Errorf("Swift pattern-pack rule %s: detection=%s type=%s, want a pattern security rule", r.Key, r.Detection, r.Type)
+			}
+		default:
+			t.Errorf("Swift rule %s belongs to neither pack", r.Key)
 		}
 	}
 	if len(byKey) != 120 {
-		t.Fatalf("Swift catalog entries = %d, want 120", len(byKey))
+		t.Fatalf("Swift AST catalog entries = %d, want 120", len(byKey))
+	}
+	if patternPack != 14 {
+		t.Fatalf("Swift pattern-pack catalog entries = %d, want 14", patternPack)
 	}
 	for _, key := range []string{"swift:ats-disabled", "swift:cognitive-complexity"} {
 		if _, ok := byKey[rule.Key(key)]; !ok {

@@ -10,7 +10,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
 )
 
-// TestNewLangpackCorpusRunsThroughAnalyzer proves the #1135 acceptance: every Terraform and Dart
+// TestNewLangpackCorpusRunsThroughAnalyzer proves the #1135 acceptance: every Terraform, Dart and Swift
 // language-pack pattern rule fires on its noncompliant example and stays silent on its compliant
 // example when the example is written to a real file with the language's natural extension. (Dockerfile
 // is deliberately not a language-pack language: the IaC misconfig engine already covers it.)
@@ -32,6 +32,7 @@ func TestNewLangpackCorpusRunsThroughAnalyzer(t *testing.T) {
 	}{
 		{"Terraform", "main.tf", "main.tf"},
 		{"Dart", "main.dart", "main.dart"},
+		{"Swift", "Main.swift", "Main.swift"},
 	}
 	for _, tc := range cases {
 		matched := 0
