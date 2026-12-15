@@ -34,6 +34,7 @@ type owaspFixture struct {
 	Panel struct {
 		CWEs []string `json:"cwes"`
 	} `json:"panel"`
+	AssessmentCWEs []string `json:"assessment_cwes"`
 }
 
 func loadOWASPFixture(t *testing.T) owaspFixture {
@@ -110,9 +111,7 @@ func owaspIDs(cs []Control) map[string]bool {
 	return out
 }
 
-// TestOWASP2021ReferencePanel compares all 240 (CWE, category) decisions of the fixed panel against the
-// published lists, through both lookup paths a reader uses. The panel yields 21 memberships and 219
-// negatives at the pinned revision; CWE-295 is in A07:2021 and in no other category.
+// The assessment panel and BaselineSpec cover different sets of 24 CWEs.
 func TestOWASP2021ReferencePanel(t *testing.T) {
 	f := loadOWASPFixture(t)
 	ref := OWASPReference()
@@ -123,9 +122,6 @@ func TestOWASP2021ReferencePanel(t *testing.T) {
 	wantCategories := []string{"A01:2021", "A02:2021", "A03:2021", "A04:2021", "A05:2021", "A06:2021", "A07:2021", "A08:2021", "A09:2021", "A10:2021"}
 	if !reflect.DeepEqual(categories, wantCategories) {
 		t.Fatalf("fixture categories = %v, want the ten OWASP 2021 categories", categories)
-	}
-	if len(f.Panel.CWEs) != 24 {
-		t.Fatalf("panel has %d CWEs, want 24", len(f.Panel.CWEs))
 	}
 	published := f.published()
 
@@ -138,13 +134,26 @@ func TestOWASP2021ReferencePanel(t *testing.T) {
 			return owaspIDs(ControlsForFinding(strings.TrimPrefix(cwe, "CWE-"), ""))
 		},
 	}
-	for name, lookup := range paths {
-		tally := compareOWASP(published, categories, f.Panel.CWEs, lookup)
-		if len(tally.mismatches) != 0 {
-			t.Errorf("%s disagrees with the published OWASP 2021 lists: %v", name, tally.mismatches)
+	for _, panel := range []struct {
+		name     string
+		cwes     []string
+		positive int
+	}{
+		{"assessment", f.AssessmentCWEs, 20},
+		{"baseline", f.Panel.CWEs, 21},
+	} {
+		seen := make(map[string]bool)
+		for _, cwe := range panel.cwes {
+			if seen[cwe] {
+				t.Fatalf("%s repeats %s", panel.name, cwe)
+			}
+			seen[cwe] = true
 		}
-		if tally.truePos != 21 || tally.trueNeg != 219 || tally.truePos+tally.trueNeg+len(tally.mismatches) != 240 {
-			t.Errorf("%s: %d memberships, %d negatives, %d mismatches; want 21, 219, 0 across 240 decisions", name, tally.truePos, tally.trueNeg, len(tally.mismatches))
+		for name, lookup := range paths {
+			tally := compareOWASP(published, categories, panel.cwes, lookup)
+			if len(tally.mismatches) != 0 || tally.truePos != panel.positive || tally.trueNeg != 240-panel.positive {
+				t.Errorf("%s %s: %d memberships, %d negatives, mismatches %v", panel.name, name, tally.truePos, tally.trueNeg, tally.mismatches)
+			}
 		}
 	}
 
@@ -274,7 +283,7 @@ func TestNonOWASPAssociationsUnchanged(t *testing.T) {
 		"CWE-502": {"ISO-27001-2022 A.8.28"},
 	}
 	f := loadOWASPFixture(t)
-	for _, cwe := range f.Panel.CWEs {
+	for _, cwe := range append(f.AssessmentCWEs, f.Panel.CWEs...) {
 		var got []string
 		for _, c := range ControlsFor(cwe) {
 			if c.Framework != "OWASP-2021" {
@@ -292,7 +301,7 @@ func TestNonOWASPAssociationsUnchanged(t *testing.T) {
 // OWASP category.
 func TestOWASPLookupSpellingsAndUnsupported(t *testing.T) {
 	f := loadOWASPFixture(t)
-	for _, cwe := range f.Panel.CWEs {
+	for _, cwe := range append(f.AssessmentCWEs, f.Panel.CWEs...) {
 		n := strings.TrimPrefix(cwe, "CWE-")
 		if _, err := strconv.Atoi(n); err != nil {
 			t.Fatalf("panel entry %q is not CWE-<n>", cwe)

@@ -298,6 +298,12 @@
       ]
     }
   ],
+  "assessment_cwes": [
+    "CWE-22", "CWE-78", "CWE-79", "CWE-89", "CWE-94", "CWE-295",
+    "CWE-327", "CWE-502", "CWE-798", "CWE-918", "CWE-200", "CWE-287",
+    "CWE-352", "CWE-434", "CWE-521", "CWE-614", "CWE-693", "CWE-732",
+    "CWE-862", "CWE-863", "CWE-1104", "CWE-117", "CWE-400", "CWE-999999"
+  ],
   "panel": {
     "description": "The 24 CWEs the Synapse AppSec Baseline (BaselineSpec) joins on. Every (CWE, category) pair is compared against the published lists: 24 CWEs x 10 categories = 240 decisions.",
     "cwes": [

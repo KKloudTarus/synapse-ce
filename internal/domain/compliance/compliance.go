@@ -75,7 +75,7 @@ type Reference struct {
 var owaspReference = Reference{
 	Framework: "OWASP-2021",
 	Edition:   "2021",
-	Source:    "https://github.com/OWASP/Top10/tree/master/2021/docs/en",
+	Source:    "https://github.com/OWASP/Top10/tree/3a31f35346c3f4e90f350395124382fa53af2afe/2021/docs/en",
 	Revision:  "3a31f35346c3f4e90f350395124382fa53af2afe",
 	Retrieved: "2026-12-15",
 }
@@ -89,9 +89,12 @@ var (
 	owaspA01 = Control{"OWASP-2021", "A01:2021", "Broken Access Control"}
 	owaspA02 = Control{"OWASP-2021", "A02:2021", "Cryptographic Failures"}
 	owaspA03 = Control{"OWASP-2021", "A03:2021", "Injection"}
+	owaspA04 = Control{"OWASP-2021", "A04:2021", "Insecure Design"}
 	owaspA05 = Control{"OWASP-2021", "A05:2021", "Security Misconfiguration"}
+	owaspA06 = Control{"OWASP-2021", "A06:2021", "Vulnerable and Outdated Components"}
 	owaspA07 = Control{"OWASP-2021", "A07:2021", "Identification and Authentication Failures"}
 	owaspA08 = Control{"OWASP-2021", "A08:2021", "Software and Data Integrity Failures"}
+	owaspA09 = Control{"OWASP-2021", "A09:2021", "Security Logging and Monitoring Failures"}
 	owaspA10 = Control{"OWASP-2021", "A10:2021", "Server-Side Request Forgery (SSRF)"}
 
 	pci624  = Control{"PCI-DSS-4.0", "6.2.4", "Secure-coding techniques to prevent common software attacks"}
@@ -136,6 +139,18 @@ var cweControls = map[string][]Control{
 	"CWE-284": {owaspA01}, // improper access control
 	"CWE-601": {owaspA01}, // open redirect
 	"CWE-639": {owaspA01}, // authorization bypass through user-controlled key
+
+	// Additional published memberships in the independent assessment panel.
+	"CWE-200":  {owaspA01},
+	"CWE-352":  {owaspA01},
+	"CWE-862":  {owaspA01},
+	"CWE-863":  {owaspA01},
+	"CWE-434":  {owaspA04},
+	"CWE-614":  {owaspA05},
+	"CWE-1104": {owaspA06},
+	"CWE-287":  {owaspA07},
+	"CWE-521":  {owaspA07},
+	"CWE-117":  {owaspA09},
 }
 
 // ControlsFor returns the curated compliance controls a CWE maps to, in deterministic order (framework, then
