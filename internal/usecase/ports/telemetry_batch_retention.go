@@ -92,27 +92,31 @@ func (q TelemetryBatchExpiry) Validate() error {
 // TelemetryBatchExpiryResult reports one step. Examined counts the events the step looked at,
 // Deleted the unreferenced ones it removed, and Retained the referenced ones it kept. Next is the
 // last examined position; Done is true when fewer than Limit events remained before the cutoff.
-// Audit is the obligation committed with the deletion, or nil when the step deleted nothing.
+// FirstDeleted and LastDeleted are the first and last deleted rows in received order, zero when the
+// step deleted nothing. Audit is the obligation committed with the deletion, or nil when the step
+// deleted nothing.
 type TelemetryBatchExpiryResult struct {
-	Examined int
-	Deleted  int
-	Retained int
-	Next     TelemetryBatchCursor
-	Done     bool
-	Audit    *FleetAuditIntent
+	Examined     int
+	Deleted      int
+	Retained     int
+	Next         TelemetryBatchCursor
+	FirstDeleted TelemetryBatchCursor
+	LastDeleted  TelemetryBatchCursor
+	Done         bool
+	Audit        *FleetAuditIntent
 }
 
 // TelemetryBatchExpiryAudit builds the audit obligation for one committed deleting step. The identity
-// hashes the tenant, the cutoff, the step's starting cursor and its last examined position, so every
-// backend derives the same obligation for the same committed batch.
+// hashes the tenant, the cutoff, the step's starting cursor, its last examined position, and its first
+// and last deleted rows, so every backend derives the same obligation for the same committed batch.
 //
-// The last examined position is what keeps two committed batches apart. An exact replay of a step
-// (same tenant, cutoff, starting cursor, limit and audit time) that runs after the first one committed
-// no longer sees the rows the first one deleted, so if it deletes anything, it deletes rows beyond the
-// first step's window and ends at a later position. Each committed batch therefore gets its own
-// obligation with its own counts, and the durable audit counts sum to the rows actually deleted. A
-// replay that deletes nothing commits no obligation. The metadata carries the counts and the end
-// position, so they survive in the obligation even after the deleted rows are gone.
+// The deleted rows are what keep two committed batches apart. A row is deleted at most once, so no two
+// committed batches share a first deleted row. The last examined position alone is not enough: a
+// retained, referenced row can end two different deleting batches, for example an exact replay that
+// runs after a row committed late behind the first step's window and deletes only that row. Each
+// committed batch therefore gets its own obligation with its own counts, and the durable audit counts
+// sum to the rows actually deleted. A replay that deletes nothing commits no obligation. The metadata
+// carries the counts and positions, so they survive in the obligation after the deleted rows are gone.
 func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res TelemetryBatchExpiryResult) (FleetAuditIntent, error) {
 	if tenantID.IsZero() {
 		return FleetAuditIntent{}, fmt.Errorf("%w: telemetry batch expiry audit needs a tenant", shared.ErrValidation)
@@ -121,6 +125,8 @@ func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res T
 	parts := []string{tenantID.String(), q.Cutoff.UTC().Format(time.RFC3339Nano)}
 	parts = append(parts, telemetryBatchCursorParts(q.After)...)
 	parts = append(parts, telemetryBatchCursorParts(res.Next)...)
+	parts = append(parts, telemetryBatchCursorParts(res.FirstDeleted)...)
+	parts = append(parts, telemetryBatchCursorParts(res.LastDeleted)...)
 	for _, part := range parts {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
@@ -136,6 +142,8 @@ func TelemetryBatchExpiryAudit(tenantID shared.ID, q TelemetryBatchExpiry, res T
 			"deleted":         strconv.Itoa(res.Deleted),
 			"retained":        strconv.Itoa(res.Retained),
 			"through":         strings.Join(telemetryBatchCursorParts(res.Next), "/"),
+			"deleted_from":    strings.Join(telemetryBatchCursorParts(res.FirstDeleted), "/"),
+			"deleted_through": strings.Join(telemetryBatchCursorParts(res.LastDeleted), "/"),
 		},
 	}}.Normalize()
 }

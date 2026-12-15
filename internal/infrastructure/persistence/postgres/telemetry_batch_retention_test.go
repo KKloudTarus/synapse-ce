@@ -323,6 +323,84 @@ func TestTelemetryBatchRetentionExactReplayAuditsEachCommittedBatch(t *testing.T
 	}
 }
 
+// TestTelemetryBatchRetentionReplayEndingAtARetainedRowAuditsEachBatch: a referenced row C ends two
+// different deleting batches. The first call examines A and C and deletes A. B then commits late with
+// a received time between A and C, and an exact replay (same cutoff, starting cursor, limit and audit
+// time) examines B and C and deletes B. Both calls report the same counts, starting cursor and end
+// position. Each still gets its own obligation, so the durable audit counts equal the two deleted rows,
+// with the first obligation acknowledged before the replay.
+func TestTelemetryBatchRetentionReplayEndingAtARetainedRowAuditsEachBatch(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := shared.WithTenant(context.Background(), f.tenant)
+	a := retentionEvent{name: "retained-end-a", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 1, receivedAt: f.cutoff.Add(-3 * time.Hour)}
+	b := retentionEvent{name: "retained-end-b", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 2, receivedAt: f.cutoff.Add(-2 * time.Hour)}
+	c := retentionEvent{name: "retained-end-c", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 3, receivedAt: f.cutoff.Add(-time.Hour)}
+	f.insert(t, a, c)
+	f.reference(t, f.tenant, f.engagement, f.agent, "pending", c.ref())
+
+	q := ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 2, AuditAt: f.cutoff.Add(24 * time.Hour)}
+	first, err := f.repo.ExpireBatchEvents(ctx, q)
+	if err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if first.Examined != 2 || first.Deleted != 1 || first.Retained != 1 || first.Audit == nil {
+		t.Fatalf("first call = %+v, want A deleted and C retained with an obligation", first)
+	}
+	if err := f.repo.AcknowledgeFleetAudit(ctx, first.Audit.ID); err != nil {
+		t.Fatalf("acknowledge the first obligation: %v", err)
+	}
+
+	f.insert(t, b)
+	second, err := f.repo.ExpireBatchEvents(ctx, q)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if second.Examined != 2 || second.Deleted != 1 || second.Retained != 1 || second.Audit == nil {
+		t.Fatalf("replay = %+v, want B deleted and C retained with an obligation", second)
+	}
+	if !second.Next.Equal(first.Next) {
+		t.Fatalf("end positions differ (%+v / %+v); the case needs both batches to end at C", first.Next, second.Next)
+	}
+	if first.FirstDeleted.EventID != a.eventID() || second.FirstDeleted.EventID != b.eventID() {
+		t.Fatalf("deleted rows = %s / %s, want %s / %s", first.FirstDeleted.EventID, second.FirstDeleted.EventID, a.eventID(), b.eventID())
+	}
+	if second.Audit.ID == first.Audit.ID {
+		t.Fatalf("two deleting batches ending at one retained row share the obligation %q", first.Audit.ID)
+	}
+	if got := f.remaining(t, f.tenant); len(got) != 1 || got[0] != c.name {
+		t.Fatalf("events left = %v, want only %s", got, c.name)
+	}
+	if deleted, n := f.durableRetentionDeleted(t); deleted != 2 || n != 2 {
+		t.Fatalf("durable retention audits = %d obligations counting %d deletions, want 2 counting 2", n, deleted)
+	}
+	if err := f.repo.AcknowledgeFleetAudit(ctx, second.Audit.ID); err != nil {
+		t.Fatalf("acknowledge the replay's obligation: %v", err)
+	}
+	if deleted, n := f.durableRetentionDeleted(t); deleted != 2 || n != 2 {
+		t.Fatalf("after acknowledgement: %d obligations counting %d deletions, want 2 counting 2", n, deleted)
+	}
+}
+
+// durableRetentionDeleted sums the deleted counts of every retention obligation the tenant holds,
+// delivered or not, read from the table so an acknowledgement does not hide one.
+func (f *batchRetentionFixture) durableRetentionDeleted(t *testing.T) (int, int) {
+	t.Helper()
+	rows, err := f.pool.Query(context.Background(), `SELECT (metadata->>'deleted')::int FROM fleet_audit_intents
+		WHERE tenant_id=$1 AND action=$2`, f.tenant.String(), ports.TelemetryBatchRetentionAuditAction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, c := range counts {
+		total += c
+	}
+	return total, len(counts)
+}
+
 func TestTelemetryBatchRetentionValidatesTheStep(t *testing.T) {
 	f := newBatchRetentionFixture(t)
 	auditAt := f.cutoff.Add(24 * time.Hour)

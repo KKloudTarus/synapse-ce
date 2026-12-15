@@ -85,11 +85,14 @@ delivers pending retention intents at the start of the tenant's next sweep, and 
 reconciler drains the same table, so a deletion is never left without its audit entry. The audit
 entry counts one step, not one run: a large backlog produces one entry per deleting step.
 
-The intent identity hashes the tenant, the cutoff, the step's starting cursor and its last examined
-position, and the metadata records that position as `through`. An exact replay of a step that runs after
-the first one committed cannot see the rows the first one deleted, so when it deletes anything it ends at
-a later position and commits its own intent with its own counts. The durable counts therefore sum to the
-rows actually deleted, and a replay that deletes nothing commits no intent.
+The intent identity hashes the tenant, the cutoff, the step's starting cursor, its last examined
+position, and its first and last deleted rows in received order. The metadata records those positions as
+`through`, `deleted_from` and `deleted_through`. A row is deleted at most once, so no two committed steps
+share a first deleted row, and each committed step commits its own intent with its own counts. The last
+examined position alone cannot separate them: a retained, referenced row can end two different deleting
+steps, for example an exact replay that runs after a row committed late behind the first step's window and
+deletes only that row. The durable counts therefore sum to the rows actually deleted, and a replay that
+deletes nothing commits no intent.
 
 ### Retention sweep semantics
 

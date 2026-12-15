@@ -37,6 +37,11 @@ const telemetryBatchRetentionLock = "telemetry-batch-retention:"
 // The guard runs once per examined row, so at most Limit times. The delete addresses the rows by
 // ctid, so it needs no join back to the window. The ctids are stable within the statement because
 // updates are forbidden (0122) and the tenant lock excludes another step.
+//
+// The statement also returns the first and last deleted rows in received order. A row is deleted at
+// most once, so those positions name exactly one committed batch, and the audit obligation is bound
+// to them. The last examined row cannot do that alone: a retained, referenced row can end two
+// different deleting batches.
 const expireTelemetryBatchEventsSQL = `
 WITH examined AS (
     SELECT b.ctid AS row_id, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id, b.received_at,
@@ -58,16 +63,28 @@ deleted AS (
     DELETE FROM telemetry_batch_events d
     WHERE d.ctid = ANY (ARRAY(SELECT row_id FROM examined WHERE NOT referenced))
       AND d.tenant_id = $1
-    RETURNING 1
+    RETURNING d.received_at, d.agent_id, d.stream_id, d.epoch, d.sequence, d.event_id
 )
 SELECT (SELECT count(*) FROM examined), (SELECT count(*) FROM deleted),
-       l.received_at, l.agent_id, l.stream_id, l.epoch, l.sequence, l.event_id
+       l.received_at, l.agent_id, l.stream_id, l.epoch, l.sequence, l.event_id,
+       f.received_at, f.agent_id, f.stream_id, f.epoch, f.sequence, f.event_id,
+       z.received_at, z.agent_id, z.stream_id, z.epoch, z.sequence, z.event_id
 FROM (SELECT 1) AS one
 LEFT JOIN LATERAL (
     SELECT * FROM examined
     ORDER BY received_at DESC, agent_id DESC, stream_id DESC, epoch DESC, sequence DESC, event_id DESC
     LIMIT 1
-) AS l ON true`
+) AS l ON true
+LEFT JOIN LATERAL (
+    SELECT * FROM deleted
+    ORDER BY received_at, agent_id, stream_id, epoch, sequence, event_id
+    LIMIT 1
+) AS f ON true
+LEFT JOIN LATERAL (
+    SELECT * FROM deleted
+    ORDER BY received_at DESC, agent_id DESC, stream_id DESC, epoch DESC, sequence DESC, event_id DESC
+    LIMIT 1
+) AS z ON true`
 
 // ExpireBatchEvents runs one bounded expiry step for the tenant in ctx. The step is one delete
 // statement in one transaction, so its row locks last for at most q.Limit deletes. A step that deletes
@@ -87,26 +104,31 @@ func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q 
 		}
 		after := q.After
 		var (
-			examined, deleted                int64
-			lastReceived                     *time.Time
-			lastAgent, lastStream, lastEvent *string
-			lastEpoch, lastSequence          *int64
+			examined, deleted               int64
+			last, firstDeleted, lastDeleted nullableBatchCursor
 		)
+		targets := []any{&examined, &deleted}
+		targets = append(targets, last.targets()...)
+		targets = append(targets, firstDeleted.targets()...)
+		targets = append(targets, lastDeleted.targets()...)
 		if err := tx.QueryRow(ctx, expireTelemetryBatchEventsSQL,
 			tenant.String(), q.Cutoff.UTC(), after.ReceivedAt.UTC(), after.AgentID.String(), after.StreamID.String(),
 			int64(after.Epoch), int64(after.Sequence), after.EventID.String(), q.Limit,
-		).Scan(&examined, &deleted, &lastReceived, &lastAgent, &lastStream, &lastEpoch, &lastSequence, &lastEvent); err != nil {
+		).Scan(targets...); err != nil {
 			return fmt.Errorf("expire telemetry batch events: %w", err)
 		}
 		res = ports.TelemetryBatchExpiryResult{
 			Examined: int(examined), Deleted: int(deleted), Retained: int(examined - deleted),
 			Next: after, Done: examined < int64(q.Limit),
 		}
-		if lastReceived != nil {
-			res.Next = ports.TelemetryBatchCursor{
-				ReceivedAt: lastReceived.UTC(), AgentID: shared.ID(*lastAgent), StreamID: shared.ID(*lastStream),
-				Epoch: uint64(*lastEpoch), Sequence: uint64(*lastSequence), EventID: shared.ID(*lastEvent),
-			}
+		if c, ok := last.cursor(); ok {
+			res.Next = c
+		}
+		if c, ok := firstDeleted.cursor(); ok {
+			res.FirstDeleted = c
+		}
+		if c, ok := lastDeleted.cursor(); ok {
+			res.LastDeleted = c
 		}
 		if deleted == 0 {
 			return nil
@@ -132,6 +154,27 @@ func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q 
 		return ports.TelemetryBatchExpiryResult{}, err
 	}
 	return res, nil
+}
+
+// nullableBatchCursor scans a cursor from a LEFT JOIN LATERAL that may match no row.
+type nullableBatchCursor struct {
+	receivedAt               *time.Time
+	agentID, streamID, event *string
+	epoch, sequence          *int64
+}
+
+func (n *nullableBatchCursor) targets() []any {
+	return []any{&n.receivedAt, &n.agentID, &n.streamID, &n.epoch, &n.sequence, &n.event}
+}
+
+func (n nullableBatchCursor) cursor() (ports.TelemetryBatchCursor, bool) {
+	if n.receivedAt == nil {
+		return ports.TelemetryBatchCursor{}, false
+	}
+	return ports.TelemetryBatchCursor{
+		ReceivedAt: n.receivedAt.UTC(), AgentID: shared.ID(*n.agentID), StreamID: shared.ID(*n.streamID),
+		Epoch: uint64(*n.epoch), Sequence: uint64(*n.sequence), EventID: shared.ID(*n.event),
+	}, true
 }
 
 // BatchEventFootprint reports the global size of telemetry_batch_events: the planner's row estimate

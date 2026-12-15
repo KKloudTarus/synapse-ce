@@ -56,8 +56,8 @@ func TestTelemetryBatchCursorEqualComparesInstants(t *testing.T) {
 }
 
 // TestTelemetryBatchExpiryAuditIsDeterministicPerStep: the obligation for one committed step carries
-// the step's counts and a stable identity, a different starting cursor, end position or tenant yields
-// a different identity, and the result passes the shared fleet audit normalizer.
+// the step's counts and a stable identity, a different starting cursor, end position, deleted rows or
+// tenant yields a different identity, and the result passes the shared fleet audit normalizer.
 func TestTelemetryBatchExpiryAuditIsDeterministicPerStep(t *testing.T) {
 	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	q := TelemetryBatchExpiry{Cutoff: cutoff, Limit: 10, AuditAt: cutoff.Add(time.Hour)}
@@ -102,6 +102,28 @@ func TestTelemetryBatchExpiryAuditIsDeterministicPerStep(t *testing.T) {
 	nano, err := TelemetryBatchExpiryAudit("tenant-a", q, nanos)
 	if err != nil || nano.ID == replay.ID {
 		t.Fatalf("end positions 500ns apart share the identity %q (%v)", nano.ID, err)
+	}
+	// Two deleting batches can share the starting cursor, the end position and the counts when a
+	// retained, referenced row ends both windows: A and C examined, A deleted, then B (committed late)
+	// and C examined, B deleted. The deleted rows still tell them apart.
+	retainedEnd := TelemetryBatchCursor{ReceivedAt: cutoff.Add(-time.Second), AgentID: "a", StreamID: "s", Epoch: 1, Sequence: 3, EventID: "c"}
+	firstBatch := TelemetryBatchExpiryResult{Examined: 2, Deleted: 1, Retained: 1, Next: retainedEnd,
+		FirstDeleted: TelemetryBatchCursor{ReceivedAt: cutoff.Add(-3 * time.Second), AgentID: "a", StreamID: "s", Epoch: 1, Sequence: 1, EventID: "a"}}
+	firstBatch.LastDeleted = firstBatch.FirstDeleted
+	secondBatch := firstBatch
+	secondBatch.FirstDeleted = TelemetryBatchCursor{ReceivedAt: cutoff.Add(-2 * time.Second), AgentID: "a", StreamID: "s", Epoch: 1, Sequence: 2, EventID: "b"}
+	secondBatch.LastDeleted = secondBatch.FirstDeleted
+	one, err := TelemetryBatchExpiryAudit("tenant-a", q, firstBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := TelemetryBatchExpiryAudit("tenant-a", q, secondBatch)
+	if err != nil || two.ID == one.ID {
+		t.Fatalf("two batches ending at one retained row share the identity %q (%v)", two.ID, err)
+	}
+	if one.Entry.Metadata["through"] != two.Entry.Metadata["through"] ||
+		one.Entry.Metadata["deleted_from"] == two.Entry.Metadata["deleted_from"] {
+		t.Fatalf("metadata does not record the deleted rows: %v / %v", one.Entry.Metadata, two.Entry.Metadata)
 	}
 	if _, err := TelemetryBatchExpiryAudit("", q, res); !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("no tenant: err = %v, want validation", err)
