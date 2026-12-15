@@ -1,6 +1,9 @@
 package dastcheck
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestClassifyActiveActivity(t *testing.T) {
 	valid := ActiveAccounting{PreparationRequests: 7, CheckRequests: 5, PointsChecked: 1, PointsNotApplicable: 6}
@@ -22,6 +25,10 @@ func TestClassifyActiveActivity(t *testing.T) {
 		{"negative total", -1, 0, &ActiveAccounting{PreparationRequests: -1}, ActivityUnknown, ActivityReasonInconsistent},
 		{"check credit without a check request", 6, 6, &ActiveAccounting{PreparationRequests: 6, PointsChecked: 1, PointsNotApplicable: 5}, ActivityUnknown, ActivityReasonInconsistent},
 		{"check requests without a checked point", 9, 6, &ActiveAccounting{PreparationRequests: 6, CheckRequests: 3, PointsNotApplicable: 6}, ActivityUnknown, ActivityReasonInconsistent},
+		{"fewer check requests than checked points", 3, 2, &ActiveAccounting{PreparationRequests: 2, CheckRequests: 1, PointsChecked: 2}, ActivityUnknown, ActivityReasonInconsistent},
+		{"one check request per checked point", 4, 2, &ActiveAccounting{PreparationRequests: 2, CheckRequests: 2, PointsChecked: 2}, ActivityRecorded, ""},
+		{"point counters that wrap to the total", 0, 1, &ActiveAccounting{PointsNotApplicable: math.MaxInt, PointsAlreadyConfirmed: math.MaxInt, PointsNotReached: 3}, ActivityUnknown, ActivityReasonInconsistent},
+		{"checked points that wrap to the total", math.MaxInt, 1, &ActiveAccounting{PreparationRequests: 0, CheckRequests: math.MaxInt, PointsChecked: math.MaxInt, PointsNotApplicable: math.MaxInt, PointsNotReached: 3}, ActivityUnknown, ActivityReasonInconsistent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

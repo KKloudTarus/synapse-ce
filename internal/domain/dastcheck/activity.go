@@ -1,5 +1,7 @@
 package dastcheck
 
+import "math"
+
 // ActiveAccounting splits the activity an active DAST phase recorded. The total request count
 // stays on the outcome; this record says which of those requests were shared preparation and
 // which were check-specific exchanges, and what happened to every discovered insertion point.
@@ -75,13 +77,29 @@ func (a ActiveAccounting) reconciles(requests, insertionPoints int) bool {
 			return false
 		}
 	}
-	if a.PreparationRequests+a.CheckRequests != requests {
+	if sum, ok := sumNonNegative(a.PreparationRequests, a.CheckRequests); !ok || sum != requests {
 		return false
 	}
-	if a.PointsChecked+a.PointsNotApplicable+a.PointsAlreadyConfirmed+a.PointsNotReached != insertionPoints {
+	if sum, ok := sumNonNegative(a.PointsChecked, a.PointsNotApplicable, a.PointsAlreadyConfirmed, a.PointsNotReached); !ok || sum != insertionPoints {
 		return false
 	}
-	// A checked point is one that received a check exchange, and every check request belongs to
-	// a checked point, so the two are zero together.
+	// A checked point received at least one check exchange, and every check request belongs to a
+	// checked point. Check requests therefore cover the checked points, and both are zero together.
+	if a.CheckRequests < a.PointsChecked {
+		return false
+	}
 	return (a.PointsChecked == 0) == (a.CheckRequests == 0)
+}
+
+// sumNonNegative adds non-negative counts and reports false when the sum would overflow, so wrapped
+// counters can never add up to a stated total.
+func sumNonNegative(counts ...int) (int, bool) {
+	total := 0
+	for _, n := range counts {
+		if n > math.MaxInt-total {
+			return 0, false
+		}
+		total += n
+	}
+	return total, true
 }
