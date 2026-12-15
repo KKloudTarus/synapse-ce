@@ -33,6 +33,19 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 		}
 	}
 	migrateUp()
+	// 0291 depends on 0289 and 0290, which are numbered below it and unreleased. Starting from 0288,
+	// one upgrade must apply all three in order; a database already at 0291 would refuse the
+	// lower-numbered files later.
+	requireAppliedVersions := func(want ...int64) {
+		t.Helper()
+		for _, version := range want {
+			var applied bool
+			if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)`, version).Scan(&applied); err != nil || !applied {
+				t.Fatalf("migration %d applied=%t, err=%v; the combined upgrade from 0288 must apply 0289, 0290 and 0291", version, applied, err)
+			}
+		}
+	}
+	requireAppliedVersions(289, 290, 291)
 
 	var legacy sql.NullInt64
 	if err := db.QueryRow(`SELECT observed_count FROM recon_runs WHERE id='legacy-empty'`).Scan(&legacy); err != nil || legacy.Valid {
@@ -77,4 +90,5 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 		t.Fatalf("observed_count removed=%t, err=%v", gone, err)
 	}
 	migrateUp()
+	requireAppliedVersions(289, 290, 291)
 }
