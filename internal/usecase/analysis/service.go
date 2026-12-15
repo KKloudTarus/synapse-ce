@@ -130,7 +130,10 @@ func (s *Service) Propose(ctx context.Context, proposer string, engagementID sha
 		return judgment.Judgment{}, fmt.Errorf("persist judgment proposal: %w", err)
 	}
 	if err := s.deliverAudit(ctx, ports.PendingJudgmentAudit{Kind: ports.JudgmentProposalAudit, JudgmentID: j.ID, Version: j.Version, EngagementID: engagementID, Entry: entry}); err != nil {
-		return judgment.Judgment{}, err
+		// The proposal is saved with its pending audit entry. Report a partial write so a caller
+		// does not read a wrapped refusal (a conflict, say) as "nothing was recorded" and retry
+		// into a second judgment.
+		return judgment.Judgment{}, &ports.PartialWriteError{Operation: "judgment proposal", IDs: []shared.ID{j.ID}, Err: err}
 	}
 	return j, nil
 }
