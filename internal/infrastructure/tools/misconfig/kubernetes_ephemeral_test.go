@@ -466,3 +466,114 @@ ephemeralContainers:
 		})
 	}
 }
+
+// A null item between two ephemeral containers is in the YAML sequence but not in the decoded slice. The
+// second decoded container must pair with its own entry: its image key, and the entry line used when a key
+// is absent. This holds for the pod spec list and for the legacy update object.
+func TestEphemeralContainerLocsSkipNullItems(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		doc    string
+		legacy bool
+	}{
+		{
+			name: "pod spec, null keyword",
+			doc: `kind: Pod
+spec:
+  ephemeralContainers:
+    - name: app1
+      image: busybox:1
+    - null
+    - name: app2
+      image: busybox:2
+`,
+		},
+		{
+			name: "pod spec, empty entry",
+			doc: `kind: Pod
+spec:
+  ephemeralContainers:
+    - name: app1
+      image: busybox:1
+    -
+    - name: app2
+      image: busybox:2
+`,
+		},
+		{
+			name: "legacy update object, tilde",
+			doc: `kind: EphemeralContainers
+ephemeralContainers:
+  - name: app1
+    image: busybox:1
+  - ~
+  - name: app2
+    image: busybox:2
+`,
+			legacy: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			var decoded struct {
+				Spec struct {
+					EphemeralContainers []k8sContainer `yaml:"ephemeralContainers"`
+				} `yaml:"spec"`
+				EphemeralContainers []k8sContainer `yaml:"ephemeralContainers"`
+			}
+			if err := yaml.Unmarshal([]byte(tc.doc), &decoded); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			containers := decoded.Spec.EphemeralContainers
+			if tc.legacy {
+				containers = decoded.EphemeralContainers
+			}
+			if len(containers) != 2 || containers[1].Name != "app2" {
+				t.Fatalf("decoded containers = %+v, want app1 and app2 with the null dropped", containers)
+			}
+			locs := ephemeralContainerLocs(&root, tc.legacy, len(containers), 1)
+			wantImage := lineAfter(t, tc.doc, "name: app2", "image: busybox:2")
+			wantEntry := lineAfter(t, tc.doc, "ephemeralContainers:", "- name: app2")
+			image := mappingValue(locs[1].node, "image")
+			if image == nil || image.Line != wantImage {
+				t.Errorf("app2 image located at %+v, want line %d", image, wantImage)
+			}
+			if locs[1].fallback != wantEntry {
+				t.Errorf("app2 fallback line = %d, want %d (its own entry, for absent keys)", locs[1].fallback, wantEntry)
+			}
+			if first := mappingValue(locs[0].node, "image"); first == nil || first.Line != lineAfter(t, tc.doc, "name: app1", "image: busybox:1") {
+				t.Errorf("app1 image located at %+v", first)
+			}
+		})
+	}
+}
+
+// decodedItems keeps exactly the items the decoder keeps: it drops null scalars, including one reached through
+// an alias, and keeps a mapping, a quoted "null" string and an alias to a mapping.
+func TestDecodedItemsDropsOnlyNulls(t *testing.T) {
+	doc := `anchors:
+  - &nothing ~
+  - &box {name: box}
+list:
+  - name: a
+  - null
+  - *nothing
+  - "null"
+  - *box
+  -
+`
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	items := decodedItems(sequenceItems(mappingValue(root.Content[0], "list")))
+	if len(items) != 3 {
+		t.Fatalf("kept %d items, want 3 (mapping, quoted string, alias to mapping)", len(items))
+	}
+	if items[0].Kind != yaml.MappingNode || items[1].Value != "null" || items[1].ShortTag() != "!!str" || items[2].Kind != yaml.AliasNode {
+		t.Errorf("kept items = %+v %+v %+v", items[0], items[1], items[2])
+	}
+}

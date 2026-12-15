@@ -11,10 +11,11 @@ type k8sContainerLoc struct {
 
 // k8sContainerLocs pairs each decoded container with its YAML list entry, by position, so a finding on
 // the second container points at that container rather than at the first container using the same key.
-// A list that is not a plain sequence of mappings (an alias, a short list) keeps the whole-document
-// lookup for the containers it cannot pair.
+// Null items are dropped before pairing because the decoder drops them. A list that is not a plain
+// sequence of mappings (an alias, a short list) keeps the whole-document lookup for the containers it
+// cannot pair.
 func k8sContainerLocs(node *yaml.Node, list string, n int, docLine int) []k8sContainerLoc {
-	items := sequenceItems(mappingValue(podSpecNode(node), list))
+	items := decodedItems(sequenceItems(mappingValue(podSpecNode(node), list)))
 	locs := make([]k8sContainerLoc, n)
 	for i := range locs {
 		locs[i] = k8sContainerLoc{node: node, fallback: docLine}
@@ -64,4 +65,26 @@ func sequenceItems(node *yaml.Node) []*yaml.Node {
 		return nil
 	}
 	return node.Content
+}
+
+// decodedItems returns the list items the decoder keeps, in order. yaml.v3 leaves a null item (an empty
+// entry, ~ or null, directly or through an alias) out of a slice of structs, so without this a null between
+// two containers would shift every later container onto its predecessor's entry and its fallback line.
+func decodedItems(items []*yaml.Node) []*yaml.Node {
+	out := make([]*yaml.Node, 0, len(items))
+	for _, item := range items {
+		if isNullNode(item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// isNullNode reports whether n decodes as null, following up to 8 alias hops.
+func isNullNode(n *yaml.Node) bool {
+	for depth := 0; n != nil && n.Kind == yaml.AliasNode && depth < 8; depth++ {
+		n = n.Alias
+	}
+	return n == nil || (n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null")
 }

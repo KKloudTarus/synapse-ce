@@ -54,12 +54,13 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 // from the same structural path the decoder used: the top-level list of a legacy EphemeralContainers object,
 // otherwise the pod spec's list resolved by podSpecNode. A same-named key elsewhere (an annotation, a
 // ConfigMap entry) is never matched, and a container without a pairable entry keeps the whole-document
-// lookup.
+// lookup. Null items are dropped first, as the decoder drops them, so entry i always pairs with decoded
+// container i.
 func ephemeralContainerLocs(node *yaml.Node, legacy bool, n int, docLine int) []k8sContainerLoc {
 	if !legacy {
 		return k8sContainerLocs(node, "ephemeralContainers", n, docLine)
 	}
-	items := ephemeralContainerNodes(node, true)
+	items := decodedItems(ephemeralContainerNodes(node, true))
 	locs := make([]k8sContainerLoc, n)
 	for i := range locs {
 		locs[i] = k8sContainerLoc{node: node, fallback: docLine}
