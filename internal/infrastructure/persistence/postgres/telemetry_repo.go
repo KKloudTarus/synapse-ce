@@ -283,8 +283,12 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}
 		rep.WarmDownsampled = ct.RowsAffected()
-		// ...and mark the survivors warm.
-		if _, err := tx.Exec(ctx, `UPDATE telemetry_events SET tier='warm'
+		// ...and mark the survivors warm. A warm row stands for itself and the dropped row next to it, so
+		// its sample rate doubles (capped at the INT range): a hunt over the warm window then reports
+		// Sampled and never presents the reduced-resolution window as complete. Only rows still 'hot' are
+		// touched, so a rerun never compounds the factor.
+		if _, err := tx.Exec(ctx, `UPDATE telemetry_events
+			SET tier='warm', sample_rate = LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int
 			WHERE observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut); err != nil {
 			return fmt.Errorf("mark warm: %w", err)
 		}

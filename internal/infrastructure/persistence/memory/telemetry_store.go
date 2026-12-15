@@ -205,13 +205,32 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 					rep.WarmDownsampled++
 					continue
 				}
-				r.warm = true
+				if !r.warm {
+					// A warm row stands for itself and the dropped row next to it: record the reduced
+					// resolution WITH the data so a hunt reports the window as sampled. Only the hot->warm
+					// transition doubles it, so a rerun never compounds the factor.
+					r.sampleRate = warmSampleRate(r.sampleRate)
+					r.warm = true
+				}
 			}
 			kept = append(kept, r)
 		}
 		s.rows[tenant] = kept
 	}
 	return rep, nil
+}
+
+// warmSampleRate doubles a row's sample rate for the 1-in-2 warm down-sample, capped at the Postgres INT
+// range so both twins agree on an extreme agent-reported rate.
+func warmSampleRate(rate int) int {
+	const maxRate = 2147483647
+	if rate < 1 {
+		rate = 1
+	}
+	if rate >= maxRate/2 {
+		return maxRate
+	}
+	return rate * 2
 }
 
 // Footprint reports the GLOBAL store size (all tenants) — an operator spend metric, not a per-tenant

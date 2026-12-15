@@ -43,6 +43,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A retro-hunt over a down-sampled warm window now reports it as sampled.** The telemetry retention sweep
+  drops every other event when a window moves from the hot to the warm tier, but it left the survivors at
+  their original sample rate. A hunt over that window then returned half of the events and still reported
+  `complete=true`. Each surviving warm event now records the 1-in-2 reduction in its sample rate (an
+  agent-sampled 1-in-10 event becomes 1-in-20, capped at the column's integer range), so the hunt reports
+  the window as sampled, gives the worst rate, and never calls it complete. Only the hot-to-warm move
+  doubles the rate, so a repeated sweep does not compound it. The Postgres and in-memory stores behave the
+  same (#2051).
+
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
   matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
