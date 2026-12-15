@@ -15,7 +15,8 @@ describe('evidence ledger adapter', () => {
   const link = (id: string, imported: boolean | undefined) => ({
     ID: id,
     Kind: 'dast_active_proofs',
-    Content: btoa(JSON.stringify({ incomplete: false, proofs: [] })),
+    // A complete active phase with explicit zero counts, so the local row projects as a stored record.
+    Content: btoa(JSON.stringify({ incomplete: false, requests: 0, insertion_points: 0, skipped: 0, proofs: [] })),
     Hash: `hash-${id}`,
     PreviousHash: '',
     StorageRef: '',

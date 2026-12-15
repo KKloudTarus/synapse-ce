@@ -16,6 +16,8 @@ function ledger(items: EvidenceItem[], intact = true, error = ''): EvidenceLedge
 
 const PROOF = { check_id: 'xss.reflected', version: '1', normalized_endpoint: 'GET /q', hash: 'deadbeef' }
 const OTHER_PROOF = { ...PROOF, check_id: 'header.hsts', hash: 'cafef00d' }
+// Valid counts for a complete active phase, so a malformed proof case fails on its proofs alone.
+const COMPLETE_COUNTS = { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 }
 
 const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [PROOF], findings: [{ confirmed: true }, { confirmed: false }], rejected: 0 }
 
@@ -68,13 +70,13 @@ describe('latestStoredDastOutcome', () => {
     ['a passive proof list holding a number', item('ev-bad', DAST_PASSIVE_KIND, [42])],
     ['a passive proof without a check id', item('ev-bad', DAST_PASSIVE_KIND, [{ hash: 'deadbeef' }])],
     ['a passive proof with an empty hash', item('ev-bad', DAST_PASSIVE_KIND, [PROOF, { ...PROOF, hash: '' }])],
-    ['an active proof list holding null', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [null] })],
-    ['an active proof list holding an empty record', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{}] })],
-    ['an active proof collection that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: 3 })],
+    ['an active proof list holding null', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [null] })],
+    ['an active proof list holding an empty record', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{}] })],
+    ['an active proof collection that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: 3 })],
     ['a passive proof with a whitespace-only check id', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: '   ' }])],
     ['a passive proof with a whitespace-only hash', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, hash: '\t\n' }])],
-    ['an active proof with a whitespace-only check id', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{ ...PROOF, check_id: ' ' }] })],
-    ['an active proof with a whitespace-only hash', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{ ...PROOF, hash: '  ' }] })],
+    ['an active proof with a whitespace-only check id', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{ ...PROOF, check_id: ' ' }] })],
+    ['an active proof with a whitespace-only hash', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{ ...PROOF, hash: '  ' }] })],
     ['a proof whose check id is not text', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: 7 }])],
     ['a complete active phase that records a stop reason', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: 'request_budget' })],
     ['a complete active phase with a negative request count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: '', requests: -1 })],
