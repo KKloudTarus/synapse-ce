@@ -147,6 +147,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **MCP finding titles drop credentials embedded in links (#1939).** `get_finding_detail` scrubbed
+  link userinfo from the description, but the finding title went out verbatim in `list_findings`,
+  `get_finding_detail`, `list_sast_validation` and `plan_runtime_verification`, so an `https://user:token@host`
+  in a title reached the MCP client. Every title projection now applies the same shared redaction as the
+  description (`https://***@host`), the rest of the title is kept, and the stored finding is unchanged.
 - **A malformed database DSN no longer prints its password at startup.** With live response enabled, the
   role-separation check parses the migration, runtime and halt-writer DSNs. A URL that did not parse, such
   as one with an unescaped character in the password or a space in the host, returned Go's `*url.Error`,
