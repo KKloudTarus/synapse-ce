@@ -149,25 +149,54 @@ function claimSupport(value: unknown): DastClaimSupport {
   return value === 'supported' || value === 'unverified' ? value : 'unknown'
 }
 
+// The current server sends the check version as a number; older fixtures and servers sent a string.
+// Both become the string the public type declares; anything else is unknown.
+function proofVersion(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return typeof value === 'string' ? value : ''
+}
+
+interface ClaimState {
+  support: DastClaimSupport
+  confirmed: boolean
+}
+
+// claimStates keys each claim by its nonempty proof hash. Claims that repeat a hash with a different
+// support or confirmation disagree, so that hash maps to null and no proof is confirmed through it.
+function claimStates(claims: any[]): Map<string, ClaimState | null> {
+  const byHash = new Map<string, ClaimState | null>()
+  for (const c of claims) {
+    const key = c?.proof_hash
+    if (typeof key !== 'string' || key === '') continue
+    const state: ClaimState = { support: claimSupport(c.support), confirmed: c.confirmed === true }
+    if (!byHash.has(key)) {
+      byHash.set(key, state)
+      continue
+    }
+    const seen = byHash.get(key)
+    if (!seen || seen.support !== state.support || seen.confirmed !== state.confirmed) byHash.set(key, null)
+  }
+  return byHash
+}
+
 function mapProofs(raw: any): DastProof[] {
   const proofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
   // A server that predates claim eligibility sends no claims; leave support unset rather than guess.
   const claims: any[] | null = Array.isArray(raw?.claims) ? raw.claims : null
-  const byHash = new Map<string, any>()
-  for (const c of claims ?? []) {
-    if (typeof c?.proof_hash === 'string') byHash.set(c.proof_hash, c)
-  }
+  const byHash = claimStates(claims ?? [])
   return proofs.map((p: any) => {
     const proof: DastProof = {
       checkId: p?.check_id ?? '',
-      version: p?.version ?? '',
+      version: proofVersion(p?.version),
       normalizedEndpoint: p?.normalized_endpoint ?? '',
-      hash: p?.hash ?? '',
+      hash: typeof p?.hash === 'string' ? p.hash : '',
     }
     if (claims) {
-      const claim = byHash.get(proof.hash)
-      proof.support = claim ? claimSupport(claim.support) : 'unknown'
-      proof.confirmed = claim?.confirmed === true
+      // Only a nonempty hash with one consistent claim can confirm a proof. A missing hash or claims
+      // that disagree leave the proof unknown and unconfirmed.
+      const claim = proof.hash === '' ? undefined : byHash.get(proof.hash)
+      proof.support = claim ? claim.support : 'unknown'
+      proof.confirmed = claim ? claim.confirmed : false
     }
     return proof
   })
