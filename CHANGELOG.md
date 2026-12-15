@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
