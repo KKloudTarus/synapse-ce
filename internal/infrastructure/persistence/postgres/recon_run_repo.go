@@ -28,8 +28,12 @@ var _ ports.ReconRunStore = (*ReconRunStore)(nil)
 
 // Save upserts a run (used on create and on every stage/status update) inside the
 // caller's tenant. The engagement binding is checked in the same tenant transaction
-// before the write, the row records its tenant, and an id already stored for another
-// tenant or engagement is refused without changing it (#2007).
+// before the write, and the row records its tenant. The conflict update itself requires
+// the stored tenant and engagement to match, so a concurrent first write for the same id
+// from another engagement cannot overwrite the run even when no row existed at the
+// pre-check. A skipped write is classified from the stored row: a replay of an already
+// terminal run by its owner is a no-op, and any other skip is refused before a
+// notification is appended.
 func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 	if !run.Status.Valid() {
 		return fmt.Errorf("%w: invalid recon run status", shared.ErrValidation)
@@ -49,31 +53,29 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 			}
 			return err
 		}
-		var prior, priorEngagement string
-		var priorTenant *string
-		err := tx.QueryRow(ctx, `SELECT status,engagement_id,tenant_id FROM recon_runs WHERE id=$1 FOR UPDATE`, run.ID.String()).Scan(&prior, &priorEngagement, &priorTenant)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		// One answer for another engagement and for another tenant, so a foreign caller learns nothing
-		// about the stored run beyond the refusal.
-		if err == nil && (priorEngagement != run.EngagementID.String() || priorTenant == nil || *priorTenant != tenantID.String()) {
-			return fmt.Errorf("%w: recon run engagement does not match stored run", shared.ErrValidation)
-		}
-		_, err = tx.Exec(ctx,
+		// A returned row means this statement inserted the run, or updated a non-terminal run with
+		// the same tenant and engagement. Either way the stored run was not terminal before.
+		var written string
+		err := tx.QueryRow(ctx,
 			`INSERT INTO recon_runs (`+reconRunCols+`, tenant_id)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		 ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, stage=EXCLUDED.stage,
 		     error=EXCLUDED.error, result_count=EXCLUDED.result_count,
 		     evidence_id=EXCLUDED.evidence_id, finished_at=EXCLUDED.finished_at,
 		     containment=EXCLUDED.containment
-		 WHERE recon_runs.status NOT IN ('succeeded','failed') AND recon_runs.tenant_id = EXCLUDED.tenant_id`,
+		 WHERE recon_runs.status NOT IN ('succeeded','failed')
+		   AND recon_runs.tenant_id = EXCLUDED.tenant_id
+		   AND recon_runs.engagement_id = EXCLUDED.engagement_id
+		 RETURNING id`,
 			run.ID.String(), run.EngagementID.String(), run.Tool, run.Target, string(run.Status),
-			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment, tenantID.String())
+			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment, tenantID.String()).Scan(&written)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return classifySkippedReconRunWrite(ctx, tx, run, tenantID)
+		}
 		if err != nil {
 			return err
 		}
-		if run.Status.Terminal() && !recon.Status(prior).Terminal() {
+		if run.Status.Terminal() {
 			return appendRunFinishedNotification(ctx, tx, tenantID, run.EngagementID, notification.EventReconRunFinished,
 				"recon_run", run.ID.String(), "recon", string(run.Status), []string{run.Tool}, run.Target, stableReconErrorCode(run.Status, run.Stage), -1, *run.FinishedAt)
 		}
@@ -83,6 +85,29 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 		return fmt.Errorf("save recon run: %w", err)
 	}
 	return nil
+}
+
+// classifySkippedReconRunWrite explains an upsert that changed no row. The conflicting row is
+// committed by now, because the insert waited on its unique key. One answer covers another
+// engagement and another tenant, so a foreign caller learns nothing beyond the refusal.
+func classifySkippedReconRunWrite(ctx context.Context, tx pgx.Tx, run recon.Run, tenantID shared.ID) error {
+	var status, engagementID string
+	var storedTenant *string
+	err := tx.QueryRow(ctx, `SELECT status,engagement_id,tenant_id FROM recon_runs WHERE id=$1`, run.ID.String()).Scan(&status, &engagementID, &storedTenant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: recon run engagement does not match stored run", shared.ErrValidation)
+	}
+	if err != nil {
+		return err
+	}
+	if engagementID != run.EngagementID.String() || storedTenant == nil || *storedTenant != tenantID.String() {
+		return fmt.Errorf("%w: recon run engagement does not match stored run", shared.ErrValidation)
+	}
+	if recon.Status(status).Terminal() {
+		// The owner replays a run that already finished: nothing changes and nothing is notified.
+		return nil
+	}
+	return fmt.Errorf("%w: recon run write was not applied", shared.ErrConflict)
 }
 
 func stableReconErrorCode(status recon.Status, stage string) string {

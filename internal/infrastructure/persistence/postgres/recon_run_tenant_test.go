@@ -13,7 +13,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestReconRunStoreBindsEveryRecordToItsTenant (#2007): the recon run store reads and writes only inside
+// TestReconRunStoreBindsEveryRecordToItsTenant: the recon run store reads and writes only inside
 // the caller's tenant. An owner reads and lists its own runs; another tenant, or a context with no tenant,
 // gets no record and changes nothing. A missing run is reported as absent, separately from a foreign one.
 func TestReconRunStoreBindsEveryRecordToItsTenant(t *testing.T) {
@@ -113,4 +113,120 @@ func TestReconRunStoreBindsEveryRecordToItsTenant(t *testing.T) {
 			t.Fatalf("absent list = %+v, %v; want empty", list, err)
 		}
 	})
+}
+
+// TestReconRunStoreRefusesConcurrentFirstWriteFromAnotherEngagement: two first writes use one fresh
+// run id and two engagements of the same tenant. The first insert stays uncommitted until the second
+// Save waits on the unique key. After the first commits, the second Save must fail, leave the stored
+// run unchanged and append no notification. A replay of the owner's terminal run stays a no-op.
+func TestReconRunStoreRefusesConcurrentFirstWriteFromAnotherEngagement(t *testing.T) {
+	pool := notificationTestPool(t)
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	const tenant = shared.ID("recon-race-tenant")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1) ON CONFLICT DO NOTHING`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	engagements := NewEngagementRepository(pool)
+	engagementFor := func(id string) shared.ID {
+		t.Helper()
+		eng, err := engagement.New(shared.ID(id), "", id, "", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.TenantID = tenant
+		if err := engagements.Create(ctx, eng); err != nil {
+			t.Fatal(err)
+		}
+		return eng.ID
+	}
+	engA := engagementFor("recon-race-history-a")
+	engB := engagementFor("recon-race-history-b")
+	store := NewReconRunStore(pool)
+	const runID = shared.ID("recon-race-run")
+
+	// Writer A: an uncommitted first insert for history-a, holding the unique key.
+	first, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(context.Background()) }()
+	if _, err := first.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenant.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Exec(ctx, `INSERT INTO recon_runs (`+reconRunCols+`, tenant_id)
+		VALUES ($1,$2,'subfinder','example.test','running','stage-a','',0,'',$3,NULL,'',$4)`,
+		runID.String(), engA.String(), at, tenant.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Writer B: a terminal first write for history-b with the same id.
+	finished := at.Add(time.Minute)
+	second := recon.Run{ID: runID, EngagementID: engB, Tool: "subfinder", Target: "example.test",
+		Status: recon.StatusFailed, Stage: "stage-b", StartedAt: at, FinishedAt: &finished}
+	done := make(chan error, 1)
+	go func() { done <- store.Save(ctx, second) }()
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		var waiting bool
+		if err := pool.QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE wait_event_type='Lock' AND query LIKE '%INSERT INTO recon_runs%' AND pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
+			t.Fatalf("wait for the second writer: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("second Save returned before the first writer committed: %v", err)
+		case <-waitCtx.Done():
+			t.Fatal("second Save never waited on the unique key")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("second Save = %v; want a validation refusal", err)
+	}
+
+	got, err := store.Get(ctx, runID)
+	if err != nil || got.EngagementID != engA || got.Stage != "stage-a" || got.Status != recon.StatusRunning {
+		t.Fatalf("stored run changed by the refused writer: %+v, %v", got, err)
+	}
+	countNotifications := func() int {
+		t.Helper()
+		var n int
+		if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM notification_source_records WHERE tenant_id=$1 AND source_id=$2`, tenant, runID.String()).Scan(&n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := countNotifications(); n != 0 {
+		t.Fatalf("refused write appended %d notifications", n)
+	}
+
+	// The owner finishes the run, then replays the same terminal record: one notification, no error.
+	terminal := got
+	terminal.Status, terminal.Stage, terminal.FinishedAt = recon.StatusSucceeded, "done", &finished
+	if err := store.Save(ctx, terminal); err != nil {
+		t.Fatalf("owner terminal save: %v", err)
+	}
+	if err := store.Save(ctx, terminal); err != nil {
+		t.Fatalf("owner terminal replay: %v; want a no-op", err)
+	}
+	if n := countNotifications(); n != 1 {
+		t.Fatalf("terminal save and replay appended %d notifications; want 1", n)
+	}
+	// Another engagement replaying onto the finished run is still refused.
+	foreign := terminal
+	foreign.EngagementID = engB
+	if err := store.Save(ctx, foreign); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("foreign replay on a finished run = %v; want a validation refusal", err)
+	}
 }
