@@ -2,6 +2,7 @@ package dastworkflow
 
 import (
 	"encoding/json"
+	"strings"
 
 	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -30,8 +31,9 @@ var reportActiveReasons = map[string]bool{
 }
 
 // reportActiveRecord is the sealed active outcome as ActiveScanResult writes it. ActiveScanResult
-// always writes the flag and the three counts, so each is a pointer: a record that omits one or
-// stores null is unreadable, never complete with a measured zero.
+// always writes the flag, the three counts and an explicit proofs array, so a record that omits one
+// or stores null is unreadable, never complete with a measured zero. The counts are pointers; a
+// missing or null proofs list decodes to a nil slice, while an explicit [] decodes to an empty one.
 type reportActiveRecord struct {
 	Requests        *int              `json:"requests"`
 	InsertionPoints *int              `json:"insertion_points"`
@@ -88,7 +90,7 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	var stored reportActiveRecord
 	if err := json.Unmarshal(item.Content, &stored); err != nil || stored.Incomplete == nil ||
 		!measuredCount(stored.Requests) || !measuredCount(stored.InsertionPoints) || !measuredCount(stored.Skipped) ||
-		!storedProofs(stored.Proofs) || (!*stored.Incomplete && stored.Reason != "") {
+		stored.Proofs == nil || !storedProofs(stored.Proofs) || (!*stored.Incomplete && stored.Reason != "") {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
@@ -123,8 +125,9 @@ type storedProofElement struct {
 }
 
 // storedProofs reports whether every element of a stored proof list is a proof: a JSON object
-// carrying a nonempty check identifier and hash. A null or scalar element, or an object without
-// those fields, makes the whole record unreadable, so it is never counted as a proof.
+// carrying a check identifier and a hash that are not blank. A null or scalar element, an object
+// without those fields, or a field holding only whitespace makes the whole record unreadable, so it
+// is never counted as a proof.
 func storedProofs(proofs []json.RawMessage) bool {
 	for _, raw := range proofs {
 		if !isJSONObject(raw) {
@@ -132,11 +135,16 @@ func storedProofs(proofs []json.RawMessage) bool {
 		}
 		var element storedProofElement
 		if err := json.Unmarshal(raw, &element); err != nil ||
-			element.CheckID == nil || *element.CheckID == "" || element.Hash == nil || *element.Hash == "" {
+			blankField(element.CheckID) || blankField(element.Hash) {
 			return false
 		}
 	}
 	return true
+}
+
+// blankField reports whether a stored string field is absent, null, empty or only whitespace.
+func blankField(field *string) bool {
+	return field == nil || strings.TrimSpace(*field) == ""
 }
 
 // isJSONObject reports whether raw holds a JSON object, ignoring leading whitespace.
