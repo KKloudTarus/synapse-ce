@@ -11,7 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestMigration0289BindsReconRunsToTheirEngagementTenant (#2007): the expand migration gives every
+// TestMigration0289BindsReconRunsToTheirEngagementTenant: the expand migration gives every
 // existing recon run its engagement's tenant, and from then on the database fills, checks and freezes
 // that tenant whichever binary writes. A row whose owner cannot be resolved stays NULL and no tenant
 // reads it through the store. Deleting an engagement still removes its recon history.

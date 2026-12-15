@@ -1,5 +1,5 @@
 -- +goose Up
--- Expand release for recon_runs (#2007). The table predates tenant columns: its rows carried only an
+-- Expand release for recon_runs. The table predates tenant columns: its rows carried only an
 -- engagement id, and the store read them by id or engagement on the raw pool with no tenant predicate.
 -- The HTTP routes checked the engagement first, so service-level ownership held while the storage
 -- layer itself answered any caller. This release gives every row its tenant, and the store now binds

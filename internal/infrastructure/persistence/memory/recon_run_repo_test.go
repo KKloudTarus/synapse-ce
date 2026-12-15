@@ -10,7 +10,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestReconRunRepositoryBindsEveryRecordToItsTenant (#2007): the in-memory twin answers a run only to
+// TestReconRunRepositoryBindsEveryRecordToItsTenant: the in-memory twin answers a run only to
 // the tenant that saved it, as the PostgreSQL store does. An unbound caller acts as the default tenant.
 func TestReconRunRepositoryBindsEveryRecordToItsTenant(t *testing.T) {
 	const tenantA, tenantB shared.ID = "recon-mem-a", "recon-mem-b"

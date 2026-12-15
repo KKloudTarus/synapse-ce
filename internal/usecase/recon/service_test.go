@@ -548,7 +548,7 @@ func TestSweepStaleRunsBindsAuthoritativeEngagementTenant(t *testing.T) {
 }
 
 // tenantBoundReconGets refuses a Get outside the expected tenant, as the PostgreSQL store refuses
-// an unbound or foreign read (#2007).
+// an unbound or foreign read.
 type tenantBoundReconGets struct {
 	staleReconRuns
 	tenant shared.ID
@@ -561,7 +561,7 @@ func (r tenantBoundReconGets) Get(ctx context.Context, id shared.ID) (recon.Run,
 	return r.staleReconRuns.Get(ctx, id)
 }
 
-// TestSweepStaleRunsRereadsUnderTheRunTenant (#2007): the sweep re-reads a candidate under its
+// TestSweepStaleRunsRereadsUnderTheRunTenant: the sweep re-reads a candidate under its
 // owner's tenant before finalizing. The store answers only the owning tenant, so a re-read in the
 // tenantless maintenance context would miss that a final delivery already finished the run and
 // would count it reclaimed.

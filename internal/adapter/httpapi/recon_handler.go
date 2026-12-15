@@ -124,7 +124,7 @@ func (rt *Router) streamReconLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // reconTenantContext binds the principal's tenant for the run store, which answers only inside a
-// bound tenant (#2007). The auth middleware binds the same tenant; binding it here ties the store's
+// bound tenant. The auth middleware binds the same tenant; binding it here ties the store's
 // answer to the principal on every path into these handlers.
 func reconTenantContext(r *http.Request) context.Context {
 	return shared.WithTenant(r.Context(), shared.ID(TenantFrom(r.Context())))
