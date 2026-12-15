@@ -54,8 +54,8 @@ func TestBuildMisconfigFindings(t *testing.T) {
 }
 
 // TestMisconfigDescriptionLabelsRenderedLocation keeps the report honest about what a location means for a
-// finding on a rendered kustomization (#1935): a field location needs no note, a resource-level or generated
-// location says so.
+// finding on a rendered kustomization: a field location needs no note, a resource-level, patch-entry or
+// generated location says so.
 func TestMisconfigDescriptionLabelsRenderedLocation(t *testing.T) {
 	base := ports.MisconfigRawFinding{RuleID: "kubernetes-privileged", Resource: "Job/migrate container=migrate", Description: "privileged"}
 	cases := []struct {
@@ -67,6 +67,7 @@ func TestMisconfigDescriptionLabelsRenderedLocation(t *testing.T) {
 		{location: ports.MisconfigLocationField, absent: "Location:"},
 		{location: ports.MisconfigLocationResource, want: "Location: the resource declaration."},
 		{location: ports.MisconfigLocationRender, want: "Location: the kustomization that produced the resource."},
+		{location: ports.MisconfigLocationPatch, want: "Location: the kustomization entry of the inline patch that set this field."},
 	}
 	for _, tc := range cases {
 		t.Run("location="+tc.location, func(t *testing.T) {
@@ -83,5 +84,30 @@ func TestMisconfigDescriptionLabelsRenderedLocation(t *testing.T) {
 				t.Errorf("a field or plain-file location carries no note, got %q", got)
 			}
 		})
+	}
+}
+
+// A folded inline patch is attributed to its kustomization entry (the misconfig attribution test pins
+// kustomization.yaml:7 with MisconfigLocationPatch for that fixture). The built finding must show that file
+// and line together with wording that names the patch entry, and must not call the line the resource
+// declaration, because the resource is declared in another file.
+func TestMisconfigFindingFoldedPatchShowsPatchEntry(t *testing.T) {
+	raw := ports.MisconfigRawFinding{
+		File: "kustomization.yaml", Line: 7, RuleID: "kubernetes-host-pid", Title: "Pod shares the host PID namespace",
+		Severity: shared.SeverityHigh, Resource: "Pod/p", Description: "hostPID: true", Location: ports.MisconfigLocationPatch,
+	}
+	got := buildMisconfigFindings("eng-1", []ports.MisconfigRawFinding{raw}, time.Unix(1700000000, 0).UTC(), shared.SeverityLow)
+	if len(got) != 1 {
+		t.Fatalf("want 1 finding, got %d", len(got))
+	}
+	f := got[0]
+	if !strings.HasSuffix(f.Title, "(kustomization.yaml:7)") {
+		t.Errorf("title must carry the patch entry's file and line, got %q", f.Title)
+	}
+	if !strings.Contains(f.Description, "Location: the kustomization entry of the inline patch that set this field.") {
+		t.Errorf("description must name the patch entry, got %q", f.Description)
+	}
+	if strings.Contains(f.Description, "resource declaration") {
+		t.Errorf("a patch entry must not be described as the resource declaration, got %q", f.Description)
 	}
 }

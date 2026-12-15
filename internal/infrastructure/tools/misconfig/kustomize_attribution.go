@@ -24,10 +24,11 @@ import (
 // then every patch that targets the resource, innermost kustomization first. A finding's line in the render
 // identifies one key, and therefore one path, in the rendered document. The last layer that sets that path
 // with the rendered value supplies the location. When the provenance cannot be pinned (a selector-targeted
-// or component patch touches the path, two files declare the resource, a transformer changed the value, the
-// finding is about the resource as a whole, or a folded inline patch hides the line) the finding keeps the
-// resource declaration and says so. A document
-// no file declares keeps the kustomization path and says so. Nothing here changes which findings exist.
+// or component patch touches the path, two files declare the resource, a transformer changed the value, or the
+// finding is about the resource as a whole) the finding keeps the resource declaration and says so. A folded
+// inline patch that set the value hides the line inside it, so the finding points at the patch's entry in the
+// kustomization and is labelled as a patch location. A document no file declares keeps the kustomization path
+// and says so. Nothing here changes which findings exist.
 
 const maxAttributionDepth = 32 // nested kustomization levels followed; a deeper chain resolves nothing
 
@@ -554,7 +555,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 				return resource() // a transformer or generator changed the value after this patch
 			}
 			if p.lineless {
-				return p.file, max(p.entryLine, 1), ports.MisconfigLocationResource
+				return p.file, max(p.entryLine, 1), ports.MisconfigLocationPatch
 			}
 			return p.file, line + p.lineOffset, ports.MisconfigLocationField
 		}

@@ -2526,6 +2526,10 @@ const (
 	// MisconfigLocationRender: no scanned file declares the rendered resource (a generator output or a
 	// renamed resource), so File is the kustomization that produced it.
 	MisconfigLocationRender = "render"
+	// MisconfigLocationPatch: File:Line is the kustomization entry of the inline patch that last set the
+	// reported field. The patch is a folded scalar, so the field's line inside it is not known. The line is
+	// neither the field nor the resource declaration.
+	MisconfigLocationPatch = "patch"
 )
 
 // ImageConfigChecker runs owned hardening checks over a scanned container image's recovered config and build

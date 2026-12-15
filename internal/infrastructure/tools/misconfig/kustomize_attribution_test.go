@@ -27,7 +27,7 @@ type attrWant struct {
 	text           string
 }
 
-// TestKustomizeFieldAttribution is the acceptance test for #1935. Each fixture is a real overlay whose
+// TestKustomizeFieldAttribution is the acceptance test for field attribution. Each fixture is a real overlay whose
 // render was produced by `kustomize build` and committed next to it, so the test needs no binary. Every
 // expected location was read off the authored files by hand.
 func TestKustomizeFieldAttribution(t *testing.T) {
@@ -169,8 +169,10 @@ func TestKustomizeFixtureRendersMatchTheBinary(t *testing.T) {
 	}
 }
 
-// TestKustomizeAttributionEdgeCases covers the shapes where the honest answer is the declaration: an inline
-// patch folded so its lines are lost, a resource two files declare, and a value a later transformer changed.
+// TestKustomizeAttributionEdgeCases covers the shapes where no single authored field line exists. A resource
+// two files declare and a value a later transformer changed resolve to the declaration. An inline patch folded
+// so its lines are lost resolves to its kustomization entry, labelled as a patch location, never as the
+// resource declaration.
 func TestKustomizeAttributionEdgeCases(t *testing.T) {
 	const base = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  hostPID: false\n  containers:\n    - name: c\n      image: c:1.0\n"
 	const rendered = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - image: c:1.0\n    name: c\n  hostPID: true\n"
@@ -224,7 +226,7 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - target:\n      kind: Pod\n      name: p\n    patch: >-\n" +
 					"      [{\"op\": \"replace\", \"path\": \"/spec/hostPID\", \"value\": true}]\n",
 			},
-			file: "kustomization.yaml", line: 7, location: ports.MisconfigLocationResource,
+			file: "kustomization.yaml", line: 7, location: ports.MisconfigLocationPatch,
 		},
 		{
 			name: "two declarations of one resource resolve no field",

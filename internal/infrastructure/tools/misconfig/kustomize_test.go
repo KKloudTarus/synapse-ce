@@ -78,7 +78,7 @@ func TestKustomizeRendersRootOnlyNoDoubleCount(t *testing.T) {
 	if len(priv) != 1 {
 		t.Fatalf("want exactly 1 privileged finding (render only, no double-count), got %d: %+v", len(priv), priv)
 	}
-	// The overlay does not touch the field, so the location is the base line that declares it (#1935). The
+	// The overlay does not touch the field, so the location is the base line that declares it. The
 	// overlay's kustomization.yaml holds no such line, which is what this used to report.
 	if priv[0].File != "base/deployment.yaml" || priv[0].Line != 12 || priv[0].Location != ports.MisconfigLocationField {
 		t.Errorf("an unpatched base field must keep its authored base location, got %s:%d (%s)", priv[0].File, priv[0].Line, priv[0].Location)
