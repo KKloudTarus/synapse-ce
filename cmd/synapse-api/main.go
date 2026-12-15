@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -346,15 +347,15 @@ func (b telemetryBindingReader) ListCurrentBindings(ctx context.Context, _ share
 
 func main() {
 	cfg := config.Load()
-	if cfg.CSPMEnabled && !cfg.FleetAssetsEnabled {
-		fmt.Fprintln(os.Stderr, "SYNAPSE_CSPM_ENABLED requires SYNAPSE_FLEET_ASSETS_ENABLED=true")
-		os.Exit(1)
-	}
-	if cfg.CSPMEnabled && len(cfg.CSPMProviders) == 0 {
-		fmt.Fprintln(os.Stderr, "SYNAPSE_CSPM_ENABLED requires SYNAPSE_CSPM_PROVIDERS")
-		os.Exit(1)
-	}
 	log := logging.New(cfg.LogLevel)
+	if err := startupSettingsError(cfg); err != nil {
+		if errors.Is(err, config.ErrMalformedSetting) {
+			log.Error("invalid setting", "err", err)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
 	if err := cfg.ValidateRemovedSettings(); err != nil {
 		log.Error("removed setting is still configured", "err", err)
 		os.Exit(1)
@@ -867,7 +868,6 @@ func main() {
 
 		responseVerificationStore = memoryResponseVerifications
 		responseObserverBindingStore = memoryResponseObserverBindings
-		fleetAgentStore = memory.NewFleetAgentStore()
 		agentSigningKeyStore = memory.NewAgentSigningKeyStore()
 		memoryTelemetryTransport := memory.NewTelemetryTransportStore()
 		telemetryTransportStore = memoryTelemetryTransport
@@ -958,6 +958,7 @@ func main() {
 		aupStore = file.NewAUPStore(cfg.AUPFile)
 		fileAudit := file.NewAuditLog(cfg.AuditFile)
 		auditLog, auditReader = fileAudit, fileAudit
+		fleetAgentStore = memory.NewFleetAgentStoreWithAudit(auditLog)
 		qualityGateMutator = memory.NewQualityGateMutator(qualityGateStore.(*memory.QualityGateStore), projectRepo.(*memory.ProjectRepository), auditLog)
 		timestampStore = memory.NewTimestampStore()
 		credVault = vault.NewMemoryVault(vaultCipher, nil)

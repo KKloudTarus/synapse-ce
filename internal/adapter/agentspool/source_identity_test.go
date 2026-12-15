@@ -177,6 +177,56 @@ func TestDetectionSourceIdentitySurvivesWALRestart(t *testing.T) {
 	}
 }
 
+func TestRefusedTelemetryKeepsDistinctDetectionIDsAcrossRestart(t *testing.T) {
+	refused := errors.New("raw append refused")
+	source, sensor, stop := startSensor(t, &captureSpool{errors: []error{refused, refused}})
+	first := forward(t, source, sensor, sameInstantEvent())
+	second := forward(t, source, sensor, sameInstantEvent())
+	stop()
+
+	cfg := spool.Config{Dir: t.TempDir(), Session: "session-1", Boot: "boot-1"}
+	wal, err := spool.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink, err := NewDetectionSink(wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []detection.Event{first, second, first} {
+		if err := sink.Emit(t.Context(), detectionFor(event)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := spool.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	records := peekLane(t, reopened, fleetagent.PriorityP1)
+	if len(records) != 3 {
+		t.Fatalf("queued %d detections, want three", len(records))
+	}
+	want := []detection.EventSource{first.Source, second.Source, first.Source}
+	for i, record := range records {
+		got, err := fleetagent.DecodeDetectionSpoolV1(record.Payload)
+		if err != nil || got.Disposition != fleetagent.SourceDispositionUnattributed || len(got.Sources) != 1 {
+			t.Fatalf("gap record: %s, %v", got.Disposition, err)
+		}
+		gap := got.Sources[0]
+		if gap != want[i] || gap.Gap != detection.SourceGapNotDurable || gap.EventID != "" || gap.Digest != "" {
+			t.Fatalf("unexpected attribution: %+v", gap)
+		}
+	}
+	a, b, retry := records[0].EventID, records[1].EventID, records[2].EventID
+	if a == b || a != retry {
+		t.Fatalf("wanted distinct observations and a stable retry, got %s, %s, %s", a, b, retry)
+	}
+}
+
 // An observation the WAL refused still reaches detection, but its record must say the source event
 // does not exist instead of naming one.
 func TestDurableSensorMarksUnpersistedEventsNotDurable(t *testing.T) {
@@ -184,8 +234,8 @@ func TestDurableSensorMarksUnpersistedEventsNotDurable(t *testing.T) {
 	source, sensor, stop := startSensor(t, durable)
 	got := forward(t, source, sensor, sameInstantEvent())
 	stop()
-	if want := (detection.EventSource{Gap: detection.SourceGapNotDurable}); got.Source != want {
-		t.Fatalf("source of an unpersisted event = %+v, want %+v", got.Source, want)
+	if got.Source.Gap != detection.SourceGapNotDurable || got.Source.ObservationID == "" || got.Source.Validate() != nil {
+		t.Fatalf("unpersisted observation lacks a valid local identity: %+v", got.Source)
 	}
 
 	queue := &captureSpool{}
@@ -201,7 +251,7 @@ func TestDurableSensorMarksUnpersistedEventsNotDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decoded.Disposition != fleetagent.SourceDispositionUnattributed ||
-		decoded.Sources[0] != (detection.EventSource{Gap: detection.SourceGapNotDurable}) {
+		len(decoded.Sources) != 1 || decoded.Sources[0] != got.Source {
 		t.Fatalf("queued record = %s %+v, want unattributed telemetry_not_durable", decoded.Disposition, decoded.Sources)
 	}
 }

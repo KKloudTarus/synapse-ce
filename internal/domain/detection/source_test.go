@@ -17,6 +17,10 @@ func TestEventSourceValidate(t *testing.T) {
 	}{
 		{"source event with digest", EventSource{EventID: "evt-1", Digest: testDigest}, false},
 		{"not durable gap", EventSource{Gap: SourceGapNotDurable}, false},
+		{"local observation", EventSource{Gap: SourceGapNotDurable, ObservationID: testDigest}, false},
+		{"malformed observation", EventSource{Gap: SourceGapNotDurable, ObservationID: "unbounded"}, true},
+		{"unknown observation", EventSource{Gap: SourceGapNotRecorded, ObservationID: testDigest}, true},
+		{"durable observation", EventSource{EventID: "evt-1", Digest: testDigest, ObservationID: testDigest}, true},
 		{"not recorded gap", EventSource{Gap: SourceGapNotRecorded}, false},
 		{"empty", EventSource{}, true},
 		{"id without digest", EventSource{EventID: "evt-1"}, true},

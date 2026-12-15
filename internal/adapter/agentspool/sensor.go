@@ -6,6 +6,7 @@ package agentspool
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,21 +183,27 @@ func (s *DurableSensor) pump(ctx context.Context) {
 // travels with any detection built from it. The boolean is false only when shutdown interrupted the
 // write, which stops the pump.
 func (s *DurableSensor) persist(ctx context.Context, event detection.Event) (detection.EventSource, bool) {
-	notDurable := detection.EventSource{Gap: detection.SourceGapNotDurable}
 	s.mu.Lock()
 	s.sequence[event.Class]++
 	sequence := s.sequence[event.Class]
 	s.mu.Unlock()
 
+	// A failed append still needs a stable queue identity. Bind it only to
+	// producer coordinates, without hashing raw content or claiming a durable event.
+	notDurable := func() detection.EventSource {
+		id := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", s.runID, event.Class, sequence)))
+		return detection.EventSource{Gap: detection.SourceGapNotDurable, ObservationID: fmt.Sprintf("%x", id)}
+	}
+
 	decoded, err := s.decoded(event, sequence)
 	if err != nil {
 		s.recordFailure(event.Class)
-		return notDurable, true // detection can still evaluate; coverage reports raw loss
+		return notDurable(), true // detection can still evaluate; coverage reports raw loss
 	}
 	envelope, err := (normalize.Normalizer{}).Normalize(decoded)
 	if err != nil {
 		s.recordFailure(event.Class)
-		return notDurable, true
+		return notDurable(), true
 	}
 	// A6 (#627): redact at the SOURCE — before the WAL/ship — so unredacted secrets/PII never persist on
 	// disk or leave the host. The scrubbed envelope carries its RedactionPolicyDigest + a QualityRedacted
@@ -204,17 +211,17 @@ func (s *DurableSensor) persist(ctx context.Context, event detection.Event) (det
 	envelope, _, err = privacy.Scrub(envelope, s.policy)
 	if err != nil {
 		s.recordFailure(event.Class)
-		return notDurable, true
+		return notDurable(), true
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {
 		s.recordFailure(event.Class)
-		return notDurable, true
+		return notDurable(), true
 	}
 	priority, err := fleetagent.TelemetryPriority(event.Class)
 	if err != nil {
 		s.recordFailure(event.Class)
-		return notDurable, true
+		return notDurable(), true
 	}
 	item := ports.SpoolItem{
 		Kind: ports.SpoolRecordTelemetry, Priority: priority, EventID: envelope.EventID,
@@ -228,21 +235,21 @@ func (s *DurableSensor) persist(ctx context.Context, event detection.Event) (det
 			return detection.EventSource{EventID: envelope.EventID, Digest: fleetagent.TelemetryEventDigest(payload, s.identity.AssetID)}, true
 		} else if !errors.Is(err, ports.ErrTelemetrySpoolSaturated) {
 			s.recordFailure(event.Class)
-			return notDurable, true
+			return notDurable(), true
 		}
 		if priority == fleetagent.PriorityP3 {
 			// P3 is explicitly sheddable. The spool persisted an unknown-coordinate
 			// quota gap before returning saturation, so continue observation and
 			// report degraded coverage instead of head-of-line blocking P0..P2.
 			s.recordFailure(event.Class)
-			return notDurable, true
+			return notDurable(), true
 		}
 		// A non-sheddable class applies real backpressure. The spool has already
 		// persisted a quota-backpressure gap; retry until A3 ACKs free space or
 		// shutdown cancels the observation.
 		if err := waitForSpoolCapacity(ctx); err != nil {
 			s.recordFailure(event.Class)
-			return notDurable, false
+			return notDurable(), false
 		}
 	}
 }

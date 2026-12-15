@@ -41,6 +41,8 @@ type EventSource struct {
 	EventID shared.ID `json:"event_id,omitempty"`
 	Digest  string    `json:"digest,omitempty"`
 	Gap     SourceGap `json:"gap,omitempty"`
+	// ObservationID distinguishes undurable observations locally. It is never a telemetry reference.
+	ObservationID string `json:"observation_id,omitempty"`
 }
 
 // IsZero reports whether no source fact was recorded at all.
@@ -52,6 +54,9 @@ func (s EventSource) IsZero() bool { return s == EventSource{} }
 //   - a gap: one of the closed SourceGap reasons, with EventID and Digest both empty. Whitespace counts
 //     as content here, so a gap record cannot carry a blank-looking reference.
 func (s EventSource) Validate() error {
+	if s.ObservationID != "" && (s.Gap != SourceGapNotDurable || !isSourceDigest(s.ObservationID)) {
+		return fmt.Errorf("%w: invalid local observation identity", shared.ErrValidation)
+	}
 	hasRef := s.EventID != "" || s.Digest != ""
 	switch {
 	case hasRef && s.Gap != "":

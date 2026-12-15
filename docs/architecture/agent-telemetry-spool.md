@@ -58,8 +58,10 @@ whole payload) stays distinct as well. A retry of the same detection produces th
 An entry never guesses a source from a timestamp, host or rendered evidence. Without a source event it
 carries one bounded gap reason:
 
-- `telemetry_not_durable`: the sensor observed the event but normalization, redaction, encoding or the
-  WAL append failed, so no source event exists.
+- `telemetry_not_durable` means normalization, redaction, encoding or the raw WAL append failed.
+  The sensor hashes its run ID, event class and sequence into a local `observation_id`. This keeps
+  distinct observations separate across queue retries. The ID cannot establish a telemetry link.
+  Older gaps without this field stay unattributed and keep their original queue IDs.
 - `not_recorded`: the event reached the engine without any source annotation.
 
 `detection.EventSource.Validate` accepts exactly one of two shapes. A source reference has a non-blank
