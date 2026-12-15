@@ -2,6 +2,8 @@ package sca
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -163,6 +165,21 @@ func TestRepositoryScanResumeRefusesPayloadWithoutAdmission(t *testing.T) {
 	}
 }
 
+// setPrimaryLane changes the sca lane and recomputes the lane and run hashes, so
+// the change reaches the identity checks. It runs on the worker goroutine, so it
+// reports with Errorf.
+func setPrimaryLane(t *testing.T, run *scanrun.ScanRun, change func(*scanrun.Lane)) {
+	t.Helper()
+	for i := range run.Lanes {
+		if run.Lanes[i].LaneKey == "sca" {
+			change(&run.Lanes[i])
+			rehash(t, run)
+			return
+		}
+	}
+	t.Errorf("run %s has no sca lane", run.ID)
+}
+
 func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -187,6 +204,24 @@ func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 				} else {
 					run.TerminalStatus = scanrun.StatusSucceeded
 				}
+			}
+		}},
+		// The primary lane is checked against the lane this delivery rebuilds. The
+		// result reference sits outside the hashes; the status cases recompute
+		// them and keep a partial header, the outcome a non-succeeded lane implies.
+		{name: "primary lane result of another run", reason: "result reference differs", change: func(t *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) { setPrimaryLane(t, run, func(lane *scanrun.Lane) { lane.ResultRef = "scan-result/other" }) }
+		}},
+		{name: "failed primary lane under a partial header", reason: "lane terminal status differs", change: func(t *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) {
+				setPrimaryLane(t, run, func(lane *scanrun.Lane) { lane.TerminalStatus = scanrun.StatusFailed })
+				run.TerminalStatus = scanrun.StatusPartial
+			}
+		}},
+		{name: "cancelled primary lane under a partial header", reason: "lane terminal status differs", change: func(t *testing.T, f repositoryScanFixture) {
+			f.runs.run = func(run *scanrun.ScanRun) {
+				setPrimaryLane(t, run, func(lane *scanrun.Lane) { lane.TerminalStatus = scanrun.StatusCancelled })
+				run.TerminalStatus = scanrun.StatusPartial
 			}
 		}},
 		{name: "evidence of another run", reason: "stored evidence belongs to another run", change: func(_ *testing.T, f repositoryScanFixture) {
@@ -326,5 +361,26 @@ func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
 	swept, err := f.jobs.GetJob(f.ctx, job.ID)
 	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedScanRun {
 		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
+	}
+}
+
+// Exhausted retries after the native run was sealed keep the repository recovery
+// action on the dead-lettered job.
+func TestDeadLetteredScanNamesSealedRepositoryRunRecovery(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	payload, err := json.Marshal(scaJobPayload{TenantID: strPtr(f.eng.TenantID.String()), EngagementID: f.eng.ID.String(), Job: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.FailStrandedScanJob(f.ctx, payload, errors.New("scan job dead-lettered after exhausting retries")); err != nil {
+		t.Fatalf("FailStrandedScanJob: %v", err)
+	}
+	failed, err := f.jobs.GetJob(f.ctx, job.ID)
+	if err != nil || failed.Status != ports.ScanFailed || failed.Stage != "dead-letter" || failed.Error != strandedScanReasonSealedScanRun {
+		t.Fatalf("dead-lettered job = %+v, err=%v; want the sealed-run recovery reason", failed, err)
 	}
 }

@@ -175,9 +175,12 @@ Two failure reasons name this path:
   `the stored evidence differs from this delivery's result` when the rerun found different findings,
   or `the delivery has no admitted inventory generation` when the queued job came from a binary that
   did not record one. Without that generation the scan snapshot cannot be replayed and would be
-  written twice.
+  written twice. A stored lane whose result reference or terminal status differs from the lane this
+  delivery rebuilds fails with `a lane result reference differs from this delivery` or `a lane
+  terminal status differs from this delivery's outcome`.
 - `scan publication was interrupted after its native run was sealed and did not resume; start a
-  new scan`. The sweeper wrote this after every redelivery of the job was lost.
+  new scan`. The sweeper wrote this after every redelivery of the job was lost, or the worker wrote
+  it when the job ran out of retries.
 
 In both cases the committed run stays as recorded evidence. Start a new scan; it gets its own run
 ID.

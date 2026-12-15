@@ -2664,10 +2664,10 @@ func (s *Service) FailStrandedScanJob(ctx context.Context, payload []byte, cause
 		cause = errors.New("scan job dead-lettered after exhausting retries")
 	}
 	reason := truncateErr(cause)
-	if s.strandedScanReason(ctx, tenantID, job) == strandedScanReasonSealedRun {
+	if sealed := s.strandedScanReason(ctx, tenantID, job); sealed != strandedScanReasonDefault {
 		// Retries ran out after the native run was sealed. Keep the documented
 		// recovery action rather than the last delivery's error.
-		reason = strandedScanReasonSealedRun
+		reason = sealed
 	}
 	fin := s.clock.Now()
 	job.FinishedAt, job.Progress = &fin, 100
