@@ -47,8 +47,12 @@ func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 			want: want{findings: maxFindings, retained: 11, evaluated: 10, notEvaluated: 1, truncated: true}},
 		{name: "over the per-file security share", files: 1, security: maxFindingsPerFile + 10,
 			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, stopped: 1, truncated: true}},
-		// A full quality share drops the extra quality matches and the file keeps being evaluated, so it
-		// fills a share without stopping early.
+		// A share holding exactly its limit refused nothing, so the file is not counted at the per-file
+		// share and the result is complete.
+		{name: "quality share at exactly its limit", files: 1, quality: maxFindingsPerFile,
+			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, exact: true}},
+		// A quality share that refuses matches drops them and the file keeps being evaluated, so the file is
+		// counted at the per-file share without stopping early.
 		{name: "quality over the per-file share is counted exactly", files: 1, quality: maxFindingsPerFile + 7,
 			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, omitted: 7, exact: true, truncated: true}},
 	}

@@ -15,9 +15,10 @@ import (
 // ResultsOmitted is exact only when OmissionsExact is true; otherwise it is a lower bound because the
 // rules stopped early on some input and the matches after that point were never counted.
 //
-// InputsAtInputLimit counts evaluated inputs where a per-input class share filled. Only
-// InputsStoppedEarly of them were abandoned; the rest dropped further matches of the full class and kept
-// being evaluated, which is why their omissions can still be exact.
+// InputsAtInputLimit counts evaluated inputs where a per-input class share refused at least one match. An
+// input whose share holds exactly the limit and refused nothing is not counted. Only InputsStoppedEarly of
+// them were abandoned; the rest dropped further matches of the full class and kept being evaluated, which
+// is why their omissions can still be exact.
 type ResultAccounting struct {
 	Engine             string `json:"engine"`
 	InputsRetained     int    `json:"inputs_retained"`
@@ -70,7 +71,7 @@ func (a ResultAccounting) Summary() string {
 	if !a.Complete {
 		status = "incomplete"
 	}
-	return fmt.Sprintf("results %s: %d retained (limit %d, %s), %s omitted; rules evaluated %d of %d retained file(s), %d not evaluated, %d filled a per-file class share (%d stopped early, %d kept evaluating), %d not retained",
+	return fmt.Sprintf("results %s: %d retained (limit %d, %s), %s omitted; rules evaluated %d of %d retained file(s), %d not evaluated, %d refused a match at a per-file class share (%d stopped early, %d kept evaluating), %d not retained",
 		status, a.ResultsRetained, a.ResultLimit, limit, omitted,
 		a.InputsEvaluated, a.InputsRetained, a.InputsNotEvaluated,
 		a.InputsAtInputLimit, a.InputsStoppedEarly, a.InputsAtInputLimit-a.InputsStoppedEarly, a.InputsUnscanned)

@@ -162,7 +162,7 @@ func TestScanCompletionSummaryNotesACompleteResultAtItsLimit(t *testing.T) {
 	writeScanCompletionSummary(&buf, res)
 	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
 	want := "synapse-cli: note: static analysis results complete: 500 retained (limit 500, reached), 0 omitted; " +
-		"rules evaluated 10 of 10 retained file(s), 0 not evaluated, 0 filled a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained"
+		"rules evaluated 10 of 10 retained file(s), 0 not evaluated, 0 refused a match at a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained"
 	if !contains(lines, want) {
 		t.Fatalf("summary lacks the reached-limit note %q:\n%s", want, strings.Join(lines, "\n"))
 	}

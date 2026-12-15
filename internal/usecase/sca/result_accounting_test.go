@@ -59,10 +59,10 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				ResultsOmitted: 250},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 500 retained (limit 500, reached), at least 250 omitted; " +
-				"rules evaluated 10 of 15 retained file(s), 5 not evaluated, 10 filled a per-file class share (10 stopped early, 0 kept evaluating), 0 not retained",
+				"rules evaluated 10 of 15 retained file(s), 5 not evaluated, 10 refused a match at a per-file class share (10 stopped early, 0 kept evaluating), 0 not retained",
 		},
 		{
-			// A file whose security share filled is abandoned, so its omissions are a lower bound.
+			// A file whose security share refused a match is abandoned, so its omissions are a lower bound.
 			name: "under the limit with a file stopped early",
 			report: ports.SASTSourceReport{Findings: sastFindings(50), Truncated: true, RetainedFiles: 1, EvaluatedFiles: 1,
 				FileLimitFiles: 1, StoppedEarlyFiles: 1, FindingLimit: 500},
@@ -70,19 +70,19 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				InputsStoppedEarly: 1, ResultsRetained: 50, ResultLimit: 500},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), at least 0 omitted; " +
-				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 filled a per-file class share (1 stopped early, 0 kept evaluating), 0 not retained",
+				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 refused a match at a per-file class share (1 stopped early, 0 kept evaluating), 0 not retained",
 		},
 		{
 			// 57 quality results in one file: the quality share drops 7 and the file keeps being evaluated,
 			// so the omissions are exact and the line must not say the file stopped.
-			name: "quality share filled and evaluation continued",
+			name: "quality share refused matches and evaluation continued",
 			report: ports.SASTSourceReport{Findings: sastFindings(50), Truncated: true, RetainedFiles: 1, EvaluatedFiles: 1,
 				FileLimitFiles: 1, FindingLimit: 500, OmittedFindings: 7, OmissionsExact: true},
 			want: ResultAccounting{Engine: "sast", InputsRetained: 1, InputsEvaluated: 1, InputsAtInputLimit: 1,
 				ResultsRetained: 50, ResultLimit: 500, ResultsOmitted: 7, OmissionsExact: true},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), 7 omitted; " +
-				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 filled a per-file class share (0 stopped early, 1 kept evaluating), 0 not retained",
+				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 refused a match at a per-file class share (0 stopped early, 1 kept evaluating), 0 not retained",
 		},
 		{
 			name: "unreadable path without truncation",
@@ -92,7 +92,7 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 				OmissionsExact: true},
 			wantCoverage: scanrun.CoveragePartial,
 			wantSummary: "static analysis results incomplete: 0 retained (limit 500, within), 0 omitted; " +
-				"rules evaluated 3 of 3 retained file(s), 0 not evaluated, 0 filled a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained",
+				"rules evaluated 3 of 3 retained file(s), 0 not evaluated, 0 refused a match at a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained",
 			wantPath: "locked.py",
 		},
 	}
