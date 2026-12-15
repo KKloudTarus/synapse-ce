@@ -204,6 +204,80 @@ describe('ResponseOps', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(halted)
   })
 
+  /** Holds every list read issued while `held` is true until the test releases or fails them. */
+  function holdReads(rows: (state: string) => ResponseRecord[]) {
+    let held = false
+    let release: () => void = () => {}
+    let fail: (e: Error) => void = () => {}
+    let gate: Promise<void> = Promise.resolve()
+    vi.mocked(api.listResponses).mockImplementation(async (s) => {
+      if (held) await gate
+      return rows(s)
+    })
+    return {
+      hold() {
+        held = true
+        gate = new Promise<void>((resolve, reject) => { release = resolve; fail = reject })
+      },
+      release: () => act(async () => { held = false; release() }),
+      fail: (e: Error) => act(async () => { held = false; fail(e) }),
+    }
+  }
+
+  it('keeps a conflicted record nonactionable through a pending and a failed refresh, then recovers', async () => {
+    const processId = `pe_${'a'.repeat(32)}`
+    const record: ResponseRecord = { id: 'r-5', kind: 'stop_process', target: processId, state: 'pending', approvalState: 'pending', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }
+    const reads = holdReads((s) => s === 'pending' ? [record] : [])
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'response r-5 was not dispatched because tenant response dispatch is halted'
+    vi.mocked(api.decideResponse).mockRejectedValue(new ApiError(409, halted))
+    render(<ResponseOps />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+
+    reads.hold()
+    fireEvent.click(approve)
+    expect(await screen.findByText(halted)).toBeInTheDocument()
+    // Pending refresh: the old row stays on screen without its controls.
+    await waitFor(() => expect(vi.mocked(api.listResponses).mock.calls.length).toBeGreaterThanOrEqual(10))
+    expect(screen.getByText(/Confirming the current state/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument()
+
+    // Failed refresh: the retained row still offers nothing and says how to retry.
+    await reads.fail(new Error('Ledger unavailable'))
+    expect(await screen.findByText('Ledger unavailable')).toBeInTheDocument()
+    expect(screen.getByText(/Current state could not be read/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    // Recovery: a read that completes after the conflict confirms the state and restores the controls.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument()
+    expect(screen.queryByText(/Confirming the current state/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Current state could not be read/)).not.toBeInTheDocument()
+    expect(screen.getByText(halted)).toBeInTheDocument()
+    expect(api.decideResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a decided record nonactionable until the refresh after the decision completes', async () => {
+    const processId = `pe_${'b'.repeat(32)}`
+    let approvalState: 'pending' | 'approved' = 'pending'
+    const record = (): ResponseRecord => ({ id: 'r-6', kind: 'stop_process', target: processId, state: 'pending', approvalState, submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
+    const reads = holdReads((s) => s === 'pending' ? [record()] : [])
+    vi.mocked(api.decideResponse).mockImplementation(async () => { approvalState = 'approved'; return record() })
+    render(<ResponseOps />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+
+    reads.hold()
+    fireEvent.click(approve)
+    expect(await screen.findByText(/Confirming the current state/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    await reads.release()
+    expect(await screen.findByText('Approval: approved')).toBeInTheDocument()
+    expect(screen.queryByText(/Confirming the current state/)).not.toBeInTheDocument()
+    expect(api.decideResponse).toHaveBeenCalledTimes(1)
+  })
+
   it('clears a conflict explanation once a later action on that record succeeds', async () => {
     const processId = `pe_${'c'.repeat(32)}`
     const fingerprint = { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId }

@@ -23,6 +23,9 @@ export function ResponseOps() {
   const [unsupported, setUnsupported] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const loadGeneration = useRef(0)
+  // The generation of the newest read that completed and was applied. A row whose action this page
+  // just changed stays nonactionable until this reaches a read that started after the change.
+  const [confirmedGeneration, setConfirmedGeneration] = useState(0)
   const mounted = useRef(false)
 
   const load = useCallback(async () => {
@@ -32,6 +35,7 @@ export function ResponseOps() {
       const lists = await Promise.all((['pending', 'applied', 'reverted', 'cancelled', 'violation'] as const).map((state) => api.listResponses(state)))
       if (generation !== loadGeneration.current) return
       setLoadError(null)
+      setConfirmedGeneration(generation)
       if (lists.every((rs) => rs === null)) {
         setUnsupported(true)
         setRecords([])
@@ -45,6 +49,13 @@ export function ResponseOps() {
   }, [])
 
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; loadGeneration.current++ } }, [load])
+
+  // Starts a read and returns its generation. `load` takes the generation before its first await, so
+  // the value returned here names the read this call started.
+  const refresh = useCallback((): number => {
+    void load()
+    return loadGeneration.current
+  }, [load])
 
   const hasOutstanding = records?.some((record) =>
     record.state === 'pending' || record.approvalState === 'pending' || record.verification === 'pending' ||
@@ -88,7 +99,7 @@ export function ResponseOps() {
       ) : (
         <>
           <PlanApply onApplied={load} />
-          <ResponseList records={records} loadError={loadError} onChanged={load} />
+          <ResponseList records={records} loadError={loadError} confirmedGeneration={confirmedGeneration} onChanged={refresh} />
         </>
       )}
     </div>
@@ -244,17 +255,31 @@ function PlanApply({ onApplied }: { onApplied: () => void }) {
   )
 }
 
-function ResponseList({ records, loadError, onChanged }: { records: ResponseRecord[] | null | undefined; loadError: string | null; onChanged: () => void }) {
+function ResponseList({ records, loadError, confirmedGeneration, onChanged }: {
+  records: ResponseRecord[] | null | undefined
+  loadError: string | null
+  confirmedGeneration: number
+  onChanged: () => number
+}) {
   const [filter, setFilter] = useState<string>('all')
   // A 409 means the stored action moved (for example a response halt cancelled it). The row reloads
   // into its durable state, which removes its controls, so the server's explanation is kept here
   // through that reload. It belongs to one record: a later action on that record that succeeds
   // clears it, and a conflict on another record replaces it.
   const [conflict, setConflict] = useState<{ recordId: string; message: string } | null>(null)
-  const onConflict = (recordId: string, message: string) => { setConflict({ recordId, message }); onChanged() }
+  // A decision or reversal moves the stored action, and a 409 means something else already moved it.
+  // Either way the row on screen is stale, so its controls stay hidden until a read that started
+  // after the change completes. A pending or failed read keeps them hidden; Refresh responses retries.
+  const [awaitingRead, setAwaitingRead] = useState<Record<string, number>>({})
+  const reread = (recordId: string) => {
+    const generation = onChanged()
+    setAwaitingRead((current) => ({ ...current, [recordId]: generation }))
+  }
+  const stale = (recordId: string) => (awaitingRead[recordId] ?? 0) > confirmedGeneration
+  const onConflict = (recordId: string, message: string) => { setConflict({ recordId, message }); reread(recordId) }
   const onSucceeded = (recordId: string) => {
     setConflict((current) => (current?.recordId === recordId ? null : current))
-    onChanged()
+    reread(recordId)
   }
   const states = useMemo(() => ['all', 'pending', 'applied', 'reverted', 'cancelled', 'violation'], [])
   const visible = (records ?? []).filter((r) => filter === 'all' || r.state === filter)
@@ -305,8 +330,16 @@ function ResponseList({ records, loadError, onChanged }: { records: ResponseReco
                   <td className="px-3 py-2.5 text-xs text-tertiary">{r.approver || '—'}{r.submittedBy && <div>Submitted by {r.submittedBy}</div>}</td>
                   <td className="px-3 py-2.5 font-mono text-xs text-tertiary" title={r.evidenceId}>{r.evidenceId || '—'}</td>
                   <td className="px-4 py-2.5 text-right">
-                    {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
-                    {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
+                    {stale(r.id) ? (
+                      <p className="text-xs text-tertiary">
+                        {loadError ? 'Current state could not be read. Refresh responses to act on this action.' : 'Confirming the current state…'}
+                      </p>
+                    ) : (
+                      <>
+                        {r.approvalState === 'pending' && (r.state === 'pending' && !r.reversalRequestedBy || r.state === 'applied' && r.reversalRequestedBy) && <DecisionControls record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
+                        {r.state === 'applied' && !r.reversalRequestedBy && <RevertButton record={r} onDone={() => onSucceeded(r.id)} onConflict={(message) => onConflict(r.id, message)} />}
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}
