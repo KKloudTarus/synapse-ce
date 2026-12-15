@@ -14,9 +14,7 @@ func sastLanguageWarnings(languages []ports.SASTLanguageCoverage) []string {
 	for _, l := range languages {
 		switch l.Status {
 		case ports.SASTLanguageUnsupported:
-			out = append(out, fmt.Sprintf(
-				"static analysis admitted %d %s file(s) but has no %s-specific security rule; only language-agnostic rules ran there, "+
-					"so an empty result for %s is not evidence that a property was checked", l.FilesAdmitted, l.Language, l.Language, l.Language))
+			out = append(out, unsupportedLanguageWarning(l))
 		case ports.SASTLanguageNotEvaluated, ports.SASTLanguagePartial:
 			out = append(out, fmt.Sprintf(
 				"static analysis evaluated %d of %d admitted %s file(s) (%s); findings for %s are a lower bound",
@@ -24,4 +22,28 @@ func sastLanguageWarnings(languages []ports.SASTLanguageCoverage) []string {
 		}
 	}
 	return out
+}
+
+// unsupportedLanguageWarning states what actually ran for a language with no language-specific security
+// rule. The counts come from the row: a language whose admitted files were never evaluated is not
+// described as a completed language-agnostic evaluation.
+func unsupportedLanguageWarning(l ports.SASTLanguageCoverage) string {
+	missing := l.FilesAdmitted - l.FilesEvaluated
+	switch {
+	case l.FilesEvaluated == 0:
+		return fmt.Sprintf(
+			"static analysis admitted %d %s file(s) but evaluated none of them (%d missing) and has no %s-specific security rule; "+
+				"no rule inspected %s, so an empty result for %s is not evidence that a property was checked",
+			l.FilesAdmitted, l.Language, missing, l.Language, l.Language, l.Language)
+	case missing > 0:
+		return fmt.Sprintf(
+			"static analysis admitted %d %s file(s) but has no %s-specific security rule; language-agnostic rules evaluated %d of them (%d missing), "+
+				"so an empty result for %s is not evidence that a property was checked",
+			l.FilesAdmitted, l.Language, l.Language, l.FilesEvaluated, missing, l.Language)
+	default:
+		return fmt.Sprintf(
+			"static analysis admitted %d %s file(s) but has no %s-specific security rule; language-agnostic rules evaluated all %d, "+
+				"so an empty result for %s is not evidence that a property was checked",
+			l.FilesAdmitted, l.Language, l.Language, l.FilesEvaluated, l.Language)
+	}
 }

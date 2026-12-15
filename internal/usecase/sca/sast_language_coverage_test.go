@@ -23,7 +23,7 @@ func TestSASTLanguageCoverageReachesResultAndWarnings(t *testing.T) {
 	}{
 		{name: "evaluated with zero output warns nothing", rows: []ports.SASTLanguageCoverage{evaluated}},
 		{name: "unsupported names the language", rows: []ports.SASTLanguageCoverage{evaluated, unsupported},
-			warnings: []string{"admitted 3 swift file(s) but has no swift-specific security rule"}},
+			warnings: []string{"admitted 3 swift file(s) but has no swift-specific security rule; language-agnostic rules evaluated all 3"}},
 		{name: "missing files are a lower bound", rows: []ports.SASTLanguageCoverage{partial, notEvaluated},
 			warnings: []string{"evaluated 4 of 5 admitted go file(s) (source_budget)", "evaluated 0 of 2 admitted java file(s) (finding_budget)"}},
 	}
@@ -55,6 +55,49 @@ func TestSASTLanguageCoverageReachesResultAndWarnings(t *testing.T) {
 			for i, want := range tc.warnings {
 				if !strings.Contains(langWarnings[i], want) {
 					t.Fatalf("warning %q must contain %q", langWarnings[i], want)
+				}
+			}
+		})
+	}
+}
+
+// An unsupported language whose files were never evaluated must not read as a completed language-agnostic
+// evaluation, and a partly evaluated one must report its counts.
+func TestUnsupportedLanguageWarningReflectsEvaluatedCounts(t *testing.T) {
+	row := func(admitted, evaluated int) ports.SASTLanguageCoverage {
+		return ports.SASTLanguageCoverage{Language: "swift", Status: ports.SASTLanguageUnsupported, Reason: ports.SASTLanguageReasonNoRules,
+			FilesAdmitted: admitted, FilesEvaluated: evaluated, FilesMissing: admitted - evaluated, FilesUnsupported: evaluated, GenericRules: 37}
+	}
+	tests := []struct {
+		name    string
+		row     ports.SASTLanguageCoverage
+		want    []string
+		notWant []string
+	}{
+		{name: "none evaluated", row: row(2, 0),
+			want:    []string{"admitted 2 swift file(s) but evaluated none of them (2 missing)", "no rule inspected swift"},
+			notWant: []string{"language-agnostic rules evaluated", "rules ran"}},
+		{name: "partly evaluated", row: row(5, 3),
+			want:    []string{"admitted 5 swift file(s)", "language-agnostic rules evaluated 3 of them (2 missing)"},
+			notWant: []string{"evaluated all", "evaluated none"}},
+		{name: "completed generic evaluation", row: row(3, 3),
+			want:    []string{"admitted 3 swift file(s)", "language-agnostic rules evaluated all 3"},
+			notWant: []string{"missing", "evaluated none"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sastLanguageWarnings([]ports.SASTLanguageCoverage{tc.row})
+			if len(got) != 1 {
+				t.Fatalf("warnings = %q, want one", got)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got[0], w) {
+					t.Errorf("warning %q must contain %q", got[0], w)
+				}
+			}
+			for _, w := range tc.notWant {
+				if strings.Contains(got[0], w) {
+					t.Errorf("warning %q must not contain %q", got[0], w)
 				}
 			}
 		})

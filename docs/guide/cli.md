@@ -409,7 +409,7 @@ identifiers the language-specific rules evaluate. `status` is one of:
 | `evaluated` | Language rules ran over every admitted file. No finding is a completed evaluation with zero output. |
 | `partial` | Language rules ran over some admitted files. `reason` names why the rest were missing: `source_budget` or `finding_budget`. |
 | `not_evaluated` | Language rules exist, but no admitted file of the language was evaluated. |
-| `unsupported` | No security rule targets the language (`reason: no_language_rules`). Only language-agnostic rules such as credential shapes ran, so an empty result there is not evidence that a property was checked. |
+| `unsupported` | No security rule targets the language (`reason: no_language_rules`). Only language-agnostic rules such as credential shapes can inspect it, and only over the `files_evaluated` files; when that is 0 no rule inspected the language at all. Either way an empty result there is not evidence that a property was checked. |
 
 Every status other than `evaluated` also prints a source warning naming the language. A CWE missing
 from `properties` was not evaluated for that language even when its status is `evaluated`. The
