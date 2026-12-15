@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 func TestConditionSettledUnderCap(t *testing.T) {
@@ -247,5 +250,50 @@ func TestRatingJSONOverCompleteStaticAnalysisHasNoIncompleteFields(t *testing.T)
 	}
 	if strings.Contains(out, "security_best_case") || strings.Contains(out, "incomplete_reason") {
 		t.Errorf("a complete analysis must not carry the incomplete fields:\n%s", out)
+	}
+}
+
+// total_critical is whole-codebase. The snapshot must carry it even at zero, and a critical finding outside
+// the new-code scope still counts, so `total_critical <= 0` cannot pass on an absent counter. Its failure is
+// settled under a cap, because findings the capped analysis missed can only raise the count.
+func TestSnapshotCountsWholeTreeCriticals(t *testing.T) {
+	critical := finding.Finding{Kind: finding.KindSAST, Severity: shared.SeverityCritical, RuleKey: "c"}
+	medium := finding.Finding{Kind: finding.KindSAST, Severity: shared.SeverityMedium, RuleKey: "m"}
+	gate := qualitygate.Gate{Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricTotalCritical, Op: qualitygate.OpLE, Threshold: 0}}}
+	cases := []struct {
+		name        string
+		all, scoped []finding.Finding
+		wantTotal   float64
+		wantNew     float64
+		wantPassed  bool
+	}{
+		{name: "clean tree", wantPassed: true},
+		{name: "one critical in scope", all: []finding.Finding{critical}, scoped: []finding.Finding{critical},
+			wantTotal: 1, wantNew: 1},
+		{name: "critical outside the new-code scope", all: []finding.Finding{critical, medium}, scoped: []finding.Finding{medium},
+			wantTotal: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := buildSnapshot(tc.all, tc.scoped, rating.Report{}, 0)
+			total, present := snap[qualitygate.MetricTotalCritical]
+			if !present || total != tc.wantTotal {
+				t.Fatalf("total_critical = %v (present %v), want %v", total, present, tc.wantTotal)
+			}
+			if got := snap[qualitygate.MetricNewCritical]; got != tc.wantNew {
+				t.Fatalf("new_critical = %v, want %v from the scoped findings", got, tc.wantNew)
+			}
+			result := qualitygate.Evaluate(gate, snap)
+			if result.Passed != tc.wantPassed {
+				t.Fatalf("complete analysis: gate passed = %v, want %v", result.Passed, tc.wantPassed)
+			}
+			capped := assessCappedGate(result)
+			switch {
+			case !tc.wantPassed && (capped.noVerdict() || capped.settledFailures != 1):
+				t.Fatalf("capped analysis: verdict %+v, want one settled failure", capped)
+			case tc.wantPassed && !capped.noVerdict():
+				t.Fatalf("capped analysis: a pass the missed findings could undo must have no verdict, got %+v", capped)
+			}
+		})
 	}
 }

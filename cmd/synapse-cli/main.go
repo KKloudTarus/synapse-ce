@@ -934,7 +934,7 @@ func runGate(args []string) error {
 	}
 
 	// 6. Build the snapshot + evaluate the gate.
-	snap := buildSnapshot(scoped, rep, dupRep.Density())
+	snap := buildSnapshot(findings, scoped, rep, dupRep.Density())
 	if qualityReport.Coupling != nil {
 		if value, ok := qualityReport.Coupling.MaxEfferent(); ok {
 			snap[qualitygate.MetricMaxEfferentCoupling] = float64(value)
@@ -1144,9 +1144,18 @@ func goModulePath(dir string) string {
 	return modfile.ModulePath(data)
 }
 
-// buildSnapshot turns the scoped findings + ratings + duplication into gate metrics.
-func buildSnapshot(scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
+// buildSnapshot turns the scoped findings + ratings + duplication into gate metrics. The new_* counters
+// come from the scoped findings; total_critical is whole-codebase by definition, so it counts every
+// finding the analysis produced, scoped or not. It is always set, because the gate reads an absent counter
+// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass.
+func buildSnapshot(all, scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
 	s := qualitygate.Snapshot{}
+	s[qualitygate.MetricTotalCritical] = 0
+	for _, f := range all {
+		if f.Severity == shared.SeverityCritical {
+			s[qualitygate.MetricTotalCritical]++
+		}
+	}
 	securityKind := map[finding.Kind]bool{
 		finding.KindSCA: true, finding.KindSAST: true, finding.KindSecret: true,
 		finding.KindMisconfig: true, finding.KindExploitation: true, finding.KindDAST: true,
