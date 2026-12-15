@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
@@ -53,13 +54,39 @@ func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 			}
 		}
 	}
+	newOwners := map[shared.ID]bool{}
 	for _, e := range items {
 		s.items[e.EngagementID] = append(s.items[e.EngagementID], e)
 		if scoped {
+			if _, owned := s.engagements[e.EngagementID]; !owned {
+				newOwners[e.EngagementID] = true
+			}
 			s.engagements[e.EngagementID] = tenantID
 		}
 	}
+	appended := slices.Clone(items)
+	registerTenantRollback(ctx, func() { s.removeAppended(appended, newOwners) })
 	return nil
+}
+
+// removeAppended undoes one Append when its enclosing in-memory tenant transaction rolls back, as
+// the Postgres store's transaction would. It removes exactly the records that Append added (matched
+// by id and hash), so writes outside the transaction survive, and releases engagement ownership that
+// the Append established once the engagement holds no records again.
+func (s *EvidenceStore) removeAppended(items []evidence.Evidence, newOwners map[shared.ID]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range items {
+		s.items[e.EngagementID] = slices.DeleteFunc(slices.Clone(s.items[e.EngagementID]), func(existing evidence.Evidence) bool {
+			return existing.ID == e.ID && existing.Hash == e.Hash
+		})
+	}
+	for engagementID := range newOwners {
+		if len(s.items[engagementID]) == 0 {
+			delete(s.items, engagementID)
+			delete(s.engagements, engagementID)
+		}
+	}
 }
 
 func (s *EvidenceStore) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]evidence.Evidence, error) {

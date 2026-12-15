@@ -43,6 +43,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
+  safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
+  evidence as a separate write. When the receipt write failed, the approval stayed consumed without a
+  receipt, and the operator's retry was refused as "already consumed". Both writes now commit in one
+  tenant transaction: a failed receipt leaves the approval approved and no receipt, racing consumers
+  commit one consumption and one receipt, and the probe runs only after that commit. The in-memory
+  evidence store now rolls back with its tenant transaction like the Postgres one, and the API wires
+  the in-memory transaction runner for the DAST workflow when it runs without Postgres.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
