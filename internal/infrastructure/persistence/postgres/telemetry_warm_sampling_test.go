@@ -307,6 +307,13 @@ func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// The observer reads pg_blocking_pids on its own pool, so two writers holding every connection of the
+	// writers' pool cannot make it wait before sweep A is released.
+	observer, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(observer.Close)
 
 	tenant := shared.ID("tel-warm-race-" + randHex(t))
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant.String()); err != nil {
@@ -398,12 +405,19 @@ func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
 				t.Fatalf("%s: the second writer finished before sweep A committed (err %v)", label, err)
 			default:
 			}
-			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
+			// Each read has its own timeout, so a stalled observer fails the test instead of hanging while
+			// sweep A still holds its transaction open.
+			qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := observer.QueryRow(qctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting)
+			cancel()
+			if err != nil {
 				close(release)
+				<-aDone
 				t.Fatalf("%s: read blocking pids: %v", label, err)
 			}
 			if waiting == 0 && time.Now().After(deadline) {
 				close(release)
+				<-aDone
 				t.Fatalf("%s: the second writer never waited on sweep A", label)
 			}
 			if waiting == 0 {
