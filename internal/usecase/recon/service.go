@@ -357,8 +357,14 @@ func (s *Service) SweepStaleRuns(ctx context.Context, staleFor time.Duration) (i
 			// to it, and the binding is verified before the terminal write so the run
 			// cannot move across tenants.
 			runCtx := shared.WithTenant(ctx, stale.TenantID)
-			// Re-read under the lock: a final delivery may have just finished it.
-			if fresh, gerr := s.runs.Get(runCtx, run.ID); gerr == nil && fresh.Status.Terminal() {
+			// Re-read under the lock: a final delivery may have just finished it. A failed
+			// read leaves the current state unconfirmed, so the stale snapshot must not be
+			// finalized and the candidate must not be counted reclaimed.
+			fresh, gerr := s.runs.Get(runCtx, run.ID)
+			if gerr != nil {
+				return false, fmt.Errorf("re-read stranded run %s: %w", run.ID, gerr)
+			}
+			if fresh.Status.Terminal() {
 				return false, nil
 			}
 			eng, gerr := s.engagements.GetByID(runCtx, run.EngagementID)
