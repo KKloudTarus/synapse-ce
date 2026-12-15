@@ -43,6 +43,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
+  Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
+  same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
+  few weaknesses. `--json` and server scan results now carry `sast_language_coverage`: per admitted source
+  language, the files admitted, evaluated, unsupported and missing, the language-specific and
+  language-agnostic security rule counts, and the CWE identifiers the language rules evaluate. A language
+  with no rule of its own reads `unsupported`, a language whose files the source or finding budget dropped
+  reads `partial` or `not_evaluated`, and each of those prints a source warning. A language that was fully
+  evaluated and found nothing reads `evaluated` with no warning.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

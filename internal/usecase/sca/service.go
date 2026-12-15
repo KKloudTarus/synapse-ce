@@ -1293,6 +1293,10 @@ type ScanResult struct {
 	// AnalysisCoverage makes semantic-analysis negative-proof coverage explicit. A partial analyzer can
 	// still produce positive witnesses, but an empty result must not be interpreted as clean.
 	AnalysisCoverage []ports.AnalysisCoverage `json:"analysis_coverage,omitempty"`
+	// SASTLanguageCoverage separates file admission from property evaluation per source language. A
+	// language whose files were admitted but that no language-specific security rule evaluated reads as
+	// unsupported, so a zero-finding result there is never mistaken for a completed evaluation.
+	SASTLanguageCoverage []ports.SASTLanguageCoverage `json:"sast_language_coverage,omitempty"`
 	// SuppressedFindings marks findings accepted by the repo's .synapseignore policy. The findings REMAIN in
 	// Findings (reported, persisted, evidence-sealed – never hidden); this is only an accepted-risk
 	// annotation a CI --fail-on gate consults to exempt them. Acceptance suppresses the GATE, not visibility.
@@ -4500,6 +4504,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles)})
 				}
 				sastRaws = report.Findings
+				result.SASTLanguageCoverage = report.Languages
+				result.SourceWarnings = append(result.SourceWarnings, sastLanguageWarnings(report.Languages)...)
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
 				}

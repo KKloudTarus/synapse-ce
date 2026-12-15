@@ -396,6 +396,25 @@ selected and whose adapter could not be built, for example because
 required coverage, so `--require-complete` rejects the run. An engine nobody selected
 reports `not_selected`.
 
+### Language coverage in pattern SAST
+
+A file the SAST walk admits is not proof that any rule checked it for a given weakness. `--json`
+carries one `sast_language_coverage` row per admitted source language with `files_admitted`,
+`files_evaluated`, `files_unsupported` and `files_missing` (admitted equals evaluated plus missing),
+the count of language-specific and language-agnostic security rules, and `properties`: the CWE
+identifiers the language-specific rules evaluate. `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `evaluated` | Language rules ran over every admitted file. No finding is a completed evaluation with zero output. |
+| `partial` | Language rules ran over some admitted files. `reason` names why the rest were missing: `source_budget` or `finding_budget`. |
+| `not_evaluated` | Language rules exist, but no admitted file of the language was evaluated. |
+| `unsupported` | No security rule targets the language (`reason: no_language_rules`). Only language-agnostic rules such as credential shapes ran, so an empty result there is not evidence that a property was checked. |
+
+Every status other than `evaluated` also prints a source warning naming the language. A CWE missing
+from `properties` was not evaluated for that language even when its status is `evaluated`. The
+SAST engine outcome still describes the walk as a whole; these rows do not change `--require-complete`.
+
 ### Paths the scan cannot read
 
 A directory or file below the target that the scanning user cannot read does not stop the scan.
