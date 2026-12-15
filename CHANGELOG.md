@@ -47,8 +47,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   A worker interrupted after the native scan run was sealed left the job running. The redelivery
   then failed with `scan run ... already exists`. The redelivery now reuses the sealed run when its
   tenant, assessment, admitted SBOM digest, license lane and stored hashes match this delivery,
-  and republishes findings and the lifecycle projection. It does not overwrite a newer cached
-  result. A mismatch fails the job with the check that failed. The sweeper names this case when
+  and republishes findings and the lifecycle projection. It writes the cached result only while
+  the cache still holds what it read after confirming it is the newest job, so a result another
+  scan saves in between is kept. A replayed lifecycle callback queues the comparison its first
+  delivery lost, against the snapshot that preceded it, and exhausted snapshot retries now fail
+  the callback. A mismatch fails the job with the check that failed. The sweeper names this case when
   every redelivery is lost. Both reasons tell the operator to start a new license scan.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
