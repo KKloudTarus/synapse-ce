@@ -52,9 +52,13 @@ func pnpmField(node *yaml.Node, name string) *yaml.Node {
 }
 
 // A resolved value is a version or the real package ID behind an alias.
-// Only the part before the first peer group can identify an alias.
+// Only the part before the first peer group can identify an alias. A v6 lock
+// writes the aliased package ID with a leading slash (/ms@2.1.3); the slash is
+// dropped here exactly as it is dropped from the snapshot keys, so the alias
+// resolves to the same coordinate.
 func pnpmDepKey(name, value string) string {
 	value = strings.TrimPrefix(value, "npm:")
+	value = strings.TrimPrefix(value, "/")
 	bare, _, _ := strings.Cut(value, "(")
 	if name == "" || strings.Contains(bare, ":") {
 		return ""

@@ -94,6 +94,30 @@ packages:
   /shared/1.0.0: {}
 `
 
+// pnpm 8 writes an aliased direct dependency's resolved package ID with a leading slash, in the "."
+// importer of a workspace lock and at the top of a single-project lock.
+const pnpmAliasV6Importer = `lockfileVersion: '6.0'
+importers:
+  .:
+    dependencies:
+      msalias: {specifier: 'npm:ms@2.1.3', version: /ms@2.1.3}
+      scoped: {specifier: 'npm:@scope/pkg@1.0.0', version: /@scope/pkg@1.0.0}
+packages:
+  /ms@2.1.3: {}
+  /@scope/pkg@1.0.0:
+    dependencies:
+      inner: /ms@2.1.3
+`
+
+const pnpmAliasV6Single = `lockfileVersion: '6.0'
+dependencies:
+  msalias:
+    specifier: npm:ms@2.1.3
+    version: /ms@2.1.3
+packages:
+  /ms@2.1.3: {}
+`
+
 type pnpmProjectRow struct {
 	scope    string
 	optional bool
@@ -129,6 +153,14 @@ func TestPnpmProjectImporterOwnsDirectChildren(t *testing.T) {
 				{scope: sbom.ScopeProduction, on: []string{"pkg:npm/plain@1.0.0"}},
 				{scope: sbom.ScopeDevelopment, on: []string{"pkg:npm/tool@3.0.0"}},
 			},
+		},
+		{
+			name: "v6 root importer alias", lock: pnpmAliasV6Importer, manifest: named, ref: app,
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/%40scope/pkg@1.0.0", "pkg:npm/ms@2.1.3"}}},
+		},
+		{
+			name: "v6 single-project alias", lock: pnpmAliasV6Single, manifest: named, ref: app,
+			want: []pnpmProjectRow{{scope: sbom.ScopeProduction, on: []string{"pkg:npm/ms@2.1.3"}}},
 		},
 		{name: "only another importer declares a child", lock: pnpmWorkspaceOnlyV9, manifest: named},
 		{name: "no package.json", lock: pnpmProjectV9},
@@ -247,4 +279,24 @@ func TestPnpmProjectRowsThroughRegistry(t *testing.T) {
 	if direct != 6 {
 		t.Fatalf("project has %d direct children, want 6: %+v", direct, doc.Dependencies)
 	}
+}
+
+// A v6 package that depends on an alias links to the aliased package, and the aliased package keeps a
+// known scope instead of reading as unreachable.
+func TestPnpmAliasV6PackageEdge(t *testing.T) {
+	comps, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(pnpmAliasV6Importer)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range comps {
+		if c.Scope == sbom.ScopeUnknown {
+			t.Fatalf("%s has unknown scope; the alias did not resolve", c.PURL)
+		}
+	}
+	for _, row := range deps {
+		if row.Ref == "pkg:npm/%40scope/pkg@1.0.0" && slices.Contains(row.DependsOn, "pkg:npm/ms@2.1.3") {
+			return
+		}
+	}
+	t.Fatalf("no edge from the scoped package to its aliased dependency: %+v", deps)
 }
