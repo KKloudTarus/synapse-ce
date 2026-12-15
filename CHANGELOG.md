@@ -43,14 +43,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **A self-contradictory DAST proof is no longer confirmed (#2022).** The passive proof verifier
-  accepted records whose own fields contradicted the claim: a body digest that was not hex, a
-  `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
+- **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
+  verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
+  a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
   header claim on a version 2 proof that records no captured headers. These now fail verification
-  with a reason naming the contradiction, so the verifier never applies a confirmed judgment to
-  them, and the evaluator no longer emits a finding from such an observation. Version 1 proofs
-  predate the capture field, so their capture state stays unknown and they verify as before. The
-  sealed evidence is read only and never rewritten.
+  with a reason naming the contradiction. A judgment confirmed before this check is held to it on
+  read: `GET /judgments` re-verifies the sealed proof behind each confirmed passive DAST judgment and
+  returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
+  missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
+  sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
+  state stays unknown and they verify as before. Proof production is unchanged.
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published

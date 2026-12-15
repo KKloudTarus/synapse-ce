@@ -2634,6 +2634,14 @@ func main() {
 			os.Exit(1)
 		}
 		judgmentSvc, promotionRunner = promotionGraph.Judgments, promotionGraph.Runner
+		// The judgment list re-verifies the sealed passive proof behind each confirmed DAST judgment,
+		// so a confirmation stored before a verifier check existed is presented against that check.
+		dastProofReviewer, rerr := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator())
+		if rerr != nil {
+			log.Error("dast proof reviewer init failed", "err", rerr)
+			os.Exit(1)
+		}
+		judgmentSvc.SetProofReviewer(dastProofReviewer)
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the
 		// agent's model, a distinct verifier independently scores each proposed gated judgment and seals a

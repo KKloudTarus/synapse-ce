@@ -59,6 +59,8 @@ type Service struct {
 	// best-effort. Injected from the composition root – never reachable by the agent.
 	dastRecorder      ports.ConfirmedDASTRecorder
 	promotionRecorder ports.ConfirmedPromotionRecorder
+	// proofReviewer (optional) re-reads the sealed proof behind a confirmed DAST judgment on read.
+	proofReviewer confirmedProofReviewer
 }
 
 // NewService validates dependencies (all required; the sealer is mandatory because a verdict that
