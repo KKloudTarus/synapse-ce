@@ -71,6 +71,18 @@ describe('latestStoredDastOutcome', () => {
     ['an active proof list holding null', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [null] })],
     ['an active proof list holding an empty record', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{}] })],
     ['an active proof collection that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: 3 })],
+    ['a passive proof with a whitespace-only check id', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: '   ' }])],
+    ['a passive proof with a whitespace-only hash', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, hash: '\t\n' }])],
+    ['an active proof with a whitespace-only check id', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{ ...PROOF, check_id: ' ' }] })],
+    ['an active proof with a whitespace-only hash', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, proofs: [{ ...PROOF, hash: '  ' }] })],
+    ['a proof whose check id is not text', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: 7 }])],
+    ['a complete active phase that records a stop reason', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: 'request_budget' })],
+    ['a complete active phase with a negative request count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: '', requests: -1 })],
+    ['an incomplete active phase with a negative skipped count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, skipped: -3 })],
+    ['a fractional insertion point count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, insertion_points: 1.5 })],
+    ['a request count stored as text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, requests: '40' })],
+    ['a reason that is not text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, reason: 42 })],
+    ['a findings value that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, findings: 'none' })],
   ])('reports %s as unreadable instead of guessing', (_name, record) => {
     expect(latestStoredDastOutcome(ledger([record]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
   })
@@ -84,6 +96,18 @@ describe('latestStoredDastOutcome', () => {
   it('keeps a missing count unknown instead of zero', () => {
     const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall clock reached' })]))
     expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null, proofs: null } })
+  })
+
+  it('reads a complete active phase with no reason, or a null one, as complete', () => {
+    for (const reason of [undefined, null, '']) {
+      const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason })]))
+      expect(view).toMatchObject({ state: 'record', outcome: { incomplete: false, reason: '', requests: 40 } })
+    }
+  })
+
+  it('keeps a null count unknown instead of unreadable', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall_clock', requests: null, insertion_points: null, skipped: null, findings: null })]))
+    expect(view).toMatchObject({ state: 'record', outcome: { requests: null, insertionPoints: null, skipped: null, confirmed: null } })
   })
 
   it('shows zero proofs only for an explicit empty collection', () => {

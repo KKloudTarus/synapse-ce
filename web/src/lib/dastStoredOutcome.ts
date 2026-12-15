@@ -42,16 +42,26 @@ function decodeContent(item: EvidenceItem): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-function count(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+// count reads a stored count. A missing or null count is unknown (null). A present value that is
+// not a non-negative integer contradicts the record, so it returns undefined and the record is
+// unreadable rather than shown with the count hidden.
+function count(value: unknown): number | null | undefined {
+  if (value === undefined || value === null) return null
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
-// A stored proof is a record carrying a nonempty check identifier and content hash, the same rule
-// the server's report applies. A null, scalar or field-less element is not a proof.
+// blankField reports whether a stored string field is absent, not a string, empty or only
+// whitespace, the same rule the server's report applies.
+function blankField(value: unknown): boolean {
+  return typeof value !== 'string' || value.trim() === ''
+}
+
+// A stored proof is a record carrying a check identifier and content hash that are not blank, the
+// same rule the server's report applies. A null, scalar or field-less element is not a proof.
 function isStoredProof(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const proof = value as Record<string, unknown>
-  return typeof proof.check_id === 'string' && proof.check_id !== '' && typeof proof.hash === 'string' && proof.hash !== ''
+  return !blankField(proof.check_id) && !blankField(proof.hash)
 }
 
 // proofCount counts a stored proof list. undefined marks a list holding something that is not a
@@ -60,10 +70,17 @@ function proofCount(list: unknown[]): number | undefined {
   return list.every(isStoredProof) ? list.length : undefined
 }
 
+// readActive reads a sealed active outcome. A field the record omits stays unknown. A field it
+// stores with a value that cannot be true makes the whole record unreadable: a negative or
+// fractional count, a reason that is not text, a findings value that is not a list, or a reason
+// on a phase marked complete, which the server's report also treats as unreadable.
 function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
   if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
   const c = content as Record<string, unknown>
   if (typeof c.incomplete !== 'boolean') return null
+  if (c.reason !== undefined && c.reason !== null && typeof c.reason !== 'string') return null
+  const reason = typeof c.reason === 'string' ? c.reason : ''
+  if (!c.incomplete && reason !== '') return null
   let proofs: number | null = null
   if (Array.isArray(c.proofs)) {
     const counted = proofCount(c.proofs)
@@ -72,14 +89,19 @@ function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'h
   } else if (c.proofs !== undefined && c.proofs !== null) {
     return null
   }
+  if (c.findings !== undefined && c.findings !== null && !Array.isArray(c.findings)) return null
   const findings = Array.isArray(c.findings) ? c.findings : null
+  const requests = count(c.requests)
+  const insertionPoints = count(c.insertion_points)
+  const skipped = count(c.skipped)
+  if (requests === undefined || insertionPoints === undefined || skipped === undefined) return null
   return {
     phase: 'active',
     incomplete: c.incomplete,
-    reason: typeof c.reason === 'string' ? boundReason(c.reason) : '',
-    requests: count(c.requests),
-    insertionPoints: count(c.insertion_points),
-    skipped: count(c.skipped),
+    reason: boundReason(reason),
+    requests,
+    insertionPoints,
+    skipped,
     proofs,
     confirmed: findings ? findings.filter((f) => typeof f === 'object' && f !== null && (f as Record<string, unknown>).confirmed === true).length : null,
   }
