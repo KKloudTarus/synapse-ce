@@ -229,6 +229,34 @@ by default and has no authentication. Exported series have bounded labels (prior
 - `synapse_agent_spool_corruption_events_total`
 - `synapse_agent_spool_fsync_total` and `synapse_agent_spool_fsync_duration_seconds_total`
 
+### Switching coverage writers
+
+Migration 0288 adds a checkpoint for late sensor reports. The API repairs up to 1,000 coverage
+windows per request and stops starting new windows after ten seconds of work. It commits each
+partial page with its checkpoint and returns HTTP 503. The agent retains the source record in the
+WAL and retries the signed report from `sensor-state-reports/pending.json` in its state directory
+until the API acknowledges the final page. A single slow window can still exceed the request
+deadline. If the checkpoint stops advancing, check database latency and lock waits.
+
+An older API can acknowledge a retry after repairing only the first window. To keep all coverage
+writes on the same protocol during an upgrade, follow these steps.
+
+1. Apply the migration first. Pause both `POST /api/v1/fleet/sensor-states` and
+   `POST /api/v1/fleet/telemetry` (batches and gaps) at every ingress. Return HTTP 503 to new
+   requests and let in-flight writes finish. Keep the agent WAL and pending report journal intact.
+2. Replace all API writers. Verify that no older replica can receive either route, including
+   retries, before restoring traffic. Check that pending reports receive a matching acknowledgement
+   and that the oldest unacknowledged P0 record advances.
+3. Before rolling back, let the upgraded writers finish outstanding reports. Pause and drain both
+   routes again. In each tenant's database context, verify that
+   `SELECT count(*) FROM coverage_carry_progress WHERE NOT complete` returns zero. If a repair is
+   pending, keep both routes on compatible writers until the original report finishes. Preserve the
+   table, agent WAL and pending report journal through rollback.
+4. Keep `GET /api/v1/fleet/coverage-windows` on upgraded readers through rollback. Older readers
+   sort revisions of the same window by hash and can show a stale score even when all repairs
+   finished. If you must revert readers too, treat coverage as potentially stale until you restore
+   readers that order revisions by creation time.
+
 ## Alerting
 
 Incident alerts are tenant `incident.created` notification rules. Correlation runs after every

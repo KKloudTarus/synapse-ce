@@ -49,9 +49,10 @@ type Report struct {
 	Results       []ControlResult
 	Passed        int
 	Failed        int
-	// Frameworks is the per-framework CIS/OWASP/PCI/ISO coverage rollup over the same findings (D6.6): for each
-	// framework a finding maps to, the controls Synapse assesses and whether each FAILED or is NOT_ASSESSED.
-	// It never asserts PASS (see ComplianceStatus). Empty when no finding maps to any mapped control.
+	// InputScope qualifies the original evaluation when a caller narrows its findings for display.
+	InputScope string `json:"input_scope,omitempty"`
+	// Frameworks records the OWASP evidence scope even when no findings map.
+	// Other frameworks appear only for mapped findings. No control is marked as passing.
 	Frameworks []FrameworkCoverage `json:"frameworks,omitempty"`
 }
 
@@ -133,7 +134,23 @@ type FrameworkCoverage struct {
 	Failed     int             `json:"failed_controls"`
 	Findings   int             `json:"findings"`
 	Controls   []ControlStatus `json:"controls"`
+	// Absent for legacy records and frameworks without a published taxonomy here.
+	Categories *CategoryCoverage `json:"categories,omitempty"`
 }
+
+// CategoryCoverage records the taxonomy and mapping used when the rollup was created.
+// InputFindings distinguishes an empty input from findings with no mapped category.
+type CategoryCoverage struct {
+	Total          int    `json:"total_categories"`
+	Supported      int    `json:"supported_categories"`
+	Observed       int    `json:"observed_categories"`
+	InputFindings  int    `json:"input_findings"`
+	MappingVersion string `json:"mapping_version"`
+	SourceRevision string `json:"source_revision"`
+}
+
+// OWASPCategoryCount includes every category in the 2021 edition, even for older mappings.
+func OWASPCategoryCount() int { return len(owaspCategories) }
 
 // controlsByFramework returns every control Synapse maps (from the CWE and rule tables), grouped by framework
 // and de-duplicated by control ID. It is the denominator source for the rollup: the controls Synapse is able
@@ -173,13 +190,13 @@ func controlsByFramework() map[string][]Control {
 
 // Rollup aggregates findings into a per-framework compliance rollup using the same curated finding->controls
 // mapping (CWE + rule key) as ControlsForFinding, so every FAILED is a deterministic lookup, never an
-// inference. A framework is reported only when at least one finding maps to it; within that framework EVERY
+// inference. OWASP also reports empty inputs. Within each framework every
 // control Synapse maps is listed with its status — FAILED (a finding mapped) or NOT_ASSESSED (no finding, and
 // NOT a pass assertion) — alongside the assessable-controls denominator, so a partial result reads honestly
 // and a NOT_ASSESSED control is never mistaken for a clean pass. Deterministic order.
 func Rollup(findings []finding.Finding) []FrameworkCoverage {
 	assessable := controlsByFramework()
-	failed := map[string]map[string]int{} // framework -> control ID -> findings mapped
+	failed := map[string]map[string]int{owaspReference.Framework: {}}
 	frameworkFindings := map[string]int{}
 	for _, f := range findings {
 		controls := ControlsForFinding(f.CWE, f.RuleKey)
@@ -214,6 +231,13 @@ func Rollup(findings []finding.Finding) []FrameworkCoverage {
 				fc.Failed++
 			}
 			fc.Controls = append(fc.Controls, ControlStatus{Control: c, Status: st, Findings: n})
+		}
+		if fw == owaspReference.Framework {
+			fc.Categories = &CategoryCoverage{
+				Total: OWASPCategoryCount(), Supported: fc.Assessable, Observed: fc.Failed,
+				InputFindings: len(findings), MappingVersion: owaspReference.MappingVersion,
+				SourceRevision: owaspReference.Revision,
+			}
 		}
 		out = append(out, fc)
 	}
