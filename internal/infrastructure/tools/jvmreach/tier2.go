@@ -117,11 +117,14 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 			continue
 		}
 		wantDesc, hasDesc := subjectDescriptor(symbol)
-		// Overloads share owner and name, so only a supplied descriptor identifies one method. A
-		// descriptor the artifact does not declare cannot be honoured exactly; the match then falls
-		// back to the name and is labelled approximate rather than dropped.
+		// Overloads share owner and name, so only a supplied descriptor identifies one method, and
+		// only on the owner the subject names. The candidate scan matches the class and method tail,
+		// so com.lib.Codec and other.lib.Codec both pass it; exact is reserved for the candidate whose
+		// full owner equals the subject's. A descriptor the artifact does not declare on that owner
+		// cannot be honoured exactly; the match then falls back to the name and is labelled
+		// approximate rather than dropped.
 		declaredExact := false
-		var exactPick, namePick pathPick
+		var exactPick, ownerPick, namePick pathPick
 		methodIdx := 0
 		for method, coord := range g.coordByMethod {
 			if methodIdx&0x3ff == 0 {
@@ -130,30 +133,40 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 				}
 			}
 			methodIdx++
-			if coord != expectedCoord || !symbolcanon.TailMatch(want, canonicalMethodKey(method), 2) {
+			observed := canonicalMethodKey(method)
+			if coord != expectedCoord || !symbolcanon.TailMatch(want, observed, 2) {
 				continue
 			}
-			descMatches := false
-			if hasDesc {
+			ownerMatches := sameSegments(want, observed)
+			exactMatch := false
+			if hasDesc && ownerMatches {
 				_, _, desc, _ := splitMethodKey(method)
-				descMatches = desc == wantDesc
-				declaredExact = declaredExact || descMatches
+				exactMatch = desc == wantDesc
+				declaredExact = declaredExact || exactMatch
 			}
 			if !reached[method] {
 				continue
 			}
 			keys, depth := methodKeyPath(prev, method)
 			namePick.consider(method, keys, depth)
-			if descMatches {
+			if ownerMatches {
+				ownerPick.consider(method, keys, depth)
+			}
+			if exactMatch {
 				exactPick.consider(method, keys, depth)
 			}
 		}
-		pick, identity := namePick, identityNameOnlyNoDescriptor
+		var pick pathPick
+		var identity string
 		switch {
 		case declaredExact:
 			pick, identity = exactPick, identityExact
-		case hasDesc:
-			identity = identityNameOnlyUndeclared
+		case ownerPick.method != "" && hasDesc:
+			pick, identity = ownerPick, identityNameOnlyUndeclared
+		case ownerPick.method != "":
+			pick, identity = ownerPick, identityNameOnlyNoDescriptor
+		default:
+			pick, identity = namePick, identityOwnerUnmatched
 		}
 		if pick.method == "" {
 			continue
@@ -192,6 +205,20 @@ func canonicalJVMSymbol(raw string) symbolcanon.Symbol {
 	}
 	raw = strings.ReplaceAll(raw, "$", ".")
 	return symbolcanon.Canonicalize(symbolcanon.Generic, raw)
+}
+
+// sameSegments reports whether two canonical symbols name the same fully qualified member. The
+// candidate scan compares only the last two segments, which two packages can share.
+func sameSegments(a, b symbolcanon.Symbol) bool {
+	if len(a.Segments) != len(b.Segments) {
+		return false
+	}
+	for i := range a.Segments {
+		if a.Segments[i] != b.Segments[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func canonicalMethodKey(key string) symbolcanon.Symbol {
@@ -619,15 +646,19 @@ const (
 	identityExact                = "identity: exact owner, name and descriptor"
 	identityNameOnlyNoDescriptor = "identity: approximate, name only, no JVM descriptor supplied"
 	identityNameOnlyUndeclared   = "identity: approximate, name only, descriptor not declared in the artifact"
+	identityOwnerUnmatched       = "identity: approximate, class and method name only, owner package not matched"
 
 	rootApplicationMain   = "root: application main method"
+	rootNonPublicMain     = "root: non-public static main, not a Java 8 launcher entry"
 	rootApplicationMethod = "root: application method, assumed entry"
 	rootNotRecorded       = "root: not recorded, path truncated"
 )
 
 // rootCategory names why the first frame of a witness was treated as an entry. Every method of an
-// application class is a root, so only a static main(String[]) is an executable entry in its own
-// right; any other application method supports the path only if something outside invokes it.
+// application class is a root, so only a public static void main(String[]) is an executable entry
+// in its own right: the Java 8 launcher refuses any other main. A static main with another access
+// level has the launcher's shape without being callable by it, so it is named apart. Any other
+// application method supports the path only if something outside invokes it.
 func (g *methodGraph) rootCategory(key string, entrySet map[string]bool) string {
 	if !entrySet[key] {
 		return rootNotRecorded
@@ -638,7 +669,10 @@ func (g *methodGraph) rootCategory(key string, entrySet map[string]bool) string 
 	}
 	if cls := g.classes[owner]; cls != nil && name == "main" && desc == "([Ljava/lang/String;)V" {
 		if m := cls.methods[methodSig(name, desc)]; m != nil && m.access&accStatic != 0 {
-			return rootApplicationMain
+			if m.access&accPublic != 0 {
+				return rootApplicationMain
+			}
+			return rootNonPublicMain
 		}
 	}
 	return rootApplicationMethod

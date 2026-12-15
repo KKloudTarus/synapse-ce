@@ -11,18 +11,21 @@ import (
 )
 
 // The identity panel is a benign bytecode fixture: one Maven library with three overloads of
-// decode, and two application roots of different categories. It checks that a supplied
-// descriptor selects exactly one overload, that a missing or unusable descriptor is reported as
+// decode, a second Codec class in another package of the same jar, and three application roots of
+// different categories. It checks that a supplied descriptor selects exactly one overload on the
+// named owner, that a missing or unusable descriptor or an unmatched owner package is reported as
 // approximate, and that the reported witness does not depend on class order.
 const (
 	identityLibPURL = "pkg:maven/com.lib/codec@1.0"
 	codecOwner      = "com/lib/Codec"
+	otherCodecOwner = "other/lib/Codec"
 	innerOwner      = "com/lib/Inner"
 )
 
 func TestTier2DescriptorIdentityPanel(t *testing.T) {
 	const (
 		mainFrame   = "com.demo.App.main([Ljava/lang/String;)V [" + rootApplicationMain + "]"
+		hiddenFrame = "com.demo.Hidden.main([Ljava/lang/String;)V [" + rootNonPublicMain + "]"
 		workerFrame = "com.demo.Worker.run()V [" + rootApplicationMethod + "]"
 		innerFrame  = "com.lib.Inner.helper()V"
 		mavenTag    = " [maven com.lib:codec]"
@@ -30,12 +33,18 @@ func TestTier2DescriptorIdentityPanel(t *testing.T) {
 	exact := " [" + identityExact + "]"
 	noDesc := " [" + identityNameOnlyNoDescriptor + "]"
 	undeclared := " [" + identityNameOnlyUndeclared + "]"
+	ownerUnmatched := " [" + identityOwnerUnmatched + "]"
 
 	// Exact-descriptor labels.
 	exactPanel := []identityLabel{
 		{"com.lib.Codec.decode(Ljava/lang/String;)V", []string{mainFrame, "com.lib.Codec.decode(Ljava/lang/String;)V" + mavenTag + exact}},
 		{"com.lib.Codec.decode(I)V", []string{mainFrame, innerFrame, "com.lib.Codec.decode(I)V" + mavenTag + exact}},
 		{"com.lib.Codec.verify(J)Z", []string{workerFrame, "com.lib.Codec.verify(J)Z" + mavenTag + exact}},
+		// Same simple class name and descriptor in another package: each owner is exact on its own.
+		// com.lib's decode(I)V stays on its longer witness although other.lib's is shorter.
+		{"other.lib.Codec.decode(I)V", []string{mainFrame, "other.lib.Codec.decode(I)V" + mavenTag + exact}},
+		// A public static main is a Java 8 launcher entry; a private static main is not.
+		{"com.lib.Codec.inspect()V", []string{hiddenFrame, "com.lib.Codec.inspect()V" + mavenTag + exact}},
 		// Same owner and name as two reached overloads, but this overload is never called.
 		{"com.lib.Codec.decode([B)V", nil},
 		{"com.lib.Codec.encode()V", nil},
@@ -48,6 +57,11 @@ func TestTier2DescriptorIdentityPanel(t *testing.T) {
 		{"com.lib.Codec.encode", nil},
 		// Two reached overloads with equal-length witnesses: the pick must not depend on map order.
 		{"com.lib.Codec.parse", []string{mainFrame, "com.lib.Codec.parse(I)V" + mavenTag + noDesc}},
+		// The tail and descriptor match com.lib.Codec.verify(J)Z, but the subject names another
+		// package. Equal descriptors on a different owner are not an exact identity.
+		{"other.lib.Codec.verify(J)Z", []string{workerFrame, "com.lib.Codec.verify(J)Z" + mavenTag + ownerUnmatched}},
+		// Neither owner matches; the shorter of the two tail matches is reported, still approximate.
+		{"org.x.Codec.decode(I)V", []string{mainFrame, "other.lib.Codec.decode(I)V" + mavenTag + ownerUnmatched}},
 	}
 
 	var runs [][]identityLabel
@@ -151,12 +165,16 @@ type fixtureMethod struct {
 // order of the application classes and the entry order inside the jar.
 func writeIdentityFixture(t *testing.T, reversed bool) string {
 	t.Helper()
-	const accPublic = 0x0001
+	const accPrivate = 0x0002
 	codecDecodeString := fixtureCall{codecOwner, "decode", "(Ljava/lang/String;)V"}
 	app := buildFixtureClass("com/demo/App", []fixtureMethod{
 		{"main", "([Ljava/lang/String;)V", accPublic | accStatic, []fixtureCall{
 			codecDecodeString, {innerOwner, "helper", "()V"}, {codecOwner, "parse", "(J)V"}, {codecOwner, "parse", "(I)V"},
+			{otherCodecOwner, "decode", "(I)V"},
 		}},
+	})
+	hidden := buildFixtureClass("com/demo/Hidden", []fixtureMethod{
+		{"main", "([Ljava/lang/String;)V", accPrivate | accStatic, []fixtureCall{{codecOwner, "inspect", "()V"}}},
 	})
 	worker := buildFixtureClass("com/demo/Worker", []fixtureMethod{
 		{"run", "()V", accPublic, []fixtureCall{{innerOwner, "helper", "()V"}, {codecOwner, "verify", "(J)Z"}}},
@@ -169,6 +187,10 @@ func writeIdentityFixture(t *testing.T, reversed bool) string {
 		{"verify", "(J)Z", accPublic | accStatic, nil},
 		{"parse", "(I)V", accPublic | accStatic, nil},
 		{"parse", "(J)V", accPublic | accStatic, nil},
+		{"inspect", "()V", accPublic | accStatic, nil},
+	})
+	otherCodec := buildFixtureClass(otherCodecOwner, []fixtureMethod{
+		{"decode", "(I)V", accPublic | accStatic, nil},
 	})
 	inner := buildFixtureClass(innerOwner, []fixtureMethod{
 		{"helper", "()V", accPublic | accStatic, []fixtureCall{{codecOwner, "decode", "(I)V"}}},
@@ -181,6 +203,7 @@ func writeIdentityFixture(t *testing.T, reversed bool) string {
 	}
 	writeFixtureFile(t, filepath.Join(root, "classes", "a", "First.class"), first)
 	writeFixtureFile(t, filepath.Join(root, "classes", "z", "Second.class"), second)
+	writeFixtureFile(t, filepath.Join(root, "classes", "m", "Hidden.class"), hidden)
 
 	entries := []struct {
 		name string
@@ -189,9 +212,10 @@ func writeIdentityFixture(t *testing.T, reversed bool) string {
 		{"META-INF/maven/com.lib/codec/pom.properties", []byte("groupId=com.lib\nartifactId=codec\nversion=1.0\n")},
 		{"com/lib/Codec.class", codec},
 		{"com/lib/Inner.class", inner},
+		{"other/lib/Codec.class", otherCodec},
 	}
 	if reversed {
-		entries[1], entries[2] = entries[2], entries[1]
+		entries[1], entries[3] = entries[3], entries[1]
 	}
 	jarPath := filepath.Join(root, "dependency", "codec-1.0.jar")
 	if err := os.MkdirAll(filepath.Dir(jarPath), 0o755); err != nil {

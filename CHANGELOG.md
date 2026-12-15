@@ -47,11 +47,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   bytecode analyzer matched an affected method by owner and name only, so a subject naming
   `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
   and the witness path printed every overload the same way. A subject that carries a JVM descriptor now
-  matches only the method with that descriptor, and every frame of the path shows its descriptor. A
-  subject without a descriptor, with a source-style parameter list such as `(String)`, or with a
-  descriptor the artifact does not declare still matches by name, and the path labels that identity as
-  approximate. The first frame names its root category: a static `main(String[])` is an application
-  entry, while any other application method is an assumed entry that supports the path only if
+  matches only the method with that descriptor on the owner the subject names, and every frame of the
+  path shows its descriptor. Two packages that share a simple class name, such as `com.lib.Codec` and
+  `other.lib.Codec`, are no longer labelled exact for each other. A subject without a descriptor, with a
+  source-style parameter list such as `(String)`, with a descriptor the artifact does not declare, or
+  whose owner package matches no candidate still matches by name, and the path labels that identity as
+  approximate. The first frame names its root category: a `public static main(String[])` is an
+  application entry, a static `main(String[])` with another access level is named as not a Java 8
+  launcher entry, and any other application method is an assumed entry that supports the path only if
   something outside calls it. The chosen witness no longer depends on class or archive order.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
