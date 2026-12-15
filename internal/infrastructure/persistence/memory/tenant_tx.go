@@ -20,7 +20,10 @@ var memoryTenantTransactions sync.Mutex
 type tenantTransactionKey struct{}
 
 type tenantTransaction struct {
-	tenantID    shared.ID
+	tenantID shared.ID
+	// parent is the enclosing transaction of an independent one. Like a separate Postgres
+	// connection, the independent transaction does not see the parent's uncommitted writes.
+	parent      *tenantTransaction
 	rollbacks   []func()
 	checkpoints map[any]bool
 	afterCommit []func()
@@ -49,11 +52,11 @@ func (r *TenantTransactionRunner) Run(ctx context.Context, tenantID shared.ID, f
 	}
 	memoryTenantTransactions.Lock()
 	defer memoryTenantTransactions.Unlock()
-	return runMemoryTenantTransaction(ctx, tenantID, fn)
+	return runMemoryTenantTransaction(ctx, tenantID, nil, fn)
 }
 
-func runMemoryTenantTransaction(ctx context.Context, tenantID shared.ID, fn func(context.Context) error) error {
-	transaction := &tenantTransaction{tenantID: tenantID, checkpoints: make(map[any]bool)}
+func runMemoryTenantTransaction(ctx context.Context, tenantID shared.ID, parent *tenantTransaction, fn func(context.Context) error) error {
+	transaction := &tenantTransaction{tenantID: tenantID, parent: parent, checkpoints: make(map[any]bool)}
 	txCtx := shared.WithTenant(context.WithValue(ctx, tenantTransactionKey{}, transaction), tenantID)
 	committed := false
 	defer func() {
@@ -95,9 +98,29 @@ func (r *TenantTransactionRunner) RunIndependent(ctx context.Context, tenant sha
 		if outer.tenantID != tenant {
 			return fmt.Errorf("%w: independent tenant transaction mismatch", shared.ErrValidation)
 		}
-		return runMemoryTenantTransaction(context.WithValue(ctx, tenantTransactionKey{}, nil), tenant, fn)
+		return runMemoryTenantTransaction(context.WithValue(ctx, tenantTransactionKey{}, nil), tenant, outer, fn)
 	}
 	return r.Run(ctx, tenant, fn)
+}
+
+// currentTenantTransaction returns the in-memory transaction bound to ctx, or nil outside one.
+func currentTenantTransaction(ctx context.Context) *tenantTransaction {
+	transaction, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	return transaction
+}
+
+// encloses reports whether t is an ancestor of other: other is an independent transaction
+// started, directly or through further independent transactions, inside t.
+func (t *tenantTransaction) encloses(other *tenantTransaction) bool {
+	if t == nil || other == nil {
+		return false
+	}
+	for current := other.parent; current != nil; current = current.parent {
+		if current == t {
+			return true
+		}
+	}
+	return false
 }
 
 // registerTenantCommit defers publishing process-local work until the enclosing

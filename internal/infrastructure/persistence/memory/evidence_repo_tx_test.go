@@ -85,3 +85,179 @@ func TestEvidenceAppendRollsBackWithTenantTransaction(t *testing.T) {
 		t.Fatalf("approval after commit = %s, want consumed", decision.State)
 	}
 }
+
+// appendOnHead reads the head outside any transaction, reports what it saw, and appends one link
+// chained onto it, as an independent writer does.
+func appendOnHead(ctx context.Context, store *EvidenceStore, id, engagementID shared.ID, sawHead chan<- string, result chan<- evidence.Evidence, failed chan<- error) {
+	head, err := store.Head(ctx, engagementID)
+	if err != nil {
+		failed <- err
+		return
+	}
+	sawHead <- head
+	link := sealedEvidence(id, engagementID, head)
+	if err := store.Append(ctx, []evidence.Evidence{link}); err != nil {
+		failed <- err
+		return
+	}
+	result <- link
+}
+
+func assertChain(t *testing.T, ctx context.Context, store *EvidenceStore, engagementID shared.ID, wantIDs ...shared.ID) {
+	t.Helper()
+	items, err := store.ListByEngagement(ctx, engagementID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != len(wantIDs) {
+		t.Fatalf("chain = %+v; want ids %v", items, wantIDs)
+	}
+	for i, id := range wantIDs {
+		if items[i].ID != id {
+			t.Fatalf("chain[%d] = %s; want %s (chain %+v)", i, items[i].ID, id, items)
+		}
+	}
+	if err := evidence.VerifyChain(items); err != nil {
+		t.Fatalf("surviving chain does not verify: %v", err)
+	}
+	if head, err := store.Head(ctx, engagementID); err != nil || head != items[len(items)-1].Hash {
+		t.Fatalf("head = %q, %v; want %q", head, err, items[len(items)-1].Hash)
+	}
+}
+
+// A writer outside a transaction never chains onto a link that later rolls back. It does not see
+// the uncommitted link, waits for the transaction, and its acknowledged write survives the rollback
+// with a chain that still verifies.
+func TestEvidenceRollbackPreservesAnIntervenedWrite(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	store := NewEvidenceStore()
+	first := sealedEvidence("A", "eng-1", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	sawHead, result, failed := make(chan string, 1), make(chan evidence.Evidence, 1), make(chan error, 1)
+	rolledBack := errors.New("receipt write failed")
+	err := NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := store.Append(txCtx, []evidence.Evidence{sealedEvidence("B", "eng-1", first.Hash)}); err != nil {
+			return err
+		}
+		if head, err := store.Head(txCtx, "eng-1"); err != nil || head == first.Hash {
+			t.Errorf("transaction does not see its own link: head %q, %v", head, err)
+		}
+		go appendOnHead(ctx, store, "C", "eng-1", sawHead, result, failed)
+		select {
+		case head := <-sawHead:
+			if head != first.Hash {
+				t.Errorf("independent writer saw head %q; want the committed head %q", head, first.Hash)
+			}
+		case err := <-failed:
+			t.Errorf("independent writer failed before the rollback: %v", err)
+			return rolledBack
+		case <-time.After(5 * time.Second):
+			t.Error("independent writer never read the head")
+			return rolledBack
+		}
+		select {
+		case link := <-result:
+			t.Errorf("independent write %s committed while an uncommitted link was pending", link.ID)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return rolledBack
+	})
+	if !errors.Is(err, rolledBack) {
+		t.Fatalf("transaction error = %v", err)
+	}
+	select {
+	case link := <-result:
+		if link.PreviousHash != first.Hash {
+			t.Fatalf("acknowledged write chains onto %q; want %q", link.PreviousHash, first.Hash)
+		}
+	case err := <-failed:
+		t.Fatalf("acknowledged write was refused after the rollback: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("independent writer still blocked after the rollback")
+	}
+	assertChain(t, ctx, store, "eng-1", "A", "C")
+}
+
+// When the transaction commits instead, the waiting writer's stale parent conflicts, and a retry on
+// the new head extends a chain that verifies.
+func TestEvidenceCommitMakesAWaitingWriterRechain(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	store := NewEvidenceStore()
+	first := sealedEvidence("A", "eng-1", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	sawHead, result, failed := make(chan string, 1), make(chan evidence.Evidence, 1), make(chan error, 1)
+	if err := NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := store.Append(txCtx, []evidence.Evidence{sealedEvidence("B", "eng-1", first.Hash)}); err != nil {
+			return err
+		}
+		go appendOnHead(ctx, store, "C", "eng-1", sawHead, result, failed)
+		select {
+		case <-sawHead:
+		case <-time.After(5 * time.Second):
+			t.Error("independent writer never read the head")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-failed:
+		if !errors.Is(err, shared.ErrConflict) {
+			t.Fatalf("stale writer error = %v; want a conflict", err)
+		}
+	case link := <-result:
+		t.Fatalf("stale write %s forked the chain", link.ID)
+	case <-time.After(5 * time.Second):
+		t.Fatal("independent writer still blocked after the commit")
+	}
+	assertChain(t, ctx, store, "eng-1", "A", "B")
+	head, err := store.Head(ctx, "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(ctx, []evidence.Evidence{sealedEvidence("C", "eng-1", head)}); err != nil {
+		t.Fatalf("retry on the new head: %v", err)
+	}
+	assertChain(t, ctx, store, "eng-1", "A", "B", "C")
+}
+
+// An independent transaction nested inside the one holding uncommitted links cannot wait for it,
+// so it does not see those links and its append conflicts instead of deadlocking.
+func TestEvidenceNestedIndependentAppendConflictsWithEnclosingPending(t *testing.T) {
+	tenant := shared.ID("tenant-a")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	store := NewEvidenceStore()
+	first := sealedEvidence("A", "eng-1", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewTenantTransactionRunner()
+	if err := runner.Run(ctx, tenant, func(txCtx context.Context) error {
+		if err := store.Append(txCtx, []evidence.Evidence{sealedEvidence("B", "eng-1", first.Hash)}); err != nil {
+			return err
+		}
+		nested := runner.RunIndependent(txCtx, tenant, func(innerCtx context.Context) error {
+			head, err := store.Head(innerCtx, "eng-1")
+			if err != nil {
+				return err
+			}
+			if head != first.Hash {
+				t.Errorf("nested independent transaction saw head %q; want the committed head %q", head, first.Hash)
+			}
+			return store.Append(innerCtx, []evidence.Evidence{sealedEvidence("C", "eng-1", head)})
+		})
+		if !errors.Is(nested, shared.ErrConflict) {
+			t.Errorf("nested independent append error = %v; want a conflict", nested)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertChain(t, ctx, store, "eng-1", "A", "B")
+}
