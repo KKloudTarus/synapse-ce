@@ -368,6 +368,14 @@ func validateCitationResult(r AIEvaluationResult) error {
 		if c.ReplyRejected < 0 || c.ReplyRejectedRepeats < 0 || (c.ReplyRejectedRepeats > 0 && c.ReplyRejected == 0) {
 			return fmt.Errorf("AI evaluation report case %q has malformed rejected reply counts", r.CaseID)
 		}
+		// Re-scoring checks the reply only against itself. A covered reply with no rejected token
+		// is the reply the parser accepted, so its identifiers must be exactly the parsed critique's.
+		// A reply with rejected tokens stays outside this check: the parser trims a padded token
+		// that the record keeps only as a count.
+		if r.Covered && c.ReplyRejected == 0 && c.ReplyRejectedRepeats == 0 &&
+			!replyMatchesParsedCitations(c.ReplyCitations, r.Critique.EvidenceTokens) {
+			return fmt.Errorf("AI evaluation report case %q reply citations do not match the parsed critique", r.CaseID)
+		}
 	case citationSourceCritique:
 		if len(c.ReplyCitations) > 0 || c.ReplyRejected != 0 || c.ReplyRejectedRepeats != 0 {
 			return fmt.Errorf("AI evaluation report case %q stores reply citations under a critique source", r.CaseID)
@@ -387,6 +395,27 @@ func validateCitationResult(r AIEvaluationResult) error {
 		return fmt.Errorf("AI evaluation report case %q citation score does not match its critique", r.CaseID)
 	}
 	return nil
+}
+
+// replyMatchesParsedCitations applies the reply parser's rules to reply identifiers that already
+// name supplied evidence exactly: the parser rejects an empty list or a repeated identifier, and
+// returns the rest sorted. The reply agrees with the critique when that result equals the
+// critique's identifiers element for element.
+func replyMatchesParsedCitations(reply, parsed []string) bool {
+	if len(reply) == 0 || len(reply) != len(parsed) {
+		return false
+	}
+	sorted := append([]string(nil), reply...)
+	sort.Strings(sorted)
+	for i, id := range sorted {
+		if i > 0 && sorted[i-1] == id {
+			return false
+		}
+		if parsed[i] != id {
+			return false
+		}
+	}
+	return true
 }
 
 func citationEqual(a, b AIEvaluationCitation) bool {

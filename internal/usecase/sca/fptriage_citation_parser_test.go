@@ -237,3 +237,83 @@ func TestValidateRejectsReplyTextInAStoredCitation(t *testing.T) {
 		})
 	}
 }
+
+// A stored record must not re-score a covered reply into agreement with itself. The reply below
+// cites ev:cwe and ev:scope against a rubric that requires ev:source_location, so it is covered,
+// rejects nothing and fails strict scoring. Rewriting only ReplyCitations to the two required
+// identifiers, then recomputing the score, the metrics and the run ID, would pass strict scoring
+// while the parsed critique still lacks the location. Validation and read-back must refuse that
+// record. The same identifiers in another order, as the parser sorts them, stay valid; a repeated
+// identifier, which the parser would have rejected, does not.
+func TestStoredReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
+	required := []string{citeCWE, citeLocation}
+	dataset := citationDataset(citationCase("pair", AIEvaluationTruePositive, required, nil))
+	llm := &fixedReplyLLM{proposer: map[string]string{"pair": proposerReply(`["ev:cwe","ev:scope"]`)}}
+	coord := fptriage.NewWithIdentity(llm, "fixture-provider", "fixture-proposer").
+		WithIndependentVerifier(llm, "fixture-provider", "fixture-verifier", ports.AIIndependenceModelFamily)
+	reader := NewAIEvaluationSourceReader(dataset)
+	triager := fptriage.NewTriager(coord, func(string) ports.SourceSnippetReader { return reader })
+
+	report, err := EvaluateFPTriage(context.Background(), dataset, citationRun(), triager)
+	if err != nil {
+		t.Fatalf("EvaluateFPTriage: %v", err)
+	}
+	if len(report.Results) != 1 || report.Results[0].Citation == nil {
+		t.Fatalf("results = %+v, want one citation-scored case", report.Results)
+	}
+	original := report.Results[0]
+	c := original.Citation
+	if !original.Covered || c.CitationSource != citationSourceReply || c.ReplyRejected != 0 || c.ReplyRejectedRepeats != 0 || c.StrictPass {
+		t.Fatalf("original = covered %v %+v, want a covered reply with no rejected token that fails strict scoring", original.Covered, c)
+	}
+	if want := []string{citeCWE, citeScope}; !reflect.DeepEqual(original.Critique.EvidenceTokens, want) {
+		t.Fatalf("parsed critique = %v, want %v", original.Critique.EvidenceTokens, want)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAIEvaluationReport(encoded); err != nil {
+		t.Fatalf("LoadAIEvaluationReport(original): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		reply []string
+		ok    bool
+	}{
+		{name: "required identifiers under the original critique", reply: []string{citeCWE, citeLocation}},
+		{name: "parsed identifiers in reply order", reply: []string{citeScope, citeCWE}, ok: true},
+		{name: "repeated identifier", reply: []string{citeCWE, citeScope, citeCWE}},
+		{name: "one parsed identifier dropped", reply: []string{citeCWE}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tampered := cloneReport(t, report)
+			rubric := *tampered.Results[0].Citation
+			rubric.ReplyCitations = append([]string(nil), tc.reply...)
+			scored := scoreCitation(rubric, tampered.Results[0].Covered, tampered.Results[0].Critique)
+			tampered.Results[0].Citation = &scored
+			tampered.Citations = evaluationCitationMetrics(tampered.Results)
+			tampered.RunID = evaluationRunID(tampered)
+			if tc.name == "required identifiers under the original critique" && !scored.StrictPass {
+				t.Fatalf("re-scored citation = %+v, want the forged strict pass this test guards against", scored)
+			}
+
+			validateErr := tampered.Validate()
+			b, err := json.Marshal(tampered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, loadErr := LoadAIEvaluationReport(b)
+			if tc.ok {
+				if validateErr != nil || loadErr != nil {
+					t.Fatalf("validate = %v, load = %v, want both to accept", validateErr, loadErr)
+				}
+				return
+			}
+			if validateErr == nil || loadErr == nil {
+				t.Fatalf("validate = %v, load = %v, want both to reject", validateErr, loadErr)
+			}
+		})
+	}
+}

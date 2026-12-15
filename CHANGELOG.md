@@ -18,7 +18,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   block keeps every rubric case in the denominator, reports a null rate when its denominator is zero,
   and carries `rubric_sha256` over the case IDs, labels, and rubrics. Reply tokens that are not a
   supplied evidence ID are kept only as counts, so rejected reply text never enters the report. Report
-  validation re-scores each record. The scores are measurements only: the gate policy and the promotion boundary do not read
+  validation re-scores each record, and a covered reply with no rejected token must cite exactly the IDs
+  of its parsed critique, so a stored reply cannot be rewritten into a strict pass. The scores are measurements only: the gate policy and the promotion boundary do not read
   them, and a dataset without a rubric produces the same report and `run_id` as before.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
