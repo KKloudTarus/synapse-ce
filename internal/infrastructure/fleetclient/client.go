@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -112,7 +113,17 @@ func (c *Client) ActivateCredential(cred Credential, keyPEM []byte) error {
 	}
 	pair, err := tls.X509KeyPair([]byte(cred.CertificatePEM), keyPEM)
 	if err != nil {
-		return fmt.Errorf("fleetclient: load enrolled client certificate: %w", err)
+		return errors.New("fleetclient: invalid enrolled client certificate or key, operator intervention required")
+	}
+	if pair.Leaf == nil {
+		// Older runtimes or GODEBUG=x509keypairleaf=0 leave Leaf unset.
+		pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return errInvalidRenewal
+		}
+	}
+	if err := checkCertificateTime(pair.Leaf, time.Now()); err != nil {
+		return err
 	}
 
 	var transport *http.Transport
@@ -135,6 +146,7 @@ func (c *Client) ActivateCredential(cred Credential, keyPEM []byte) error {
 		}
 	}
 	transport.TLSClientConfig.Certificates = []tls.Certificate{pair}
+	transport.TLSClientConfig.ClientSessionCache = nil
 	c.http.Transport = transport
 	c.clientCertificate = true
 	return nil
