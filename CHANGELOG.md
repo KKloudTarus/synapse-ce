@@ -51,8 +51,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the window as sampled, gives the worst rate, and never calls it complete. Only the hot-to-warm move
   doubles the rate, so a repeated sweep does not compound it. The sweep also records each thinned batch as
   a `sampled` loss spanning the events it deleted, so a narrow hunt window that held only deleted events
-  reports `sampled=true` and `complete=false` instead of an empty complete result. Migration 0292 admits
-  the `sampled` disposition in `telemetry_losses`. The Postgres and in-memory stores compute the same
+  reports `sampled=true` and `complete=false` instead of an empty complete result. The loss counts each
+  event once when a batch straddles the hot cutoff across sweeps, and a redelivered batch does not bring
+  back an event the sweep already deleted. Migration 0292 admits the `sampled` disposition in
+  `telemetry_losses`, and rolling it back deletes those rows. The Postgres and in-memory stores compute the same
   rates, including 1073741823, which doubles to 2147483646 in both (#2051).
 
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only

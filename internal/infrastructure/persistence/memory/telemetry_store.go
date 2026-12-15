@@ -107,6 +107,9 @@ func (s *TelemetryStore) Ingest(ctx context.Context, batch ports.TelemetryBatch)
 		if _, dup := existing[rowKey(batch.HostID, batch.Class, batch.Sequence, i)]; dup {
 			continue
 		}
+		if i%2 == 1 && s.thinnedBefore(tenant, batch.HostID, batch.Class, batch.Sequence, ev.At) {
+			continue
+		}
 		s.rows[tenant] = append(s.rows[tenant], telemetryRow{
 			host: batch.HostID, asset: batch.AssetID, agent: batch.AgentID, class: batch.Class,
 			seq: batch.Sequence, idx: i, sampleRate: batch.SampleRate, event: ev,
@@ -194,6 +197,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	rep := ports.SweepReport{At: now}
 	thinned := map[telemetryBatchKey]*ports.TelemetryLoss{}
 	keptInWindow := map[telemetryBatchKey]int{}
+	alreadyWarm := map[telemetryBatchKey]int{}
 	{
 		rows := s.rows[tenant]
 		kept := rows[:0]
@@ -206,6 +210,9 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 				// Entered the warm window: reduce resolution by dropping every other event (deterministic
 				// by index), and mark the survivors warm.
 				key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+				if r.warm {
+					alreadyWarm[key]++
+				}
 				if !r.warm && r.idx%2 == 1 {
 					rep.WarmDownsampled++
 					recordThinnedEvent(thinned, key, r)
@@ -226,13 +233,59 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	}
 	// Each thinned batch gets a Sampled loss spanning its dropped events, so a hunt over that span is
 	// reported sampled even when no survivor falls inside the hunt window. A batch thinned again by a
-	// later sweep extends its one record.
+	// later sweep extends its one record. The counts follow each event once, as the Postgres twin's do: a
+	// batch that straddles hotCut can turn a survivor warm in a sweep that drops nothing from it. The first
+	// loss of a batch also counts the survivors that turned warm before it, and a batch that already has a
+	// loss adds survivors that turn warm in a sweep without drops.
 	for key, loss := range thinned {
 		loss.KeptCount = keptInWindow[key]
+		if !s.hasSampledLoss(tenant, key) {
+			loss.KeptCount += alreadyWarm[key]
+		}
 		loss.ObservedCount = loss.KeptCount + loss.DroppedCount
 		s.mergeThinnedLoss(tenant, *loss)
 	}
+	for key, kept := range keptInWindow {
+		if _, ok := thinned[key]; ok || !s.hasSampledLoss(tenant, key) {
+			continue
+		}
+		s.extendSampledLoss(tenant, key, kept)
+	}
 	return rep, nil
+}
+
+// hasSampledLoss reports whether the batch already has a Sampled loss in tenant.
+func (s *TelemetryStore) hasSampledLoss(tenant shared.ID, key telemetryBatchKey) bool {
+	for _, l := range s.losses[tenant] {
+		if l.HostID == key.host && l.Class == key.class && l.Sequence == key.seq && l.Disposition == telemetry.Sampled {
+			return true
+		}
+	}
+	return false
+}
+
+// extendSampledLoss adds survivors that turned warm in a sweep that dropped nothing from their batch.
+func (s *TelemetryStore) extendSampledLoss(tenant shared.ID, key telemetryBatchKey, kept int) {
+	for i, l := range s.losses[tenant] {
+		if l.HostID == key.host && l.Class == key.class && l.Sequence == key.seq && l.Disposition == telemetry.Sampled {
+			s.losses[tenant][i].KeptCount += kept
+			s.losses[tenant][i].ObservedCount += kept
+			return
+		}
+	}
+}
+
+// thinnedBefore reports whether an odd-index event observed at "at" was already thinned from its batch. A
+// batch arrives whole, so an odd-index event observed no later than the end of the batch's Sampled loss
+// span was present when a sweep thinned the batch, and was dropped or expired then. Storing a redelivered
+// copy would let the next sweep drop and count it again. The Postgres twin applies the same guard.
+func (s *TelemetryStore) thinnedBefore(tenant, host shared.ID, class detection.Class, seq uint64, at time.Time) bool {
+	for _, l := range s.losses[tenant] {
+		if l.HostID == host && l.Class == class && l.Sequence == seq && l.Disposition == telemetry.Sampled && !l.ToAt.Before(at.UTC()) {
+			return true
+		}
+	}
+	return false
 }
 
 type telemetryBatchKey struct {

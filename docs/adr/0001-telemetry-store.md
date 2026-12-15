@@ -103,8 +103,14 @@ deleted events, for example `[t + 1s, t + 2s]` over a two-event batch at `t` and
 The down-sample statement therefore records each thinned batch as a `telemetry_losses` row with
 disposition `sampled`, reason `retention warm down-sample keeps one event in two`, the observed-time
 span of the deleted events, the deleted count, and the even-`idx` rows of that batch kept in the window.
-A batch that straddles `hotCut` and is thinned by two sweeps extends its one row: the counts add and the
-span widens. Migration 0292 adds `sampled` to the disposition check.
+A batch that straddles `hotCut` enters the warm window over several sweeps and keeps one row whose
+counts follow each event once. A sweep that deletes events from the batch adds them and the survivors that
+enter with them; the batch's first row also counts survivors that turned warm in earlier sweeps. A sweep
+that only turns survivors warm adds them to an existing row. The span widens with each deletion. Ingest
+refuses an odd-`idx` event observed no later than the end of its batch's `sampled` span: the batch arrived
+whole, so the sweep already deleted that event, and a redelivered copy would be deleted and counted again.
+Migration 0292 adds `sampled` to the disposition check, and its rollback deletes the `sampled` rows of
+every tenant before it restores the narrower check.
 
 A hunt reports a window as sampled when any matched row has `sample_rate > 1` or any overlapping loss
 has disposition `sampled`; the second case raises the reported rate to at least 2. A sampled window is

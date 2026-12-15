@@ -32,7 +32,26 @@ func NewTelemetryRepository(pool *pgxpool.Pool, hot, warm time.Duration) *Teleme
 	return &TelemetryRepository{pool: pool, hot: hot, warm: warm}
 }
 
-// Ingest bulk-inserts the batch's events, idempotent on (tenant, host, class, seq, idx).
+// ingestTelemetryEventSQL inserts one event, idempotent on (tenant, host, class, seq, idx).
+//
+// The warm down-sample deletes the odd-idx rows of a batch, so the primary key alone would accept a
+// redelivered copy of a thinned event, and the next sweep would drop it and count it a second time. A batch
+// arrives whole, so every odd-idx event of a thinned batch observed no later than the end of its Sampled
+// loss span was present when a sweep thinned the batch, and was dropped or expired then. Such an event is
+// not inserted again. Every odd-idx event a sweep dropped lies inside the span, so an odd-idx event observed
+// after it was never dropped and is stored. An even-idx event is a survivor that the primary key covers.
+const ingestTelemetryEventSQL = `
+INSERT INTO telemetry_events
+  (tenant_id, host_id, asset_id, agent_id, class, seq, idx, sample_rate, event, observed_at, tier)
+SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::bigint, $7::int, $8::int, $9::jsonb, $10::timestamptz, 'hot'
+WHERE NOT ($7::int % 2 = 1 AND EXISTS (
+    SELECT 1 FROM telemetry_losses l
+    WHERE l.tenant_id = $1::text AND l.host_id = $2::text AND l.class = $5::text AND l.seq = $6::bigint
+      AND l.disposition = 'sampled' AND l.to_at >= $10::timestamptz))
+ON CONFLICT (tenant_id, host_id, class, seq, idx) DO NOTHING`
+
+// Ingest bulk-inserts the batch's events, idempotent on (tenant, host, class, seq, idx), including events a
+// warm down-sample already thinned.
 func (r *TelemetryRepository) Ingest(ctx context.Context, batch ports.TelemetryBatch) error {
 	if len(batch.Events) == 0 {
 		return nil
@@ -46,11 +65,7 @@ func (r *TelemetryRepository) Ingest(ctx context.Context, batch ports.TelemetryB
 			if err != nil {
 				return fmt.Errorf("marshal telemetry event: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO telemetry_events
-				  (tenant_id, host_id, asset_id, agent_id, class, seq, idx, sample_rate, event, observed_at, tier)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'hot')
-				ON CONFLICT (tenant_id, host_id, class, seq, idx) DO NOTHING`,
+			if _, err := tx.Exec(ctx, ingestTelemetryEventSQL,
 				batch.TenantID.String(), batch.HostID.String(), batch.AssetID.String(), batch.AgentID.String(),
 				string(batch.Class), int64(batch.Sequence), i, batch.SampleRate, payload, ev.At.UTC()); err != nil {
 				return fmt.Errorf("insert telemetry event: %w", err)
@@ -275,12 +290,21 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 }
 
 // warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut) and,
-// in the same statement, records one Sampled loss per thinned batch: the span of the dropped events, the
-// dropped count, and the even-idx rows of that batch kept in the window. A hunt windows the loss by its
-// span, so a window that held only dropped events is reported sampled even though no survivor matches it.
-// A batch thinned again by a later sweep (it straddled hotCut) extends its one record. Every CTE reads the
-// statement's snapshot, so the kept count sees the even rows before the UPDATE that marks them warm. The
-// tenant predicate keeps a role that bypasses RLS from thinning, or attributing a loss to, another tenant.
+// in the same statement, keeps one Sampled loss per thinned batch: the span of the dropped events, the
+// dropped count, and the batch's survivors in the window. A hunt windows the loss by its span, so a window
+// that held only dropped events is reported sampled even though no survivor matches it. Every CTE reads the
+// statement's snapshot, so the entering rows are seen before the UPDATE that marks them warm.
+//
+// The counts follow each event once. A batch that straddles hotCut is thinned over several sweeps, and a
+// survivor can turn warm in a sweep that drops nothing from its batch. In recorded, a batch with drops in
+// this sweep adds its drops and its entering survivors; when the batch has no loss yet, it also adds the
+// survivors that turned warm in earlier sweeps, which no loss counted. In extended, a batch that already
+// has a loss and only gains survivors in this sweep adds them, so a later drop does not leave them out.
+//
+// INSERT ... ON CONFLICT checks the row's constraints before it looks for the conflict, and the counts check
+// requires dropped_count > 0, so a batch with no drops in this sweep is updated in place and never proposed
+// as an insert. The two CTEs touch disjoint batches. The tenant predicate keeps a role that bypasses RLS
+// from thinning, or attributing a loss to, another tenant.
 const warmDownsampleSQL = `
 WITH dropped AS (
     DELETE FROM telemetry_events
@@ -293,27 +317,53 @@ thinned AS (
     FROM dropped
     GROUP BY host_id, class, seq
 ),
-kept AS (
+entering AS (
+    SELECT host_id, class, seq, count(*) AS kept_count
+    FROM telemetry_events
+    WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier = 'hot' AND (idx % 2) = 0
+    GROUP BY host_id, class, seq
+),
+recorded_before AS (
+    SELECT host_id, class, seq
+    FROM telemetry_losses
+    WHERE tenant_id = $3 AND disposition = 'sampled'
+),
+already_warm AS (
     SELECT e.host_id, e.class, e.seq, count(*) AS kept_count
     FROM telemetry_events e
     JOIN thinned t ON t.host_id = e.host_id AND t.class = e.class AND t.seq = e.seq
-    WHERE e.tenant_id = $3 AND e.observed_at <= $1 AND e.observed_at > $2 AND e.tier = 'hot' AND (e.idx % 2) = 0
+    WHERE e.tenant_id = $3 AND e.observed_at > $2 AND e.tier = 'warm'
+      AND NOT EXISTS (SELECT 1 FROM recorded_before r
+                      WHERE r.host_id = e.host_id AND r.class = e.class AND r.seq = e.seq)
     GROUP BY e.host_id, e.class, e.seq
 ),
 recorded AS (
     INSERT INTO telemetry_losses (tenant_id, host_id, asset_id, class, seq, disposition,
         observed_count, kept_count, dropped_count, reason, from_at, to_at)
     SELECT $3::text, t.host_id, t.asset_id, t.class, t.seq, 'sampled',
-           t.dropped_count + COALESCE(k.kept_count, 0), COALESCE(k.kept_count, 0), t.dropped_count,
+           t.dropped_count + COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0),
+           COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0), t.dropped_count,
            $4::text, t.from_at, t.to_at
     FROM thinned t
-    LEFT JOIN kept k ON k.host_id = t.host_id AND k.class = t.class AND k.seq = t.seq
+    LEFT JOIN entering n ON n.host_id = t.host_id AND n.class = t.class AND n.seq = t.seq
+    LEFT JOIN already_warm w ON w.host_id = t.host_id AND w.class = t.class AND w.seq = t.seq
     ON CONFLICT (tenant_id, host_id, class, seq, disposition) DO UPDATE SET
         observed_count = telemetry_losses.observed_count + EXCLUDED.observed_count,
         kept_count     = telemetry_losses.kept_count + EXCLUDED.kept_count,
         dropped_count  = telemetry_losses.dropped_count + EXCLUDED.dropped_count,
         from_at        = LEAST(telemetry_losses.from_at, EXCLUDED.from_at),
         to_at          = GREATEST(telemetry_losses.to_at, EXCLUDED.to_at)
+    RETURNING 1
+),
+extended AS (
+    UPDATE telemetry_losses l
+    SET observed_count = l.observed_count + n.kept_count,
+        kept_count     = l.kept_count + n.kept_count
+    FROM entering n
+    WHERE l.tenant_id = $3 AND l.disposition = 'sampled'
+      AND l.host_id = n.host_id AND l.class = n.class AND l.seq = n.seq
+      AND NOT EXISTS (SELECT 1 FROM thinned t
+                      WHERE t.host_id = n.host_id AND t.class = n.class AND t.seq = n.seq)
     RETURNING 1
 )
 SELECT count(*) FROM dropped`

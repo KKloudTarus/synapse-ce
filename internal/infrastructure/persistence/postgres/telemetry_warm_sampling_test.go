@@ -157,3 +157,108 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 	}
 	check("rerun")
 }
+
+// TestTelemetryWarmDownsampleCountsEachEventOnce pins the Postgres tier to the memory twin: the Sampled
+// loss of a batch counts every event once when the batch straddles hotCut over several sweeps, and a
+// redelivered batch does not bring back an event the sweep already thinned.
+func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	tenant := shared.ID("tel-warm-counts-" + randHex(t))
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant.String()); err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	repo := NewTelemetryRepository(pool, time.Hour, 2*time.Hour)
+	tctx := shared.WithTenant(ctx, tenant)
+	batchAt := func(host shared.ID, at time.Time, n int) ports.TelemetryBatch {
+		events := make([]detection.Event, n)
+		for i := range events {
+			events[i] = detection.Event{Class: detection.ClassProcess, At: at.Add(time.Duration(i) * time.Second), Host: host,
+				Process: &detection.ProcessEvent{PID: 1, Comm: "p", Path: "/usr/bin/p"}}
+		}
+		return ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
+			Class: detection.ClassProcess, Sequence: 1, SampleRate: 1, Events: events}
+	}
+	ingest := func(b ports.TelemetryBatch) {
+		t.Helper()
+		if err := repo.Ingest(tctx, b); err != nil {
+			t.Fatalf("ingest %s: %v", b.HostID, err)
+		}
+	}
+	sweep := func(at time.Time) ports.SweepReport {
+		t.Helper()
+		rep, err := repo.RetentionSweep(tctx, at)
+		if err != nil {
+			t.Fatalf("sweep at %s: %v", at, err)
+		}
+		return rep
+	}
+	wantLoss := func(label string, host shared.ID, events, observed, kept, dropped int) {
+		t.Helper()
+		res, err := repo.Query(tctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess, Since: now.Add(-3 * time.Hour), Until: now})
+		if err != nil {
+			t.Fatalf("%s: query %s: %v", label, host, err)
+		}
+		if len(res.Events) != events {
+			t.Errorf("%s: %d events stored, want %d", label, len(res.Events), events)
+		}
+		if observed == 0 {
+			if len(res.Losses) != 0 {
+				t.Errorf("%s: losses = %+v, want none", label, res.Losses)
+			}
+			return
+		}
+		if len(res.Losses) != 1 || res.Losses[0].Disposition != telemetry.Sampled ||
+			res.Losses[0].ObservedCount != observed || res.Losses[0].KeptCount != kept || res.Losses[0].DroppedCount != dropped {
+			t.Errorf("%s: losses = %+v, want one sampled loss %d/%d/%d", label, res.Losses, observed, kept, dropped)
+		}
+	}
+
+	// A batch straddling hotCut: event 0 sits exactly on the cutoff of the first sweep, and each later
+	// event enters one second later.
+	split := now.Add(-time.Hour)
+	ingest(batchAt("host-split", split, 4))
+	sweep(now)
+	wantLoss("event 0 enters", "host-split", 4, 0, 0, 0)
+	sweep(now.Add(time.Second))
+	wantLoss("event 1 dropped", "host-split", 3, 2, 1, 1)
+	sweep(now.Add(2 * time.Second))
+	wantLoss("event 2 enters", "host-split", 3, 3, 2, 1)
+	sweep(now.Add(3 * time.Second))
+	wantLoss("event 3 dropped", "host-split", 2, 4, 2, 2)
+
+	// Redelivery after thinning: the same two-event warm batch arrives again after the sweep dropped its
+	// second event.
+	redelivered := batchAt("host-redelivered", now.Add(-90*time.Minute), 2)
+	ingest(redelivered)
+	if rep := sweep(now); rep.WarmDownsampled != 1 {
+		t.Fatalf("first sweep downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("first sweep", "host-redelivered", 1, 2, 1, 1)
+	ingest(redelivered)
+	wantLoss("redelivered", "host-redelivered", 1, 2, 1, 1)
+	if rep := sweep(now.Add(time.Second)); rep.WarmDownsampled != 0 {
+		t.Fatalf("sweep after redelivery downsampled %d rows, want 0", rep.WarmDownsampled)
+	}
+	wantLoss("sweep after redelivery", "host-redelivered", 1, 2, 1, 1)
+}

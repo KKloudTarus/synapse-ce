@@ -148,3 +148,89 @@ func TestWarmSampleRate(t *testing.T) {
 		}
 	}
 }
+
+// TestTelemetryWarmDownsampleCountsEachEventOnce: the Sampled loss of a batch counts every event once,
+// whether the batch enters the warm window in one sweep or straddles hotCut over several, and a
+// redelivered batch does not bring back an event the sweep already thinned.
+func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	store := NewTelemetryStore(time.Hour, 2*time.Hour)
+	tenant := shared.ID("tenant-warm-counts")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	batchAt := func(host shared.ID, at time.Time, n int) ports.TelemetryBatch {
+		events := make([]detection.Event, n)
+		for i := range events {
+			events[i] = warmTestEvent(host, "p", at.Add(time.Duration(i)*time.Second))
+		}
+		return ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
+			Class: detection.ClassProcess, Sequence: 1, SampleRate: 1, Events: events}
+	}
+	ingest := func(b ports.TelemetryBatch) {
+		t.Helper()
+		if err := store.Ingest(ctx, b); err != nil {
+			t.Fatalf("ingest %s: %v", b.HostID, err)
+		}
+	}
+	sweep := func(at time.Time) ports.SweepReport {
+		t.Helper()
+		rep, err := store.RetentionSweep(ctx, at)
+		if err != nil {
+			t.Fatalf("sweep at %s: %v", at, err)
+		}
+		return rep
+	}
+	// state returns the host's stored events and its losses over a window that covers every batch.
+	state := func(host shared.ID) (int, []ports.TelemetryLoss) {
+		t.Helper()
+		res, err := store.Query(ctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess, Since: now.Add(-3 * time.Hour), Until: now})
+		if err != nil {
+			t.Fatalf("query %s: %v", host, err)
+		}
+		return len(res.Events), res.Losses
+	}
+	wantLoss := func(label string, host shared.ID, events, observed, kept, dropped int) {
+		t.Helper()
+		n, losses := state(host)
+		if n != events {
+			t.Errorf("%s: %d events stored, want %d", label, n, events)
+		}
+		if observed == 0 {
+			if len(losses) != 0 {
+				t.Errorf("%s: losses = %+v, want none", label, losses)
+			}
+			return
+		}
+		if len(losses) != 1 || losses[0].Disposition != telemetry.Sampled ||
+			losses[0].ObservedCount != observed || losses[0].KeptCount != kept || losses[0].DroppedCount != dropped {
+			t.Errorf("%s: losses = %+v, want one sampled loss %d/%d/%d", label, losses, observed, kept, dropped)
+		}
+	}
+
+	// A batch straddling hotCut: event 0 sits exactly on the cutoff of the first sweep, and each later
+	// event enters one second later.
+	split := now.Add(-time.Hour)
+	ingest(batchAt("host-split", split, 4))
+	sweep(now)
+	wantLoss("event 0 enters", "host-split", 4, 0, 0, 0)
+	sweep(now.Add(time.Second))
+	wantLoss("event 1 dropped", "host-split", 3, 2, 1, 1)
+	sweep(now.Add(2 * time.Second))
+	wantLoss("event 2 enters", "host-split", 3, 3, 2, 1)
+	sweep(now.Add(3 * time.Second))
+	wantLoss("event 3 dropped", "host-split", 2, 4, 2, 2)
+
+	// Redelivery after thinning: the same two-event warm batch arrives again after the sweep dropped its
+	// second event.
+	redelivered := batchAt("host-redelivered", now.Add(-90*time.Minute), 2)
+	ingest(redelivered)
+	if rep := sweep(now); rep.WarmDownsampled != 1 {
+		t.Fatalf("first sweep downsampled %d rows, want 1", rep.WarmDownsampled)
+	}
+	wantLoss("first sweep", "host-redelivered", 1, 2, 1, 1)
+	ingest(redelivered)
+	wantLoss("redelivered", "host-redelivered", 1, 2, 1, 1)
+	if rep := sweep(now.Add(time.Second)); rep.WarmDownsampled != 0 {
+		t.Fatalf("sweep after redelivery downsampled %d rows, want 0", rep.WarmDownsampled)
+	}
+	wantLoss("sweep after redelivery", "host-redelivered", 1, 2, 1, 1)
+}
