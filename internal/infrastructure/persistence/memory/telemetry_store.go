@@ -9,6 +9,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/telemetry"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -169,6 +170,7 @@ func (s *TelemetryStore) Query(ctx context.Context, q ports.HuntQuery) (ports.Hu
 		}
 	}
 	sort.Slice(res.Losses, func(i, j int) bool { return res.Losses[i].FromAt.Before(res.Losses[j].FromAt) })
+	markThinnedWindowSampled(&res)
 	res.Complete = !res.Sampled && len(res.SequenceGaps) == 0 && len(res.Losses) == 0
 	res.RowsScanned = len(res.Events) // rows matched/returned, consistent with the Postgres twin
 	sort.Slice(res.Events, func(i, j int) bool { return res.Events[i].At.Before(res.Events[j].At) })
@@ -190,6 +192,8 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	hotCut := now.Add(-s.hot)
 	warmCut := now.Add(-s.warm)
 	rep := ports.SweepReport{At: now}
+	thinned := map[telemetryBatchKey]*ports.TelemetryLoss{}
+	keptInWindow := map[telemetryBatchKey]int{}
 	{
 		rows := s.rows[tenant]
 		kept := rows[:0]
@@ -201,11 +205,14 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 			case !r.event.At.After(hotCut):
 				// Entered the warm window: reduce resolution by dropping every other event (deterministic
 				// by index), and mark the survivors warm.
+				key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
 				if !r.warm && r.idx%2 == 1 {
 					rep.WarmDownsampled++
+					recordThinnedEvent(thinned, key, r)
 					continue
 				}
 				if !r.warm {
+					keptInWindow[key]++
 					// A warm row stands for itself and the dropped row next to it: record the reduced
 					// resolution WITH the data so a hunt reports the window as sampled. Only the hot->warm
 					// transition doubles it, so a rerun never compounds the factor.
@@ -217,17 +224,91 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 		}
 		s.rows[tenant] = kept
 	}
+	// Each thinned batch gets a Sampled loss spanning its dropped events, so a hunt over that span is
+	// reported sampled even when no survivor falls inside the hunt window. A batch thinned again by a
+	// later sweep extends its one record.
+	for key, loss := range thinned {
+		loss.KeptCount = keptInWindow[key]
+		loss.ObservedCount = loss.KeptCount + loss.DroppedCount
+		s.mergeThinnedLoss(tenant, *loss)
+	}
 	return rep, nil
 }
 
+type telemetryBatchKey struct {
+	host  shared.ID
+	class detection.Class
+	seq   uint64
+}
+
+func recordThinnedEvent(thinned map[telemetryBatchKey]*ports.TelemetryLoss, key telemetryBatchKey, r telemetryRow) {
+	at := r.event.At.UTC().Truncate(time.Microsecond)
+	loss, ok := thinned[key]
+	if !ok {
+		thinned[key] = &ports.TelemetryLoss{
+			HostID: r.host, AssetID: r.asset, Class: r.class, Sequence: r.seq, Disposition: telemetry.Sampled,
+			DroppedCount: 1, Reason: telemetry.WarmDownsampleReason, FromAt: at, ToAt: at,
+		}
+		return
+	}
+	loss.DroppedCount++
+	if at.Before(loss.FromAt) {
+		loss.FromAt = at
+	}
+	if at.After(loss.ToAt) {
+		loss.ToAt = at
+	}
+	if r.asset < loss.AssetID {
+		loss.AssetID = r.asset // min(asset_id), as the Postgres twin records it
+	}
+}
+
+// mergeThinnedLoss adds one sweep's thinning of a batch to the batch's Sampled loss, the way the Postgres
+// twin's ON CONFLICT clause does: counts add up and the span widens.
+func (s *TelemetryStore) mergeThinnedLoss(tenant shared.ID, loss ports.TelemetryLoss) {
+	for i, existing := range s.losses[tenant] {
+		if existing.HostID != loss.HostID || existing.Class != loss.Class || existing.Sequence != loss.Sequence || existing.Disposition != telemetry.Sampled {
+			continue
+		}
+		existing.ObservedCount += loss.ObservedCount
+		existing.KeptCount += loss.KeptCount
+		existing.DroppedCount += loss.DroppedCount
+		if loss.FromAt.Before(existing.FromAt) {
+			existing.FromAt = loss.FromAt
+		}
+		if loss.ToAt.After(existing.ToAt) {
+			existing.ToAt = loss.ToAt
+		}
+		s.losses[tenant][i] = existing
+		return
+	}
+	s.losses[tenant] = append(s.losses[tenant], loss)
+}
+
+// markThinnedWindowSampled reports a window that overlaps a retention-thinned span as sampled at no less
+// than the warm 1-in-2 rate, even when no surviving row inside the window carries the doubled rate.
+func markThinnedWindowSampled(res *ports.HuntResult) {
+	for _, l := range res.Losses {
+		if l.Disposition != telemetry.Sampled {
+			continue
+		}
+		res.Sampled = true
+		if res.MaxSampleRate < 2 {
+			res.MaxSampleRate = 2
+		}
+		return
+	}
+}
+
 // warmSampleRate doubles a row's sample rate for the 1-in-2 warm down-sample, capped at the Postgres INT
-// range so both twins agree on an extreme agent-reported rate.
+// range. It computes exactly what the Postgres twin's LEAST(GREATEST(rate, 1)::bigint * 2, 2147483647)
+// does, so both twins agree on every agent-reported rate, including the boundary 1073741823 -> 2147483646.
 func warmSampleRate(rate int) int {
 	const maxRate = 2147483647
 	if rate < 1 {
 		rate = 1
 	}
-	if rate >= maxRate/2 {
+	if rate > maxRate/2 {
 		return maxRate
 	}
 	return rate * 2

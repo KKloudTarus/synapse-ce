@@ -49,8 +49,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `complete=true`. Each surviving warm event now records the 1-in-2 reduction in its sample rate (an
   agent-sampled 1-in-10 event becomes 1-in-20, capped at the column's integer range), so the hunt reports
   the window as sampled, gives the worst rate, and never calls it complete. Only the hot-to-warm move
-  doubles the rate, so a repeated sweep does not compound it. The Postgres and in-memory stores behave the
-  same (#2051).
+  doubles the rate, so a repeated sweep does not compound it. The sweep also records each thinned batch as
+  a `sampled` loss spanning the events it deleted, so a narrow hunt window that held only deleted events
+  reports `sampled=true` and `complete=false` instead of an empty complete result. Migration 0292 admits
+  the `sampled` disposition in `telemetry_losses`. The Postgres and in-memory stores compute the same
+  rates, including 1073741823, which doubles to 2147483646 in both (#2051).
 
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the

@@ -8,12 +8,14 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/telemetry"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// TestTelemetryWarmDownsampleReportsSampled pins #2051 on the Postgres tier: once the retention sweep
-// drops half of a warm window, a hunt over that window reports it sampled and incomplete, a rerun does
-// not compound the factor, and an extreme agent-reported rate is capped instead of overflowing INT.
+// TestTelemetryWarmDownsampleReportsSampled pins the Postgres tier: once the retention sweep drops half
+// of a warm window, a hunt over that window reports it sampled and incomplete, including a narrow window
+// that held only dropped events; a rerun does not compound the factor; and the rate doubling matches the
+// memory twin at the INT boundary.
 func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
 	if dsn == "" {
@@ -36,6 +38,7 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 	t.Cleanup(func() {
 		bg := context.Background()
 		_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
 		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
 	})
 
@@ -58,16 +61,29 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 	ingest("host-1", 2, 10, now.Add(-80*time.Minute), 2) // warm window, agent-sampled 1-in-10
 	ingest("host-1", 3, 1, now.Add(-10*time.Minute), 2)  // hot window
 	ingest("host-2", 1, 2147483647, now.Add(-90*time.Minute), 1)
+	ingest("host-4", 1, 1073741823, now.Add(-90*time.Minute), 1) // doubles to 2147483646, as in memory
+	narrowAt := now.Add(-100 * time.Minute)
+	ingest("host-3", 1, 1, narrowAt, 2) // warm window: events at t and t+1s
 
 	warm := ports.HuntQuery{HostID: "host-1", Class: detection.ClassProcess, Since: now.Add(-2 * time.Hour), Until: now.Add(-time.Hour)}
 	hot := ports.HuntQuery{HostID: "host-1", Class: detection.ClassProcess, Since: now.Add(-time.Hour), Until: now}
+	// Only the second event of the host-3 batch lies in this window; the sweep drops exactly that event.
+	narrow := ports.HuntQuery{HostID: "host-3", Class: detection.ClassProcess, Since: narrowAt.Add(time.Second), Until: narrowAt.Add(2 * time.Second)}
+
+	before, err := repo.Query(tctx, narrow)
+	if err != nil {
+		t.Fatalf("narrow query before sweep: %v", err)
+	}
+	if len(before.Events) != 1 || before.Sampled || !before.Complete {
+		t.Fatalf("narrow window before sweep = %d events sampled=%v complete=%v, want 1 complete event", len(before.Events), before.Sampled, before.Complete)
+	}
 
 	rep, err := repo.RetentionSweep(tctx, now)
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if rep.WarmDownsampled != 3 || rep.Expired != 0 {
-		t.Fatalf("sweep report = %+v, want 3 downsampled, 0 expired", rep)
+	if rep.WarmDownsampled != 4 || rep.Expired != 0 {
+		t.Fatalf("sweep report = %+v, want 4 downsampled, 0 expired", rep)
 	}
 
 	check := func(label string) {
@@ -107,6 +123,27 @@ func TestTelemetryWarmDownsampleReportsSampled(t *testing.T) {
 		}
 		if capped.MaxSampleRate != 2147483647 || !capped.Sampled {
 			t.Errorf("%s: an extreme agent rate must stay capped at the INT max, got rate=%d sampled=%v", label, capped.MaxSampleRate, capped.Sampled)
+		}
+		boundary, err := repo.Query(tctx, ports.HuntQuery{HostID: "host-4", Class: detection.ClassProcess})
+		if err != nil {
+			t.Fatalf("%s: boundary query: %v", label, err)
+		}
+		if boundary.MaxSampleRate != 2147483646 {
+			t.Errorf("%s: rate 1073741823 doubled to %d, want 2147483646 (the memory twin's value)", label, boundary.MaxSampleRate)
+		}
+		n, err := repo.Query(tctx, narrow)
+		if err != nil {
+			t.Fatalf("%s: narrow query: %v", label, err)
+		}
+		if len(n.Events) != 0 || !n.Sampled || n.Complete || n.MaxSampleRate != 2 {
+			t.Errorf("%s: narrow thinned window = %d events sampled=%v complete=%v rate=%d, want 0 events, sampled, incomplete, rate 2",
+				label, len(n.Events), n.Sampled, n.Complete, n.MaxSampleRate)
+		}
+		dropped := narrowAt.Add(time.Second)
+		if len(n.Losses) != 1 || n.Losses[0].Disposition != telemetry.Sampled || n.Losses[0].Reason != telemetry.WarmDownsampleReason ||
+			n.Losses[0].ObservedCount != 2 || n.Losses[0].KeptCount != 1 || n.Losses[0].DroppedCount != 1 ||
+			!n.Losses[0].FromAt.Equal(dropped) || !n.Losses[0].ToAt.Equal(dropped) {
+			t.Errorf("%s: narrow window losses = %+v, want one sampled loss for 1 of 2 events spanning %s", label, n.Losses, dropped)
 		}
 	}
 	check("first sweep")

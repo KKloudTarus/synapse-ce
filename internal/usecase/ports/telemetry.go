@@ -41,14 +41,16 @@ type TelemetryStore interface {
 }
 
 // TelemetryLoss is a first-class, persisted record that a batch was cut (Truncated) or observed-then-lost
-// (Dropped) at the store-rate stage. Agent-side SAMPLING is not a TelemetryLoss — it rides SampleRate on
-// the stored rows (surfaced as HuntResult.Sampled); this type captures the losses D2 used to hide.
+// (Dropped) at the store-rate stage, or thinned (Sampled) by the retention sweep's warm down-sample.
+// Agent-side SAMPLING is not a TelemetryLoss: it rides SampleRate on the stored rows (surfaced as
+// HuntResult.Sampled). RecordLoss accepts only Truncated and Dropped; a store writes the Sampled record
+// itself during RetentionSweep, carrying the span of the events it deleted.
 type TelemetryLoss struct {
 	HostID        shared.ID
 	AssetID       shared.ID // the asset the batch was observed on, so an asset-pivot hunt windows the loss
 	Class         detection.Class
 	Sequence      uint64
-	Disposition   telemetry.LossDisposition // Truncated or Dropped
+	Disposition   telemetry.LossDisposition // Truncated or Dropped; Sampled for a retention-thinned batch
 	ObservedCount int
 	KeptCount     int
 	DroppedCount  int
@@ -145,8 +147,10 @@ type HuntResult struct {
 	// DeliveryGaps contains A3 transport holes plus durable agent-origin spool-loss windows. Any entry
 	// makes the hunt incomplete even when the columnar sequence itself happens to be contiguous.
 	DeliveryGaps []TelemetryGap
-	// Losses are the first-class Truncated/Dropped records intersecting the window (A0.6). A window with
-	// any loss is never Complete, so a truncated/dropped batch can never be presented as the whole truth.
+	// Losses are the first-class loss records intersecting the window (A0.6). A window with any loss is
+	// never Complete, so a truncated, dropped or retention-thinned batch can never be presented as the
+	// whole truth. A Sampled loss also sets Sampled with MaxSampleRate of at least 2, so a window that held
+	// only thinned events reports the warm rate even though no surviving row carries it.
 	Losses []TelemetryLoss
 }
 

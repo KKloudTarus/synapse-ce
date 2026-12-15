@@ -257,11 +257,66 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 		return ports.HuntResult{}, fmt.Errorf("telemetry query: %w", err)
 	}
 	res.Sampled = res.MaxSampleRate > 1
+	// A window overlapping a retention-thinned span is sampled at no less than the warm 1-in-2 rate, even
+	// when no surviving row inside the window carries the doubled rate.
+	for _, l := range res.Losses {
+		if l.Disposition == telemetry.Sampled {
+			res.Sampled = true
+			if res.MaxSampleRate < 2 {
+				res.MaxSampleRate = 2
+			}
+			break
+		}
+	}
 	res.SequenceGaps = telemetryGaps(seqsByHostClass)
 	res.Complete = !res.Sampled && len(res.SequenceGaps) == 0 && len(res.Losses) == 0
 	res.RowsScanned = len(res.Events)
 	return res, nil
 }
+
+// warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut) and,
+// in the same statement, records one Sampled loss per thinned batch: the span of the dropped events, the
+// dropped count, and the even-idx rows of that batch kept in the window. A hunt windows the loss by its
+// span, so a window that held only dropped events is reported sampled even though no survivor matches it.
+// A batch thinned again by a later sweep (it straddled hotCut) extends its one record. Every CTE reads the
+// statement's snapshot, so the kept count sees the even rows before the UPDATE that marks them warm. The
+// tenant predicate keeps a role that bypasses RLS from thinning, or attributing a loss to, another tenant.
+const warmDownsampleSQL = `
+WITH dropped AS (
+    DELETE FROM telemetry_events
+    WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier = 'hot' AND (idx % 2) = 1
+    RETURNING host_id, asset_id, class, seq, observed_at
+),
+thinned AS (
+    SELECT host_id, class, seq, min(asset_id) AS asset_id, count(*) AS dropped_count,
+           min(observed_at) AS from_at, max(observed_at) AS to_at
+    FROM dropped
+    GROUP BY host_id, class, seq
+),
+kept AS (
+    SELECT e.host_id, e.class, e.seq, count(*) AS kept_count
+    FROM telemetry_events e
+    JOIN thinned t ON t.host_id = e.host_id AND t.class = e.class AND t.seq = e.seq
+    WHERE e.tenant_id = $3 AND e.observed_at <= $1 AND e.observed_at > $2 AND e.tier = 'hot' AND (e.idx % 2) = 0
+    GROUP BY e.host_id, e.class, e.seq
+),
+recorded AS (
+    INSERT INTO telemetry_losses (tenant_id, host_id, asset_id, class, seq, disposition,
+        observed_count, kept_count, dropped_count, reason, from_at, to_at)
+    SELECT $3::text, t.host_id, t.asset_id, t.class, t.seq, 'sampled',
+           t.dropped_count + COALESCE(k.kept_count, 0), COALESCE(k.kept_count, 0), t.dropped_count,
+           $4::text, t.from_at, t.to_at
+    FROM thinned t
+    LEFT JOIN kept k ON k.host_id = t.host_id AND k.class = t.class AND k.seq = t.seq
+    ON CONFLICT (tenant_id, host_id, class, seq, disposition) DO UPDATE SET
+        observed_count = telemetry_losses.observed_count + EXCLUDED.observed_count,
+        kept_count     = telemetry_losses.kept_count + EXCLUDED.kept_count,
+        dropped_count  = telemetry_losses.dropped_count + EXCLUDED.dropped_count,
+        from_at        = LEAST(telemetry_losses.from_at, EXCLUDED.from_at),
+        to_at          = GREATEST(telemetry_losses.to_at, EXCLUDED.to_at)
+    RETURNING 1
+)
+SELECT count(*) FROM dropped`
 
 // RetentionSweep down-samples the warm window (drops 1-in-2 by idx for reduced resolution) and expires
 // the past-warm window, for the ctx tenant. Returns the counts so the caller can audit the expiry.
@@ -276,20 +331,19 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 			return fmt.Errorf("expire telemetry: %w", err)
 		}
 		rep.Expired = ct.RowsAffected()
-		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution)...
-		ct, err = tx.Exec(ctx, `DELETE FROM telemetry_events
-			WHERE observed_at <= $1 AND observed_at > $2 AND tier='hot' AND (idx % 2) = 1`, hotCut, warmCut)
-		if err != nil {
+		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution), and record
+		// each thinned batch as a Sampled loss spanning its dropped events...
+		tenant, _ := shared.TenantFrom(ctx) // WithContextTenant already refused a missing tenant
+		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason).Scan(&rep.WarmDownsampled); err != nil {
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}
-		rep.WarmDownsampled = ct.RowsAffected()
 		// ...and mark the survivors warm. A warm row stands for itself and the dropped row next to it, so
 		// its sample rate doubles (capped at the INT range): a hunt over the warm window then reports
 		// Sampled and never presents the reduced-resolution window as complete. Only rows still 'hot' are
 		// touched, so a rerun never compounds the factor.
 		if _, err := tx.Exec(ctx, `UPDATE telemetry_events
 			SET tier='warm', sample_rate = LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int
-			WHERE observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut); err != nil {
+			WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier='hot'`, hotCut, warmCut, tenant.String()); err != nil {
 			return fmt.Errorf("mark warm: %w", err)
 		}
 		return nil
