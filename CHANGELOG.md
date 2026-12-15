@@ -43,6 +43,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Fleet client certificate lifetime docs match the issued certificates (#1903).** The fleet guide,
+  the configuration reference and `.env.example` listed `24h` for `SYNAPSE_FLEET_CERT_TTL`; the packaged
+  default is `720h`. The guide now explains how `notBefore` (60 seconds before issuance) and `notAfter`
+  are set, how to read an agent's actual expiry from `credential.json`, and how the client certificate
+  differs from the telemetry signing key. See
+  [client certificate lifetime](docs/guide/fleet-blue-team.md#client-certificate-lifetime).
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
