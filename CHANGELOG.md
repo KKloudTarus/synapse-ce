@@ -43,6 +43,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
+  the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
+  disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the
+  same as a working one. The helper now stores a state token for each header line and a
+  `samesite=<class>`, never the value. A completed scan returns `policy_status` and seals it as
+  `dast_policy_status` evidence: per endpoint, `supported`, `weak`, `absent`, `malformed`,
+  `conflicting`, `not_applicable` (HSTS over plain HTTP), `not_captured` or `unassessable` (older
+  records). The passive checks fire exactly as before.
+
 - **OWASP Top 10 2021 tags follow the published category lists (#1896).** A CWE-295 finding
   (improper certificate validation) was tagged A02:2021; OWASP lists it under A07:2021, which the
   finding now carries. Eleven more CWEs the AppSec Baseline joins on now carry their published
