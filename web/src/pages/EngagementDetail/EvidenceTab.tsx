@@ -117,6 +117,9 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault()
     setDragOver(false)
+    // The form is locked while a capture is in flight, so the success path that clears it
+    // never discards a draft typed or chosen after submission.
+    if (busy) return
     const f = e.dataTransfer.files[0]
     if (f) setFile(f)
   }
@@ -132,6 +135,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <Select
               value={kind}
               onValueChange={setKind}
+              disabled={busy}
               ariaLabel="Evidence kind"
               options={EVIDENCE_KINDS.map((k) => ({ value: k, label: k.replace('_', ' ') }))}
             />
@@ -143,13 +147,17 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <div
               onDragOver={(e) => {
                 e.preventDefault()
-                setDragOver(true)
+                if (!busy) setDragOver(true)
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={handleDrop}
-              onClick={() => fileRef.current?.click()}
+              onClick={() => {
+                if (!busy) fileRef.current?.click()
+              }}
+              aria-disabled={busy}
               className={cn(
-                'flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm transition-colors',
+                'flex h-9 items-center gap-2 rounded-lg border px-3 text-sm transition-colors',
+                busy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
                 dragOver
                   ? 'border-brand bg-brand/5'
                   : file
@@ -164,6 +172,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
               {file && (
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={(e) => {
                     e.stopPropagation()
                     clearFile()
@@ -178,6 +187,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <input
               ref={fileRef}
               type="file"
+              disabled={busy}
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="hidden"
               aria-hidden="true"
@@ -187,7 +197,13 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
           {/* Note */}
           <div className="w-full sm:w-44">
             <label className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-tertiary">Note</label>
-            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="optional" aria-label="Evidence note" />
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              disabled={busy}
+              placeholder="optional"
+              aria-label="Evidence note"
+            />
           </div>
 
           {/* Capture button - inline */}

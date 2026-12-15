@@ -96,4 +96,53 @@ describe('CaptureEvidenceForm idempotency', () => {
     expect(vi.mocked(api.captureEvidence).mock.calls[1][0]).toBe('eng-2')
     expect(keyOfCall(1)).not.toBe(keyOfCall(0))
   })
+
+  it('starts a new key when the file is removed and chosen again', async () => {
+    vi.mocked(api.captureEvidence).mockRejectedValueOnce(new Error('Capture failed')).mockResolvedValueOnce({} as never)
+    const file = new File(['bytes'], 'shot.png')
+    const { container } = render(<CaptureEvidenceForm engagementId="eng-1" onCaptured={vi.fn()} />)
+    chooseFile(container, file)
+    await capture()
+    await screen.findByText('Capture failed')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    chooseFile(container, file)
+    await capture()
+
+    await waitFor(() => expect(api.captureEvidence).toHaveBeenCalledTimes(2))
+    expect(keyOfCall(1)).not.toBe(keyOfCall(0))
+  })
+})
+
+describe('CaptureEvidenceForm while a capture is in flight', () => {
+  beforeEach(() => vi.resetAllMocks())
+
+  it('locks the draft until the pending capture settles, so success clears only what was submitted', async () => {
+    let resolve: (v: never) => void = () => {}
+    vi.mocked(api.captureEvidence).mockImplementationOnce(() => new Promise<never>((r) => (resolve = r)))
+    const onCaptured = vi.fn()
+    const { container } = render(<CaptureEvidenceForm engagementId="eng-1" onCaptured={onCaptured} />)
+    chooseFile(container, new File(['bytes'], 'one.png'))
+    await userEvent.type(screen.getByLabelText('Evidence note'), 'first draft')
+
+    await capture()
+    await waitFor(() => expect(api.captureEvidence).toHaveBeenCalledTimes(1))
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const noteInput = screen.getByLabelText('Evidence note') as HTMLInputElement
+    expect(fileInput).toBeDisabled()
+    expect(noteInput).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Remove file' })).toBeDisabled()
+
+    // A typed edit cannot land while the first request is pending.
+    await userEvent.type(noteInput, ' second draft')
+    expect(noteInput.value).toBe('first draft')
+
+    resolve({} as never)
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledTimes(1))
+    expect(noteInput).not.toBeDisabled()
+    expect(fileInput).not.toBeDisabled()
+    expect(noteInput.value).toBe('')
+    expect(screen.getByText('Drop file or click to choose')).toBeInTheDocument()
+  })
 })
