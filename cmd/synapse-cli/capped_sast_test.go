@@ -84,7 +84,7 @@ func TestAssessCappedGate(t *testing.T) {
 
 // writeCappedTree writes a Go file whose weak-hash calls fill the static analyzer's per-file finding share,
 // with a hardcoded AWS key id (critical) below them. The analysis stops at the share, so the key is never
-// reported: before #2091 the gate passed `new_critical <= 0` and rating graded security C over this tree.
+// reported: without the cap check the gate passed `new_critical <= 0` and rating graded security C over this tree.
 func writeCappedTree(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
