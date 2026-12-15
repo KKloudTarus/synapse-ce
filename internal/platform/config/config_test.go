@@ -1412,3 +1412,32 @@ func TestControlWorkerProfileNeedsSharedVaultForNotifications(t *testing.T) {
 		t.Fatalf("control with notifications and a vault key: %v", err)
 	}
 }
+
+func TestTelemetryBatchRetentionDefaultAndBounds(t *testing.T) {
+	t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", "")
+	cfg := Load()
+	if cfg.TelemetryBatchRetention != 30*24*time.Hour {
+		t.Fatalf("default telemetry batch retention = %s, want 720h", cfg.TelemetryBatchRetention)
+	}
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		ok    bool
+	}{
+		{"0", 0, true},
+		{"24h", 24 * time.Hour, true},
+		{"2160h", 90 * 24 * time.Hour, true},
+		{"23h59m", 23*time.Hour + 59*time.Minute, false},
+		{"1m", time.Minute, false},
+		{"-1h", -time.Hour, false},
+	} {
+		t.Setenv("SYNAPSE_TELEMETRY_BATCH_RETENTION", tc.value)
+		cfg := Load()
+		if cfg.TelemetryBatchRetention != tc.want {
+			t.Fatalf("%s parsed as %s", tc.value, cfg.TelemetryBatchRetention)
+		}
+		if err := cfg.ValidateTelemetryBatchRetention(); tc.ok != (err == nil) {
+			t.Fatalf("%s: err = %v, want ok=%t", tc.value, err, tc.ok)
+		}
+	}
+}

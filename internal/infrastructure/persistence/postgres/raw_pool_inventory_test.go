@@ -97,6 +97,7 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"sync_run_store.go:MarkRunning":                                {1, rawLegacyGlobal},
 	"sync_run_store.go:Supersede":                                  {1, rawLegacyGlobal},
 	"sync_run_store.go:WithGlobalRead":                             {1, rawLegacyGlobal},
+	"telemetry_batch_retention.go:BatchEventFootprint":             {1, rawCatalogInspect},
 	"telemetry_repo.go:Footprint":                                  {2, rawCatalogInspect},
 	"tenant.go:CheckRLSRuntimeRole":                                {1, rawCatalogInspect},
 	"tenant.go:WithTenant":                                         {1, rawTenantPrimitive},

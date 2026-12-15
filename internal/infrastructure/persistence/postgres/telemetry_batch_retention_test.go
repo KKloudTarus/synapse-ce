@@ -1,0 +1,287 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+const retentionRedactionDigest = "0000000000000000000000000000000000000000000000000000000000000000"
+
+type retentionEvent struct {
+	name       string
+	tenant     shared.ID
+	agent      shared.ID
+	stream     shared.ID
+	sequence   uint64
+	receivedAt time.Time
+}
+
+func (e retentionEvent) eventID() shared.ID { return shared.ID("evt-" + e.name) }
+func (e retentionEvent) digest() string     { return "digest-" + e.name }
+
+func (e retentionEvent) ref() fleetagent.TelemetryReference {
+	return fleetagent.TelemetryReference{StreamID: e.stream, Epoch: 1, Sequence: e.sequence, EventID: e.eventID(), Digest: e.digest()}
+}
+
+type batchRetentionFixture struct {
+	detectionProvenancePostgresFixture
+	repo        *TelemetryTransportRepository
+	otherAgent  shared.ID
+	stream      shared.ID
+	cutoff      time.Time
+	detectionNo int
+}
+
+func newBatchRetentionFixture(t *testing.T) *batchRetentionFixture {
+	t.Helper()
+	base := newDetectionProvenancePostgresFixture(t) // migrates, seeds both tenants and engagements
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, tenant := range []shared.ID{base.tenant, base.otherTenant} {
+			if _, err := base.pool.Exec(ctx, `DELETE FROM telemetry_batch_events WHERE tenant_id=$1`, tenant.String()); err != nil {
+				t.Errorf("clean telemetry batch events for %s: %v", tenant, err)
+			}
+		}
+	})
+	var now time.Time
+	if err := base.pool.QueryRow(context.Background(), `SELECT date_trunc('second', now())`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	return &batchRetentionFixture{
+		detectionProvenancePostgresFixture: base,
+		repo:                               mustNewTelemetryTransportRepository(t, base.pool),
+		otherAgent:                         base.agent + "-other",
+		stream:                             shared.ID("stream-" + base.detection.String()),
+		cutoff:                             now.Add(-24 * time.Hour).UTC(),
+	}
+}
+
+func (f *batchRetentionFixture) insert(t *testing.T, events ...retentionEvent) {
+	t.Helper()
+	for _, e := range events {
+		if _, err := f.pool.Exec(context.Background(), `INSERT INTO telemetry_batch_events
+			(tenant_id,agent_id,stream_id,asset_id,epoch,sequence,event_id,class,digest,redaction_policy_digest,schema_version,payload,observed_at,received_at)
+			VALUES ($1,$2,$3,$4,1,$5,$6,'process',$7,$8,1,'\x01',$9,$10)`,
+			e.tenant.String(), e.agent.String(), e.stream.String(), f.asset.String(), int64(e.sequence), e.eventID().String(), e.digest(),
+			retentionRedactionDigest, e.receivedAt, e.receivedAt); err != nil {
+			t.Fatalf("insert batch event %s: %v", e.name, err)
+		}
+	}
+}
+
+// reference records a received provenance transition in tenant that cites refs, the way a detection
+// admission does: telemetry_refs is the JSON encoding of []fleetagent.TelemetryReference.
+func (f *batchRetentionFixture) reference(t *testing.T, tenant, engagement, agent shared.ID, status string, refs ...fleetagent.TelemetryReference) {
+	t.Helper()
+	f.detectionNo++
+	encoded, err := json.Marshal(refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detectionID := fmt.Sprintf("%s-ref-%d", f.detection, f.detectionNo)
+	if _, err := f.pool.Exec(context.Background(), `INSERT INTO detection_provenance_transitions
+		(tenant_id,engagement_id,detection_id,sequence,kind,status,agent_id,asset_id,telemetry_refs,reason,previous_hash,entry_hash,occurred_at)
+		VALUES ($1,$2,$3,1,'received',$4,$5,$6,$7::jsonb,'retention fixture','',$8,now())`,
+		tenant.String(), engagement.String(), detectionID, status, agent.String(), f.asset.String(), encoded, "hash-"+detectionID); err != nil {
+		t.Fatalf("insert referencing transition: %v", err)
+	}
+}
+
+func (f *batchRetentionFixture) remaining(t *testing.T, tenant shared.ID) []string {
+	t.Helper()
+	rows, err := f.pool.Query(context.Background(), `SELECT event_id FROM telemetry_batch_events WHERE tenant_id=$1`, tenant.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range ids {
+		ids[i] = strings.TrimPrefix(ids[i], "evt-")
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents (#2052): one step examines at most its
+// limit, deletes only unreferenced events received strictly before the cutoff, keeps an event any of
+// the tenant's provenance transitions cites (whatever its agent or status), and ignores a citation in
+// another tenant and every event of another tenant.
+func TestTelemetryBatchRetentionKeepsReferencedAndBoundaryEvents(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := shared.WithTenant(context.Background(), f.tenant)
+	at := func(offset time.Duration) time.Time { return f.cutoff.Add(offset) }
+	ev := func(name string, tenant, agent shared.ID, seq uint64, received time.Time) retentionEvent {
+		return retentionEvent{name: name, tenant: tenant, agent: agent, stream: f.stream, sequence: seq, receivedAt: received}
+	}
+	expired := ev("expired", f.tenant, f.agent, 1, at(-2*time.Hour))
+	citedElsewhere := ev("cited-in-other-tenant", f.tenant, f.agent, 2, at(-90*time.Minute))
+	cited := ev("cited", f.tenant, f.agent, 3, at(-time.Hour))
+	citedByOtherAgent := ev("cited-by-other-agent", f.tenant, f.agent, 4, at(-30*time.Minute))
+	atCutoff := ev("at-cutoff", f.tenant, f.agent, 5, at(0))
+	fresh := ev("fresh", f.tenant, f.agent, 6, at(time.Hour))
+	otherTenant := ev("other-tenant", f.otherTenant, f.agent, 1, at(-2*time.Hour))
+	f.insert(t, expired, citedElsewhere, cited, citedByOtherAgent, atCutoff, fresh, otherTenant)
+
+	f.reference(t, f.tenant, f.engagement, f.agent, "expired", cited.ref())
+	f.reference(t, f.tenant, f.engagement, f.otherAgent, "pending", citedByOtherAgent.ref())
+	f.reference(t, f.otherTenant, f.otherEngage, f.agent, "complete", citedElsewhere.ref())
+
+	step := func(after ports.TelemetryBatchCursor, limit int) ports.TelemetryBatchExpiryResult {
+		t.Helper()
+		res, err := f.repo.ExpireBatchEvents(ctx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, After: after, Limit: limit})
+		if err != nil {
+			t.Fatalf("expire step: %v", err)
+		}
+		return res
+	}
+
+	first := step(ports.TelemetryBatchCursor{}, 2)
+	if first.Examined != 2 || first.Deleted != 2 || first.Retained != 0 || first.Done {
+		t.Fatalf("first step = %+v, want 2 examined, 2 deleted, not done", first)
+	}
+	wantNext := ports.TelemetryBatchCursor{ReceivedAt: citedElsewhere.receivedAt, AgentID: f.agent, StreamID: f.stream, Epoch: 1, Sequence: 2, EventID: citedElsewhere.eventID()}
+	if !first.Next.Equal(wantNext) {
+		t.Fatalf("first cursor = %+v, want %+v", first.Next, wantNext)
+	}
+	second := step(first.Next, 2)
+	if second.Examined != 2 || second.Deleted != 0 || second.Retained != 2 || second.Done {
+		t.Fatalf("second step = %+v, want 2 examined, 2 retained, not done", second)
+	}
+	third := step(second.Next, 2)
+	if third.Examined != 0 || third.Deleted != 0 || !third.Done || !third.Next.Equal(second.Next) {
+		t.Fatalf("third step = %+v, want an empty done step that keeps the cursor %+v", third, second.Next)
+	}
+
+	if got, want := f.remaining(t, f.tenant), []string{"at-cutoff", "cited", "cited-by-other-agent", "fresh"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("tenant events left = %v, want %v", got, want)
+	}
+	if got := f.remaining(t, f.otherTenant); len(got) != 1 || got[0] != "other-tenant" {
+		t.Fatalf("other tenant events left = %v, want [other-tenant]", got)
+	}
+
+	// A new pass from the start meets only the referenced events before the cutoff.
+	again := step(ports.TelemetryBatchCursor{}, 10)
+	if again.Examined != 2 || again.Deleted != 0 || again.Retained != 2 || !again.Done {
+		t.Fatalf("second pass = %+v, want 2 examined, 2 retained, done", again)
+	}
+}
+
+func TestTelemetryBatchRetentionValidatesTheStep(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	for name, q := range map[string]ports.TelemetryBatchExpiry{
+		"no cutoff":   {Limit: 1},
+		"zero limit":  {Cutoff: f.cutoff},
+		"above limit": {Cutoff: f.cutoff, Limit: ports.MaxTelemetryBatchExpiryLimit + 1},
+	} {
+		if _, err := f.repo.ExpireBatchEvents(shared.WithTenant(context.Background(), f.tenant), q); !errors.Is(err, shared.ErrValidation) {
+			t.Fatalf("%s: err = %v, want validation", name, err)
+		}
+	}
+	if _, err := f.repo.ExpireBatchEvents(context.Background(), ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1}); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("no tenant: err = %v, want validation", err)
+	}
+}
+
+// TestTelemetryBatchRetentionOrdersAgainstReferenceResolution: a step and a reference resolution of
+// the same tenant exclude each other, so a resolution cannot report an event durable while a step
+// deletes it.
+func TestTelemetryBatchRetentionOrdersAgainstReferenceResolution(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := shared.WithTenant(context.Background(), f.tenant)
+	event := retentionEvent{name: "resolved", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 1, receivedAt: f.cutoff.Add(time.Hour)}
+	f.insert(t, event)
+
+	hold := func(mode string) (release func()) {
+		t.Helper()
+		tx, err := f.pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(context.Background(), `SELECT `+mode+`(hashtextextended($1,0))`, telemetryBatchRetentionLock+f.tenant.String()); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("hold %s: %v", mode, err)
+		}
+		return func() { _ = tx.Rollback(context.Background()) }
+	}
+	resolve := func(timeout time.Duration) (ports.TelemetryReferenceStatus, error) {
+		rctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return f.repo.ResolveTelemetryReferences(rctx, f.agent, f.asset, retentionRedactionDigest, []fleetagent.TelemetryReference{event.ref()})
+	}
+	expire := func(timeout time.Duration) error {
+		ectx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		_, err := f.repo.ExpireBatchEvents(ectx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1})
+		return err
+	}
+
+	release := hold("pg_advisory_xact_lock")
+	if _, err := resolve(300 * time.Millisecond); err == nil {
+		release()
+		t.Fatal("a resolution ran while a retention step held the tenant lock")
+	}
+	release()
+	if status, err := resolve(5 * time.Second); err != nil || status != ports.TelemetryReferencesDurable {
+		t.Fatalf("resolution after the step = %q, %v; want durable", status, err)
+	}
+
+	release = hold("pg_advisory_xact_lock_shared")
+	if err := expire(300 * time.Millisecond); err == nil {
+		release()
+		t.Fatal("a retention step ran while a resolution held the tenant lock")
+	}
+	release()
+	if err := expire(5 * time.Second); err != nil {
+		t.Fatalf("step after the resolution: %v", err)
+	}
+}
+
+func TestTelemetryBatchEventFootprintCountsTheTable(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	f.insert(t, retentionEvent{name: "footprint", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 1, receivedAt: f.cutoff})
+	if _, err := f.pool.Exec(context.Background(), `ANALYZE telemetry_batch_events`); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := f.repo.BatchEventFootprint(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp.Rows < 1 || fp.Bytes <= 0 || fp.BatchEventRows != fp.Rows || fp.BatchEventBytes != fp.Bytes {
+		t.Fatalf("footprint = %+v, want at least one row, positive bytes, and the batch share equal to the totals", fp)
+	}
+}
+
+// TestTelemetryBatchRetentionDefaultsReceivedAtToInsertTime: an insert that names no received_at,
+// as a binary from before migration 0290 does, gets the server's time.
+func TestTelemetryBatchRetentionDefaultsReceivedAtToInsertTime(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	if _, err := f.pool.Exec(context.Background(), `INSERT INTO telemetry_batch_events
+		(tenant_id,agent_id,stream_id,asset_id,epoch,sequence,event_id,class,digest,schema_version,payload,observed_at)
+		VALUES ($1,$2,$3,$4,1,1,'evt-default','process','digest',1,'\x01','2001-01-01T00:00:00Z')`,
+		f.tenant.String(), f.agent.String(), f.stream.String(), f.asset.String()); err != nil {
+		t.Fatal(err)
+	}
+	var seconds int64
+	if err := f.pool.QueryRow(context.Background(), `SELECT EXTRACT(EPOCH FROM now() - received_at)::bigint
+		FROM telemetry_batch_events WHERE tenant_id=$1 AND event_id='evt-default'`, f.tenant.String()).Scan(&seconds); err != nil {
+		t.Fatal(err)
+	}
+	if lag := time.Duration(seconds) * time.Second; lag < 0 || lag > time.Minute {
+		t.Fatalf("received_at is %s before now, want the insert time and not observed_at", lag)
+	}
+}

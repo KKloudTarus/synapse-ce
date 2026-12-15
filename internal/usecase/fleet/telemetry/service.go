@@ -23,10 +23,16 @@ import (
 type Service struct {
 	store        ports.TelemetryStore
 	deliveryGaps ports.TelemetryDeliveryGapReader
+	batchEvents  ports.TelemetryBatchFootprintReader
 	audit        ports.AuditLogger
 	clock        ports.Clock
 	budget       int
 }
+
+// SetBatchEventFootprint adds the accepted raw batch events to Footprint. The shipped agent ingest
+// path stores raw events there, outside the columnar store, so a footprint without it understates
+// the telemetry spend.
+func (s *Service) SetBatchEventFootprint(r ports.TelemetryBatchFootprintReader) { s.batchEvents = r }
 
 // NewService preserves the original constructor for stores that do not compose A3 transport state.
 func NewService(store ports.TelemetryStore, audit ports.AuditLogger, clock ports.Clock, budget int) (*Service, error) {
@@ -234,6 +240,17 @@ func (s *Service) Footprint(ctx context.Context) (ports.TelemetryFootprint, erro
 	if err != nil {
 		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry footprint: %w", err)
 	}
+	if s.batchEvents == nil {
+		return fp, nil
+	}
+	batch, err := s.batchEvents.BatchEventFootprint(ctx)
+	if err != nil {
+		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry batch event footprint: %w", err)
+	}
+	fp.Rows += batch.Rows
+	fp.Bytes += batch.Bytes
+	fp.BatchEventRows += batch.Rows
+	fp.BatchEventBytes += batch.Bytes
 	return fp, nil
 }
 

@@ -575,6 +575,10 @@ type Config struct {
 	VulnerabilityResolvedOccurrenceRetention   time.Duration
 	VulnerabilityUnreferencedAdvisoryRetention time.Duration
 	VulnerabilityMaintenanceBatchSize          int
+	// TelemetryBatchRetention is how long an accepted raw batch event stays in telemetry_batch_events
+	// after the server received it. Zero turns retention off. An event that a detection provenance
+	// transition references is never expired.
+	TelemetryBatchRetention time.Duration
 	// SLAEnabled turns on durable risk-based remediation deadlines, versioned tenant policy, and
 	// human lifecycle APIs. Default false until an operator explicitly opts into the new schema/path.
 	SLAEnabled bool
@@ -1167,6 +1171,7 @@ func Load() Config {
 		VulnerabilityResolvedOccurrenceRetention:    getduration("SYNAPSE_VULNERABILITY_RESOLVED_OCCURRENCE_RETENTION", 90*24*time.Hour),
 		VulnerabilityUnreferencedAdvisoryRetention:  getduration("SYNAPSE_VULNERABILITY_UNREFERENCED_ADVISORY_RETENTION", 30*24*time.Hour),
 		VulnerabilityMaintenanceBatchSize:           getint("SYNAPSE_VULNERABILITY_MAINTENANCE_BATCH_SIZE", 1000),
+		TelemetryBatchRetention:                     getduration("SYNAPSE_TELEMETRY_BATCH_RETENTION", DefaultTelemetryBatchRetention),
 		SLAEnabled:                                  getbool("SYNAPSE_SLA_ENABLED", false),
 		GovulncheckBin:                              getenv("SYNAPSE_GOVULNCHECK_BIN", "govulncheck"),
 		ReachabilityBuilder:                         normalizeEnv(getenv("SYNAPSE_REACHABILITY_BUILDER", "owned")),
@@ -1533,6 +1538,26 @@ func (c Config) ValidateVulnerabilityMaintenance() error {
 	}
 	if c.VulnerabilityMaintenanceBatchSize <= 0 || c.VulnerabilityMaintenanceBatchSize > 1000 {
 		return errors.New("SYNAPSE_VULNERABILITY_MAINTENANCE_BATCH_SIZE must be between 1 and 1000")
+	}
+	return nil
+}
+
+// DefaultTelemetryBatchRetention keeps accepted raw batch events for 30 days after receipt.
+const DefaultTelemetryBatchRetention = 30 * 24 * time.Hour
+
+// MinTelemetryBatchRetention is the shortest accepted retention. An agent ships a detection and the
+// telemetry it cites on separate paths, and a detection can arrive after its events; a shorter window
+// could expire those events before the detection's provenance transition protects them.
+const MinTelemetryBatchRetention = 24 * time.Hour
+
+// ValidateTelemetryBatchRetention rejects a negative retention and one shorter than a day. Zero turns
+// retention off.
+func (c Config) ValidateTelemetryBatchRetention() error {
+	if c.TelemetryBatchRetention < 0 {
+		return errors.New("SYNAPSE_TELEMETRY_BATCH_RETENTION must not be negative")
+	}
+	if c.TelemetryBatchRetention > 0 && c.TelemetryBatchRetention < MinTelemetryBatchRetention {
+		return fmt.Errorf("SYNAPSE_TELEMETRY_BATCH_RETENTION must be 0 (off) or at least %s", MinTelemetryBatchRetention)
 	}
 	return nil
 }

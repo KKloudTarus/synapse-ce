@@ -43,6 +43,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Accepted raw telemetry now expires (#2052).** The agent ingest path stores every accepted event in
+  `telemetry_batch_events`, and nothing ever deleted those rows, so the table grew for the life of the
+  deployment. The worker now deletes events older than `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default
+  `720h`, `0` turns it off) every 15 minutes, 1,000 events per step and at most one minute per tenant per
+  run, and audits each tenant's deletions. An event that a detection provenance transition references is
+  never deleted; the delete statement carries that guard, and reference resolution takes a shared lock
+  against it. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
+  from the time the agent reports. Events stored before the upgrade count from the upgrade. The telemetry
+  footprint now includes this table.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on

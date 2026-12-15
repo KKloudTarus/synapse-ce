@@ -1,0 +1,128 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+var _ ports.TelemetryBatchRetentionStore = (*TelemetryTransportRepository)(nil)
+var _ ports.TelemetryBatchFootprintReader = (*TelemetryTransportRepository)(nil)
+
+// telemetryBatchRetentionLock names the per-tenant advisory lock that orders an expiry step against
+// a causal-reference resolution. Expiry takes it exclusively and resolution takes it shared, so a
+// resolution never reports an event durable while a concurrent step deletes it: whichever transaction
+// takes the lock second sees the other's committed result.
+const telemetryBatchRetentionLock = "telemetry-batch-retention:"
+
+// expireTelemetryBatchEventsSQL examines one window of the tenant's events received before the
+// cutoff, in received order after the cursor, and deletes the examined events that no detection
+// provenance transition references.
+//
+// Invariant: an event whose (stream_id, epoch, sequence, event_id) appears in the telemetry_refs of
+// any detection_provenance_transitions row of the tenant is never deleted, whatever the detection's
+// status or agent. The guard is evaluated in the delete statement, against the statement's snapshot.
+// Matching ignores the agent on purpose: keeping an extra event is safe, deleting a referenced one is
+// not.
+//
+// Retention runs on received_at, the server's insert time, never on observed_at, which the agent
+// asserts. Referenced events stay in the window and are counted as retained, and the cursor moves
+// past them, so each step does bounded work however many referenced events precede it.
+//
+// The guard runs once per examined row, so at most Limit times. The delete addresses the rows by
+// ctid, so it needs no join back to the window. The ctids are stable within the statement because
+// updates are forbidden (0122) and the tenant lock excludes another step.
+const expireTelemetryBatchEventsSQL = `
+WITH examined AS (
+    SELECT b.ctid AS row_id, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id, b.received_at,
+           EXISTS (
+               SELECT 1 FROM detection_provenance_transitions t
+               WHERE t.tenant_id = b.tenant_id
+                 AND t.telemetry_refs <> '[]'::jsonb AND t.telemetry_refs <> 'null'::jsonb
+                 AND t.telemetry_refs @> jsonb_build_array(jsonb_build_object(
+                     'stream_id', b.stream_id, 'epoch', b.epoch, 'sequence', b.sequence, 'event_id', b.event_id))
+           ) AS referenced
+    FROM telemetry_batch_events b
+    WHERE b.tenant_id = $1
+      AND b.received_at < $2
+      AND (b.received_at, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id) > ($3, $4, $5, $6, $7, $8)
+    ORDER BY b.received_at, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id
+    LIMIT $9
+),
+deleted AS (
+    DELETE FROM telemetry_batch_events d
+    WHERE d.ctid = ANY (ARRAY(SELECT row_id FROM examined WHERE NOT referenced))
+      AND d.tenant_id = $1
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM examined), (SELECT count(*) FROM deleted),
+       l.received_at, l.agent_id, l.stream_id, l.epoch, l.sequence, l.event_id
+FROM (SELECT 1) AS one
+LEFT JOIN LATERAL (
+    SELECT * FROM examined
+    ORDER BY received_at DESC, agent_id DESC, stream_id DESC, epoch DESC, sequence DESC, event_id DESC
+    LIMIT 1
+) AS l ON true`
+
+// ExpireBatchEvents runs one bounded expiry step for the tenant in ctx. The step is one statement in
+// one transaction, so its row locks last for at most q.Limit deletes.
+func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q ports.TelemetryBatchExpiry) (ports.TelemetryBatchExpiryResult, error) {
+	if err := q.Validate(); err != nil {
+		return ports.TelemetryBatchExpiryResult{}, err
+	}
+	if err := requireTransportTenant(ctx); err != nil {
+		return ports.TelemetryBatchExpiryResult{}, err
+	}
+	var res ports.TelemetryBatchExpiryResult
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		tenant, _ := shared.TenantFrom(ctx)
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, telemetryBatchRetentionLock+tenant.String()); err != nil {
+			return fmt.Errorf("lock telemetry batch retention: %w", err)
+		}
+		after := q.After
+		var (
+			examined, deleted                int64
+			lastReceived                     *time.Time
+			lastAgent, lastStream, lastEvent *string
+			lastEpoch, lastSequence          *int64
+		)
+		if err := tx.QueryRow(ctx, expireTelemetryBatchEventsSQL,
+			tenant.String(), q.Cutoff.UTC(), after.ReceivedAt.UTC(), after.AgentID.String(), after.StreamID.String(),
+			int64(after.Epoch), int64(after.Sequence), after.EventID.String(), q.Limit,
+		).Scan(&examined, &deleted, &lastReceived, &lastAgent, &lastStream, &lastEpoch, &lastSequence, &lastEvent); err != nil {
+			return fmt.Errorf("expire telemetry batch events: %w", err)
+		}
+		res = ports.TelemetryBatchExpiryResult{
+			Examined: int(examined), Deleted: int(deleted), Retained: int(examined - deleted),
+			Next: after, Done: examined < int64(q.Limit),
+		}
+		if lastReceived != nil {
+			res.Next = ports.TelemetryBatchCursor{
+				ReceivedAt: lastReceived.UTC(), AgentID: shared.ID(*lastAgent), StreamID: shared.ID(*lastStream),
+				Epoch: uint64(*lastEpoch), Sequence: uint64(*lastSequence), EventID: shared.ID(*lastEvent),
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ports.TelemetryBatchExpiryResult{}, err
+	}
+	return res, nil
+}
+
+// BatchEventFootprint reports the global size of telemetry_batch_events: the planner's row estimate
+// and the real on-disk size, both catalog reads that carry no tenant data.
+func (r *TelemetryTransportRepository) BatchEventFootprint(ctx context.Context) (ports.TelemetryFootprint, error) {
+	var fp ports.TelemetryFootprint
+	if err := r.pool.QueryRow(ctx, `SELECT GREATEST(c.reltuples, 0)::bigint, pg_total_relation_size(c.oid)
+		FROM pg_class c WHERE c.oid = 'telemetry_batch_events'::regclass`).Scan(&fp.Rows, &fp.Bytes); err != nil {
+		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry batch event footprint: %w", err)
+	}
+	fp.BatchEventRows, fp.BatchEventBytes = fp.Rows, fp.Bytes
+	return fp, nil
+}
