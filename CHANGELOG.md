@@ -43,6 +43,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Encoded secrets in git history collapse to one finding per credential (#2057).** The secret
+  decode pass, which finds a credential wrapped in base64 or hex, left the finding's fingerprint
+  empty. The finding layer groups history sightings by that fingerprint, so the same encoded
+  credential committed in several places came out as one finding per sighting. The decode pass now
+  fingerprints the decoded value with the same one-way digest as a plain match: every history copy
+  of one credential becomes one finding, and an encoded copy shares an identity with a plain copy.
+  The fingerprint stays out of reports and dedup keys.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
