@@ -577,3 +577,205 @@ list:
 		t.Errorf("kept items = %+v %+v %+v", items[0], items[1], items[2])
 	}
 }
+
+// The decoder reads a pod spec list through a merge key and through aliases. The locator must read the same
+// list, so each decoded container pairs with its own entry: its name, its image key, and the entry line used
+// when a key is absent. A sibling container's key is never used.
+func TestEphemeralContainerLocsFollowMergesAndAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		doc  string
+		// want lists, per decoded container, the name and the image line (0 when the entry has no image)
+		// and the entry line used as the missing-key fallback.
+		want []struct {
+			name      string
+			imageLine int
+			entryLine int
+		}
+	}{
+		{
+			name: "list under a merge key",
+			doc: `kind: Pod
+spec:
+  containers:
+    - name: earlier
+      image: one
+  <<:
+    ephemeralContainers:
+      - name: second
+        image: two
+`,
+			want: []struct {
+				name      string
+				imageLine int
+				entryLine int
+			}{{"second", 9, 8}},
+		},
+		{
+			name: "list under a merge key, image absent",
+			doc: `kind: Pod
+spec:
+  containers:
+    - name: earlier
+      image: one
+  <<:
+    ephemeralContainers:
+      - name: second
+`,
+			want: []struct {
+				name      string
+				imageLine int
+				entryLine int
+			}{{"second", 0, 8}},
+		},
+		{
+			name: "list under a merge key through an alias",
+			doc: `kind: Pod
+debug: &debug
+  ephemeralContainers:
+    - name: second
+      image: two
+spec:
+  containers:
+    - name: earlier
+      image: one
+  <<: *debug
+`,
+			want: []struct {
+				name      string
+				imageLine int
+				entryLine int
+			}{{"second", 5, 4}},
+		},
+		{
+			name: "alias to a sequence",
+			doc: `kind: Pod
+x-debug: &debug
+  - name: first
+    image: one
+  - name: second
+    image: two
+spec:
+  containers:
+    - name: web
+      image: web
+  ephemeralContainers: *debug
+`,
+			want: []struct {
+				name      string
+				imageLine int
+				entryLine int
+			}{{"first", 4, 3}, {"second", 6, 5}},
+		},
+		{
+			name: "aliased entries",
+			doc: `kind: Pod
+anchors:
+  - &one {name: first, image: one}
+  - &two {name: second}
+spec:
+  ephemeralContainers:
+    - *one
+    - *two
+`,
+			want: []struct {
+				name      string
+				imageLine int
+				entryLine int
+			}{{"first", 3, 3}, {"second", 0, 4}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			var decoded struct {
+				Spec struct {
+					EphemeralContainers []k8sContainer `yaml:"ephemeralContainers"`
+				} `yaml:"spec"`
+			}
+			if err := yaml.Unmarshal([]byte(tc.doc), &decoded); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			containers := decoded.Spec.EphemeralContainers
+			if len(containers) != len(tc.want) {
+				t.Fatalf("decoded %d ephemeral containers, want %d", len(containers), len(tc.want))
+			}
+			locs := ephemeralContainerLocs(&root, false, len(containers), 1)
+			for i, want := range tc.want {
+				if containers[i].Name != want.name {
+					t.Fatalf("decoded container %d = %q, want %q", i, containers[i].Name, want.name)
+				}
+				if name := mappingValue(locs[i].node, "name"); name == nil || name.Value != want.name {
+					t.Errorf("container %q paired with entry %+v", want.name, name)
+				}
+				line := firstKeyLine(locs[i].node, "image")
+				if line != want.imageLine {
+					t.Errorf("container %q image at line %d, want %d", want.name, line, want.imageLine)
+				}
+				if locs[i].fallback != want.entryLine {
+					t.Errorf("container %q fallback line = %d, want %d", want.name, locs[i].fallback, want.entryLine)
+				}
+			}
+		})
+	}
+}
+
+// A decoded container with no pairable entry gets no key lookup. Its findings fall back to the list's line,
+// or to the document line when the list cannot be resolved, and never to a sibling's key.
+func TestPairContainerLocsNeverBorrowsASibling(t *testing.T) {
+	doc := `kind: Pod
+spec:
+  ephemeralContainers:
+    - name: only
+      image: one
+`
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	list := mappingValue(podSpecNode(&root), "ephemeralContainers")
+	locs := pairContainerLocs(list, 2, 1)
+	if locs[0].node == nil || firstKeyLine(locs[0].node, "image") != 5 {
+		t.Fatalf("first container not paired with its entry: %+v", locs[0])
+	}
+	if locs[1].node != nil {
+		t.Errorf("unpaired container searches %+v, want no key lookup", locs[1].node)
+	}
+	if locs[1].fallback != 4 {
+		t.Errorf("unpaired container fallback = %d, want the list line 4", locs[1].fallback)
+	}
+
+	none := pairContainerLocs(nil, 1, 7)
+	if none[0].node != nil || none[0].fallback != 7 {
+		t.Errorf("container without a list = %+v, want no node and the document line 7", none[0])
+	}
+}
+
+// A literal key wins over a merged one, the first merge source that has the key supplies it, and a quoted
+// "<<" is an ordinary key, as in the decoder.
+func TestMappingValueFollowsMergeKeys(t *testing.T) {
+	doc := `literal:
+  <<: {key: merged}
+  key: own
+ordered:
+  <<: [{key: first}, {key: second}]
+quoted:
+  "<<": {key: hidden}
+`
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	top := root.Content[0]
+	if v := mappingValue(mappingValue(top, "literal"), "key"); v == nil || v.Value != "own" {
+		t.Errorf("literal key = %+v, want own", v)
+	}
+	if v := mappingValue(mappingValue(top, "ordered"), "key"); v == nil || v.Value != "first" {
+		t.Errorf("ordered merge key = %+v, want first", v)
+	}
+	if v := mappingValue(mappingValue(top, "quoted"), "key"); v != nil {
+		t.Errorf("quoted << resolved %+v, want no merge", v)
+	}
+}

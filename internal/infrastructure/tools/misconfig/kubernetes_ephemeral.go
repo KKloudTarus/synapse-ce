@@ -52,34 +52,32 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 
 // ephemeralContainerLocs pairs each decoded ephemeral container with its YAML list entry. It reads the list
 // from the same structural path the decoder used: the top-level list of a legacy EphemeralContainers object,
-// otherwise the pod spec's list resolved by podSpecNode. A same-named key elsewhere (an annotation, a
-// ConfigMap entry) is never matched, and a container without a pairable entry keeps the whole-document
-// lookup. Null items are dropped first, as the decoder drops them, so entry i always pairs with decoded
-// container i.
+// otherwise the pod spec's list resolved by podSpecNode, following merge keys and aliases as the decoder
+// does. A same-named key elsewhere (an annotation, a ConfigMap entry) is never matched. Null items are
+// dropped first, as the decoder drops them, so entry i always pairs with decoded container i. A container
+// without a pairable entry gets no key lookup, so its findings never land on a sibling's key.
 func ephemeralContainerLocs(node *yaml.Node, legacy bool, n int, docLine int) []k8sContainerLoc {
 	if !legacy {
 		return k8sContainerLocs(node, "ephemeralContainers", n, docLine)
 	}
-	items := decodedItems(ephemeralContainerNodes(node, true))
-	locs := make([]k8sContainerLoc, n)
-	for i := range locs {
-		locs[i] = k8sContainerLoc{node: node, fallback: docLine}
-		if i < len(items) && items[i].Kind == yaml.MappingNode {
-			locs[i] = k8sContainerLoc{node: items[i], fallback: items[i].Line}
-		}
-	}
-	return locs
+	return pairContainerLocs(ephemeralContainerList(node, true), n, docLine)
 }
 
 // ephemeralContainerNodes returns the items of the ephemeralContainers list the decoder read, in declaration
 // order, or nil when the list is not at that path.
 func ephemeralContainerNodes(node *yaml.Node, legacy bool) []*yaml.Node {
+	return sequenceItems(ephemeralContainerList(node, legacy))
+}
+
+// ephemeralContainerList returns the ephemeralContainers list node the decoder read, or nil when there is
+// none at that path.
+func ephemeralContainerList(node *yaml.Node, legacy bool) *yaml.Node {
 	if !legacy {
-		return sequenceItems(mappingValue(podSpecNode(node), "ephemeralContainers"))
+		return mappingValue(podSpecNode(node), "ephemeralContainers")
 	}
 	root := node
 	if root != nil && root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	return sequenceItems(mappingValue(root, "ephemeralContainers"))
+	return mappingValue(root, "ephemeralContainers")
 }

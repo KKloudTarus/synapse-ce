@@ -2,8 +2,12 @@ package misconfig
 
 import "gopkg.in/yaml.v3"
 
+// maxAliasHops bounds alias and merge-key chains, so a hostile document cannot loop the locator.
+const maxAliasHops = 8
+
 // k8sContainerLoc is where one decoded container's keys are searched and the line used when a key is
-// absent. It is the container's own list entry when the YAML has one, otherwise the whole document.
+// absent. It is the container's own list entry when the YAML has one. A container with no entry has a nil
+// node, so no key is searched and its findings use the list's line instead of a sibling's key.
 type k8sContainerLoc struct {
 	node     *yaml.Node
 	fallback int
@@ -11,16 +15,30 @@ type k8sContainerLoc struct {
 
 // k8sContainerLocs pairs each decoded container with its YAML list entry, by position, so a finding on
 // the second container points at that container rather than at the first container using the same key.
-// Null items are dropped before pairing because the decoder drops them. A list that is not a plain
-// sequence of mappings (an alias, a short list) keeps the whole-document lookup for the containers it
-// cannot pair.
+// The list is read the way the decoder reads it: through merge keys (<<) and aliases, with null items
+// dropped.
 func k8sContainerLocs(node *yaml.Node, list string, n int, docLine int) []k8sContainerLoc {
-	items := decodedItems(sequenceItems(mappingValue(podSpecNode(node), list)))
+	return pairContainerLocs(mappingValue(podSpecNode(node), list), n, docLine)
+}
+
+// pairContainerLocs pairs n decoded containers with the items of the YAML list node seq. Entry i is the i-th
+// item the decoder keeps, with an alias followed to the mapping it names, so both the key lookup and the
+// missing-key line stay inside the decoded entry. A container left without a mapping entry gets no key
+// lookup and falls back to the list's line, or to docLine when the list itself cannot be resolved.
+func pairContainerLocs(seq *yaml.Node, n int, docLine int) []k8sContainerLoc {
+	unpaired := docLine
+	if list := resolveAlias(seq); list != nil && list.Kind == yaml.SequenceNode && list.Line > 0 {
+		unpaired = list.Line
+	}
+	items := decodedItems(sequenceItems(seq))
 	locs := make([]k8sContainerLoc, n)
 	for i := range locs {
-		locs[i] = k8sContainerLoc{node: node, fallback: docLine}
-		if i < len(items) && items[i].Kind == yaml.MappingNode {
-			locs[i] = k8sContainerLoc{node: items[i], fallback: items[i].Line}
+		locs[i] = k8sContainerLoc{fallback: unpaired}
+		if i >= len(items) {
+			continue
+		}
+		if entry := resolveAlias(items[i]); entry != nil && entry.Kind == yaml.MappingNode {
+			locs[i] = k8sContainerLoc{node: entry, fallback: entry.Line}
 		}
 	}
 	return locs
@@ -46,21 +64,68 @@ func podSpecNode(node *yaml.Node) *yaml.Node {
 	return spec
 }
 
-// mappingValue returns the value of key in a mapping node, or nil when node is not a mapping or lacks key.
+// mappingValue returns the value of key in a mapping node as the decoder sees it. An alias is followed and a
+// literal key wins. Otherwise the merge key (<<) is searched: yaml.v3 applies only the last << of a mapping,
+// and among the mappings of a merged sequence the first one that has key supplies it. It returns nil when
+// node is not a mapping or lacks key.
 func mappingValue(node *yaml.Node, key string) *yaml.Node {
-	if node == nil || node.Kind != yaml.MappingNode {
+	return mappingValueDepth(node, key, 0)
+}
+
+func mappingValueDepth(node *yaml.Node, key string, depth int) *yaml.Node {
+	node = resolveAlias(node)
+	if node == nil || node.Kind != yaml.MappingNode || depth > maxAliasHops {
 		return nil
 	}
+	var merge *yaml.Node
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
+		k := node.Content[i]
+		if isMergeKey(k) {
+			merge = node.Content[i+1]
+			continue
+		}
+		if k.Value == key {
 			return node.Content[i+1]
+		}
+	}
+	merge = resolveAlias(merge)
+	if merge == nil {
+		return nil
+	}
+	sources := []*yaml.Node{merge}
+	if merge.Kind == yaml.SequenceNode {
+		sources = merge.Content
+	}
+	for _, source := range sources {
+		if v := mappingValueDepth(source, key, depth+1); v != nil {
+			return v
 		}
 	}
 	return nil
 }
 
-// sequenceItems returns the items of a sequence node, or nil for any other node.
+// isMergeKey reports whether k is a YAML merge key: a plain << that resolves to the !!merge tag. A quoted
+// "<<" is an ordinary string key.
+func isMergeKey(k *yaml.Node) bool {
+	return k != nil && k.Kind == yaml.ScalarNode && k.Value == "<<" && k.ShortTag() == "!!merge"
+}
+
+// resolveAlias follows alias nodes to the node they name. It returns nil when the chain is longer than
+// maxAliasHops.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for depth := 0; n != nil && n.Kind == yaml.AliasNode; depth++ {
+		if depth >= maxAliasHops {
+			return nil
+		}
+		n = n.Alias
+	}
+	return n
+}
+
+// sequenceItems returns the items of a sequence node, following an alias to the sequence it names, or nil
+// for any other node.
 func sequenceItems(node *yaml.Node) []*yaml.Node {
+	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.SequenceNode {
 		return nil
 	}
