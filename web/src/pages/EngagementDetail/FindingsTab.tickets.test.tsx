@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { Suspense } from 'react'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { buildFinding } from '../../test/projectAnalysisFixtures'
@@ -36,6 +37,18 @@ function Settings() {
 }
 
 beforeEach(() => vi.clearAllMocks())
+
+it('keeps consecutive selections while the first history update is pending', async () => {
+  const pending = new Promise<never>(() => {})
+  function DelayFirstSelection() {
+    if (useLocation().state?.ticketSelection?.findingIds.length === 1) throw pending
+    return null
+  }
+  render(<MemoryRouter><Suspense fallback={null}><Findings /><DelayFirstSelection /></Suspense></MemoryRouter>)
+  for (const finding of findings) fireEvent.click(screen.getByLabelText('Select ' + finding.title + ' for ticket'))
+  expect(await screen.findByRole('button', { name: 'Create tickets (2)' })).toBeInTheDocument()
+  for (const finding of findings) expect(screen.getByLabelText('Select ' + finding.title + ' for ticket')).toBeChecked()
+})
 
 it.each(['Back to selected findings', 'Browser back'])('restores the correct engagement and selected batch on %s', async (label) => {
   render(<MemoryRouter initialEntries={['/engagements/eng/findings']}>

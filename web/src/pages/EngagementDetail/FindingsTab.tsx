@@ -1,5 +1,5 @@
 import { CheckCircle, File06, Plus, SearchLg, XClose } from '@untitledui/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useOptionalAuth } from '../../auth/AuthContext'
 import { Button, Card, EmptyState, ErrorState, Select, Spinner, StaleNotice, cn } from '../../components/ui'
@@ -101,7 +101,8 @@ export function FindingsTab({
     location.state?.expandedEngagement === engagementId ? location.state.expandedFindings : [],
   ))
   const [creating, setCreating] = useState(false)
-  const selection = location.state?.ticketSelection
+  // A second checkbox can change before the router commits the first selection.
+  const [selection, showSelection] = useOptimistic(location.state?.ticketSelection)
   const ticketSelection = useMemo(() => {
     const selected = new Set<string>()
     if (selection?.engagementId !== engagementId || !Array.isArray(selection.findingIds) || !findings) return selected
@@ -113,7 +114,10 @@ export function FindingsTab({
 
   function selectTickets(ids: Set<string>, open: boolean) {
     const next = ids.size ? { engagementId, findingIds: [...ids], open } : undefined
-    navigate(location, { replace: true, state: { ...location.state, focusEngagementViews: false, ticketSelection: next } })
+    startTransition(() => {
+      showSelection(next)
+      navigate(location, { replace: true, state: { ...location.state, focusEngagementViews: false, ticketSelection: next } })
+    })
   }
 
   // Filters, sort and paging live in the query string so a shared link keeps them.
