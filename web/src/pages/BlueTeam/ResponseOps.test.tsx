@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, type ResponseRecord } from '../../lib/api'
 import { ResponseOps } from './ResponseOps'
 
 vi.mock('../../lib/api', () => ({
@@ -186,6 +186,156 @@ describe('ResponseOps', () => {
     fireEvent.change(screen.getByLabelText('Decision reason for r-1'), { target: { value: 'Not approved' } })
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(api.decideResponse).toHaveBeenCalledWith('r-1', { approve: false, reason: 'Not approved' }))
+  })
+
+  it('reloads the ledger after an apply conflict so a stored cancellation appears without resubmitting', async () => {
+    const processId = `pe_${'e'.repeat(32)}`
+    let stored: ResponseRecord[] = []
+    vi.mocked(api.listResponses).mockImplementation(async (s) => stored.filter((r) => r.state === s))
+    vi.mocked(api.listEngagements).mockResolvedValue([{ id: 'eng-1', name: 'Test' }] as never)
+    vi.mocked(api.planResponse).mockResolvedValue({ kind: 'stop_process', target: processId, steps: [] })
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'this request did not dispatch response r-9 because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled'
+    vi.mocked(api.applyResponse).mockImplementation(async () => {
+      stored = [{ id: 'r-9', kind: 'stop_process', target: processId, state: 'cancelled', approvalState: 'approved', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }]
+      throw new ApiError(409, halted)
+    })
+    render(<ResponseOps />)
+    await screen.findByRole('combobox', { name: 'Response action' })
+    // The page opens with no stored rows, so nothing is outstanding and polling stays off.
+    await waitFor(() => expect(api.listResponses).toHaveBeenCalledTimes(5))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Response action' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Stop process' }))
+    fireEvent.change(screen.getByLabelText('Process entity ID'), { target: { value: processId } })
+    fireEvent.change(screen.getByLabelText('Process asset ID'), { target: { value: 'asset-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Plan (dry run)' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply through the gate' }))
+    expect(await screen.findByText(halted)).toBeInTheDocument()
+    await waitFor(() => expect(api.listResponses).toHaveBeenCalledTimes(10))
+    await waitFor(() => expect(screen.getByText('cancelled', { selector: 'td' })).toBeInTheDocument())
+    expect(api.applyResponse).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(halted)).toBeInTheDocument()
+  })
+
+  it('keeps a halt conflict visible and reloads the action into its cancelled state', async () => {
+    const processId = `pe_${'d'.repeat(32)}`
+    let state: 'pending' | 'cancelled' = 'pending'
+    const record = (): ResponseRecord => ({ id: 'r-3', kind: 'stop_process', target: processId, state, approvalState: state === 'pending' ? 'pending' : 'approved', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
+    vi.mocked(api.listResponses).mockImplementation(async (s) => s === state ? [record()] : [])
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'this request did not dispatch response r-3 because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled'
+    vi.mocked(api.decideResponse).mockImplementation(async () => { state = 'cancelled'; throw new ApiError(409, halted) })
+    render(<ResponseOps />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(halted)
+    await waitFor(() => expect(screen.getByText('cancelled', { selector: 'td' })).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(halted)
+  })
+
+  /**
+   * Holds every list read issued while `held` is true until the test releases or fails them.
+   * `rows` receives the state filter as `listResponses` does: `undefined` for an unfiltered read.
+   */
+  function holdReads(rows: (state: string | undefined) => ResponseRecord[]) {
+    let held = false
+    let release: () => void = () => {}
+    let fail: (e: Error) => void = () => {}
+    let gate: Promise<void> = Promise.resolve()
+    vi.mocked(api.listResponses).mockImplementation(async (s) => {
+      if (held) await gate
+      return rows(s)
+    })
+    return {
+      hold() {
+        held = true
+        gate = new Promise<void>((resolve, reject) => { release = resolve; fail = reject })
+      },
+      release: () => act(async () => { held = false; release() }),
+      fail: (e: Error) => act(async () => { held = false; fail(e) }),
+    }
+  }
+
+  it('keeps a conflicted record nonactionable through a pending and a failed refresh, then recovers', async () => {
+    const processId = `pe_${'a'.repeat(32)}`
+    const record: ResponseRecord = { id: 'r-5', kind: 'stop_process', target: processId, state: 'pending', approvalState: 'pending', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }
+    const reads = holdReads((s) => s === undefined || s === 'pending' ? [record] : [])
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'this request did not dispatch response r-5 because tenant response dispatch is halted'
+    vi.mocked(api.decideResponse).mockRejectedValue(new ApiError(409, halted))
+    render(<ResponseOps />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+
+    reads.hold()
+    fireEvent.click(approve)
+    expect(await screen.findByText(halted)).toBeInTheDocument()
+    // Pending refresh: the old row stays on screen without its controls.
+    await waitFor(() => expect(vi.mocked(api.listResponses).mock.calls.length).toBeGreaterThanOrEqual(10))
+    expect(screen.getByText(/Confirming the current state/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument()
+
+    // Failed refresh: the retained row still offers nothing and says how to retry.
+    await reads.fail(new Error('Ledger unavailable'))
+    expect(await screen.findByText('Ledger unavailable')).toBeInTheDocument()
+    expect(screen.getByText(/Current state could not be read/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    // Recovery: a read that completes after the conflict confirms the state and restores the controls.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument()
+    expect(screen.queryByText(/Confirming the current state/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Current state could not be read/)).not.toBeInTheDocument()
+    expect(screen.getByText(halted)).toBeInTheDocument()
+    expect(api.decideResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a decided record nonactionable until the refresh after the decision completes', async () => {
+    const processId = `pe_${'b'.repeat(32)}`
+    let approvalState: 'pending' | 'approved' = 'pending'
+    const record = (): ResponseRecord => ({ id: 'r-6', kind: 'stop_process', target: processId, state: 'pending', approvalState, submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
+    const reads = holdReads((s) => s === undefined || s === 'pending' ? [record()] : [])
+    vi.mocked(api.decideResponse).mockImplementation(async () => { approvalState = 'approved'; return record() })
+    render(<ResponseOps />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+
+    reads.hold()
+    fireEvent.click(approve)
+    expect(await screen.findByText(/Confirming the current state/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    await reads.release()
+    expect(await screen.findByText('Approval: approved')).toBeInTheDocument()
+    expect(screen.queryByText(/Confirming the current state/)).not.toBeInTheDocument()
+    expect(api.decideResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears a conflict explanation once a later action on that record succeeds', async () => {
+    const processId = `pe_${'c'.repeat(32)}`
+    const fingerprint = { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId }
+    let state: 'applied' | 'reverted' = 'applied'
+    const record = (): ResponseRecord => ({ id: 'r-4', kind: 'stop_process', target: processId, state, approvalState: 'approved', targetKind: 'process', fingerprint })
+    vi.mocked(api.listResponses).mockImplementation(async (s) => s === state ? [record()] : [])
+    vi.mocked(api.listEngagements).mockResolvedValue([])
+    const { ApiError } = await import('../../lib/api')
+    const blocked = 'Reversal blocked by halt'
+    vi.mocked(api.revertResponse)
+      .mockImplementationOnce(async () => { throw new ApiError(409, blocked) })
+      .mockImplementationOnce(async () => { state = 'reverted'; return record() })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<ResponseOps />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revert' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(blocked)
+    // Each load reads five state lists; the 409 triggers a second load, which must keep the note.
+    await waitFor(() => expect(vi.mocked(api.listResponses).mock.calls.length).toBeGreaterThanOrEqual(10))
+    expect(screen.getByRole('alert')).toHaveTextContent(blocked)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revert' }))
+    await waitFor(() => expect(screen.getByText('reverted', { selector: 'td' })).toBeInTheDocument())
+    expect(screen.queryByText(blocked)).not.toBeInTheDocument()
+    expect(api.revertResponse).toHaveBeenCalledTimes(2)
+    vi.restoreAllMocks()
   })
 
   it('allows a reviewer to resume a requested reversal and surfaces a refused decision', async () => {

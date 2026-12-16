@@ -56,6 +56,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An approval blocked by a response halt answers 409 instead of 500 (#1919).** After the kill switch
+  latched a tenant's response dispatch, approving a pending response action cancelled it with no
+  execution attempt but answered HTTP 500, so the operator could not tell a halt from a server fault.
+  The apply, decide and revert routes now answer 409 with code `conflict` that names the halt, only
+  after the cancellation is stored. A storage failure while recording it, or a stored state other than
+  cancelled, still answers 500. A reversal blocked the same way, on the revert route or approved
+  through decide, journals no rollback attempt and leaves the action's state unchanged. The halt
+  refusal only shows that the blocked request started nothing, so the server reads the attempt journal
+  before saying more: when an overlapping request already journaled an attempt for the same action or
+  reversal, the 409 names that attempt's state, and neither the attempt nor the stored action is
+  rewritten. The response console keeps the server's explanation on screen and reloads the
+  action into its stored state. A 409 from Apply reloads the actions ledger too, so a cancelled
+  record shows up even when the page had no outstanding row and was not polling. After a decision, a reversal or a conflict, the row offers no control
+  until a read that started after the change completes; a pending or failed read keeps it inactive.
+
 - **A judgment acceptance commits with its audit obligation (#1911).** Accepting an ungated
   judgment changed its state and then wrote a plain audit entry. If that write failed, the judgment
   stayed confirmed with no audit record and nothing left to retry it. The state change and an

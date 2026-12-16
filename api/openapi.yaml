@@ -3500,7 +3500,9 @@ paths:
         DAST use: server-side scope authorization, a recorded human approver (a machine identity is
         refused), and a blast-radius check on the executed effect. The action id is server-minted. A
         second-approval requirement answers 202. The default executor performs no host effect; a real
-        host executor is a deliberate, review-gated extension.
+        host executor is a deliberate, review-gated extension. An approved action that reaches dispatch
+        while the tenant's response halt is persisted answers 409: the action is cancelled and no
+        execution attempt exists. A storage failure while recording that cancellation answers 500.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseActionRequest'}}}
@@ -3511,6 +3513,8 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalServerError'}
 
   /api/v1/blueteam/response/{id}/decide:
     parameters: [{name: id, in: path, required: true, schema: {type: string}, description: The response action id to decide}]
@@ -3521,7 +3525,18 @@ paths:
       description: >
         Records the reviewer's decision. Approval resumes the exact pending action; a response awaiting
         independent post-condition verification remains pending and returns 202. The reviewer is the
-        authenticated principal, never a request field.
+        authenticated principal, never a request field. An approval that reaches dispatch while the
+        tenant's response halt is persisted answers 409 (code conflict, not retryable), and repeating
+        the approval also answers 409. The fence refusal shows only that this request started no
+        attempt, so the message describes this request's outcome and checks the attempt journal before
+        saying more. For a pending action with no journaled execution attempt, the action is
+        cancelled; a storage failure while recording that cancellation, or while reading the journal,
+        answers 500, never the halt conflict. If an overlapping request already journaled an attempt
+        for the action, that attempt and the stored action are left unchanged and the message names
+        the attempt's state. For a pending reversal of an applied action, this request journals no
+        rollback attempt and does not change the action's state, as on the revert route; it is not
+        cancelled. The message says no rollback attempt exists only when the journal holds none, and
+        otherwise names the rollback attempt it found.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseDecisionRequest'}}}
@@ -3544,7 +3559,11 @@ paths:
       description: >
         Reverses an applied action through the same admission gate and audit — a reversal is a
         first-class governed action. Only an applied action can be reverted, and the target must match
-        the action's target.
+        the action's target. A reversal that reaches dispatch while the tenant's response halt is
+        persisted answers 409: this request journals no rollback attempt and does not change the
+        action's state. The message says no rollback attempt exists only when the journal holds none;
+        if an overlapping request already journaled one, the message names its state and it is left
+        unchanged.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseRevertRequest'}}}
@@ -3554,6 +3573,8 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalServerError'}
 
   /api/v1/blueteam/response:
     get:
