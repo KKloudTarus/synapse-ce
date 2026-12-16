@@ -35,6 +35,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   does not record the linker, and with the hoisted linker Node loads the outer copy. A `bun.lock` beside
   another lockfile is read only when the root `package.json` `packageManager` names Bun; otherwise the scan
   reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
+- **Manual evidence capture is safe to retry (#2077).** `POST /api/v1/engagements/{id}/evidence` accepts an
+  optional `Idempotency-Key` header, scoped to the engagement and the submitter. A retry with the same key and
+  the same kind, filename, note and bytes returns the original evidence link with status 200 and
+  `Idempotency-Replayed: true`, keeps the first capture time, and adds no second chain link or
+  `evidence.captured` audit event. Reusing the key for different data returns 409 and stores nothing. The key
+  is reserved before any bytes are stored, with a row lease that borrows a database connection only to claim,
+  renew and release, so a reservation never holds a connection the capture itself needs. Success is reported
+  only after the audit event is recorded; a
+  concurrent request on the same key or a lost audit write returns 503 with `Retry-After`, and a retry with the
+  same key completes it. The console's capture form keeps one key while a failed capture is retried unchanged, and starts a new one when
+  the file, kind, note or engagement changes or the capture succeeds. Requests without the header still record
+  one observation each. The server strips only space and tab around the key; any other character outside
+  visible ASCII, such as a leading U+00A0, is a 400 before any bytes are stored. A replay answers only once
+  the stored artifact can be read: an object lost by the blob store, for example after a restart on
+  development storage, is restored from the retried bytes; a read or restore failure returns 503; an object
+  whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
 - **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
