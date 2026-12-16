@@ -63,6 +63,18 @@ export function capabilityActionable(index: CapabilityIndex, key: string): boole
   return capability.readiness === undefined || capability.readiness.state === 'available'
 }
 
+/**
+ * Why an action that makes the subsystem do work is not offered, or null when it may be. Every
+ * screen that offers such an action reads this one decision, so they agree with
+ * `capabilityActionable`, including a catalog that is present but leaves the key out.
+ */
+export function capabilityActionBlocked(index: CapabilityIndex, key: string): string | null {
+  if (capabilityActionable(index, key)) return null
+  const capability = index?.get(key)
+  if (!capability) return `This server's capability catalog does not list ${key}, so actions that start work are not offered.`
+  return capabilityHint(capability)
+}
+
 /** One sentence naming the switch an operator sets, for a tooltip on a disabled nav item. */
 export function capabilityHint(capability: Capability): string {
   if (capability.enabled && capability.readiness && capability.readiness.state !== 'available') {

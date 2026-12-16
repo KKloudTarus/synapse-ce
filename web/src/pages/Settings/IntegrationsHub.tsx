@@ -13,7 +13,7 @@ import { Link } from 'react-router-dom'
 import { Badge } from '../../components/base/badges/badges'
 import { Button, ErrorState, InfoNote, Pill, Spinner, cn } from '../../components/ui'
 import { api, ApiError, type Connector, type NotificationChannel, type NotificationDelivery } from '../../lib/api'
-import { capabilityHint, disabledCapability, loadCapabilities, type CapabilityIndex } from '../../lib/capabilities'
+import { capabilityActionBlocked, capabilityHint, disabledCapability, loadCapabilities, type CapabilityIndex } from '../../lib/capabilities'
 import type { Capability, Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
 import { canManageIntegrations } from '../../lib/roles'
 
@@ -625,6 +625,9 @@ interface ChannelItem {
 
 function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabilities: CapabilityIndex }) {
   const off = disabledCapability(capabilities, 'notifications')
+  // Navigation stays open while readiness is unconfirmed, but a test send makes the framework do
+  // work. The Alerting page reads the same decision.
+  const testBlocked = capabilityActionBlocked(capabilities, 'notifications')
   const channelTypes = capabilities?.get('notifications.channel_types')?.values ?? []
   const [items, setItems] = useState<ChannelItem[] | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
@@ -705,7 +708,7 @@ function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabil
                       name={item.channel.name}
                       canAdmin={canAdmin}
                       // The API refuses a test on a paused channel (409), as the Alerting page shows.
-                      disabledReason={item.channel.health?.state === 'paused' ? 'Resume the channel on the Alerting page before sending a test.' : undefined}
+                      disabledReason={testBlocked ?? (item.channel.health?.state === 'paused' ? 'Resume the channel on the Alerting page before sending a test.' : undefined)}
                       onTest={() => test(item)}
                     />
                   }

@@ -260,6 +260,57 @@ describe('IntegrationsHub', () => {
     expect(card.queryByText('Healthy')).not.toBeInTheDocument()
   })
 
+  describe('messaging test send gated on notifications readiness', () => {
+    async function messagingCard(catalog: Capability[]) {
+      vi.mocked(api.listCapabilities).mockResolvedValue(catalog)
+      vi.mocked(api.listNotificationChannels).mockResolvedValue([channel])
+      vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [delivery({ state: 'delivered' })] })
+      renderHub()
+      return within(await screen.findByRole('listitem', { name: 'Security Slack' }))
+    }
+
+    it('keeps the card but blocks Test while readiness is unknown', async () => {
+      const card = await messagingCard([capability({
+        key: 'notifications', name: 'Tenant notifications', switch: 'SYNAPSE_NOTIFICATIONS_ENABLED',
+        readiness: {
+          state: 'unknown', source: 'none', reason: 'Work runs on synapse-worker; this server records no worker readiness.',
+          observedAt: '', observedAgeSeconds: null,
+        },
+      })])
+      expect(card.getByText('Healthy')).toBeInTheDocument()
+      const test = card.getByRole('button', { name: 'Test Security Slack' })
+      expect(test).toBeDisabled()
+      expect(card.getByText(/readiness is unconfirmed/)).toBeInTheDocument()
+      fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('blocks Test when the catalog is present but does not list notifications', async () => {
+      const card = await messagingCard([capability({ key: 'notifications.channel_types', values: ['slack'] })])
+      const test = card.getByRole('button', { name: 'Test Security Slack' })
+      expect(test).toBeDisabled()
+      expect(card.getByText(/does not list notifications/)).toBeInTheDocument()
+      fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('offers Test when readiness is reported available', async () => {
+      const card = await messagingCard([capability({
+        key: 'notifications', switch: 'SYNAPSE_NOTIFICATIONS_ENABLED',
+        readiness: {
+          state: 'available', source: 'this_process', reason: 'Wired in this API process at startup.',
+          observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 0,
+        },
+      })])
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeEnabled()
+    })
+
+    it('offers Test when the server predates readiness', async () => {
+      const card = await messagingCard([capability({ key: 'notifications', switch: 'SYNAPSE_NOTIFICATIONS_ENABLED' })])
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeEnabled()
+    })
+  })
+
   it('shows a disabled capability as off with its switch and durable persistence as required for documentation', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue([
       capability({ key: 'notifications', name: 'Tenant notifications', enabled: false, switch: 'SYNAPSE_NOTIFICATIONS_ENABLED' }),

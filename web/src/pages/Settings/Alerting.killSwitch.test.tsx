@@ -161,6 +161,19 @@ describe('operator kill switch in notification settings', () => {
       expect(within(row('Security hook')).getByRole('button', { name: 'Test' })).toBeEnabled()
     })
 
+    it('blocks Test when the catalog is present but does not list notifications', async () => {
+      const [, types] = capabilities(['webhook'])
+      vi.mocked(api.listCapabilities).mockResolvedValue([types])
+      vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Security hook', 'webhook')])
+      render(<Alerting />)
+      await screen.findByText('Security hook')
+      const test = within(row('Security hook')).getByRole('button', { name: 'Test' })
+      expect(test).toBeDisabled()
+      expect(test).toHaveAttribute('title', expect.stringMatching(/does not list notifications/))
+      fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
     it('offers Test when the server predates readiness', async () => {
       vi.mocked(api.listCapabilities).mockResolvedValue(withReadiness(undefined))
       vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Security hook', 'webhook')])

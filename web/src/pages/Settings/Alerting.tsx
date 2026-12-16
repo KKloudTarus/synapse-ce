@@ -27,7 +27,7 @@ import {
 import { useToast } from '../../components/synapse/Toast'
 import { ConfirmDialog } from '../../components/synapse/ConfirmDialog'
 import { TextAreaBase } from '@/components/base/textarea/textarea'
-import { capabilityActionable, capabilityHint, disabledCapability, loadCapabilities } from '../../lib/capabilities'
+import { capabilityActionBlocked, capabilityHint, disabledCapability, loadCapabilities } from '../../lib/capabilities'
 import type { Capability } from '../../lib/types'
 import { useFetch } from '../../hooks'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
@@ -134,11 +134,9 @@ export function Alerting() {
     }
     setDisabled(null)
     // Navigation stays open while readiness is unconfirmed, but a test send makes the framework do
-    // work, so it needs a reported `available` (or a server that predates readiness).
-    const notifications = capabilities?.get('notifications')
-    setTestBlocked(
-      notifications && !capabilityActionable(capabilities, 'notifications') ? capabilityHint(notifications) : null,
-    )
+    // work, so it needs a reported `available` (or a server that predates readiness). The
+    // Integrations page reads the same decision.
+    setTestBlocked(capabilityActionBlocked(capabilities, 'notifications'))
     // An enabled notifications.channel_types is authoritative: the server leaves out the types the
     // operator switched off, and an empty list means every type is off. A server that does not
     // report it gets every known type.
