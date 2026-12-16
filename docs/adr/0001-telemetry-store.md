@@ -58,7 +58,7 @@ To size the storage a deployment uses today, measure `telemetry_batch_events` di
 
 These semantics describe the code path the tests exercise. They apply to `telemetry_events` only.
 
-`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs three
+`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs four
 statements in one transaction scoped to the caller's tenant:
 
 1. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
@@ -66,10 +66,13 @@ statements in one transaction scoped to the caller's tenant:
    disposition `sampled` per batch it thinned (below).
 2. **Mark:** set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`.
    This count is not reported.
-3. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`. Expiry runs
+3. **Carry:** for each batch with rows about to expire and no `sampled` loss yet, add the expiring warm
+   survivors, and any count those rows already carry, to `carried_kept` on the batch's oldest remaining
+   row. The batch's first `sampled` loss adds the carried counts to its kept count. Without it, a survivor
+   that expires before the sweep that drops its neighbour would be missing from the totals.
+4. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`. Expiry runs
    last so that a batch's first `sampled` loss still counts the warm survivors that expire in the same
-   sweep; with expiry first, the loss totals would depend on whether a sweep ran between a survivor's
-   promotion and its expiry.
+   sweep. With the carry step, the loss totals do not depend on the sweep schedule.
 
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
