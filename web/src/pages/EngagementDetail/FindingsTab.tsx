@@ -69,7 +69,7 @@ export function FindingsTab({
   findingsError,
   scan,
   engagementId,
-  filter,
+  filter: overviewFilter,
   setFilter,
   focusedFindingId,
   onUpdated,
@@ -147,17 +147,15 @@ export function FindingsTab({
     [setParams, location.state],
   )
 
-  // The severity filter is shared with the Overview cards, which set it through
-  // the parent. A link's severity wins on arrival, the parent state afterwards.
+  // Use the link's severity on the first render, before locating the target page.
   const urlSeverity = params.get('sev')
+  const filter = isSeverityFilter(urlSeverity) ? urlSeverity : overviewFilter
   useEffect(() => {
-    if (isSeverityFilter(urlSeverity) && urlSeverity !== filter) setFilter(urlSeverity)
-    // Mount only: adopting the link's severity, not tracking it.
+    if (filter !== overviewFilter) setFilter(filter)
+    else if ((urlSeverity ?? 'all') !== filter) patch({ sev: filter === 'all' ? null : filter, fpage: null })
+    // The Overview cards can also supply the initial filter when opening this tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  useEffect(() => {
-    if ((params.get('sev') ?? 'all') !== filter) patch({ sev: filter === 'all' ? null : filter, fpage: null })
-  }, [filter, params, patch])
 
   // Separate actionable third-party findings from first-party historical advisories.
   const thirdParty = useMemo(
@@ -233,7 +231,8 @@ export function FindingsTab({
     if (next.has(id)) next.delete(id)
     else next.add(id)
     setExpanded(next)
-    navigate(location, { replace: true, state: { ...location.state, focusEngagementViews: false, expandedEngagement: engagementId, expandedFindings: [...next] } })
+    const hash = id === focusedFindingId && !next.has(id) ? '' : location.hash
+    navigate({ ...location, hash }, { replace: true, state: { ...location.state, focusEngagementViews: false, expandedEngagement: engagementId, expandedFindings: [...next] } })
   }
 
   function onSort(key: FindingSortKey) {
@@ -280,7 +279,10 @@ export function FindingsTab({
             {/* Severity Filter Dropdown */}
             <Select
               value={filter}
-              onValueChange={(v) => setFilter(v as Severity | 'all')}
+              onValueChange={(v) => {
+                setFilter(v as Severity | 'all')
+                patch({ sev: v === 'all' ? null : v, fpage: null })
+              }}
               size="sm"
               ariaLabel="Filter findings by severity"
               className="min-w-[10rem]"
