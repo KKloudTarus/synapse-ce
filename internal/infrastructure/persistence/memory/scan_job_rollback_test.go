@@ -179,8 +179,102 @@ func TestScanJobRunningSlotStaysReservedUntilCommit(t *testing.T) {
 					t.Fatalf("admission after the transaction: err = %v, want %v", err, tc.wantAfter)
 				}
 			}
-			if len(store.reserved) != 0 {
-				t.Fatalf("reservations after the transaction = %v, want none", store.reserved)
+			if len(store.pending) != 0 || len(store.locks) != 0 {
+				t.Fatalf("pending writes %v and locks %v after the transaction, want none", store.pending, store.locks)
+			}
+		})
+	}
+}
+
+// TestScanJobUncommittedWriteStaysPrivate keeps a transaction's scan-job write
+// out of every other context until commit, as an uncommitted PostgreSQL row is.
+// An independent reader sees the committed record while the transaction is open,
+// an independent write to the locked job is rejected, and a write that returned
+// success survives the other transaction's rollback.
+func TestScanJobUncommittedWriteStaysPrivate(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	started := time.Unix(100, 0).UTC()
+	finished := started.Add(time.Minute)
+	errAfterWrite := errors.New("transaction failed after the write")
+	jobA := ports.ScanJob{ID: "job-a", EngagementID: "assessment", Kind: ports.TargetGit, Target: "repo", Status: ports.ScanRunning, Stage: "sbom", StartedAt: started}
+	terminalA := jobA
+	terminalA.Status, terminalA.Stage, terminalA.Progress, terminalA.FinishedAt = ports.ScanSucceeded, "done", 100, &finished
+	progressA := jobA
+	progressA.Stage, progressA.Progress = "vulnerabilities", 40
+	other := ports.ScanJob{ID: "job-other", EngagementID: "other-assessment", Kind: ports.TargetGit, Target: "repo", Status: ports.ScanRunning, Stage: "sbom", StartedAt: started}
+	progressOther := other
+	progressOther.Stage, progressOther.Progress = "vulnerabilities", 40
+
+	tests := []struct {
+		name  string
+		fail  bool
+		wantA ports.ScanJob
+	}{
+		{name: "rollback", fail: true, wantA: jobA},
+		{name: "commit", wantA: terminalA},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewScanJobStore()
+			tx := NewTenantTransactionRunner()
+			for _, job := range []ports.ScanJob{jobA, other} {
+				if err := store.CreateRunning(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := tx.Run(ctx, "tenant", func(txCtx context.Context) error {
+				if err := store.Save(txCtx, terminalA); err != nil {
+					return err
+				}
+				if got, err := store.GetJob(txCtx, jobA.ID); err != nil || got.Status != ports.ScanSucceeded {
+					t.Fatalf("own read inside the transaction = %+v, %v; want succeeded", got, err)
+				}
+				if got, err := store.GetJob(ctx, jobA.ID); err != nil || got.Status != ports.ScanRunning || got.Stage != "sbom" {
+					t.Fatalf("independent read before commit = %+v, %v; want the committed running record", got, err)
+				}
+				if got, err := store.LatestForEngagement(ctx, "assessment"); err != nil || got.ID != jobA.ID || got.Status != ports.ScanRunning {
+					t.Fatalf("independent latest before commit = %+v, %v; want the committed running record", got, err)
+				}
+				if stale, err := store.ListStaleRunning(ctx, finished, 0); err != nil || len(stale) != 2 {
+					t.Fatalf("independent stale list before commit = %+v, %v; want both running records", stale, err)
+				}
+				if err := store.Save(ctx, progressA); !errors.Is(err, shared.ErrConflict) {
+					t.Fatalf("independent save of the locked job: err = %v, want %v", err, shared.ErrConflict)
+				}
+				if err := store.Save(ctx, progressOther); err != nil {
+					t.Fatalf("independent save of an unlocked job: %v", err)
+				}
+				if tc.fail {
+					return errAfterWrite
+				}
+				return nil
+			})
+			if tc.fail && !errors.Is(err, errAfterWrite) {
+				t.Fatalf("transaction error = %v, want %v", err, errAfterWrite)
+			}
+			if !tc.fail && err != nil {
+				t.Fatal(err)
+			}
+			gotA, err := store.GetJob(ctx, jobA.ID)
+			if err != nil || gotA.Status != tc.wantA.Status || gotA.Stage != tc.wantA.Stage {
+				t.Fatalf("job A after the transaction = %+v, %v; want status %s at stage %s", gotA, err, tc.wantA.Status, tc.wantA.Stage)
+			}
+			gotOther, err := store.GetJob(ctx, other.ID)
+			if err != nil || gotOther.Stage != progressOther.Stage || gotOther.Progress != progressOther.Progress {
+				t.Fatalf("acknowledged independent update after the transaction = %+v, %v; want stage %s", gotOther, err, progressOther.Stage)
+			}
+			if len(store.pending) != 0 || len(store.locks) != 0 {
+				t.Fatalf("pending writes %v and locks %v after the transaction, want none", store.pending, store.locks)
+			}
+			// Once the transaction has ended the job is no longer locked. On the
+			// rollback path A is still running, and a progress write must succeed and stay.
+			if tc.fail {
+				if err := store.Save(ctx, progressA); err != nil {
+					t.Fatalf("independent save after rollback: %v", err)
+				}
+				if got, err := store.GetJob(ctx, jobA.ID); err != nil || got.Stage != progressA.Stage {
+					t.Fatalf("job A after the acknowledged save = %+v, %v; want stage %s", got, err, progressA.Stage)
+				}
 			}
 		})
 	}
