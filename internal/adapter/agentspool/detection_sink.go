@@ -20,15 +20,26 @@ const detectionContentType = "application/vnd.synapse.detection+json;version=1"
 // DetectionSink persists confirmed detections in P1. Its deterministic event
 // id is derived from the canonical JSON, making an engine retry idempotent.
 type DetectionSink struct {
-	spool  ports.TelemetrySpool
-	policy privacy.Policy
+	spool     ports.TelemetrySpool
+	policy    privacy.Policy
+	catalogue fleetagent.RulepackReference
 }
 
 func NewDetectionSink(durable ports.TelemetrySpool) (*DetectionSink, error) {
 	if durable == nil {
 		return nil, fmt.Errorf("%w: detection spool is required", shared.ErrValidation)
 	}
-	return &DetectionSink{spool: durable, policy: privacy.DefaultPolicy()}, nil
+	rules, err := detection.Catalogue()
+	if err != nil {
+		return nil, fmt.Errorf("load detection catalogue: %w", err)
+	}
+	encoded, err := json.Marshal(rules)
+	if err != nil {
+		return nil, fmt.Errorf("encode detection catalogue: %w", err)
+	}
+	digest := sha256.Sum256(encoded)
+	return &DetectionSink{spool: durable, policy: privacy.DefaultPolicy(),
+		catalogue: fleetagent.RulepackReference{ID: "builtin", Version: 1, Digest: hex.EncodeToString(digest[:])}}, nil
 }
 
 // SetRedactionPolicy overrides the source-side redaction policy applied to detection evidence (A6, #627).
@@ -62,6 +73,11 @@ func (s *DetectionSink) Emit(ctx context.Context, value detection.Detection) err
 	if err != nil {
 		return fmt.Errorf("record detection evidence sources: %w", err)
 	}
+	// Only the producing binary can attest to its catalogue and active policy.
+	if rule, ok := detection.Lookup(value.RuleID); ok && rule.Version == value.RuleVersion && rule.Class == value.Class {
+		spooled.Rulepack = &s.catalogue
+		spooled.RedactionPolicyDigest = privacy.RedactionPolicyDigest(s.policy)
+	}
 	payload, err := json.Marshal(spooled)
 	if err != nil {
 		return fmt.Errorf("encode detection for spool: %w", err)
@@ -70,8 +86,7 @@ func (s *DetectionSink) Emit(ctx context.Context, value detection.Detection) err
 }
 
 // EmitAttributed creates a v2 spool record only for sources that possess actual transport facts.
-// The current DetectionSensor API does not expose those facts, so its ordinary Emit path remains v1
-// rather than fabricating causal coordinates from a host or timestamp.
+// Ordinary Emit queues producer facts until the raw transport assigns batch coordinates.
 func (s *DetectionSink) EmitAttributed(ctx context.Context, value detection.Detection, attribution fleetagent.DetectionAttribution) error {
 	if err := value.Validate(); err != nil {
 		return err

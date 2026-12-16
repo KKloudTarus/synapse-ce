@@ -13761,11 +13761,19 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "certificate_pem": "demo"
   },
   "POST /api/v1/fleet/detections": {
+    "confirmed_ids": [
+      "detection-001",
+      "detection-002"
+    ],
+    "correlation_scheduled": true,
     "engagement_id": "engagement-001",
-    "missing": 2,
-    "replay": true,
+    "manifest_sha256": "63f19da9b64462514557adbb95c54525db6004a7ca7a81950cf134ba47f0b791",
+    "missing": 0,
+    "pending_ids": [],
+    "replay": false,
     "sealed": 2,
-    "skipped": 2
+    "skipped": 0,
+    "unresolved_ids": []
   },
   "POST /api/v1/fleet/engagements/{id}/correlate": {
     "evicted": 2,
