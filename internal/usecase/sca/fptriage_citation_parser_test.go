@@ -290,9 +290,6 @@ func TestStoredReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tampered := cloneReport(t, report)
-			if tc.parsed != nil {
-				tampered.Results[0].Critique.EvidenceTokens = append([]string(nil), tc.parsed...)
-			}
 			rubric := *tampered.Results[0].Citation
 			rubric.ReplyCitations = append([]string(nil), tc.reply...)
 			scored := scoreCitation(rubric, tampered.Results[0].Covered, tampered.Results[0].Critique)
@@ -383,6 +380,9 @@ func TestStoredPaddedReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tampered := cloneReport(t, report)
+			if tc.parsed != nil {
+				tampered.Results[0].Critique.EvidenceTokens = append([]string(nil), tc.parsed...)
+			}
 			rubric := *tampered.Results[0].Citation
 			rubric.ReplyCitations = append([]string(nil), tc.reply...)
 			rubric.ReplyRejected = tc.rejected
