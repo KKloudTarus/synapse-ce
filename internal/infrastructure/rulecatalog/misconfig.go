@@ -33,7 +33,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "cloudformation-open-security-group", Name: "Security group open to the entire internet", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"network", "aws", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-open-security-group", Name: "Security group open to the entire internet", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"network", "aws", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "A security group ingress rule allows traffic from the entire internet.",
 			Rationale:           "Opening ports to the entire internet exposes the instances to constant automated brute-force attacks and exploitation of known vulnerabilities.\n\nSource: https://cwe.mitre.org/data/definitions/284.html",
 			Remediation:         "Restrict the CidrIp to a specific trusted IP range, a corporate VPN subnet, or reference another specific Security Group ID.",
@@ -60,7 +60,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-rds-unencrypted", Name: "RDS instance storage not encrypted", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"rds", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-rds-unencrypted", Name: "RDS instance storage not encrypted", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"rds", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An RDS DBInstance is provisioned without enabling StorageEncrypted.",
 			Rationale:           "Unencrypted storage volumes expose data at rest to physical extraction or unauthorized snapshot access. Compliance frameworks mandate at-rest encryption for datastores.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set StorageEncrypted to true. You may optionally provide a KmsKeyId for custom key management.",
@@ -69,7 +69,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-s3-no-encryption", Name: "S3 bucket without default encryption", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"s3", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-s3-no-encryption", Name: "S3 bucket without default encryption", Language: "CloudFormation", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"s3", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An S3 Bucket does not configure BucketEncryption to enforce Server-Side Encryption.",
 			Rationale:           "While AWS now encrypts new S3 buckets by default, relying on the implicit default without explicit configuration can lead to compliance failures or accidental exposure if defaults change.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Explicitly declare the BucketEncryption property using AES256 (SSE-S3) or aws:kms (SSE-KMS).",
@@ -164,7 +164,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "cloudformation-ebs-unencrypted", Name: "EBS volume not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"ec2", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-ebs-unencrypted", Name: "EBS volume not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"ec2", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An EC2 Volume does not set Encrypted: true.",
 			Rationale:           "An unencrypted EBS volume stores data in the clear at rest, failing data-at-rest requirements and risking exposure via snapshots.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set Encrypted: true (and a KmsKeyId for a customer-managed key).",
@@ -173,7 +173,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-sqs-no-encryption", Name: "SQS queue not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sqs", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-sqs-no-encryption", Name: "SQS queue not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sqs", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An SQS Queue enables no server-side encryption.",
 			Rationale:           "Without KmsMasterKeyId or SqsManagedSseEnabled, queue messages, which may carry sensitive payloads, are not encrypted at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Enable SSE with SqsManagedSseEnabled: true or a KmsMasterKeyId.",
@@ -182,7 +182,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-sns-no-encryption", Name: "SNS topic not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sns", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-sns-no-encryption", Name: "SNS topic not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sns", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An SNS Topic sets no KmsMasterKeyId.",
 			Rationale:           "Without a KMS key, topic messages are not encrypted at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set KmsMasterKeyId to a KMS key.",
@@ -191,7 +191,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-dynamodb-unencrypted", Name: "DynamoDB table not encrypted with a CMK", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"dynamodb", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-dynamodb-unencrypted", Name: "DynamoDB table not encrypted with a CMK", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"dynamodb", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "A DynamoDB Table sets no SSESpecification.",
 			Rationale:           "Without an explicit SSESpecification the table uses the default AWS-owned key rather than a customer-managed key, limiting key control and rotation.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Add SSESpecification with SSEEnabled: true and a KMS key.",
@@ -200,7 +200,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-efs-unencrypted", Name: "EFS file system not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"efs", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-efs-unencrypted", Name: "EFS file system not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"efs", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An EFS FileSystem does not set Encrypted: true.",
 			Rationale:           "An unencrypted EFS file system stores data in the clear at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set Encrypted: true.",
@@ -209,7 +209,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-redshift-unencrypted", Name: "Redshift cluster not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"redshift", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-redshift-unencrypted", Name: "Redshift cluster not encrypted at rest", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"redshift", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "A Redshift Cluster does not set Encrypted: true.",
 			Rationale:           "An unencrypted data warehouse stores potentially large volumes of sensitive analytical data in the clear at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set Encrypted: true (and a KmsKeyId for a customer-managed key).",
@@ -265,7 +265,7 @@ func cfnRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "cloudformation-ec2-imdsv2", Name: "IMDSv2 not enforced", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"ec2", "aws", "imds"}, CWE: []string{"CWE-918"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "cloudformation-ec2-imdsv2", Name: "IMDSv2 not enforced", Language: "CloudFormation", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"ec2", "aws", "imds"}, CWE: []string{"CWE-918"}, OWASP: []string{"A10:2021"}, Detection: rule.DetectionAST,
 			Description:         "An EC2 Instance does not require IMDSv2.",
 			Rationale:           "Without MetadataOptions HttpTokens: required, the instance metadata service is reachable via the SSRF-prone IMDSv1, a common path to steal instance credentials.\n\nSource: https://cwe.mitre.org/data/definitions/918.html",
 			Remediation:         "Set MetadataOptions with HttpTokens: required.",
@@ -344,7 +344,7 @@ func cfnRules() []rule.Rule {
 func composeRules() []rule.Rule {
 	return []rule.Rule{
 		{
-			Key: "compose-dangerous-capability", Name: "Dangerous Linux capability added", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "capabilities"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-dangerous-capability", Name: "Dangerous Linux capability added", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "capabilities"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The container adds high-risk Linux capabilities like SYS_ADMIN or NET_ADMIN.",
 			Rationale:           "Capabilities like SYS_ADMIN are essentially equivalent to root. If the container is compromised, the attacker can use these capabilities to break out of the container isolation.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Remove the cap_add directive. If a capability is strictly required, ensure it is not a universally privileged one.",
@@ -362,7 +362,7 @@ func composeRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "compose-host-ipc", Name: "Host IPC namespace", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-host-ipc", Name: "Host IPC namespace", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The container is configured with `ipc: host`.",
 			Rationale:           "Sharing the host's IPC namespace allows the container to read or write to memory segments used by host processes, breaking isolation and risking data theft or host disruption.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Remove the `ipc: host` directive. Allow the container engine to create an isolated IPC namespace.",
@@ -371,7 +371,7 @@ func composeRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "compose-host-network", Name: "Host network mode", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "network"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-host-network", Name: "Host network mode", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "network"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The container is configured with `network_mode: host`.",
 			Rationale:           "Host networking bypasses Docker's network isolation. The container can bind to any host interface and sniff host loopback traffic, increasing the blast radius of a compromise.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Use standard Docker bridge or overlay networks, and map only required ports using the `ports` directive.",
@@ -380,7 +380,7 @@ func composeRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "compose-host-pid", Name: "Host PID namespace", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-host-pid", Name: "Host PID namespace", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The container is configured with `pid: host`.",
 			Rationale:           "Sharing the host PID namespace allows the container to view and potentially signal (kill) host processes, breaking fundamental container process isolation.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Remove the `pid: host` directive. If container monitoring is needed, use dedicated agents with scoped permissions.",
@@ -398,7 +398,7 @@ func composeRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "compose-privileged", Name: "Privileged container", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "privilege"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-privileged", Name: "Privileged container", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "privilege"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The service is configured with `privileged: true`.",
 			Rationale:           "Privileged mode disables almost all security mechanisms (seccomp, AppArmor, cgroups, capability drops), giving the container full access to host devices. A compromise is equivalent to root on the host.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Remove `privileged: true`. Grant only the specific capabilities or device mounts required for the application.",
@@ -425,7 +425,7 @@ func composeRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "compose-userns-host", Name: "User namespace isolation disabled", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "compose-userns-host", Name: "User namespace isolation disabled", Language: "Docker Compose", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The container is configured with `userns_mode: host`.",
 			Rationale:           "Disabling the user namespace mapping means the container's root user is the same as the host's root user, increasing the impact of a file system breakout.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Remove `userns_mode: host`. Ensure user namespace remapping is active on the Docker daemon.",
@@ -483,7 +483,7 @@ func dockerfileRules() []rule.Rule {
 			DefaultSeverity:     shared.SeverityMedium,
 			Tags:                []string{"docker", "network", "tls"},
 			CWE:                 []string{"CWE-295"},
-			OWASP:               []string{"A02:2021"},
+			OWASP:               []string{"A07:2021"},
 			Description:         "Detects the use of flags that disable TLS verification during downloads.",
 			Rationale:           "Disabling TLS certificate validation allows man-in-the-middle attackers to intercept and spoof the connection, potentially serving malicious binaries or scripts during the container build.\n\nSource: https://cwe.mitre.org/data/definitions/295.html",
 			Remediation:         "Remove flags such as '-k', '--insecure', or '--no-check-certificate' to enforce strict TLS validation.",
@@ -574,7 +574,7 @@ func dockerfileRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "dockerfile-expose-ssh", Name: "SSH port (22) exposed", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "ssh", "attack-surface"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "dockerfile-expose-ssh", Name: "SSH port (22) exposed", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "ssh", "attack-surface"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The image EXPOSEs port 22 (SSH).",
 			Rationale:           "Exposing port 22 implies an in-container SSH daemon. SSH inside an application container is an anti-pattern that adds a remote-login attack surface and credential-management burden.\n\nSource: https://cwe.mitre.org/data/definitions/284.html",
 			Remediation:         "Remove `EXPOSE 22` and use `docker exec` or your orchestrator's tooling for shell access instead of running sshd in the container.",
@@ -628,7 +628,7 @@ func dockerfileRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "dockerfile-private-key-copy", Name: "Private key or certificate copied into image", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "dockerfile-private-key-copy", Name: "Private key or certificate copied into image", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A COPY or ADD brings a private key or certificate file into the image.",
 			Rationale:           "A key or certificate baked into a layer (id_rsa, *.pem, *.key, ...) is recoverable by anyone who can pull the image, even if a later layer deletes it, so the secret is effectively published.\n\nSource: https://cwe.mitre.org/data/definitions/798.html",
 			Remediation:         "Do not copy key material into images. Mount it at runtime or use BuildKit `--mount=type=secret`; rotate any key that was already baked in.",
@@ -655,7 +655,7 @@ func dockerfileRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "dockerfile-secret-in-run", Name: "Secret literal in a RUN step", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "dockerfile-secret-in-run", Name: "Secret literal in a RUN step", Language: "Dockerfile", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"docker", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A RUN step assigns a credential as a literal value.",
 			Rationale:           "A password/token/key literal in a RUN command is persisted in an image layer and the build cache, so it is recoverable by anyone who can pull the image or inspect the cache.\n\nSource: https://cwe.mitre.org/data/definitions/798.html",
 			Remediation:         "Use BuildKit `--mount=type=secret` for build-time credentials, or inject the value at runtime; never bake a literal secret into a RUN.",
@@ -727,7 +727,7 @@ func dockerfileRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "dockerfile-plaintext-download", Name: "Download over cleartext HTTP", Language: "Dockerfile", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "network", "supply-chain"}, CWE: []string{"CWE-319"}, OWASP: []string{"A08:2021"}, Detection: rule.DetectionPattern,
+			Key: "dockerfile-plaintext-download", Name: "Download over cleartext HTTP", Language: "Dockerfile", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"docker", "network", "supply-chain"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A RUN step downloads content with curl or wget over a cleartext http:// URL.",
 			Rationale:           "A build-time download over plain HTTP has no confidentiality or integrity protection, so a network attacker can substitute a malicious payload that is then trusted and executed or installed in the image.\n\nSource: https://cwe.mitre.org/data/definitions/319.html",
 			Remediation:         "Fetch over https:// and verify the artifact with a checksum or cryptographic signature before using it.",
@@ -884,7 +884,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "kubernetes-rbac-webhook-control", Name: "ClusterRole can rewrite admission webhooks", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-rbac-webhook-control", Name: "ClusterRole can rewrite admission webhooks", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description: "A ClusterRole grants `create`, `update` or `patch` on mutating or validating webhook configurations.",
 			Rationale: "An admission webhook decides what the API server accepts and can rewrite every object submitted to it, so write access to one is write access " +
 				"to every future object in the cluster: a sidecar injected into any pod, or the policy that would have blocked it switched off. A rule that only " +
@@ -896,7 +896,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   60,
 		},
 		{
-			Key: "kubernetes-rbac-read-all-secrets", Name: "Binding lets a workload identity read every Secret", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-522"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-rbac-read-all-secrets", Name: "Binding lets a workload identity read every Secret", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-522"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description: "A binding grants a ServiceAccount or Node a role that reads Secrets with no `resourceNames`.",
 			Rationale: "`resourceNames` is what turns \"every Secret\" into \"these Secrets\", so a read rule without it collects database passwords, TLS keys and " +
 				"other services' tokens. A ServiceAccount token sits in a pod, so one application flaw is enough to use the permission, where a human subject " +
@@ -929,7 +929,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "kubernetes-host-ipc", Name: "Pod shares the host IPC namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-host-ipc", Name: "Pod shares the host IPC namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "The Pod specification sets `hostIPC: true`.",
 			Rationale:           "Sharing the host IPC namespace allows the pod to access shared memory and communicate directly with host processes, breaking isolation.\n\nSource: https://kubernetes.io/docs/concepts/security/pod-security-standards/",
 			Remediation:         "Remove `hostIPC: true` to enforce strict IPC isolation.",
@@ -938,7 +938,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "kubernetes-host-network", Name: "Pod shares the host network namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "network"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-host-network", Name: "Pod shares the host network namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "network"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "The Pod specification sets `hostNetwork: true`.",
 			Rationale:           "Host networking allows the pod to listen on node network interfaces and sniff node traffic, circumventing network policies and exposing the node's loopback services.\n\nSource: https://kubernetes.io/docs/concepts/security/pod-security-standards/",
 			Remediation:         "Remove `hostNetwork: true`. Use standard Service objects to expose ports.",
@@ -956,7 +956,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "kubernetes-host-pid", Name: "Pod shares the host PID namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-host-pid", Name: "Pod shares the host PID namespace", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "namespace"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "The Pod specification sets `hostPID: true`.",
 			Rationale:           "Sharing the host PID namespace permits the container to view and signal all processes running on the host, nullifying process isolation.\n\nSource: https://kubernetes.io/docs/concepts/security/pod-security-standards/",
 			Remediation:         "Remove `hostPID: true` to ensure the pod remains in an isolated PID namespace.",
@@ -965,7 +965,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "kubernetes-host-port", Name: "Container binds a host port", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-host-port", Name: "Container binds a host port", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "A container's port definition specifies a `hostPort`.",
 			Rationale:           "Binding directly to a hostPort bypasses Kubernetes services and network policies, potentially creating port conflicts and exposing the application directly on the node's IP.\n\nSource: https://kubernetes.io/docs/concepts/security/pod-security-standards/",
 			Remediation:         "Remove the `hostPort` declaration and rely on a Service of type NodePort or LoadBalancer if external exposure is required.",
@@ -992,7 +992,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "kubernetes-configmap-credential", Name: "Credential stored in a ConfigMap", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-312"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-configmap-credential", Name: "Credential stored in a ConfigMap", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-312"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "A ConfigMap key names a credential and carries a literal value.",
 			Rationale:           "A ConfigMap is stored unencrypted in etcd and is readable by every workload that can read ConfigMaps in its namespace, so a credential there is worse off than the same credential in a Secret, not better. It also lands in source control with the manifest.\n\nSource: https://kubernetes.io/docs/concepts/configuration/configmap/",
 			Remediation:         "Move the value to a Secret backed by a managed secret source, and reference it as a mounted file.",
@@ -1163,7 +1163,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "kubernetes-rbac-wildcard-permissions", Name: "RBAC rule grants wildcard permissions", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-rbac-wildcard-permissions", Name: "RBAC rule grants wildcard permissions", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "A Role or ClusterRole uses a wildcard permission.",
 			Rationale:           "Wildcard RBAC permissions grant future and unintended API access, defeating least privilege.\n\nSource: https://kubernetes.io/docs/reference/access-authn-authz/rbac/",
 			Remediation:         "Replace every wildcard with the exact API groups, resources, verbs, and URLs required.",
@@ -1172,7 +1172,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "kubernetes-rbac-cluster-admin-binding", Name: "Binding grants cluster-admin", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-rbac-cluster-admin-binding", Name: "Binding grants cluster-admin", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An RBAC binding assigns the built-in cluster-admin ClusterRole.",
 			Rationale:           "cluster-admin grants unrestricted control of the cluster and should not be assigned to ordinary users or workloads.\n\nSource: https://kubernetes.io/docs/reference/access-authn-authz/rbac/",
 			Remediation:         "Bind a narrowly scoped Role or custom ClusterRole instead.",
@@ -1181,7 +1181,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "kubernetes-rbac-escalation-verbs", Name: "RBAC rule grants escalation permissions", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-rbac-escalation-verbs", Name: "RBAC rule grants escalation permissions", Language: "Kubernetes", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"kubernetes", "rbac"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "A Role or ClusterRole grants bind, escalate, or impersonate.",
 			Rationale:           "These verbs can let a principal obtain permissions beyond its intended role.\n\nSource: https://kubernetes.io/docs/reference/access-authn-authz/rbac/",
 			Remediation:         "Remove the escalation verb unless a reviewed administrative workflow requires it.",
@@ -1199,7 +1199,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "kubernetes-secret-in-env", Name: "Literal secret in environment variable", Language: "Kubernetes", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-secret-in-env", Name: "Literal secret in environment variable", Language: "Kubernetes", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description:         "A secret-named environment variable is assigned a literal value.",
 			Rationale:           "Literal credentials in environment configuration can leak through source control, process inspection, logs, and diagnostics.\n\nSource: https://kubernetes.io/docs/concepts/configuration/secret/",
 			Remediation:         "Use valueFrom.secretKeyRef or a managed secret provider instead of a literal value.",
@@ -1208,7 +1208,7 @@ func k8sRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "kubernetes-secret-in-manifest", Name: "Secret value stored in manifest", Language: "Kubernetes", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Key: "kubernetes-secret-in-manifest", Name: "Secret value stored in manifest", Language: "Kubernetes", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"kubernetes", "secrets"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description:         "A Secret manifest embeds data or stringData values.",
 			Rationale:           "Secret.data is encoded rather than encrypted and committed values can spread through source-control and build history.\n\nSource: https://kubernetes.io/docs/concepts/configuration/secret/",
 			Remediation:         "Inject values at deployment time or reference a managed external secret source.",
@@ -1240,7 +1240,7 @@ func k8sRules() []rule.Rule {
 func tfRules() []rule.Rule {
 	return []rule.Rule{
 		{
-			Key: "terraform-cloudwatch-unencrypted", Name: "CloudWatch log group not encrypted with KMS", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-cloudwatch-unencrypted", Name: "CloudWatch log group not encrypted with KMS", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The aws_cloudwatch_log_group lacks a KMS key ID for encryption.",
 			Rationale:           "While CloudWatch encrypts logs by default with AWS managed keys, compliance regimes often require using customer-managed KMS keys (CMK) for complete control over cryptographic access.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Assign a valid ARN to the `kms_key_id` attribute of the log group.",
@@ -1249,7 +1249,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-db-publicly-accessible", Name: "Database is publicly accessible", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-db-publicly-accessible", Name: "Database is publicly accessible", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An RDS DB instance or cluster sets `publicly_accessible = true`.",
 			Rationale:           "Publicly accessible databases are exposed to the entire internet, inviting brute force attacks, exploitation of database engine vulnerabilities, and data theft.\n\nSource: https://cwe.mitre.org/data/definitions/284.html",
 			Remediation:         "Set `publicly_accessible = false` and place the database in a private subnet, accessing it via a VPN or bastion host.",
@@ -1267,7 +1267,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "terraform-dynamodb-unencrypted", Name: "DynamoDB table not encrypted with a CMK", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-dynamodb-unencrypted", Name: "DynamoDB table not encrypted with a CMK", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "The DynamoDB table relies on the default AWS owned key instead of a CMK.",
 			Rationale:           "Using a Customer Managed Key (CMK) provides audit trails via CloudTrail and allows cryptographic revocation, which the default AWS owned key does not provide.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Configure `server_side_encryption` with `enabled = true` and specify a `kms_key_arn`.",
@@ -1276,7 +1276,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-ebs-unencrypted", Name: "EBS volume not encrypted at rest", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-ebs-unencrypted", Name: "EBS volume not encrypted at rest", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An EBS volume disables encryption or omits the encrypted flag.",
 			Rationale:           "Unencrypted block storage exposes sensitive operating system and application data at rest. It violates almost all modern security and compliance frameworks.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set `encrypted = true` and optionally provide a `kms_key_id`.",
@@ -1285,7 +1285,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-instance-volume-unencrypted", Name: "EC2 instance volume not encrypted at rest", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-instance-volume-unencrypted", Name: "EC2 instance volume not encrypted at rest", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An aws_instance declares no root_block_device, or a root_block_device or ebs_block_device that does not set encrypted.",
 			Rationale:           "An instance volume without encrypted = true is stored unencrypted unless account-level EBS default encryption is enabled, which the configuration does not show. An instance launched from a launch template takes its volumes from the template and is not judged here.\n\nSource: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-encryption.html",
 			Remediation:         "Set `encrypted = true` in root_block_device and in every ebs_block_device, and optionally a `kms_key_id`.",
@@ -1303,7 +1303,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "terraform-ecr-no-cmk", Name: "ECR repository not encrypted with a customer-managed key", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-ecr-no-cmk", Name: "ECR repository not encrypted with a customer-managed key", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An ECR repository uses AES256 encryption rather than a KMS key.",
 			Rationale:           "Encrypting container images with a Customer Managed Key (CMK) provides fine-grained access control over who can decrypt and pull the image, defending against registry exposure.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Configure an `encryption_configuration` block with `encryption_type = \"KMS\"`.",
@@ -1312,7 +1312,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-encryption-disabled", Name: "Encryption explicitly disabled", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-encryption-disabled", Name: "Encryption explicitly disabled", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A storage or queue resource explicitly sets `encrypted = false`.",
 			Rationale:           "Explicitly disabling encryption exposes data at rest. Always encrypt data at rest to mitigate physical compromise and unauthorized snapshot sharing.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Remove the `encrypted = false` declaration or set it to `true`.",
@@ -1330,7 +1330,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: "terraform-imdsv2-not-required", Name: "IMDSv2 not enforced", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "imds"}, CWE: []string{"CWE-918"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-imdsv2-not-required", Name: "IMDSv2 not enforced", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "imds"}, CWE: []string{"CWE-918"}, OWASP: []string{"A10:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An EC2 instance or launch template does not enforce IMDSv2 via `http_tokens = \"required\"`.",
 			Rationale:           "IMDSv1 is vulnerable to SSRF attacks, allowing attackers to easily extract IAM credentials from the instance metadata service. IMDSv2 requires a session token, heavily mitigating this risk.\n\nSource: https://aws.amazon.com/blogs/security/defense-in-depth-open-firewalls-reverse-proxies-ssrf-vulnerabilities-ec2-instance-metadata-service/",
 			Remediation:         "Configure the `metadata_options` block with `http_tokens = \"required\"`.",
@@ -1339,7 +1339,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-open-cidr", Name: "Network rule open to the whole internet", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-open-cidr", Name: "Network rule open to the whole internet", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An ingress security group rule allows traffic from 0.0.0.0/0 or ::/0.",
 			Rationale:           "Allowing inbound traffic from any IP address exposes the application to global scanning, brute force attacks, and zero-day exploits.\n\nSource: https://cwe.mitre.org/data/definitions/284.html",
 			Remediation:         "Restrict the `cidr_blocks` to an internal VPC range, a VPN IP, or a corporate network CIDR.",
@@ -1348,7 +1348,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-open-egress", Name: "Security group egress open to the whole internet", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-open-egress", Name: "Security group egress open to the whole internet", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An egress security group rule allows outbound traffic to 0.0.0.0/0.",
 			Rationale:           "Unrestricted egress allows compromised instances to easily download malware, join botnets, or exfiltrate sensitive data to arbitrary external IP addresses.\n\nSource: https://cwe.mitre.org/data/definitions/284.html",
 			Remediation:         "Scope down the `cidr_blocks` in the egress rule to the specific IPs or internal ranges the service must communicate with.",
@@ -1411,7 +1411,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "terraform-sns-unencrypted", Name: "SNS topic not encrypted", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "sns"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-sns-unencrypted", Name: "SNS topic not encrypted", Language: "Terraform", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "sns"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An SNS topic omits the `kms_master_key_id` attribute.",
 			Rationale:           "Messages published to an unencrypted SNS topic may contain sensitive application data or PII, which will be stored at rest unencrypted within the SNS infrastructure.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Specify a `kms_master_key_id` to encrypt the SNS topic messages at rest.",
@@ -1539,7 +1539,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-iam-admin-policy", Name: "Full administrator policy attached", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "iam"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-iam-admin-policy", Name: "Full administrator policy attached", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "iam"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A principal is granted the AdministratorAccess managed policy.",
 			Rationale:           "AdministratorAccess permits every action on every resource, so a compromise of that principal is a full account compromise. Least privilege calls for a scoped policy.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Attach a policy scoped to the actions the principal actually needs.",
@@ -1568,7 +1568,7 @@ func tfRules() []rule.Rule {
 
 		// ── crypto family ─────────────────────────────────────────────────────────
 		{
-			Key: "terraform-rds-no-encryption", Name: "RDS storage not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "rds"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-rds-no-encryption", Name: "RDS storage not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "rds"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An RDS instance does not set storage_encrypted = true.",
 			Rationale:           "Unencrypted RDS storage leaves the database and its automated backups readable if the underlying storage is accessed, failing data-at-rest requirements.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set storage_encrypted = true (and kms_key_id for a customer-managed key).",
@@ -1577,7 +1577,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-efs-unencrypted", Name: "EFS file system not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "efs"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-efs-unencrypted", Name: "EFS file system not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "efs"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An EFS file system does not set encrypted = true.",
 			Rationale:           "Data written to an unencrypted EFS file system is stored in the clear at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set encrypted = true (and kms_key_id for a customer-managed key).",
@@ -1586,7 +1586,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-sqs-unencrypted", Name: "SQS queue not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "sqs"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-sqs-unencrypted", Name: "SQS queue not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"terraform", "aws", "sqs"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An SQS queue enables no server-side encryption.",
 			Rationale:           "Without kms_master_key_id or sqs_managed_sse_enabled, queue messages, which may carry sensitive payloads, are not encrypted at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Enable SSE with sqs_managed_sse_enabled = true or a kms_master_key_id.",
@@ -1595,7 +1595,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-elasticache-unencrypted", Name: "ElastiCache not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "elasticache"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-elasticache-unencrypted", Name: "ElastiCache not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "elasticache"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An ElastiCache replication group does not enable at-rest encryption.",
 			Rationale:           "Without at_rest_encryption_enabled = true, cached data is stored unencrypted at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set at_rest_encryption_enabled = true.",
@@ -1604,7 +1604,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-redshift-unencrypted", Name: "Redshift cluster not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "redshift"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-redshift-unencrypted", Name: "Redshift cluster not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"terraform", "aws", "redshift"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A Redshift cluster does not set encrypted = true.",
 			Rationale:           "An unencrypted data warehouse stores potentially large volumes of sensitive analytical data in the clear at rest.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set encrypted = true (and a kms_key_id for a customer-managed key).",
@@ -1613,7 +1613,7 @@ func tfRules() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: "terraform-kinesis-unencrypted", Name: "Kinesis stream not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "kinesis"}, CWE: []string{"CWE-311"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: "terraform-kinesis-unencrypted", Name: "Kinesis stream not encrypted at rest", Language: "Terraform", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"terraform", "aws", "kinesis"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A Kinesis stream sets no encryption_type.",
 			Rationale:           "Without encryption_type = \"KMS\", records are not encrypted at rest with a managed key.\n\nSource: https://cwe.mitre.org/data/definitions/311.html",
 			Remediation:         "Set encryption_type = \"KMS\" and a kms_key_id.",
@@ -1876,7 +1876,7 @@ func springRules() []rule.Rule {
 			RemediationEffort:   5,
 		},
 		{
-			Key: "spring-h2-console-enabled", Name: "H2 web console enabled", Language: "Spring Boot", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"spring", "database", "console"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Key: "spring-h2-console-enabled", Name: "H2 web console enabled", Language: "Spring Boot", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"spring", "database", "console"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "`spring.h2.console.enabled` is true, serving a browser SQL shell against the application datasource.",
 			Rationale:           "The console executes arbitrary SQL as the application's database user, and H2 has repeatedly turned that into remote code execution (CVE-2021-42392, CVE-2022-23221). It exists for local development and has no place in a profile that ships.\n\nSource: https://www.h2database.com/html/features.html#console_application",
 			Remediation:         "Set `spring.h2.console.enabled` to false, and keep it out of every profile other than a developer's own.",

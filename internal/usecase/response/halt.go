@@ -103,6 +103,10 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 	executorHaltCtx, cancelExecutorHalt := context.WithTimeout(ctx, 5*time.Second)
 	executorHaltErr := s.deliverHaltDispatch(executorHaltCtx, haltDispatch)
 	cancelExecutorHalt()
+	failed := 0
+	if executorHaltErr != nil {
+		failed++
+	}
 	active, err := s.store.ListAttemptsByState(ctx,
 		responsesaga.StateIssued, responsesaga.StateClaimed, responsesaga.StateExecuting, responsesaga.StateOutcomeUnknown,
 		responsesaga.StateCommandApplied, responsesaga.StateVerifying,
@@ -110,21 +114,17 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown)
 	if err != nil {
 		s.effectMu.Unlock()
-		return incomplete(0, 1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but active attempts could not be listed: %w",
+		return incomplete(0, failed+1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but active attempts could not be listed: %w",
 			shared.ErrSaturated, haltGeneration, err)
 	}
 	pending, err := s.store.ListByState(ctx, StatePending)
 	if err != nil {
 		s.effectMu.Unlock()
-		return incomplete(0, 1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but pending actions could not be listed: %w",
+		return incomplete(0, failed+1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but pending actions could not be listed: %w",
 			shared.ErrSaturated, haltGeneration, err)
 	}
 	haltedActions := make(map[shared.ID]Record)
 	haltedDirections := make(map[string]bool)
-	failed := 0
-	if executorHaltErr != nil {
-		failed++
-	}
 	for _, rec := range pending {
 		rec.State = StateCancelled
 		rec.UpdatedAt = s.clock.Now().UTC()
@@ -272,7 +272,7 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 		failed++
 	}
 	postEffect, err := s.store.ListAttemptsByState(ctx,
-		responsesaga.StateCommandApplied, responsesaga.StateOutcomeUnknown, responsesaga.StateVerifying,
+		responsesaga.StateCommandApplied, responsesaga.StateOutcomeUnknown, responsesaga.StateVerifying, responsesaga.StateRollbackRequested,
 		responsesaga.StateVerifiedSucceeded, responsesaga.StateVerificationFailed,
 		responsesaga.StateVerificationUnknown, responsesaga.StateTimedOut, responsesaga.StateManualIntervention,
 		responsesaga.StateCompleted,
@@ -282,11 +282,13 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 			shared.ErrSaturated, haltGeneration, err)
 	}
 	for _, attempt := range postEffect {
-		if !haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] {
-			continue
-		}
+		// Unresolved effects can predate this halt. Only settled outcomes depend on
+		// whether the halt touched that direction.
 		if verificationPendingAttempt(attempt) {
 			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
+			continue
+		}
+		if attempt.State == responsesaga.StateRollbackRequested || !haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] {
 			continue
 		}
 		// A halted direction that reached a settled post-effect outcome ran despite the halt. Its latest

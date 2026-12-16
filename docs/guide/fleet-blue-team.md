@@ -63,8 +63,8 @@ production secret.
 `SYNAPSE_FLEET_CERT_TTL` sets the lifetime of certificates issued from now on. The default is `720h`
 (30 days). Changing it does not alter certificates already issued; each agent keeps the expiry encoded in
 its own certificate. The value is a Go duration such as `720h` or `90m`; there is no day unit. A value the parser
-rejects, such as `2d`, is ignored without a warning and the `720h` default applies. A zero or negative value stops
-the API at startup when the fleet CA is configured.
+rejects, such as `2d`, stops startup with an error that names `SYNAPSE_FLEET_CERT_TTL` and its accepted syntax,
+without repeating the value. A zero or negative value stops the API at startup when the fleet CA is configured.
 
 The control plane issues the certificate during enrollment, at the API server's clock:
 
@@ -95,9 +95,8 @@ Remaining time is `notAfter` minus the current time. Compute it from the certifi
 configured TTL, because the TTL in force today may differ from the one used at issuance.
 
 An enrollment without a certificate signing request, or against an API without a configured CA, returns
-only the agent ID and bearer token, so it has no certificate expiry to read. The agent does not renew its
-certificate: after `notAfter` it keeps loading the same certificate and cannot authenticate with it. Plan
-re-enrollment before that date.
+only the agent ID and bearer token, so it has no certificate expiry to read. Schedule renewal while
+the current certificate is still valid. The agent does not renew automatically.
 
 The telemetry signing key is a separate credential. The agent registers a 30-day Ed25519 key through
 `POST /api/v1/fleet/keys` and replaces it about five minutes before it expires. A new signing-key
@@ -108,6 +107,55 @@ client certificate, and strips every client-supplied copy of that header before 
 forwards an unverified header converts this into an authentication bypass.
 
 HTTPS is required for the fleet URL except for a loopback host in development.
+
+### Renew a host agent certificate
+
+Deploy the updated API on every replica first. The fleet mTLS host must serve both certificate
+routes below, and its proxy must trust the issuing CA. Keep the issuer and lifetime consistent
+across replicas during renewal. The issuer must remain valid through the new expiry. Use the
+enrolled host and its existing state directory. The packaged Linux service runs as
+`synapse-agent`. For a custom installation, use the account that runs the service.
+Running renewal as root can leave private files unreadable by the service. On Windows,
+restrict the directory ACL to the service account and administrators.
+
+Check the installed leaf locally. The command prints UTC expiry and remaining time without
+displaying the credential. A local validity check does not confirm server access.
+
+```bash
+sudo -u synapse-agent -- /usr/bin/synapse-agent -certificate-status -state-dir /var/lib/synapse-agent
+```
+
+Before a planned restart, stop the agent service and keep it stopped while renewing. Use the
+configured mTLS fleet URL. The enrollment host and a new enrollment token cannot renew an identity.
+
+```bash
+sudo -u synapse-agent -- /usr/bin/synapse-agent -renew-certificate -state-dir /var/lib/synapse-agent -url "$SYNAPSE_FLEET_URL"
+sudo -u synapse-agent -- /usr/bin/synapse-agent -certificate-status -state-dir /var/lib/synapse-agent
+```
+
+1. The agent presents the active certificate to `POST /api/v1/fleet/certificate/prepare`. The
+   new public leaf keeps the same agent, tenant and key and must extend expiry. The agent stages
+   it in `certificate-renewal.json` before attempting activation.
+2. The agent establishes a fresh mTLS connection using that leaf and calls
+   `POST /api/v1/fleet/certificate/activate`. At the audited fingerprint change the old leaf
+   immediately stops authorizing new requests. There is no period of dual authorization.
+   Requests already admitted can finish.
+3. After the server confirms the exact new fingerprint, the agent replaces the saved credential.
+   Check for `renewal complete` and the later expiry. Restart the normal service and confirm a
+   fresh heartbeat for the same agent and tenant in the operator view. A signing-key change
+   does not count as completion.
+
+| Outcome | Next action |
+| --- | --- |
+| Preparation unavailable or refused | The stored identity remains unchanged. Check the host clock, proxy, CA validity and configured lifetime. Retry before expiry. If there is no pending replacement, the service can restart with its still-active leaf. |
+| Pending or interrupted after staging | Keep the service stopped. Restore connectivity and writable storage and rerun the same renewal command with the same URL and directory. Preserve both files and the key. A missing reply leaves the server outcome unknown. Retrying confirms an already accepted leaf even if the previous one has since expired. |
+| Previous installation cleanup | The installed certificate already matches the staged copy. The first retry removes the leftover file. Check the unchanged expiry and run `-renew-certificate` again if you need to extend validity. |
+| Expired without a confirmed replacement | Operator intervention is required. Preserve the directory and check the authoritative agent record. If activation never committed, retire the old identity through the operator workflow and enroll a new identity in a fresh protected directory with the intended tenant's approval. Reconcile bindings before restarting. This changes the agent ID. |
+| Rejected replacement, revoked agent or unreadable state | Keep both files for the fleet administrator. Verify the recorded tenant, agent, active fingerprint and revocation decision before recovery. Never disable certificate checks or copy another agent's state. |
+
+For rollback, finish any pending cutover before downgrading the API or agent. The installed
+credential keeps its existing format. Restoring a previous credential file cannot undo a
+committed change of fingerprint.
 
 ## Agent lifecycle
 
@@ -217,14 +265,27 @@ then seals each detection exactly once. The engagement must be a visible engagem
 tenant. Any other id, including one that exists in another tenant, is refused with `403` and audited
 as `detection.v2_batch_rejected` before anything is written.
 
-A pending batch coordinate, membership, and engagement attribution are written before the network
-request. If the agent restarts or loses the HTTP response, it retries the same sequence and membership;
-the control plane idempotently skips what was already sealed. Changing the configured engagement while
-a batch is pending fails closed instead of re-attributing it. The local P1 WAL is ACKed only after a
-complete 2xx response, and per-epoch ACK history lets a reboot finish committing a batch whose WAL
-records were already reclaimed. Keys rotate before expiry, and one `403` causes one new key registration
-plus a retry of the same pending sequence. A second rejection stops that delivery lane instead of
-generating keys indefinitely; the raw telemetry and durable-gap workers remain independent.
+Enable raw telemetry ingest and upgrade the receiver first. The agent records the source event IDs,
+digests, rule catalogue and redaction policy when it queues a detection. After raw upload it reads
+the acknowledged batch coordinates from `telemetry-batches/`. Each raw lane keeps its last 128
+batches, up to 256 events per batch. An event's local queue number cannot identify its server batch.
+
+Before sending `batch_v2` and `items_v2`, the agent saves the signed manifest, engagement and queue
+positions. After a restart or lost reply it retries that manifest. A delivery requires HTTP 200,
+the matching engagement and manifest digest, and every signed ID in `confirmed_ids`. Replays count
+previously sealed IDs in `skipped`. Any `pending_ids` keep the batch queued for retry.
+`unresolved_ids`, a rejected signature or a malformed receipt leave the batch in P1 for inspection.
+Check the engagement, enrollment and key status before restarting the agent. Keep the original state
+directory. Changing the engagement or signing an in-flight batch with a different key would change
+its attribution. Keys rotate between batches. Raw telemetry and gap delivery run independently.
+
+Inspect `unresolved-detections/` in the protected state directory for older records without provenance,
+conflicting sources and unavailable raw receipts. A missing receipt waits at least five minutes from
+enqueue and while a source event remains queued or in a pending raw batch. Unrelated traffic does
+not delay this check. Each retained file contains the engagement, reason and
+original redacted queue record. These files never count as delivered. Archive them securely under your
+retention policy. If a write fails or the directory reaches 4,096 entries, P1 keeps the affected records
+until space is available. Restart the agent after freeing space to resume delivery.
 
 ### Rate rules
 
@@ -476,8 +537,8 @@ Delivered events are not copied into it, no retention sweep runs, and the `SYNAP
 `SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
 append-only `endpoint_timeline` projection instead. The
 [telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the
-verified layout, the sweep semantics, and which measurements are still missing. None of this changes
-A5's permanent evidence/Merkle scope.
+verified layout and sweep semantics. Its [paired measurements](repository/telemetry-store-adr.md#sizing-and-measurements)
+cover the retained store only. They give no capacity estimate for raw delivery or the permanent evidence chain.
 
 ## Purple coverage
 

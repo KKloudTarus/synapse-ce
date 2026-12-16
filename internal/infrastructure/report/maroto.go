@@ -246,17 +246,21 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 					text.NewCol(3, string(outcome.Reason), props.Text{Size: 8, Color: gray()}))
 			}
 		}
+	}
 
-		// Evidence integrity – the chain-of-custody attestation.
+	if insight.HasScan || insight.EvidenceCount > 0 {
 		section(m, "Evidence integrity")
 		m.AddRow(5, text.NewCol(12, evidenceStatus(insight), props.Text{Size: 9, Style: fontstyle.Bold}))
+		m.AddRow(5, text.NewCol(12, fmt.Sprintf("Evidence entries: %d", insight.EvidenceCount), props.Text{Size: 8, Color: gray()}))
 		if insight.EvidenceHead != "" {
 			m.AddRow(5, text.NewCol(12, "Chain head (sha256): "+insight.EvidenceHead, props.Text{Size: 8, Color: gray()}))
 		}
 		if insight.EvidenceAttested {
 			m.AddRow(5, text.NewCol(12, "Origin attested (ed25519) by key "+insight.EvidenceKeyID+" – proves origin, not just integrity.", props.Text{Size: 8, Color: gray()}))
 		}
+	}
 
+	if insight.HasScan {
 		// Reproducibility.
 		if inputs := narrative.Reproducibility(insight); len(inputs) > 0 {
 			section(m, "Reproducibility")
@@ -272,6 +276,8 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 			m.AddRow(5, text.NewCol(12, "Vuln DB snapshot: "+insight.VulnDBSnapshot, props.Text{Size: 8, Color: gray()}))
 		}
 	}
+
+	addDASTPhases(m, insight)
 
 	// Footer / provenance note.
 	section(m, "")
@@ -366,6 +372,33 @@ func section(m core.Maroto, title string) {
 	m.AddRow(4, text.NewCol(12, "", props.Text{}))
 	if title != "" {
 		m.AddRow(7, text.NewCol(12, title, props.Text{Size: 12, Style: fontstyle.Bold}))
+	}
+}
+
+// addDASTPhases prints the recorded DAST phases with the same lines and rows as the HTML and DOCX
+// reports. It adds nothing when no phase record is stored.
+func addDASTPhases(m core.Maroto, insight ports.ReportInsight) {
+	lines, rows := narrative.DASTPhases(insight)
+	if len(rows) == 0 {
+		return
+	}
+	section(m, "Recorded DAST phases")
+	for _, line := range lines {
+		m.AddAutoRow(text.NewCol(12, line, props.Text{Size: 8, Color: gray()}))
+	}
+	widths := []int{3, 1, 2, 2, 1, 1, 1, 1}
+	labels := []string{"RECORD", "PHASE", "STATE", "REASON", "REQUESTS", "POINTS", "SKIPPED", "PROOFS"}
+	header := make([]core.Col, len(labels))
+	for i, label := range labels {
+		header[i] = text.NewCol(widths[i], label, hdr())
+	}
+	m.AddRow(5, header...)
+	for _, row := range rows {
+		cols := make([]core.Col, len(row))
+		for i, value := range row {
+			cols[i] = text.NewCol(widths[i], value, props.Text{Size: 7})
+		}
+		m.AddAutoRow(cols...)
 	}
 }
 

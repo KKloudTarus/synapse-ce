@@ -406,15 +406,29 @@ describe('ResponseOps', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
       vi.mocked(api.responseHaltStatus).mockResolvedValueOnce(partial)
       fireEvent.click(screen.getByRole('button', { name: 'Refresh responses' }))
-      // The partial read is the newest one. Its unknown fence confirms nothing, so the read fence stays
-      // on screen as the last confirmed state, marked as no longer current.
-      expect(await screen.findByText('Response dispatch not halted')).toBeInTheDocument()
-      expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
-      expect(screen.queryByText('Response dispatch halt state unknown')).not.toBeInTheDocument()
+      expect(await screen.findByText('Response dispatch halt state unknown')).toBeInTheDocument()
+      expect(screen.queryByText('Response dispatch not halted')).not.toBeInTheDocument()
 
       await act(async () => { resolveOld({ dispatchHalt: 'confirmed', generation: 3, pendingVerification: pending, verificationKnown: true }) })
       expect(screen.getByText('Response dispatch halted (last confirmed generation 3)')).toBeInTheDocument()
       expect(screen.getByText(/newest read incomplete: verification state could not be read/)).toBeInTheDocument()
+    })
+
+    it('keeps a newer unknown halt result when an older absent read arrives last', async () => {
+      vi.mocked(api.listResponses).mockResolvedValue([])
+      let resolveOld: (v: unknown) => void = () => {}
+      vi.mocked(api.responseHaltStatus).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }) as never)
+      vi.mocked(api.haltOffensive).mockResolvedValueOnce({
+        halted: false, withinBound: true, durationMs: 9,
+        responseHalt: { ...partial, halted: 0, failures: 1 },
+      })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      render(<ResponseOps />)
+      fireEvent.click(await screen.findByRole('button', { name: /Halt offensive work/ }))
+      expect(await screen.findByText('Response dispatch halt state unknown')).toBeInTheDocument()
+      await act(async () => { resolveOld({ dispatchHalt: 'absent', generation: 0, pendingVerification: [], verificationKnown: true }) })
+      expect(screen.getByText('Response dispatch halt state unknown')).toBeInTheDocument()
+      expect(screen.queryByText('Response dispatch not halted')).not.toBeInTheDocument()
     })
 
     it('ignores an older failed read after a newer incomplete read settles first', async () => {

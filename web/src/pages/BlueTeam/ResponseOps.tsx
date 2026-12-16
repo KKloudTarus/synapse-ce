@@ -122,8 +122,8 @@ function incompleteRead(view: ResponseHaltView | null): boolean {
 /**
  * Whether an incoming halt view should replace the one on screen. The stored fence generation only
  * grows, so a higher confirmed generation always wins and a lower one never does, whichever request
- * returned it and whenever it arrived. A read whose fence is `unknown` confirms no generation, so it
- * never replaces a view whose fence was read, and any fence read replaces it. At equal generations
+ * returned it and whenever it arrived. An unknown fence can supersede an older absence. Only a
+ * positive generation can survive an uncertain read as the last confirmed halt. At equal generations
  * the request that started later carries the fresher verification state. A missing view (response
  * not enabled) only orders by start.
  */
@@ -132,7 +132,10 @@ function newerHaltView(current: StartedHaltView | undefined, incoming: StartedHa
   if (current.view !== null && incoming.view !== null) {
     const currentRead = fenceRead(current.view)
     const incomingRead = fenceRead(incoming.view)
-    if (currentRead !== incomingRead) return incomingRead
+    if (currentRead !== incomingRead) {
+      if (current.view.dispatchHalt === 'confirmed' || incoming.view.dispatchHalt === 'confirmed') return incomingRead
+      return incoming.started > current.started
+    }
     if (currentRead && current.view.generation !== incoming.view.generation) {
       return incoming.view.generation > current.view.generation
     }
@@ -205,6 +208,7 @@ function KillSwitch({ statusRead }: { statusRead: number }) {
       if (r.responseHalt) apply(r.responseHalt, ticket)
     } catch (e) {
       setResult(e instanceof ApiError ? e.message : 'Halt failed')
+      fail('Could not confirm the halt result', ticket)
     } finally {
       setBusy(false)
     }

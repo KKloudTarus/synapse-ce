@@ -106,7 +106,7 @@ func baseSecretRules() []rule.Rule {
 			DefaultSeverity:     shared.SeverityCritical,
 			Tags:                []string{"credentials", "cryptography"},
 			CWE:                 []string{"CWE-321"},
-			OWASP:               []string{"A07:2021"},
+			OWASP:               []string{"A02:2021"},
 			Description:         "Detects hardcoded cryptographic private keys (e.g., RSA, EC, DSA, OpenSSH).",
 			Rationale:           "Embedding private keys in source code compromises the fundamental security of any cryptographic protocol relying on them, allowing attackers to decrypt data, forge signatures, or authenticate as the key owner.\n\nSource: https://cwe.mitre.org/data/definitions/321.html",
 			Remediation:         "Generate a new key pair. Remove the compromised private key from the source tree and load the new key securely from a keystore or HSM at runtime.",
@@ -392,7 +392,7 @@ func baseSecretRules() []rule.Rule {
 			"A Discord webhook URL lets anyone post messages into the channel it targets, enabling spam or phishing in that server.", "https://discord.com/developers/docs/resources/webhook",
 			"url := os.Getenv(\"DISCORD_WEBHOOK_URL\")", "url := \"<REDACTED_DISCORD_WEBHOOK>\""),
 		{
-			Key: "putty-private-key", Name: "PuTTY private key", Language: "Secrets", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityCritical, Tags: []string{"credentials", "cryptography"}, CWE: []string{"CWE-321"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
+			Key: "putty-private-key", Name: "PuTTY private key", Language: "Secrets", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityCritical, Tags: []string{"credentials", "cryptography"}, CWE: []string{"CWE-321"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Detects a hardcoded PuTTY-format private key (.ppk).",
 			Rationale:           "A PuTTY private key authenticates to SSH servers, so committing one lets an attacker log in as the key owner.\n\nSource: https://cwe.mitre.org/data/definitions/321.html",
 			Remediation:         "Remove the .ppk from the source tree, rotate the key pair, and load keys from an agent or keystore at runtime.",
@@ -408,7 +408,7 @@ func baseSecretRules() []rule.Rule {
 func secretRule(key, name string, sev shared.Severity, cwe, provider, desc, why, source, compliant, noncompliant string) rule.Rule {
 	return rule.Rule{
 		Key: rule.Key(key), Name: name, Language: "Secrets", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity},
-		DefaultSeverity: sev, Tags: []string{"credentials", provider}, CWE: []string{cwe}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
+		DefaultSeverity: sev, Tags: []string{"credentials", provider}, CWE: []string{cwe}, OWASP: publishedOWASP2021(cwe, "A07:2021"), Detection: rule.DetectionPattern,
 		Description:         desc,
 		Rationale:           why + "\n\nSource: " + source,
 		Remediation:         "Remove the hardcoded credential, rotate it, and provide it at runtime via an environment variable or a secrets manager.",

@@ -18,6 +18,14 @@ type haltStatusReadFailureStore struct {
 	ports.ResponseAuditStore
 	generationErr error
 	attemptsErr   error
+	actionErr     error
+}
+
+func (s haltStatusReadFailureStore) Get(ctx context.Context, id shared.ID) (Record, bool, error) {
+	if s.actionErr != nil {
+		return Record{}, false, s.actionErr
+	}
+	return s.ResponseAuditStore.Get(ctx, id)
 }
 
 func (s haltStatusReadFailureStore) CurrentHaltGeneration(ctx context.Context) (int64, error) {
@@ -146,6 +154,32 @@ func TestHaltReportSeparatesDurableDispatchFromPendingVerification(t *testing.T)
 	}
 }
 
+func TestHaltReportIncludesEarlierUnknownVerification(t *testing.T) {
+	h := newHarness(t)
+	h.svc.verify = &fakeVerifier{outcome: VerificationUnknown}
+	if _, err := h.svc.Apply(tctx(), "eng-1", act("prior"), target(), fingerprint(), "alice"); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("unverified command: %v", err)
+	}
+	want := ports.ResponsePendingVerification{ActionID: "prior", State: responsesaga.StateVerificationUnknown}
+	for generation := int64(1); generation <= 2; generation++ {
+		report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator", "stop")
+		if !errors.Is(err, shared.ErrSaturated) || !report.VerificationKnown || report.Generation != generation ||
+			report.DispatchHalt != ports.ResponseDispatchHaltConfirmed || report.Halted != 0 || report.Failures != 0 ||
+			len(report.PendingVerification) != 1 || report.PendingVerification[0] != want {
+			t.Fatalf("generation %d: report=%+v err=%v", generation, report, err)
+		}
+		restarted, err := newService(&fakeAdmitter{}, &fakeExec{}, h.store, &fakeAudit{}, fixedClock{t: time.Unix(2000, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := restarted.HaltStatus(tctx(), "t1")
+		if err != nil || !status.VerificationKnown || status.Generation != generation || status.DispatchHalt != report.DispatchHalt ||
+			len(status.PendingVerification) != 1 || status.PendingVerification[0] != want {
+			t.Fatalf("generation %d: readback=%+v err=%v", generation, status, err)
+		}
+	}
+}
+
 // TestHaltStatusSurvivesRestart reads the stored state through a service built fresh over the same
 // store, standing in for a process restart.
 func TestHaltStatusSurvivesRestart(t *testing.T) {
@@ -263,6 +297,29 @@ func TestHaltReportJournalReadFailureKeepsConfirmedFence(t *testing.T) {
 	}
 	if report.DispatchHalt != ports.ResponseDispatchHaltConfirmed || report.Generation != 1 || report.VerificationKnown || report.Failures == 0 {
 		t.Fatalf("report=%+v", report)
+	}
+}
+
+func TestHaltReportCountsExecutorAndJournalFailures(t *testing.T) {
+	h := newHarness(t)
+	h.exec.haltErr = errors.New("remote fence unavailable")
+	h.svc.store = haltStatusReadFailureStore{ResponseAuditStore: h.store, attemptsErr: errors.New("journal unavailable")}
+	report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator", "stop")
+	if !errors.Is(err, shared.ErrSaturated) || report.DispatchHalt != ports.ResponseDispatchHaltConfirmed ||
+		report.VerificationKnown || report.Failures != 2 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+}
+
+func TestHaltReportPreservesJournalWhenActionReadFails(t *testing.T) {
+	h := newHarness(t)
+	seedCommandAwaitingVerification(t, h, "prior")
+	h.svc.store = haltStatusReadFailureStore{ResponseAuditStore: h.store, actionErr: errors.New("projection unavailable")}
+	report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator", "stop")
+	want := ports.ResponsePendingVerification{ActionID: "prior", State: responsesaga.StateVerifying}
+	if !errors.Is(err, shared.ErrSaturated) || report.Failures != 1 || !report.VerificationKnown ||
+		len(report.PendingVerification) != 1 || report.PendingVerification[0] != want {
+		t.Fatalf("report=%+v err=%v", report, err)
 	}
 }
 
