@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, ErrorState, Spinner } from '../../../components/ui'
 import { api, type TicketMapping, type TicketPreview } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
+import { canTriage } from '../../../lib/roles'
 import { ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
 import type { Integration, IntegrationProviderDescriptor } from '../../../lib/types'
 import { TicketSetup } from '../../Settings/TicketProviderNavigation'
 import { previewDestination, TicketPreviewView } from './TicketPreviewView'
 
-const submitRoles = new Set(['admin', 'consultant', 'member', 'reviewer'])
 const message = (cause: unknown) => cause instanceof Error ? cause.message : 'Ticket preparation failed.'
 const bulkLimit = 50
 
@@ -51,7 +51,7 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
       setNotice(`Recorded ${previews.length} durable ticket requests.`); onDone()
     } catch (cause) { if (current === generation.current) setError(message(cause)) } finally { if (current === generation.current) setBusy(false) }
   }
-  const allowed = submitRoles.has(role)
+  const allowed = canTriage(role)
   const selectedMapping = mappings?.find((mapping) => mapping.id === mappingId)
   const selectedDestination = selectedMapping ? ticketDestination(selectedMapping, destinations.integrations, destinations.providers) : null
   const destinationReady = !destinations.loading && !destinations.error && Boolean(selectedDestination)

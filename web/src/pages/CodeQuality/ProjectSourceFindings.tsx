@@ -5,10 +5,10 @@ import { Button, Card, EmptyState, ErrorState, SevBadge, Spinner, cn } from '../
 import { useFetch } from '../../hooks'
 import { api, type ProjectSourceFinding } from '../../lib/api'
 import { statusLabel } from '../../lib/format'
+import { canTriage } from '../../lib/roles'
 import { TicketsPanel } from '../EngagementDetail/components/TicketsPanel'
 import { useProjectRouteContext } from './CodeQualityProject'
 
-const triageRoles = new Set(['admin', 'consultant', 'member', 'reviewer'])
 const statuses = ['open', 'triage', 'confirmed', 'false_positive', 'remediated']
 
 function findingFromHash(hash: string): string {
@@ -105,7 +105,6 @@ export function ProjectSourceFindings() {
   const selected = requestedID
     ? (deepLinked?.id === requestedID ? deepLinked : findings.find((finding) => finding.id === requestedID)) ?? null
     : findings.find((finding) => finding.id === selectedID) ?? null
-  const canTriage = triageRoles.has(me?.role ?? '')
   const selectedIdentityRef = useRef('')
   selectedIdentityRef.current = `${projectKey}:${selected?.id ?? ''}`
 
@@ -189,7 +188,7 @@ export function ProjectSourceFindings() {
             {selected.description && <p className="whitespace-pre-wrap text-sm leading-relaxed text-secondary">{selected.description}</p>}
             <div className="grid gap-3 border-y border-secondary py-3 sm:grid-cols-3"><Detail label="Status" value={statusLabel(selected.status)} /><Detail label="CWE" value={selected.cwe || 'Not recorded'} /><Detail label="Fixed in" value={selected.fixedVersion || 'No fixed version recorded'} /></div>
             <section aria-label="Source provenance"><h2 className="mb-2 text-sm font-semibold text-primary">Source provenance</h2><Sources sources={selected.sources} /></section>
-            <SourceFindingStatus key={`${projectKey}:${selected.id}`} finding={selected} projectKey={projectKey} canTriage={canTriage} onUpdated={updated} />
+            <SourceFindingStatus key={`${projectKey}:${selected.id}`} finding={selected} projectKey={projectKey} canTriage={canTriage(me?.role)} onUpdated={updated} />
           </Card>
         </div>
       )}

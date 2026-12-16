@@ -2,9 +2,9 @@ import { CheckCircle, File06, Plus, SearchLg, XClose } from '@untitledui/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useOptionalAuth } from '../../auth/AuthContext'
-import { canTriage } from '../Ownership/shared'
 import { Button, Card, EmptyState, ErrorState, Select, Spinner, StaleNotice, cn } from '../../components/ui'
 import { findingKindLabel } from '../../lib/format'
+import { canTriage } from '../../lib/roles'
 import type { Finding, ScanResult, Severity, Vulnerability } from '../../lib/types'
 import { vulnKey, shortPkg } from './VulnsTab'
 import {
@@ -91,8 +91,8 @@ export function FindingsTab({
   readOnly?: boolean
   readOnlyReason?: string
 }) {
-  const user = useOptionalAuth()?.currentUser ?? null
-  const mayTriage = canTriage(user) && !readOnly
+  const user = useOptionalAuth()?.currentUser
+  const mayTriage = canTriage(user?.role) && !readOnly
   const mayCreate = user?.role === 'admin' || user?.role === 'consultant' || user?.role === 'member'
   const [params, setParams] = useSearchParams()
   const location = useLocation()

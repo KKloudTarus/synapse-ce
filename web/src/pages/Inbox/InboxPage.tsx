@@ -167,7 +167,7 @@ export function InboxPage() {
     setItems(null)
     setNext(undefined)
     void load()
-    return () => { generation.current++ }
+    return () => { generation.current += 1 }
   }, [load])
 
   const onCount = useEffectEvent((event: Event) => {

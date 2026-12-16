@@ -1,10 +1,10 @@
 import { ChevronRight, HelpCircle, Shield01, ShieldTick } from '@untitledui/icons'
 import { useState } from 'react'
 import { useOptionalAuth } from '../../../auth/AuthContext'
-import { canTriage } from '../../Ownership/shared'
 import { Tooltip, TooltipTrigger } from '../../../components/base/tooltip/tooltip'
 import { Button, cn } from '../../../components/ui'
 import { ApiError, api } from '../../../lib/api'
+import { canTriage } from '../../../lib/roles'
 import type { Finding, Vulnerability } from '../../../lib/types'
 import { ConfidenceBadge, DetectedBy, shortPkg } from '../VulnsTab'
 import { AssigneeControl, CommentsPanel, RetestPanel } from './FindingCollab'
@@ -176,7 +176,7 @@ export function FindingDetail({
   onUpdated: (f: Finding) => void
   onReload: () => void
 }) {
-  const readOnly = !canTriage(useOptionalAuth()?.currentUser ?? null)
+  const readOnly = !canTriage(useOptionalAuth()?.currentUser?.role)
   return (
     <div className="grid min-w-0 grid-cols-1 items-start gap-4 wrap-anywhere lg:grid-cols-12">
       {/* Left Column (7 cols): Technical Analysis & Remediation Specs */}

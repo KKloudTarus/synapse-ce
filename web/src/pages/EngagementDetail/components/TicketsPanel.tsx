@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Button, ErrorState, Input, Spinner } from '../../../components/ui'
 import { api, type FindingTickets, type TicketIntent, type TicketPreview } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
+import { canTriage } from '../../../lib/roles'
 import { ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
 import type { Integration, IntegrationProviderDescriptor } from '../../../lib/types'
 import { TicketSetup } from '../../Settings/TicketProviderNavigation'
@@ -10,7 +11,6 @@ import { previewDestination, TicketPreviewView } from './TicketPreviewView'
 import { isProjectTicketScope, TicketObservations, type TicketFindingScope } from './TicketObservations'
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : 'The ticket request failed.'
-const triageRoles = new Set(['admin', 'consultant', 'member', 'reviewer'])
 
 /** A finding-local view of durable ticket intents. A preview is mandatory before each submit. */
 export function TicketsPanel({ findingId, findingTitle, ...scope }: TicketFindingScope & { findingId: string; findingTitle?: string }) {
@@ -25,7 +25,7 @@ export function TicketsPanel({ findingId, findingTitle, ...scope }: TicketFindin
   const destinationLoad = useRef(0)
   const identity = useRef({ scopeKey, findingId })
   identity.current = { scopeKey, findingId }
-  const allowed = triageRoles.has(role)
+  const allowed = canTriage(role)
   const canRetry = role === 'admin'
   const isCurrent = (value: number) => value === generation.current && identity.current.scopeKey === scopeKey && identity.current.findingId === findingId
   async function load() {

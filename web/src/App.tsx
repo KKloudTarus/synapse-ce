@@ -1,5 +1,5 @@
 import { Menu01 } from '@untitledui/icons'
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { ErrorBoundary } from './components/layout/ErrorBoundary'
@@ -231,6 +231,22 @@ function Shell() {
   const { error } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
+  useEffect(() => {
+    // A keyboard can shrink the viewport after the browser has already focused the field.
+    const viewport = window.visualViewport
+    const target = viewport ?? window
+    let height = viewport?.height ?? window.innerHeight
+    function revealField() {
+      const previous = height
+      height = viewport?.height ?? window.innerHeight
+      const field = document.activeElement
+      if (height >= previous || (viewport && viewport.scale !== 1) || !field?.matches('#main-content :is(input, textarea, [contenteditable="true"])')) return
+      const bottom = field.getBoundingClientRect().bottom - (viewport?.offsetTop ?? 0)
+      if (bottom > height && bottom <= previous) field.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    target.addEventListener('resize', revealField)
+    return () => target.removeEventListener('resize', revealField)
+  }, [])
   return (
     <div className="relative grid h-dvh grid-cols-1 grid-rows-1 overflow-hidden bg-primary md:grid-cols-[auto_minmax(0,1fr)]">
       <VulnerabilityExposureNotifier />

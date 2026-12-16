@@ -86,7 +86,7 @@ export function RuleTargetPicker({ label, hint, selected, onChange, onSelectedNa
         })
     }, 200)
     return () => {
-      ++generation.current
+      generation.current += 1
       controller.abort()
       clearTimeout(timer)
     }
