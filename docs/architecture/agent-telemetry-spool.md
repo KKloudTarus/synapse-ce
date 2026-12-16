@@ -45,6 +45,48 @@ The quota counts WAL segment bytes, not state/gap journal bytes. This reservatio
 data allocation must not make the evidence of loss impossible to write. Operators must still monitor
 gap-journal growth.
 
+## Detection record source identity
+
+An ordinary (schema version 1) P1 record is `fleetagent.DetectionSpoolV1`: the detection exactly as it
+is transported, plus `evidence_sources`, one entry per evidence event in the same order. The durable
+sensor fills each entry after the raw observation is in the WAL: the telemetry envelope's `EventID` and
+`TelemetryEventDigest` of the enqueued payload, the digest the telemetry shipper later computes for the
+same record. The envelope id is derived from the stream and sequence, so two distinct observations with
+identical content at the same instant keep distinct ids, and the detection record id (a digest of the
+whole payload) stays distinct as well. A retry of the same detection produces the same record id.
+
+An entry never guesses a source from a timestamp, host or rendered evidence. Without a source event it
+carries one bounded gap reason:
+
+- `telemetry_not_durable` means normalization, redaction, encoding or the raw WAL append failed.
+  The sensor hashes its run ID, event class and sequence into a local `observation_id`. This keeps
+  distinct observations separate across queue retries. The ID cannot establish a telemetry link.
+  Older gaps without this field stay unattributed and keep their original queue IDs.
+- `not_recorded`: the event reached the engine without any source annotation.
+
+`detection.EventSource.Validate` accepts exactly one of two shapes. A source reference has a non-blank
+`event_id` with no surrounding whitespace and a `digest` of exactly 64 lowercase hex characters, the
+form `TelemetryEventDigest` returns, with no `gap`. A gap has a known reason and an empty `event_id` and
+`digest`; whitespace in either field counts as content and fails the gap shape. `NewDetectionSpoolV1`
+refuses to write an entry that fails this check.
+
+`fleetagent.DecodeDetectionSpoolV1` classifies every queued record as `attributed`, `partial`,
+`unattributed`, `legacy` or `inconsistent`. Records queued by releases before this field are the bare
+detection JSON and decode as `legacy`: they keep their queue id, ship unchanged and are never given a
+source after the fact. An `inconsistent` record keeps its detection and drops the list. A record is
+`inconsistent` when its source list has a different length from its evidence, any entry fails
+`Validate` (for example a reference whose digest is not hex SHA-256, or a gap that also carries a blank
+digest), the list or an entry is not the expected JSON type (such as the number `42`), or one event id
+appears with two different digests. Two evidence events may cite the same event id with the same digest.
+The detection and the source list decode separately, so a malformed list never loses the detection. One
+bad entry makes the whole record `inconsistent`, so it is never counted as `attributed`. None of these
+conditions blocks the records behind it.
+
+`evidence_sources` is queue state. The detection inside the record keeps its flat JSON shape, so a
+reader that decodes the payload as a plain detection, including the shipper of an earlier release, sees
+the same detection and computes the same content hash. Binding these sources to the control plane's
+stored telemetry coordinates is the transport's job.
+
 ## Frame format
 
 Each WAL frame has a fixed 48-byte little-endian header followed by JSON metadata and the producer's raw
