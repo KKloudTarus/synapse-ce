@@ -120,7 +120,8 @@ The scan panel in the console and the CLI's human report show the same list; whe
 reaches its cap, both label the count as a lower bound. They call the engine counts exact
 totals only when every kind on the list has its own counter (`unrendered_charts` for charts,
 `files_unscanned` for overlays) at least as large as the number of that kind named; the CLI
-then prints those totals. The console shows the names beside a
+then prints those totals, plus any other positive input counter, so a kind that falls entirely
+beyond the cap still appears in the totals. The console shows the names beside a
 scan job only when the stored result carries that job's `scan_id`, so a cached result from an
 older run is never paired with a newer job's counts. Installing or removing a renderer later
 does not rewrite a stored result, so reopening it shows the coverage of the run that produced
