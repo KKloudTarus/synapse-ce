@@ -11819,8 +11819,8 @@ components:
         pending_verification:
           type: array
           items: {$ref: '#/components/schemas/ResponsePendingVerification'}
-          description: Commands whose effect the halt cannot retract and has not verified. Never reported as endpoint success.
-        verification_known: {type: boolean, description: False when the attempt journal could not be read in full, so pending_verification may be incomplete}
+          description: Commands whose effect the halt cannot retract and has not verified, including unresolved commands from before this halt that it did not touch. Only commands the halt touched fail the aggregate halted flag. Never reported as endpoint success.
+        verification_known: {type: boolean, description: False when the attempt journal could not be read in full or an attempt the halt meant to settle could not be journaled, so pending_verification may be incomplete}
         failures: {type: integer, description: Response halt operations that failed outright}
     ResponseHaltStatus:
       type: object
@@ -11831,7 +11831,8 @@ components:
         pending_verification:
           type: array
           items: {$ref: '#/components/schemas/ResponsePendingVerification'}
-        verification_known: {type: boolean}
+          description: Unverified commands, plus commands from before the halt left executing or rolling back because the halt could not journal them.
+        verification_known: {type: boolean, description: False when the journal could not be read, or holds an undispatched attempt from before the halt that the halt could not journal}
         error: {type: string, description: Present when part of the stored state could not be read}
     AITriageReviewClaimRequest:
       type: object

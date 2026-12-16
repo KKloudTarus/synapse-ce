@@ -64,7 +64,9 @@ func (s *Service) HaltResponses(ctx context.Context, tenantID shared.ID, actor, 
 //     verification. The halt cannot retract them and does not claim they succeeded.
 //   - Failures counts halt operations that failed outright.
 //
-// The aggregate is unchanged: the error is nil only when there are no failures and nothing pending.
+// PendingVerification also lists unresolved commands from before this halt that the halt did not touch,
+// so they stay visible. They do not change the aggregate, which is the same as before the report
+// existed: the error is nil only when there are no failures and nothing this halt touched is pending.
 func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, actor, reason string) (ports.ResponseHaltReport, error) {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
 		// Nothing was read or written, so the report asserts nothing about the stored fence.
@@ -78,18 +80,32 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 			fmt.Errorf("advance response halt generation: %w", err)
 	}
 	report := ports.ResponseHaltReport{DispatchHalt: ports.ResponseDispatchHaltConfirmed, Generation: haltGeneration}
+	// pendingVerification holds the directions this halt touched; it drives the aggregate.
+	// earlierPending holds unresolved commands from before the halt in directions it did not touch:
+	// they are reported but leave the aggregate as it was.
 	pendingVerification := make(map[string]ports.ResponsePendingVerification)
+	earlierPending := make(map[string]ports.ResponsePendingVerification)
 	markPending := func(actionID shared.ID, reversal bool, state responsesaga.SagaState) {
 		pendingVerification[responseFlightKey(tenantID, actionID, reversal)] = ports.ResponsePendingVerification{
 			ActionID: actionID, Reversal: reversal, State: state,
 		}
+	}
+	reportedPending := func() []ports.ResponsePendingVerification {
+		all := make(map[string]ports.ResponsePendingVerification, len(pendingVerification)+len(earlierPending))
+		for key, p := range earlierPending {
+			all[key] = p
+		}
+		for key, p := range pendingVerification {
+			all[key] = p
+		}
+		return sortedPendingVerification(all)
 	}
 	// incomplete returns the report for a halt that stopped before it could read every attempt. The
 	// dispatch fence is still confirmed; the pending list is marked as possibly incomplete.
 	incomplete := func(halted, failed int) ports.ResponseHaltReport {
 		report.Halted = halted
 		report.Failures = failed
-		report.PendingVerification = sortedPendingVerification(pendingVerification)
+		report.PendingVerification = reportedPending()
 		return report
 	}
 	s.effectMu.Lock()
@@ -104,6 +120,8 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 	executorHaltErr := s.deliverHaltDispatch(executorHaltCtx, haltDispatch)
 	cancelExecutorHalt()
 	failed := 0
+	// journalUnsettled is set when a halt journal write for an undispatched attempt failed.
+	journalUnsettled := false
 	if executorHaltErr != nil {
 		failed++
 	}
@@ -192,9 +210,22 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 			if attempt.IsReversal {
 				operation = "revert"
 			}
+			// unjournaled keeps a halt journal write that did not land visible in the report, the same way
+			// HaltStatus reads the stored record afterwards.
+			unjournaled := func() {
+				failed++
+				if interruptedAttempt(from) {
+					// Dispatch had begun and the journal still says so: the effect may have happened.
+					haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] = true
+					markPending(attempt.ActionID, attempt.IsReversal, from)
+					return
+				}
+				// Nothing was dispatched, but the journal still holds a state the halt meant to settle.
+				journalUnsettled = true
+			}
 			record, found, getErr := s.store.Get(ctx, attempt.ActionID)
 			if getErr != nil || !found {
-				failed++
+				unjournaled()
 				continue
 			}
 			_, committed, claimErr := s.commitAttemptOutcome(ctx, attempt, from, to, "response.attempt_halted", actor, record.Action,
@@ -211,7 +242,7 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 					}
 				}
 				if claimErr != nil {
-					failed++
+					unjournaled()
 					continue
 				}
 			}
@@ -264,7 +295,7 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 		// The interrupted flight already dispatched. Its journal says whether the effect is merely
 		// unverified (pending) or reached an outcome the halt did not stop (a failure).
 		attempt, found, attemptErr := s.store.GetAttempt(ctx, responseAttemptKey(rec.Action, flight.reversal))
-		if attemptErr == nil && found && verificationPendingAttempt(attempt) {
+		if attemptErr == nil && found && (verificationPendingAttempt(attempt) || interruptedAttempt(attempt.State)) {
 			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
 			continue
 		}
@@ -282,18 +313,26 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 			shared.ErrSaturated, haltGeneration, err)
 	}
 	for _, attempt := range postEffect {
-		// Unresolved effects can predate this halt. Only settled outcomes depend on
-		// whether the halt touched that direction.
+		key := responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)
+		// Unresolved effects can predate this halt. One in a direction the halt touched counts
+		// against the aggregate; an earlier one in an untouched direction is only reported, so the
+		// aggregate matches the count-and-error result existing clients already rely on.
 		if verificationPendingAttempt(attempt) {
-			markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
+			if haltedDirections[key] {
+				markPending(attempt.ActionID, attempt.IsReversal, attempt.State)
+			} else {
+				earlierPending[key] = ports.ResponsePendingVerification{
+					ActionID: attempt.ActionID, Reversal: attempt.IsReversal, State: attempt.State,
+				}
+			}
 			continue
 		}
-		if attempt.State == responsesaga.StateRollbackRequested || !haltedDirections[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] {
+		if attempt.State == responsesaga.StateRollbackRequested || !haltedDirections[key] {
 			continue
 		}
 		// A halted direction that reached a settled post-effect outcome ran despite the halt. Its latest
 		// journal state supersedes an earlier pending classification.
-		delete(pendingVerification, responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal))
+		delete(pendingVerification, key)
 		failed++
 	}
 	haltEvent := "response.halted"
@@ -306,6 +345,7 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 			"reason": reason, "generation": fmt.Sprint(haltGeneration),
 			"halted_actions": fmt.Sprint(len(haltedActions)), "failures": fmt.Sprint(failed),
 			"dispatch_halt": string(ports.ResponseDispatchHaltConfirmed), "pending_verification": fmt.Sprint(len(pendingVerification)),
+			"earlier_pending_verification": fmt.Sprint(len(earlierPending)),
 		},
 	)
 	committedSummary, auditErr := s.store.EnqueueResponseAudit(ctx, summaryIntent)
@@ -333,22 +373,24 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 	}
 	report.Halted = len(haltedActions)
 	report.Failures = failed
-	report.VerificationKnown = true
-	report.PendingVerification = sortedPendingVerification(pendingVerification)
+	report.VerificationKnown = !journalUnsettled
+	report.PendingVerification = reportedPending()
 	switch {
 	case failed > 0:
 		return report, fmt.Errorf("%w: response dispatch halt confirmed at generation %d; %d response cancellation operation(s) failed and %d command(s) await independent verification",
-			shared.ErrSaturated, haltGeneration, failed, len(report.PendingVerification))
-	case len(report.PendingVerification) > 0:
+			shared.ErrSaturated, haltGeneration, failed, len(pendingVerification))
+	case len(pendingVerification) > 0:
 		return report, fmt.Errorf("%w: response dispatch halt confirmed at generation %d; %d command(s) dispatched before the halt await independent verification",
-			shared.ErrSaturated, haltGeneration, len(report.PendingVerification))
+			shared.ErrSaturated, haltGeneration, len(pendingVerification))
 	}
 	return report, nil
 }
 
 // HaltStatus reads the stored halt state back without changing it, so a confirmed dispatch halt and the
 // commands still awaiting verification stay visible after a restart. A failed generation read reports
-// unknown, never confirmed or absent; a failed journal read leaves VerificationKnown false.
+// unknown, never confirmed or absent; a failed journal read leaves VerificationKnown false. So does an
+// attempt from before the fence that a halt could not journal: an interrupted one is listed as pending,
+// and an undispatched one leaves the list unasserted.
 func (s *Service) HaltStatus(ctx context.Context, tenantID shared.ID) (ports.ResponseHaltStatus, error) {
 	ctx = shared.WithTenant(ctx, tenantID)
 	status := ports.ResponseHaltStatus{DispatchHalt: ports.ResponseDispatchHaltUnknown}
@@ -363,19 +405,33 @@ func (s *Service) HaltStatus(ctx context.Context, tenantID shared.ID) (ports.Res
 		// governed resume (responsesaga.ErrHaltLatched).
 		status.DispatchHalt = ports.ResponseDispatchHaltConfirmed
 	}
-	attempts, err := s.store.ListAttemptsByState(ctx, verificationPendingStates...)
+	states := verificationPendingStates
+	if generation > 0 {
+		// A completed halt moves every attempt issued under an earlier generation out of these
+		// states. One still here is a record the halt could not journal.
+		states = append(append([]responsesaga.SagaState{}, verificationPendingStates...), unsettledStates...)
+	}
+	attempts, err := s.store.ListAttemptsByState(ctx, states...)
 	if err != nil {
 		return status, fmt.Errorf("read response attempts awaiting verification: %w", err)
 	}
 	pending := make(map[string]ports.ResponsePendingVerification, len(attempts))
+	unsettled := false
 	for _, attempt := range attempts {
-		if verificationPendingAttempt(attempt) {
+		predatesFence := generation > 0 && attempt.HaltGeneration < generation
+		switch {
+		case verificationPendingAttempt(attempt), predatesFence && interruptedAttempt(attempt.State):
+			// An interrupted dispatch may have taken effect, so it is listed like any unverified one.
 			pending[responseFlightKey(tenantID, attempt.ActionID, attempt.IsReversal)] = ports.ResponsePendingVerification{
 				ActionID: attempt.ActionID, Reversal: attempt.IsReversal, State: attempt.State,
 			}
+		case predatesFence && unsettledAttempt(attempt):
+			// Not dispatched, but the halt could not record its cancellation. The stored journal does
+			// not match what the halt decided, so the list is not asserted complete.
+			unsettled = true
 		}
 	}
-	status.VerificationKnown = true
+	status.VerificationKnown = !unsettled
 	status.PendingVerification = sortedPendingVerification(pending)
 	return status, nil
 }
@@ -387,6 +443,31 @@ var verificationPendingStates = []responsesaga.SagaState{
 	responsesaga.StateCommandApplied, responsesaga.StateVerifying, responsesaga.StateOutcomeUnknown,
 	responsesaga.StateVerificationUnknown, responsesaga.StateRollbackRequested,
 	responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown,
+}
+
+// unsettledStates are the attempt states a halt moves out of, beyond verificationPendingStates: issued
+// or claimed attempts become failed, and interrupted ones (executing, rolling back) become an unknown
+// outcome. An attempt from an earlier generation still in one of them is a halt journal write that did
+// not land.
+var unsettledStates = []responsesaga.SagaState{
+	responsesaga.StateIssued, responsesaga.StateClaimed, responsesaga.StateExecuting, responsesaga.StateRollingBack,
+}
+
+// interruptedAttempt reports a state in which dispatch has begun and no outcome is journaled yet.
+func interruptedAttempt(state responsesaga.SagaState) bool {
+	return state == responsesaga.StateExecuting || state == responsesaga.StateRollingBack
+}
+
+// unsettledAttempt reports an attempt a halt would have moved out of its state: issued, claimed or
+// interrupted, or a reversal that was requested and not started.
+func unsettledAttempt(attempt responsesaga.ResponseAttempt) bool {
+	switch attempt.State {
+	case responsesaga.StateIssued, responsesaga.StateClaimed:
+		return true
+	case responsesaga.StateRollbackRequested:
+		return attempt.IsReversal
+	}
+	return interruptedAttempt(attempt.State)
 }
 
 func verificationPendingAttempt(attempt responsesaga.ResponseAttempt) bool {

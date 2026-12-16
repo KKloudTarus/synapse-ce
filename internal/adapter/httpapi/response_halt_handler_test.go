@@ -12,6 +12,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/responsesaga"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	userdom "github.com/KKloudTarus/synapse-ce/internal/domain/user"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/logging"
 	offensiveuc "github.com/KKloudTarus/synapse-ce/internal/usecase/offensivepolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -120,6 +121,86 @@ func TestHaltBodyOmitsResponseHaltWithoutTheLayer(t *testing.T) {
 	}
 	if _, ok := raw["response_halt"]; ok {
 		t.Fatalf("body reports a response layer that is not wired: %s", w.Body.String())
+	}
+}
+
+// earlierPendingHalter answers like the response service for a tenant whose only unresolved command
+// predates the halt in a direction the halt does not touch (the response package pins that report in
+// TestEarlierUnresolvedVerificationKeepsTheAggregate). Each call confirms the next generation.
+type earlierPendingHalter struct{ generation int64 }
+
+var earlierPending = []ports.ResponsePendingVerification{{ActionID: "prior", State: responsesaga.StateVerificationUnknown}}
+
+func (h *earlierPendingHalter) HaltResponsesReport(context.Context, shared.ID, string, string) (ports.ResponseHaltReport, error) {
+	h.generation++
+	return ports.ResponseHaltReport{
+		DispatchHalt: ports.ResponseDispatchHaltConfirmed, Generation: h.generation,
+		VerificationKnown: true, PendingVerification: earlierPending,
+	}, nil
+}
+
+type recordingHaltAudit struct{ entries []ports.AuditEntry }
+
+func (a *recordingHaltAudit) Record(_ context.Context, e ports.AuditEntry) error {
+	a.entries = append(a.entries, e)
+	return nil
+}
+
+// TestHaltEarlierPendingKeepsTheAggregate drives the real kill switch through the halt route twice. The
+// aggregate an existing client reads stays what it was before the report existed (200, halted true,
+// response halt error absent from the audit), while response_halt and the readback still list the
+// earlier unresolved command.
+func TestHaltEarlierPendingKeepsTheAggregate(t *testing.T) {
+	audit := &recordingHaltAudit{}
+	ks, err := offensiveuc.NewKillSwitch(memory.NewWorkOrderStore(), audit, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	halter := &earlierPendingHalter{}
+	ks.SetResponseHalter(halter)
+	reader := &fakeHaltStatus{}
+	rt := &Router{log: logging.New("error"), responseHaltStatus: reader}
+	rt.SetOffensiveKillSwitch(ks)
+	wantPending := responsePendingVerifyDTO{ActionID: "prior", State: string(responsesaga.StateVerificationUnknown)}
+	for request := int64(1); request <= 2; request++ {
+		w := haltRequestFor(t, rt, "operator", "admin", `{"reason":"stop"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: code=%d body=%s", request, w.Code, w.Body.String())
+		}
+		var body haltResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		rh := body.ResponseHalt
+		if !body.Halted || rh == nil || rh.DispatchHalt != "confirmed" || rh.Generation != request || rh.Halted != 0 ||
+			rh.Failures != 0 || !rh.VerificationKnown {
+			t.Fatalf("request %d: body=%s", request, w.Body.String())
+		}
+		if len(rh.PendingVerification) != 1 || rh.PendingVerification[0] != wantPending {
+			t.Fatalf("request %d: pending=%+v, want %+v", request, rh.PendingVerification, wantPending)
+		}
+		if got := len(audit.entries); got != int(request) {
+			t.Fatalf("request %d: audit entries=%d", request, got)
+		}
+		meta := audit.entries[request-1].Metadata
+		if _, failed := meta["response_halt_error"]; failed || meta["responses_pending_verification"] != "1" {
+			t.Fatalf("request %d: audit metadata=%v", request, meta)
+		}
+		// The readback shows the same command after the halt.
+		reader.status = ports.ResponseHaltStatus{
+			DispatchHalt: ports.ResponseDispatchHaltConfirmed, Generation: request, VerificationKnown: true, PendingVerification: earlierPending,
+		}
+		sw := haltStatusRequest(rt, "readonly")
+		if sw.Code != http.StatusOK {
+			t.Fatalf("request %d: readback code=%d body=%s", request, sw.Code, sw.Body.String())
+		}
+		var status responseHaltStatusDTO
+		if err := json.Unmarshal(sw.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.Generation != request || !status.VerificationKnown || len(status.PendingVerification) != 1 || status.PendingVerification[0] != wantPending {
+			t.Fatalf("request %d: readback=%s", request, sw.Body.String())
+		}
 	}
 }
 

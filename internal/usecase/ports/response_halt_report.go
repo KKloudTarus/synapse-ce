@@ -32,9 +32,11 @@ type ResponseHaltReport struct {
 	Generation   int64
 	// Halted counts the response actions this halt cancelled or fenced.
 	Halted int
-	// VerificationKnown is false when the halt could not finish reading the attempt journal, so the
-	// pending list may be incomplete.
-	VerificationKnown   bool
+	// VerificationKnown is false when the halt could not finish reading the attempt journal, or could
+	// not journal an attempt it meant to settle, so the pending list may be incomplete.
+	VerificationKnown bool
+	// PendingVerification lists unresolved commands in directions this halt touched, and earlier
+	// unresolved commands it did not touch. Only the first kind fails the aggregate.
 	PendingVerification []ResponsePendingVerification
 	// Failures counts halt operations that failed for a reason other than pending verification.
 	Failures int

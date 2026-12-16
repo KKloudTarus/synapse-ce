@@ -154,19 +154,32 @@ func TestHaltReportSeparatesDurableDispatchFromPendingVerification(t *testing.T)
 	}
 }
 
-func TestHaltReportIncludesEarlierUnknownVerification(t *testing.T) {
+// TestEarlierUnresolvedVerificationKeepsTheAggregate compares the aggregate an existing client reads
+// with the details the report adds, for a tenant whose only unresolved command predates the halt and
+// sits in a direction the halt does not touch. The wrapper keeps the earlier (0, nil) result on the
+// first and the repeated halt; the report and the readback still list the command.
+func TestEarlierUnresolvedVerificationKeepsTheAggregate(t *testing.T) {
 	h := newHarness(t)
 	h.svc.verify = &fakeVerifier{outcome: VerificationUnknown}
 	if _, err := h.svc.Apply(tctx(), "eng-1", act("prior"), target(), fingerprint(), "alice"); !errors.Is(err, shared.ErrConflict) {
 		t.Fatalf("unverified command: %v", err)
 	}
 	want := ports.ResponsePendingVerification{ActionID: "prior", State: responsesaga.StateVerificationUnknown}
-	for generation := int64(1); generation <= 2; generation++ {
+	generation := int64(0)
+	for round := 1; round <= 2; round++ {
+		// The aggregate an existing client reads.
+		halted, err := h.svc.HaltResponses(tctx(), "t1", "operator", "stop")
+		generation++
+		if halted != 0 || err != nil {
+			t.Fatalf("round %d: HaltResponses=(%d, %v), want (0, nil)", round, halted, err)
+		}
+		// The details the report adds, with the same aggregate.
 		report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator", "stop")
-		if !errors.Is(err, shared.ErrSaturated) || !report.VerificationKnown || report.Generation != generation ||
+		generation++
+		if err != nil || !report.VerificationKnown || report.Generation != generation ||
 			report.DispatchHalt != ports.ResponseDispatchHaltConfirmed || report.Halted != 0 || report.Failures != 0 ||
 			len(report.PendingVerification) != 1 || report.PendingVerification[0] != want {
-			t.Fatalf("generation %d: report=%+v err=%v", generation, report, err)
+			t.Fatalf("round %d: report=%+v err=%v", round, report, err)
 		}
 		restarted, err := newService(&fakeAdmitter{}, &fakeExec{}, h.store, &fakeAudit{}, fixedClock{t: time.Unix(2000, 0)})
 		if err != nil {
@@ -175,8 +188,16 @@ func TestHaltReportIncludesEarlierUnknownVerification(t *testing.T) {
 		status, err := restarted.HaltStatus(tctx(), "t1")
 		if err != nil || !status.VerificationKnown || status.Generation != generation || status.DispatchHalt != report.DispatchHalt ||
 			len(status.PendingVerification) != 1 || status.PendingVerification[0] != want {
-			t.Fatalf("generation %d: readback=%+v err=%v", generation, status, err)
+			t.Fatalf("round %d: readback=%+v err=%v", round, status, err)
 		}
+	}
+	if h.audit.has("response.halt_failed") || !h.audit.has("response.halted") {
+		t.Fatalf("halt audit outcome changed: %v", h.audit.actions)
+	}
+	// The command itself is untouched: the halt neither retracts nor verifies it.
+	attempt, _, _ := h.store.GetAttempt(tctx(), responseAttemptKey(act("prior"), false))
+	if attempt.State != responsesaga.StateVerificationUnknown {
+		t.Fatalf("halt changed the earlier command: %s", attempt.State)
 	}
 }
 
@@ -415,26 +436,54 @@ func (s journalWriteFailureStore) TransitionAttemptWithAudit(context.Context, re
 }
 
 // TestHaltReportJournalWriteFailureKeepsConfirmedFence is the tier-0 invariant: once the fence is
-// stored, a later journal write failure is reported as a failure and never erases the confirmed state,
-// in the halt report or in the readback.
+// stored, a later journal write failure is reported as a failure and never erases the confirmed state.
+// The record the halt could not journal stays uncertain in the report and in the readback through a
+// service rebuilt over the same store: an interrupted dispatch is listed as pending, and an issued
+// attempt leaves verification unknown.
 func TestHaltReportJournalWriteFailureKeepsConfirmedFence(t *testing.T) {
-	h := newHarness(t)
-	seedAttemptState(t, h, responsesaga.StateIssued, false)
-	h.svc.store = journalWriteFailureStore{ResponseAuditStore: h.store, err: errors.New("journal write rejected")}
-	report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator@example.test", "kill switch")
-	if !errors.Is(err, shared.ErrSaturated) {
-		t.Fatalf("err=%v, want saturated", err)
+	tests := []struct {
+		name        string
+		state       responsesaga.SagaState
+		wantKnown   bool
+		wantPending []ports.ResponsePendingVerification
+	}{
+		{name: "issued", state: responsesaga.StateIssued},
+		{
+			name: "interrupted", state: responsesaga.StateExecuting, wantKnown: true,
+			wantPending: []ports.ResponsePendingVerification{{ActionID: "a1", State: responsesaga.StateExecuting}},
+		},
 	}
-	if report.DispatchHalt != ports.ResponseDispatchHaltConfirmed || report.Generation != 1 || report.Failures == 0 {
-		t.Fatalf("report=%+v", report)
-	}
-	attempt, _, _ := h.store.GetAttempt(tctx(), responseAttemptKey(act("a1"), false))
-	if attempt.State != responsesaga.StateIssued {
-		t.Fatalf("attempt moved despite the failed write: %s", attempt.State)
-	}
-	status, err := h.svc.HaltStatus(context.Background(), "t1")
-	if err != nil || status.DispatchHalt != ports.ResponseDispatchHaltConfirmed || status.Generation != 1 {
-		t.Fatalf("readback=%+v err=%v", status, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			seedAttemptState(t, h, tc.state, false)
+			h.svc.store = journalWriteFailureStore{ResponseAuditStore: h.store, err: errors.New("journal write rejected")}
+			report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator@example.test", "kill switch")
+			if !errors.Is(err, shared.ErrSaturated) {
+				t.Fatalf("err=%v, want saturated", err)
+			}
+			if report.DispatchHalt != ports.ResponseDispatchHaltConfirmed || report.Generation != 1 || report.Failures == 0 {
+				t.Fatalf("report=%+v", report)
+			}
+			if report.VerificationKnown != tc.wantKnown || !equalPending(report.PendingVerification, tc.wantPending) {
+				t.Fatalf("report known=%t pending=%+v, want known=%t pending=%+v", report.VerificationKnown, report.PendingVerification, tc.wantKnown, tc.wantPending)
+			}
+			attempt, _, _ := h.store.GetAttempt(tctx(), responseAttemptKey(act("a1"), false))
+			if attempt.State != tc.state {
+				t.Fatalf("attempt moved despite the failed write: %s", attempt.State)
+			}
+			restarted, err := newService(&fakeAdmitter{}, &fakeExec{}, h.store, &fakeAudit{}, fixedClock{t: time.Unix(2000, 0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := restarted.HaltStatus(context.Background(), "t1")
+			if err != nil || status.DispatchHalt != ports.ResponseDispatchHaltConfirmed || status.Generation != 1 {
+				t.Fatalf("readback=%+v err=%v", status, err)
+			}
+			if status.VerificationKnown != tc.wantKnown || !equalPending(status.PendingVerification, tc.wantPending) {
+				t.Fatalf("readback known=%t pending=%+v, want known=%t pending=%+v", status.VerificationKnown, status.PendingVerification, tc.wantKnown, tc.wantPending)
+			}
+		})
 	}
 }
 
@@ -482,6 +531,18 @@ func pendingIDs(pending []ports.ResponsePendingVerification) []shared.ID {
 }
 
 func equalIDs(a, b []shared.ID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func equalPending(a, b []ports.ResponsePendingVerification) bool {
 	if len(a) != len(b) {
 		return false
 	}
