@@ -197,7 +197,7 @@ func (a *Acquirer) Acquire(ctx context.Context, req ports.AcquireRequest) (*port
 	case ports.TargetArchive:
 		return acquireArchive(req.Value, a.maxWorkspaceBytes)
 	case ports.TargetImage:
-		return a.acquireImage(ctx, req.Value)
+		return a.acquireImage(ctx, req.Value, req.Platform, req.ImagePin)
 	default:
 		return nil, fmt.Errorf("%w: unknown target kind %q", shared.ErrValidation, req.Kind)
 	}
@@ -844,9 +844,182 @@ func gitHost(rawURL string) (string, error) {
 // treat the ref as a flag-like token.
 var imageRefRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`)
 
-// registryPlatform pins the pulled image to one architecture; a multi-arch index resolves to
-// this manifest and single-arch images ignore it.
-var registryPlatform = v1.Platform{OS: "linux", Architecture: "amd64"}
+// remoteImageTarget is a validated registry reference with the egress-pinned transport that every
+// request for it must go through.
+type remoteImageTarget struct {
+	parsed    name.Reference
+	transport *boundedRoundTripper
+	maxBytes  int64
+}
+
+// openRemoteImage validates a registry reference and builds its egress-pinned, byte-bounded
+// transport. The caller must call closeIdleConnections on the transport when the pull returns.
+func (a *Acquirer) openRemoteImage(ref string) (remoteImageTarget, error) {
+	if err := validateImageRef(ref); err != nil {
+		return remoteImageTarget{}, err
+	}
+	// Sandbox posture UNCHANGED: a sandboxed acquirer without egress scoping still fail-closes
+	// a remote pull (production wires WithSandbox(sb,false)). Only an unsandboxed or explicitly
+	// egress-scoped acquirer proceeds; the pull then runs in-process with the egress-pinned
+	// transport below.
+	if a.sandbox != nil && !a.egressScoped {
+		return remoteImageTarget{}, fmt.Errorf("%w: remote image acquisition requires authoritative signed execution grants", shared.ErrValidation)
+	}
+	parsed, err := name.ParseReference(ref)
+	if err != nil {
+		// Do NOT echo ref or the parse error: a ref such as user:pass@host passes imageRefRE, and
+		// redactCreds only catches the scheme://user@ form, so echoing it could leak a credential.
+		return remoteImageTarget{}, fmt.Errorf("%w: invalid image reference", shared.ErrValidation)
+	}
+	regHosts := registryHosts(ref)
+	for _, h := range regHosts {
+		if herr := a.rejectInternalHost(h); herr != nil {
+			return remoteImageTarget{}, herr
+		}
+	}
+	maxBytes := a.maxWorkspaceBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxWorkspaceBytes
+	}
+	// The transport is per-pull, so its idle keep-alive connections (and their goroutines/FDs) are
+	// closed when the pull returns rather than lingering IdleConnTimeout past every pull.
+	return remoteImageTarget{parsed: parsed, transport: registryTransport(regHosts, a.refuseIP, maxBytes), maxBytes: maxBytes}, nil
+}
+
+// resolvedImage is the single-platform image a pull selected, plus what the reference pointed at.
+type resolvedImage struct {
+	img v1.Image
+	// indexDigest is the digest of the image index the reference resolved to, empty for a reference
+	// that names a single-platform manifest.
+	indexDigest string
+	// unscanned lists the other runnable platforms of that index, os/arch[/variant].
+	unscanned []string
+}
+
+// resolveRemoteImage fetches the reference's descriptor and selects one platform image. An index
+// is resolved to the entry for want; an explicitly requested platform the index does not carry is an
+// error naming the platforms it does carry. A single-platform manifest is checked against an
+// explicitly requested platform so a mismatched image is refused rather than scanned under the
+// wrong label.
+//
+// A pin replaces the reference's tag with the pinned digest, so the registry serves exactly what an
+// earlier lookup saw or the pull fails; ggcr checks the fetched manifest against a digest reference.
+// A pinned manifest selects the index entry by digest instead of by platform.
+func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.Platform, explicit bool, pin ports.ImagePin) (resolvedImage, error) {
+	fetch := target.parsed
+	if pin.Digest != "" {
+		fetch = target.parsed.Context().Digest(pin.Digest)
+	}
+	desc, err := remote.Get(fetch, remote.WithContext(ctx), remote.WithTransport(target.transport))
+	if err != nil {
+		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	if !desc.MediaType.IsIndex() && pin.Manifest != "" {
+		return resolvedImage{}, fmt.Errorf("%w: the pinned image %s is not an index, so it has no entry %s", shared.ErrValidation, desc.Digest, pin.Manifest)
+	}
+	if !desc.MediaType.IsIndex() {
+		img, err := desc.Image()
+		if err != nil {
+			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+		}
+		if explicit {
+			cfg, err := img.ConfigFile()
+			if err != nil {
+				return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+			}
+			if !configMatchesPlatform(cfg, want) {
+				return resolvedImage{}, fmt.Errorf("%w: image is %s, not the requested %s", shared.ErrValidation, platformString(v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}), platformString(want))
+			}
+		}
+		return resolvedImage{img: img}, nil
+	}
+	idx, err := desc.ImageIndex()
+	if err != nil {
+		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	manifest, err := idx.IndexManifest()
+	if err != nil {
+		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	runnable := runnableManifests(manifest.Manifests)
+	if pin.Manifest != "" {
+		chosen, ok := entryByDigest(runnable, pin.Manifest)
+		if !ok {
+			return resolvedImage{}, fmt.Errorf("%w: image index %s has no runnable entry %s", shared.ErrValidation, desc.Digest, pin.Manifest)
+		}
+		if explicit && !platformSatisfies(*chosen.Platform, want) {
+			return resolvedImage{}, fmt.Errorf("%w: index entry %s is %s, not the requested %s", shared.ErrValidation, pin.Manifest, platformString(*chosen.Platform), platformString(want))
+		}
+		img, err := idx.Image(chosen.Digest)
+		if err != nil {
+			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+		}
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
+	}
+	chosen, ok := selectPlatform(runnable, want)
+	if !ok && !explicit && len(runnable) == 1 {
+		// No platform was requested and the index carries exactly one runnable image (an arm64-only
+		// tag, say): there is nothing to choose between, so scan it rather than refuse it.
+		chosen, ok = runnable[0], true
+	}
+	if !ok {
+		available := platformStrings(runnable, v1.Hash{})
+		if len(available) == 0 {
+			return resolvedImage{}, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+		}
+		return resolvedImage{}, fmt.Errorf("%w: image index has no %s image; it lists %s", shared.ErrValidation, platformString(want), strings.Join(available, ", "))
+	}
+	img, err := idx.Image(chosen.Digest)
+	if err != nil {
+		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
+}
+
+// ImagePlatforms resolves a registry image reference once, through the same validation and
+// egress-pinned transport a pull uses, and returns the digest it resolved to with, for an index, every
+// runnable entry by manifest digest in index order. A caller that pulls each entry passes the set's
+// digest and the entry's digest as a ports.ImagePin, so every pull reads the same index even if the
+// tag moves mid-run. A local image archive returns the zero set: there is one image and no registry.
+// Only the index manifest is fetched; no layer is downloaded.
+func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (ImagePlatformSet, error) {
+	ref = strings.TrimSpace(ref)
+	if isLocalImageArchive(ref) {
+		return ImagePlatformSet{}, nil
+	}
+	target, err := a.openRemoteImage(ref)
+	if err != nil {
+		return ImagePlatformSet{}, err
+	}
+	defer target.transport.closeIdleConnections()
+	desc, err := remote.Get(target.parsed, remote.WithContext(ctx), remote.WithTransport(target.transport))
+	if err != nil {
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	set := ImagePlatformSet{Digest: desc.Digest.String()}
+	if !desc.MediaType.IsIndex() {
+		return set, nil
+	}
+	set.IsIndex = true
+	idx, err := desc.ImageIndex()
+	if err != nil {
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	manifest, err := idx.IndexManifest()
+	if err != nil {
+		return ImagePlatformSet{}, fmt.Errorf("image index lookup failed: %s", truncate(redactCreds(err.Error()), 400))
+	}
+	runnable := runnableManifests(manifest.Manifests)
+	switch {
+	case len(runnable) == 0:
+		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+	case len(runnable) > maxListedPlatforms:
+		// One scan per platform; an index this wide is not a real multi-arch image.
+		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists %d runnable platforms, more than the %d one run scans", shared.ErrValidation, len(runnable), maxListedPlatforms)
+	}
+	set.Entries = platformEntries(runnable)
+	return set, nil
+}
 
 // acquireImage pulls a container image into an OCI layout for SCA: a DAEMONLESS,
 // IN-PROCESS pull (go-containerregistry as a library – never `docker run`, never an external
@@ -854,12 +1027,26 @@ var registryPlatform = v1.Platform{OS: "linux", Architecture: "amd64"}
 // allow-list transport (registryHosts + loopback/link-local/metadata rejection) rather than a
 // sandbox netns, and the on-disk layout is bounded by the workspace cap. syft auto-detects the
 // layout (oci-dir scan).
-func (a *Acquirer) acquireImage(ctx context.Context, ref string) (*ports.Workspace, error) {
+//
+// platform is os/arch[/variant]; empty selects linux/amd64. When the reference is a multi-platform
+// index, the pulled image records the index digest and the runnable platforms that were not pulled,
+// so a single-platform scan never reads as coverage of the whole index.
+func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string, pin ports.ImagePin) (*ports.Workspace, error) {
 	ref = strings.TrimSpace(ref)
+	want, explicit, err := ParseImagePlatform(platform)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateImagePin(pin); err != nil {
+		return nil, err
+	}
 	// Airgapped path: a local `docker save` tarball (offline delivery, e.g. an SFTP bundle)
 	// is loaded in-process into an OCI layout — no registry. A bare registry reference has no
 	// archive suffix / is not a file on disk, so this never intercepts one.
 	if isLocalImageArchive(ref) {
+		if pin != (ports.ImagePin{}) {
+			return nil, fmt.Errorf("%w: an image pin applies to a registry reference, not a local archive", shared.ErrValidation)
+		}
 		// A tarball on the server's disk is a local target like any other: under a floor it must be
 		// an absolute path below an allowed root. Without this a relative ref such as
 		// "data/../../srv/bundles/app.tar" passes the image-reference syntax and reads any archive
@@ -869,34 +1056,21 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref string) (*ports.Workspa
 				return nil, err
 			}
 		}
-		return a.acquireImageArchive(ctx, ref)
+		ws, err := a.acquireImageArchive(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		if explicit && (ws.Image == nil || !imageInfoMatchesPlatform(ws.Image.OS, ws.Image.Architecture, ws.Image.Variant, want)) {
+			_ = ws.Cleanup()
+			return nil, fmt.Errorf("%w: image archive does not hold a %s image", shared.ErrValidation, platformString(want))
+		}
+		return ws, nil
 	}
-	if err := validateImageRef(ref); err != nil {
+	target, err := a.openRemoteImage(ref)
+	if err != nil {
 		return nil, err
 	}
-	// Sandbox posture UNCHANGED: a sandboxed acquirer without egress scoping still fail-closes
-	// a remote pull (production wires WithSandbox(sb,false)). Only an unsandboxed or explicitly
-	// egress-scoped acquirer proceeds; the pull then runs in-process with the egress-pinned
-	// transport below.
-	if a.sandbox != nil && !a.egressScoped {
-		return nil, fmt.Errorf("%w: remote image acquisition requires authoritative signed execution grants", shared.ErrValidation)
-	}
-	parsed, err := name.ParseReference(ref)
-	if err != nil {
-		// Do NOT echo ref or the parse error: a ref such as user:pass@host passes imageRefRE, and
-		// redactCreds only catches the scheme://user@ form, so echoing it could leak a credential.
-		return nil, fmt.Errorf("%w: invalid image reference", shared.ErrValidation)
-	}
-	regHosts := registryHosts(ref)
-	for _, h := range regHosts {
-		if herr := a.rejectInternalHost(h); herr != nil {
-			return nil, herr
-		}
-	}
-	maxBytes := a.maxWorkspaceBytes
-	if maxBytes <= 0 {
-		maxBytes = MaxWorkspaceBytes
-	}
+	defer target.transport.closeIdleConnections()
 
 	dir, err := os.MkdirTemp("", "synapse-ws-*")
 	if err != nil {
@@ -905,26 +1079,19 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref string) (*ports.Workspa
 	cleanup := func() error { return os.RemoveAll(dir) }
 	layoutDir := filepath.Join(dir, "image") // the OCI layout syft scans as oci-dir
 
-	// remote.Image fetches the manifest through the egress-pinned transport; the blobs are
-	// downloaded lazily and written by layout.AppendImage below. The transport is per-pull, so its
-	// idle keep-alive connections (and their goroutines/FDs) are closed when the pull returns
-	// rather than lingering IdleConnTimeout past every pull.
-	transport := registryTransport(regHosts, a.refuseIP, maxBytes)
-	defer transport.closeIdleConnections()
-	img, err := remote.Image(parsed,
-		remote.WithContext(ctx),
-		remote.WithPlatform(registryPlatform),
-		remote.WithTransport(transport),
-	)
+	// The descriptor and the selected manifest are fetched through the egress-pinned transport; the
+	// blobs are downloaded lazily and written by layout.AppendImage below.
+	resolved, err := resolveRemoteImage(ctx, target, want, explicit, pin)
 	if err != nil {
 		_ = cleanup()
-		return nil, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+		return nil, err
 	}
+	img := resolved.img
 	// Bomb front door: reject before writing any blob when the manifest HONESTLY declares more
 	// compressed bytes than the workspace cap. A manifest that LIES (under-declares layer sizes)
 	// is caught by the transport's shared pull-wide byte budget, and extractOCIRootFS bounds the
 	// DECOMPRESSED tree separately below.
-	if err := checkImageManifestSize(img, maxBytes); err != nil {
+	if err := checkImageManifestSize(img, target.maxBytes); err != nil {
 		_ = cleanup()
 		return nil, err
 	}
@@ -942,6 +1109,10 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref string) (*ports.Workspa
 	// image metadata (layer stack + build history) from the OCI config for layer attribution
 	// (Epic D) – best-effort: nil if the config is unreadable, never fails the acquisition.
 	ws := &ports.Workspace{Dir: layoutDir, Image: readImageInfo(layoutDir, ref), Cleanup: cleanup}
+	if ws.Image != nil && resolved.indexDigest != "" {
+		ws.Image.IndexDigest = resolved.indexDigest
+		ws.Image.UnscannedPlatforms = resolved.unscanned
+	}
 	// Optionally assemble the layers into a walkable root filesystem (owned OS-package cataloging reads it).
 	// BEST-EFFORT: the rootfs is supplementary – syft still scans the OCI layout in Dir regardless – and the
 	// extractor is fail-closed, so a failure (a hostile layer the hardening refused, an unsupported
@@ -957,6 +1128,15 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref string) (*ports.Workspa
 		}
 	}
 	return ws, nil
+}
+
+// imageInfoMatchesPlatform reports whether a recorded os/arch/variant satisfies want (a requested
+// variant must match; without one any variant of the architecture does).
+func imageInfoMatchesPlatform(osName, arch, variant string, want v1.Platform) bool {
+	if osName != want.OS || arch != want.Architecture {
+		return false
+	}
+	return want.Variant == "" || variant == want.Variant
 }
 
 // maxImageLayers caps the number of layers a pulled image may declare. layout.AppendImage writes

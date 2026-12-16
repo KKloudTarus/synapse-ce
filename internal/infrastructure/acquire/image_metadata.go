@@ -34,6 +34,7 @@ func readImageInfo(layoutDir, ref string) *sbom.ImageInfo {
 		Digest:       manifest.selfDigest, // the manifest digest (what `docker images --digests` shows)
 		OS:           cfg.OS,
 		Architecture: cfg.Architecture,
+		Variant:      cfg.Variant,
 		Layers:       buildLayers(cfg),
 		User:         strings.TrimSpace(cfg.Config.User),
 		Env:          imageconfig.RedactEnv(cfg.Config.Env),
@@ -100,6 +101,7 @@ type ociManifest struct {
 
 type ociConfig struct {
 	Architecture string `json:"architecture"`
+	Variant      string `json:"variant"`
 	OS           string `json:"os"`
 	Config       struct {
 		User string   `json:"User"`
