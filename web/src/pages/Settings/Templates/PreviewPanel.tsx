@@ -1,10 +1,11 @@
 import { Eye, RefreshCw01 } from '@untitledui/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Markdown } from '../../../components/synapse/Markdown'
 import { SeverityBadge } from '../../../components/synapse/SeverityBadge'
-import { Button, Card, EmptyState, ErrorState, Field, Select, Spinner } from '../../../components/ui'
-import { api, ApiError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplatePreview, type NotificationTemplatePreviewEvent } from '../../../lib/api'
-import { errorMessage, eventLabel, isForbidden } from './shared'
+import { Button, Card, ErrorState, Field, Select, Spinner } from '../../../components/ui'
+import { api, ApiError, templateValidationError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplatePreview, type NotificationTemplatePreviewEvent } from '../../../lib/api'
+import { FAMILY_LABEL, FIELD_LABEL, SELECT_WIDTH, errorMessage, eventLabel, isForbidden } from './shared'
 
 const PREVIEW_DEBOUNCE_MS = 350
 const FIXTURE_VALUE = '__fixture__'
@@ -25,6 +26,8 @@ const CHANNEL_FAMILY: Partial<Record<NotificationChannel['type'], NotificationTe
 }
 
 function errorCopy(error: unknown): string {
+  const validation = templateValidationError(error)
+  if (validation?.code === 'unknown_variable' && validation.field) return `Check the variables in ${FIELD_LABEL[validation.field] ?? validation.field}.`
   if (isForbidden(error)) return 'You do not have permission to preview this message or the selected event.'
   if (error instanceof ApiError && error.status === 429) return 'Preview requests are temporarily rate limited. Wait a moment and try again.'
   return errorMessage(error)
@@ -64,6 +67,7 @@ export function PreviewPanel({
 }) {
   const [channels, setChannels] = useState<NotificationChannel[] | undefined>()
   const [channelsError, setChannelsError] = useState<string | null>(null)
+  const [channelRequest, setChannelRequest] = useState(0)
   const [channelID, setChannelID] = useState('')
   const [sampleEventType, setSampleEventType] = useState(() => templateEventType === '*' ? catalog[0]?.type ?? '' : templateEventType)
   const [events, setEvents] = useState<NotificationTemplatePreviewEvent[] | undefined>()
@@ -104,7 +108,7 @@ export function PreviewPanel({
     return () => {
       live = false
     }
-  }, [])
+  }, [channelRequest])
 
   useEffect(() => {
     if (!channelsForFamily.some((channel) => channel.id === channelID)) setChannelID(channelsForFamily[0]?.id ?? '')
@@ -142,6 +146,7 @@ export function PreviewPanel({
 
   useEffect(() => {
     const requestID = ++requestGeneration.current
+    setTestNotice(null)
     setPreview(null)
     setPreviewError(null)
     if (!channelID || !sampleEventType) {
@@ -183,6 +188,7 @@ export function PreviewPanel({
 
   async function sendFixtureTest() {
     if (!channelID || !sampleEventType || sendingTest) return
+    const requestID = requestGeneration.current
     setSendingTest(true)
     setTestNotice(null)
     try {
@@ -192,8 +198,9 @@ export function PreviewPanel({
         template_id: templateId,
         fields,
       })
-      setTestNotice(`Fixture test queued (${result.delivery_id}).`)
+      if (requestID === requestGeneration.current) setTestNotice(`Fixture test queued (${result.delivery_id}).`)
     } catch (error) {
+      if (requestID !== requestGeneration.current) return
       setTestNotice(error instanceof ApiError && (error.status === 429 || error.status === 503)
         ? 'Test sends are temporarily rate limited. Wait a moment and try again.'
         : `Could not queue fixture test: ${errorCopy(error)}`)
@@ -204,6 +211,7 @@ export function PreviewPanel({
 
   return (
     <Card
+      bodyClass="max-sm:p-4"
       title={<span className="inline-flex items-center gap-2"><Eye className="size-4" /> Live preview</span>}
       actions={
         channelID && sampleEventType ? (
@@ -213,28 +221,39 @@ export function PreviewPanel({
         ) : undefined
       }
     >
-      {channels === undefined ? (
+      {family === 'ticket' ? (
+        <p className="text-sm text-secondary">Live preview is unavailable for ticket templates. You can still save a draft and compare versions.</p>
+      ) : channels === undefined ? (
         <Spinner label="Loading channels…" className="py-4" />
       ) : channelsError ? (
-        <ErrorState message={`Could not load channels: ${channelsError}`} />
+        <div className="space-y-3">
+          <ErrorState message={`Could not load channels: ${channelsError}`} />
+          <Button variant="secondary" onClick={() => setChannelRequest((v) => v + 1)}>Retry channels</Button>
+        </div>
       ) : channelOptions.length === 0 ? (
-        <EmptyState icon={Eye} title="No enabled channel for this template" hint="Create or enable a channel in this family to preview the current draft." />
+        <div className="space-y-2 text-sm text-secondary">
+          <p>Enable a channel in the {FAMILY_LABEL[family]} family to preview this draft. You can still save it.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link className="inline-flex min-h-10 items-center font-semibold text-brand-secondary hover:underline" to="/settings/alerting?section=channels" target="_blank" rel="noopener noreferrer" title="Open in a new tab">Manage channels</Link>
+            <Button variant="ghost" onClick={() => setChannelRequest((v) => v + 1)}>Refresh channels</Button>
+          </div>
+        </div>
       ) : previewEventTypes.length === 0 ? (
-        <EmptyState icon={Eye} title="No event sample is available" hint="The event catalog is loading or does not include an event this template can render." />
+        <p className="text-sm text-secondary">No matching event sample is available in the event catalog.</p>
       ) : !channelID || !sampleEventType ? (
         <Spinner label="Preparing preview controls…" className="py-4" />
       ) : (
-        <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
+        <div className="@container space-y-4">
+          <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
             <Field label="Channel" htmlFor="template-preview-channel">
-              <Select id="template-preview-channel" ariaLabel="Preview channel" className="w-full min-w-0 [&>span:first-child]:truncate" value={channelID} onValueChange={setChannelID} options={channelOptions} />
+              <Select id="template-preview-channel" ariaLabel="Preview channel" className={SELECT_WIDTH} value={channelID} onValueChange={setChannelID} options={channelOptions} />
             </Field>
             <Field label="Event" htmlFor="template-preview-event">
-              <Select id="template-preview-event" ariaLabel="Preview event" value={sampleEventType} onValueChange={setSampleEventType} options={sampleOptions} />
+              <Select id="template-preview-event" className={SELECT_WIDTH} ariaLabel="Preview event" value={sampleEventType} onValueChange={setSampleEventType} options={sampleOptions} />
             </Field>
           </div>
           <Field label="Sample" htmlFor="template-preview-sample" hint="Fixtures never expose tenant event data. Recent events require view permission.">
-            <Select id="template-preview-sample" ariaLabel="Preview sample" ariaDescribedBy="template-preview-sample-hint" value={eventID} onValueChange={setEventID} options={storedEventOptions} disabled={events === undefined} />
+            <Select id="template-preview-sample" className={SELECT_WIDTH} ariaLabel="Preview sample" ariaDescribedBy="template-preview-sample-hint" value={eventID} onValueChange={setEventID} options={storedEventOptions} disabled={events === undefined} />
           </Field>
           {eventsError && <p className="text-sm text-warning-primary">Recent events are unavailable: {eventsError}. You can still preview the published fixture.</p>}
           {loadingPreview && <Spinner label="Rendering the current draft…" className="py-4" />}
@@ -265,13 +284,29 @@ function PreviewNotice({ title, detail }: { title: string; detail: string }) {
 }
 
 function RenderedPreview({ preview }: { preview: NotificationTemplatePreview }) {
+  const [expanded, setExpanded] = useState(false)
+  const frameID = useId()
   const emailHTML = preview.channel.family === 'email' ? preview.formatted?.html_body : undefined
   if (emailHTML) {
     return (
-      <div className="space-y-2" aria-label="Email preview">
-        {preview.formatted?.subject && <p className="font-semibold text-primary">{preview.formatted.subject}</p>}
-        <iframe title="Email preview" sandbox="" srcDoc={emailDocument(emailHTML)} className="block h-36 w-full rounded-lg border border-secondary bg-white" />
-      </div>
+      <section className="space-y-2 wrap-anywhere" aria-label="Email preview">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 text-xs text-secondary">{preview.channel.name} · Light email background</p>
+          <Button type="button" variant="secondary" aria-controls={frameID} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? 'Collapse email' : 'Expand email'}
+          </Button>
+        </div>
+        {preview.formatted?.subject && <p className="whitespace-pre-wrap font-semibold text-primary">{preview.formatted.subject}</p>}
+        <iframe
+          id={frameID}
+          title="Email preview"
+          tabIndex={0}
+          sandbox=""
+          srcDoc={emailDocument(emailHTML)}
+          className={`block w-full rounded-lg border border-secondary bg-white focus-visible:outline-2 focus-visible:outline-brand ${expanded ? 'h-[75dvh]' : 'h-80 max-h-[50dvh]'}`}
+        />
+        {preview.class && <p className="text-xs text-tertiary">Effective data class: {preview.class}</p>}
+      </section>
     )
   }
   if (preview.webhook) {
@@ -289,11 +324,11 @@ function RenderedPreview({ preview }: { preview: NotificationTemplatePreview }) 
   const knownSeverity = severity === 'critical' || severity === 'high' || severity === 'medium' || severity === 'low' || severity === 'info' ? severity : undefined
   const chat = preview.channel.family === 'chat'
   return (
-    <div className="space-y-3 rounded-lg border border-secondary bg-secondary p-4" aria-label="Rendered message preview">
+    <div className="space-y-3 rounded-lg border border-secondary bg-secondary p-4 wrap-anywhere [&_pre]:whitespace-pre-wrap" aria-label="Rendered message preview">
       {chat ? (
         <>
           <div className="flex flex-wrap items-start justify-between gap-2">
-            {message?.fields.title && <div role="heading" aria-level={3}><Markdown className="font-semibold text-primary">{message.fields.title}</Markdown></div>}
+            {message?.fields.title && <div role="heading" aria-level={3} className="min-w-0"><Markdown className="font-semibold text-primary">{message.fields.title}</Markdown></div>}
             {knownSeverity && <span aria-label={`Severity: ${knownSeverity}`}><SeverityBadge severity={knownSeverity} size="sm" /></span>}
           </div>
           {message?.fields.body && <Markdown className="text-sm text-primary">{message.fields.body}</Markdown>}

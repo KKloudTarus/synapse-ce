@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplatePreview } from '../../../lib/api'
 import { PREVIEW_DEBOUNCE_MS, PreviewPanel } from './PreviewPanel'
@@ -56,6 +57,55 @@ afterEach(() => {
 })
 
 describe('PreviewPanel', () => {
+  it('does not direct ticket template authors to set up an unsupported channel', async () => {
+    render(<MemoryRouter><PreviewPanel templateEventType="incident.created" family="ticket" fields={{ summary: 'Ticket' }} catalog={CATALOG} /></MemoryRouter>)
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText(/Live preview is unavailable for ticket templates/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Manage channels' })).not.toBeInTheDocument()
+    expect(api.previewNotificationTemplate).not.toHaveBeenCalled()
+  })
+
+  it('explains an invalid variable without repeating a wildcard validation event', async () => {
+    vi.mocked(api.previewNotificationTemplate).mockRejectedValueOnce(new ApiError(400, 'unknown_variable at approval.decided', {
+      field: 'subject', code: 'unknown_variable', event_type: 'approval.decided', error: 'unknown_variable at approval.decided',
+    }))
+    await renderPreview()
+    await settlePreview()
+    expect(screen.getByText(/Check the variables in Subject/)).toBeInTheDocument()
+    expect(screen.queryByText(/approval.decided/)).not.toBeInTheDocument()
+  })
+
+  it('offers channel setup when no enabled channel is available and retries channel errors', async () => {
+    vi.mocked(api.listNotificationChannels).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+    render(<MemoryRouter><PreviewPanel templateEventType="incident.created" family="email" fields={{ body: 'Draft' }} catalog={CATALOG} /></MemoryRouter>)
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry channels' }))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('link', { name: 'Manage channels' })).toHaveAttribute('href', '/settings/alerting?section=channels')
+    expect(api.previewNotificationTemplate).not.toHaveBeenCalled()
+  })
+
+  it('expands long international email without losing the subject, channel or sandbox', async () => {
+    const body = '<p>Thông báo 📣<br>Review now</p>'.repeat(60)
+    vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
+      formatted: { content_type: 'text/html', body: '', html_body: body, subject: 'Tin nhắn mới 📬' },
+    }))
+    await renderPreview()
+    await settlePreview()
+    const expand = screen.getByRole('button', { name: 'Expand email' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(expand)
+    expect(screen.getByRole('button', { name: 'Collapse email' })).toHaveAttribute('aria-expanded', 'true')
+    const region = screen.getByRole('region', { name: 'Email preview' })
+    expect(region).toHaveTextContent('Security mail')
+    expect(region).toHaveTextContent('Tin nhắn mới 📬')
+    const frame = within(region).getByTitle('Email preview')
+    expect(frame).toHaveAttribute('sandbox', '')
+    expect(frame).toHaveAttribute('tabindex', '0')
+    expect(frame.getAttribute('srcdoc')).toContain(body)
+    expect(api.previewNotificationTemplate).toHaveBeenCalledTimes(1)
+  })
+
   it('renders the current draft from the safe fixture by default', async () => {
     await renderPreview()
     await settlePreview()
@@ -63,6 +113,24 @@ describe('PreviewPanel', () => {
       channel_id: 'email-1', event_type: 'incident.created', event_id: undefined, template_id: 'template-1', fields: { subject: 'Incident', body: 'Preview body' },
     })
     expect(screen.getByText('Preview body')).toBeInTheDocument()
+  })
+
+  it('preserves long multilingual chat, line breaks and data-class context', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'chat-1', type: 'slack' }])
+    const long = 'Cảnh báo 🚨\nReview ' + 'a'.repeat(500)
+    vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
+      channel: { id: 'chat-1', name: 'SOC chat', type: 'slack', family: 'chat' },
+      message: { template_ref: 'draft:example', fields: { title: 'Kiểm tra', body: long } },
+      class: 'signal',
+    }))
+    render(<PreviewPanel templateEventType="incident.created" family="chat" fields={{ body: long }} catalog={CATALOG} />)
+    await act(async () => { await Promise.resolve() })
+    await settlePreview()
+    const message = screen.getByLabelText('Rendered message preview')
+    expect(message).toHaveTextContent('Cảnh báo 🚨')
+    expect(message).toHaveTextContent('a'.repeat(500))
+    expect(message.querySelector('br')).toBeInTheDocument()
+    expect(message).toHaveTextContent('Effective data class: signal')
   })
 
   it('does not inject hostile rendered text into the page', async () => {

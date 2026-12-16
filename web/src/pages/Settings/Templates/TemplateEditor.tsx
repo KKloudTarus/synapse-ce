@@ -1,6 +1,6 @@
 import { ArrowLeft, BellRinging01, CheckCircle, FileCode02, RefreshCw01, Archive } from '@untitledui/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom'
 import { TextArea } from '../../../components/base/textarea/textarea'
 import { Button, Card, EmptyState, ErrorState, Field, InfoNote, Input, Select, Spinner } from '../../../components/ui'
 import {
@@ -16,6 +16,7 @@ import {
   type NotificationTemplateDetail,
   type NotificationTemplateFamily,
   type NotificationTemplateLocale,
+  type NotificationTemplateValidationError,
   type NotificationTemplateVersion,
 } from '../../../lib/api'
 import type { TemplateCloneState } from './TemplateLibrary'
@@ -29,15 +30,18 @@ import {
   FIELD_LABEL,
   LOCALE_LABEL,
   PermissionDenied,
+  SELECT_WIDTH,
   StatusBadge,
   errorMessage,
   eventLabel,
   isForbidden,
+  renderingVersion,
   templateVariables,
   useTemplateAccess,
+  versionSummary,
 } from './shared'
 
-type FieldErrors = Record<string, string>
+type FieldErrors = Record<string, string | NotificationTemplateValidationError>
 
 interface EditorLocationState extends Partial<TemplateCloneState> {
   notice?: string
@@ -85,20 +89,45 @@ export function formatValidation(error: { error: string; code?: string; line?: n
   return prefix ? `${prefix}: ${error.error}` : error.error
 }
 
+function fieldMessage(error: string | NotificationTemplateValidationError, eventType: string) {
+  if (typeof error === 'string') return error
+  const location = [error.line && `Line ${error.line}`, error.path].filter(Boolean).join(' · ')
+  let message: string
+  switch (error.code) {
+    case 'unknown_variable':
+      message = eventType === ANY_EVENT
+        ? 'This variable is unavailable for some events. Use a shared variable or plain text.'
+        : 'This variable is unavailable for this event. Choose one from Variables.'
+      break
+    case 'source_too_large':
+      message = 'Shorten this field to 16 KiB or less in UTF-8.'
+      break
+    case 'parse_error':
+      message = 'Check the template syntax and close any unfinished expressions.'
+      break
+    default:
+      return error.error
+  }
+  return location ? `${location} · ${message}` : message
+}
+
 function Editor({ id }: { id: string | undefined }) {
   const creating = id === undefined
   const navigate = useNavigate()
   const location = useLocation()
+  const navigation = useNavigationType()
   const locationState = (location.state ?? null) as EditorLocationState | null
   const clone = creating ? locationState?.clone : undefined
 
   const [catalog, setCatalog] = useState<NotificationEventSpec[] | undefined>(undefined)
   const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [catalogRequest, setCatalogRequest] = useState(0)
   const [detail, setDetail] = useState<NotificationTemplateDetail | undefined>(undefined)
   const [versions, setVersions] = useState<NotificationTemplateVersion[]>([])
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState(false)
   const [loadError, setLoadError] = useState<{ message: string; status: number } | null>(null)
   const [forbidden, setForbidden] = useState(false)
   const [generation, setGeneration] = useState(0)
@@ -111,15 +140,21 @@ function Editor({ id }: { id: string | undefined }) {
   const [fields, setFields] = useState<Record<string, string>>(() => familyFields(initialFamily, clone?.fields))
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(locationState?.notice ?? (clone ? 'Cloned from the built-in default. Save to create your draft.' : null))
+  // History retains location state across reloads. Only announce creation on the redirect from Save.
+  const [notice, setNotice] = useState<string | null>(
+    clone ? 'Cloned from the built-in default. Save to create your draft.' : navigation === 'REPLACE' ? locationState?.notice ?? null : null,
+  )
   const [busy, setBusy] = useState<string | null>(null)
 
   const fieldRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
-  const lastFocused = useRef<string | null>(null)
+  const invalidField = useRef<string | undefined>(undefined)
+  const [focusedField, setFocusedField] = useState<string | null>(null)
   const historyGeneration = useRef(0)
 
   useEffect(() => {
     let live = true
+    setCatalogError(null)
+    setCatalog(undefined)
     api.listNotificationEventTypes().then(
       (items) => live && setCatalog(items),
       (caught) => {
@@ -131,7 +166,7 @@ function Editor({ id }: { id: string | undefined }) {
     return () => {
       live = false
     }
-  }, [])
+  }, [catalogRequest])
 
   /** Loads the template and its versions. `keepText` leaves the text being edited alone (a 409). */
   const load = useCallback(
@@ -142,6 +177,7 @@ function Editor({ id }: { id: string | undefined }) {
         setDetail(loaded)
         showVersions(history)
         setLoadError(null)
+        if (keepText) setFormError(STALE_MESSAGE)
         if (!keepText) {
           setName(loaded.name)
           setEventType(loaded.event_type)
@@ -167,6 +203,7 @@ function Editor({ id }: { id: string | undefined }) {
    * answers instead of being appended to the new one.
    */
   function showVersions(page: NotificationTemplateVersion[]) {
+    setHistoryError(false)
     historyGeneration.current += 1
     setVersions(page)
     setHasOlder(page.length === TEMPLATE_VERSION_PAGE)
@@ -175,10 +212,13 @@ function Editor({ id }: { id: string | undefined }) {
   }
 
   async function refreshVersions(templateId: string) {
+    const generation = ++historyGeneration.current
+    setLoadingOlder(false)
     try {
-      showVersions(await api.listNotificationTemplateVersions(templateId))
+      const page = await api.listNotificationTemplateVersions(templateId)
+      if (generation === historyGeneration.current) showVersions(page)
     } catch {
-      // The mutation succeeded; the history stays as it was until the next load.
+      if (generation === historyGeneration.current) setHistoryError(true)
     }
   }
 
@@ -201,8 +241,22 @@ function Editor({ id }: { id: string | undefined }) {
 
   const variables = useMemo(() => templateVariables(catalog ?? [], eventType), [catalog, eventType])
   const fieldNames = TEMPLATE_FAMILY_FIELDS[family]
+  const insertionField = focusedField && fieldNames.includes(focusedField) ? focusedField : fieldNames[0]
   const savedFields = detail ? familyFields(detail.family, detail.latest?.fields) : undefined
   const dirty = creating || !detail || name.trim() !== detail.name || fieldNames.some((field) => (fields[field] ?? '') !== (savedFields?.[field] ?? ''))
+
+  function showErrors(errors: FieldErrors) {
+    invalidField.current = Object.keys(errors)[0]
+    setFieldErrors(errors)
+  }
+
+  // Focus after React has attached the error description to the input.
+  useEffect(() => {
+    const first = invalidField.current
+    invalidField.current = undefined
+    if (first === 'name') document.getElementById('template-name')?.focus()
+    else if (first) fieldRefs.current[first]?.focus()
+  }, [fieldErrors])
 
   if (forbidden) return <PermissionDenied />
   if (!creating && loadError && !detail) {
@@ -230,6 +284,7 @@ function Editor({ id }: { id: string | undefined }) {
 
   function changeFamily(next: NotificationTemplateFamily) {
     setFamily(next)
+    setFocusedField(null)
     setFields((current) => familyFields(next, current))
     setFieldErrors({})
   }
@@ -245,11 +300,11 @@ function Editor({ id }: { id: string | undefined }) {
   }
 
   function insertVariable(token: string) {
-    const target = lastFocused.current && fieldNames.includes(lastFocused.current) ? lastFocused.current : fieldNames[0]
+    const target = insertionField
     const element = fieldRefs.current[target]
     const current = fields[target] ?? ''
     // Before any field was focused the cursor position means nothing, so the token goes at the end.
-    const focused = lastFocused.current === target && element
+    const focused = focusedField === target && element
     const start = focused ? element.selectionStart ?? current.length : current.length
     const end = focused ? element.selectionEnd ?? start : start
     const next = current.slice(0, start) + token + current.slice(end)
@@ -265,12 +320,13 @@ function Editor({ id }: { id: string | undefined }) {
     const errors: FieldErrors = {}
     if (name.trim() === '') errors.name = 'Enter a name.'
     for (const field of fieldNames) {
-      if (byteLength(fields[field] ?? '') > TEMPLATE_FIELD_MAX_BYTES) errors[field] = `At most ${TEMPLATE_FIELD_MAX_BYTES / 1024} KiB.`
+      if (byteLength(fields[field] ?? '') > TEMPLATE_FIELD_MAX_BYTES) errors[field] = `Shorten this field to ${TEMPLATE_FIELD_MAX_BYTES / 1024} KiB or less in UTF-8.`
     }
     const blank = fieldNames.every((field) => (fields[field] ?? '').trim() === '')
-    setFieldErrors(errors)
-    setFormError(blank ? 'Write at least one field.' : null)
-    return Object.keys(errors).length === 0 && !blank
+    if (blank && !errors[fieldNames[0]]) errors[fieldNames[0]] = 'Write at least one field.'
+    showErrors(errors)
+    setFormError(null)
+    return Object.keys(errors).length === 0
   }
 
   /** Routes a failed mutation to the field it names, the stale-revision reload, or the form. */
@@ -278,7 +334,7 @@ function Editor({ id }: { id: string | undefined }) {
     const validation = templateValidationError(caught)
     if (validation) {
       if (validation.field && fieldNames.includes(validation.field)) {
-        setFieldErrors({ [validation.field]: formatValidation(validation) })
+        showErrors({ [validation.field]: validation })
         setFormError(null)
       } else {
         setFormError(formatValidation(validation))
@@ -287,11 +343,19 @@ function Editor({ id }: { id: string | undefined }) {
     }
     if (caught instanceof ApiError && caught.status === 409) {
       await load(true)
-      setFormError(STALE_MESSAGE)
       return
     }
     if (isForbidden(caught)) return setForbidden(true)
     setFormError(errorMessage(caught))
+  }
+
+  async function retryLoad() {
+    setBusy('reload')
+    try {
+      await load(true)
+    } finally {
+      setBusy(null)
+    }
   }
 
   function sentFields(): Record<string, string> {
@@ -299,6 +363,7 @@ function Editor({ id }: { id: string | undefined }) {
   }
 
   async function save() {
+    if (busy) return
     setNotice(null)
     if (!validateLocally()) return
     setBusy('save')
@@ -328,7 +393,7 @@ function Editor({ id }: { id: string | undefined }) {
   }
 
   async function change(action: 'activate' | 'rollback' | 'archive', version?: number) {
-    if (!detail) return
+    if (!detail || busy) return
     setNotice(null)
     setFormError(null)
     setFieldErrors({})
@@ -347,7 +412,7 @@ function Editor({ id }: { id: string | undefined }) {
         : ''
       setNotice(
         action === 'archive'
-          ? 'Archived. Messages for this key fall back to the next template, then the built-in default.'
+          ? 'Archived. Saved versions remain available in version history.'
           : `Version ${updated.active_version} now renders.${archivedOther}`,
       )
     } catch (caught) {
@@ -363,21 +428,21 @@ function Editor({ id }: { id: string | undefined }) {
     // A cloned key shows while the catalog loads, and when the catalog no longer lists its event.
     ...(eventType !== ANY_EVENT && !(catalog ?? []).some((spec) => spec.type === eventType) ? [{ value: eventType, label: eventType }] : []),
   ]
-  const latestRenders = detail?.status === 'active' && detail.active_version === detail.latest_version
+  const latestRenders = detail && renderingVersion(detail) === detail.latest_version
 
   return (
     <div className="space-y-6">
       <BackLink />
       <header className="flex flex-wrap items-center gap-3">
-        <h2 className="text-lg font-semibold text-primary">{creating ? 'New template' : detail?.name}</h2>
+        <h2 className="wrap-anywhere text-lg font-semibold text-primary">{creating ? 'New template' : detail?.name}</h2>
         {detail && <StatusBadge status={detail.status} />}
-        {detail && (
-          <span className="text-xs text-tertiary">
-            Latest v{detail.latest_version}
-            {detail.active_version > 0 ? ` · renders v${detail.active_version}` : ' · never activated'}
-          </span>
-        )}
+        {detail && <span className="text-sm text-secondary">{versionSummary(detail)}</span>}
       </header>
+      {detail?.status === 'archived' && (
+        <p className="text-sm text-secondary">
+          Delivery skips this template. Synapse looks for another active template for the channel, event or all events, then checks the built-in defaults.
+        </p>
+      )}
 
       {notice && (
         <p role="status" className="rounded-lg border border-success/30 bg-success/10 px-4 py-2 text-sm text-success-primary">
@@ -385,11 +450,17 @@ function Editor({ id }: { id: string | undefined }) {
         </p>
       )}
       {formError && <ErrorState message={formError} />}
+      {detail && loadError && (
+        <div className="space-y-2">
+          <ErrorState message={`Could not reload this template. Your edits are still here. ${loadError.message}`} />
+          <Button variant="secondary" loading={busy === 'reload'} disabled={busy !== null} onClick={() => void retryLoad()}>Reload template</Button>
+        </div>
+      )}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Card title="Template">
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <Card title="Template" bodyClass="max-sm:p-4">
           <form
-            className="space-y-5"
+            className="@container space-y-5"
             onSubmit={(event) => {
               event.preventDefault()
               void save()
@@ -399,6 +470,7 @@ function Editor({ id }: { id: string | undefined }) {
               <Field label="Name" htmlFor="template-name">
                 <Input
                   id="template-name"
+                  readOnly={busy !== null}
                   value={name}
                   maxLength={200}
                   aria-invalid={fieldErrors.name ? true : undefined}
@@ -411,19 +483,34 @@ function Editor({ id }: { id: string | undefined }) {
               </Field>
               {fieldErrors.name && (
                 <p id="template-name-error" className="text-sm text-error-primary">
-                  {fieldErrors.name}
+                  {fieldMessage(fieldErrors.name, eventType)}
                 </p>
               )}
             </div>
 
             {creating ? (
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 @xl:grid-cols-3">
                 <Field label="Event" htmlFor="template-event" hint="A template for any event (*) is used when no event-specific template matches.">
-                  <Select id="template-event" ariaLabel="Event" value={eventType} onValueChange={setEventType} options={eventOptions} />
+                  <Select
+                    id="template-event"
+                    className={SELECT_WIDTH}
+                    ariaLabel="Event"
+                    ariaDescribedBy="template-event-hint"
+                    disabled={busy !== null}
+                    value={eventType}
+                    onValueChange={(value) => {
+                      setEventType(value)
+                      setFieldErrors({})
+                    }}
+                    options={eventOptions}
+                  />
                 </Field>
                 <Field label="Channel family" htmlFor="template-family" hint="Channels of one family render the same fields.">
                   <Select
                     id="template-family"
+                    className={SELECT_WIDTH}
+                    ariaDescribedBy="template-family-hint"
+                    disabled={busy !== null}
                     ariaLabel="Channel family"
                     value={family}
                     onValueChange={(value) => changeFamily(value as NotificationTemplateFamily)}
@@ -433,6 +520,9 @@ function Editor({ id }: { id: string | undefined }) {
                 <Field label="Language" htmlFor="template-locale" hint="Any language (*) is used when no template for the channel's language exists.">
                   <Select
                     id="template-locale"
+                    className={SELECT_WIDTH}
+                    ariaDescribedBy="template-locale-hint"
+                    disabled={busy !== null}
                     ariaLabel="Language"
                     value={locale}
                     onValueChange={(value) => setLocale(value as NotificationTemplateLocale)}
@@ -442,7 +532,7 @@ function Editor({ id }: { id: string | undefined }) {
               </div>
             ) : (
               <div className="space-y-2">
-                <dl className="grid gap-4 text-sm sm:grid-cols-3">
+                <dl className="grid grid-cols-1 gap-4 text-sm @xl:grid-cols-3">
                   <KeyFact label="Event" value={eventLabel(catalog ?? [], eventType)} />
                   <KeyFact label="Channel family" value={FAMILY_LABEL[family]} info={FAMILY_INFO[family]} />
                   <KeyFact label="Language" value={LOCALE_LABEL[locale] ?? locale} />
@@ -450,28 +540,42 @@ function Editor({ id }: { id: string | undefined }) {
                 <p className="text-xs text-tertiary">The event, family and language are fixed after creation.</p>
               </div>
             )}
-            {catalogError && <p className="text-sm text-warning-primary">Could not load the event catalog: {catalogError}</p>}
+            {catalogError && (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-sm text-warning-primary">Could not load the event catalog: {catalogError}</p>
+                <Button type="button" variant="secondary" onClick={() => setCatalogRequest((v) => v + 1)}>Retry catalog</Button>
+              </div>
+            )}
 
-            {fieldNames.map((field) => (
-              <TextArea
-                key={field}
-                label={FIELD_LABEL[field] ?? field}
-                rows={field === 'body' || field === 'description' ? 8 : 2}
-                value={fields[field] ?? ''}
-                onChange={(value) => changeField(field, value)}
-                onFocus={() => {
-                  lastFocused.current = field
-                }}
-                isInvalid={Boolean(fieldErrors[field])}
-                hint={fieldErrors[field]}
-                textAreaRef={(element) => {
-                  fieldRefs.current[field] = element
-                }}
-                textAreaClassName="font-mono"
-              />
-            ))}
+            {fieldNames.map((field) => {
+              const issue = fieldErrors[field]
+              return (
+                <div key={field} className="space-y-1 wrap-anywhere">
+                  <TextArea
+                    label={FIELD_LABEL[field] ?? field}
+                    isReadOnly={busy !== null}
+                    rows={field === 'body' || field === 'description' ? 8 : 2}
+                    value={fields[field] ?? ''}
+                    onChange={(value) => changeField(field, value)}
+                    onFocus={() => setFocusedField(field)}
+                    isInvalid={Boolean(issue)}
+                    hint={issue && fieldMessage(issue, eventType)}
+                    textAreaRef={(element) => {
+                      fieldRefs.current[field] = element
+                    }}
+                    textAreaClassName="font-mono"
+                  />
+                  {typeof issue === 'object' && issue.code && (
+                    <details className="text-xs text-secondary">
+                      <summary className="cursor-pointer font-medium">Validation details</summary>
+                      <p>{issue.code}{issue.event_type && ` · Checked against ${issue.event_type}`}</p>
+                    </details>
+                  )}
+                </div>
+              )
+            })}
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-secondary pt-4">
               <Button type="submit" loading={busy === 'save'} disabled={busy !== null || !dirty}>
                 {creating ? 'Create draft' : 'Save new version'}
               </Button>
@@ -498,10 +602,12 @@ function Editor({ id }: { id: string | undefined }) {
           </form>
         </Card>
 
-        <div className="space-y-6">
-          <Card>
-            <VariablePicker eventType={eventType} variables={variables} disabled={busy !== null} onInsert={insertVariable} />
-          </Card>
+        <div className="min-w-0 space-y-6">
+          {catalog === undefined ? <Spinner label="Loading variables…" /> : !catalogError && (
+            <Card bodyClass="max-sm:p-4">
+              <VariablePicker key={eventType} eventType={eventType} variables={variables} target={FIELD_LABEL[insertionField] ?? insertionField} disabled={busy !== null} onInsert={insertVariable} />
+            </Card>
+          )}
           <PreviewPanel templateId={detail?.id} templateEventType={eventType} family={family} fields={fields} catalog={catalog ?? []} />
         </div>
       </div>
@@ -517,6 +623,12 @@ function Editor({ id }: { id: string | undefined }) {
             </span>
           }
         >
+          {historyError && (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <p role="alert" className="text-sm text-warning-primary">The change was saved, but version history may be out of date.</p>
+              <Button variant="secondary" disabled={busy !== null} onClick={() => void refreshVersions(detail.id)}>Retry history</Button>
+            </div>
+          )}
           <VersionHistory
             detail={detail}
             versions={versions}

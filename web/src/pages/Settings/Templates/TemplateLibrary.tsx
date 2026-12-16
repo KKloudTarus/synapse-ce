@@ -2,15 +2,17 @@ import { BellRinging01, Copy01, FileCode02, Plus, RefreshCw01 } from '@untitledu
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { VirtualTable, type Column } from '../../../components/synapse/VirtualTable'
-import { Button, Card, EmptyState, ErrorState, InfoNote, Pill, Select, Spinner } from '../../../components/ui'
+import { Button, Card, EmptyState, ErrorState, InfoNote, Input, Pill, Select, Spinner } from '../../../components/ui'
 import {
   api,
   TEMPLATE_FAMILIES,
+  TEMPLATE_LOCALES,
   TEMPLATE_STATUSES,
   type BuiltinNotificationTemplate,
   type NotificationEventSpec,
   type NotificationTemplate,
   type NotificationTemplateFamily,
+  type NotificationTemplateLocale,
   type NotificationTemplateStatus,
 } from '../../../lib/api'
 import {
@@ -19,12 +21,14 @@ import {
   FAMILY_LABEL,
   LOCALE_LABEL,
   PermissionDenied,
+  SELECT_WIDTH,
   StatusBadge,
   errorMessage,
   eventLabel,
   formatDateTime,
   isForbidden,
   useTemplateAccess,
+  versionSummary,
 } from './shared'
 
 const ALL = 'all'
@@ -66,7 +70,9 @@ function Library() {
   const [error, setError] = useState<string | null>(null)
   const [forbidden, setForbidden] = useState(false)
   const [eventFilter, setEventFilter] = useState(ALL)
+  const [query, setQuery] = useState('')
   const [familyFilter, setFamilyFilter] = useState(ALL)
+  const [localeFilter, setLocaleFilter] = useState(ALL)
   const [statusFilter, setStatusFilter] = useState(ALL)
   const [generation, setGeneration] = useState(0)
   const reload = useCallback(() => setGeneration((value) => value + 1), [])
@@ -101,6 +107,7 @@ function Library() {
       .listNotificationTemplates({
         event_type: eventFilter === ALL ? undefined : eventFilter,
         family: familyFilter === ALL ? undefined : (familyFilter as NotificationTemplateFamily),
+        locale: localeFilter === ALL ? undefined : (localeFilter as NotificationTemplateLocale),
         status: statusFilter === ALL ? undefined : (statusFilter as NotificationTemplateStatus),
       })
       .then(
@@ -115,10 +122,28 @@ function Library() {
     return () => {
       live = false
     }
-  }, [eventFilter, familyFilter, statusFilter, generation])
+  }, [eventFilter, familyFilter, localeFilter, statusFilter, generation])
 
-  const groups = useMemo(() => groupTemplates(templates ?? []), [templates])
-  const filtered = eventFilter !== ALL || familyFilter !== ALL || statusFilter !== ALL
+  const search = query.trim().toLowerCase()
+  const matches = useCallback((item: BuiltinNotificationTemplate | NotificationTemplate) => {
+    if (!search) return true
+    const name = 'name' in item ? item.name : ''
+    return [name, item.event_type, eventLabel(catalog, item.event_type)].some((value) => value.toLowerCase().includes(search))
+  }, [catalog, search])
+  const defaults = builtins?.filter((item) =>
+    (eventFilter === ALL || item.event_type === eventFilter) &&
+    (familyFilter === ALL || item.family === familyFilter) &&
+    (localeFilter === ALL || item.locale === localeFilter) && matches(item))
+  const groups = useMemo(() => groupTemplates((templates ?? []).filter(matches)), [templates, matches])
+  const filtered = Boolean(search) || eventFilter !== ALL || familyFilter !== ALL || localeFilter !== ALL || statusFilter !== ALL
+
+  function clearFilters() {
+    setQuery('')
+    setEventFilter(ALL)
+    setFamilyFilter(ALL)
+    setLocaleFilter(ALL)
+    setStatusFilter(ALL)
+  }
 
   if (forbidden) return <PermissionDenied />
 
@@ -134,7 +159,7 @@ function Library() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="@container space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-3xl text-sm text-secondary">
           Message templates decide the wording of notifications. Each template is keyed by event type, channel
@@ -153,6 +178,33 @@ function Library() {
         </div>
       </div>
 
+      <div role="search" aria-label="Template filters" className="grid grid-cols-2 items-center gap-2 @2xl:grid-cols-4 @4xl:grid-cols-[minmax(12rem,2fr)_minmax(0,1.5fr)_1fr_1fr_auto]">
+        <Input
+          className="col-span-full h-10 @4xl:col-span-1"
+          type="search"
+          aria-label="Search templates"
+          placeholder="Search by name or event key"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <Select className={SELECT_WIDTH} ariaLabel="Filter by event" value={eventFilter} onValueChange={setEventFilter} options={eventOptions} />
+        <Select
+          ariaLabel="Filter by channel family"
+          className={SELECT_WIDTH}
+          value={familyFilter}
+          onValueChange={setFamilyFilter}
+          options={[{ value: ALL, label: 'All families' }, ...TEMPLATE_FAMILIES.map((family) => ({ value: family, label: FAMILY_LABEL[family] }))]}
+        />
+        <Select
+          ariaLabel="Filter by language"
+          className={SELECT_WIDTH}
+          value={localeFilter}
+          onValueChange={setLocaleFilter}
+          options={[{ value: ALL, label: 'All languages' }, ...TEMPLATE_LOCALES.map((locale) => ({ value: locale, label: LOCALE_LABEL[locale] }))]}
+        />
+        <Button variant="ghost" className="min-h-10" disabled={!filtered} onClick={clearFilters}>Clear filters</Button>
+      </div>
+
       <Card
         bodyClass="max-sm:p-3"
         title={
@@ -165,7 +217,11 @@ function Library() {
           </span>
         }
       >
-        <BuiltinList builtins={builtins} error={builtinsError} catalog={catalog} onClone={clone} />
+        {builtins && builtins.length > 0 && defaults?.length === 0 ? (
+          <p role="status" className="text-sm text-tertiary">No built-in defaults match these filters</p>
+        ) : (
+          <BuiltinList key={JSON.stringify([search, eventFilter, familyFilter, localeFilter])} builtins={defaults} error={builtinsError} catalog={catalog} onClone={clone} />
+        )}
       </Card>
 
       <Card
@@ -179,14 +235,8 @@ function Library() {
           </span>
         }
       >
-        <div className="mb-4 grid gap-3 sm:grid-cols-3">
-          <Select ariaLabel="Filter by event" value={eventFilter} onValueChange={setEventFilter} options={eventOptions} />
-          <Select
-            ariaLabel="Filter by channel family"
-            value={familyFilter}
-            onValueChange={setFamilyFilter}
-            options={[{ value: ALL, label: 'All families' }, ...TEMPLATE_FAMILIES.map((family) => ({ value: family, label: FAMILY_LABEL[family] }))]}
-          />
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium text-secondary">Custom status</span>
           <Select
             ariaLabel="Filter by status"
             value={statusFilter}
@@ -253,10 +303,7 @@ function TemplateRow({ template }: { template: NotificationTemplate }) {
         <div className="flex flex-wrap items-center gap-2 text-xs text-tertiary">
           <StatusBadge status={template.status} />
           <Pill>{LOCALE_LABEL[template.locale] ?? template.locale}</Pill>
-          <span>
-            Latest v{template.latest_version}
-            {template.active_version > 0 ? ` · renders v${template.active_version}` : ' · never activated'}
-          </span>
+          <span>{versionSummary(template)}</span>
         </div>
       </div>
       <span className="text-xs text-tertiary">Updated {formatDateTime(template.updated_at)}</span>
@@ -282,8 +329,8 @@ function BuiltinList({
     return (
       <EmptyState
         icon={FileCode02}
-        title="Built-in defaults are not available in this build yet"
-        hint="They ship with the default template set (#1366). Until then notifications use the fixed wording, and you can still write a custom template from scratch."
+        title="No built-in defaults available"
+        hint="Create a custom template to set the wording for this event."
       />
     )
   }

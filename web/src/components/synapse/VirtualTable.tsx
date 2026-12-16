@@ -131,9 +131,8 @@ export function VirtualTable<T>({
           })}
         </div>
         <div className="border-t border-border px-4 py-2 text-xs text-mutedfg tabular-nums">
-          {totalItems === undefined
-            ? `${items.length.toLocaleString()} rows`
-            : `${items.length.toLocaleString()} rows shown · ${totalItems.toLocaleString()} total after current filters`}
+          {items.length.toLocaleString()} {items.length === 1 ? 'row' : 'rows'}
+          {totalItems !== undefined && ` shown · ${totalItems.toLocaleString()} total after current filters`}
         </div>
       </div>
     </div>
