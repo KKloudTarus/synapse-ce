@@ -58,6 +58,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   interrupted record now links the sealed verdict. The approval is read only when its state can decide
   the outcome, so a recorded failure stays readable when its approval row is absent, and an interrupted
   run without a receipt or an approval row stays `unresolved` with reason `approval_unavailable`.
+  A failed record with an absent or blank error code names no cause, so custody decides it as for an
+  interrupted run: a receipt without a verdict stays `unresolved` with reason
+  `consumed_without_result` instead of reading as `recorded_failure`.
 
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

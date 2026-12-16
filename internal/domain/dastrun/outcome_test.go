@@ -53,6 +53,13 @@ func TestResolveOutcome(t *testing.T) {
 		{"foreign link overrides a recorded success", run(RunSucceeded, "", "ev-1"), Custody{Inconsistent: true}, OutcomeUnresolved, ReasonInconsistent, ""},
 		{"unread custody never reads as failed", run(RunFailed, "interrupted", ""), Custody{Unread: true}, OutcomeUnresolved, ReasonCustodyUnread, ""},
 		{"unread custody keeps a recorded failure", run(RunFailed, "forbidden", ""), Custody{Unread: true}, OutcomeFailed, ReasonRecordedFailure, ""},
+		{"blank code with only a receipt stays unresolved", run(RunFailed, "", ""), receipt, OutcomeUnresolved, ReasonConsumedNoResult, ""},
+		{"whitespace code with only a receipt stays unresolved", run(RunFailed, " \t", ""), receipt, OutcomeUnresolved, ReasonConsumedNoResult, ""},
+		{"blank code with verdict sealed", run(RunFailed, "", ""), sealed, OutcomeCommitted, ReasonResultSealed, "r1-verifier-result"},
+		{"blank code before consumption", run(RunFailed, "", ""), unconsumed, OutcomeFailed, ReasonNotConsumed, ""},
+		{"blank code with legacy unbound consumption", run(RunFailed, "", ""), legacy, OutcomeUnresolved, ReasonLegacyCustody, ""},
+		{"blank code with the approval state unread", run(RunFailed, "", ""), Custody{}, OutcomeUnresolved, ReasonApprovalUnread, ""},
+		{"blank code with unread custody", run(RunFailed, "", ""), Custody{Unread: true}, OutcomeUnresolved, ReasonCustodyUnread, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ResolveOutcome(tc.run, tc.custody)
@@ -80,6 +87,7 @@ func TestApprovalDecidesMatchesResolveOutcome(t *testing.T) {
 		{ID: "r1", Status: RunFailed, ErrorCode: "egress_unavailable", FinishedAt: &at},
 		{ID: "r1", Status: RunFailed, ErrorCode: "interrupted", FinishedAt: &at},
 		{ID: "r1", Status: RunFailed, ErrorCode: "dead_lettered", FinishedAt: &at},
+		{ID: "r1", Status: RunFailed, FinishedAt: &at},
 	}
 	ledgers := []Custody{
 		{},
@@ -117,7 +125,7 @@ func TestApprovalDecidesMatchesResolveOutcome(t *testing.T) {
 			}
 		}
 	}
-	if decidingRecords != 2 {
-		t.Fatalf("approval decides %d record and ledger pairs; want 2 (interrupted and dead-lettered with an empty ledger)", decidingRecords)
+	if decidingRecords != 3 {
+		t.Fatalf("approval decides %d record and ledger pairs; want 3 (interrupted, dead-lettered and blank-code failures with an empty ledger)", decidingRecords)
 	}
 }

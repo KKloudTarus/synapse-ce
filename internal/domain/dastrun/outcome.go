@@ -1,6 +1,10 @@
 package dastrun
 
-import "github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+import (
+	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+)
 
 // OutcomeState is what a caller can rely on about a run after losing the reply that reported it. It is
 // derived from the run record and the run's custody evidence, never stored, so reading it changes nothing.
@@ -81,11 +85,17 @@ type Outcome struct {
 	ResultID  shared.ID     `json:"result_evidence_id,omitempty"`
 }
 
-// recordedOutcomeUnknown lists failure codes written when the worker could not observe how the run
-// ended: a redelivery found it running, or the job was dead-lettered. Only for these codes does the
-// custody evidence decide the outcome.
-func recordedOutcomeUnknown(code string) bool {
-	return code == "interrupted" || code == "dead_lettered"
+// recordedCauseUnknown reports whether a failed record leaves its cause unnamed. That covers the codes
+// written when the worker could not observe how the run ended (a redelivery found it running, or the
+// job was dead-lettered) and an absent or blank code, which the validator and schema accept on older
+// rows. For these records the custody evidence decides the outcome; every other code is a named cause.
+func recordedCauseUnknown(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "", "interrupted", "dead_lettered":
+		return true
+	default:
+		return false
+	}
 }
 
 // ApprovalDecides reports whether the approval's stored state can change the outcome ResolveOutcome
@@ -99,7 +109,7 @@ func ApprovalDecides(r Run, c Custody) bool {
 		return false
 	case r.Status == RunQueued, r.Status == RunSucceeded, r.Status == RunRunning:
 		return false
-	case r.Status == RunFailed && !recordedOutcomeUnknown(r.ErrorCode):
+	case r.Status == RunFailed && !recordedCauseUnknown(r.ErrorCode):
 		return false
 	case !c.ResultID.IsZero(), !c.ReceiptID.IsZero():
 		return false
@@ -111,10 +121,10 @@ func ApprovalDecides(r Run, c Custody) bool {
 // ResolveOutcome derives the readable outcome of a run from its record and its custody evidence.
 //
 // The record decides when it observed the end of the run: queued, succeeded, or failed with a code that
-// names the cause. When it did not (the run is still running, or failed as interrupted or dead-lettered),
-// the custody evidence decides. A sealed verdict means the probe finished and its result is durable. A
-// receipt without a verdict means the approval was consumed but the probe's end is unknown, so the state
-// is unresolved. No receipt on an interrupted run means the approval was never consumed for it only when
+// names the cause. When it did not (the run is still running, failed as interrupted or dead-lettered, or
+// failed with an absent or blank code), the custody evidence decides. A sealed verdict means the probe
+// finished and its result is durable. A receipt without a verdict means the approval was consumed but
+// the probe's end is unknown, so the state is unresolved. No receipt on an interrupted run means the approval was never consumed for it only when
 // the stored approval says so: still unconsumed, or consumed by another run. A consumption bound to no run
 // is legacy custody whose receipt carries a generated id, so the outcome stays unresolved.
 func ResolveOutcome(r Run, c Custody) Outcome {
@@ -129,7 +139,7 @@ func ResolveOutcome(r Run, c Custody) Outcome {
 		if out.ResultID.IsZero() {
 			out.ResultID = r.EvidenceID
 		}
-	case r.Status == RunFailed && !recordedOutcomeUnknown(r.ErrorCode):
+	case r.Status == RunFailed && !recordedCauseUnknown(r.ErrorCode):
 		out.State, out.Reason = OutcomeFailed, ReasonRecordedFailure
 	case c.Unread:
 		out.State, out.Reason = OutcomeUnresolved, ReasonCustodyUnread

@@ -481,3 +481,60 @@ func TestGetRunStatusReadsRecordedFailureWithoutApproval(t *testing.T) {
 		t.Fatalf("absent run error = %v, want not found", err)
 	}
 }
+
+// A failed record with an absent or blank error code names no cause, so it is not a recorded failure.
+// With only a consumption receipt and no verdict, the probe's end is unknown and the outcome stays
+// unresolved on every read. With no receipt, the stored approval decides as for an interrupted run.
+func TestGetRunStatusKeepsBlankFailureCodeUncertain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    string
+		receipt bool
+		owner   ports.DASTApprovalOwnership
+		state   ddast.OutcomeState
+		reason  ddast.OutcomeReason
+	}{
+		{"empty code with only a receipt", "", true, ports.DASTApprovalOwnership{}, ddast.OutcomeUnresolved, ddast.ReasonConsumedNoResult},
+		{"blank code with only a receipt", "  ", true, ports.DASTApprovalOwnership{}, ddast.OutcomeUnresolved, ddast.ReasonConsumedNoResult},
+		{"empty code with the approval unconsumed", "", false, ports.DASTApprovalOwnership{}, ddast.OutcomeFailed, ddast.ReasonNotConsumed},
+		{"empty code with legacy unbound consumption", "", false, ports.DASTApprovalOwnership{Consumed: true}, ddast.OutcomeUnresolved, ddast.ReasonLegacyCustody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCustodyWorld(t)
+			run := w.startRun(t)
+			if tc.receipt {
+				w.sealReceipt(t, run, "t1")
+			} else {
+				w.approvals.owner = tc.owner
+			}
+			run.Fail(tc.code, t0)
+			if won, err := w.runs.FinishRun(tenantCtx(), "t1", run); err != nil || !won {
+				t.Fatalf("finish run: %v %v", won, err)
+			}
+			for read := 1; read <= 2; read++ {
+				got, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
+				if err != nil {
+					t.Fatalf("read %d: %v", read, err)
+				}
+				if got.Status != ddast.RunFailed || got.ErrorCode != tc.code {
+					t.Fatalf("read %d: record = %s/%q, want failed/%q", read, got.Status, got.ErrorCode, tc.code)
+				}
+				if outcome.State != tc.state || outcome.Reason != tc.reason {
+					t.Fatalf("read %d: outcome = %s/%s, want %s/%s", read, outcome.State, outcome.Reason, tc.state, tc.reason)
+				}
+				if outcome.Reason == ddast.ReasonRecordedFailure {
+					t.Fatalf("read %d: a failure without a cause reads as a recorded failure", read)
+				}
+				if tc.receipt && outcome.ReceiptID != ports.DASTConsumptionEvidenceID(run.ID) {
+					t.Fatalf("read %d: receipt id = %q", read, outcome.ReceiptID)
+				}
+				if !outcome.ResultID.IsZero() {
+					t.Fatalf("read %d: result id without a verdict: %q", read, outcome.ResultID)
+				}
+			}
+			if tc.receipt && w.approvals.reads != 0 {
+				t.Fatalf("approval read %d times for a run with a receipt; want none", w.approvals.reads)
+			}
+		})
+	}
+}
