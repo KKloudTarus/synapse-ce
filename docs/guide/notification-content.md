@@ -86,7 +86,9 @@ the email subject and rendered HTML, or check the chat formatting and links.
 Email HTML appears in a sandbox with `default-src 'none'`. Chat uses the
 element-only Markdown renderer. Severity styling comes from the formatter.
 If a field is unexpectedly empty, check the [data class](#data-classes).
-Raw webhooks bypass templates and refuse preview and template tests.
+Raw event webhooks bypass templates. To preview or send a fixture test, select
+an enabled webhook with raw event mode off. If the selected webhook changes
+to raw event mode, refresh the preview and choose another webhook explicitly.
 
 `POST /api/v1/notifications/templates/preview` takes a `channel_id` and a
 catalog `event_type` and prepares a preview without sending or storing

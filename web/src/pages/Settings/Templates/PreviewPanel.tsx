@@ -11,6 +11,7 @@ import { FAMILY_LABEL, FIELD_LABEL, SELECT_WIDTH, errorMessage, eventLabel, isFo
 
 const PREVIEW_DEBOUNCE_MS = 350
 const FIXTURE_VALUE = '__fixture__'
+const RAW_WEBHOOK_HINT = 'Raw event webhooks bypass templates. Enable a webhook with raw event mode off, then refresh to preview or send a fixture test.'
 
 const CHANNEL_FAMILY: Partial<Record<NotificationChannel['type'], NotificationTemplateFamily>> = {
   webhook: 'webhook',
@@ -87,10 +88,12 @@ export function PreviewPanel({
   const requestGeneration = useRef(0)
   const { data: capabilities, loading: checking, refetch } = useFetch(loadCapabilities)
 
-  const channelsForFamily = useMemo(
+  const enabledChannels = useMemo(
     () => (channels ?? []).filter((channel) => channel.enabled && CHANNEL_FAMILY[channel.type] === family),
     [channels, family],
   )
+  const channelsForFamily = enabledChannels.filter((channel) => !channel.raw_event)
+  const onlyRawWebhooks = family === 'webhook' && enabledChannels.length > 0 && channelsForFamily.length === 0
   const previewEventTypes = useMemo(
     () => (templateEventType === '*' ? catalog : catalog.filter((item) => item.type === templateEventType)),
     [catalog, templateEventType],
@@ -99,6 +102,7 @@ export function PreviewPanel({
   // Only default a new family. Refresh must never redirect a test to a different recipient.
   const selected = selection && CHANNEL_FAMILY[selection.type] === family ? selection : channelsForFamily[0]
   const channel = channelsForFamily.find((item) => item.id === selected?.id)
+  const selectedIsRaw = !channel && enabledChannels.some((item) => item.id === selected?.id && item.raw_event)
   const channelID = channel?.id ?? ''
   useEffect(() => {
     if (channel) setSelection(channel)
@@ -179,6 +183,8 @@ export function PreviewPanel({
   if (selected && !channel) channelOptions.unshift({ value: selected.id, label: `${selected.name} (unavailable)` })
   const channelCheck = checkingChannels ? 'Checking notification channels…'
     : channelsError !== null ? `Could not load channels: ${channelsError}. Refresh to try again.`
+    : onlyRawWebhooks ? RAW_WEBHOOK_HINT
+    : selectedIsRaw ? 'This webhook now sends raw events. Select another webhook to preview or send a fixture test.'
     : !channel ? 'This channel is unavailable. Refresh or select another channel before sending a test.' : null
   const testBlocked = channelCheck ?? (channel && disabledChannelTypeReason(channel.type, notificationChannelTypes(capabilities)))
     ?? (channel?.health?.state === 'paused' ? 'Resume the channel before sending a test.'
@@ -242,8 +248,8 @@ export function PreviewPanel({
         </div>
       ) : !selected ? (
         <div className="space-y-2 text-sm text-secondary">
-          <p className="font-medium text-primary">No enabled channel for this template</p>
-          <p>Enable a channel in the {FAMILY_LABEL[family]} family to preview this draft. You can still save it.</p>
+          <p className="font-medium text-primary">{onlyRawWebhooks ? 'No eligible webhook for this template' : 'No enabled channel for this template'}</p>
+          <p>{onlyRawWebhooks ? RAW_WEBHOOK_HINT : `Enable a channel in the ${FAMILY_LABEL[family]} family to preview this draft.`} You can still save it.</p>
           <Link className="inline-flex min-h-10 items-center font-semibold text-brand-secondary hover:underline" to="/settings/alerting?section=channels" target="_blank" rel="noopener noreferrer" title="Open in a new tab">Manage channels</Link>
         </div>
       ) : previewEventTypes.length === 0 ? (

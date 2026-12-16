@@ -21,6 +21,7 @@ const CHANNEL: NotificationChannel = {
   id: 'email-1', name: 'Security mail', type: 'email', enabled: true, destination: 'security@example.test', revision: 1, secret_version: 0,
   created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
 }
+const WEBHOOK: NotificationChannel = { ...CHANNEL, id: 'hook-1', name: 'Operations webhook', type: 'webhook', destination: 'https://example.test/hooks' }
 const CATALOG = [{ type: 'incident.created', label: 'Incident created', variables: [] }] as unknown as NotificationEventSpec[]
 
 function notifications(state?: 'unknown' | 'unavailable' | 'available'): Capability {
@@ -227,8 +228,70 @@ describe('PreviewPanel', () => {
     expect(within(message).getByLabelText('Severity: high')).toHaveTextContent('High')
   })
 
+  it('explains how to preview a template when only raw-event webhooks are enabled', async () => {
+    vi.mocked(api.listNotificationChannels)
+      .mockResolvedValueOnce([{ ...WEBHOOK, raw_event: true }, { ...WEBHOOK, id: 'hook-2', enabled: false }, CHANNEL])
+      .mockResolvedValue([WEBHOOK])
+    render(<MemoryRouter><PreviewPanel templateEventType="incident.created" family="webhook" fields={{ body: 'Draft' }} catalog={CATALOG} /></MemoryRouter>)
+    await settlePreview()
+    expect(screen.getByText(/raw event webhooks bypass templates/i)).toHaveTextContent(/raw event mode off/i)
+    expect(screen.getByRole('link', { name: 'Manage channels' })).toHaveAttribute('href', '/settings/alerting?section=channels')
+    expect(screen.queryByRole('combobox', { name: 'Preview channel' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send fixture test' })).not.toBeInTheDocument()
+    expect(api.previewNotificationTemplate).not.toHaveBeenCalled()
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledWith(expect.objectContaining({ channel_id: WEBHOOK.id }))
+    expect(screen.getByRole('button', { name: 'Send fixture test' })).toBeEnabled()
+  })
+
+  it('skips raw-event webhooks when choosing and listing preview channels', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([
+      { ...WEBHOOK, id: 'raw', name: 'Raw feed', raw_event: true }, WEBHOOK,
+    ])
+    render(<PreviewPanel templateEventType="incident.created" family="webhook" fields={{ body: 'Draft' }} catalog={CATALOG} />)
+    await settlePreview()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledOnce()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledWith(expect.objectContaining({ channel_id: WEBHOOK.id }))
+    expect(screen.getByRole('button', { name: 'Send fixture test' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Preview channel' }))
+    expect(screen.getByRole('option', { name: /Operations webhook/ })).toBeVisible()
+    expect(screen.queryByRole('option', { name: /Raw feed/ })).not.toBeInTheDocument()
+  })
+
+  it('requires an explicit replacement when refresh switches the selected webhook to raw events', async () => {
+    const backup = { ...WEBHOOK, id: 'hook-2', name: 'Backup webhook' }
+    vi.mocked(api.listNotificationChannels)
+      .mockResolvedValueOnce([WEBHOOK, backup])
+      .mockResolvedValue([backup, { ...WEBHOOK, raw_event: true }])
+    render(<PreviewPanel templateEventType="incident.created" family="webhook" fields={{ body: 'Draft' }} catalog={CATALOG} />)
+    await settlePreview()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    const picker = screen.getByRole('combobox', { name: 'Preview channel' })
+    expect(picker).toHaveTextContent(/Operations webhook.*unavailable/i)
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(/raw events.*select another webhook/i)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledOnce()
+    expect(screen.queryByText('Preview body')).not.toBeInTheDocument()
+
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('option', { name: /Backup webhook/ }))
+    await settlePreview()
+    expect(api.previewNotificationTemplate).toHaveBeenLastCalledWith(expect.objectContaining({ channel_id: backup.id }))
+    expect(send).toBeEnabled()
+    await act(async () => { fireEvent.click(send) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledWith(expect.objectContaining({ channel_id: backup.id }))
+  })
+
   it('shows a webhook body as inert text', async () => {
-    vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'hook-1', type: 'webhook' }])
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([WEBHOOK])
     vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
       channel: { id: 'hook-1', name: 'Webhook', type: 'webhook', family: 'webhook' },
       message: undefined,

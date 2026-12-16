@@ -416,6 +416,36 @@ describe('Integrations settings', () => {
       await waitFor(() => expect(api.createIntegrationBinding).toHaveBeenCalledWith(integration.id, 'project-1', '/job/platform/job/main', 'platform/main'))
     })
 
+    it.each(['connectionRevision', 'credentialRevision'] as const)('keeps discovery history but excludes pipelines from an older %s', async (revision) => {
+      const changed = { ...integration, [revision]: 2 }
+      vi.mocked(api.listIntegrations).mockResolvedValue([changed])
+      vi.mocked(api.getIntegration).mockResolvedValue(changed)
+      vi.mocked(api.listIntegrationOperations).mockResolvedValue([successfulDiscovery])
+      render(<MemoryRouter><Integrations /></MemoryRouter>)
+
+      expect(await screen.findByText('Discovery')).toBeVisible()
+      expect(screen.getByText('1 pipeline')).toBeVisible()
+      expect(screen.getByText('Run discovery to select a pipeline.')).toBeVisible()
+      expect(screen.queryByLabelText('Discovered pipeline')).not.toBeInTheDocument()
+      expect(api.createIntegrationBinding).not.toHaveBeenCalled()
+    })
+
+    it.each(['connectionRevision', 'credentialRevision'] as const)('requires a fresh selection when a retry changes %s and the pipeline key repeats', async (revision) => {
+      await failRefreshWithSelection()
+      vi.mocked(api.getIntegration).mockResolvedValue({ ...integration, [revision]: 2 })
+      vi.mocked(api.listIntegrationOperations).mockResolvedValue([
+        { ...successfulDiscovery, id: 'current-discovery', [revision]: 2 }, successfulDiscovery,
+      ])
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      const bind = await screen.findByRole('button', { name: 'Bind' })
+      expect(screen.getByLabelText('Discovered pipeline')).toHaveTextContent('Select pipeline')
+      expect(screen.getByLabelText('Synapse Project')).toHaveTextContent('Select Project')
+      expect(bind).toBeDisabled()
+      fireEvent.click(bind)
+      expect(api.createIntegrationBinding).not.toHaveBeenCalled()
+    })
+
     it.each(['project', 'pipeline'])('rejects a missing %s after a retry', async (missing) => {
       await failRefreshWithSelection()
       if (missing === 'project') vi.mocked(api.listProjects).mockResolvedValue([])
@@ -445,11 +475,50 @@ describe('Integrations settings', () => {
 
     it('clears the selection on a different connection with the same options', async () => {
       await failRefreshWithSelection()
+      vi.mocked(api.listIntegrationOperations).mockResolvedValue([{ ...successfulDiscovery, integrationId: other.id }])
       fireEvent.click(screen.getByRole('button', { name: /Backup Jenkins/ }))
       expect(await screen.findByRole('button', { name: 'Bind' })).toBeDisabled()
       expect(screen.getByLabelText('Discovered pipeline')).toHaveTextContent('Select pipeline')
       expect(screen.getByLabelText('Synapse Project')).toHaveTextContent('Select Project')
     })
+  })
+
+  it('retries the same active operation after a status read fails without starting another operation', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration])
+    vi.mocked(api.getIntegration).mockResolvedValue(integration)
+    vi.mocked(api.listIntegrationOperations).mockResolvedValueOnce([{ ...successfulTest, state: 'running' }]).mockResolvedValue([successfulTest])
+    vi.mocked(api.getIntegrationOperation).mockRejectedValueOnce(new Error('Status unavailable')).mockResolvedValue(successfulTest)
+    render(<MemoryRouter><Integrations /></MemoryRouter>)
+
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('Status unavailable')
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry status' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(await screen.findByText('Connection test succeeded.', {}, { timeout: 2500 })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled())
+    expect(api.getIntegrationOperation).toHaveBeenCalledTimes(2)
+    expect(api.getIntegrationOperation).toHaveBeenLastCalledWith(successfulTest.id)
+    expect(api.startIntegrationOperation).not.toHaveBeenCalled()
+  })
+
+  it('ignores an operation status retry that fails after switching connections', async () => {
+    const second = { ...integration, id: 'integration-2', name: 'Backup Jenkins' }
+    let rejectRetry!: (error: Error) => void
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration, second])
+    vi.mocked(api.getIntegration).mockImplementation(async (id) => id === second.id ? second : integration)
+    vi.mocked(api.listIntegrationOperations).mockResolvedValueOnce([{ ...successfulTest, state: 'running' }]).mockResolvedValue([])
+    vi.mocked(api.getIntegrationOperation).mockRejectedValueOnce(new Error('Status unavailable'))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject }))
+    render(<MemoryRouter><Integrations /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry status' }, { timeout: 2500 }))
+    await waitFor(() => expect(api.getIntegrationOperation).toHaveBeenCalledTimes(2), { timeout: 2500 })
+    fireEvent.click(screen.getByRole('button', { name: /Backup Jenkins/ }))
+    await screen.findByText('No operations have run yet.')
+    await act(async () => { rejectRetry(new Error('Late status failure')) })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry status' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Backup Jenkins/ })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('keeps the new connection details when an earlier operation poll finishes late', async () => {

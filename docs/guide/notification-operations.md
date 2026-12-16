@@ -188,8 +188,8 @@ and restart both. An unknown type prevents startup.
 - Creating or testing a channel of that type answers `400` with a message naming
   the type and the variable. An existing channel of that type cannot be switched
   on or pointed at a new destination. It can still be renamed, switched off or
-  deleted. The console marks it **Disabled by operator** and hides its test and
-  enable actions.
+  deleted. The console marks it **Disabled by operator** and disables the
+  **Test** and **Enable** buttons.
 - The worker cancels each queued delivery for it with `provider_disabled` before
   any connection is made. The cancellation is not a failure. It is not retried,
   does not dead-letter, and is never counted against the channel's own health,

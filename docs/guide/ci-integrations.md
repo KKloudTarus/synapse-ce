@@ -111,7 +111,8 @@ When metrics are enabled on the worker, `synapse_integration_operations_total` e
 | Enable is unavailable | A successful connection test must exist for the current integration. |
 | Authentication failed | Replace the username/API token; Jenkins API-token requests do not need a crumb for these GET-only calls. |
 | Endpoint rejected | Use HTTPS without userinfo, query, or fragment; explicitly approve private-network access only for an internal Jenkins origin. |
-| No pipelines | Confirm the credential can read the relevant folders/jobs, then run discovery again. |
+| No pipelines | Run **Discover** again after changing the connection or its credentials. Earlier results stay in history. Only results for the current revisions appear in **Project bindings**. |
+| Could not refresh operation status | Choose **Retry status** to resume checking the same operation. This does not start a second operation. |
 | Runs stay unlinked | Confirm Jenkins reports the exact source commit and the bound Project has exactly one matching analysis. |
 | Scheduler does not start | Enable `SYNAPSE_LEADER_ENABLED` and verify PostgreSQL migrations/RLS readiness. |
 | Health is stale | Inspect the latest poll operation, worker queue depth, and provider availability; last-known-good runs remain available. |

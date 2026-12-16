@@ -1,11 +1,11 @@
 import { Link01, Plus } from '@untitledui/icons'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { capabilityActionBlocked, capabilityHint, loadCapabilities, resetCapabilityCache } from '../../lib/capabilities'
 import { useFetch } from '../../hooks'
-import { endpointExample, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
+import { endpointExample, matchesCurrentOperationRevision, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import { ciHealth, currentSuccessfulTest, testHistoryIncomplete } from './integrationHealth'
 import type {
@@ -35,6 +35,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [operations, setOperations] = useState<IntegrationOperation[]>([])
+  const [pollFailure, setPollFailure] = useState<{ id: string; message: string }>()
   const [bindings, setBindings] = useState<IntegrationBinding[]>([])
   const [runs, setRuns] = useState<IntegrationExternalRun[]>([])
   const [loading, setLoading] = useState(true)
@@ -118,6 +119,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
   useEffect(() => { void loadOverview() }, [loadOverview])
   useEffect(() => {
     setOperations([])
+    setPollFailure(undefined)
     setBindings([])
     setRuns([])
     setEditVersion(undefined)
@@ -127,8 +129,9 @@ function Connections({ group }: { group: ProviderGroup | null }) {
 
   const activeOperation = operations.find((operation) => operation.integrationId === selectedId && !TERMINAL_STATES.has(operation.state))
   const activeOperationId = activeOperation?.id
+  const failedPoll = pollFailure?.id === activeOperationId ? pollFailure : undefined
   useEffect(() => {
-    if (!activeOperationId || !selectedId) return
+    if (!activeOperationId || !selectedId || failedPoll) return
     let live = true
     const isCurrent = () => live && selectedIdRef.current === selectedId
     const poll = async () => {
@@ -143,7 +146,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
           timer = window.setTimeout(poll, 1000)
         }
       } catch (caught) {
-        if (isCurrent()) setError(message(caught))
+        if (isCurrent()) setPollFailure({ id: activeOperationId, message: message(caught) })
       }
     }
     let timer = window.setTimeout(poll, 1000)
@@ -152,7 +155,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
       live = false
       window.clearTimeout(timer)
     }
-  }, [activeOperationId, loadDetail, selectedId])
+  }, [activeOperationId, failedPoll, loadDetail, selectedId])
 
   async function operate(key: string, action: () => Promise<void>, success: string) {
     setBusy(key)
@@ -310,6 +313,12 @@ function Connections({ group }: { group: ProviderGroup | null }) {
                   <Button variant="secondary" onClick={() => void loadDetail(selected.id, 'retry')}>Retry</Button>
                 </div>
               )}
+              {failedPoll && (
+                <div className="space-y-3">
+                  <ErrorState message={`Could not refresh operation status. ${failedPoll.message}`} />
+                  <Button variant="secondary" onClick={() => setPollFailure(undefined)}>Retry status</Button>
+                </div>
+              )}
               <IntegrationOverview
                 detailReady={detailReady}
                 integration={selected}
@@ -335,7 +344,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
                 onToggle={toggleEnabled}
                 onArchive={archiveSelected}
               />
-              {isCI && <BindingsCard detailReady={detailReady} canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, 'quiet')} />}
+              {isCI && <BindingsCard key={`${selected.connectionRevision}:${selected.credentialRevision}`} detailReady={detailReady} canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, 'quiet')} />}
               {detailReady && <>
                 {selected.provider === 'bitbucket' && <BitbucketWebhookCard key={selected.id} canAdmin={canAdmin} integration={selected} bound={bindings.length === 1} />}
                 {isCI && <RunsCard runs={runs} />}
@@ -536,7 +545,9 @@ function DynamicField({ field, value, onChange }: { field: IntegrationFieldDescr
 function BindingsCard({ detailReady, canManage, integration, provider, projects, operations, bindings, busy, operate, onReload }: { detailReady: boolean; canManage: boolean; integration: Integration; provider: IntegrationProviderDescriptor; projects: Project[]; operations: IntegrationOperation[]; bindings: IntegrationBinding[]; busy: string; operate: (key: string, action: () => Promise<void>, success: string) => Promise<void>; onReload: () => Promise<void> }) {
   const supportsDiscover = provider.capabilities.includes('discover_pipelines')
   const bindableProjects = !supportsDiscover ? projects.filter((item) => item.sourceBinding.kind === 'git') : projects
-  const pipelines = useMemo(() => operations.find((operation) => operation.type === 'discover' && operation.state === 'succeeded')?.pipelines ?? [], [operations])
+  const pipelines = operations.find((operation) =>
+    operation.type === 'discover' && operation.state === 'succeeded' && matchesCurrentOperationRevision(operation, integration),
+  )?.pipelines ?? []
   const available = pipelines.filter((pipeline) => !bindings.some((binding) => binding.externalKey === pipeline.externalKey))
   const [pipelineKey, setPipelineKey] = useState('')
   const [projectId, setProjectId] = useState('')
@@ -612,7 +623,7 @@ function RunsCard({ runs }: { runs: IntegrationExternalRun[] }) {
 function OperationsCard({ canManage, operations, activeOperation, busy, operate }: { canManage: boolean; operations: IntegrationOperation[]; activeOperation?: IntegrationOperation; busy: string; operate: (key: string, action: () => Promise<void>, success: string) => Promise<void> }) {
   return (
     <Card title="Operation history" actions={activeOperation && canManage ? <Button variant="ghost" loading={busy === 'cancel'} onClick={() => operate('cancel', async () => { await api.cancelIntegrationOperation(activeOperation.id) }, 'Operation cancelled.')}>Cancel active</Button> : undefined} bodyClass="p-0">
-      {operations.length === 0 ? <p className="px-5 py-3 text-sm text-tertiary">No operations have run yet.</p> : <div className="divide-y divide-secondary">{operations.map((operation) => <div key={operation.id} className="grid gap-2 px-5 py-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,2fr)_minmax(0,1.25fr)] sm:items-start"><span className="font-medium capitalize text-primary">{operationLabel(operation.type)}</span><StatusPill value={operation.state} /><span className="text-tertiary">{operation.type === 'discover' ? `${operation.counts.pipelines} pipelines` : operation.type === 'poll' ? `${operation.counts.runs} runs · ${operation.counts.linked} linked` : operation.errors[0] ?? 'Connection check'}</span><span className="text-xs text-tertiary">{formatDate(operation.finishedAt ?? operation.createdAt)}</span></div>)}</div>}
+      {operations.length === 0 ? <p className="px-5 py-3 text-sm text-tertiary">No operations have run yet.</p> : <div className="divide-y divide-secondary">{operations.map((operation) => <div key={operation.id} className="grid gap-2 px-5 py-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,2fr)_minmax(0,1.25fr)] sm:items-start"><span className="font-medium capitalize text-primary">{operationLabel(operation.type)}</span><StatusPill value={operation.state} /><span className="text-tertiary">{operation.type === 'discover' ? `${operation.counts.pipelines} pipeline${operation.counts.pipelines === 1 ? '' : 's'}` : operation.type === 'poll' ? `${operation.counts.runs} run${operation.counts.runs === 1 ? '' : 's'} · ${operation.counts.linked} linked` : operation.errors[0] ?? 'Connection check'}</span><span className="text-xs text-tertiary">{formatDate(operation.finishedAt ?? operation.createdAt)}</span></div>)}</div>}
     </Card>
   )
 }
