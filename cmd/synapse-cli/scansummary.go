@@ -23,7 +23,9 @@ var iacUnprocessedTotalMeasure = map[string]scanrun.EngineMeasure{
 // iacExactUnprocessedTotals reports whether the iac engine counts are the exact totals behind the named
 // inputs. That holds only when the result has one iac outcome and every kind on the list has its own
 // positive counter that is at least the number of inputs of that kind the list names. It returns the
-// counter for each kind on the list, so the report can print the totals it relies on.
+// counter for each kind on the list plus every other positive input counter, because a capped list can
+// leave a whole kind beyond the cap and the report must not call a total exact while it omits that kind.
+// A negative counter for a kind the list does not name is malformed, so it keeps the lower bound.
 func iacExactUnprocessedTotals(outcomes []scanrun.EngineOutcome, inputs []ports.MisconfigUnprocessedInput) (map[string]int64, bool) {
 	var iac *scanrun.EngineOutcome
 	for i := range outcomes {
@@ -53,6 +55,18 @@ func iacExactUnprocessedTotals(outcomes []scanrun.EngineOutcome, inputs []ports.
 			return nil, false
 		}
 		totals[kind] = total
+	}
+	for kind, measure := range iacUnprocessedTotalMeasure {
+		if _, done := totals[kind]; done {
+			continue
+		}
+		total := iac.Counts[measure]
+		if total < 0 {
+			return nil, false
+		}
+		if total > 0 {
+			totals[kind] = total
+		}
 	}
 	return totals, true
 }

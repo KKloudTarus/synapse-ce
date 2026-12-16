@@ -430,6 +430,11 @@ func TestWriteIaCUnprocessedInputs(t *testing.T) {
 		mixed = append(mixed, chart)
 	}
 	mixed = append(mixed, overlay)
+	// The shape from the later review: the first 200 names are all charts, so the overlays sit beyond the cap.
+	charts := make([]ports.MisconfigUnprocessedInput, ports.MaxMisconfigUnprocessedInputs)
+	for i := range charts {
+		charts[i] = chart
+	}
 	lowerBound := "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; at least this many were not processed)"
 	capped := []struct {
 		name     string
@@ -459,6 +464,30 @@ func TestWriteIaCUnprocessedInputs(t *testing.T) {
 			inputs:   mixed,
 			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 1}),
 			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s), 1 unevaluated input(s))",
+		},
+		{
+			name:     "overlays entirely beyond the cap are still totalled",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 30}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s), 30 unevaluated input(s))",
+		},
+		{
+			name:     "charts entirely beyond the cap are still totalled",
+			inputs:   overlays,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 12, scanrun.MeasureFilesUnscanned: 230}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 12 unrendered Helm chart(s), 230 unevaluated input(s))",
+		},
+		{
+			name:     "a zero counter for an unnamed kind adds nothing",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 0}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s))",
+		},
+		{
+			name:     "a negative counter for an unnamed kind keeps the lower bound",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: -1}),
+			want:     lowerBound,
 		},
 	}
 	for _, tc := range capped {

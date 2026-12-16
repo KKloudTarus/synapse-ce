@@ -19,7 +19,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   has one `iac` outcome and every kind on the list has its own counter (`unrendered_charts` for charts,
   `files_unscanned` for overlays) at least as large as the number of that kind named. A missing counter, a
   counter smaller than its named inputs, or a findings count alone keeps the lower bound. The CLI prints the
-  totals it relies on, since its human report shows no engine counts elsewhere. The result also carries `scan_id`, its sealed
+  totals it relies on, since its human report shows no engine counts elsewhere, and it adds every other
+  positive input counter, so a kind left entirely beyond the cap is never dropped from totals it calls exact. The result also carries `scan_id`, its sealed
   evidence link, and the panel shows the names beside a job only when that job produced the stored result. A
   stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
   A Helm refusal the scanner does not recognise is stored as a fixed sentence, so helm's own text, which can
