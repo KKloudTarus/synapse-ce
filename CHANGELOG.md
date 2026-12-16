@@ -65,7 +65,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   contexts read the committed record while the transaction is open, a write to the same job from
   another context is rejected with a conflict, and the job keeps its engagement's running slot, so
   a rollback never leaves a second running scan beside it or erases an update that returned
-  success. The stale-scan sweeper finalizes only a running
+  success. An admission becomes the engagement's latest job only when no committed job started
+  after it, so committing an older admission no longer moves the latest read back past a newer
+  one, matching the Postgres order by start time. The stale-scan sweeper finalizes only a running
   record it reads under the run lease. A candidate it cannot read is reported and skipped, so a
   completion that commits between enumeration and the lease is never replaced.
 

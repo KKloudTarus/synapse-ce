@@ -279,3 +279,102 @@ func TestScanJobUncommittedWriteStaysPrivate(t *testing.T) {
 		})
 	}
 }
+
+// TestScanJobLatestFollowsStartedAtAcrossCommitOrder keeps the latest-job
+// pointer ordered by start time, as the PostgreSQL latest queries order by
+// started_at descending. A transaction admits A at 100. Before it commits, an
+// independent ci-import admission B is committed on the same engagement. After
+// A commits, the single and batched latest reads must name whichever job started
+// last, and agree with the project-analysis read.
+func TestScanJobLatestFollowsStartedAtAcrossCommitOrder(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	const engagement = shared.ID("assessment")
+	jobA := ports.ScanJob{ID: "job-a", EngagementID: engagement.String(), Kind: ports.TargetGit, Target: "repo", Status: ports.ScanRunning, Stage: "sbom", StartedAt: time.Unix(100, 0).UTC()}
+
+	tests := []struct {
+		name    string
+		startB  int64
+		wantTx  string
+		wantEnd string
+	}{
+		{name: "independent admission started later", startB: 200, wantTx: "job-b", wantEnd: "job-b"},
+		{name: "independent admission started earlier", startB: 50, wantTx: "job-a", wantEnd: "job-a"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewScanJobStore()
+			tx := NewTenantTransactionRunner()
+			jobB := ports.ScanJob{ID: "job-b", EngagementID: engagement.String(), Kind: "ci-import", Target: "sbom.json", Status: ports.ScanRunning, Stage: "import", StartedAt: time.Unix(tc.startB, 0).UTC()}
+			err := tx.Run(ctx, "tenant", func(txCtx context.Context) error {
+				if err := store.CreateRunning(txCtx, jobA); err != nil {
+					return err
+				}
+				if err := store.CreateRunning(ctx, jobB); err != nil {
+					t.Fatalf("independent ci-import admission: %v", err)
+				}
+				if got, err := store.LatestForEngagement(ctx, engagement); err != nil || got.ID != jobB.ID {
+					t.Fatalf("independent latest before commit = %+v, %v; want %s", got, err, jobB.ID)
+				}
+				if got, err := store.LatestForEngagement(txCtx, engagement); err != nil || got.ID != tc.wantTx {
+					t.Fatalf("transaction's latest before commit = %+v, %v; want %s", got, err, tc.wantTx)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			single, err := store.LatestForEngagement(ctx, engagement)
+			if err != nil || single.ID != tc.wantEnd {
+				t.Fatalf("LatestForEngagement after commit = %+v, %v; want %s", single, err, tc.wantEnd)
+			}
+			batch, err := store.LatestForEngagements(ctx, []shared.ID{engagement})
+			if err != nil || batch[engagement].ID != tc.wantEnd {
+				t.Fatalf("LatestForEngagements after commit = %+v, %v; want %s", batch, err, tc.wantEnd)
+			}
+			analysis, err := store.LatestProjectAnalysisForEngagement(ctx, engagement)
+			if err != nil || analysis.ID != tc.wantEnd {
+				t.Fatalf("LatestProjectAnalysisForEngagement after commit = %+v, %v; want %s", analysis, err, tc.wantEnd)
+			}
+			batchAnalysis, err := store.LatestProjectAnalysisForEngagements(ctx, []shared.ID{engagement})
+			if err != nil || batchAnalysis[engagement].ID != tc.wantEnd {
+				t.Fatalf("LatestProjectAnalysisForEngagements after commit = %+v, %v; want %s", batchAnalysis, err, tc.wantEnd)
+			}
+		})
+	}
+}
+
+// TestScanJobLatestIgnoresAnOlderAdmissionOutsideATransaction applies the same
+// start-time order to admissions made outside any transaction. An admission that
+// started before the current latest does not take the pointer, and one with the
+// same start time still does.
+func TestScanJobLatestIgnoresAnOlderAdmissionOutsideATransaction(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	const engagement = shared.ID("assessment")
+	store := NewScanJobStore()
+	admit := func(id string, started int64) {
+		t.Helper()
+		job := ports.ScanJob{ID: id, EngagementID: engagement.String(), Kind: "ci-import", Target: "sbom.json", Status: ports.ScanRunning, Stage: "import", StartedAt: time.Unix(started, 0).UTC()}
+		if err := store.CreateRunning(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := []struct {
+		id      string
+		started int64
+		want    string
+	}{
+		{id: "job-b", started: 200, want: "job-b"},
+		{id: "job-c", started: 100, want: "job-b"},
+		{id: "job-d", started: 200, want: "job-d"},
+	}
+	for _, step := range steps {
+		admit(step.id, step.started)
+		if got, err := store.LatestForEngagement(ctx, engagement); err != nil || got.ID != step.want {
+			t.Fatalf("latest after admitting %s at %d = %+v, %v; want %s", step.id, step.started, got, err, step.want)
+		}
+		batch, err := store.LatestForEngagements(ctx, []shared.ID{engagement})
+		if err != nil || batch[engagement].ID != step.want {
+			t.Fatalf("batched latest after admitting %s = %+v, %v; want %s", step.id, batch, err, step.want)
+		}
+	}
+}

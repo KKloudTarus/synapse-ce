@@ -144,15 +144,34 @@ func (s *ScanJobStore) lookup(transaction *tenantTransaction, id string) (ports.
 }
 
 // latestID returns the engagement's latest job id as the transaction sees it.
+// The transaction's own admission is latest only when the committed latest did
+// not start after it, so a newer job committed by another context stays latest.
 // The caller holds s.mu.
 func (s *ScanJobStore) latestID(transaction *tenantTransaction, engagement shared.ID) (string, bool) {
 	if writes := s.pending[transaction]; writes != nil {
-		if id, ok := writes.latest[engagement]; ok {
+		if id, ok := writes.latest[engagement]; ok && s.supersedesCommittedLatest(engagement, writes.jobs[id]) {
 			return id, true
 		}
 	}
 	id, ok := s.latest[engagement]
 	return id, ok
+}
+
+// supersedesCommittedLatest reports whether an admitted job may replace the
+// engagement's committed latest pointer. The PostgreSQL latest-job queries order
+// by started_at descending, so a job loses only to a committed latest that
+// started strictly after it. On equal start times the later admission wins, as
+// before. The caller holds s.mu.
+func (s *ScanJobStore) supersedesCommittedLatest(engagement shared.ID, job ports.ScanJob) bool {
+	id, ok := s.latest[engagement]
+	if !ok || id == job.ID {
+		return true
+	}
+	current, ok := s.byID[id]
+	if !ok {
+		return true
+	}
+	return !current.StartedAt.After(job.StartedAt)
 }
 
 // ownerOf returns a job's admission tenant as the transaction sees it. The
@@ -234,7 +253,9 @@ func (s *ScanJobStore) put(ctx context.Context, transaction *tenantTransaction, 
 		s.byID[job.ID] = job
 		if admitted {
 			s.owners[job.ID] = owner
-			s.latest[engagement] = job.ID
+			if s.supersedesCommittedLatest(engagement, job) {
+				s.latest[engagement] = job.ID
+			}
 		}
 		return
 	}
@@ -248,7 +269,10 @@ func (s *ScanJobStore) put(ctx context.Context, transaction *tenantTransaction, 
 	writes.jobs[job.ID] = job
 	if admitted {
 		writes.owners[job.ID] = owner
-		writes.latest[engagement] = job.ID
+		// Among this transaction's own admissions, keep the one that started last.
+		if pendingID, ok := writes.latest[engagement]; !ok || !writes.jobs[pendingID].StartedAt.After(job.StartedAt) {
+			writes.latest[engagement] = job.ID
+		}
 	}
 	s.locks[job.ID] = transaction
 }
@@ -272,8 +296,12 @@ func (s *ScanJobStore) commit(transaction *tenantTransaction) {
 	for id, owner := range writes.owners {
 		s.owners[id] = owner
 	}
+	// A pending admission replaces the committed pointer only when no job that
+	// started after it was committed meanwhile.
 	for engagement, id := range writes.latest {
-		s.latest[engagement] = id
+		if s.supersedesCommittedLatest(engagement, writes.jobs[id]) {
+			s.latest[engagement] = id
+		}
 	}
 }
 
