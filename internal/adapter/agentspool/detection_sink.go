@@ -54,7 +54,15 @@ func (s *DetectionSink) Emit(ctx context.Context, value detection.Detection) err
 	if err != nil {
 		return fmt.Errorf("redact detection evidence: %w", err)
 	}
-	payload, err := json.Marshal(value)
+	// The record keeps the source event of every evidence event beside the detection, so the
+	// originating telemetry stays identifiable across restarts and retries. The id covers the sources
+	// too: two distinct observations that render the same detection at the same instant stay two
+	// records instead of collapsing into one.
+	spooled, err := fleetagent.NewDetectionSpoolV1(value)
+	if err != nil {
+		return fmt.Errorf("record detection evidence sources: %w", err)
+	}
+	payload, err := json.Marshal(spooled)
 	if err != nil {
 		return fmt.Errorf("encode detection for spool: %w", err)
 	}

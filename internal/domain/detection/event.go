@@ -19,6 +19,10 @@ type Event struct {
 	Host  shared.ID
 	// AtFromKernel is set only when the local decoder converted a kernel timestamp into At.
 	AtFromKernel bool `json:"-"`
+	// Source is the durable telemetry record this event was persisted as, set by the producer that
+	// wrote it. It is in-process only: the detection wire format and its content hash are unchanged,
+	// and the detection queue persists it beside the detection (fleetagent.DetectionSpoolV1).
+	Source EventSource `json:"-"`
 
 	Process   *ProcessEvent
 	Network   *NetworkEvent
