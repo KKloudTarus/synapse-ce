@@ -82,8 +82,6 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"leader_store.go:LeaseHeld":                                    {1, rawLegacyGlobal},
 	"notification_source.go:Poll":                                  {1, rawTenantEnumerate},
 	"ownership_execution.go:DispatchOwnership":                     {1, rawTenantEnumerate},
-	"recon_run_repo.go:Get":                                        {1, rawLegacyGlobal},
-	"recon_run_repo.go:ListByEngagement":                           {1, rawLegacyGlobal},
 	"runlock.go:TryLock":                                           {1, rawProcessControl},
 	"runlock_lease.go:TryLockLeased":                               {2, rawLegacyGlobal},
 	"runlock_lease.go:renew":                                       {1, rawLegacyGlobal},
@@ -209,6 +207,7 @@ func TestRawPoolInventory(t *testing.T) {
 var securityDefinerExceptions = map[string]string{
 	"fn_sync_scan_run_engagement_tenant":                      "trigger: scan run tenant bridge",
 	"fn_assign_scan_run_tenant":                               "trigger: scan run tenant bridge",
+	"fn_assign_recon_run_tenant":                              "trigger: recon run tenant from the engagement bridge, refuses a conflicting or changed tenant",
 	"synapse_bridge_finding_assignee":                         "trigger: finding assignee canonical user bridge",
 	"synapse_track_assignee_review":                           "trigger: finding assignee review queue",
 	"synapse_lookup_inbound_webhook":                          "callable: inbound webhook exact public-ID routing",

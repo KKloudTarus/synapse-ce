@@ -419,6 +419,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
+  tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no
+  tenant predicate. The HTTP routes checked the engagement first, but any other caller of the store,
+  in any tenant or none, could read another tenant's run history. Migration 0289 adds `tenant_id`,
+  backfills it from the owning engagement, fills and checks it by trigger on every write, and adds a
+  composite `(tenant_id, engagement_id)` key to `engagements`. The store now reads and writes inside
+  the caller's tenant, answers a foreign run as not found, refuses an unbound read, and refuses a run
+  id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
+  security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
+  bound tenant.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a
