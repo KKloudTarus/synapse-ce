@@ -316,6 +316,21 @@ describe('malformed readiness never enables an action', () => {
       entry('overlong_reason', {
         state: 'available', source: 'this_process', reason: 'x'.repeat(201), observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
       }),
+      entry('blank_reason', {
+        state: 'available', source: 'this_process', reason: '', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('whitespace_reason', {
+        state: 'available', source: 'this_process', reason: '   ', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('multiline_reason', {
+        state: 'available', source: 'this_process', reason: 'wired\nfine', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('carriage_return_reason', {
+        state: 'available', source: 'this_process', reason: 'wired\rfine', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
+      entry('tab_reason', {
+        state: 'available', source: 'this_process', reason: 'wired\tfine', observed_at: '2026-12-15T12:02:48Z', observed_age_seconds: 3,
+      }),
       entry('observation_on_unobserved_source', {
         state: 'unknown', source: 'none', reason: 'nothing recorded', observed_at: '2026-12-15', observed_age_seconds: 3,
       }),
@@ -359,6 +374,11 @@ describe('malformed readiness never enables an action', () => {
     'missing_reason',
     'null_reason',
     'overlong_reason',
+    'blank_reason',
+    'whitespace_reason',
+    'multiline_reason',
+    'carriage_return_reason',
+    'tab_reason',
   ])('reads %s as unknown and offers no action', async (key) => {
     const index = await load()
     expect(index?.get(key)?.readiness).toEqual({

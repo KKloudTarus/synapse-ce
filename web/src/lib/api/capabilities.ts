@@ -74,6 +74,17 @@ function isDateTime(value: unknown): value is string {
   return Number.isFinite(Date.parse(value))
 }
 
+/**
+ * A reason the server could have sent: `validReason` in internal/usecase/capabilities/readiness.go
+ * requires one line of visible text of at most 200 characters (Unicode code points, as Go's
+ * `utf8.RuneCountInString` counts them), so blank, multiline or tabbed text is malformed.
+ */
+function isReason(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.trim() === '' || [...value].length > readinessReasonMax) return false
+  return !/[\n\r\t]/.test(value)
+}
+
 /** `observed_age_seconds` is a non-negative int64 in the contract, so a fraction is malformed. */
 function isAgeSeconds(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -84,7 +95,8 @@ function isAgeSeconds(value: unknown): value is number {
  * Anything outside the published contract (`CapabilityReadiness` in api/openapi.yaml) maps to
  * `unknown` with source `none` and no observation, so it never confirms a subsystem ready:
  * - an explicit `null`, or a value that is not an object;
- * - a missing or non-string `reason`, or one longer than the contract allows;
+ * - a missing or non-string `reason`, a blank one, one with a line break or tab, or one longer
+ *   than the contract allows;
  * - a state, source or pairing the server does not emit;
  * - an `observed_at` that is not a full RFC 3339 date-time, or an `observed_age_seconds` that is not
  *   a non-negative integer;
@@ -101,7 +113,7 @@ function mapReadiness(raw: any): CapabilityReadiness | undefined {
     observedAgeSeconds: null,
   })
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return unreadable('')
-  if (typeof raw.reason !== 'string' || raw.reason.length > readinessReasonMax) return unreadable('')
+  if (!isReason(raw.reason)) return unreadable('')
   const reason: string = raw.reason
   const state = typeof raw.state === 'string' && readinessStates.has(raw.state) ? raw.state : ''
   const source = typeof raw.source === 'string' && readinessSources.has(raw.source) ? raw.source : ''
