@@ -302,12 +302,17 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 		delete(pendingVerification, responseFlightKey(tenantID, flight.actionID, flight.reversal))
 		failed++
 	}
-	postEffect, err := s.store.ListAttemptsByState(ctx,
+	postEffectStates := []responsesaga.SagaState{
 		responsesaga.StateCommandApplied, responsesaga.StateOutcomeUnknown, responsesaga.StateVerifying, responsesaga.StateRollbackRequested,
 		responsesaga.StateVerifiedSucceeded, responsesaga.StateVerificationFailed,
 		responsesaga.StateVerificationUnknown, responsesaga.StateTimedOut, responsesaga.StateManualIntervention,
 		responsesaga.StateCompleted,
-		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown, responsesaga.StateRolledBack)
+		responsesaga.StateRollbackVerifying, responsesaga.StateRollbackUnknown, responsesaga.StateRolledBack,
+	}
+	if len(pendingVerification) > 0 {
+		postEffectStates = append(postEffectStates, responsesaga.StateCommandFailed, responsesaga.StateRollbackFailed)
+	}
+	postEffect, err := s.store.ListAttemptsByState(ctx, postEffectStates...)
 	if err != nil {
 		return incomplete(len(haltedActions), failed+1), fmt.Errorf("%w: response dispatch halt confirmed at generation %d, but post-effect attempts could not be listed: %w",
 			shared.ErrSaturated, haltGeneration, err)
@@ -326,6 +331,13 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 				}
 			}
 			continue
+		}
+		if attempt.State == responsesaga.StateCommandFailed || attempt.State == responsesaga.StateRollbackFailed {
+			// Only a failure that supersedes an observed pending effect changes the report.
+			// The halt itself also uses these states for successful pre-dispatch cancellations.
+			if _, pending := pendingVerification[key]; !pending {
+				continue
+			}
 		}
 		if attempt.State == responsesaga.StateRollbackRequested || !haltedDirections[key] {
 			continue
@@ -393,13 +405,32 @@ func (s *Service) HaltResponsesReport(ctx context.Context, tenantID shared.ID, a
 // and an undispatched one leaves the list unasserted.
 func (s *Service) HaltStatus(ctx context.Context, tenantID shared.ID) (ports.ResponseHaltStatus, error) {
 	ctx = shared.WithTenant(ctx, tenantID)
-	status := ports.ResponseHaltStatus{DispatchHalt: ports.ResponseDispatchHaltUnknown}
+	unknown := ports.ResponseHaltStatus{DispatchHalt: ports.ResponseDispatchHaltUnknown}
 	generation, err := s.store.CurrentHaltGeneration(ctx)
 	if err != nil {
-		return status, fmt.Errorf("read response halt generation: %w", err)
+		return unknown, fmt.Errorf("read response halt generation: %w", err)
 	}
-	status.Generation = generation
-	status.DispatchHalt = ports.ResponseDispatchHaltAbsent
+	// The generation is monotonic. Match the reads bracketing the journal, retrying once
+	// if a concurrent halt changed which attempts belong in the report.
+	for range 2 {
+		status, err := s.haltStatusAt(ctx, tenantID, generation)
+		if err != nil {
+			return status, err
+		}
+		current, err := s.store.CurrentHaltGeneration(ctx)
+		if err != nil {
+			return unknown, fmt.Errorf("recheck response halt generation: %w", err)
+		}
+		if current == generation {
+			return status, nil
+		}
+		generation = current
+	}
+	return unknown, fmt.Errorf("%w: response halt generation changed during readback", shared.ErrSaturated)
+}
+
+func (s *Service) haltStatusAt(ctx context.Context, tenantID shared.ID, generation int64) (ports.ResponseHaltStatus, error) {
+	status := ports.ResponseHaltStatus{Generation: generation, DispatchHalt: ports.ResponseDispatchHaltAbsent}
 	if generation > 0 {
 		// The generation only advances, and a positive one latches dispatch off until a separately
 		// governed resume (responsesaga.ErrHaltLatched).
@@ -519,4 +550,57 @@ func (s *Service) advanceHaltGeneration(ctx context.Context, tenantID shared.ID,
 			return 0, ports.ResponseAuditIntent{}, ports.ResponseHaltDispatch{}, errors.Join(err, readErr)
 		}
 	}
+}
+
+// haltFencedDispatch reports whether the attempt journal refused a new attempt because of the durable
+// response halt fence: a latched halt, or a generation that advanced while the operation was admitted.
+func haltFencedDispatch(err error) bool {
+	return errors.Is(err, responsesaga.ErrHaltLatched) || errors.Is(err, responsesaga.ErrStaleHaltGeneration)
+}
+
+// cancelHaltFencedApply settles an approved apply whose own journal insert the halt fence refused.
+// The refusal proves only that this request started no attempt: an overlapping request may already have
+// journaled one for the same action before the halt. The journal is read first. When it holds an
+// attempt, that attempt and the stored action are left as they are and the conflict names the
+// attempt's state. When it holds none, the action is cancelled and the conflict says so, but only once
+// the cancellation is durable: a failed write or a state that is not cancelled stays a distinct error,
+// so an operator never reads a cancellation nobody persisted.
+func (s *Service) cancelHaltFencedApply(ctx context.Context, pending Record, fenceErr error) (Record, error) {
+	existing, journaled, err := s.store.GetAttempt(ctx, responseAttemptKey(pending.Action, false))
+	if err != nil {
+		return Record{}, fmt.Errorf("read response %s attempt journal after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+	}
+	if journaled {
+		current, found, err := s.store.Get(ctx, pending.ID)
+		if err != nil {
+			return Record{}, fmt.Errorf("read response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+		}
+		state := "absent"
+		if found {
+			state = string(current.State)
+		}
+		return current, fmt.Errorf("%w: this request did not dispatch response %s because tenant response dispatch is halted; the journal already holds an execution attempt for it in state %s, left unchanged, and the action's stored state is %s (%w)", shared.ErrConflict, pending.ID, existing.State, state, fenceErr)
+	}
+	cancelled := pending
+	cancelled.State = StateCancelled
+	cancelled.UpdatedAt = s.clock.Now().UTC()
+	transitioned, err := s.store.Transition(ctx, cancelled, StatePending)
+	if err != nil {
+		return Record{}, fmt.Errorf("cancel response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+	}
+	if !transitioned {
+		current, found, err := s.store.Get(ctx, pending.ID)
+		if err != nil {
+			return Record{}, fmt.Errorf("read response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+		}
+		if !found || current.State != StateCancelled {
+			state := "absent"
+			if found {
+				state = string(current.State)
+			}
+			return Record{}, fmt.Errorf("response %s was refused by the halt fence (%v) but its stored state is %s, not cancelled", pending.ID, fenceErr, state)
+		}
+		cancelled = current
+	}
+	return cancelled, fmt.Errorf("%w: this request did not dispatch response %s because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled (%w)", shared.ErrConflict, pending.ID, fenceErr)
 }

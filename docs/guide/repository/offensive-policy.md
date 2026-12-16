@@ -120,7 +120,17 @@ A single operator action halts all in-flight offensive work across the fleet.
 - **Effect**: every offensive work order for the tenant in `issued`, `claimed`, or `running` is transitioned to `cancelled`.
 - **Audit**: the halt is audited with the operator identity and the reason before it is reported as complete. A halt that cannot be audited is still executed — stopping work matters more than recording it — but the response reports the audit failure rather than claiming a clean halt.
 - **Bound**: **the control plane stops issuing and cancels every in-flight order within 5 seconds** of the request, measured under concurrent load by `TestHaltCancelsInFlightWithinBound`.
-- **Response layer**: when governed response is wired, the halt also stores the tenant's response dispatch fence and fences active response attempts. The body's `response_halt` reports `dispatch_halt` (`confirmed`, `absent` or `unknown`), the commands dispatched before the halt that still await independent verification, and the operations that failed outright. The aggregate `halted` flag and the 500 status are unchanged: a command awaiting verification keeps `halted` false while `dispatch_halt` reads `confirmed`. `unknown` means the fence write or read could not be confirmed, and asserts neither a halt nor its absence. `GET /api/v1/blueteam/response/halt` (`PermView`) reads the same state back after a restart; a failed read answers 503 with `unknown`.
+- When configured, the **response layer** stores the tenant's dispatch fence and fences active response attempts. The `response_halt` object reports the fence state, lists commands awaiting independent verification (`pending_verification`) and counts operations that failed outright (`failures`).
+
+The top-level `halted` flag describes the current request. If an affected command still needs verification, the service can return HTTP 500 with `halted=false` even when `dispatch_halt` is `confirmed`. An earlier command the request leaves untouched can remain in `pending_verification` alongside HTTP 200 and `halted=true`.
+
+`GET /api/v1/blueteam/response/halt` (`PermView`) reads the stored state, including after a restart. Read `dispatch_halt` and `verification_known` separately.
+
+- `confirmed` means the dispatch fence is stored. It says nothing about the outcome of earlier commands.
+- `absent` means no fence is stored. The pending list can be empty or include earlier commands still awaiting verification.
+- `unknown` means the service could not confirm whether a fence exists. A failed fence read returns HTTP 503 with this state.
+
+If the service can read the fence but cannot read the attempt journal, it returns HTTP 503 with the known fence state and `verification_known=false`. Whenever this flag is false, an empty list does not establish that verification is complete.
 
 **What the bound does and does not cover, stated precisely because the difference matters during an incident.** The 5-second bound is the *control plane's* halt: after it, no further offensive work order can be claimed and every in-flight order is marked cancelled. An agent already executing a technique on a host learns of the cancellation on its next poll, so the estate-wide stop is bounded by the control-plane halt **plus one agent poll interval** (`SYNAPSE_FLEET_POLL`, default 60s). Any statement that the estate stops within 5 seconds would be false. The documented state after a halt is therefore: *no new offensive work is issued or claimable; in-flight orders are cancelled at the control plane; techniques already running on a host complete or abort within one poll interval, and their cleanup paths still run.*
 

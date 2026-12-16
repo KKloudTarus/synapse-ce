@@ -208,10 +208,10 @@ function mapPurpleWorkItem(r: any): PurpleWorkItem {
 
 export const blueteamApi = {
   /** null when the deployment does not expose governed response (route 404). */
-  listResponses: async (state?: ResponseState): Promise<ResponseRecord[] | null> => {
+  listResponses: async (state?: ResponseState, signal?: AbortSignal): Promise<ResponseRecord[] | null> => {
     try {
       const q = state ? `?state=${encodeURIComponent(state)}` : ''
-      const res = await req(`/blueteam/response${q}`)
+      const res = await req(`/blueteam/response${q}`, { signal })
       return Array.isArray(res?.responses) ? res.responses.map(mapRecord) : []
     } catch (e: any) {
       if (e?.status === 404) return null
@@ -294,9 +294,9 @@ export const blueteamApi = {
   },
   /** Read the stored response halt state back. Null when the response subsystem is not enabled. A 503
    *  carries only what storage confirmed, with dispatch_halt unknown when the fence could not be read. */
-  responseHaltStatus: async (): Promise<ResponseHaltStatus | null> => {
+  responseHaltStatus: async (signal?: AbortSignal): Promise<ResponseHaltStatus | null> => {
     try {
-      return mapHaltStatus(await req('/blueteam/response/halt'))
+      return mapHaltStatus(await req('/blueteam/response/halt', { signal }))
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return null
       if (e instanceof ApiError && e.status === 503 && e.body && typeof e.body === 'object') return mapHaltStatus(e.body)

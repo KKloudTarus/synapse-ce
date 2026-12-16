@@ -53,13 +53,27 @@ describe('governed response API', () => {
     expect((await blueteamApi.responseHaltStatus())?.dispatchHalt).toBe('unknown')
   })
 
+  it('passes the cancellation signal to a filtered ledger read', async () => {
+    const { signal } = new AbortController()
+    vi.mocked(req).mockResolvedValueOnce({ responses: [] })
+    await blueteamApi.listResponses('pending', signal)
+    expect(req).toHaveBeenLastCalledWith('/blueteam/response?state=pending', { signal })
+  })
+
+  it('passes the cancellation signal to the status read', async () => {
+    const { signal } = new AbortController()
+    vi.mocked(req).mockResolvedValueOnce({})
+    await blueteamApi.responseHaltStatus(signal)
+    expect(req).toHaveBeenLastCalledWith('/blueteam/response/halt', { signal })
+  })
+
   it('reads the halt status back, keeping a 503 body and treating 404 as not enabled', async () => {
     vi.mocked(req).mockResolvedValueOnce({ dispatch_halt: 'confirmed', generation: 3, pending_verification: [{ action_id: 'prior', reversal: true, state: 'rollback_verifying' }], verification_known: true })
     expect(await blueteamApi.responseHaltStatus()).toEqual({
       dispatchHalt: 'confirmed', generation: 3, verificationKnown: true, error: undefined,
       pendingVerification: [{ actionId: 'prior', reversal: true, state: 'rollback_verifying' }],
     })
-    expect(req).toHaveBeenLastCalledWith('/blueteam/response/halt')
+    expect(req).toHaveBeenLastCalledWith('/blueteam/response/halt', { signal: undefined })
     vi.mocked(req).mockRejectedValueOnce(new ApiError(503, 'unavailable', { dispatch_halt: 'unknown', generation: 0, pending_verification: [], verification_known: false, error: 'response halt status could not be read completely' }))
     expect(await blueteamApi.responseHaltStatus()).toMatchObject({ dispatchHalt: 'unknown', verificationKnown: false, error: 'response halt status could not be read completely' })
     vi.mocked(req).mockRejectedValueOnce(new ApiError(404, 'not found'))

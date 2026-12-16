@@ -234,6 +234,87 @@ func TestHaltStatusSurvivesRestart(t *testing.T) {
 	}
 }
 
+type interleavedHaltStore struct {
+	ports.ResponseAuditStore
+	beforeList func()
+}
+
+func (s interleavedHaltStore) ListAttemptsByState(ctx context.Context, states ...responsesaga.SagaState) ([]responsesaga.ResponseAttempt, error) {
+	s.beforeList()
+	return s.ResponseAuditStore.ListAttemptsByState(ctx, states...)
+}
+
+func TestHaltStatusRetriesWhenGenerationAdvancesDuringRead(t *testing.T) {
+	for _, reversal := range []bool{false, true} {
+		state := responsesaga.StateExecuting
+		if reversal {
+			state = responsesaga.StateRollingBack
+		}
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			seedAttemptState(t, h, state, reversal)
+			h.svc.store = interleavedHaltStore{h.store, sync.OnceFunc(func() {
+				if _, _, _, err := h.svc.advanceHaltGeneration(tctx(), "t1", "operator", "stop"); err != nil {
+					t.Fatal(err)
+				}
+			})}
+			status, err := h.svc.HaltStatus(tctx(), "t1")
+			want := []ports.ResponsePendingVerification{{ActionID: "a1", Reversal: reversal, State: state}}
+			if err != nil || status.DispatchHalt != ports.ResponseDispatchHaltConfirmed || status.Generation != 1 ||
+				!status.VerificationKnown || !equalPending(status.PendingVerification, want) {
+				t.Fatalf("status=%+v err=%v", status, err)
+			}
+		})
+	}
+}
+
+func TestHaltStatusRejectsRepeatedGenerationChanges(t *testing.T) {
+	h := newHarness(t)
+	h.svc.store = interleavedHaltStore{h.store, func() {
+		if _, _, _, err := h.svc.advanceHaltGeneration(tctx(), "t1", "operator", "stop"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	status, err := h.svc.HaltStatus(tctx(), "t1")
+	if !errors.Is(err, shared.ErrSaturated) || status.DispatchHalt != ports.ResponseDispatchHaltUnknown ||
+		status.VerificationKnown || len(status.PendingVerification) != 0 {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+}
+
+func TestHaltReportDropsReconciledFailuresFromPending(t *testing.T) {
+	for _, tc := range []struct {
+		from, to responsesaga.SagaState
+		reversal bool
+	}{
+		{responsesaga.StateOutcomeUnknown, responsesaga.StateCommandFailed, false},
+		{responsesaga.StateRollbackUnknown, responsesaga.StateRollbackFailed, true},
+	} {
+		t.Run(string(tc.to), func(t *testing.T) {
+			h := newHarness(t)
+			attempt := seedAttemptState(t, h, tc.from, tc.reversal)
+			reads := 0
+			h.svc.store = interleavedHaltStore{h.store, func() {
+				reads++
+				if reads == 2 {
+					if _, err := h.svc.transitionAttempt(tctx(), attempt, tc.from, tc.to); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			report, err := h.svc.HaltResponsesReport(tctx(), "t1", "operator", "stop")
+			if !errors.Is(err, shared.ErrSaturated) || report.Halted != 1 || report.Failures != 1 ||
+				!report.VerificationKnown || len(report.PendingVerification) != 0 {
+				t.Fatalf("report=%+v err=%v", report, err)
+			}
+			status, err := h.svc.HaltStatus(tctx(), "t1")
+			if err != nil || !status.VerificationKnown || !equalPending(report.PendingVerification, status.PendingVerification) {
+				t.Fatalf("status=%+v err=%v", status, err)
+			}
+		})
+	}
+}
+
 // TestHaltStatusUnavailableReadAssertsNothing: a failed read reports unknown, never confirmed or absent.
 func TestHaltStatusUnavailableReadAssertsNothing(t *testing.T) {
 	unavailable := errors.New("database unavailable")
@@ -248,6 +329,14 @@ func TestHaltStatusUnavailableReadAssertsNothing(t *testing.T) {
 			name: "generation read fails",
 			store: func(s ports.ResponseAuditStore) ports.ResponseAuditStore {
 				return haltStatusReadFailureStore{ResponseAuditStore: s, generationErr: unavailable}
+			},
+			wantDispatch: ports.ResponseDispatchHaltUnknown,
+		},
+		{
+			name: "generation recheck fails",
+			store: func(s ports.ResponseAuditStore) ports.ResponseAuditStore {
+				store := &haltStatusReadFailureStore{ResponseAuditStore: s}
+				return interleavedHaltStore{store, func() { store.generationErr = unavailable }}
 			},
 			wantDispatch: ports.ResponseDispatchHaltUnknown,
 		},
