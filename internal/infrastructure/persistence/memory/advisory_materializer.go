@@ -420,9 +420,10 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		}
 		subsumed[existing] = struct{}{}
 	}
+	syncRuns := observationSyncRuns(tenantID, normalized)
 	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
 	for _, id := range sortedKeys(subsumed) {
-		result, err := m.supersedeLocked(id, canonical.Advisory.ID)
+		result, err := m.supersedeLocked(id, canonical.Advisory.ID, syncRuns)
 		if err != nil {
 			return advisory.MaterializationResult{}, err
 		}
@@ -459,15 +460,17 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		return result, nil
 	}
 	m.canonicals[canonical.Advisory.ID] = canonical
-	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: observationSyncRuns(tenantID, normalized), createdAt: m.now()})
+	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: m.now()})
 	result.Revision = int64(len(m.revisions[canonical.Advisory.ID]))
 	result.CreatedRevision = true
 	return result, nil
 }
 
 // supersedeLocked writes the retirement revision for a canonical whose identity successorID absorbed. A
-// retirement that is already the latest revision is not written again.
-func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string) (advisory.MaterializationResult, error) {
+// retirement that is already the latest revision is not written again. A new retirement revision is
+// linked to the sync runs of the write that caused it, as the PostgreSQL store links it, so both the
+// revision's own history and the run's reverse list show it.
+func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string, syncRuns []advisoryRevisionSyncRun) (advisory.MaterializationResult, error) {
 	// A retired canonical owns no alias, as in the PostgreSQL store: every id it carried is unmapped,
 	// and the successor maps the ids it carries itself.
 	for alias, canonicalID := range m.aliases {
@@ -488,7 +491,7 @@ func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string) (advisory
 		return result, nil
 	}
 	m.canonicals[id] = retired
-	m.revisions[id] = append(revisions, advisoryRevision{canonical: retired, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), createdAt: m.now()})
+	m.revisions[id] = append(revisions, advisoryRevision{canonical: retired, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: m.now()})
 	result.Revision = int64(len(m.revisions[id]))
 	result.CreatedRevision = true
 	return result, nil

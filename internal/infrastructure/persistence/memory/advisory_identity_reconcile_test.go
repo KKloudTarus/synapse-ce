@@ -332,3 +332,67 @@ func names(order []identityFixture) []string {
 	}
 	return out
 }
+
+// A re-key creates the retired id's withdrawn revision in the same write as the successor's revision,
+// so both belong to the sync run that delivered the re-keying record. The forward history of each
+// revision names the run, and the run's reverse list holds both, for the run's tenant only.
+func TestRekeyLinksRetirementRevisionToItsSyncRun(t *testing.T) {
+	ctx := context.Background()
+	tenantID := shared.ID("tenant-rekey-run")
+	tenantCtx := shared.WithTenant(ctx, tenantID)
+	runID := shared.ID("run-rekey")
+	fixtures := identityFixtures()
+	m := NewAdvisoryMaterializer()
+	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{fixtures[0].record}); err != nil {
+		t.Fatal(err)
+	}
+	rekey := fixtures[1].record
+	rekey.SyncRunID = runID.String()
+	result, err := m.Materialize(tenantCtx, []advisory.ObservationRecord{rekey})
+	if err != nil {
+		t.Fatalf("re-key: %v", err)
+	}
+	if len(result.Superseded) != 1 || result.Superseded[0].Canonical.Advisory.ID != "GHSA-AAAA-AAAA-AAAA" || result.Superseded[0].Revision != 2 {
+		t.Fatalf("superseded = %+v, want GHSA-AAAA-AAAA-AAAA revision 2", result.Superseded)
+	}
+
+	for _, tc := range []struct {
+		id      string
+		before  int64
+		wantRev int64
+		wantRun []shared.ID
+	}{
+		{id: "GHSA-AAAA-AAAA-AAAA", wantRev: 2, wantRun: []shared.ID{runID}},
+		{id: "GHSA-AAAA-AAAA-AAAA", before: 2, wantRev: 1, wantRun: []shared.ID{}},
+		{id: "CVE-2099-0001", wantRev: 1, wantRun: []shared.ID{runID}},
+	} {
+		page, err := m.ListVulnerabilityAdvisoryRevisions(tenantCtx, vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: tc.id, BeforeRevision: tc.before, Limit: 1})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("history of %s before %d = %+v, %v", tc.id, tc.before, page.Items, err)
+		}
+		item := page.Items[0]
+		if item.Canonical.Advisory.ID != tc.id || item.Revision != tc.wantRev || !reflect.DeepEqual(item.SyncRunIDs, tc.wantRun) {
+			t.Fatalf("history of %s before %d = %s revision %d runs %v; want revision %d runs %v",
+				tc.id, tc.before, item.Canonical.Advisory.ID, item.Revision, item.SyncRunIDs, tc.wantRev, tc.wantRun)
+		}
+	}
+
+	links, err := m.ListVulnerabilitySyncRunRevisions(tenantCtx, []shared.ID{runID}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, link := range links[runID].Items {
+		got[link.AdvisoryID] = link.Revision
+	}
+	if want := map[string]int64{"GHSA-AAAA-AAAA-AAAA": 2, "CVE-2099-0001": 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("run revisions = %v, want %v", got, want)
+	}
+	other, err := m.ListVulnerabilitySyncRunRevisions(shared.WithTenant(ctx, "tenant-other"), []shared.ID{runID}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other[runID].Items) != 0 {
+		t.Fatalf("another tenant sees the run's revisions: %+v", other[runID].Items)
+	}
+}

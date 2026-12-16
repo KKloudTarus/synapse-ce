@@ -1,6 +1,7 @@
 package advisory
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -37,13 +38,33 @@ func TestSupersedeRetiresWithoutAliases(t *testing.T) {
 		Status: StatusActive, PublishedAt: published, ModifiedAt: published, Sources: []string{"b", "a", "a"},
 	}
 	retired := Supersede(previous, " cve-2099-0001 ")
-	want := Canonical{Advisory: Advisory{ID: "GHSA-AAAA-AAAA-AAAA", Summary: "old", Affected: previous.Advisory.Affected}, Status: StatusWithdrawn, PublishedAt: published,
+	want := Canonical{Advisory: Advisory{ID: "GHSA-AAAA-AAAA-AAAA", Aliases: []string{}, Summary: "old", Affected: previous.Advisory.Affected}, Status: StatusWithdrawn, PublishedAt: published,
 		ModifiedAt: published, Sources: []string{"a", "b"}, SupersededBy: "CVE-2099-0001"}
 	if !reflect.DeepEqual(retired, want) {
 		t.Fatalf("Supersede = %+v, want %+v", retired, want)
 	}
 	if !retired.Project().Withdrawn {
 		t.Fatal("a retired canonical must project as withdrawn so scans skip it")
+	}
+	encoded, err := json.Marshal(retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"Aliases":[]`) {
+		t.Fatalf("a retired canonical must store its aliases as an empty JSON array, got %s", encoded)
+	}
+	nilAliases := retired
+	nilAliases.Advisory.Aliases = nil
+	withHash, err := retired.ContentHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nilHash, err := nilAliases.ContentHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withHash != nilHash {
+		t.Fatal("an empty alias slice must hash like a nil one, or every stored retirement would re-revision")
 	}
 }
 

@@ -30,9 +30,13 @@ func Subsumes(successor Canonical, existingID string) bool {
 // retired canonical gives its aliases to the successor and is withdrawn, so a scan-time read skips it. It
 // keeps its affected packages: reconciling the retirement walks them and moves each existing occurrence
 // under the retired id to withdrawn, while the successor raises the same components under its own id.
+//
+// Aliases is an empty slice rather than nil so the stored revision carries a JSON array: readers that
+// expand the alias list in SQL fail on a JSON null. The content hash is unchanged either way, because
+// canonicalJSON normalizes both to an empty array.
 func Supersede(previous Canonical, successorID string) Canonical {
 	return Canonical{
-		Advisory: Advisory{ID: normalizeID(previous.Advisory.ID), Summary: previous.Advisory.Summary,
+		Advisory: Advisory{ID: normalizeID(previous.Advisory.ID), Aliases: []string{}, Summary: previous.Advisory.Summary,
 			Affected: previous.Advisory.Affected, CPEs: previous.Advisory.CPEs},
 		Status:       StatusWithdrawn,
 		PublishedAt:  previous.PublishedAt,

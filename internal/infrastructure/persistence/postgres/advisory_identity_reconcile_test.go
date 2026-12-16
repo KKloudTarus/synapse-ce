@@ -264,6 +264,36 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 		t.Fatalf("alias without history = %+v; want the successor %s from revision 3", items, cve)
 	}
 
+	// A new retirement revision stores its aliases as an empty JSON array, and the catalog text search
+	// expands aliases without failing, including on a revision stored before that with a JSON null.
+	var aliasesType string
+	if err := pool.QueryRow(ctx, `SELECT jsonb_typeof(data#>'{canonical,Advisory,Aliases}') FROM advisory_revisions WHERE advisory_id=$1 AND revision=2`, ghsaA).Scan(&aliasesType); err != nil {
+		t.Fatal(err)
+	}
+	if aliasesType != "array" {
+		t.Fatalf("retirement revision aliases are stored as %s, want array", aliasesType)
+	}
+	search := func(text string) []vulnerabilityintel.AdvisoryItem {
+		t.Helper()
+		page, err := materializer.ListVulnerabilityAdvisories(tenantCtx, shared.DefaultTenant, vulnerabilityintel.AdvisoryQuery{Search: text, Limit: 50})
+		if err != nil {
+			t.Fatalf("catalog search %q: %v", text, err)
+		}
+		return page.Items
+	}
+	if items := search("catalog-no-such-entry-xyz"); len(items) != 0 {
+		t.Fatalf("search for an absent entry = %+v, want none", items)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE advisory_revisions SET data=jsonb_set(data,'{canonical,Advisory,Aliases}','null'::jsonb) WHERE advisory_id=$1 AND revision=2`, ghsaA); err != nil {
+		t.Fatalf("store a legacy null alias list: %v", err)
+	}
+	if items := search("catalog-no-such-entry-xyz"); len(items) != 0 {
+		t.Fatalf("search over a legacy null alias list = %+v, want none", items)
+	}
+	if items := search(strings.ToLower(ghsaA)); len(items) == 0 {
+		t.Fatalf("search for the retired id %s found nothing", ghsaA)
+	}
+
 	// The same provider record now names a CVE and no longer carries the OSV alias.
 	if _, err := materializer.Materialize(ctx, []advisory.ObservationRecord{record(ghsaE, []string{osvAlias})}); err != nil {
 		t.Fatal(err)
@@ -279,5 +309,120 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 	}
 	if got, err := materializer.AdvisoryRevisionAt(ctx, osvAlias, time.Now().UTC().Add(time.Hour)); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("removed alias snapshot = %+v, %v; want not found", got, err)
+	}
+}
+
+// TestRekeyLinksRetirementRevisionToItsSyncRun is the PostgreSQL twin of the memory test. The
+// re-keying record arrives through a sync run owned by the fixture tenant. Both the retired id's new
+// withdrawn revision and the successor's revision are linked to that run, read forward through each
+// revision's history and in reverse through the run, and the links survive a fresh materializer.
+func TestRekeyLinksRetirementRevisionToItsSyncRun(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	suffix := strings.ToUpper(randHex(t))
+	number := time.Now().UnixNano() % 1_000_000_000
+	cve := fmt.Sprintf("CVE-2095-%09d", number)
+	ghsaA, ghsaB := "GHSA-RA-"+suffix, "GHSA-RB-"+suffix
+	pkg := "fixture-rekey-run-" + strings.ToLower(suffix)
+	sourceID := "src-osv-rekey-run-" + strings.ToLower(suffix)
+	tenantID := shared.ID("tenant-rekey-run-" + strings.ToLower(suffix))
+	jobID := "job-rekey-run-" + strings.ToLower(suffix)
+	runID := shared.ID("run-rekey-run-" + strings.ToLower(suffix))
+	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
+		VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+		t.Fatalf("seed source: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenantID.String()); err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO jobs(id,tenant_id,kind,payload,status) VALUES($1,$2,'vulnerability_sync','{}','queued')`, jobID, tenantID.String()); err != nil {
+		t.Fatalf("seed job: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sync_runs(id,source_id,adapter_type,mode,trigger,actor,durable_job_id,state) VALUES($1,$2,'osv','full','manual','test',$3,'queued')`, runID.String(), sourceID, jobID); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM advisory_observations WHERE source_id=$1`, sourceID)
+		_, _ = pool.Exec(ctx, `DELETE FROM advisories WHERE id = ANY($1::text[])`, []string{ghsaA, ghsaB, cve})
+		_, _ = pool.Exec(ctx, `DELETE FROM vulnerability_sync_runs WHERE id=$1`, runID.String())
+		_, _ = pool.Exec(ctx, `DELETE FROM jobs WHERE id=$1`, jobID)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenants WHERE id=$1`, tenantID.String())
+		_, _ = pool.Exec(ctx, `DELETE FROM vulnerability_sources WHERE id=$1`, sourceID)
+	})
+	record := func(id string, aliases []string) advisory.ObservationRecord {
+		return advisory.ObservationRecord{Observation: advisory.Observation{
+			SourceType: "osv", SourceID: sourceID, RecordID: id, Status: advisory.StatusActive,
+			Advisory: advisory.Advisory{ID: id, Aliases: aliases, Affected: []advisory.AffectedPackage{{Ecosystem: "npm", Package: pkg,
+				Ranges: []advisory.Range{{Type: "SEMVER", Events: []advisory.Event{{Introduced: "1.0.0"}, {Fixed: "1.1.0"}}}}}}},
+		}}
+	}
+	tenantCtx := shared.WithTenant(ctx, tenantID)
+	if _, err := NewAdvisoryMaterializer(pool).Materialize(ctx, []advisory.ObservationRecord{record(ghsaA, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	rekey := record(ghsaB, []string{cve, ghsaA})
+	rekey.SyncRunID = runID.String()
+	result, err := NewAdvisoryMaterializer(pool).Materialize(tenantCtx, []advisory.ObservationRecord{rekey})
+	if err != nil {
+		t.Fatalf("re-key: %v", err)
+	}
+	if len(result.Superseded) != 1 || result.Superseded[0].Canonical.Advisory.ID != ghsaA || result.Superseded[0].Revision != 2 {
+		t.Fatalf("superseded = %+v, want %s revision 2", result.Superseded, ghsaA)
+	}
+
+	// A fresh materializer reads only what was committed.
+	reopened := NewAdvisoryMaterializer(pool)
+	for _, tc := range []struct {
+		id      string
+		before  int64
+		wantRev int64
+		wantRun []shared.ID
+	}{
+		{id: ghsaA, wantRev: 2, wantRun: []shared.ID{runID}},
+		{id: ghsaA, before: 2, wantRev: 1},
+		{id: cve, wantRev: 1, wantRun: []shared.ID{runID}},
+	} {
+		page, err := reopened.ListVulnerabilityAdvisoryRevisions(tenantCtx, vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: tc.id, BeforeRevision: tc.before, Limit: 1})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("history of %s before %d = %+v, %v", tc.id, tc.before, page.Items, err)
+		}
+		item := page.Items[0]
+		if item.Canonical.Advisory.ID != tc.id || item.Revision != tc.wantRev || len(item.SyncRunIDs) != len(tc.wantRun) ||
+			(len(tc.wantRun) > 0 && !reflect.DeepEqual(item.SyncRunIDs, tc.wantRun)) {
+			t.Fatalf("history of %s before %d = %s revision %d runs %v; want revision %d runs %v",
+				tc.id, tc.before, item.Canonical.Advisory.ID, item.Revision, item.SyncRunIDs, tc.wantRev, tc.wantRun)
+		}
+	}
+
+	links, err := reopened.ListVulnerabilitySyncRunRevisions(tenantCtx, []shared.ID{runID}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, link := range links[runID].Items {
+		got[link.AdvisoryID] = link.Revision
+	}
+	if want := map[string]int64{ghsaA: 2, cve: 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("run revisions = %v, want %v", got, want)
+	}
+	other, err := reopened.ListVulnerabilitySyncRunRevisions(shared.WithTenant(ctx, shared.DefaultTenant), []shared.ID{runID}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other[runID].Items) != 0 {
+		t.Fatalf("another tenant sees the run's revisions: %+v", other[runID].Items)
 	}
 }

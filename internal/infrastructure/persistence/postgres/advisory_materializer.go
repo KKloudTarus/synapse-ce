@@ -479,19 +479,40 @@ func (r *AdvisoryMaterializer) materializeConnected(ctx context.Context, tx pgx.
 	if err != nil {
 		return advisory.MaterializationResult{}, nil, err
 	}
-	if !result.CreatedRevision {
-		return result, nil, nil
+	return result, materializationSyncRunLinks(result, observationSyncRunIDs(normalized)), nil
+}
+
+// materializationSyncRunLinks links every revision a materialization created to the sync runs that
+// produced it. A re-key creates a retirement revision for each subsumed ID in the same write, and
+// that revision belongs to the run just as much as the successor's does, so it is linked even when
+// the successor's own content did not move.
+func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs []shared.ID) []advisoryRevisionSyncRunLink {
+	if len(runIDs) == 0 {
+		return nil
 	}
-	runIDs := observationSyncRunIDs(normalized)
-	links := make([]advisoryRevisionSyncRunLink, len(runIDs))
-	for index, runID := range runIDs {
-		links[index] = advisoryRevisionSyncRunLink{
-			AdvisoryID: result.Canonical.Advisory.ID,
-			Revision:   result.Revision,
-			SyncRunID:  runID,
+	links := make([]advisoryRevisionSyncRunLink, 0, (len(result.Superseded)+1)*len(runIDs))
+	for _, retired := range result.Superseded {
+		if !retired.CreatedRevision {
+			continue
+		}
+		for _, runID := range runIDs {
+			links = append(links, advisoryRevisionSyncRunLink{
+				AdvisoryID: retired.Canonical.Advisory.ID,
+				Revision:   retired.Revision,
+				SyncRunID:  runID,
+			})
 		}
 	}
-	return result, links, nil
+	if result.CreatedRevision {
+		for _, runID := range runIDs {
+			links = append(links, advisoryRevisionSyncRunLink{
+				AdvisoryID: result.Canonical.Advisory.ID,
+				Revision:   result.Revision,
+				SyncRunID:  runID,
+			})
+		}
+	}
+	return links
 }
 
 func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string) (advisory.MaterializationResult, error) {
@@ -1678,11 +1699,11 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, 
 		WHERE latest.advisory_id>$1
 		AND (COALESCE(cardinality($2::text[]),0)=0 OR latest.data#>>'{canonical,Status}'=ANY($2::text[]))
 		AND ($3='' OR lower(latest.advisory_id) LIKE '%'||lower($3)||'%' OR lower(COALESCE(latest.data#>>'{canonical,Advisory,Summary}','')) LIKE '%'||lower($3)||'%'
-			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(latest.data#>'{canonical,Advisory,Aliases}','[]'::jsonb)) alias WHERE lower(alias) LIKE '%'||lower($3)||'%'))
+			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(latest.data#>'{canonical,Advisory,Aliases}')='array' THEN latest.data#>'{canonical,Advisory,Aliases}' ELSE '[]'::jsonb END) alias WHERE lower(alias) LIKE '%'||lower($3)||'%'))
 		AND (NOT $4 OR COALESCE((latest.data#>>'{canonical,KEV}')::boolean,false)=$5)
 		AND (NOT $6 OR COALESCE((latest.data#>>'{canonical,Advisory,CVSSScore}')::double precision,0)>=$7)
 		AND (NOT $8 OR COALESCE((latest.data#>>'{canonical,Advisory,CVSSScore}')::double precision,0)<=$9)
-		AND ($10='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(latest.data#>'{canonical,Sources}','[]'::jsonb)) source WHERE lower(source) LIKE '%'||lower($10)||'%'))
+		AND ($10='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(latest.data#>'{canonical,Sources}')='array' THEN latest.data#>'{canonical,Sources}' ELSE '[]'::jsonb END) source WHERE lower(source) LIKE '%'||lower($10)||'%'))
 		AND (COALESCE(cardinality($12::int[]),0)=0 OR COALESCE(risk.priority,0)=ANY($12::int[]))
 		AND (COALESCE(cardinality($13::text[]),0)=0 OR COALESCE(risk.trend,'none')=ANY($13::text[]))
 		AND ($14='' OR EXISTS (SELECT 1 FROM vulnerability_occurrences occurrence
