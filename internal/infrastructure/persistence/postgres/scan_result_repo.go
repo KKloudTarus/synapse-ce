@@ -23,7 +23,9 @@ var _ ports.ConditionalScanResultStore = (*ScanResultStore)(nil)
 
 // SaveResultIfUnchanged writes result in one statement that also checks the cached
 // row still equals expected (or is still absent when expectedPresent is false), so
-// a result written by another scan in between is never replaced.
+// a result written by another scan in between is never replaced. Like SaveResult and
+// LatestResult it runs on the raw pool: scan_results has no tenant column and no row
+// security, so a tenant-bound transaction would add nothing to the statement.
 func (r *ScanResultStore) SaveResultIfUnchanged(ctx context.Context, engagementID shared.ID, expected []byte, expectedPresent bool, result []byte) (bool, error) {
 	var (
 		tag pgconn.CommandTag

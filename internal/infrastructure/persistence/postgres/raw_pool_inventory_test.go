@@ -93,6 +93,7 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"scan_job_repo.go:execSourceJob":                               {1, rawLegacyGlobal},
 	"scan_result_repo.go:LatestResult":                             {1, rawLegacyGlobal},
 	"scan_result_repo.go:SaveResult":                               {1, rawLegacyGlobal},
+	"scan_result_repo.go:SaveResultIfUnchanged":                    {2, rawLegacyGlobal},
 	"siem_repository.go:TenantIDs":                                 {1, rawTenantEnumerate},
 	"sync_run_store.go:MarkRunning":                                {1, rawLegacyGlobal},
 	"sync_run_store.go:Supersede":                                  {1, rawLegacyGlobal},
