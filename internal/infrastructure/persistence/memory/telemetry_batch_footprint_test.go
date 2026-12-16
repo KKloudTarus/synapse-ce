@@ -11,7 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// TestBatchEventFootprintCountsEveryTenant (#2052): the footprint counts the stored raw events of every
+// TestBatchEventFootprintCountsEveryTenant: the footprint counts the stored raw events of every
 // tenant and their payload bytes, and an idempotent retry adds nothing.
 func TestBatchEventFootprintCountsEveryTenant(t *testing.T) {
 	store := NewTelemetryTransportStore()
