@@ -1,9 +1,10 @@
-import { Link01, Plus, RefreshCw01 } from '@untitledui/icons'
+import { Link01, Plus } from '@untitledui/icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useFetch } from '../../hooks'
+import { ciHealth, endpointExample, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import type {
   Integration,
@@ -17,19 +18,16 @@ import type {
   Project,
 } from '../../lib/types'
 
-const TERMINAL_STATES = new Set(['succeeded', 'partial', 'failed', 'cancelled'])
-const endpointExamples: Record<string, string> = {
-  'github-issues': 'https://github.com', 'gitlab-issues': 'https://gitlab.com',
-  'azure-boards': 'https://dev.azure.com/organization/project', servicenow: 'https://instance.service-now.com',
-  linear: 'https://api.linear.app/graphql',
-  sharepoint: 'https://tenant.sharepoint.com/sites/security', onedrive: 'https://tenant-my.sharepoint.com/personal/service_account',
-  'google-drive': 'https://www.googleapis.com', bitbucket: 'https://bitbucket.org',
-  notion: 'https://api.notion.com',
-  's3-compatible': 'https://s3.eu-west-1.amazonaws.com',
-}
-
+const groupTitles = { ci: 'CI/CD', documentation: 'Documentation', ticketing: 'Ticketing' }
 
 export function Integrations() {
+  const [params] = useSearchParams()
+  const requested = params.get('group')
+  const group = requested === 'ci' || requested === 'documentation' || requested === 'ticketing' ? requested : null
+  return <Connections key={group} group={group} />
+}
+
+function Connections({ group }: { group: ProviderGroup | null }) {
   const [providers, setProviders] = useState<IntegrationProviderDescriptor[]>([])
   const [integrations, setIntegrations] = useState<Integration[]>([])
   const [projects, setProjects] = useState<Project[]>([])
@@ -39,7 +37,8 @@ export function Integrations() {
   const [runs, setRuns] = useState<IntegrationExternalRun[]>([])
   const [loading, setLoading] = useState(true)
   const [detailLoading, setDetailLoading] = useState(false)
-  const [creating, setCreating] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [creating, setCreating] = useState<boolean | null>(null)
   const [editing, setEditing] = useState(false)
   const [credentialOpen, setCredentialOpen] = useState(false)
   const [busy, setBusy] = useState('')
@@ -50,13 +49,14 @@ export function Integrations() {
   selectedIdRef.current = selectedId
   // Operating an integration needs manage_integrations; creating one, changing its endpoint and
   // replacing its credential need administer (#1358). The server enforces both.
-  const { data: me } = useFetch(() => api.me(), { deps: [] })
+  const { data: me, error: identityError, refetch: retryIdentity } = useFetch(() => api.me(), { deps: [] })
   const canAdmin = isAdminRole(me?.role)
   const canManage = canManageIntegrations(me?.role)
-  const showCreateForm = creating && canAdmin
+  const showCreateForm = canAdmin && providers.length > 0 && (creating ?? integrations.length === 0)
 
   const selected = integrations.find((item) => item.id === selectedId) ?? null
   const provider = providers.find((item) => item.provider === selected?.provider) ?? null
+  const isCI = !!provider && providerGroup(provider) === 'ci'
 
   const loadOverview = useCallback(async () => {
     setLoading(true)
@@ -65,30 +65,33 @@ export function Integrations() {
       const [providerItems, integrationItems, projectItems] = await Promise.all([
         api.listIntegrationProviders(),
         api.listIntegrations(),
-        api.listProjects(),
+        !group || group === 'ci' ? api.listProjects() : [],
       ])
-      setProviders(providerItems)
-      setIntegrations(integrationItems)
+      const descriptors = new Map(providerItems.map((item) => [item.provider, item]))
+      const connections = integrationItems.filter((item) =>
+        !item.archived && (!group || providerGroup(descriptors.get(item.provider)) === group))
+      setProviders(group ? providerItems.filter((item) => providerGroup(item) === group) : providerItems)
+      setIntegrations(connections)
       setProjects(projectItems)
-      setSelectedId((current) => integrationItems.some((item) => item.id === current) ? current : (integrationItems[0]?.id ?? ''))
-      if (integrationItems.length === 0) setCreating(true)
+      setSelectedId((current) => connections.some((item) => item.id === current) ? current : (connections[0]?.id ?? ''))
     } catch (caught) {
       setError(message(caught))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [group])
 
   const loadDetail = useCallback(async (integrationId: string, quiet = false) => {
     if (!integrationId || selectedIdRef.current !== integrationId) return
     const generation = ++detailGeneration.current
+    setDetailError('')
     if (!quiet) setDetailLoading(true)
     try {
       const [item, operationItems, bindingItems, runItems] = await Promise.all([
         api.getIntegration(integrationId),
         api.listIntegrationOperations(integrationId),
-        api.listIntegrationBindings(integrationId),
-        api.listIntegrationExternalRuns(integrationId),
+        isCI ? api.listIntegrationBindings(integrationId) : [],
+        isCI ? api.listIntegrationExternalRuns(integrationId) : [],
       ])
       if (generation !== detailGeneration.current || selectedIdRef.current !== integrationId) return
       setIntegrations((current) => current.map((entry) => entry.id === item.id ? item : entry))
@@ -96,11 +99,13 @@ export function Integrations() {
       setBindings(bindingItems)
       setRuns(runItems)
     } catch (caught) {
-      if (generation === detailGeneration.current && selectedIdRef.current === integrationId) setError(message(caught))
+      if (generation !== detailGeneration.current || selectedIdRef.current !== integrationId) return
+      if (quiet) setError(message(caught))
+      else setDetailError(message(caught))
     } finally {
       if (generation === detailGeneration.current && selectedIdRef.current === integrationId) setDetailLoading(false)
     }
-  }, [])
+  }, [isCI])
 
   useEffect(() => { void loadOverview() }, [loadOverview])
   useEffect(() => {
@@ -160,7 +165,7 @@ export function Integrations() {
       const item = await api.createIntegration(input)
       setIntegrations((current) => [...current, item])
       setSelectedId(item.id)
-      setCreating(false)
+      setCreating(null)
       if (Object.values(secrets).some(Boolean)) await api.setIntegrationCredential(item, secrets)
       await loadOverview()
     }, 'Integration created.')
@@ -198,7 +203,7 @@ export function Integrations() {
       const remaining = integrations.filter((item) => item.id !== selected.id)
       setIntegrations(remaining)
       setSelectedId(remaining[0]?.id ?? '')
-      if (remaining.length === 0) setCreating(true)
+      if (remaining.length === 0) setCreating(null)
     }, `${selected.name} archived.`)
   }
 
@@ -220,17 +225,29 @@ export function Integrations() {
   }
 
   if (loading) return <Spinner label="Loading integrations…" />
-  if (error && providers.length === 0) return <ErrorState message={error} />
+  if (identityError || (error && providers.length === 0)) return (
+    <div className="space-y-3">
+      <ErrorState message={identityError ? `Could not load your permissions. ${identityError}` : error} />
+      <Button variant="secondary" onClick={identityError ? retryIdentity : loadOverview}>Retry</Button>
+    </div>
+  )
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link to="/settings/integrations" className="text-sm font-semibold text-brand-secondary hover:underline">← All integrations</Link>
-          <h2 className="text-lg font-semibold text-primary">External integrations</h2>
-          <p className="mt-1 text-sm text-tertiary">Connect external systems for ticketing, documentation, repository events, and Project analyses.</p>
+        <div className="min-w-0">
+          <nav aria-label="Integration navigation" className="flex flex-wrap gap-x-4 text-sm font-semibold text-brand-secondary">
+            <Link to="/settings/integrations" className="inline-flex min-h-8 items-center hover:underline">← All integrations</Link>
+            {group && <Link to="/settings/integrations/ci" className="inline-flex min-h-8 items-center hover:underline">View all connections</Link>}
+          </nav>
+          <h2 className="text-lg font-semibold text-primary">{group ? `${groupTitles[group]} connections` : 'External integrations'}</h2>
+          {!group && <p className="mt-1 text-sm text-tertiary">Connect external systems for ticketing, documentation, repository events, and Project analyses.</p>}
         </div>
-        {canAdmin && <Button onClick={() => setCreating(true)}><Plus className="size-4" />Add integration</Button>}
+        {canAdmin && providers.length > 0 && !showCreateForm && (
+          <Button autoFocus={creating === false} disabled={!!busy} onClick={() => { setEditing(false); setCredentialOpen(false); setCreating(true) }}>
+            <Plus className="size-4" />Add integration
+          </Button>
+        )}
       </div>
 
       {error && <ErrorState message={error} />}
@@ -246,34 +263,44 @@ export function Integrations() {
       )}
 
       {integrations.length === 0 && !showCreateForm ? (
-        <EmptyState icon={Link01} title="No integrations configured" hint={canAdmin ? 'Add a provider connection to receive webhooks or discover external pipelines.' : 'A tenant administrator can add a provider connection.'} action={canAdmin ? <Button onClick={() => setCreating(true)}>Add integration</Button> : undefined} />
-      ) : integrations.length > 0 && (
-        <div className="grid gap-5 xl:grid-cols-[280px_minmax(0,1fr)]">
-          <Card title="Connections" bodyClass="p-2">
-            <div className="space-y-1" role="list">
+        <EmptyState icon={Link01} title={providers.length ? 'No integrations configured' : 'No providers available'}
+          hint={!providers.length ? 'This deployment has no matching providers.' : canAdmin ? 'Add a connection to get started.' : 'A tenant administrator can add a provider connection.'} />
+      ) : !showCreateForm && (
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
+          <Card title="Connections" actions={<Pill>{integrations.length}</Pill>} bodyClass="p-0" className="min-w-0">
+            <ul aria-label="Saved connections" className="max-h-[40dvh] space-y-1 overflow-y-auto p-2 xl:max-h-[65dvh]">
               {integrations.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSelectedId(item.id)}
-                  aria-pressed={item.id === selectedId}
-                  className={cn(
-                    'w-full rounded-lg px-3 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
-                    item.id === selectedId ? 'bg-brand-primary text-brand-secondary' : 'hover:bg-secondary',
-                  )}
-                >
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-semibold">{item.name}</span>
-                    <StatusPill value={item.enabled ? 'enabled' : 'disabled'} />
-                  </span>
-                  <span className="mt-1 block truncate text-xs text-tertiary">{item.provider} · {item.endpoint}</span>
-                </button>
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    disabled={!!busy}
+                    onClick={() => { setError(''); setNotice(''); setSelectedId(item.id) }}
+                    aria-pressed={item.id === selectedId}
+                    className={cn(
+                      'w-full rounded-lg px-3 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
+                      item.id === selectedId ? 'bg-brand-primary_alt text-primary ring-1 ring-inset ring-brand' : 'hover:bg-secondary',
+                    )}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={item.name}>{item.name}</span>
+                      <StatusPill value={item.enabled ? 'enabled' : 'disabled'} />
+                    </span>
+                    <span className="mt-1 block truncate text-xs text-tertiary">{item.provider} · {item.endpoint}</span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           </Card>
 
-          {detailLoading || !selected || !provider ? <Spinner label="Loading integration details…" /> : (
-            <div className="min-w-0 space-y-5">
+          {detailLoading || !selected ? <Spinner label="Loading integration details…" /> : detailError ? (
+            <div className="space-y-3">
+              <ErrorState message={detailError} />
+              <Button variant="secondary" onClick={() => loadDetail(selected.id)}>Retry</Button>
+            </div>
+          ) : !provider ? (
+            <ErrorState message="This connection’s provider is unavailable on this deployment." />
+          ) : (
+            <div key={selected.id} className="min-w-0 space-y-5">
               <IntegrationOverview
                 integration={selected}
                 provider={provider}
@@ -295,9 +322,9 @@ export function Integrations() {
                 onToggle={toggleEnabled}
                 onArchive={archiveSelected}
               />
-              <BindingsCard canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, true)} />
+              {isCI && <BindingsCard canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, true)} />}
               {selected.provider === 'bitbucket' && <BitbucketWebhookCard key={selected.id} canAdmin={canAdmin} integration={selected} bound={bindings.length === 1} />}
-              <RunsCard runs={runs} />
+              {isCI && <RunsCard runs={runs} />}
               <OperationsCard canManage={canManage} operations={operations} activeOperation={activeOperation} busy={busy} operate={operate} />
             </div>
           )}
@@ -335,13 +362,12 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
   const requiresCredential = provider.secretFields.length > 0
   const successfulTest = operations.find((operation) => operation.type === 'test' && operation.state === 'succeeded')
   const successfulPoll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
-  const staleAfter = Math.max(integration.pollIntervalSeconds * 2, 600) * 1000
-  const stale = supportsPoll && integration.enabled && (!successfulPoll || Date.now() - Date.parse(successfulPoll.finishedAt ?? successfulPoll.updatedAt) > staleAfter)
   const enableReady = (!requiresCredential || integration.credentialConfigured) && (!supportsTest || !!successfulTest)
-  const health = activeOperation ? activeOperation.state : latest?.state === 'failed' ? 'error' : stale ? 'stale' : integration.enabled ? 'healthy' : 'disabled'
+  const health = ciHealth(integration, operations, Date.now(), supportsPoll).label.toLowerCase()
 
   return (
     <Card
+      titleClassName="min-w-0"
       title={<span className="flex flex-wrap items-center gap-2">{integration.name}<Pill>{provider.name}</Pill><StatusPill value={health} /></span>}
       actions={<span className="text-xs text-tertiary">v{integration.version}</span>}
     >
@@ -349,11 +375,11 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
         <IntegrationForm providers={[provider]} integration={integration} loading={busy === 'update'} onCancel={onCancelEdit} onSubmit={(input) => onUpdate(input)} />
       ) : (
         <div className="space-y-5">
-          <dl className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <dl className={cn('grid gap-4 text-sm sm:grid-cols-2', supportsPoll ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
             <Stat label="Endpoint" value={integration.endpoint} />
             <Stat label="Credentials" value={requiresCredential ? (integration.credentialConfigured ? 'Configured' : 'Missing') : 'Not required'} />
             <Stat label="Last successful test" value={supportsTest ? formatDate(successfulTest?.finishedAt) : 'Not applicable'} />
-            <Stat label="Last successful poll" value={supportsPoll ? formatDate(successfulPoll?.finishedAt) : 'Not applicable'} />
+            {supportsPoll && <Stat label="Last successful poll" value={formatDate(successfulPoll?.finishedAt)} />}
           </dl>
           {latest?.errors[0] && <ErrorState message={latest.errors[0]} />}
           <div className="flex flex-wrap gap-2">
@@ -388,6 +414,7 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
 }) {
   const [providerSlug, setProviderSlug] = useState(integration?.provider ?? providers[0]?.provider ?? '')
   const descriptor = providers.find((item) => item.provider === providerSlug) ?? providers[0]
+  const example = endpointExample(descriptor?.provider ?? '')
   const supportsPoll = descriptor?.capabilities.includes('read_runs') ?? false
   const inboundOnly = descriptor?.capabilities.length === 0
   const [name, setName] = useState(integration?.name ?? '')
@@ -398,12 +425,14 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
   const [secrets, setSecrets] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState('')
 
-  useEffect(() => {
-    if (!integration) {
-      setConfig({})
-      setSecrets({})
-    }
-  }, [integration, providerSlug])
+  function changeProvider(slug: string) {
+    setProviderSlug(slug)
+    setEndpoint('')
+    setConfig({})
+    setAllowPrivate(false)
+    setSecrets({})
+    setFormError('')
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -418,15 +447,15 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
   }
 
   return (
-    <Card title={integration ? `Edit ${integration.name}` : 'Add integration'} className={integration ? 'border-0 shadow-none' : undefined} bodyClass={integration ? 'p-0' : undefined}>
+    <Card title={integration ? `Edit ${integration.name}` : 'Add integration'} className={integration ? 'border-0 shadow-none' : 'max-w-5xl'} bodyClass={integration ? 'p-0' : 'p-4 sm:p-6'}>
       <form className="space-y-4" onSubmit={submit}>
         {formError && <ErrorState message={formError} />}
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Provider" htmlFor="integration-provider">
-            <Select id="integration-provider" value={descriptor?.provider ?? ''} disabled={!!integration} onValueChange={setProviderSlug} options={providers.map((item) => ({ value: item.provider, label: item.name }))} />
+            <Select id="integration-provider" value={descriptor?.provider ?? ''} onValueChange={changeProvider} disabled={!!integration || loading} options={providers.map((item) => ({ value: item.provider, label: item.name }))} />
           </Field>
           <Field label="Display name" htmlFor="integration-name"><Input id="integration-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={120} required /></Field>
-          <Field label="HTTPS endpoint" hint={`Example: ${endpointExamples[descriptor?.provider ?? ''] ?? 'https://jenkins.example.com'}`} htmlFor="integration-endpoint"><Input id="integration-endpoint" type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder={endpointExamples[descriptor?.provider ?? ''] ?? 'https://jenkins.example.com'} required /></Field>
+          <Field label="HTTPS endpoint" hint={`Example: ${example}`} htmlFor="integration-endpoint"><Input id="integration-endpoint" aria-describedby="integration-endpoint-hint" type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder={example} required /></Field>
           {supportsPoll && <Field label="Poll interval (seconds)" htmlFor="integration-poll"><Input id="integration-poll" type="number" min={30} max={86400} value={pollInterval} onChange={(event) => setPollInterval(event.target.value)} required /></Field>}
           {descriptor?.configFields.map((field) => <DynamicField key={field.name} field={field} value={config[field.name]} onChange={(value) => setConfig((current) => ({ ...current, [field.name]: value }))} />)}
         </div>
@@ -439,7 +468,7 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
             {descriptor.secretFields.map((field) => <DynamicField key={field.name} field={field} value={secrets[field.name]} onChange={(value) => setSecrets((current) => ({ ...current, [field.name]: String(value) }))} />)}
           </div>
         )}
-        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button><Button type="submit" loading={loading}>{integration ? 'Save changes' : 'Create integration'}</Button></div>
+        <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="ghost" disabled={loading} onClick={onCancel}>Cancel</Button><Button type="submit" loading={loading}>{integration ? 'Save changes' : 'Create integration'}</Button></div>
       </form>
     </Card>
   )
@@ -508,8 +537,8 @@ function BindingsCard({ canManage, integration, provider, projects, operations, 
         {!canManage ? null : supportsDiscover ? (
           pipelines.length === 0 ? <p className="text-sm text-tertiary">Run discovery to select a pipeline.</p> : (
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-              <Select value={pipelineKey} onValueChange={setPipelineKey} ariaLabel="Discovered pipeline" placeholder="Select pipeline" options={available.map((pipeline) => ({ value: pipeline.externalKey, label: `${pipeline.fullName || pipeline.name} (${pipeline.kind})` }))} />
-              <Select value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={projects.map((project) => ({ value: project.id, label: project.name }))} />
+              <Select className="min-w-0 w-full" value={pipelineKey} onValueChange={setPipelineKey} ariaLabel="Discovered pipeline" placeholder="Select pipeline" options={available.map((pipeline) => ({ value: pipeline.externalKey, label: `${pipeline.fullName || pipeline.name} (${pipeline.kind})` }))} />
+              <Select className="min-w-0 w-full" value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={projects.map((project) => ({ value: project.id, label: project.name }))} />
               <Button disabled={!selectedPipeline || !projectId} loading={busy === 'bind'} onClick={bind}>Bind</Button>
             </div>
           )
@@ -517,7 +546,7 @@ function BindingsCard({ canManage, integration, provider, projects, operations, 
           <p className="text-sm text-tertiary">This inbound integration is already bound to a Project. Remove the binding before choosing another Project.</p>
         ) : (
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
-            <Select value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={bindableProjects.map((project) => ({ value: project.id, label: project.name }))} />
+            <Select className="min-w-0 w-full" value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={bindableProjects.map((project) => ({ value: project.id, label: project.name }))} />
             <Button disabled={!selectedProject} loading={busy === 'bind'} onClick={bind}>Bind Project</Button>
           </div>
         )}
@@ -539,8 +568,8 @@ function BindingsCard({ canManage, integration, provider, projects, operations, 
 function RunsCard({ runs }: { runs: IntegrationExternalRun[] }) {
   return (
     <Card title="Recent external runs" actions={<Pill>{runs.length}</Pill>} bodyClass="p-0">
-      {runs.length === 0 ? <p className="p-6 text-sm text-tertiary">No external runs materialized yet.</p> : (
-        <div data-integration-runs className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="border-b border-secondary bg-secondary/40 text-xs uppercase tracking-wide text-tertiary"><tr><th className="px-5 py-3">Run</th><th className="px-5 py-3">Pipeline</th><th className="px-5 py-3">Result</th><th className="px-5 py-3">Revision</th><th className="px-5 py-3">Correlation</th><th className="px-5 py-3">Updated</th></tr></thead><tbody className="divide-y divide-secondary">{runs.map((run) => <tr key={run.id}><td className="px-5 py-3 font-medium text-primary">{run.url ? <a className="text-brand-secondary hover:underline" href={run.url} target="_blank" rel="noreferrer">#{run.number || run.providerKey}</a> : `#${run.number || run.providerKey}`}</td><td className="max-w-64 truncate px-5 py-3 text-secondary">{run.pipelineKey}</td><td className="px-5 py-3"><StatusPill value={run.lifecycle === 'completed' ? run.result : run.lifecycle} /></td><td className="px-5 py-3 font-mono text-xs text-tertiary">{run.revision ? run.revision.slice(0, 12) : '—'}</td><td className="px-5 py-3"><StatusPill value={run.correlation} /></td><td className="px-5 py-3 text-tertiary">{formatDate(run.providerUpdatedAt)}</td></tr>)}</tbody></table></div>
+      {runs.length === 0 ? <p className="px-5 py-3 text-sm text-tertiary">No external runs yet.</p> : (
+        <div data-integration-runs role="region" aria-label="Recent external runs" tabIndex={0} className="overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"><table className="w-full min-w-[720px] text-left text-sm"><thead className="border-b border-secondary bg-secondary/40 text-xs uppercase tracking-wide text-tertiary"><tr><th className="px-5 py-3">Run</th><th className="px-5 py-3">Pipeline</th><th className="px-5 py-3">Result</th><th className="px-5 py-3">Revision</th><th className="px-5 py-3">Correlation</th><th className="px-5 py-3">Updated</th></tr></thead><tbody className="divide-y divide-secondary">{runs.map((run) => <tr key={run.id}><td className="px-5 py-3 font-medium text-primary">{run.url ? <a className="text-brand-secondary hover:underline" href={run.url} target="_blank" rel="noreferrer">#{run.number || run.providerKey}</a> : `#${run.number || run.providerKey}`}</td><td className="max-w-64 truncate px-5 py-3 text-secondary">{run.pipelineKey}</td><td className="px-5 py-3"><StatusPill value={run.lifecycle === 'completed' ? run.result : run.lifecycle} /></td><td className="px-5 py-3 font-mono text-xs text-tertiary">{run.revision ? run.revision.slice(0, 12) : '—'}</td><td className="px-5 py-3"><StatusPill value={run.correlation} /></td><td className="px-5 py-3 text-tertiary">{formatDate(run.providerUpdatedAt)}</td></tr>)}</tbody></table></div>
       )}
     </Card>
   )
@@ -548,8 +577,8 @@ function RunsCard({ runs }: { runs: IntegrationExternalRun[] }) {
 
 function OperationsCard({ canManage, operations, activeOperation, busy, operate }: { canManage: boolean; operations: IntegrationOperation[]; activeOperation?: IntegrationOperation; busy: string; operate: (key: string, action: () => Promise<void>, success: string) => Promise<void> }) {
   return (
-    <Card title="Operation history" actions={activeOperation && canManage ? <Button variant="ghost" loading={busy === 'cancel'} onClick={() => operate('cancel', async () => { await api.cancelIntegrationOperation(activeOperation.id) }, 'Operation cancelled.')}>Cancel active</Button> : <RefreshCw01 className="size-4 text-tertiary" />} bodyClass="p-0">
-      {operations.length === 0 ? <p className="p-6 text-sm text-tertiary">No operations have run yet.</p> : <div className="divide-y divide-secondary">{operations.map((operation) => <div key={operation.id} className="grid gap-2 px-5 py-4 text-sm sm:grid-cols-[120px_110px_minmax(0,1fr)_auto]"><span className="font-medium capitalize text-primary">{operationLabel(operation.type)}</span><StatusPill value={operation.state} /><span className="text-tertiary">{operation.type === 'discover' ? `${operation.counts.pipelines} pipelines` : operation.type === 'poll' ? `${operation.counts.runs} runs · ${operation.counts.linked} linked` : operation.errors[0] ?? 'Connection check'}</span><span className="text-xs text-tertiary">{formatDate(operation.finishedAt ?? operation.createdAt)}</span></div>)}</div>}
+    <Card title="Operation history" actions={activeOperation && canManage ? <Button variant="ghost" loading={busy === 'cancel'} onClick={() => operate('cancel', async () => { await api.cancelIntegrationOperation(activeOperation.id) }, 'Operation cancelled.')}>Cancel active</Button> : undefined} bodyClass="p-0">
+      {operations.length === 0 ? <p className="px-5 py-3 text-sm text-tertiary">No operations have run yet.</p> : <div className="divide-y divide-secondary">{operations.map((operation) => <div key={operation.id} className="grid gap-2 px-5 py-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,2fr)_minmax(0,1.25fr)] sm:items-start"><span className="font-medium capitalize text-primary">{operationLabel(operation.type)}</span><StatusPill value={operation.state} /><span className="text-tertiary">{operation.type === 'discover' ? `${operation.counts.pipelines} pipelines` : operation.type === 'poll' ? `${operation.counts.runs} runs · ${operation.counts.linked} linked` : operation.errors[0] ?? 'Connection check'}</span><span className="text-xs text-tertiary">{formatDate(operation.finishedAt ?? operation.createdAt)}</span></div>)}</div>}
     </Card>
   )
 }
@@ -558,12 +587,11 @@ function Stat({ label, value }: { label: string; value: string }) { return <div 
 
 function StatusPill({ value }: { value: string }) {
   const danger = value === 'failed' || value === 'error' || value === 'failure' || value === 'ambiguous'
-  const good = value === 'healthy' || value === 'enabled' || value === 'succeeded' || value === 'success' || value === 'linked'
+  const good = value === 'healthy' || value === 'succeeded' || value === 'success' || value === 'linked'
   const warning = value === 'stale' || value === 'partial' || value === 'unstable' || value === 'missing'
-  return <Pill className={danger ? 'bg-high/10 text-high' : good ? 'bg-low/10 text-low' : warning ? 'bg-medium/10 text-medium' : ''}>{value.replaceAll('_', ' ')}</Pill>
+  return <Pill className={cn('shrink-0 whitespace-nowrap', danger ? 'bg-high/10 text-high' : good ? 'bg-low/10 text-low' : warning ? 'bg-medium/10 text-medium' : '')}>{value.replaceAll('_', ' ')}</Pill>
 }
 
-function operationLabel(type: IntegrationOperationType) { return type === 'test' ? 'Connection test' : type === 'discover' ? 'Discovery' : 'Poll' }
 function formatDate(value?: string | null) { return value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Never' }
 function message(error: unknown) { return error instanceof Error ? error.message : 'An unexpected error occurred.' }
 

@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type NotificationChannel, type NotificationDelivery } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
 import type { Capability, Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
-import { channelHealth, channelLastError, ciHealth, IntegrationsHub } from './IntegrationsHub'
+import { ciHealth } from './integrationProviders'
+import { channelLastError, IntegrationsHub } from './IntegrationsHub'
+import { channelHealth } from './channelHealth'
 
 vi.mock('../../lib/api', async () => {
   const client = await vi.importActual<typeof import('../../lib/api/client')>('../../lib/api/client')
@@ -22,7 +24,7 @@ vi.mock('../../lib/api', async () => {
 
 const provider: IntegrationProviderDescriptor = {
   provider: 'jenkins', name: 'Jenkins', description: '', capabilities: ['test_connection', 'discover_pipelines', 'read_runs'],
-  configFields: [], secretFields: [],
+  configFields: [], secretFields: [{ name: 'token', label: 'Token', kind: 'password', required: true, description: '' }],
 }
 
 const integration: Integration = {
@@ -81,9 +83,25 @@ describe('IntegrationsHub', () => {
   })
 
   it('shows an error when permissions cannot be read', async () => {
-    vi.mocked(api.me).mockRejectedValue(new Error('session expired'))
+    vi.mocked(api.me).mockRejectedValueOnce(new Error('session expired'))
     renderHub()
     expect(await screen.findByRole('alert')).toHaveTextContent('session expired')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await (await group('CI/CD')).findByText('Not configured')).toBeInTheDocument()
+  })
+
+  it('reports configured, disabled and failing connections without inferring success from availability', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([
+      { ...integration, enabled: false }, { ...integration, id: 'backup', name: 'Secondary Jenkins' },
+    ])
+    vi.mocked(api.listIntegrationOperations).mockImplementation(async (id) =>
+      id === 'backup' ? [operation({ state: 'failed', errors: ['Service unavailable'] })] : [])
+    renderHub()
+    const ci = await group('CI/CD')
+    expect(await ci.findByText('2 configured · 1 needs attention · 1 disabled')).toBeInTheDocument()
+    expect(ci.getByText('Disabled')).toBeInTheDocument()
+    expect(ci.getByText('Service unavailable')).toBeInTheDocument()
+    expect(ci.queryByText('Healthy')).not.toBeInTheDocument()
   })
 
   it('groups integrations by capability in a fixed order', async () => {
@@ -91,17 +109,18 @@ describe('IntegrationsHub', () => {
     await screen.findByRole('region', { name: 'CI/CD' })
     const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)
     expect(headings).toEqual(['CI/CD', 'Source control', 'Messaging', 'Ticketing', 'Documentation', 'SIEM'])
-    expect(await (await group('CI/CD')).findByText('No CI/CD integrations yet')).toBeInTheDocument()
-    expect(await (await group('Source control')).findByText('No source-control connectors yet')).toBeInTheDocument()
-    expect(await (await group('Messaging')).findByText('No notification channels yet')).toBeInTheDocument()
+    expect(await (await group('CI/CD')).findByText('Not configured')).toBeInTheDocument()
+    expect(await (await group('Source control')).findByText('Not configured')).toBeInTheDocument()
+    expect(await (await group('Messaging')).findByText('Not configured')).toBeInTheDocument()
     // No capability catalog cannot establish that document routes exist, so the older API fallback
     // stays unavailable instead of guessing from the generic integration endpoints.
     expect((await group('Ticketing')).getByText('Ticketing is not available in this build yet')).toBeInTheDocument()
     expect((await group('Documentation')).getByText('Documentation is not available in this build yet')).toBeInTheDocument()
     const siem = await group('SIEM')
-    expect(await siem.findByText('No SIEM destinations yet')).toBeInTheDocument()
-    expect(siem.getByText('Available')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Manage CI/CD' })).toHaveAttribute('href', '/settings/integrations/ci')
+    expect(await siem.findByText('Not configured')).toBeInTheDocument()
+    expect(screen.queryByText('On')).not.toBeInTheDocument()
+    expect(siem.getByRole('button', { name: 'About SIEM' }).parentElement).toHaveTextContent('Syslog TLS')
+    expect(screen.getByRole('link', { name: 'Manage CI/CD' })).toHaveAttribute('href', '/settings/integrations/ci?group=ci')
     expect(screen.getByRole('link', { name: 'Manage connectors' })).toHaveAttribute('href', '/settings/connectors')
     expect(screen.getByRole('link', { name: 'Manage channels' })).toHaveAttribute('href', '/settings/alerting')
     expect(screen.getByRole('link', { name: 'Message templates' })).toHaveAttribute('href', '/settings/templates')
@@ -132,9 +151,9 @@ describe('IntegrationsHub', () => {
     const documentation = await group('Documentation')
     const documentationCard = await documentation.findByRole('listitem', { name: 'Reports' })
     expect(documentationCard).toBeInTheDocument()
-    expect(within(documentationCard).getByText('Healthy')).toBeInTheDocument()
+    expect(within(documentationCard).getByText('Enabled')).toBeInTheDocument()
     expect(within(documentationCard).getByRole('button', { name: 'Test Reports' })).toBeEnabled()
-    expect(documentation.getByRole('link', { name: 'Manage documentation' })).toHaveAttribute('href', '/settings/integrations/ci')
+    expect(documentation.getByRole('link', { name: 'Manage documentation' })).toHaveAttribute('href', '/settings/integrations/ci?group=documentation')
     const ci = await group('CI/CD')
     expect(await ci.findByRole('listitem', { name: 'Production Jenkins' })).toBeInTheDocument()
     expect(documentation.getByRole('listitem', { name: 'Notion workspace' })).toBeInTheDocument()
@@ -144,12 +163,13 @@ describe('IntegrationsHub', () => {
     expect(ci.queryByRole('listitem', { name: 'Notion workspace' })).not.toBeInTheDocument()
     expect(ci.queryByRole('listitem', { name: 'Tickets' })).not.toBeInTheDocument()
     expect((await group('Ticketing')).getByRole('listitem', { name: 'Tickets' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Ticket connections' })).toHaveAttribute('href', '/settings/integrations/ci?group=ticketing')
     expect(api.listIntegrationProviders).toHaveBeenCalledTimes(1)
     expect(api.listIntegrations).toHaveBeenCalledTimes(1)
 
     vi.mocked(api.listIntegrations).mockResolvedValue([notion])
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
-    expect(await (await group('CI/CD')).findByText('No CI/CD integrations yet')).toBeInTheDocument()
+    expect(await (await group('CI/CD')).findByText('Not configured')).toBeInTheDocument()
     expect(await (await group('Documentation')).findByRole('listitem', { name: 'Notion workspace' })).toBeInTheDocument()
     expect(api.listIntegrationProviders).toHaveBeenCalledTimes(2)
     expect(api.listIntegrations).toHaveBeenCalledTimes(2)
@@ -256,8 +276,47 @@ describe('IntegrationsHub', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [delivery({ state: 'delivered' })] })
     renderHub()
     const card = within(await screen.findByRole('listitem', { name: 'Security Slack' }))
-    expect(card.getByText('Paused')).toBeInTheDocument()
+    expect(card.getByText('Paused · Not sending')).toBeInTheDocument()
     expect(card.queryByText('Healthy')).not.toBeInTheDocument()
+  })
+
+  it('retains the worker verdict when delivery history is unavailable', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([{
+      ...channel, health: { state: 'paused', consecutive_failures: 5, last_failure_at: '2026-09-03T00:00:00Z', last_failure_code: 'http_404' },
+    }])
+    vi.mocked(api.notificationDeliveryPage).mockRejectedValue(new Error('history unavailable'))
+    renderHub()
+    const card = within(await screen.findByRole('listitem', { name: channel.name }))
+    expect(card.getByText('Paused · Not sending')).toBeInTheDocument()
+    expect(card.getByText('http_404')).toBeInTheDocument()
+    expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeDisabled()
+  })
+
+  it('honors the deployment channel list ahead of older successful deliveries', async () => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({ key: 'notifications.channel_types', values: ['email'] })])
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([channel])
+    vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [delivery({})] })
+    renderHub()
+    const card = within(await screen.findByRole('listitem', { name: channel.name }))
+    expect(card.getByText('Disabled by operator')).toBeInTheDocument()
+    expect(card.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeDisabled()
+  })
+
+  it.each([1, 2, 3, 7])('shows each of %i channels once with its masked destination and delivery status', async (count) => {
+    const channels = Array.from({ length: count }, (_, index) => ({
+      ...channel, id: String(index), name: 'Operations and incident response ' + index, destination: 'hooks.slack.com/…' + index,
+    }))
+    vi.mocked(api.listNotificationChannels).mockResolvedValue(channels)
+    renderHub()
+    const messaging = await group('Messaging')
+    expect(await messaging.findAllByRole('listitem')).toHaveLength(count)
+    for (const item of channels) {
+      const row = within(messaging.getByRole('listitem', { name: item.name }))
+      expect(row.getByText(item.destination)).toBeInTheDocument()
+      expect(row.getByText('No deliveries yet')).toBeInTheDocument()
+    }
+    expect(messaging.queryByText('Not configured')).not.toBeInTheDocument()
   })
 
   it('shows a disabled capability as off with its switch and durable persistence as required for documentation', async () => {
@@ -287,9 +346,9 @@ describe('IntegrationsHub', () => {
     renderHub()
     const card = within(await screen.findByRole('listitem', { name: 'Production Jenkins' }))
     expect(card.getByRole('button', { name: 'Test Production Jenkins' })).toBeEnabled()
-    expect(await (await group('Source control')).findByText('No source-control connectors yet')).toBeInTheDocument()
-    expect(await (await group('Messaging')).findByText('No notification channels yet')).toBeInTheDocument()
-    expect(await (await group('SIEM')).findByText('No SIEM destinations yet')).toBeInTheDocument()
+    expect(await (await group('Source control')).findByText('Not configured')).toBeInTheDocument()
+    expect(await (await group('Messaging')).findByText('Not configured')).toBeInTheDocument()
+    expect(await (await group('SIEM')).findByText('Not configured')).toBeInTheDocument()
     expect(screen.queryByText('Administrator access required')).not.toBeInTheDocument()
     expect(api.listConnectors).toHaveBeenCalled()
     expect(api.listNotificationChannels).toHaveBeenCalled()
@@ -319,24 +378,32 @@ describe('health derivation', () => {
     const poll = operation({ type: 'poll', finishedAt: '2026-09-01T10:00:00Z' })
     expect(ciHealth(integration, [poll], now).label).toBe('Healthy')
     expect(ciHealth(integration, [], now).label).toBe('Stale')
-    expect(ciHealth(integration, [], now, false).label).toBe('Healthy')
+    expect(ciHealth(integration, [], now, false).label).toBe('Enabled')
     expect(ciHealth({ ...integration, enabled: false }, [], now, false).label).toBe('Disabled')
     expect(ciHealth(integration, [operation({ state: 'running' }), poll], now).label).toBe('Running')
+    expect(ciHealth(integration, [operation({ state: 'partial' })], now).label).toBe('Stale')
     expect(ciHealth(integration, [operation({ state: 'partial' }), poll], now).label).toBe('Partial')
   })
 
   it('reads the newest non-cancelled delivery for a channel', () => {
-    expect(channelHealth(channel, []).label).toBe('No deliveries yet')
-    expect(channelHealth({ ...channel, enabled: false }, [delivery({})]).label).toBe('Disabled')
-    expect(channelHealth(channel, [delivery({ state: 'cancelled' }), delivery({ state: 'dead_letter' })]).label).toBe('Failing')
-    expect(channelHealth(channel, [delivery({ state: 'retrying' })]).label).toBe('Retrying')
+    expect(channelHealth(channel, null, []).label).toBe('No deliveries yet')
+    expect(channelHealth({ ...channel, enabled: false }, null, [delivery({})]).label).toBe('Disabled')
+    expect(channelHealth(channel, null, [delivery({ state: 'cancelled' }), delivery({ state: 'dead_letter' })]).label).toBe('Failing')
+    expect(channelHealth(channel, null, [delivery({ state: 'retrying' })]).label).toBe('Retrying')
+  })
+
+  it('distinguishes the configured state from a checked but empty history', () => {
+    expect(channelHealth(channel, null)).toEqual({ label: 'Enabled', tone: 'neutral' })
+    expect(channelHealth(channel, [], [delivery({})]).label).toBe('Disabled by operator')
+    expect(channelHealth(channel, null, null).label).toBe('History unavailable')
+    expect(channelHealth({ ...channel, health: { state: 'active', consecutive_failures: 0 } }, null, []).label).toBe('No deliveries yet')
   })
 
   it('reads the worker pause before the delivery history', () => {
     const paused = { ...channel, health: { state: 'paused' as const, consecutive_failures: 5 } }
-    expect(channelHealth(paused, [delivery({ state: 'delivered' })])).toEqual({ label: 'Paused', tone: 'danger' })
-    expect(channelHealth({ ...paused, enabled: false }, []).label).toBe('Disabled')
-    expect(channelHealth({ ...channel, health: { state: 'active', consecutive_failures: 2 } }, [delivery({})]).label).toBe('Healthy')
+    expect(channelHealth(paused, null, [delivery({ state: 'delivered' })])).toEqual({ label: 'Paused · Not sending', tone: 'danger' })
+    expect(channelHealth({ ...paused, enabled: false }, null, []).label).toBe('Disabled')
+    expect(channelHealth({ ...channel, health: { state: 'active', consecutive_failures: 2 } }, null, [delivery({})]).label).toBe('Healthy')
   })
 
   it('shows the failure that paused a channel when the delivery page has no newer error', () => {

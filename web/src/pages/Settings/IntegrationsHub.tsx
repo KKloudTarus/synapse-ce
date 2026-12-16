@@ -12,16 +12,14 @@ import { useCallback, useEffect, useState, type ComponentType, type ReactNode } 
 import { Link } from 'react-router-dom'
 import { Badge } from '../../components/base/badges/badges'
 import { Button, ErrorState, InfoNote, Pill, Spinner, cn } from '../../components/ui'
-import { api, ApiError, type Connector, type NotificationChannel, type NotificationDelivery } from '../../lib/api'
+import { useFetch } from '../../hooks'
+import { api, ApiError, type Connector, type NotificationChannel, type NotificationDelivery, type SIEMSink } from '../../lib/api'
 import { capabilityHint, disabledCapability, loadCapabilities, type CapabilityIndex } from '../../lib/capabilities'
 import type { Capability, Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
 import { canManageIntegrations } from '../../lib/roles'
-
-export type HealthTone = 'good' | 'warning' | 'danger' | 'neutral'
-export interface Health {
-  label: string
-  tone: HealthTone
-}
+import { channelHealth, operatorDisabled, type Health } from './channelHealth'
+import { ciHealth, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
+import { channelTypeLabel } from './channelDestinations'
 
 interface CardFact {
   /** ISO timestamp, or null when there is none yet. */
@@ -34,10 +32,9 @@ type Fact = CardFact | 'unavailable'
 
 const UNAVAILABLE = 'Not reported by this integration'
 
-type ProviderCategory = 'ci' | 'documentation' | 'tickets'
 type ProviderConnection = { integration: Integration; provider: IntegrationProviderDescriptor | undefined }
 type ProviderInventory =
-  | { state: 'ready'; connections: Record<ProviderCategory, ProviderConnection[]> }
+  | { state: 'ready'; connections: Record<ProviderGroup, ProviderConnection[]> }
   | { state: 'off' }
   | { state: 'error'; error: string }
 
@@ -45,13 +42,11 @@ async function loadProviderInventory(): Promise<ProviderInventory> {
   try {
     const [providers, integrations] = await Promise.all([api.listIntegrationProviders(), api.listIntegrations()])
     const descriptors = new Map(providers.map((provider) => [provider.provider, provider]))
-    const connections: Record<ProviderCategory, ProviderConnection[]> = { ci: [], documentation: [], tickets: [] }
+    const connections: Record<ProviderGroup, ProviderConnection[]> = { ci: [], documentation: [], ticketing: [] }
     for (const integration of integrations) {
       if (integration.archived) continue
       const provider = descriptors.get(integration.provider)
-      const category = provider?.capabilities.includes('tickets') ? 'tickets'
-        : provider?.capabilities.includes('documents') ? 'documentation' : 'ci'
-      connections[category].push({ integration, provider })
+      connections[providerGroup(provider)].push({ integration, provider })
     }
     return { state: 'ready', connections }
   } catch (caught) {
@@ -60,53 +55,38 @@ async function loadProviderInventory(): Promise<ProviderInventory> {
 }
 
 export function IntegrationsHub() {
-  const [capabilities, setCapabilities] = useState<CapabilityIndex | undefined>(undefined)
-  const [role, setRole] = useState<string | undefined>(undefined)
-  const [meError, setMeError] = useState<string | null>(null)
+  const { data, error: meError, refetch } = useFetch(() => Promise.all([loadCapabilities(), api.me()]))
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState<{ generation: number; inventory: ProviderInventory }>()
-  const ready = !meError && capabilities !== undefined && role !== undefined
   const inventory = loaded?.generation === generation ? loaded.inventory : undefined
 
   useEffect(() => {
-    let live = true
-    loadCapabilities().then((index) => {
-      if (live) setCapabilities(index)
-    })
-    api
-      .me()
-      .then((me) => {
-        if (live) setRole(me?.role ?? '')
-      })
-      .catch((caught) => {
-        if (live) setMeError(message(caught))
-      })
-    return () => {
-      live = false
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!ready) return
+    if (!data) return
     let live = true
     void loadProviderInventory().then((inventory) => {
       if (live) setLoaded({ generation, inventory })
     })
     return () => { live = false }
-  }, [ready, generation])
+  }, [data, generation])
 
-  if (meError) return <ErrorState message={`Could not load your permissions: ${meError}`} />
-  if (capabilities === undefined || role === undefined) return <Spinner label="Loading integrations…" />
+  if (meError) return (
+    <div className="space-y-3">
+      <ErrorState message={`Could not load your permissions. ${meError}`} />
+      <Button variant="secondary" onClick={refetch}>Retry</Button>
+    </div>
+  )
+  if (!data) return <Spinner label="Loading integrations…" />
 
-  const canAdmin = canManageIntegrations(role)
+  const [capabilities, me] = data
+  const canAdmin = canManageIntegrations(me?.role)
   const documentation = capabilities?.get('docpublish')
   const documentationOff = documentation && !documentation.enabled && !documentation.planned
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-3xl text-sm text-secondary">
-          Manage connections by category. Cards show health and history when the provider reports them.
+          Manage connections and review recent activity by service.
         </p>
         <Button variant="secondary" onClick={() => setGeneration((value) => value + 1)}>
           <RefreshCw01 className="size-4" /> Refresh
@@ -124,7 +104,7 @@ export function IntegrationsHub() {
       {documentation?.enabled ? (
         <ProviderIntegrationGroup key={`documentation-${generation}`} category="documentation" canAdmin={canAdmin} inventory={inventory} />
       ) : (
-        <Group title="Documentation" icon={BookOpen01} info={PROVIDER_GROUP.documentation.info} status={documentationOff ? 'off' : 'planned'}>
+        <Group title="Documentation" icon={BookOpen01} info={PROVIDER_GROUP.documentation.info} status={documentationOff ? 'Off' : 'Not available yet'}>
           {documentationOff ? (
             <GroupMessage title="Documentation is off" hint={documentation.switch ? capabilityHint(documentation) : 'This deployment needs durable PostgreSQL persistence before documentation publishing is available.'} />
           ) : (
@@ -139,15 +119,17 @@ export function IntegrationsHub() {
 
 // ---- Group shell ----
 
-type GroupStatus = 'on' | 'off' | 'planned' | 'restricted' | 'unknown' | 'available'
-
-const GROUP_STATUS: Record<GroupStatus, string> = {
-  on: 'On',
-  off: 'Off',
-  planned: 'Not available yet',
-  restricted: 'Admin only',
-  unknown: 'Unknown',
-  available: 'Available',
+function groupSummary(items: (Health | 'unavailable')[]) {
+  if (!items.length) return 'Not configured'
+  const healthy = items.filter((item) => item !== 'unavailable' && item.tone === 'good').length
+  const issues = items.filter((item) => item !== 'unavailable' && (item.tone === 'warning' || item.tone === 'danger')).length
+  const disabled = items.filter((item) => item !== 'unavailable' && item.label === 'Disabled').length
+  return [
+    `${items.length} configured`,
+    healthy && `${healthy} healthy`,
+    issues && `${issues} need${issues === 1 ? 's' : ''} attention`,
+    disabled && `${disabled} disabled`,
+  ].filter(Boolean).join(' · ')
 }
 
 function Group({
@@ -162,7 +144,7 @@ function Group({
   title: string
   icon: ComponentType<{ className?: string }>
   info: string
-  status: GroupStatus
+  status?: string
   manage?: { to: string; label: string }
   /** Further configuration pages of the group, shown beside `manage`. */
   links?: Array<{ to: string; label: string }>
@@ -170,20 +152,20 @@ function Group({
 }) {
   const headingId = `integration-group-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`
   return (
-    <section aria-labelledby={headingId} className="space-y-3">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-secondary text-tertiary">
+    <section aria-labelledby={headingId} className="min-w-0 space-y-3 rounded-xl border border-secondary bg-primary px-4 py-3 shadow-xs sm:px-5">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-tertiary">
             <Icon className="size-4" />
           </div>
           <h2 id={headingId} className="text-base font-semibold text-primary">{title}</h2>
           <InfoNote label={`About ${title}`}>{info}</InfoNote>
-          <Badge size="sm" color={status === 'on' || status === 'available' ? 'success' : 'gray'}>{GROUP_STATUS[status]}</Badge>
+          {status && <span className="text-sm text-tertiary">{status}</span>}
         </div>
         {(manage || links.length > 0) && (
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             {[...(manage ? [manage] : []), ...links].map((link) => (
-              <Link key={link.to} to={link.to} className="text-sm font-semibold text-brand-secondary hover:underline">
+              <Link key={link.to} to={link.to} className="inline-flex min-h-9 items-center rounded text-sm font-semibold text-brand-secondary hover:underline focus-visible:outline-2 focus-visible:outline-brand">
                 {link.label}
               </Link>
             ))}
@@ -197,7 +179,7 @@ function Group({
 
 function GroupMessage({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="rounded-lg border border-dashed border-secondary px-4 py-3 text-sm">
+    <div className="text-sm">
       <p className="font-medium text-primary">{title}</p>
       {hint && <p className="mt-1 text-tertiary">{hint}</p>}
     </div>
@@ -212,11 +194,11 @@ function Notice({ tone = 'neutral', children }: { tone?: 'neutral' | 'success'; 
   )
 }
 
-// ---- Integration card ----
+// ---- Connection rows ----
 
 const TONE = { good: 'success', warning: 'warning', danger: 'error', neutral: 'gray' } as const
 
-function IntegrationCard({
+function ConnectionRow({
   name,
   kind,
   detail,
@@ -234,30 +216,30 @@ function IntegrationCard({
   test: ReactNode
 }) {
   return (
-    <li aria-label={name} className="flex flex-col gap-4 rounded-xl border border-secondary bg-primary p-5 shadow-xs">
+    <li aria-label={name} className="grid min-w-0 items-start gap-3 py-3 text-sm [overflow-wrap:anywhere] last:pb-0 @4xl:grid-cols-[1.5fr_3fr_0.8fr] @4xl:gap-4">
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-sm font-semibold text-primary">{name}</span>
+          <span className="font-semibold text-primary">{name}</span>
           <Pill>{kind}</Pill>
         </div>
-        <p className="truncate font-mono text-xs text-tertiary" title={detail}>{detail}</p>
+        <p className="font-mono text-xs text-tertiary">{detail}</p>
       </div>
-      <dl className="grid gap-3 text-sm">
+      <dl className="grid min-w-0 gap-2 @xl:grid-cols-3 @xl:gap-3">
         <Row label="Health">
           {health === 'unavailable' ? <Unavailable /> : <Badge size="sm" color={TONE[health.tone]}>{health.label}</Badge>}
         </Row>
         <Row label="Last success"><FactValue fact={lastSuccess} /></Row>
         <Row label="Last error"><FactValue fact={lastError} error /></Row>
       </dl>
-      <div className="mt-auto">{test}</div>
+      <div className="min-w-0 @4xl:text-right">{test}</div>
     </li>
   )
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[96px_minmax(0,1fr)] items-start gap-2">
-      <dt className="text-xs font-medium uppercase tracking-wide text-tertiary">{label}</dt>
+    <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 @xl:flex-col">
+      <dt className="min-w-24 text-xs font-medium text-tertiary">{label}</dt>
       <dd className="min-w-0 text-primary">{children}</dd>
     </div>
   )
@@ -278,8 +260,8 @@ function FactValue({ fact, error }: { fact: Fact; error?: boolean }) {
   )
 }
 
-function CardGrid({ children }: { children: ReactNode }) {
-  return <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{children}</ul>
+function ConnectionList({ children }: { children: ReactNode }) {
+  return <ul className="@container divide-y divide-secondary border-t border-secondary">{children}</ul>
 }
 
 function TestButton({
@@ -320,23 +302,6 @@ function TestButton({
 
 // ---- External provider groups ----
 
-const TERMINAL = new Set(['succeeded', 'partial', 'failed', 'cancelled'])
-
-/** Mirrors the health the CI/CD detail page shows for the same integration. */
-export function ciHealth(integration: Integration, operations: IntegrationOperation[], now = Date.now(), supportsPoll = true): Health {
-  const latest = operations[0]
-  const active = operations.find((operation) => !TERMINAL.has(operation.state))
-  if (active) return { label: 'Running', tone: 'neutral' }
-  if (latest?.state === 'failed') return { label: 'Error', tone: 'danger' }
-  if (latest?.state === 'partial') return { label: 'Partial', tone: 'warning' }
-  if (!integration.enabled) return { label: 'Disabled', tone: 'neutral' }
-  if (!supportsPoll) return { label: 'Healthy', tone: 'good' }
-  const poll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
-  const staleAfter = Math.max(integration.pollIntervalSeconds * 2, 600) * 1000
-  if (!poll || now - Date.parse(poll.finishedAt ?? poll.updatedAt) > staleAfter) return { label: 'Stale', tone: 'warning' }
-  return { label: 'Healthy', tone: 'good' }
-}
-
 function ciLastSuccess(operations: IntegrationOperation[]): CardFact {
   const operation = operations.find((item) => item.state === 'succeeded')
   return operation ? { at: operation.finishedAt ?? operation.updatedAt, detail: operationLabel(operation.type) } : { at: null }
@@ -348,38 +313,35 @@ function ciLastError(operations: IntegrationOperation[]): CardFact {
   return { at: operation.finishedAt ?? operation.updatedAt, detail: operation.errors[0] ?? `${operationLabel(operation.type)} ${operation.state}` }
 }
 
-function operationLabel(type: IntegrationOperation['type']) {
-  return type === 'test' ? 'Connection test' : type === 'discover' ? 'Discovery' : 'Poll'
-}
-
 type ProviderItem = ProviderConnection & {
   operations: IntegrationOperation[] | null
 }
 
-const PROVIDER_GROUP: Record<Exclude<ProviderCategory, 'tickets'>, {
+const PROVIDER_GROUP: Record<Exclude<ProviderGroup, 'ticketing'>, {
   title: string
   icon: ComponentType<{ className?: string }>
   info: string
   manageLabel: string
   loadingLabel: string
   disabledTitle: string
-  emptyTitle: string
-  emptyHint: (canAdmin: boolean) => string
 }> = {
   ci: {
     title: 'CI/CD', icon: Dataflow01,
     info: 'CI/CD and inbound SCM integrations. Poll-capable providers link external runs to Project analyses; inbound-only providers receive authenticated events.',
     manageLabel: 'Manage CI/CD', loadingLabel: 'Loading CI/CD integrations…',
-    disabledTitle: 'CI/CD integrations are not enabled on this deployment', emptyTitle: 'No CI/CD integrations yet',
-    emptyHint: (canAdmin) => canAdmin ? 'Add a CI/CD or inbound repository connection.' : 'A tenant administrator can add one.',
+    disabledTitle: 'CI/CD integrations are not enabled on this deployment',
   },
   documentation: {
     title: 'Documentation', icon: BookOpen01,
-    info: 'Publish engagement and assessment reports to Confluence and other documentation spaces.',
+    info: 'Publish reports to Confluence, Google Drive, Notion, OneDrive, SharePoint or S3-compatible storage.',
     manageLabel: 'Manage documentation', loadingLabel: 'Loading documentation integrations…',
-    disabledTitle: 'Documentation integrations are not enabled on this deployment', emptyTitle: 'No documentation integrations yet',
-    emptyHint: (canAdmin) => canAdmin ? 'Add a report publishing destination.' : 'A tenant administrator can add one.',
+    disabledTitle: 'Documentation integrations are not enabled on this deployment',
   },
+}
+
+function providerHealth({ integration, provider, operations }: ProviderItem): Health | 'unavailable' {
+  if (!operations) return integration.enabled ? 'unavailable' : { label: 'Disabled', tone: 'neutral' }
+  return ciHealth(integration, operations, Date.now(), provider?.capabilities.includes('read_runs') ?? true)
 }
 
 function loadOperations(integrationId: string) {
@@ -389,9 +351,9 @@ function loadOperations(integrationId: string) {
   )
 }
 
-function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category: Exclude<ProviderCategory, 'tickets'>; canAdmin: boolean; inventory?: ProviderInventory }) {
+function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category: Exclude<ProviderGroup, 'ticketing'>; canAdmin: boolean; inventory?: ProviderInventory }) {
   const copy = PROVIDER_GROUP[category]
-  const [items, setItems] = useState<ProviderItem[] | undefined>(undefined)
+  const [items, setItems] = useState<ProviderItem[]>()
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -420,13 +382,15 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
     }
   }
 
+  const rows = items?.map((item) => ({ ...item, health: providerHealth(item) }))
+
   return (
     <Group
       title={copy.title}
       icon={copy.icon}
       info={copy.info}
-      status={inventory?.state === 'off' ? 'off' : inventory?.state === 'ready' ? 'on' : 'unknown'}
-      manage={inventory?.state === 'off' ? undefined : { to: '/settings/integrations/ci', label: copy.manageLabel }}
+      status={inventory?.state === 'off' ? 'Off' : rows && groupSummary(rows.map((item) => item.health))}
+      manage={inventory?.state === 'off' ? undefined : { to: `/settings/integrations/ci?group=${category}`, label: copy.manageLabel }}
     >
       {notice && <Notice tone="success">{notice}</Notice>}
       {error && <ErrorState message={error} />}
@@ -434,24 +398,21 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
         <GroupMessage title={copy.disabledTitle} hint="The server was started without the integrations framework." />
       ) : inventory?.state === 'error' ? (
         <ErrorState message={inventory.error} />
-      ) : items === undefined ? (
+      ) : !rows ? (
         <Spinner label={copy.loadingLabel} />
-      ) : items.length === 0 ? (
-        <GroupMessage title={copy.emptyTitle} hint={copy.emptyHint(canAdmin)} />
-      ) : (
-        <CardGrid>
-          {items.map((item) => {
+      ) : rows.length > 0 && (
+        <ConnectionList>
+          {rows.map((item) => {
             const history = item.operations
             const supportsTest = item.provider?.capabilities.includes('test_connection') ?? false
-            const supportsPoll = item.provider?.capabilities.includes('read_runs') ?? true
-            const running = history?.some((operation) => !TERMINAL.has(operation.state)) ?? false
+            const running = history?.some((operation) => !TERMINAL_STATES.has(operation.state)) ?? false
             return (
-              <IntegrationCard
+              <ConnectionRow
                 key={item.integration.id}
                 name={item.integration.name}
                 kind={item.provider?.name || item.integration.provider}
                 detail={item.integration.endpoint}
-                health={history ? ciHealth(item.integration, history, Date.now(), supportsPoll) : 'unavailable'}
+                health={item.health}
                 lastSuccess={history ? ciLastSuccess(history) : 'unavailable'}
                 lastError={history ? ciLastError(history) : 'unavailable'}
                 test={
@@ -460,7 +421,7 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
                     canAdmin={canAdmin}
                     disabledReason={
                       !supportsTest ? 'This provider has no connection test.'
-                        : !item.integration.credentialConfigured ? 'Add credentials before testing.'
+                        : !!item.provider?.secretFields.length && !item.integration.credentialConfigured ? 'Add credentials before testing.'
                           : running ? 'An operation is already running.' : undefined
                     }
                     onTest={() => test(item)}
@@ -469,7 +430,7 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
               />
             )
           })}
-        </CardGrid>
+        </ConnectionList>
       )}
     </Group>
   )
@@ -495,7 +456,8 @@ function SourceControlGroup({ canAdmin }: { canAdmin: boolean }) {
     }
   }, [canAdmin])
 
-  const status: GroupStatus = !canAdmin ? 'restricted' : connectors === null ? 'off' : 'on'
+  const status = !canAdmin ? 'Admin only' : connectors === null ? 'Off' : error || !connectors ? undefined
+    : connectors.length ? `${connectors.length} configured` : 'Not configured'
   return (
     <Group
       title="Source control"
@@ -513,12 +475,10 @@ function SourceControlGroup({ canAdmin }: { canAdmin: boolean }) {
       ) : (
         <>
           {error && <ErrorState message={error} />}
-          {connectors.length === 0 && !error ? (
-            <GroupMessage title="No source-control connectors yet" hint="Add one from Manage connectors." />
-          ) : (
-            <CardGrid>
+          {connectors.length > 0 && (
+            <ConnectionList>
               {connectors.map((connector) => (
-                <IntegrationCard
+                <ConnectionRow
                   key={connector.id}
                   name={connector.name}
                   kind={SCM_LABEL[connector.provider] ?? connector.provider}
@@ -529,7 +489,7 @@ function SourceControlGroup({ canAdmin }: { canAdmin: boolean }) {
                   test={<p className="text-xs text-tertiary">No connection test for connectors yet. A failed clone shows on the scan.</p>}
                 />
               ))}
-            </CardGrid>
+            </ConnectionList>
           )}
         </>
       )}
@@ -540,8 +500,10 @@ function SourceControlGroup({ canAdmin }: { canAdmin: boolean }) {
 function TicketingGroup({ canAdmin, capability, inventory }: { canAdmin: boolean; capability: Capability | null; inventory?: ProviderInventory }) {
   const available = capability?.enabled === true
   const off = inventory?.state === 'off'
-  const status: GroupStatus = !available ? (capability?.planned || !capability ? 'planned' : 'off')
-    : !canAdmin ? 'restricted' : off ? 'off' : inventory?.state === 'ready' ? 'on' : 'unknown'
+  const connections = inventory?.state === 'ready' ? inventory.connections.ticketing : undefined
+  const status = !available ? (capability?.planned || !capability ? 'Not available yet' : 'Off')
+    : !canAdmin ? 'Admin only' : off ? 'Off' : connections && groupSummary(connections.map(({ integration }) =>
+      ({ label: integration.enabled ? 'Enabled' : 'Disabled', tone: 'neutral' })))
 
   return (
     <Group
@@ -550,6 +512,7 @@ function TicketingGroup({ canAdmin, capability, inventory }: { canAdmin: boolean
       info="Create tickets from findings. Preview each ticket before sending it."
       status={status}
       manage={available && canAdmin && !off ? { to: '/settings/integrations/tickets', label: 'Manage tickets' } : undefined}
+      links={available && canAdmin && !off ? [{ to: '/settings/integrations/ci?group=ticketing', label: 'Ticket connections' }] : undefined}
     >
       {!available ? (
         <GroupMessage title={capability?.switch ? 'Ticketing is off' : 'Ticketing is not available in this build yet'} hint={capability?.switch ? capabilityHint(capability) : undefined} />
@@ -561,42 +524,27 @@ function TicketingGroup({ canAdmin, capability, inventory }: { canAdmin: boolean
         <GroupMessage title="Ticket connections are not enabled on this deployment" />
       ) : inventory.state === 'error' ? (
         <ErrorState message={inventory.error} />
-      ) : inventory.connections.tickets.length === 0 ? (
-        <GroupMessage title="No ticket connections yet" hint="Connect a supported ticket provider to create finding tickets." />
-      ) : (
-        <CardGrid>
-          {inventory.connections.tickets.map(({ integration, provider }) => (
-            <IntegrationCard
+      ) : inventory.connections.ticketing.length > 0 && (
+        <ConnectionList>
+          {inventory.connections.ticketing.map(({ integration, provider }) => (
+            <ConnectionRow
               key={integration.id}
               name={integration.name}
               kind={provider?.name ?? integration.provider}
               detail={integration.endpoint}
-              health={integration.enabled ? { label: 'Configured', tone: 'good' } : { label: 'Disabled', tone: 'neutral' }}
+              health={{ label: integration.enabled ? 'Enabled' : 'Disabled', tone: 'neutral' }}
               lastSuccess="unavailable"
               lastError="unavailable"
               test={<p className="text-xs text-tertiary">Preview a finding before creating a ticket.</p>}
             />
           ))}
-        </CardGrid>
+        </ConnectionList>
       )}
     </Group>
   )
 }
 
 // ---- Messaging ----
-
-/** Health from the channel's newest deliveries (newest first, as the API returns them). */
-export function channelHealth(channel: NotificationChannel, deliveries: NotificationDelivery[]): Health {
-  if (!channel.enabled) return { label: 'Disabled', tone: 'neutral' }
-  // The worker's own verdict wins over the delivery history: a paused channel sends nothing (#1464).
-  if (channel.health?.state === 'paused') return { label: 'Paused', tone: 'danger' }
-  const latest = deliveries.find((delivery) => delivery.state !== 'cancelled')
-  if (!latest) return { label: 'No deliveries yet', tone: 'neutral' }
-  if (latest.state === 'delivered') return { label: 'Healthy', tone: 'good' }
-  if (latest.state === 'dead_letter') return { label: 'Failing', tone: 'danger' }
-  if (latest.state === 'retrying') return { label: 'Retrying', tone: 'warning' }
-  return { label: 'Pending', tone: 'neutral' }
-}
 
 function channelLastSuccess(deliveries: NotificationDelivery[]): CardFact {
   const delivery = deliveries.find((item) => item.state === 'delivered')
@@ -625,7 +573,8 @@ interface ChannelItem {
 
 function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabilities: CapabilityIndex }) {
   const off = disabledCapability(capabilities, 'notifications')
-  const channelTypes = capabilities?.get('notifications.channel_types')?.values ?? []
+  const catalog = capabilities?.get('notifications.channel_types')
+  const channelTypes = catalog?.enabled ? catalog.values ?? [] : null
   const [items, setItems] = useState<ChannelItem[] | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -667,51 +616,53 @@ function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabil
     }
   }
 
-  const status: GroupStatus = off ? 'off' : !canAdmin ? 'restricted' : 'on'
+  const rows = items?.map(({ channel, deliveries }) => ({
+    channel, deliveries, health: channelHealth(channel, channelTypes, deliveries),
+  }))
+  const status = off ? 'Off' : !canAdmin ? 'Admin only' : !rows || (error && !rows.length) ? undefined
+    : groupSummary(rows.map((item) => item.health))
   return (
     <Group
       title="Messaging"
       icon={BellRinging01}
-      info={`Notification channels that deliver alerts to people.${channelTypes.length > 0 ? ` This build delivers to: ${channelTypes.join(', ')}.` : ''}`}
+      info={`Notification channels that deliver alerts to people.${channelTypes?.length ? ` This build delivers to: ${channelTypes.join(', ')}.` : ''}`}
       status={status}
-      manage={status === 'on' ? { to: '/settings/alerting', label: 'Manage channels' } : undefined}
-      links={status === 'on' ? [{ to: '/settings/templates', label: 'Message templates' }] : undefined}
+      manage={canAdmin && !off ? { to: '/settings/alerting', label: 'Manage channels' } : undefined}
+      links={canAdmin && !off ? [{ to: '/settings/templates', label: 'Message templates' }] : undefined}
     >
       {notice && <Notice tone="success">{notice}</Notice>}
       {off ? (
         <GroupMessage title="Notifications are off" hint={capabilityHint(off)} />
       ) : !canAdmin ? (
         <GroupMessage title="Administrator access required" hint="Only tenant administrators and integration administrators can see notification channels and their deliveries." />
-      ) : items === undefined ? (
+      ) : !rows ? (
         <Spinner label="Loading notification channels…" />
       ) : (
         <>
           {error && <ErrorState message={error} />}
-          {items.length === 0 && !error ? (
-            <GroupMessage title="No notification channels yet" hint="Add one from Manage channels." />
-          ) : (
-            <CardGrid>
-              {items.map((item) => (
-                <IntegrationCard
+          {rows.length > 0 && (
+            <ConnectionList>
+              {rows.map((item) => (
+                <ConnectionRow
                   key={item.channel.id}
                   name={item.channel.name}
-                  kind={item.channel.type}
+                  kind={channelTypeLabel(item.channel.type)}
                   detail={item.channel.destination}
-                  health={item.deliveries ? channelHealth(item.channel, item.deliveries) : 'unavailable'}
+                  health={item.health}
                   lastSuccess={item.deliveries ? channelLastSuccess(item.deliveries) : 'unavailable'}
-                  lastError={item.deliveries ? channelLastError(item.channel, item.deliveries) : 'unavailable'}
+                  lastError={item.deliveries || item.channel.health?.last_failure_at ? channelLastError(item.channel, item.deliveries ?? []) : 'unavailable'}
                   test={
                     <TestButton
                       name={item.channel.name}
                       canAdmin={canAdmin}
-                      // The API refuses a test on a paused channel (409), as the Alerting page shows.
-                      disabledReason={item.channel.health?.state === 'paused' ? 'Resume the channel on the Alerting page before sending a test.' : undefined}
+                      disabledReason={operatorDisabled(item.channel.type, channelTypes) ? 'This channel type is disabled on the server.'
+                        : item.channel.health?.state === 'paused' ? 'Resume the channel in Alerting before testing.' : undefined}
                       onTest={() => test(item)}
                     />
                   }
                 />
               ))}
-            </CardGrid>
+            </ConnectionList>
           )}
         </>
       )}
@@ -722,38 +673,40 @@ function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabil
 // ---- SIEM ----
 
 function SIEMGroup({ canAdmin }: { canAdmin: boolean }) {
-  const [count, setCount] = useState<number | null | undefined>(undefined)
+  const [sinks, setSinks] = useState<SIEMSink[] | null>()
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!canAdmin) return
     let live = true
     api.listSIEMSinks().then(
-      (sinks) => { if (live) setCount(sinks?.length ?? null) },
+      (sinks) => { if (live) setSinks(sinks) },
       (caught) => { if (live) setError(message(caught)) },
     )
     return () => { live = false }
   }, [canAdmin])
 
+  const status = !canAdmin ? 'Admin only' : sinks === null ? 'Off' : sinks && groupSummary(sinks.map((sink) =>
+    sink.paused || sink.blocked_reason ? { label: 'Paused', tone: 'warning' }
+      : { label: sink.enabled ? 'Enabled' : 'Disabled', tone: 'neutral' }))
+
   return (
     <Group
       title="SIEM"
       icon={ShieldTick}
-      info="Export audit and incident events to Splunk HEC, Elasticsearch, or Microsoft Sentinel. Stream status and connection tests are on the SIEM settings page."
-      status={!canAdmin ? 'restricted' : error || count === undefined ? 'unknown' : count === null ? 'off' : 'available'}
-      manage={canAdmin && count !== null && count !== undefined ? { to: '/settings/siem', label: 'Manage SIEM streams' } : undefined}
+      info="Export audit and incident events to Splunk HEC, Elasticsearch, Syslog TLS or Microsoft Sentinel. Stream status and connection tests are on the SIEM settings page."
+      status={status}
+      manage={canAdmin && sinks ? { to: '/settings/siem', label: 'Manage SIEM streams' } : undefined}
     >
       {!canAdmin ? (
         <GroupMessage title="Administrator access required" hint="Only tenant administrators and integration administrators can see SIEM destinations and their status." />
       ) : error ? (
         <ErrorState message={error} />
-      ) : count === undefined ? (
+      ) : sinks === undefined ? (
         <Spinner label="Loading SIEM streams…" />
-      ) : count === null ? (
+      ) : sinks === null ? (
         <GroupMessage title="SIEM streams are not enabled" hint="This server has no SIEM sink API." />
-      ) : (
-        <GroupMessage title={count === 0 ? 'No SIEM destinations yet' : `${count} SIEM destination${count === 1 ? '' : 's'} configured`} hint="Manage destinations, stream status and connection tests on the SIEM settings page." />
-      )}
+      ) : null}
     </Group>
   )
 }

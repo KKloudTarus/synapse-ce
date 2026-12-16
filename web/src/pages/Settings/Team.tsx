@@ -3,7 +3,7 @@ import { copyText } from '../../lib/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { User, UserRole } from '../../lib/types'
-import { Button, Card, EmptyState, ErrorState, Input, Pill, Select, Spinner } from '../../components/ui'
+import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner } from '../../components/ui'
 import { useToast } from '../../components/synapse/Toast'
 import { useUserList } from '../../hooks'
 import { useOptionalAuth } from '../../auth/AuthContext'
@@ -18,6 +18,10 @@ const ROLE_OPTIONS = [
   { value: 'admin', label: 'Admin' },
 ]
 
+function roleLabel(role: UserRole) {
+  return ROLE_OPTIONS.find((option) => option.value === role)?.label ?? role
+}
+
 export function Team() {
   const enterprise = useOptionalAuth()?.currentUser?.features?.enterpriseIdentity === true
   const { data: users, loading, error, forbidden, refetch } = useUserList()
@@ -28,22 +32,26 @@ export function Team() {
 
   if (enterprise) return <EnterpriseTeam />
   return (
-    <div className="space-y-4">
-      <Card
-        title={`Members (${users?.length ?? 0})`}
-        actions={<CreateUserInline onCreated={refetch} />}
-        bodyClass="p-0"
-      >
-        {error && <div className="p-4"><ErrorState message={error} /></div>}
-        {loading && <div className="p-4"><Spinner label="Loading team…" /></div>}
-        {users && users.length > 0 && (
-          <div className="divide-y divide-secondary">
-            {users.map((u) => (
-              <MemberRow key={u.id} user={u} onChanged={refetch} />
-            ))}
-          </div>
-        )}
-      </Card>
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {error && (
+        <div className="space-y-2">
+          <ErrorState message={error} />
+          <Button variant="secondary" onClick={refetch}>Retry</Button>
+        </div>
+      )}
+      {loading && !users && <Spinner label="Loading team…" />}
+      {users && (
+        <Card title={`Members (${users.length})`} bodyClass="p-0">
+          <CreateUserInline onCreated={refetch} />
+          {users.length > 0 ? (
+            <div className="divide-y divide-secondary">
+              {users.map((u) => (
+                <MemberRow key={u.id} user={u} onChanged={refetch} />
+              ))}
+            </div>
+          ) : <p className="p-4 text-sm text-tertiary">No team members yet.</p>}
+        </Card>
+      )}
     </div>
   )
 }
@@ -67,15 +75,15 @@ function OneTimeSecret({ label, value, onDismiss }: { label: string; value: stri
     <div className="mt-2 space-y-1 rounded-md border border-secondary bg-secondary/40 px-2 py-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <Key01 className="size-3.5 shrink-0 text-medium" />
-        <code className="flex-1 truncate font-mono text-[11px] text-primary">
+        <code className="min-w-0 grow basis-48 break-all font-mono text-xs text-primary">
           {revealed ? value : '•'.repeat(Math.min(value.length, 28))}
         </code>
-        <button type="button" className="shrink-0 text-xs text-brand-secondary hover:underline" onClick={() => setRevealed((v) => !v)}>
+        <button type="button" className="min-h-8 shrink-0 text-xs text-brand-secondary hover:underline" onClick={() => setRevealed((v) => !v)}>
           {revealed ? 'Hide' : 'Reveal'}
         </button>
         <button
           type="button"
-          className="shrink-0 text-xs text-brand-secondary hover:underline"
+          className="min-h-8 shrink-0 text-xs text-brand-secondary hover:underline"
           onClick={() => {
             void copyText(value)
               .then(() => { setCopied(true); notify('Copied. It cannot be retrieved again.', 'success') })
@@ -84,7 +92,7 @@ function OneTimeSecret({ label, value, onDismiss }: { label: string; value: stri
         >
           {copied ? 'Copied' : 'Copy'}
         </button>
-        <button type="button" aria-label={`Dismiss ${label}`} className="shrink-0 text-xs text-tertiary hover:text-primary" onClick={onDismiss}>
+        <button type="button" aria-label={`Dismiss ${label}`} className="min-h-8 shrink-0 text-xs text-tertiary hover:text-primary" onClick={onDismiss}>
           Dismiss
         </button>
       </div>
@@ -149,14 +157,14 @@ function MemberRow({ user, onChanged }: { user: User; onChanged: () => void }) {
   }
 
   return (
-    <div className="px-4 py-2 text-sm transition-colors hover:bg-secondary/30">
+    <div className="px-4 py-3 text-sm transition-colors hover:bg-secondary/30">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-primary">{user.name}</span>
-        <Pill className="bg-secondary/50 text-tertiary ring-1 ring-inset ring-secondary">{user.role}</Pill>
+        <Pill className="bg-secondary/50 text-tertiary ring-1 ring-inset ring-secondary">{roleLabel(user.role)}</Pill>
         {user.disabled && <Pill className="bg-critical/10 text-critical ring-1 ring-inset ring-critical/25">disabled</Pill>}
-        <span className="font-mono text-[11px] tabular-nums text-quaternary">{user.id}</span>
+        <span className="font-mono text-xs tabular-nums text-tertiary">{user.id}</span>
 
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 lg:ml-auto lg:w-auto">
           <Button
             variant="secondary"
             className="h-8 px-2.5 text-xs"
@@ -195,19 +203,19 @@ function MemberRow({ user, onChanged }: { user: User; onChanged: () => void }) {
       </div>
 
       {editingRole && (
-        <fieldset className="mt-2 rounded-md border border-secondary bg-secondary/30 px-3 py-2">
-          <legend className="px-1 text-[11px] font-semibold uppercase tracking-wide text-quaternary">
+        <fieldset className="mt-2 min-w-0 rounded-md border border-secondary bg-secondary/30 px-3 py-2">
+          <legend className="max-w-full px-1 text-[11px] font-semibold uppercase tracking-wide text-quaternary">
             Role for {user.name}
           </legend>
           {supersededBy && (
             <p role="status" className="mb-2 text-xs text-warning-primary">
-              {user.name} was moved to {supersededBy} elsewhere while this was open. The selection now
+              {user.name} was moved to {roleLabel(supersededBy)} elsewhere while this was open. The selection now
               matches the server.
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
             {ROLE_OPTIONS.map((option) => (
-              <label key={option.value} className="flex items-center gap-1.5 text-xs text-secondary">
+              <label key={option.value} className="flex min-h-8 items-center gap-1.5 text-sm text-secondary">
                 <input
                   type="radio"
                   name={`role-${user.id}`}
@@ -218,7 +226,7 @@ function MemberRow({ user, onChanged }: { user: User; onChanged: () => void }) {
                 {option.label}
               </label>
             ))}
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
               <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => { setSupersededBy(null); setEditingRole(false) }}>Cancel</Button>
               <Button
                 loading={busy === 'role'}
@@ -227,7 +235,7 @@ function MemberRow({ user, onChanged }: { user: User; onChanged: () => void }) {
                 onClick={() => void run('role', async () => {
                   await api.updateUser(user.id, pendingRole)
                   setEditingRole(false)
-                }, `${user.name} is now ${pendingRole}.`)}
+                }, `${user.name} is now ${roleLabel(pendingRole)}.`)}
               >
                 Save role
               </Button>
@@ -255,6 +263,7 @@ function CreateUserInline({ onCreated }: { onCreated: () => void }) {
   const { notify } = useToast()
 
   async function submit() {
+    if (busy) return
     if (!name.trim()) { setErr('Name required'); return }
     setBusy(true)
     setErr(null)
@@ -263,7 +272,7 @@ function CreateUserInline({ onCreated }: { onCreated: () => void }) {
       setIssued({ name: user.name, key: apiKey })
       setName('')
       onCreated()
-      notify(`${user.name} added as ${role}. Copy the API key now: it is shown once.`, 'success')
+      notify(`${user.name} added as ${roleLabel(user.role)}. Copy the API key now. It is shown once.`, 'success')
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed'
       setErr(message)
@@ -275,29 +284,31 @@ function CreateUserInline({ onCreated }: { onCreated: () => void }) {
 
 
   return (
-    <div className="flex flex-col gap-2">
-      {/* Wraps at narrow widths. As a single non-wrapping row the name input was squeezed to a few
-          characters on a phone, so the field could not be read while it was being typed into. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          value={name}
-          onChange={(e) => { setName(e.target.value); setErr(null); setIssued(null) }}
-          placeholder="Name"
-          aria-label="Name"
-          className="h-9 min-w-40 flex-1 px-3 py-1.5 text-sm sm:w-56 sm:flex-none"
-        />
-        <Select
-          value={role}
-          onValueChange={(v) => setRole(v as UserRole)}
-          ariaLabel="Role"
-          className="h-9 w-40 text-sm"
-          options={ROLE_OPTIONS}
-        />
-        <Button loading={busy} onClick={submit} className="h-9 px-3.5 text-sm">
+    <div className="border-b border-secondary px-4 py-4">
+      <form aria-label="Add team member" className="grid max-w-3xl grid-cols-1 items-start gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+        onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <Field label="Name" htmlFor="team-member-name">
+          <Input
+            id="team-member-name"
+            value={name}
+            disabled={busy}
+            onChange={(e) => { setName(e.target.value); setErr(null); setIssued(null) }}
+            aria-describedby={err ? 'team-member-error' : undefined}
+          />
+        </Field>
+        <Field label="Role" htmlFor="team-member-role">
+          <Select id="team-member-role" value={role} disabled={busy} ariaDescribedBy="team-role-hint"
+            onValueChange={(v) => setRole(v as UserRole)} options={ROLE_OPTIONS} />
+        </Field>
+        <Button loading={busy} type="submit" className="min-h-10 self-end justify-self-end">
           <UserPlus01 className="size-4" /> Add
         </Button>
-      </div>
-      {err && <span className="text-xs text-critical">{err}</span>}
+      </form>
+      {err && <p id="team-member-error" role="alert" className="mt-2 text-xs text-critical">{err}</p>}
+      <p id="team-role-hint" className="mt-3 max-w-3xl text-sm text-tertiary">
+        Integration admins can test existing destinations and manage routing rules. They cannot triage findings.
+        Only tenant admins can add destinations or change credentials.
+      </p>
       {issued && (
         <OneTimeSecret label={`${issued.name}'s API key`} value={issued.key} onDismiss={() => setIssued(null)} />
       )}

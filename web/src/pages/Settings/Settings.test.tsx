@@ -73,6 +73,15 @@ describe('Settings Layout', () => {
 })
 
 describe('Settings navigation', () => {
+  it('distinguishes service connections from repository access and groups notification tasks', () => {
+    render(<MemoryRouter initialEntries={['/settings/integrations/ci?group=documentation']}><Settings /></MemoryRouter>)
+    const services = within(screen.getByRole('group', { name: 'Services' }))
+    expect(services.getByRole('link', { name: 'Connections', current: 'page' })).toHaveAttribute('href', '/settings/integrations/ci')
+    expect(services.getByRole('link', { name: 'Repository access' })).toHaveAttribute('href', '/settings/connectors')
+    const messages = within(screen.getByRole('group', { name: 'Notifications' }))
+    expect(messages.getByRole('link', { name: 'Email delivery' })).toHaveAttribute('href', '/settings/email')
+    expect(screen.getByRole('combobox', { name: 'Settings section' })).toHaveTextContent('Services · Connections')
+  })
   it.each([
     ['/settings', 'Audit'],
     ['/settings/integrations', 'Integrations'],
