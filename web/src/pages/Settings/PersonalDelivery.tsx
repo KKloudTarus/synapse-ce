@@ -203,7 +203,7 @@ function EngagementLeads({ canManage }: { canManage: boolean }) {
   }
 
   return (
-    <Card title="Engagement leads">
+    <Card title="Engagement leads" bodyClass="@container">
       <p className="mb-3 text-sm text-tertiary">
         Rules that notify &quot;the engagement lead&quot; reach the person chosen here.
       </p>
@@ -217,7 +217,7 @@ function EngagementLeads({ canManage }: { canManage: boolean }) {
       ) : !engagements.length ? (
         <p className="text-sm text-secondary">No engagements are available.</p>
       ) : (
-        <div className="grid max-w-3xl grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="grid max-w-3xl grid-cols-1 gap-4 @xl:grid-cols-2">
           <Field label="Engagement" htmlFor="engagement-lead-engagement">
             <Select
               id="engagement-lead-engagement"

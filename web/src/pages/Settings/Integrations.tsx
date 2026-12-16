@@ -489,9 +489,9 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
 
   return (
     <Card title={integration ? `Edit ${integration.name}` : 'Add integration'} className={integration ? 'border-0 shadow-none' : 'max-w-5xl'} bodyClass={integration ? 'p-0' : 'p-4 sm:p-6'}>
-      <form className="space-y-4" onSubmit={submit}>
+      <form className="@container space-y-4" onSubmit={submit}>
         {formError && <ErrorState message={formError} />}
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 @xl:grid-cols-2">
           <Field label="Provider" htmlFor="integration-provider">
             <Select id="integration-provider" value={descriptor?.provider ?? ''} onValueChange={changeProvider} disabled={!!integration || loading} options={providers.map((item) => ({ value: item.provider, label: item.name }))} />
           </Field>
@@ -505,7 +505,7 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
           <span><strong className="block text-primary">Allow private network</strong>Only enable for explicitly approved self-hosted endpoints; public-network protections remain enforced per request.</span>
         </label>}
         {!integration && descriptor?.secretFields.length > 0 && (
-          <div className="grid gap-4 border-t border-secondary pt-4 md:grid-cols-2">
+          <div className="grid gap-4 border-t border-secondary pt-4 @xl:grid-cols-2">
             {descriptor.secretFields.map((field) => <DynamicField key={field.name} field={field} value={secrets[field.name]} onChange={(value) => setSecrets((current) => ({ ...current, [field.name]: String(value) }))} />)}
           </div>
         )}
@@ -526,10 +526,10 @@ function CredentialForm({ fields, loading, onCancel, onSubmit }: { fields: Integ
     setValues({})
   }
   return (
-    <form className="space-y-4" onSubmit={submit}>
+    <form className="@container space-y-4" onSubmit={submit}>
       <div><h3 className="text-sm font-semibold text-primary">Write-only credentials</h3><p className="mt-1 text-xs text-tertiary">Saved values are encrypted and never loaded back into this form.</p></div>
       {formError && <ErrorState message={formError} />}
-      <div className="grid gap-4 md:grid-cols-2">{fields.map((field) => <DynamicField key={field.name} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: String(value) }))} />)}</div>
+      <div className="grid gap-4 @xl:grid-cols-2">{fields.map((field) => <DynamicField key={field.name} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: String(value) }))} />)}</div>
       <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button><Button type="submit" disabled={!onSubmit} loading={loading}>Save credentials</Button></div>
     </form>
   )

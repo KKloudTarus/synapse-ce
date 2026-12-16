@@ -261,8 +261,8 @@ function CreateSink({ onCreated, onCancel }: { onCreated: (sink: SIEMSink) => vo
   }
   return (
     <Card title="New destination" className="max-w-5xl" bodyClass="p-4 sm:p-6">
-      <form onSubmit={submit}>
-        <fieldset disabled={saving} className="grid min-w-0 gap-4 md:grid-cols-2">
+      <form className="@container" onSubmit={submit}>
+        <fieldset disabled={saving} className="grid min-w-0 gap-4 @xl:grid-cols-2">
           <Field label="Name" htmlFor="siem-name">
             <Input id="siem-name" autoFocus={!!onCancel} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} required />
           </Field>

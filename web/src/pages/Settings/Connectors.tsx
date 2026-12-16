@@ -180,8 +180,8 @@ function AddConnector({ onCreated }: { onCreated: () => void }) {
 
   return (
     <Card title="Add a connector" className="max-w-5xl" bodyClass="p-4 sm:p-6">
-      <form onSubmit={submit}>
-        <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+      <form className="@container" onSubmit={submit}>
+        <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 @xl:grid-cols-2">
           <Field label="Provider" htmlFor="conn-provider">
             <Select
               id="conn-provider"
