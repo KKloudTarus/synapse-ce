@@ -47,6 +47,28 @@ func TestReadinessNeverConfirmsWhatWasNotObserved(t *testing.T) {
 			wantState: ReadinessUnknown, wantSource: SourceNone},
 		{name: "cspm without a worker record is unknown", flags: Flags{CSPM: true, FleetAssets: true}, key: "cspm",
 			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "document routes do not confirm the publication worker", flags: Flags{DocumentPublishing: true}, key: "docpublish",
+			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "ticketing without a runner observation is unknown", flags: Flags{Ticketing: true}, key: "ticketing",
+			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "ticketing with a local runner is available", flags: Flags{Ticketing: true, Observations: map[string]Observation{
+			"ticketing": {State: ReadinessAvailable, Reason: "Ticket runner started.", ObservedAt: startup},
+		}}, elapsed: time.Minute, key: "ticketing",
+			wantState: ReadinessAvailable, wantSource: SourceThisProcess, wantAge: time.Minute, wantTime: true},
+		{name: "notification delivery without a worker record is unknown",
+			flags: Flags{Notifications: true, NotificationChannelTypes: []string{"webhook"}}, key: "notifications",
+			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "observed unavailable delivery stays unavailable", flags: Flags{Notifications: true, Observations: map[string]Observation{
+			"notifications": {State: ReadinessUnavailable, Reason: "Delivery is unavailable.", ObservedAt: startup},
+		}}, key: "notifications", wantState: ReadinessUnavailable, wantSource: SourceThisProcess, wantTime: true},
+		{name: "current delivery observation is available", flags: Flags{Notifications: true, Observations: map[string]Observation{
+			"notifications": {State: ReadinessAvailable, Reason: "Delivery is ready.", ObservedAt: startup, ValidFor: time.Minute},
+		}}, elapsed: time.Second, key: "notifications",
+			wantState: ReadinessAvailable, wantSource: SourceThisProcess, wantAge: time.Second, wantTime: true},
+		{name: "expired delivery observation is unknown", flags: Flags{Notifications: true, Observations: map[string]Observation{
+			"notifications": {State: ReadinessAvailable, Reason: "Delivery is ready.", ObservedAt: startup, ValidFor: time.Minute},
+		}}, elapsed: 2 * time.Minute, key: "notifications",
+			wantState: ReadinessUnknown, wantSource: SourceThisProcess, wantAge: 2 * time.Minute, wantTime: true},
 		{name: "model-backed triage is unknown", flags: Flags{FPTriage: true}, key: "ai_triage",
 			wantState: ReadinessUnknown, wantSource: SourceNone},
 		{name: "agent is unknown", flags: Flags{Agent: true}, key: "agent",
@@ -120,6 +142,14 @@ func TestEveryCapabilityHasABoundedReadiness(t *testing.T) {
 			if r.State == ReadinessAvailable && !capability.Enabled {
 				t.Fatalf("%s is available while disabled", capability.Key)
 			}
+		}
+	}
+}
+
+func TestReadinessReasonMustBeOneLine(t *testing.T) {
+	for _, separator := range "\t\n\v\f\r\u0085\u2028\u2029" {
+		if validReason("line" + string(separator) + "break") {
+			t.Errorf("accepted %U in a readiness reason", separator)
 		}
 	}
 }

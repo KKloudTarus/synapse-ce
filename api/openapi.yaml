@@ -570,7 +570,11 @@ paths:
     post:
       tags: [ticketing]
       summary: Submit a previewed Jira ticket command
-      description: Human triage permission. Rechecks preview digest and creates a durable immutable intent before worker dispatch. Request keys are tenant/integration scoped.
+      description: >
+        Requires human triage permission. The API rechecks the preview digest and records an
+        immutable intent even when the ticket worker's readiness is unknown. Request keys are
+        scoped to the tenant and integration. Read the finding's ticket links and intents to
+        check the outcome.
       requestBody:
         required: true
         content:
@@ -578,7 +582,7 @@ paths:
             schema: {$ref: "#/components/schemas/TicketSubmitInput"}
       responses:
         '202':
-          description: Successful tenant-scoped ticket operation
+          description: Intent accepted. The worker may still need to process it.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/TicketIntent"}
@@ -1700,15 +1704,15 @@ paths:
       tags: [platform]
       summary: List optional subsystems and whether this deployment enables them
       description: >
-        Every optional subsystem registers its routes only when its `SYNAPSE_*` switch is on, so a
-        disabled subsystem and a broken one both answer 404. This endpoint reports, per subsystem, a
-        stable key, a human name, whether it is enabled, and the environment variable that controls
-        it, so a client can render "disabled" rather than a dead link. Each entry also carries a
-        `readiness` projection: `enabled` is configuration, `readiness.state` is what this server
-        observed. A switched-on subsystem whose work depends on a worker, a helper or a model
-        provider that this server does not observe answers `unknown`, never `available`. It returns
-        configuration booleans, variable NAMES and fixed readiness text only, never a configured
-        value, host path or worker identity, and is gated at the view floor.
+        Each entry reports the subsystem's key, display name, effective configuration and readiness.
+        `enabled` alone does not guarantee that the API serves the routes or that a worker can
+        perform the action. Without a worker observation, enabled notifications, document publishing
+        and PostgreSQL-backed ticketing report `unknown` with source `none` and no observation time
+        or age. A development API that starts its own ticket runner can report `available` with
+        source `this_process`, an observation time and an age. Disabled capabilities report
+        `unavailable` with source `configuration`.
+        Any authenticated role can read this catalog. It names configuration variables without
+        exposing their values, host paths or worker identities.
       responses:
         "200":
           description: The deployment's capability catalog
@@ -1721,6 +1725,49 @@ paths:
                   capabilities:
                     type: array
                     items: {$ref: "#/components/schemas/Capability"}
+                    example:
+                      - key: fleet
+                        name: Agent fleet transport
+                        enabled: true
+                        switch: SYNAPSE_FLEET_ENABLED
+                        readiness:
+                          state: available
+                          source: this_process
+                          reason: Wired in this API process at startup.
+                          observed_at: "2026-10-03T09:00:00Z"
+                          observed_age_seconds: 2
+                      - key: sla
+                        name: SLA governance
+                        enabled: false
+                        switch: SYNAPSE_SLA_ENABLED
+                        readiness:
+                          state: unavailable
+                          source: configuration
+                          reason: Switched off by configuration.
+                      - key: notifications
+                        name: Tenant notifications
+                        enabled: true
+                        switch: SYNAPSE_NOTIFICATIONS_ENABLED
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
+                      - key: ticketing
+                        name: Ticketing
+                        enabled: true
+                        switch: SYNAPSE_TICKETING_ENABLED
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
+                      - key: docpublish
+                        name: Documentation publishing
+                        enabled: true
+                        switch: ""
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
 
@@ -3655,6 +3702,23 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
 
+  /api/v1/blueteam/response/halt:
+    get:
+      tags: [blueteam]
+      operationId: getResponseHaltStatus
+      summary: Read the stored response halt state
+      description: >-
+        Requires the `view` capability. Reads the durable response dispatch fence and the commands still
+        awaiting independent verification without changing either, so both stay visible after a restart.
+        A read that fails answers 503 with dispatch_halt `unknown` (or verification_known false): the
+        route never asserts a halt, or its absence, that storage did not confirm. Registered when the
+        governed response service is wired.
+      responses:
+        '200': {description: The stored response halt state, content: {application/json: {schema: {$ref: '#/components/schemas/ResponseHaltStatus'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: Part of the stored state could not be read; the body carries only what was confirmed, content: {application/json: {schema: {$ref: '#/components/schemas/ResponseHaltStatus'}}}}
+
   /api/v1/assets/{assetID}/packages:
     parameters: [{$ref: '#/components/parameters/HostAssetId'}]
     get:
@@ -4884,7 +4948,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '500': {description: The halt did not fully succeed; the partial result names the orders still in flight, content: {application/json: {schema: {$ref: '#/components/schemas/OffensiveHaltResult'}}}}
+        '500': {description: 'The halt did not fully succeed; the partial result names the orders still in flight. response_halt.dispatch_halt can still be confirmed when the only shortfall is a response command awaiting independent verification.', content: {application/json: {schema: {$ref: '#/components/schemas/OffensiveHaltResult'}}}}
 
   /api/v1/ai-triage/reviews/{rid}/claim:
     parameters: [{$ref: '#/components/parameters/AITriageReviewId'}]
@@ -6235,6 +6299,11 @@ paths:
       tags: [integrations]
       operationId: startIntegrationOperation
       summary: Queue a connection test, discovery, or poll operation
+      description: >
+        Requires `manage_integrations`. A provider with `test_connection` supports a test on a
+        disabled, unarchived connection even when worker readiness is unknown. Follow the returned
+        operation ID until the test succeeds for the current connection and credential revisions
+        before enabling the connection.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/StartIntegrationOperationRequest'}}}}
       responses:
         '202': {description: Durable operation accepted, content: {application/json: {schema: {$ref: '#/components/schemas/IntegrationOperation'}}}}
@@ -10960,12 +11029,14 @@ components:
           example: Agent fleet transport
         enabled:
           type: boolean
-          description: Whether this deployment serves the subsystem's routes.
+          description: >
+            Whether the deployment enables this subsystem after accounting for its requirements.
+            Check `readiness` to see whether the subsystem can do work.
         switch:
           type: string
           description: >
-            The SYNAPSE_* environment variable an operator sets to change `enabled`. Empty when
-            `planned` is true.
+            The SYNAPSE_* environment variable an operator sets to change `enabled`. Empty for
+            planned subsystems and those whose configuration has no dedicated switch.
           example: SYNAPSE_FLEET_ENABLED
         requires:
           type: array
@@ -10993,9 +11064,11 @@ components:
       type: object
       required: [state, source, reason]
       description: >
-        Whether the capability can do work now, as far as this server knows. A client must enable an
-        action only for `available`; `unknown` and `unavailable` both keep it disabled. Servers built
-        before this field omit it, and a client then falls back to `enabled`.
+        Whether this server can confirm the capability is ready now. Enable controls that require
+        current readiness only for `available`. An enabled subsystem with `unknown` worker readiness
+        can still serve history and accept durable requests such as a reviewed ticket intent.
+        Acceptance does not confirm execution. Servers built before this field omit it, and a client
+        then falls back to `enabled`.
       properties:
         state:
           type: string
@@ -11009,8 +11082,8 @@ components:
           type: string
           enum: [configuration, this_process, none]
           description: >
-            What the state rests on: switches alone, an observation this API process made while wiring
-            the subsystem, or nothing this server records.
+            `configuration` reflects deployment settings. `this_process` includes an observation time
+            and age. `none` means the server has no observation and omits both fields.
         reason:
           type: string
           maxLength: 200
@@ -11896,6 +11969,50 @@ components:
         estate_stop_note:
           type: string
           description: What the bound does NOT cover — a technique already running on a host stops within one further agent poll interval.
+        response_halt:
+          $ref: '#/components/schemas/ResponseHaltOutcome'
+    ResponseDispatchHalt:
+      type: string
+      enum: [confirmed, absent, unknown]
+      description: >-
+        The durable response dispatch fence. confirmed means storage holds a halt generation; absent means
+        storage holds none; unknown means the read or write could not be confirmed and asserts neither.
+    ResponsePendingVerification:
+      type: object
+      required: [action_id, reversal, state]
+      properties:
+        action_id: {type: string}
+        reversal: {type: boolean, description: True when the pending command is a reversal}
+        state: {type: string, description: "The attempt journal state, for example verifying or outcome_unknown"}
+    ResponseHaltOutcome:
+      type: object
+      description: >-
+        The defensive-response layer of a halt. Omitted when that layer is not wired. It keeps the durable
+        dispatch fence apart from commands dispatched before the halt that still await independent
+        verification, so dispatch_halt can be confirmed while the aggregate halted flag is false.
+      required: [dispatch_halt, generation, halted, pending_verification, verification_known, failures]
+      properties:
+        dispatch_halt: {$ref: '#/components/schemas/ResponseDispatchHalt'}
+        generation: {type: integer, format: int64, description: The halt generation this request confirmed}
+        halted: {type: integer, description: Response actions this halt cancelled or fenced}
+        pending_verification:
+          type: array
+          items: {$ref: '#/components/schemas/ResponsePendingVerification'}
+          description: Commands whose effect the halt cannot retract and has not verified, including unresolved commands from before this halt that it did not touch. Only commands the halt touched fail the aggregate halted flag. Never reported as endpoint success.
+        verification_known: {type: boolean, description: True when pending_verification is known to be complete. A failed journal write increments failures and can leave this flag true if the stored entries still identify every pending command.}
+        failures: {type: integer, description: Response halt operations that failed outright}
+    ResponseHaltStatus:
+      type: object
+      required: [dispatch_halt, generation, pending_verification, verification_known]
+      properties:
+        dispatch_halt: {$ref: '#/components/schemas/ResponseDispatchHalt'}
+        generation: {type: integer, format: int64}
+        pending_verification:
+          type: array
+          items: {$ref: '#/components/schemas/ResponsePendingVerification'}
+          description: Unverified commands, plus commands from before the halt left executing or rolling back because the halt could not journal them.
+        verification_known: {type: boolean, description: False when the journal could not be read, or holds an undispatched attempt from before the halt that the halt could not journal}
+        error: {type: string, description: Present when part of the stored state could not be read}
     AITriageReviewClaimRequest:
       type: object
       required: [version]

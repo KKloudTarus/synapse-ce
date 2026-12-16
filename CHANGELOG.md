@@ -105,6 +105,43 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `available`, or when a reported catalog does not list `notifications`; the channel list stays open.
   A server without the field keeps the old behaviour.
 
+- **Accepted raw telemetry now expires (#2052).** The agent ingest path stores every accepted event in
+  `telemetry_batch_events`, and nothing ever deleted those rows, so the table grew for the life of the
+  deployment. The worker now deletes events older than `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default
+  `720h`, `0` turns it off) every 15 minutes, 1,000 events per step and at most one minute per tenant per
+  run. Each deleting step commits its `telemetry.batch_retention` audit obligation with the deletion, so a
+  failed audit write or a worker stop never loses the counts; the next run delivers it. Each committed batch
+  gets its own obligation, keyed by the rows it deleted as well as its start and end positions, so an exact
+  replay that deletes other events records them separately and the audit counts equal the events deleted,
+  even when a retained row ends both steps. The setting is read like every typed setting:
+  surrounding whitespace is trimmed and a blank value keeps `720h`. A value that is not a Go duration, such
+  as `365d`, stops the worker at startup instead of falling back to `720h`. An event
+  that a detection provenance transition references is never deleted; the delete statement carries that
+  guard, and reference resolution takes a shared lock against it. The guard reads the tenant's
+  referencing transitions once per step instead of once per examined event, and 0290 no longer builds a
+  GIN index on `telemetry_refs`, which RLS kept it from using. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
+  from the time the agent reports. Events stored before the upgrade count from the upgrade. The store
+  footprint counts this table and `telemetry_events` once each. The one-minute tenant budget covers the
+  tenant's audit deliveries as well as its steps, so a blocked audit sink delays only that tenant; a step
+  the budget cuts off is reported as an unknown outcome and its intent, if it committed, stays pending.
+
+- **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
+  static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
+  per-file or whole-report finding budget, the source budget or the walk limit), the gate evaluated its
+  conditions and rating graded security over a partial finding set. A Go file whose 60 weak-hash calls filled
+  the per-file share hid a hardcoded AWS key id below them: the gate passed `new_critical <= 0` and rating
+  graded security C, while the same key alone fails the gate and grades E. Both commands now say the analysis
+  was capped. **Behaviour change:** a gate condition the missed findings could still flip (a passed `<=`, for
+  example) no longer passes. The gate exits `3` with no verdict, renders and decorates as failed, and names the
+  open conditions. A failure the missed findings cannot undo still exits `1`, and conditions static analysis
+  cannot raise keep their verdict. Under a cap, `rating` prints the security grade as `<grade> or worse`, adds
+  `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
+  on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
+  passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
+  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
+  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
+  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+
 - **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
   scan result only for a scan run in the same session, so an operator returning to an engagement
   could not see that the last active phase stopped incomplete, or why. It now reads the newest
@@ -216,6 +253,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
   matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
   Merge now trims and keeps `limit` events, so the capped range stays capped in the stored advisory.
+
+- **A response halt reports durable dispatch apart from pending verification (#1918).** A halt that stored
+  the response dispatch fence and cancelled every pending action still answered 500 with `halted: false`
+  when an earlier command awaited independent verification, and the body said nothing about the response
+  layer. The body now carries `response_halt`: `dispatch_halt` (`confirmed`, `absent` or `unknown`), the
+  commands awaiting verification, and outright failures. The aggregate `halted` flag and status code are
+  unchanged. `GET /api/v1/blueteam/response/halt` reads the stored state back after a restart, and a read
+  that fails answers 503 with `unknown` rather than claiming a halt or its absence. The Response
+  operations page shows the stored halt and the pending commands. A newer read that leaves the halt
+  state incomplete keeps the last confirmed generation on screen and marks it as no longer current. A
+  failed read that started before the newest returned read is ignored, whichever settles first. An
+  unresolved command from before the halt that the halt did not touch is listed in `response_halt` and the
+  readback but leaves the aggregate as it was, so a halt with only such a command still answers 200. A
+  halt journal write that fails keeps its record uncertain in both places: an interrupted dispatch is
+  listed as pending, and an issued attempt reports `verification_known: false`.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
@@ -420,6 +472,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
+  tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no
+  tenant predicate. The HTTP routes checked the engagement first, but any other caller of the store,
+  in any tenant or none, could read another tenant's run history. Migration 0289 adds `tenant_id`,
+  backfills it from the owning engagement, fills and checks it by trigger on every write, and adds a
+  composite `(tenant_id, engagement_id)` key to `engagements`. The store now reads and writes inside
+  the caller's tenant, answers a foreign run as not found, refuses an unbound read, and refuses a run
+  id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
+  security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
+  bound tenant.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

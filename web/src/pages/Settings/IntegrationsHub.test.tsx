@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type NotificationChannel, type NotificationDelivery } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
+import { Sidebar } from '../../components/layout/Sidebar'
 import type { Capability, Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
 import { channelHealth, channelLastError, ciHealth, IntegrationsHub } from './IntegrationsHub'
+
+vi.mock('../../auth/AuthContext', () => ({ useOptionalAuth: () => null }))
 
 vi.mock('../../lib/api', async () => {
   const client = await vi.importActual<typeof import('../../lib/api/client')>('../../lib/api/client')
@@ -108,18 +112,146 @@ describe('IntegrationsHub', () => {
     expect(screen.getByRole('link', { name: 'Manage SIEM streams' })).toHaveAttribute('href', '/settings/siem')
   })
 
+  const confluenceProvider: IntegrationProviderDescriptor = {
+    provider: 'confluence-cloud', name: 'Confluence Cloud', description: '', capabilities: ['test_connection', 'documents'], configFields: [], secretFields: [],
+  }
+  const confluence = { ...integration, id: 'confluence-1', name: 'Reports', provider: 'confluence-cloud', endpoint: 'https://example.atlassian.net/wiki' }
+
+  it.each([
+    [1, 2, 'Untested'],
+    [2, 1, 'Untested'],
+    [undefined, undefined, 'Test unconfirmed'],
+    [2, 2, 'Healthy'],
+  ] as const)('shows documentation health for test revisions %s and %s without hiding history', async (connectionRevision, credentialRevision, health) => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({ key: 'docpublish' })])
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([confluenceProvider])
+    vi.mocked(api.listIntegrations).mockResolvedValue([{ ...confluence, connectionRevision: 2, credentialRevision: 2 }])
+    vi.mocked(api.listIntegrationOperations).mockResolvedValue([operation({ integrationId: confluence.id, connectionRevision, credentialRevision })])
+    renderHub()
+
+    const card = within(await screen.findByRole('listitem', { name: 'Reports' }))
+    expect(card.getByText('Connection test')).toBeVisible()
+    expect(card.getByText(health)).toBeVisible()
+  })
+
+  it.each([
+    [49, 'Healthy'],
+    [50, 'Test unconfirmed'],
+  ] as const)('checks the latest 50 operations after %i cancellations on the hub', async (cancelled, health) => {
+    const success = operation({ integrationId: confluence.id, connectionRevision: 1, credentialRevision: 1 })
+    const history = Array.from({ length: cancelled }, (_, i) => ({ ...success, id: String(i), state: 'cancelled' as const }))
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({ key: 'docpublish' })])
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([confluenceProvider])
+    vi.mocked(api.listIntegrations).mockResolvedValue([confluence])
+    vi.mocked(api.listIntegrationOperations).mockResolvedValue([...history, success].slice(0, 50))
+    renderHub()
+
+    const card = within(await screen.findByRole('listitem', { name: 'Reports' }))
+    expect(card.getByText(health)).toBeVisible()
+    expect(card.getByText(cancelled === 50 ? 'None in recent history' : 'Connection test')).toBeVisible()
+  })
+
+  it.each(['unknown', 'unavailable', 'available'] as const)('gates Test Reports on %s documentation readiness', async (state) => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({
+      key: 'docpublish', name: 'Documentation publishing',
+      readiness: { state, source: 'this_process', reason: 'Recorded observation.', observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 0 },
+    })])
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([provider, confluenceProvider])
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration, confluence])
+    renderHub()
+
+    const test = await screen.findByRole('button', { name: 'Test Reports' })
+    const docs = await group('Documentation')
+    expect(docs.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(docs.getByText(/Recorded observation.*0 seconds/)).toBeVisible()
+    expect(await screen.findByRole('button', { name: 'Test Production Jenkins' })).toBeEnabled()
+    if (state === 'available') {
+      expect(test).toBeEnabled()
+    } else {
+      expect(test).toBeDisabled()
+      expect(test).toHaveAccessibleDescription(/Recorded observation/)
+      fireEvent.click(test)
+      expect(api.startIntegrationOperation).not.toHaveBeenCalled()
+    }
+  })
+
+  const jiraProvider: IntegrationProviderDescriptor = {
+    provider: 'jira-cloud', name: 'Jira Cloud', description: '', capabilities: ['test_connection', 'tickets'], configFields: [], secretFields: [],
+  }
+  const jira = { ...integration, id: 'jira-1', name: 'Tickets', provider: 'jira-cloud', endpoint: 'https://example.atlassian.net' }
+
+  it.each([
+    ['unknown', 'Unknown'], ['unavailable', 'Unavailable'], ['available', 'On'], ['legacy', 'On'],
+  ] as const)('reports %s ticket readiness while preserving inventory and management', async (state, label) => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({
+      key: 'ticketing', name: 'Ticketing',
+      readiness: state === 'legacy' ? undefined : {
+        state, source: 'this_process', reason: 'Ticket worker observation.', observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 7,
+      },
+    })])
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([jiraProvider])
+    vi.mocked(api.listIntegrations).mockResolvedValue([jira])
+    renderHub()
+    const tickets = await group('Ticketing')
+    expect(await tickets.findByRole('listitem', { name: 'Tickets' })).toBeVisible()
+    expect(tickets.getByRole('link', { name: 'Manage tickets' })).toHaveAttribute('href', '/settings/integrations/tickets')
+    expect(tickets.getByText(label)).toBeVisible()
+    if (state !== 'legacy') expect(tickets.getByText(/Ticket worker observation.*7 seconds/)).toBeVisible()
+    if (state === 'unknown' || state === 'unavailable') expect(tickets.queryByText('On')).not.toBeInTheDocument()
+  })
+
+  it('retains ticket inventory with Unknown status during a catalog failure', async () => {
+    vi.mocked(api.listCapabilities).mockRejectedValueOnce(new Error('network down'))
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([jiraProvider])
+    vi.mocked(api.listIntegrations).mockResolvedValue([jira])
+    renderHub()
+    const ticketing = await group('Ticketing')
+    expect(ticketing.getByText('Unknown')).toBeVisible()
+    expect(await ticketing.findByRole('listitem', { name: 'Tickets' })).toBeVisible()
+    expect(ticketing.queryByText('Not available yet')).not.toBeInTheDocument()
+    expect(ticketing.queryByRole('link', { name: 'Manage tickets' })).not.toBeInTheDocument()
+  })
+
+  it('keeps keyboard focus on Refresh during and after a delayed catalog request', async () => {
+    const user = userEvent.setup()
+    renderHub()
+    const refresh = await screen.findByRole('button', { name: 'Refresh' })
+    let finish!: (catalog: Capability[]) => void
+    vi.mocked(api.listCapabilities).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+
+    refresh.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByText('Loading integrations…')).toBeVisible()
+    expect(refresh).toHaveFocus()
+    expect(refresh).toHaveAttribute('aria-disabled', 'true')
+    await user.keyboard('{Enter}')
+    expect(api.listCapabilities).toHaveBeenCalledTimes(2)
+    expect(api.listIntegrations).toHaveBeenCalledTimes(2)
+    expect(api.listIntegrationProviders).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('region', { name: 'Documentation' })).not.toBeInTheDocument()
+
+    finish([capability({ key: 'docpublish' })])
+    expect(await screen.findByRole('link', { name: 'Manage documentation' })).toBeVisible()
+    expect(refresh).toHaveFocus()
+    expect(refresh).not.toHaveAttribute('aria-disabled', 'true')
+    expect(api.listIntegrations).toHaveBeenCalledTimes(2)
+    expect(api.listIntegrationProviders).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates the mounted sidebar from the same catalog request on Refresh', async () => {
+    const fleet = capability({ key: 'fleet', name: 'Fleet', enabled: false, switch: 'SYNAPSE_FLEET_ENABLED' })
+    vi.mocked(api.listCapabilities).mockResolvedValueOnce([fleet]).mockResolvedValue([{ ...fleet, enabled: true }])
+    render(<MemoryRouter><Sidebar /><IntegrationsHub /></MemoryRouter>)
+    expect(await screen.findByRole('button', { name: /^Fleet\./ })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('link', { name: 'Fleet' })).toHaveAttribute('href', '/fleet')
+    expect(api.listCapabilities).toHaveBeenCalledTimes(2)
+  })
+
   it('groups connections by the provider catalog and reads the inventory once per refresh', async () => {
-    const confluenceProvider: IntegrationProviderDescriptor = {
-      provider: 'confluence-cloud', name: 'Confluence Cloud', description: '', capabilities: ['test_connection', 'documents'], configFields: [], secretFields: [],
-    }
-    const jiraProvider: IntegrationProviderDescriptor = {
-      provider: 'jira-cloud', name: 'Jira Cloud', description: '', capabilities: ['test_connection', 'tickets'], configFields: [], secretFields: [],
-    }
-    const confluence = { ...integration, id: 'confluence-1', name: 'Reports', provider: 'confluence-cloud', endpoint: 'https://example.atlassian.net/wiki' }
     const notion = { ...confluence, id: 'notion-1', provider: 'notion', name: 'Notion workspace' }
     const inbound = { ...integration, id: 'gitlab-1', provider: 'gitlab', name: 'GitLab webhook' }
     const orphan = { ...integration, id: 'orphan-1', provider: 'unregistered', name: 'Unregistered connection' }
-    const jira = { ...integration, id: 'jira-1', name: 'Tickets', provider: 'jira-cloud', endpoint: 'https://example.atlassian.net' }
     vi.mocked(api.listCapabilities).mockResolvedValue([capability({ key: 'docpublish', name: 'Documentation publishing' }), capability({ key: 'ticketing', name: 'Ticketing' })])
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([
       provider, confluenceProvider, jiraProvider,
@@ -132,7 +264,7 @@ describe('IntegrationsHub', () => {
     const documentation = await group('Documentation')
     const documentationCard = await documentation.findByRole('listitem', { name: 'Reports' })
     expect(documentationCard).toBeInTheDocument()
-    expect(within(documentationCard).getByText('Healthy')).toBeInTheDocument()
+    expect(within(documentationCard).getByText('Untested')).toBeInTheDocument()
     expect(within(documentationCard).getByRole('button', { name: 'Test Reports' })).toBeEnabled()
     expect(documentation.getByRole('link', { name: 'Manage documentation' })).toHaveAttribute('href', '/settings/integrations/ci')
     const ci = await group('CI/CD')
@@ -240,11 +372,24 @@ describe('IntegrationsHub', () => {
     expect(api.notificationDeliveryPage).toHaveBeenCalledWith({ channel_id: 'channel-1' })
     expect(card.getByText('Healthy')).toBeInTheDocument()
     expect(card.getByText('slack answered 404')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'About Messaging' }).parentElement).toHaveTextContent('This build delivers to: webhook, slack, email.')
+    expect(screen.getByRole('button', { name: 'About Messaging' }).parentElement).toHaveTextContent('Supported channel types include webhook, slack, email.')
 
     fireEvent.click(card.getByRole('button', { name: 'Test Security Slack' }))
     await waitFor(() => expect(api.testNotificationChannel).toHaveBeenCalledWith('channel-1'))
     expect(await screen.findByText('Test delivery queued for Security Slack (d3).')).toBeInTheDocument()
+  })
+
+  it('blocks Test on a switched-off channel while preserving its history', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...channel, enabled: false }])
+    vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [delivery({ last_error: 'Past delivery failure' })] })
+    renderHub()
+    const card = within(await screen.findByRole('listitem', { name: 'Security Slack' }))
+    expect(card.getByText('Past delivery failure')).toBeVisible()
+    const test = card.getByRole('button', { name: 'Test Security Slack' })
+    expect(test).toBeDisabled()
+    expect(test).toHaveAccessibleDescription(/enable the channel/i)
+    fireEvent.click(test)
+    expect(api.testNotificationChannel).not.toHaveBeenCalled()
   })
 
   it('shows a paused channel as Paused even when its last delivery succeeded', async () => {
@@ -280,8 +425,46 @@ describe('IntegrationsHub', () => {
       expect(card.getByText('Healthy')).toBeInTheDocument()
       const test = card.getByRole('button', { name: 'Test Security Slack' })
       expect(test).toBeDisabled()
-      expect(card.getByText(/readiness is unconfirmed/)).toBeInTheDocument()
+      expect(card.getByText(/readiness is unconfirmed/)).toBeVisible()
+      expect(test).toHaveAccessibleDescription(/readiness is unconfirmed/)
       fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('shows an operator-disabled channel instead of Healthy and preserves the last success', async () => {
+      const card = await messagingCard([
+        capability({ key: 'notifications' }),
+        capability({ key: 'notifications.channel_types', values: ['webhook'] }),
+      ])
+      expect(card.queryByText('Healthy')).not.toBeInTheDocument()
+      expect(card.getByText('Disabled by operator')).toBeVisible()
+      const lastSuccess = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(delivery({}).updated_at))
+      expect(card.getByText(lastSuccess)).toBeVisible()
+      const test = card.getByRole('button', { name: 'Test Security Slack' })
+      expect(test).toBeDisabled()
+      expect(test).toHaveAccessibleDescription(/operator disabled slack/i)
+      fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('does not infer Slack recovery from delivery history when Refresh loses the catalog', async () => {
+      const enabled = capability({ key: 'notifications' })
+      const slack = await messagingCard([enabled, capability({ key: 'notifications.channel_types', values: ['email'] })])
+      expect(slack.getByText('Disabled by operator')).toBeVisible()
+
+      vi.mocked(api.listCapabilities).mockRejectedValueOnce(new Error('Catalog failed'))
+        .mockResolvedValue([enabled, capability({ key: 'notifications.channel_types', values: ['slack'] })])
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      const unknown = within(await screen.findByRole('listitem', { name: 'Security Slack' }))
+      expect(unknown.queryByText('Healthy')).not.toBeInTheDocument()
+      expect(unknown.getByText('Unconfirmed')).toBeVisible()
+      expect(unknown.getByRole('button', { name: 'Test Security Slack' })).toBeDisabled()
+      expect(unknown.getByRole('button', { name: 'Test Security Slack' })).toHaveAccessibleDescription(/catalog is unavailable/i)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      const recovered = within(await screen.findByRole('listitem', { name: 'Security Slack' }))
+      expect(recovered.getByText('Healthy')).toBeVisible()
+      expect(recovered.getByRole('button', { name: 'Test Security Slack' })).toBeEnabled()
       expect(api.testNotificationChannel).not.toHaveBeenCalled()
     })
 
@@ -292,6 +475,31 @@ describe('IntegrationsHub', () => {
       expect(card.getByText(/does not list notifications/)).toBeInTheDocument()
       fireEvent.click(test)
       expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('keeps enabled messaging history visible when delivery is unavailable', async () => {
+      const card = await messagingCard([capability({
+        key: 'notifications', readiness: {
+          state: 'unavailable', source: 'this_process', reason: 'Delivery is unavailable.',
+          observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 25,
+        },
+      })])
+      const messaging = await group('Messaging')
+      expect(messaging.queryByText('Off')).not.toBeInTheDocument()
+      expect(messaging.getByText('Unavailable')).toBeVisible()
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toHaveAccessibleDescription(/Delivery is unavailable.*25 seconds/)
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeDisabled()
+    })
+
+    it('retries a failed catalog with Refresh while keeping the other connections available', async () => {
+      vi.mocked(api.listCapabilities).mockRejectedValueOnce(new Error('network down'))
+      vi.mocked(api.listIntegrations).mockResolvedValue([integration])
+      const card = await messagingCard([capability({ key: 'notifications' })])
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toBeDisabled()
+      expect(card.getByRole('button', { name: 'Test Security Slack' })).toHaveAccessibleDescription(/catalog is unavailable/i)
+      expect(await screen.findByRole('button', { name: 'Test Production Jenkins' })).toBeEnabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Test Security Slack' })).toBeEnabled())
     })
 
     it('offers Test when readiness is reported available', async () => {

@@ -15,7 +15,7 @@ Start with [the readiness checks](#readiness-checks) if you do not yet know whic
 Run these four before diagnosing anything specific. Each one answers a different question.
 
 ```bash
-# 1. Which optional subsystems does this server actually serve?
+# 1. Which subsystems are enabled, and which can the API confirm are ready?
 curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
   http://localhost:8080/api/v1/capabilities \
   | jq -r '.capabilities[] | "\(.enabled)\t\(.readiness.state)\t\(.name)"'
@@ -278,11 +278,12 @@ invisible until CI's second pass.
 
 ### A tab reports its feature as switched off
 
-Read `/api/v1/capabilities` first; it is the authority. `enabled` is the switch and
-`readiness.state` is what the server observed: `enabled: true` with `unavailable` means the switch is
-on but the routes were not wired (`readiness.reason` says why), and `unknown` means the work runs on a
-worker or provider the API does not observe. Two cases are worth calling out because the screen alone
-is misleading:
+Read `/api/v1/capabilities` first. `enabled` reflects configuration, including required dependencies.
+If an enabled subsystem reports `unavailable`, check `readiness.reason` for the cause.
+If it reports `unknown`, the API lacks a current observation. For example, the API can confirm that
+notifications are enabled without knowing whether the delivery worker is ready.
+
+Check these dependencies when a feature appears switched off.
 
 - **Data governance** (legal hold, subject-access export, erasure) rides the detection ledger,
   because its projection is the data being governed. It needs `SYNAPSE_FLEET_ENABLED=true` and

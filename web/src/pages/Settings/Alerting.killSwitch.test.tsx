@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel } from '../../lib/api'
@@ -86,6 +86,87 @@ describe('operator kill switch in notification settings', () => {
     expect(screen.queryByRole('button', { name: 'Add channel' })).not.toBeInTheDocument()
   })
 
+  it('keeps the draft but blocks a removed type after refreshing channel settings', async () => {
+    vi.mocked(api.listCapabilities).mockResolvedValueOnce(capabilities(['slack', 'email'])).mockResolvedValue(capabilities(['email']))
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([])
+    render(<Alerting />)
+    await screen.findByRole('button', { name: 'Refresh delivery history and readiness' })
+    fireEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Slack incoming webhook' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Planned Slack' } })
+    fireEvent.change(screen.getByLabelText('Slack webhook URL'), { target: { value: 'https://example.test/draft' } })
+    const add = screen.getByRole('button', { name: 'Add channel' })
+    expect(add).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh delivery history and readiness' }))
+    await waitFor(() => expect(add).toBeDisabled())
+    expect(add).toHaveAccessibleDescription(/Slack.*disabled/i)
+    expect(screen.getByLabelText('Name')).toHaveValue('Planned Slack')
+    expect(screen.getByLabelText('Slack webhook URL')).toHaveValue('https://example.test/draft')
+    fireEvent.submit(add.closest('form')!)
+    expect(api.createNotificationChannel).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+    expect(screen.queryByRole('option', { name: 'Slack incoming webhook' })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('option', { name: 'Email (SMTP)' }))
+    expect(screen.getByLabelText('Name')).toHaveValue('Planned Slack')
+    expect(screen.queryByLabelText('Slack webhook URL')).not.toBeInTheDocument()
+    expect(add).not.toHaveAccessibleDescription(/Slack.*disabled/i)
+  })
+
+  it('retains confirmed channel restrictions through a catalog failure until a new catalog arrives', async () => {
+    vi.mocked(api.listCapabilities)
+      .mockResolvedValueOnce(capabilities(['email']))
+      .mockRejectedValueOnce(new Error('Catalog unavailable'))
+      .mockResolvedValueOnce(capabilities(['slack']))
+      .mockResolvedValue(null)
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([
+      channel('s', 'Paused Slack', 'slack', false),
+      channel('e', 'Team inbox', 'email'),
+    ])
+    render(<Alerting />)
+    const refresh = await screen.findByRole('button', { name: 'Refresh delivery history and readiness' })
+    await waitFor(() => expect(refresh).toBeEnabled())
+    const enable = within(row('Paused Slack')).getByRole('button', { name: 'Enable' })
+    const test = within(row('Team inbox')).getByRole('button', { name: 'Test' })
+    expect(enable).toBeDisabled()
+    expect(test).toBeEnabled()
+
+    await act(async () => { fireEvent.click(refresh) })
+    expect(test).toBeDisabled()
+    expect(test).toHaveAccessibleDescription(/catalog is unavailable/i)
+    expect(enable).toBeDisabled()
+    expect(enable).toHaveAccessibleDescription(/operator disabled slack/i)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+    const email = await screen.findByRole('option', { name: 'Email (SMTP)' })
+    expect(screen.queryByRole('option', { name: 'Slack incoming webhook' })).not.toBeInTheDocument()
+    fireEvent.click(email)
+
+    await act(async () => { fireEvent.click(refresh) })
+    expect(enable).toBeEnabled()
+    expect(test).toHaveAccessibleDescription(/operator disabled email/i)
+    expect(screen.getByRole('button', { name: 'Add channel' })).toHaveAccessibleDescription(/email.*disabled/i)
+
+    await act(async () => { fireEvent.click(refresh) })
+    expect(test).toBeEnabled()
+    expect(enable).toBeEnabled()
+    expect(screen.queryByText('Disabled by operator')).not.toBeInTheDocument()
+  })
+
+  it('blocks Test on a switched-off channel and keeps Enable available', async () => {
+    vi.mocked(api.listCapabilities).mockResolvedValue(capabilities(['webhook']))
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Ops hook', 'webhook', false)])
+    render(<Alerting />)
+    await screen.findByText('Ops hook')
+    const hook = within(row('Ops hook'))
+    const test = hook.getByRole('button', { name: 'Test' })
+    expect(test).toBeDisabled()
+    expect(test).toHaveAccessibleDescription(/enable the channel/i)
+    expect(hook.getByRole('button', { name: 'Enable' })).toBeEnabled()
+    fireEvent.click(test)
+    expect(api.testNotificationChannel).not.toHaveBeenCalled()
+  })
+
   it('marks an existing channel of a disabled type and blocks its test and enable actions', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(capabilities(['webhook', 'email']))
     vi.mocked(api.listNotificationChannels).mockResolvedValue([
@@ -100,6 +181,7 @@ describe('operator kill switch in notification settings', () => {
     expect(slack.getByText('Disabled by operator')).toBeInTheDocument()
     expect(slack.getByText(/SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED/)).toBeInTheDocument()
     expect(slack.getByRole('button', { name: 'Test' })).toBeDisabled()
+    expect(slack.getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/operator disabled slack/i)
     // Switching it off, editing and deleting stay available.
     expect(slack.getByRole('button', { name: 'Disable' })).toBeEnabled()
     expect(slack.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
@@ -142,12 +224,38 @@ describe('operator kill switch in notification settings', () => {
       const hook = within(row('Security hook'))
       const test = hook.getByRole('button', { name: 'Test' })
       expect(test).toBeDisabled()
-      expect(test).toHaveAttribute('title', expect.stringMatching(/readiness is unconfirmed/))
+      expect(hook.getByText(/readiness is unconfirmed/)).toBeVisible()
+      expect(test).toHaveAccessibleDescription(/readiness is unconfirmed/)
       // Settings that start no work stay available.
       expect(hook.getByRole('button', { name: 'Disable' })).toBeEnabled()
       expect(hook.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
       fireEvent.click(test)
       expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('shows one readiness explanation when every channel has its own restriction', async () => {
+      vi.mocked(api.listCapabilities).mockResolvedValue(withReadiness({
+        state: 'unknown', source: 'none', reason: 'No recent worker observation.',
+        observedAt: '', observedAgeSeconds: null,
+      }))
+      const restricted: NotificationChannel[] = [
+        channel('d', 'Disabled hook', 'webhook', false),
+        { ...channel('p', 'Paused hook', 'webhook'), health: { state: 'paused', consecutive_failures: 5 } },
+        channel('s', 'Blocked Slack', 'slack'),
+      ]
+      vi.mocked(api.listNotificationChannels).mockResolvedValueOnce(restricted)
+        .mockResolvedValue([...restricted, channel('w', 'Active hook', 'webhook')])
+      render(<Alerting />)
+      await screen.findByText('Disabled hook')
+      expect(screen.getByText(/No recent worker observation/)).toBeVisible()
+      expect(within(row('Disabled hook')).getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/enable the channel/i)
+      expect(within(row('Paused hook')).getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/resume the channel/i)
+      expect(within(row('Blocked Slack')).getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/operator disabled slack/i)
+      for (const test of screen.getAllByRole('button', { name: 'Test' })) expect(test).toBeDisabled()
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Refresh delivery history and readiness' })) })
+      expect(screen.getByText(/No recent worker observation/)).toBeVisible()
+      expect(within(row('Active hook')).getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/No recent worker observation/)
     })
 
     it('offers Test when readiness is reported available', async () => {
@@ -169,7 +277,7 @@ describe('operator kill switch in notification settings', () => {
       await screen.findByText('Security hook')
       const test = within(row('Security hook')).getByRole('button', { name: 'Test' })
       expect(test).toBeDisabled()
-      expect(test).toHaveAttribute('title', expect.stringMatching(/does not list notifications/))
+      expect(test).toHaveAccessibleDescription(/does not list notifications/)
       fireEvent.click(test)
       expect(api.testNotificationChannel).not.toHaveBeenCalled()
     })

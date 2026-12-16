@@ -10,7 +10,8 @@ size. The implementation PR references this ADR.
 
 The 2026-12-15 amendment adds [Current state](#current-state-verified-2026-12-15), which records the
 layout that actually ships. Where the decision below describes time partitioning or `SYNAPSE_TELEMETRY_*`
-settings, it describes a proposed design, not shipped behavior.
+settings, it describes a proposed design, not shipped behavior. [Batch event retention](#batch-event-retention)
+describes the retention the worker runs on `telemetry_batch_events`, which migration 0290 added.
 
 ## Current state (verified 2026-12-15)
 
@@ -26,14 +27,13 @@ SECURITY`).
 | | `telemetry_events` | `telemetry_batch_events` |
 |---|---|---|
 | Role | Retained event store behind `ports.TelemetryStore` | Raw signed delivery records of the A3 transport |
-| Created by | migration 0075 | migrations 0109 and 0122 |
+| Created by | migration 0075 | migrations 0109 and 0122; 0290 adds `received_at` and the retention index |
 | Written by | `TelemetryRepository.Ingest`, which no binary constructs (see below) | `POST /api/v1/fleet/telemetry` through `TelemetryTransportRepository`, when `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED=true` |
 | Primary key | `(tenant_id, host_id, class, seq, idx)` | `(tenant_id, agent_id, stream_id, epoch, sequence, event_id)` |
-| Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | none; the only other index is btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
-| Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | none: triggers reject `UPDATE` and `TRUNCATE`, and no code path deletes rows, so the table grows without bound |
+| Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | btree `(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)` for retention (0290), beside btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
+| Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | the worker's batch retention deletes unreferenced rows received before the retention cutoff ([Batch event retention](#batch-event-retention)); triggers still reject `UPDATE` and `TRUNCATE` |
 
-Migration 0109's comment calls the transport rows expirable. No code implements that expiry. Rows in
-`telemetry_losses` (migration 0106) are also never touched by the retention sweep.
+Rows in `telemetry_losses` (migration 0106) are never touched by either retention path.
 
 The retro-hunt API (`POST /api/v1/fleet/assets/{id}/retro-hunt`) reads neither table. It reads
 `endpoint_timeline` (migration 0111), an append-only projection of endpoint transitions.
@@ -44,16 +44,66 @@ No binary under `cmd/` constructs `postgres.TelemetryRepository` or the `usecase
 service; only tests do. In a shipped deployment, therefore:
 
 - `telemetry_events` receives no writes, and the transport does not copy delivered events into it;
-- no retention sweep is scheduled, and no `telemetry.retention_sweep` audit entry is written;
+- no `telemetry_events` retention sweep is scheduled, and no `telemetry.retention_sweep` audit entry is
+  written (the batch event retention below is a separate path with its own audit action);
 - the `SYNAPSE_TELEMETRY_ENABLED`, `SYNAPSE_TELEMETRY_HOT`, `SYNAPSE_TELEMETRY_WARM` and
   `SYNAPSE_TELEMETRY_SAMPLE` settings in [Config](#config-proposed-not-implemented) do not exist in
   `internal/platform/config`. The hot and warm boundaries are constructor arguments
   (`NewTelemetryRepository(pool, hot, warm)`) that only tests pass;
-- the store footprint (`TelemetryRepository.Footprint`) measures only `telemetry_events`, so it does not
-  report the relation that actually grows, `telemetry_batch_events`.
+- the store footprint (`TelemetryRepository.Footprint`) counts `telemetry_events` and
+  `telemetry_batch_events`, each once, and reports the batch table's share separately. No binary
+  constructs the telemetry service that exposes it.
 
-To size the storage a deployment uses today, measure `telemetry_batch_events` directly, for example with
-`pg_total_relation_size('telemetry_batch_events')`.
+To size the storage a deployment uses today, read the `table_rows` and `table_bytes` fields of the
+worker's `telemetry batch retention run completed` log line, or measure the table directly, for example
+with `pg_total_relation_size('telemetry_batch_events')`.
+
+### Batch event retention
+
+The control worker expires `telemetry_batch_events` rows when `SYNAPSE_TELEMETRY_BATCH_RETENTION` is
+positive (default `720h`; `0` turns retention off). A value that is not a Go duration, a negative value
+and a positive value below `24h` stop the worker at startup; the error never repeats the value. Go
+durations have no day unit, so a year is `8760h`.
+
+Every 15 minutes the runner walks each tenant in received order, 1,000 rows per step and at most one
+minute per tenant per run. The budget covers the tenant's whole pass: pending audit deliveries, the
+steps and the delivery of each step's intent, so a blocked audit sink holds up that tenant only. A
+tenant whose budget ends keeps its cursor for the next run, and an intent the budget cut off stays
+pending. A step the budget cuts off is reported with its error as an unknown outcome, because a lost
+commit acknowledgement looks the same as a rollback; the cursor does not move past it. One step:
+
+1. selects up to 1,000 rows with `received_at` strictly before `now - retention`, after the cursor;
+2. deletes the selected rows that no `detection_provenance_transitions` row of the tenant cites in
+   `telemetry_refs`, whatever the detection's status or agent; cited rows are counted as retained and
+   kept;
+3. when it deleted any row, inserts a `telemetry.batch_retention` audit intent into
+   `fleet_audit_intents` in the same transaction, carrying the cutoff and the `examined`, `deleted` and
+   `retained` counts of that step.
+
+Retention counts from `received_at`, the server's insert time, never from `observed_at`, which the agent
+asserts. Rows stored before migration 0290 count from the upgrade. The step takes a per-tenant advisory
+lock exclusively, and reference resolution takes it shared, so a resolution never reports a row durable
+while a step deletes it.
+
+A step reads the tenant's referencing provenance transitions once and matches its window against them
+in one semi-join, so it costs O(R + window) for R stored references. No index on `telemetry_refs`
+serves a lookup per examined row: jsonb containment is not leakproof, so under RLS the planner applies
+the tenant policy first, and each probe rescanned the tenant's transitions under the exclusive lock.
+
+The runner then delivers each intent to the audit chain with `RecordOnce` and acknowledges it. If the
+audit write fails or the worker stops first, the intent stays pending with its counts. The runner
+delivers pending retention intents at the start of the tenant's next sweep, and the fleet audit
+reconciler drains the same table, so a deletion is never left without its audit entry. The audit
+entry counts one step, not one run: a large backlog produces one entry per deleting step.
+
+The intent identity hashes the tenant, the cutoff, the step's starting cursor, its last examined
+position, and its first and last deleted rows in received order. The metadata records those positions as
+`through`, `deleted_from` and `deleted_through`. A row is deleted at most once, so no two committed steps
+share a first deleted row, and each committed step commits its own intent with its own counts. The last
+examined position alone cannot separate them: a retained, referenced row can end two different deleting
+steps, for example an exact replay that runs after a row committed late behind the first step's window and
+deletes only that row. The durable counts therefore sum to the rows actually deleted, and a replay that
+deletes nothing commits no intent.
 
 ### Retention sweep semantics
 
@@ -221,7 +271,8 @@ Evaluating a storage migration, such as time partitioning, needs observed eviden
 - the sweep's elapsed time or lock waits exceed a stated budget, or delay concurrent ingest, at a declared
   seed size, with generic and custom plans and buffer counts recorded;
 - table or index bloat after repeated sweeps that autovacuum does not recover;
-- growth of `telemetry_batch_events`, which has no lifecycle, beyond a deployment's storage budget.
+- growth of `telemetry_batch_events` beyond a deployment's storage budget at the configured retention,
+  or retention steps whose lock waits delay ingest or detection admission.
 
 Any migration must keep tenant row-level security, the primary-key uniqueness of each relation, and the
 exact sweep counts the audit reports. It must also be compared against the current layout under the same
@@ -341,3 +392,13 @@ grep -rnE 'SYNAPSE_TELEMETRY_(ENABLED|HOT|WARM|SAMPLE)' internal/platform/config
 
 The sweep table came from a throwaway test that called `TelemetryRepository.Ingest`, `RetentionSweep`
 (twice) and `Query` against that database with a fixed `now`.
+
+[Batch event retention](#batch-event-retention) is read from the code that ships it: migration 0290,
+`TelemetryTransportRepository.ExpireBatchEvents`, the `telemetryretention` runner and
+`Config.ValidateTelemetryBatchRetention`. Its behavior is pinned by the store, runner and config tests,
+not by the database run above.
+
+```sh
+grep -rn 'SYNAPSE_TELEMETRY_BATCH_RETENTION' internal/platform/config cmd/synapse-worker
+grep -rn 'TelemetryBatchRetentionAuditAction' --include=*.go internal | grep -v _test.go
+```

@@ -1,5 +1,5 @@
 import type { Capability, CapabilityReadiness } from '../types'
-import { req } from './client'
+import { ApiError, getWithTimeout } from './client'
 
 /**
  * Optional-subsystem catalog. Wire shape: `capabilityView` in
@@ -82,7 +82,7 @@ function isDateTime(value: unknown): value is string {
 function isReason(value: unknown): value is string {
   if (typeof value !== 'string') return false
   if (value.trim() === '' || [...value].length > readinessReasonMax) return false
-  return !/[\n\r\t]/.test(value)
+  return !/[\t\n\v\f\r\u0085\u2028\u2029]/.test(value)
 }
 
 /** `observed_age_seconds` is a non-negative int64 in the contract, so a fraction is malformed. */
@@ -101,7 +101,7 @@ function isAgeSeconds(value: unknown): value is number {
  * - an `observed_at` that is not a full RFC 3339 date-time, or an `observed_age_seconds` that is not
  *   a non-negative integer;
  * - only one of `observed_at` and `observed_age_seconds`: the contract sends both or neither;
- * - a `this_process` entry without both. The server always sends them for this source.
+ * - a `none` entry with an observation, or a `this_process` entry without one.
  */
 function mapReadiness(raw: any): CapabilityReadiness | undefined {
   if (raw === undefined) return undefined
@@ -121,6 +121,7 @@ function mapReadiness(raw: any): CapabilityReadiness | undefined {
   const timeSent = raw.observed_at !== undefined
   const ageSent = raw.observed_age_seconds !== undefined
   if (timeSent !== ageSent) return unreadable(reason)
+  if (source === 'none' && timeSent) return unreadable(reason)
   if (timeSent && (!isDateTime(raw.observed_at) || !isAgeSeconds(raw.observed_age_seconds))) return unreadable(reason)
   if (source === 'this_process' && !timeSent) return unreadable(reason)
   return {
@@ -133,15 +134,16 @@ function mapReadiness(raw: any): CapabilityReadiness | undefined {
 }
 
 export const capabilitiesApi = {
-  /** Returns null when the deployment does not report capabilities; callers then assume all on. */
+  /** Only a missing route confirms a legacy deployment. Unreadable catalogs confirm no actions. */
   listCapabilities: async (): Promise<Capability[] | null> => {
     try {
-      const res = await req('/capabilities')
+      const res = await getWithTimeout('/capabilities', 'Capability catalog')
       const list = res?.capabilities
-      if (!Array.isArray(list)) return null
+      if (!Array.isArray(list)) throw new Error('Invalid capability catalog')
       return list.map(mapCapability).filter((c: Capability) => c.key !== '')
-    } catch {
-      return null
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null
+      throw error
     }
   },
 }

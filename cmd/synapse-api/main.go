@@ -3829,6 +3829,7 @@ func main() {
 	if developmentTicketRunner != nil {
 		// topology: id=loop:ticket-runner-dev
 		go developmentTicketRunner.Run(ctx)
+		observeCapability("ticketing", capabilitiesuc.ReadinessAvailable, "The development ticket runner is wired in this API process.")
 	}
 	// The API stops owning global periodic work once SYNAPSE_SINGLETON_OWNER=control moves it to the control
 	// worker's leader (#1559 section 4); barriers and per-replica loops stay here either way.

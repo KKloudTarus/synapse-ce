@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { BellRinging01, Plus, Send01, Trash01 } from '@untitledui/icons'
 import { api, ApiError } from '../../lib/api'
 import type {
@@ -27,8 +27,10 @@ import {
 import { useToast } from '../../components/synapse/Toast'
 import { ConfirmDialog } from '../../components/synapse/ConfirmDialog'
 import { TextAreaBase } from '@/components/base/textarea/textarea'
-import { capabilityActionBlocked, capabilityHint, disabledCapability, loadCapabilities } from '../../lib/capabilities'
-import type { Capability } from '../../lib/types'
+import {
+  capabilityActionBlocked, capabilityHint, disabledCapability, disabledChannelTypeReason,
+  loadCapabilities, notificationChannelTypes, PROVIDERS_DISABLED_SWITCH, resetCapabilityCache, type CapabilityIndex,
+} from '../../lib/capabilities'
 import { useFetch } from '../../hooks'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import { RuleTargetPicker } from './RuleTargetPicker'
@@ -93,14 +95,21 @@ export function Alerting() {
   >()
   const [editingRule, setEditingRule] = useState<NotificationRule | undefined>()
   const [historyVersion, setHistoryVersion] = useState(0)
+  const [hasSeenChannels, setHasSeenChannels] = useState(false)
   const [rules, setRules] = useState<NotificationRule[]>([])
   const [rulesError, setRulesError] = useState<string | null>(null)
   const [eventTypes, setEventTypes] = useState<NotificationEventSpec[]>()
   const [catalogError, setCatalogError] = useState<string | null>(null)
-  const [disabled, setDisabled] = useState<Capability | null>(null)
+  const [capabilities, setCapabilities] = useState<CapabilityIndex>()
+  const disabled = disabledCapability(capabilities, 'notifications')
   const [channelTypes, setChannelTypes] = useState<string[] | null>(null)
-  const [testBlocked, setTestBlocked] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+  const notifications = capabilities?.get('notifications')
   const [channelsError, setChannelsError] = useState<string | null>(null)
+  const channelRequest = useRef(0)
+  const canEditChannels = canManage && channelsError === null
+  const testBlocked = checking ? 'Checking notification readiness…'
+    : channelsError ? 'Retry loading channels before sending a test.' : capabilityActionBlocked(capabilities, 'notifications')
   // The catalog loads on its own so a failure there leaves channels and rules usable.
   const loadCatalog = useCallback(async () => {
     setCatalogError(null)
@@ -121,44 +130,47 @@ export function Alerting() {
       setRulesError(e instanceof Error ? e.message : 'Could not load routing rules')
     }
   }, [])
-  const load = useCallback(async () => {
-    setChannelsError(null)
-    // The capability catalog says whether the framework is on. A deployment that does not report
-    // capabilities is assumed on, so a working framework is never hidden.
-    const capabilities = await loadCapabilities()
-    const off = disabledCapability(capabilities, 'notifications')
-    if (off) {
-      setDisabled(off)
-      setChannels([])
-      return
+  const load = useCallback(async (source: 'settings' | 'history' = 'settings') => {
+    const request = ++channelRequest.current
+    setChecking(true)
+    if (source === 'history') resetCapabilityCache()
+    const index = await loadCapabilities()
+    if (request !== channelRequest.current) return { index, channels: null }
+    setCapabilities(index)
+    // A failed read invalidates readiness but cannot lift the last confirmed provider restrictions.
+    if (index !== undefined) setChannelTypes(notificationChannelTypes(index))
+    const off = disabledCapability(index, 'notifications')
+    if (!off && source === 'settings') {
+      void loadCatalog()
+      void loadRules()
     }
-    setDisabled(null)
-    // Navigation stays open while readiness is unconfirmed, but a test send makes the framework do
-    // work, so it needs a reported `available` (or a server that predates readiness). The
-    // Integrations page reads the same decision.
-    setTestBlocked(capabilityActionBlocked(capabilities, 'notifications'))
-    // An enabled notifications.channel_types is authoritative: the server leaves out the types the
-    // operator switched off, and an empty list means every type is off. A server that does not
-    // report it gets every known type.
-    const types = capabilities?.get('notifications.channel_types')
-    setChannelTypes(types?.enabled ? (types.values ?? []) : null)
-    void loadCatalog()
-    const rulesRequest = loadRules()
     try {
-      setChannels(await api.listNotificationChannels())
-      setHistoryVersion((v) => v + 1)
+      const current = off ? [] : await api.listNotificationChannels()
+      if (request !== channelRequest.current) return { index, channels: null }
+      setChannels(current)
+      // A later empty list must not unmount a draft that started with channels.
+      if (current.length > 0) setHasSeenChannels(true)
+      setChannelsError(null)
+      if (source === 'settings') setHistoryVersion((v) => v + 1)
+      return { index, channels: current }
     } catch (e) {
-      setChannels(null)
-      setChannelsError(
-        e instanceof Error ? e.message : 'Could not load notification channels',
-      )
+      if (request === channelRequest.current) {
+        // Keep the editor mounted with the last channel names until a retry succeeds.
+        setChannels((previous) => previous ?? null)
+        setChannelsError(e instanceof Error && e.message ? e.message : 'Could not load notification channels')
+      }
+      return { index, channels: null }
+    } finally {
+      if (request === channelRequest.current) setChecking(false)
     }
-    await rulesRequest
   }, [loadCatalog, loadRules])
   useEffect(() => {
     if (canManage) void load()
   }, [load, canManage])
   const hasChannels = channels != null && channels.length > 0
+  const readinessShownInList = channels?.some((channel) =>
+    channel.enabled && channel.health?.state !== 'paused' && !disabledChannelTypeReason(channel.type, channelTypes),
+  )
   const hasRoutableEvents = eventTypes !== undefined && eventTypes.some((event) => !event.operator_only)
   const ruleEditorReady = hasChannels && hasRoutableEvents
   return (
@@ -179,21 +191,31 @@ export function Alerting() {
         />
       ) : (
         <>
-          <ChannelCreate
-            key={editingChannel?.id ?? 'new-channel'}
-            initial={editingChannel}
-            canAdmin={canAdmin}
-            canManage={canManage}
-            types={channelTypes}
-            onCreated={() => {
-              setEditingChannel(undefined)
-              void load()
-            }}
-          />
+          {notifications?.readiness?.state === 'available' && (
+            <p className="break-words text-sm text-tertiary">{capabilityHint(notifications)}</p>
+          )}
+          {channels !== undefined && testBlocked && !readinessShownInList && (
+            <p className="break-words text-sm text-warning-primary">{testBlocked}</p>
+          )}
+          {channels !== undefined && (
+            <ChannelCreate
+              key={editingChannel ? `${editingChannel.id}:${editingChannel.type}:${editingChannel.revision}` : 'new-channel'}
+              initial={editingChannel}
+              current={editingChannel && channels?.find((item) => item.id === editingChannel.id)}
+              onCancel={() => setEditingChannel(undefined)}
+              canAdmin={canAdmin}
+              canManage={canEditChannels}
+              types={channelTypes}
+              onCreated={() => {
+                setEditingChannel(undefined)
+                void load()
+              }}
+            />
+          )}
           {channelsError ? (
             <Card title="Channels">
               <ErrorState message={channelsError} />
-              <Button variant="secondary" className="mt-3" onClick={() => void load()}>
+              <Button variant="secondary" className="mt-3" onClick={() => void load('history')}>
                 Retry channels
               </Button>
             </Card>
@@ -204,7 +226,7 @@ export function Alerting() {
             <ChannelList
               channels={channels}
               types={channelTypes}
-              canAdmin={canManage}
+              canAdmin={canEditChannels}
               testBlocked={testBlocked}
               refresh={load}
               notify={notify}
@@ -230,13 +252,14 @@ export function Alerting() {
                 hint="This deployment declares no event types that routing rules can match."
               />
             )}
-          {ruleEditorReady && (
+          {hasSeenChannels && channels && hasRoutableEvents && (
             <RuleCreate
               channels={channels}
               eventTypes={eventTypes}
-              canAdmin={canManage}
+              canAdmin={canEditChannels}
               key={editingRule?.id ?? 'new-rule'}
               initial={editingRule}
+              onCancel={() => setEditingRule(undefined)}
               onCreated={() => {
                 setEditingRule(undefined)
                 void load()
@@ -252,7 +275,7 @@ export function Alerting() {
             </Card>
           ) : (
             <RuleList
-              onEdit={ruleEditorReady ? setEditingRule : undefined}
+              onEdit={ruleEditorReady && canEditChannels ? setEditingRule : undefined}
               rules={rules}
               channels={channels ?? []}
               eventTypes={eventTypes ?? []}
@@ -266,8 +289,11 @@ export function Alerting() {
           {canManage && channels !== undefined && (
             <DeliveryHistory
               key={historyVersion}
+              capabilities={capabilities}
+              checking={checking}
+              refreshReadiness={() => load('history')}
               canAdmin={canAdmin}
-              channels={channels ?? []}
+              channels={channelsError ? null : channels}
               eventTypes={eventTypes ?? []}
             />
           )}
@@ -297,29 +323,17 @@ function dataClassRank(value: NotificationDataClass): number {
   return DATA_CLASS_OPTIONS.findIndex((option) => option.value === value)
 }
 
-const PROVIDERS_DISABLED_SWITCH = 'SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED'
-
-/**
- * Whether the operator switched this channel type off deployment-wide. The server leaves such types
- * out of `notifications.channel_types`; `types` is null when it does not report the list, and then
- * nothing is known to be off.
- */
-function operatorDisabled(type: string, types: string[] | null): boolean {
-  return !!types && !types.includes(type)
-}
-
-function operatorDisabledHint(type: string): string {
-  return `The operator disabled ${type} channels for this deployment (${PROVIDERS_DISABLED_SWITCH}), so this channel delivers nothing until it is turned back on.`
-}
-
 function ChannelCreate({
   initial,
+  current,
   canAdmin,
   canManage,
   types,
   onCreated,
+  onCancel,
 }: {
   initial?: NotificationChannel
+  current?: NotificationChannel
   /** Holds administer: may add a channel and change a destination. */
   canAdmin: boolean
   /** Holds manage_integrations: may rename, enable or disable an existing channel. */
@@ -327,7 +341,9 @@ function ChannelCreate({
   /** Channel types the server advertises; null means it does not say, so offer every known type. */
   types: string[] | null
   onCreated: () => void
+  onCancel: () => void
 }) {
+  const disabledReason = initial && disabledChannelTypeReason(initial.type, types)
   // An existing channel keeps its type in the list even if the server no longer offers it.
   const typeOptions = CHANNEL_TYPES.filter(
     (option) =>
@@ -336,6 +352,13 @@ function ChannelCreate({
   const [type, setType] = useState<NotificationChannelType>(
     initial?.type ?? typeOptions[0]?.value ?? 'webhook',
   )
+  const draftBlocked = !initial && !!types && !types.includes(type)
+  const editConflict = !initial || !canManage ? null
+    : !current ? 'This channel is no longer listed. Refresh delivery history to check again or cancel this edit.'
+    : current.revision == null || current.revision !== initial.revision || current.type !== initial.type
+      ? 'This channel changed. Select Edit channel to open the latest version and discard this draft, or cancel this edit.'
+      : null
+  const saveBlocked = draftBlocked || !!editConflict || !(initial ? canManage : canAdmin)
   const [name, setName] = useState(initial?.name ?? '')
   const [url, setURL] = useState('')
   const [secret, setSecret] = useState('')
@@ -374,6 +397,7 @@ function ChannelCreate({
   const slackBotTouched = !!(secret.trim() || conversationId.trim() || allowShared)
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (saveBlocked) return
     setBusy(true)
     setError(null)
     try {
@@ -486,9 +510,19 @@ function ChannelCreate({
     <Card
       title={initial ? 'Edit notification channel' : 'Add notification channel'}
     >
-      {initial && operatorDisabled(initial.type, types) && (
+      {draftBlocked && (
+        <p id="channel-type-disabled" role="alert" className="mb-4 text-sm text-warning-primary">
+          {channelTypeLabel(type)} is disabled. Choose an enabled type before adding this channel.
+        </p>
+      )}
+      {editConflict && (
+        <p id="channel-edit-conflict" role="alert" className="mb-4 text-sm text-warning-primary">
+          {editConflict}
+        </p>
+      )}
+      {disabledReason && (
         <p className="mb-4 text-sm text-warning-primary">
-          {operatorDisabledHint(initial.type)} You can rename it or switch it
+          {disabledReason} You can rename it or switch it
           off, but not switch it on or change its destination.
         </p>
       )}
@@ -507,6 +541,7 @@ function ChannelCreate({
         <Field label="Type" htmlFor="notification-type">
           <Select
             id="notification-type"
+            ariaDescribedBy={draftBlocked ? 'channel-type-disabled' : undefined}
             disabled={!!initial}
             value={type}
             onValueChange={(v) => {
@@ -705,8 +740,9 @@ function ChannelCreate({
           <Button
             type="submit"
             loading={busy}
+            aria-describedby={editConflict ? 'channel-edit-conflict' : draftBlocked ? 'channel-type-disabled' : undefined}
             disabled={
-              !(initial ? canManage : canAdmin) ||
+              saveBlocked ||
               !name.trim() ||
               (spec.kind === 'recipients'
                 ? !recipients.trim()
@@ -724,7 +760,7 @@ function ChannelCreate({
             {initial ? 'Save channel' : 'Add channel'}
           </Button>
           {initial && (
-            <Button variant="secondary" onClick={onCreated}>
+            <Button type="button" variant="secondary" onClick={onCancel}>
               Cancel
             </Button>
           )}
@@ -824,6 +860,7 @@ export function ChannelList({
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void
 }) {
   const [historyFor, setHistoryFor] = useState<string | null>(null)
+  const listId = useId()
   async function action(fn: () => Promise<void>) {
     try {
       await fn()
@@ -856,7 +893,10 @@ export function ChannelList({
           const paused = c.health?.state === 'paused'
           // A channel of a type the operator switched off keeps its settings but delivers nothing,
           // and the server refuses to test it or switch it on, so say why instead of failing.
-          const offByOperator = operatorDisabled(c.type, types)
+          const offByOperator = disabledChannelTypeReason(c.type, types)
+          const testReason = offByOperator ?? (!c.enabled ? 'Enable the channel before sending a test.'
+            : paused ? 'Resume the channel before sending a test.' : testBlocked)
+          const reasonId = `${listId}-test-${c.id}`
           return (
           <li
             key={c.id}
@@ -890,9 +930,9 @@ export function ChannelList({
                 )}
               </div>
               <p className="truncate text-sm text-tertiary">{c.destination}</p>
-              {offByOperator && (
-                <p className="text-sm text-warning-primary">
-                  {operatorDisabledHint(c.type)}
+              {testReason && (
+                <p id={reasonId} className="break-words text-sm text-warning-primary">
+                  {testReason}
                 </p>
               )}
               <ChannelHealthLine channel={c} />
@@ -924,14 +964,9 @@ export function ChannelList({
             </Button>
             <Button
               variant="secondary"
-              disabled={!canAdmin || paused || offByOperator || testBlocked !== null}
-              title={
-                paused
-                  ? 'Resume the channel before sending a test.'
-                  : offByOperator
-                    ? 'The operator disabled this channel type for the deployment.'
-                    : (testBlocked ?? undefined)
-              }
+              disabled={!canAdmin || !!testReason}
+              aria-describedby={testReason ? reasonId : undefined}
+              title={testReason ?? undefined}
               onClick={async () => {
                 await action(async () => {
                   const r = await api.testNotificationChannel(c.id)
@@ -945,7 +980,8 @@ export function ChannelList({
             </Button>
             <Button
               variant="secondary"
-              disabled={!canAdmin || (offByOperator && !c.enabled)}
+              disabled={!canAdmin || (!!offByOperator && !c.enabled)}
+              aria-describedby={offByOperator && !c.enabled ? reasonId : undefined}
               onClick={() => void action(() => toggle(c))}
             >
               {c.enabled ? 'Disable' : 'Enable'}
@@ -1024,12 +1060,14 @@ function RuleCreate({
   eventTypes,
   canAdmin,
   onCreated,
+  onCancel,
 }: {
   initial?: NotificationRule
   channels: NotificationChannel[]
   eventTypes: NotificationEventSpec[]
   canAdmin: boolean
   onCreated: () => void
+  onCancel: () => void
 }) {
   // Operator-only events are sent on demand and never matched by rules, so the form omits them.
   const ruleEvents = eventTypes.filter((e) => !e.operator_only)
@@ -1083,6 +1121,9 @@ function RuleCreate({
     ),
   )
   const chosenRoles = roles.filter((role) => availableRoles.some((r) => r.value === role))
+  const missingChannels = selected.filter((id) => !channels.some((channel) => channel.id === id))
+  const invalidRecipients = missingChannels.length > 0 ||
+    (selected.length === 0 && chosenRoles.length === 0 && users.length === 0)
   const engagementCache = useRef<Promise<Array<{ id: string; name: string; client: string }>> | null>(null)
   const searchEngagements = useCallback(async (query: string, cursor: string | undefined, signal: AbortSignal) => {
     if (!engagementCache.current) {
@@ -1172,6 +1213,7 @@ function RuleCreate({
   const missingTeamScope = anyTeamScopedEvent && !incompatibleTeamSelection && !allTeams && teams.length === 0
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (!canAdmin || invalidRecipients) return
     setBusy(true)
     setError(null)
     try {
@@ -1348,6 +1390,25 @@ function RuleCreate({
           <legend className="text-sm font-medium text-secondary">
             Channels
           </legend>
+          {missingChannels.length > 0 && (
+            <div className="space-y-2">
+              <p id="notification-rule-missing-channels" role="alert" className="text-sm text-warning-primary">
+                Remove missing channels or refresh delivery history to check again before saving.
+              </p>
+              {missingChannels.map((id) => (
+                <Button
+                  key={id}
+                  type="button"
+                  variant="secondary"
+                  className="max-w-full break-all"
+                  disabled={!canAdmin || busy}
+                  onClick={() => setSelected(selected.filter((item) => item !== id))}
+                >
+                  Remove missing channel {id}
+                </Button>
+              ))}
+            </div>
+          )}
           {channels.map((c) => (
             <label key={c.id} className="flex gap-2 text-sm text-secondary">
               <input
@@ -1520,6 +1581,7 @@ function RuleCreate({
           <Button
             type="submit"
             loading={busy}
+            aria-describedby={missingChannels.length > 0 ? 'notification-rule-missing-channels' : undefined}
             disabled={
               !canAdmin ||
               !name.trim() ||
@@ -1530,7 +1592,7 @@ function RuleCreate({
               incompatibleRoles.length > 0 ||
               incompatibleTeamSelection ||
               missingTeamScope ||
-              (selected.length === 0 && chosenRoles.length === 0 && users.length === 0) ||
+              invalidRecipients ||
               (allows('lead_time_seconds') &&
                 (!Number.isFinite(Number(leadHours)) ||
                   Number(leadHours) < 1 ||
@@ -1541,7 +1603,7 @@ function RuleCreate({
             {initial ? 'Save rule' : 'Add rule'}
           </Button>
           {initial && (
-            <Button variant="secondary" onClick={onCreated}>
+            <Button type="button" variant="secondary" onClick={onCancel}>
               Cancel
             </Button>
           )}
@@ -1655,16 +1717,38 @@ function RuleList({
   )
 }
 
+function redriveBlocked(index: CapabilityIndex, channels: NotificationChannel[] | null, delivery: NotificationDelivery) {
+  const blocked = disabledChannelTypeReason(delivery.channel_type, notificationChannelTypes(index)) ?? capabilityActionBlocked(index, 'notifications')
+  if (blocked) return blocked
+  if (!channels) return 'Could not verify the original channel. Refresh to check again.'
+  const channel = channels.find((item) => item.id === delivery.channel_id)
+  if (!channel) return 'The original channel is missing. This delivery cannot be redriven.'
+  if (channel.type !== delivery.channel_type) return 'The channel type has changed. This delivery cannot be redriven.'
+  if (!channel.enabled) return 'Enable the channel before redriving this delivery.'
+  if (channel.health?.state === 'paused') return 'Resume the channel before redriving this delivery.'
+  if (channel.type === 'email' && !channel.recipients?.some((recipient) => recipient.toLowerCase() === delivery.recipient?.toLowerCase())) {
+    return 'The original recipient is no longer configured for this channel.'
+  }
+  return null
+}
+
 function DeliveryHistory({
   canAdmin,
   channels,
   eventTypes,
+  capabilities,
+  checking,
+  refreshReadiness,
 }: {
+  checking: boolean
+  capabilities: CapabilityIndex
+  refreshReadiness: () => Promise<{ index: CapabilityIndex; channels: NotificationChannel[] | null }>
   canAdmin: boolean
-  channels: NotificationChannel[]
+  channels: NotificationChannel[] | null
   eventTypes: NotificationEventSpec[]
 }) {
   const { notify } = useToast()
+  const redriveHintId = useId()
   const historyRequest = useRef(0)
   const attemptRequest = useRef(0)
   const redriveInFlight = useRef(false)
@@ -1748,7 +1832,8 @@ function DeliveryHistory({
     }
   }
   async function confirmRedrive() {
-    if (!canAdmin || !redriveTarget || redriveInFlight.current) return
+    if (!canAdmin || checking || !redriveTarget || redriveInFlight.current) return
+    if (redriveBlocked(capabilities, channels, redriveTarget)) return
     const reason = redriveReason.trim()
     if (!reason || Array.from(reason).length > 500) {
       setRedriveError('Enter a reason of 1 to 500 characters.')
@@ -1759,6 +1844,15 @@ function DeliveryHistory({
     setRedriveBusy(true)
     setRedriveError(null)
     try {
+      // Channel eligibility and worker readiness can both change while the dialog is open.
+      const latest = await refreshReadiness()
+      if (!mounted.current) return
+      const blocked = redriveBlocked(latest.index, latest.channels, redriveTarget)
+      if (blocked) {
+        setRedriveTarget(undefined)
+        notify(`Redrive was not queued. ${blocked}`, 'error')
+        return
+      }
       const updated = await api.redriveNotificationDelivery(
         redriveTarget.id,
         reason,
@@ -1782,15 +1876,39 @@ function DeliveryHistory({
       if (mounted.current) setRedriveBusy(false)
     }
   }
+  function redriveButton(delivery: NotificationDelivery) {
+    const reason = checking ? 'Checking notification readiness…' : redriveBlocked(capabilities, channels, delivery)
+    const hintId = `${redriveHintId}-${delivery.id}`
+    return (
+      <>
+        <Button
+          variant="secondary"
+          disabled={!!reason}
+          aria-describedby={reason ? hintId : undefined}
+          onClick={() => {
+            setRedriveTarget(delivery)
+            setRedriveReason('')
+            setRedriveError(null)
+          }}
+        >
+          Redrive
+        </Button>
+        {reason && <p id={hintId} className="max-w-sm break-words text-sm text-warning-primary">{reason}</p>}
+      </>
+    )
+  }
   const redriveChannel = redriveTarget
-    ? channels.find((channel) => channel.id === redriveTarget.channel_id)
+    ? channels?.find((channel) => channel.id === redriveTarget.channel_id)
     : undefined
   const safeRedriveDestination = redriveDestination(redriveChannel, redriveTarget?.recipient)
   return (
     <Card
       title="Delivery history"
       actions={
-        <Button variant="secondary" disabled={busy} onClick={() => void load()}>
+        <Button variant="secondary" aria-label="Refresh delivery history and readiness" disabled={checking} onClick={() => {
+          void refreshReadiness()
+          if (!busy) void load()
+        }}>
           Refresh
         </Button>
       }
@@ -1803,7 +1921,10 @@ function DeliveryHistory({
             onValueChange={setChannel}
             options={[
               { value: 'all', label: 'All channels' },
-              ...channels.map((c) => ({ value: c.id, label: c.name })),
+              ...(channel !== 'all' && !channels?.some((item) => item.id === channel)
+                ? [{ value: channel, label: 'Unavailable channel' }]
+                : []),
+              ...(channels ?? []).map((c) => ({ value: c.id, label: c.name })),
             ]}
           />
         </Field>
@@ -1873,7 +1994,7 @@ function DeliveryHistory({
                     {new Date(d.created_at).toLocaleString()}
                   </td>
                   <td className="p-3 text-secondary">
-                    {channels.find((c) => c.id === d.channel_id)?.name ??
+                    {channels?.find((c) => c.id === d.channel_id)?.name ??
                       d.channel_type}
                     {d.recipient && <p>{d.recipient}</p>}
                     <p className="text-xs text-tertiary">{d.id}</p>
@@ -1892,18 +2013,7 @@ function DeliveryHistory({
                     )}
                   </td>
                   <td className="p-3">
-                    {canAdmin && d.state === 'dead_letter' && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setRedriveTarget(d)
-                          setRedriveReason('')
-                          setRedriveError(null)
-                        }}
-                      >
-                        Redrive
-                      </Button>
-                    )}
+                    {canAdmin && d.state === 'dead_letter' && redriveButton(d)}
                     <Button variant="secondary" onClick={() => void inspect(d)}>
                       View {d.attempts} attempts
                     </Button>

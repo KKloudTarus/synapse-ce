@@ -97,7 +97,7 @@ func validReason(reason string) bool {
 	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > maxReasonLength {
 		return false
 	}
-	return !strings.ContainsAny(reason, "\n\r\t")
+	return !strings.ContainsAny(reason, "\t\n\v\f\r\u0085\u2028\u2029")
 }
 
 // validateObservations rejects an observation for an unknown key, with an unsupported state, a

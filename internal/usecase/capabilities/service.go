@@ -178,7 +178,7 @@ func (s *Service) List() []Capability {
 // this process wired after its constructors succeeded, so the running process is the evidence.
 func readinessClassFor(key string) readinessClass {
 	switch key {
-	case "cspm", "sandbox", "dast":
+	case "cspm", "sandbox", "dast", "notifications", "ticketing", "docpublish":
 		return runsOnWorker
 	case "agent", "ai_triage":
 		return callsModel
@@ -270,8 +270,7 @@ func build(f Flags) []Capability {
 			Enabled: f.Notifications, Switch: "SYNAPSE_NOTIFICATIONS_ENABLED",
 			Requires: []string{"notifications"}, Values: notificationChannelTypes(f),
 		},
-		// Ticketing is operator-controlled. Documentation publishing is available only when the
-		// durable PostgreSQL wiring below exists, so it has no boolean environment switch.
+		// Ticketing has a switch. Durable route wiring enables document publishing.
 		{Key: "ticketing", Name: "Ticketing", Enabled: f.Ticketing, Switch: "SYNAPSE_TICKETING_ENABLED"},
 		{Key: "docpublish", Name: "Documentation publishing", Enabled: f.DocumentPublishing, Derived: true},
 	}

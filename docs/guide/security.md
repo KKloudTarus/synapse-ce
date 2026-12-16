@@ -145,11 +145,10 @@ its own tenant out.
 
 `GET /api/v1/capabilities` is readable by any authenticated caller, including the read-only role. It
 reports which optional subsystems this deployment has switched on and names the `SYNAPSE_*` variable
-that controls each, never a variable's value. Its `readiness` object adds a state, a fixed one-line
-reason and an observation time, never a host path, worker identity or error text. That is deployment
-topology, and it is exposed
-deliberately so the dashboard can explain a disabled feature to the person looking at it rather than
-showing a bare `404`.
+that controls each, never a variable's value. Its `readiness` object gives a state, a source and a
+fixed one-line reason. The observation time and age appear only when the API has an observation.
+The dashboard can explain a disabled feature without exposing host paths, worker identities or
+error text.
 
 Assessment lifecycle projections are additive and fail closed behind independent rollout gates. Cycle, member, request, backfill, integrity, and Snapshot tables use tenant ownership constraints and forced PostgreSQL RLS. Native Snapshot finalization recomputes aggregate and lane manifest hashes from server-stored Scan Runs; callers submit identifiers only and cannot forge target, coverage, version, or evidence fields. Retained writes use idempotency keys, and pointer changes use optimistic concurrency.
 ## Browser OIDC access

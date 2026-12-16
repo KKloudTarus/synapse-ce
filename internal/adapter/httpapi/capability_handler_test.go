@@ -85,7 +85,13 @@ func TestCapabilitiesReportsNotificationChannelsAndDocumentPublishing(t *testing
 	if got := byKey["notifications"]; !got.Enabled || got.Switch != "SYNAPSE_NOTIFICATIONS_ENABLED" {
 		t.Errorf("notifications = %+v, want enabled with its switch", got)
 	}
+	if r := byKey["notifications"].Readiness; r.State != "unknown" || r.Source != "none" || r.ObservedAt != "" || r.AgeSeconds != nil {
+		t.Errorf("notification delivery readiness = %+v, want unknown with no observation", r)
+	}
 	types := byKey["notifications.channel_types"]
+	if r := types.Readiness; r.State != "available" || r.Source != "this_process" {
+		t.Errorf("channel registry readiness = %+v, want available from this process", r)
+	}
 	if !types.Enabled || strings.Join(types.Values, ",") != "webhook,slack,email" {
 		t.Errorf("notifications.channel_types = %+v, want enabled with webhook, slack and email", types)
 	}
@@ -234,12 +240,13 @@ func TestCapabilitiesSeparateReadinessFromConfiguration(t *testing.T) {
 	}
 }
 
-// TestCapabilitiesUnobservedWorkerDependencyIsUnknown is the replay of a configured-only catalog:
-// sandbox and DAST switched on, nothing observed, so neither may read as ready.
 func TestCapabilitiesUnobservedWorkerDependencyIsUnknown(t *testing.T) {
-	rt := newCapabilityRouter(t, capabilities.Flags{Sandbox: true, Judgments: true})
+	rt := newCapabilityRouter(t, capabilities.Flags{Sandbox: true, Judgments: true, DocumentPublishing: true, Ticketing: true})
 	_, byKey := getCapabilities(t, rt, "readonly")
-	for _, key := range []string{"sandbox", "dast"} {
+	for _, key := range []string{"sandbox", "dast", "docpublish", "ticketing"} {
+		if !byKey[key].Enabled {
+			t.Errorf("%s must remain enabled by configuration", key)
+		}
 		r := byKey[key].Readiness
 		if r.State != "unknown" || r.Source != "none" || r.ObservedAt != "" || r.AgeSeconds != nil {
 			t.Errorf("%s readiness = %+v, want unknown with no observation", key, r)
