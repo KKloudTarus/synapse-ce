@@ -176,11 +176,20 @@ func TestReconRunStoreRefusesConcurrentFirstWriteFromAnotherEngagement(t *testin
 	done := make(chan error, 1)
 	go func() { done <- store.Save(ctx, second) }()
 
+	// Observe the wait from a dedicated connection outside the pool. Writer A and writer B each hold
+	// a pool slot until A commits, so a pool query here would need a third slot and stall a pool
+	// capped at two connections.
+	observer, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = observer.Close(context.Background()) }()
+
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for {
 		var waiting bool
-		if err := pool.QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+		if err := observer.QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
 			WHERE wait_event_type='Lock' AND query LIKE '%INSERT INTO recon_runs%' AND pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
 			t.Fatalf("wait for the second writer: %v", err)
 		}
