@@ -1390,7 +1390,10 @@ export interface EvidenceItem {
 
 export interface EvidenceLedger {
   items: EvidenceItem[]
+  // True only when the server reported an explicit boolean true.
   intact: boolean
+  // False when the server sent no boolean verdict. intact is then false too.
+  intactReported?: boolean
   head: string
   verified: number
   error?: string

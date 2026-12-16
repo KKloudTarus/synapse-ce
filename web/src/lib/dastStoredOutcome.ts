@@ -44,11 +44,13 @@ function decodeContent(item: EvidenceItem): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-// measured reads a stored active count. Only a present non-negative integer is a measurement. A
-// missing, null, negative, fractional or text count returns undefined and the record is unreadable,
-// the same rule as measuredCount in the server's report.
+// measured reads a stored active count. Only a present non-negative safe integer is a measurement.
+// A missing, null, negative, fractional or text count returns undefined and the record is
+// unreadable, the same rule as measuredCount in the server's report. A count above
+// Number.MAX_SAFE_INTEGER is unreadable too: the browser cannot hold it exactly, and a value such
+// as 1e20 is beyond what the server's integer decoder can represent.
 function measured(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 // blankField reports whether a stored string field is absent, not a string, empty or only
@@ -120,13 +122,18 @@ function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
  * Only summaries sealed on this instance count: an operator-captured artifact always carries a
  * blob storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome, and
  * a link that arrived in an imported bundle is another instance's history, not a scan run here.
- * Nothing from a chain that failed verification is shown, and a record that cannot be decoded, or
- * that the server's report would also reject, is reported as unreadable with its evidence id rather
- * than guessed at.
+ * Nothing is shown unless the server reported the chain as verified with an explicit true. A
+ * record that cannot be decoded, or that the server's report would also reject, is reported as
+ * unreadable with its evidence id rather than guessed at.
  */
 export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView {
-  if (!ledger.intact) {
-    return { state: 'unverified', reason: boundReason(ledger.error || 'The evidence chain failed verification.') }
+  // Only an explicit true verifies the chain. A truthy non-boolean is not a verdict.
+  if (ledger.intact !== true) {
+    const fallback =
+      ledger.intactReported === false
+        ? 'The server did not report whether the evidence chain verified.'
+        : 'The evidence chain failed verification.'
+    return { state: 'unverified', reason: boundReason(ledger.error || fallback) }
   }
   let latest: EvidenceItem | null = null
   for (const item of ledger.items) {

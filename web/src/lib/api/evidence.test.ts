@@ -35,6 +35,36 @@ describe('evidence ledger adapter', () => {
     ])
   })
 
+  // Only an explicit boolean true verifies the chain. A missing, null or non-boolean verdict must
+  // leave the history view unverified, never show the valid local record.
+  it.each([
+    ['omitted', {}],
+    ['null', { intact: null }],
+    ['the string "false"', { intact: 'false' }],
+    ['the number 1', { intact: 1 }],
+  ])('keeps the DAST history unverified when intact is %s', async (_name, verdict) => {
+    respond({ items: [link('ev-local', false)], head: 'hash-ev-local', verified: 1, ...verdict })
+    const ledger = await api.evidenceLedger('eng-1')
+    expect(ledger.intact).toBe(false)
+    expect(ledger.intactReported).toBe(false)
+    expect(latestStoredDastOutcome(ledger)).toEqual({
+      state: 'unverified',
+      reason: 'The server did not report whether the evidence chain verified.',
+    })
+  })
+
+  it('reads an explicit verdict as reported', async () => {
+    respond({ items: [link('ev-local', false)], intact: true, head: 'hash-ev-local', verified: 1 })
+    const verified = await api.evidenceLedger('eng-1')
+    expect([verified.intact, verified.intactReported]).toEqual([true, true])
+    expect(latestStoredDastOutcome(verified)).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
+
+    respond({ items: [link('ev-local', false)], intact: false, head: 'hash-ev-local', verified: 0, error: 'link 1 hash mismatch' })
+    const failed = await api.evidenceLedger('eng-1')
+    expect([failed.intact, failed.intactReported]).toEqual([false, true])
+    expect(latestStoredDastOutcome(failed)).toEqual({ state: 'unverified', reason: 'link 1 hash mismatch' })
+  })
+
   it('keeps an imported summary out of the stored DAST outcome', async () => {
     respond({ items: [link('ev-local', false), link('ev-imported', true)], intact: true, head: 'hash-ev-imported', verified: 2 })
     const view = latestStoredDastOutcome(await api.evidenceLedger('eng-1'))

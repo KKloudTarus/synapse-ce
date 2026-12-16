@@ -65,7 +65,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   count, or stores one as null, reads as unreadable with its evidence id and an unknown status, the
   same verdict the report gives, instead of a complete card or a zero. A proof list holding anything
   other than proofs with a check id and a hash reads as unreadable, and an empty list reads as zero
-  proofs. The panel needs only view access, does not depend on whether a new scan can be started,
+  proofs. A count above the largest safe integer, such as `1e20`, reads as unreadable too. The
+  history shows a record only when the server reports the chain with an explicit `intact: true`;
+  a missing, null or non-boolean verdict reads as unverified, and the Evidence tab shows it as not
+  verified rather than intact or tampered. The panel needs only view access, does not depend on whether a new scan can be started,
   and starts no work. A chain that fails verification, an unreadable record, an empty history and
   a failed read each show their own state, and a pending read from the previous engagement is
   discarded on switch.

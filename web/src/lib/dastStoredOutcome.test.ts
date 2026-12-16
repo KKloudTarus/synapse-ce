@@ -118,6 +118,26 @@ describe('latestStoredDastOutcome', () => {
     expect(passive).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 0 } })
   })
 
+  it('accepts only a safe non-negative integer as a stored count', () => {
+    const counts = { incomplete: false, insertion_points: 1, skipped: 0, proofs: [] }
+    for (const requests of [0, Number.MAX_SAFE_INTEGER]) {
+      const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...counts, requests })]))
+      expect(view).toMatchObject({ state: 'record', outcome: { requests } })
+    }
+    for (const requests of [1e20, Number.MAX_SAFE_INTEGER + 1]) {
+      const view = latestStoredDastOutcome(ledger([item('ev-bad', DAST_ACTIVE_KIND, { ...counts, requests })]))
+      expect(view).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
+    }
+  })
+
+  it('treats a truthy verdict that is not true as unverified', () => {
+    const records = [item('ev-1', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)]
+    for (const intact of [1, 'true', {}]) {
+      const view = latestStoredDastOutcome({ ...ledger(records), intact: intact as unknown as boolean })
+      expect(view).toEqual({ state: 'unverified', reason: 'The evidence chain failed verification.' })
+    }
+  })
+
   it('skips an imported summary and keeps the latest one sealed here', () => {
     const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
     const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF]), imported: true }
