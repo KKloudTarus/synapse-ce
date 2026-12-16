@@ -23,6 +23,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/agentspool"
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/httpapi"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/authz"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
@@ -33,12 +34,18 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/fleetclient"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/spool"
+	appconfig "github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/assetuc"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/aup"
+	enguc "github.com/KKloudTarus/synapse-ce/internal/usecase/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detect"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectionship"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/detectledger"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/endpointstate"
 	hostinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/hostinventory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/keyregistry"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/telemetryingest"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleetagentuc"
@@ -61,7 +68,7 @@ func (sampleObservations) Coverage() []detection.ClassCoverage { return nil }
 func (sampleObservations) Close() error                        { return nil }
 func (sampleObservations) Dropped() map[detection.Class]uint64 { return nil }
 
-func observationDatabase(t *testing.T, tenant shared.ID) *pgxpool.Pool {
+func observationDatabase(t *testing.T, tenant shared.ID) func() *pgxpool.Pool {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the agent spool needs a Linux boot ID")
@@ -114,33 +121,41 @@ func observationDatabase(t *testing.T, tenant shared.ID) *pgxpool.Pool {
 	if err := postgres.GrantRuntimePrivileges(ctx, dsn, u.String()); err != nil {
 		t.Fatal(err)
 	}
-	pool, err := postgres.Connect(ctx, u.String())
-	if err != nil {
-		t.Fatal(err)
+	return func() *pgxpool.Pool {
+		t.Helper()
+		pool, err := postgres.Connect(ctx, u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		if err := postgres.CheckRLSRuntimeRole(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	if err := postgres.CheckRLSRuntimeRole(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	return pool
 }
 
-// Only the host facts and sensor events are synthetic. The producer, both WAL lanes,
-// enrolled client, HTTP handlers, evidence and raw event storage are real.
-func TestEnrolledOrdinaryDelivery(t *testing.T) {
-	tenant := shared.ID("observations-" + rand.Text())
+type observationAPI struct {
+	pool       *pgxpool.Pool
+	server     *httptest.Server
+	client     *fleetclient.Client
+	agents     *fleetagentuc.Service
+	transport  *postgres.TelemetryTransportRepository
+	provenance *postgres.DetectionProvenanceRepository
+	records    *postgres.DetectionRecordRepository
+	seals      *postgres.EvidenceStore
+	chain      *evidence.Service
+	ledger     *detectledger.Service
+	viewer     string
+	lose       atomic.Bool
+	receipt    atomic.Pointer[workerReceipt]
+}
+
+func openObservationAPI(t *testing.T, pool *pgxpool.Pool, tenant, eid shared.ID, initialize bool, interrupt context.CancelFunc) *observationAPI {
+	t.Helper()
 	ctx := shared.WithTenant(t.Context(), tenant)
-	pool := observationDatabase(t, tenant)
 	clock, ids := observationClock{}, observationIDs{}
-	eid := ids.NewID()
-	eng, err := engagement.New(eid, tenant, "delivery", "", clock.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
 	engagements := postgres.NewEngagementRepository(pool)
-	if err := engagements.Create(ctx, eng); err != nil {
-		t.Fatal(err)
-	}
 	audit := postgres.NewAuditLog(pool)
 	agents, err := fleetagentuc.NewService(postgres.NewFleetAgentRepository(pool), audit, clock, ids)
 	if err != nil {
@@ -159,15 +174,28 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := privacy.NewAssignment(tenant, privacy.DefaultPolicy(), "operator", clock.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := policies.PutPrivacyPolicy(ctx, policy); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := policies.ActivatePrivacyPolicy(ctx, privacy.Activation{TenantID: tenant, OperationID: "activate", PolicyDigest: policy.Digest, PolicyVersion: policy.Policy.Version, ActivatedBy: "operator", ActivatedAt: clock.Now()}); err != nil {
-		t.Fatal(err)
+	consent := aup.NewService(postgres.NewAUPStore(pool), audit, clock, "observations")
+	if initialize {
+		eng, err := engagement.New(eid, tenant, "delivery", "", clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := engagements.Create(ctx, eng); err != nil {
+			t.Fatal(err)
+		}
+		policy, err := privacy.NewAssignment(tenant, privacy.DefaultPolicy(), "operator", clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := policies.PutPrivacyPolicy(ctx, policy); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := policies.ActivatePrivacyPolicy(ctx, privacy.Activation{TenantID: tenant, OperationID: "activate", PolicyDigest: policy.Digest, PolicyVersion: policy.Policy.Version, ActivatedBy: "operator", ActivatedAt: clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := consent.Accept(ctx, "operator", consent.CurrentVersion()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw, err := telemetryingest.NewService(transport, keys, policies, audit, clock)
 	if err != nil {
@@ -184,15 +212,52 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	}
 	records := postgres.NewDetectionRecordRepository(pool)
 	log := slog.New(slog.DiscardHandler)
-	ledger, err := detectioncompose.NewLedger(detectioncompose.LedgerDeps{
-		Records: records, Provenance: provenance, Telemetry: transport, Evidence: chain, Keys: keys,
-		LegalHolds: postgres.NewLegalHoldRepository(pool), Tenants: engagements, Engagements: engagements,
-		Audit: audit, Clock: clock, IDs: ids, Log: log,
+	timeline := postgres.NewEndpointTimelineRepository(pool)
+	state, err := endpointstate.NewService(timeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetEndpointTimeline(state)
+	incidents, err := incidentuc.NewService(postgres.NewIncidentEventRepository(pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	corr, err := detectioncompose.NewCorrelator(appconfig.Config{
+		FleetCorrelationWindow: 30 * time.Minute, FleetCorrelationAllowedLateness: 5 * time.Minute, FleetCorrelationMaxPerIncident: 100,
+	}, detectioncompose.CorrelatorDeps{
+		Detections: records, Provenance: provenance, Timeline: timeline, State: postgres.NewCorrelationStateRepository(pool),
+		Incidents: incidents, Transactions: postgres.NewTenantTransactionRunner(pool), Audit: audit, Clock: clock,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := httpapi.NewRouter(log, httpapi.NewAuthenticator(nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ledger, err := detectioncompose.NewLedger(detectioncompose.LedgerDeps{
+		Records: records, Provenance: provenance, Telemetry: transport, Evidence: chain, Keys: keys,
+		LegalHolds: postgres.NewLegalHoldRepository(pool), Tenants: engagements, Engagements: engagements,
+		Correlator: corr, Audit: audit, Clock: clock, IDs: ids, Log: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &observationAPI{
+		pool: pool, agents: agents, transport: transport, provenance: provenance, records: records,
+		seals: seals, chain: chain, ledger: ledger.Service, viewer: rand.Text(),
+	}
+	auth := httpapi.NewAuthenticator(func(_ context.Context, token string) (httpapi.Principal, error) {
+		if token != api.viewer {
+			return httpapi.Principal{}, authz.ErrCredentialInvalid
+		}
+		return httpapi.Principal{ID: "viewer", Role: "readonly", TenantID: tenant.String()}, nil
+	})
+	router := httpapi.NewRouter(log, auth, enguc.NewService(engagements, clock, ids, audit), nil, consent, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router.SetVulnerabilityAudit(audit)
+	reader, err := detectledger.NewReader(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetDetectionReader(reader)
+	router.SetEndpointTimeline(state)
+	router.SetIncidents(incidents)
 	router.SetFleet(agents, nil, clock.Now, "")
 	assets, err := assetuc.NewService(postgres.NewAssetRepository(pool), audit, clock, ids)
 	if err != nil {
@@ -208,10 +273,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	router.SetFleetKeyRegistration(registration)
 	router.SetFleetDetectionIngest(ledger.Service)
 	handler := router.Handler()
-	firstRun, interrupt := context.WithCancel(ctx)
-	defer interrupt()
-	var receipt atomic.Pointer[workerReceipt]
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/fleet/detections" {
 			handler.ServeHTTP(w, r)
 			return
@@ -223,25 +285,49 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 			if err := json.Unmarshal(output.Body.Bytes(), &ack); err != nil {
 				t.Error(err)
 			}
-			if receipt.Swap(&ack) == nil {
+			if api.receipt.Swap(&ack) == nil && interrupt != nil {
 				// Stop before the committed reply can reach the first worker or trigger a retry.
 				interrupt()
 				panic(http.ErrAbortHandler)
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(output.Code)
-		_, _ = w.Write(output.Body.Bytes())
+		if !api.lose.Swap(false) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(output.Code)
+			_, _ = w.Write(output.Body.Bytes())
+			return
+		}
+		if output.Code != http.StatusOK {
+			t.Errorf("lost response status=%d", output.Code)
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
 	}))
-	defer server.Close()
-	client := fleetclient.New(server.URL, 10*time.Second)
-	enrollment, err := agents.MintEnrolToken(ctx, "operator", tenant, time.Hour)
+	api.client = fleetclient.New(api.server.URL, 30*time.Second)
+	t.Cleanup(api.close)
+	return api
+}
+
+func (a *observationAPI) close() {
+	a.server.Close()
+	a.ledger.WaitCorrelation()
+	a.pool.Close()
+}
+
+func (a *observationAPI) enroll(t *testing.T, tenant shared.ID) (*runner, fleetclient.Credential, fleetclient.TelemetrySigner) {
+	t.Helper()
+	ctx := shared.WithTenant(t.Context(), tenant)
+	enrollment, err := a.agents.MintEnrolToken(ctx, "operator", tenant, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	r := &runner{
-		api: client, store: fleetclient.NewCredentialStore(dir),
+		api: a.client, store: fleetclient.NewCredentialStore(dir),
 		cfg: config{name: "observation", enrolToken: enrollment, stateDir: dir, spoolBytes: 8 << 20},
 		collect: func(context.Context, string) (hostinventory.HostInventory, error) {
 			return hostinventory.HostInventory{Facts: hostinventory.HostFacts{Hostname: "observation", OS: "linux"}, Complete: true}, nil
@@ -257,13 +343,50 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 		t.Fatal("inventory sweep did not persist the canonical asset")
 	}
 	agent, asset := shared.ID(cred.AgentID), shared.ID(cred.AssetID)
-	if bound, err := transport.ResolveTelemetryAsset(ctx, agent); err != nil || bound != asset {
+	if bound, err := a.transport.ResolveTelemetryAsset(ctx, agent); err != nil || bound != asset {
 		t.Fatalf("enrolled host binding: got %s, want %s, err=%v", bound, asset, err)
 	}
-	signer, err := r.ensureTelemetrySignerRegistered(ctx, client, cred, fleetclient.TelemetrySigner{})
+	signer, err := r.ensureTelemetrySignerRegistered(ctx, a.client, cred, fleetclient.TelemetrySigner{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r, cred, signer
+}
+
+func produceObservations(t *testing.T, ctx context.Context, wal *spool.Spool, identity agentspool.SensorIdentity, source sampleObservations, opts detect.Options) {
+	t.Helper()
+	close(source)
+	sensor, err := agentspool.NewDurableSensor(source, wal, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink, err := agentspool.NewDetectionSink(wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := detect.NewEngine(sensor, sink, identity.AgentID, identity.AgentID, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the host facts and sensor events are synthetic. The producer, both WAL lanes,
+// enrolled client, HTTP handlers, evidence and raw event storage are real.
+func TestEnrolledOrdinaryDelivery(t *testing.T) {
+	tenant := shared.ID("observations-" + rand.Text())
+	ctx := shared.WithTenant(t.Context(), tenant)
+	clock, ids := observationClock{}, observationIDs{}
+	eid := ids.NewID()
+	connect := observationDatabase(t, tenant)
+	firstRun, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	api := openObservationAPI(t, connect(), tenant, eid, true, interrupt)
+	r, cred, signer := api.enroll(t, tenant)
+	dir := r.cfg.stateDir
+	agent, asset := shared.ID(cred.AgentID), shared.ID(cred.AssetID)
 	wal, identity, err := r.openTelemetrySpool(ctx, cred)
 	if err != nil {
 		t.Fatal(err)
@@ -280,22 +403,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 		for range count {
 			source <- detection.Event{Class: detection.ClassProcess, At: at, Host: agent, Process: &detection.ProcessEvent{PID: 12, PPID: 1, Comm: "ps", Path: "/usr/bin/ps", UID: 1000}}
 		}
-		close(source)
-		sensor, err := agentspool.NewDurableSensor(source, wal, identity)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sink, err := agentspool.NewDetectionSink(wal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		engine, err := detect.NewEngine(sensor, sink, agent, agent, detect.Options{Classes: []detection.Class{detection.ClassProcess}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := engine.Run(ctx); err != nil {
-			t.Fatal(err)
-		}
+		produceObservations(t, ctx, wal, identity, source, detect.Options{Classes: []detection.Class{detection.ClassProcess}})
 	}
 	produce(2)
 	peek := func(priority fleetagent.DeliveryPriority) []ports.SpoolRecord {
@@ -321,7 +429,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	journal := newTelemetryBatchJournalStore(dir)
 	open := func(target shared.ID) *detectionship.Service {
 		t.Helper()
-		s, err := detectionship.NewService(wal, client, agentstate.NewDetectionStore(dir), detectionship.Config{
+		s, err := detectionship.NewService(wal, api.client, agentstate.NewDetectionStore(dir), detectionship.Config{
 			AgentID: agent, AssetID: asset, EngagementID: target, Token: cred.Token, Receipts: newTelemetryBatchJournalStore(dir), Retry: detectionRetry(spool.DefaultRetryPolicy()),
 		})
 		if err != nil {
@@ -332,7 +440,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	if sent, err := open(eid).DeliverOnce(ctx); sent || !errors.Is(err, ports.ErrDetectionPending) {
 		t.Fatalf("before raw ACK: sent=%v err=%v", sent, err)
 	}
-	if sent, _, err := r.shipTelemetryPriority(ctx, wal, client, cred, signer, journal, priority); err != nil || !sent {
+	if sent, _, err := r.shipTelemetryPriority(ctx, wal, api.client, cred, signer, journal, priority); err != nil || !sent {
 		t.Fatalf("raw delivery: %v %v", sent, err)
 	}
 	if len(peek(priority)) != 0 {
@@ -346,18 +454,18 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 		t.Fatalf("lost reply did not preserve the signed queue: %v", err)
 	}
 	manifest := hex.EncodeToString(fleetagent.DetectionBatchManifestDigest(*state.Pending.Manifest))
-	receipt.Load().check(t, eid, manifest, want, false)
+	api.receipt.Load().check(t, eid, manifest, want, false)
 	verify := func() {
 		t.Helper()
-		found, err := records.ListDetections(ctx, eid)
+		found, err := api.records.ListDetections(ctx, eid)
 		if err != nil || len(found) != 2 {
 			t.Fatalf("records=%d err=%v", len(found), err)
 		}
-		links, err := seals.ListByEngagement(ctx, eid)
+		links, err := api.seals.ListByEngagement(ctx, eid)
 		if err != nil || len(links) != 2 {
 			t.Fatalf("sealed=%d err=%v", len(links), err)
 		}
-		if err := chain.VerifyChainError(ctx, eid); err != nil {
+		if err := api.chain.VerifyChainError(ctx, eid); err != nil {
 			t.Fatal(err)
 		}
 		byID := make(map[shared.ID]detection.Record, len(found))
@@ -378,7 +486,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 					t.Fatalf("incorrect reference %d for %s", k, doc.DetectionID)
 				}
 			}
-			if status, err := transport.ResolveTelemetryReferences(ctx, agent, asset, policy.Digest, doc.TelemetryRefs); err != nil || status != ports.TelemetryReferencesDurable {
+			if status, err := api.transport.ResolveTelemetryReferences(ctx, agent, asset, privacy.RedactionPolicyDigest(privacy.DefaultPolicy()), doc.TelemetryRefs); err != nil || status != ports.TelemetryReferencesDurable {
 				t.Fatalf("stored raw reference: %v %v", status, err)
 			}
 			t.Logf("detection=%s event=%s batch=%d evidence=%s", doc.DetectionID, original[i].EventID, doc.TelemetryRefs[i].Sequence, link.ID)
@@ -393,7 +501,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	runOrdinaryWorker(t, ctx, r, wal, eid, false)
-	receipt.Load().check(t, eid, manifest, want, true)
+	api.receipt.Load().check(t, eid, manifest, want, true)
 	if len(peek(fleetagent.PriorityP1)) != 0 {
 		t.Fatal("confirmed replay did not drain the ordinary queue")
 	}
@@ -408,7 +516,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	}
 	sendRaw := func() {
 		t.Helper()
-		if sent, _, err := r.shipTelemetryPriority(ctx, wal, client, cred, signer, journal, priority); err != nil || !sent || len(peek(priority)) != 0 {
+		if sent, _, err := r.shipTelemetryPriority(ctx, wal, api.client, cred, signer, journal, priority); err != nil || !sent || len(peek(priority)) != 0 {
 			t.Fatalf("raw delivery after restart: sent=%v err=%v", sent, err)
 		}
 	}
@@ -436,7 +544,7 @@ func TestEnrolledOrdinaryDelivery(t *testing.T) {
 	if tail := peek(fleetagent.PriorityP1); len(tail) != 2 || tail[0].EventID != rejected[0].EventID {
 		t.Fatalf("rejected queue changed: %d", len(tail))
 	}
-	if _, ok, err := provenance.Current(ctx, unknown, rejected[0].EventID); err != nil || ok {
+	if _, ok, err := api.provenance.Current(ctx, unknown, rejected[0].EventID); err != nil || ok {
 		t.Fatalf("rejected detection was admitted: %v", err)
 	}
 	verify()
