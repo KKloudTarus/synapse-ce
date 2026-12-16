@@ -265,15 +265,20 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 // sweep, so the batch's first loss must still count event 0 as kept.
 func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 	t0 := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
-	dropped := t0.Add(time.Second)
 	for _, tc := range []struct {
 		name   string
+		second time.Duration // offset of the batch's second event, the one the sweep drops
 		sweeps []time.Duration
 	}{
-		{"promotion and expiry sweeps", []time.Duration{time.Hour, 2 * time.Hour}},
-		{"with an intermediate sweep", []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}},
+		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+		// The survivor turns warm at t+90m. Its neighbour at t+61m turns warm, and is dropped, at t+121m.
+		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}},
+		// The extra sweep at t+120m expires the survivor before any loss exists for the batch.
+		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dropped := t0.Add(tc.second)
 			store := NewTelemetryStore(time.Hour, 2*time.Hour)
 			tenant := shared.ID("tenant-warm-cadence")
 			ctx := shared.WithTenant(context.Background(), tenant)

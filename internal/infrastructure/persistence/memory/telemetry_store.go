@@ -37,6 +37,11 @@ type telemetryRow struct {
 	sampleRate         int
 	event              detection.Event
 	warm               bool
+
+	// carried counts warm survivors of this row's batch that expired before the batch had a Sampled
+	// loss. The batch's first loss adds them to its kept count. The Postgres twin keeps the same count
+	// in telemetry_events.carried_kept.
+	carried int
 }
 
 var _ ports.TelemetryStore = (*TelemetryStore)(nil)
@@ -205,11 +210,15 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	thinned := map[telemetryBatchKey]*ports.TelemetryLoss{}
 	keptInWindow := map[telemetryBatchKey]int{}
 	alreadyWarm := map[telemetryBatchKey]int{}
+	expiringKept := map[telemetryBatchKey]int{}
 	{
 		rows := s.rows[tenant]
 		kept := rows[:0]
 		for _, r := range rows {
 			key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+			// Survivors carried by any row of the batch, the rows dropped or expired below included, count
+			// toward the batch's first loss.
+			alreadyWarm[key] += r.carried
 			switch {
 			case !r.event.At.After(warmCut):
 				// Past the warm window -> expired. A survivor that turned warm in an earlier sweep is still
@@ -217,7 +226,9 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 				// without it the totals would depend on whether a sweep ran between promotion and expiry.
 				if r.warm {
 					alreadyWarm[key]++
+					expiringKept[key]++
 				}
+				expiringKept[key] += r.carried
 				rep.Expired++
 				continue
 			case !r.event.At.After(hotCut):
@@ -250,7 +261,8 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	// later sweep extends its one record. The counts follow each event once, as the Postgres twin's do: a
 	// batch that straddles hotCut can turn a survivor warm in a sweep that drops nothing from it. The first
 	// loss of a batch also counts the survivors that turned warm before it, including those that expire in
-	// this sweep, and a batch that already has a loss adds survivors that turn warm in a sweep without drops.
+	// this sweep and those that expired in an earlier sweep (carried by a remaining row), and a batch that
+	// already has a loss adds survivors that turn warm in a sweep without drops.
 	for key, loss := range thinned {
 		loss.KeptCount = keptInWindow[key]
 		if !s.hasSampledLoss(tenant, key) {
@@ -265,7 +277,41 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 		}
 		s.extendSampledLoss(tenant, key, kept)
 	}
+	s.carryExpiredSurvivors(tenant, expiringKept)
 	return rep, nil
+}
+
+// carryExpiredSurvivors keeps the count of warm survivors that expired before their batch had a Sampled
+// loss. A batch's events can sit on both sides of the warm window: one survivor can expire before the
+// sweep that drops its neighbour records the batch's first loss. The count moves to the batch's oldest
+// remaining row, which passes it on again if it expires first, so the first loss counts every survivor
+// whatever the sweep schedule. A batch with no remaining row can record no further loss, and its count
+// is discarded with it. One pass over the tenant's rows: O(rows).
+func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int) {
+	pending := map[telemetryBatchKey]int{}
+	for key, n := range expiringKept {
+		if n > 0 && !s.hasSampledLoss(tenant, key) {
+			pending[key] = n
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	rows := s.rows[tenant]
+	heir := map[telemetryBatchKey]int{}
+	for i, r := range rows {
+		key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+		if _, ok := pending[key]; !ok {
+			continue
+		}
+		j, ok := heir[key]
+		if !ok || r.event.At.Before(rows[j].event.At) || (r.event.At.Equal(rows[j].event.At) && r.idx < rows[j].idx) {
+			heir[key] = i
+		}
+	}
+	for key, i := range heir {
+		rows[i].carried += pending[key]
+	}
 }
 
 // hasSampledLoss reports whether the batch already has a Sampled loss in tenant.

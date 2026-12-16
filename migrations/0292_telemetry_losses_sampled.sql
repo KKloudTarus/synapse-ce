@@ -21,6 +21,13 @@ ALTER TABLE telemetry_losses
     CHECK (disposition IN ('truncated', 'dropped', 'sampled'));
 ALTER TABLE telemetry_losses ADD COLUMN IF NOT EXISTS dropped_idx integer[] NOT NULL DEFAULT '{}';
 
+-- carried_kept counts warm survivors of a batch that expired before the batch had a Sampled loss. The
+-- sweep moves the count onto the batch's oldest remaining row, and the batch's first loss adds it to its
+-- kept count, so the totals do not depend on whether a survivor expires before or after the sweep that
+-- drops its neighbour. Binaries that predate this change never name the column. The default is a
+-- constant, so adding it rewrites no row of telemetry_events.
+ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS carried_kept integer NOT NULL DEFAULT 0;
+
 -- +goose Down
 -- The narrower constraint refuses 'sampled', so the rollback deletes those rows first. A binary from before
 -- 0292 never reads them, and converting one to 'dropped' would report thinned events as lost data.
@@ -30,6 +37,7 @@ ALTER TABLE telemetry_losses ADD COLUMN IF NOT EXISTS dropped_idx integer[] NOT 
 ALTER TABLE telemetry_losses NO FORCE ROW LEVEL SECURITY;
 DELETE FROM telemetry_losses WHERE disposition = 'sampled';
 ALTER TABLE telemetry_losses FORCE ROW LEVEL SECURITY;
+ALTER TABLE telemetry_events DROP COLUMN IF EXISTS carried_kept;
 ALTER TABLE telemetry_losses DROP COLUMN IF EXISTS dropped_idx;
 ALTER TABLE telemetry_losses DROP CONSTRAINT IF EXISTS telemetry_losses_disposition_check;
 ALTER TABLE telemetry_losses

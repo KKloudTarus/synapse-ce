@@ -56,12 +56,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   batch reads as 2 there and as 20 in a window that also holds a survivor. The loss counts each event once
   when a batch straddles the hot cutoff across sweeps, when two sweeps of a tenant overlap, and when a
   batch is redelivered during a sweep: the sweep holds a per-tenant lock that ingest takes shared. A
-  survivor that expires in the sweep that first thins its batch is still counted as kept, so the totals do
-  not depend on whether a sweep ran between the survivor's promotion and its expiry. A
-  redelivered batch does not bring back an event the sweep already deleted, and a longer accepted prefix
+  survivor that expires in the sweep that first thins its batch, or in an earlier sweep, is still counted
+  as kept: an earlier expiry moves its count onto the batch's oldest remaining event. The totals therefore
+  do not depend on the sweep schedule. A redelivered batch does not bring back an event the sweep already deleted, and a longer accepted prefix
   of a batch still stores the events the store never held. Migration 0292 admits the `sampled`
-  disposition in `telemetry_losses` and adds `dropped_idx`, the batch indexes each sweep deleted, and
-  rolling it back deletes those rows and the column. The Postgres and in-memory stores compute the same
+  disposition in `telemetry_losses`, adds `dropped_idx`, the batch indexes each sweep deleted, and adds
+  `telemetry_events.carried_kept`, the carried survivor count. Rolling it back deletes those rows and both
+  columns. The Postgres and in-memory stores compute the same
   rates, including 1073741823, which doubles to 2147483646 in both (#2051).
 
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only

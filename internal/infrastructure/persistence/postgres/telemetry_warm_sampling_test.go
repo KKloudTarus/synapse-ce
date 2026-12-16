@@ -480,16 +480,21 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	t0 := time.Now().UTC().Truncate(time.Second).Add(-150 * time.Minute)
-	dropped := t0.Add(time.Second)
 	repo := NewTelemetryRepository(pool, time.Hour, 2*time.Hour)
 	for _, tc := range []struct {
 		name   string
+		second time.Duration // offset of the batch's second event, the one the sweep drops
 		sweeps []time.Duration
 	}{
-		{"promotion and expiry sweeps", []time.Duration{time.Hour, 2 * time.Hour}},
-		{"with an intermediate sweep", []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}},
+		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+		// The survivor turns warm at t+90m. Its neighbour at t+61m turns warm, and is dropped, at t+121m.
+		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}},
+		// The extra sweep at t+120m expires the survivor before any loss exists for the batch.
+		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dropped := t0.Add(tc.second)
 			tenant := shared.ID("tel-warm-cadence-" + randHex(t))
 			if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant.String()); err != nil {
 				t.Fatalf("seed tenant: %v", err)
