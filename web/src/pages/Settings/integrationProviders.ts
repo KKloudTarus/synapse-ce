@@ -11,6 +11,12 @@ export function providerGroup(provider?: IntegrationProviderDescriptor): Provide
 
 export const TERMINAL_STATES = new Set(['succeeded', 'partial', 'failed', 'cancelled'])
 
+export function matchesCurrentOperationRevision(operation: IntegrationOperation | undefined, integration: Integration) {
+  return operation?.integrationId === integration.id &&
+    operation.connectionRevision === integration.connectionRevision &&
+    operation.credentialRevision === integration.credentialRevision
+}
+
 /** Operations are ordered newest first. A partial poll cannot refresh stale data. */
 export function ciHealth(integration: Integration, operations: IntegrationOperation[], now = Date.now(), supportsPoll = true): Health {
   const latest = operations[0]

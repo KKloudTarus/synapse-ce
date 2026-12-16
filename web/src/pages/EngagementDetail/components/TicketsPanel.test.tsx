@@ -21,7 +21,7 @@ describe('TicketsPanel', () => {
     vi.mocked(api.projectSourceFindingTickets).mockResolvedValue(ticketData())
     vi.mocked(api.projectSourceFindingTicketObservations).mockResolvedValue({ observations: [], proposals: [], comments: [] })
     vi.mocked(api.me).mockResolvedValue({ role: 'reviewer' } as never)
-    vi.mocked(api.listIntegrations).mockResolvedValue([{ id: 'jira-1', name: 'Private forge', provider: 'github-issues', endpoint: 'https://github.example' }] as never)
+    vi.mocked(api.listIntegrations).mockResolvedValue([{ id: 'jira-1', name: 'Private forge', provider: 'github-issues', enabled: true, endpoint: 'https://github.example' }] as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([{ provider: 'github-issues', name: 'GitHub Issues' }] as never)
   })
 
@@ -133,8 +133,8 @@ describe('TicketsPanel', () => {
       { ...ticketData().mappings[0], id: 'gitlab-map', integrationId: 'gitlab', projectKey: 'owner/repo', issueType: 'issue', locale: 'en' },
     ] }))
     vi.mocked(api.listIntegrations).mockResolvedValue([
-      { id: 'github', name: 'GitHub sandbox', provider: 'github-issues', endpoint: 'https://github.example' },
-      { id: 'gitlab', name: 'GitLab sandbox', provider: 'gitlab-issues', endpoint: 'https://stale.gitlab.example' },
+      { id: 'github', name: 'GitHub sandbox', provider: 'github-issues', enabled: true, endpoint: 'https://github.example' },
+      { id: 'gitlab', name: 'GitLab sandbox', provider: 'gitlab-issues', enabled: true, endpoint: 'https://stale.gitlab.example' },
     ] as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([
       { provider: 'github-issues', name: 'GitHub Issues' },
@@ -152,8 +152,39 @@ describe('TicketsPanel', () => {
     expect(screen.getByRole('button', { name: 'Submit ticket' })).toBeEnabled()
   })
 
-  it('does not preview or submit when destination disclosure is unavailable', async () => {
-    vi.mocked(api.listIntegrations).mockResolvedValue([] as never)
+  it('allows previews and historical actions on a disabled connection but blocks new submissions', async () => {
+    vi.mocked(api.me).mockResolvedValue({ role: 'admin' } as never)
+    vi.mocked(api.listIntegrations).mockResolvedValueOnce([{ id: 'jira-1', name: 'Private forge', provider: 'github-issues', enabled: false, endpoint: 'https://github.example' }] as never)
+    vi.mocked(api.findingTickets).mockResolvedValue(ticketData({
+      links: [{ id: 'link-1', externalUrl: 'https://github.example/issues/7', externalId: 'SEC-7', integrationId: 'jira-1', createdAt: '' }],
+      intents: [{ id: 'intent-1', state: 'uncertain', errorCode: 'zero_matches', version: 1, createdAt: '' }],
+    }))
+    vi.mocked(api.previewTicket).mockResolvedValue({ fields: {}, summary: 'Preview only', description: '', dataClass: 'summary', digest: 'digest', mappingVersion: 1, provider: 'github-issues', endpoint: 'https://github.example' })
+    render(<TicketsPanel engagementId="eng-1" findingId="finding-1" />)
+
+    expect(await screen.findByRole('option', { name: /Private forge.*disabled/ })).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/test and re-enable.*refresh tickets/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview ticket' }))
+    const submit = await screen.findByRole('button', { name: 'Submit ticket' })
+    expect(submit).toBeDisabled()
+    fireEvent.click(submit)
+    expect(api.submitTicket).not.toHaveBeenCalled()
+    expect(screen.getByRole('link', { name: 'SEC-7' })).toHaveAttribute('href', 'https://github.example/issues/7')
+    expect(screen.getByRole('button', { name: 'Remove ticket SEC-7' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Reconcile' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Retry…' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh tickets' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview ticket' }))
+    expect(await screen.findByRole('button', { name: 'Submit ticket' })).toBeEnabled()
+    expect(screen.queryByText(/test and re-enable/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { state: 'missing', integrations: [] },
+    { state: 'archived', integrations: [{ id: 'jira-1', name: 'Private forge', provider: 'github-issues', enabled: true, archived: true, endpoint: 'https://github.example' }] },
+  ])('does not preview or submit when the connection is $state', async ({ integrations }) => {
+    vi.mocked(api.listIntegrations).mockResolvedValue(integrations as never)
     render(<TicketsPanel engagementId="eng-1" findingId="finding-1" />)
     expect(await screen.findByText(/no longer resolves to a provider connection/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Preview ticket' })).toBeDisabled()
@@ -227,12 +258,12 @@ describe('TicketsPanel', () => {
     let resolveOld!: (value: unknown) => void
     vi.mocked(api.listIntegrations)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve }) as never)
-      .mockResolvedValueOnce([{ id: 'jira-1', name: 'Fresh connection', provider: 'github-issues', endpoint: 'https://fresh.example' }] as never)
+      .mockResolvedValueOnce([{ id: 'jira-1', name: 'Fresh connection', provider: 'github-issues', enabled: true, endpoint: 'https://fresh.example' }] as never)
     const view = render(<TicketsPanel engagementId="eng-1" findingId="finding-1" />)
     await screen.findByRole('button', { name: 'Preview ticket' })
     view.rerender(<TicketsPanel engagementId="eng-1" findingId="finding-2" />)
     expect(await screen.findByText(/Destination: GitHub Issues · Fresh connection · https:\/\/fresh\.example/)).toBeInTheDocument()
-    resolveOld([{ id: 'jira-1', name: 'Old connection', provider: 'github-issues', endpoint: 'https://old.example' }])
+    resolveOld([{ id: 'jira-1', name: 'Old connection', provider: 'github-issues', enabled: true, endpoint: 'https://old.example' }])
     await waitFor(() => expect(screen.queryByText('https://old.example')).not.toBeInTheDocument())
   })
 

@@ -61,6 +61,7 @@ const integration: Integration = {
 
 const successfulTest: IntegrationOperation = {
   id: 'operation-1', integrationId: integration.id, type: 'test', state: 'succeeded', checkpoint: '',
+  connectionRevision: integration.connectionRevision, credentialRevision: integration.credentialRevision,
   counts: { pipelines: 0, runs: 0, linked: 0, unlinked: 0, errors: 0 }, errors: [], pipelines: [],
   jobId: 'job-1', actor: 'admin', startedAt: '2026-08-30T10:01:00Z', finishedAt: '2026-08-30T10:01:01Z',
   createdAt: '2026-08-30T10:01:00Z', updatedAt: '2026-08-30T10:01:01Z',
@@ -247,11 +248,27 @@ describe('Integrations settings', () => {
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([successfulTest])
     render(<MemoryRouter><Integrations /></MemoryRouter>)
     expect(await screen.findByRole('button', { name: 'Test connection' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Enable' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Add integration/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit configuration' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /credentials/ })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { connectionRevision: 0 },
+    { credentialRevision: 0 },
+    { connectionRevision: undefined, credentialRevision: undefined },
+    { integrationId: 'different-connection' },
+  ])('ignores a successful test for a different configuration (%j)', async (previous) => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration])
+    vi.mocked(api.getIntegration).mockResolvedValue(integration)
+    vi.mocked(api.listIntegrationOperations).mockResolvedValue([{ ...successfulTest, ...previous }])
+    render(<MemoryRouter><Integrations /></MemoryRouter>)
+    expect(await screen.findByText('No test passed for this configuration')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled()
+    expect(api.setIntegrationEnabled).not.toHaveBeenCalled()
   })
 
   it('creates an integration with descriptor-driven write-only credentials', async () => {

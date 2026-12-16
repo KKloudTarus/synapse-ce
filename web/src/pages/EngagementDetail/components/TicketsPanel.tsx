@@ -4,7 +4,7 @@ import { Button, ErrorState, Input, Spinner } from '../../../components/ui'
 import { api, type FindingTickets, type TicketIntent, type TicketPreview } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
 import { canTriage } from '../../../lib/roles'
-import { ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
+import { disabledTicketConnectionMessage, ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
 import type { Integration, IntegrationProviderDescriptor } from '../../../lib/types'
 import { TicketSetup } from '../../Settings/TicketProviderNavigation'
 import { previewDestination, TicketPreviewView } from './TicketPreviewView'
@@ -85,7 +85,7 @@ export function TicketsPanel({ findingId, findingTitle, ...scope }: TicketFindin
   const selectedMapping = data?.mappings.find((mapping) => mapping.id === mappingId)
   const selectedDestination = selectedMapping ? ticketDestination(selectedMapping, destinations.integrations, destinations.providers) : null
   const destinationReady = !destinations.loading && !destinations.error && Boolean(selectedDestination)
-  const canSubmit = allowed && !busy && destinationReady && Boolean(preview?.provider?.trim() && preview.endpoint?.trim() && preview.digest?.trim())
+  const canSubmit = allowed && !busy && destinationReady && selectedDestination?.enabled && Boolean(preview?.provider?.trim() && preview.endpoint?.trim() && preview.digest?.trim())
   return (
     <section aria-labelledby={headingId} className="@container min-w-0 space-y-4 rounded-lg border border-secondary bg-primary p-4 wrap-anywhere shadow-2xs">
       <div className="flex items-center justify-between gap-2">
@@ -126,6 +126,7 @@ export function TicketsPanel({ findingId, findingTitle, ...scope }: TicketFindin
                 : destinations.error ? <p role="alert" className="text-xs text-error-primary">Ticket destination details are unavailable. Refresh before previewing.</p>
                 : !selectedDestination ? <p role="alert" className="text-xs text-error-primary">The selected mapping no longer resolves to a provider connection. Previewing is disabled.</p>
                 : !preview && <p className="wrap-anywhere text-xs text-secondary">Destination: {selectedDestination.provider} · {selectedDestination.connection} · {selectedDestination.endpoint}</p>}
+              {selectedDestination && !selectedDestination.enabled && <p role="alert" className="text-sm text-warning-primary">{disabledTicketConnectionMessage}</p>}
               <Button variant="secondary" disabled={busy || !allowed || !destinationReady} onClick={() => void previewTicket()}>Preview ticket</Button>
             </> : <TicketSetup role={role} origin={{ ...scope, findingId }} />}
           </div>

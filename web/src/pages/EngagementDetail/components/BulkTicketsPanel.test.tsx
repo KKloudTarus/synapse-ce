@@ -11,7 +11,7 @@ describe('BulkTicketsPanel', () => {
     vi.resetAllMocks()
     vi.mocked(api.me).mockResolvedValue({ role: 'consultant' } as never)
     vi.mocked(api.findingTickets).mockResolvedValue({ links: [], intents: [], mappings: [{ id: 'mapping-1', integrationId: 'github', projectKey: 'SEC', issueType: 'Bug', locale: 'en' }] } as never)
-    vi.mocked(api.listIntegrations).mockResolvedValue([{ id: 'github', name: 'GitHub sandbox', provider: 'github-issues', endpoint: 'https://github.example' }] as never)
+    vi.mocked(api.listIntegrations).mockResolvedValue([{ id: 'github', name: 'GitHub sandbox', provider: 'github-issues', enabled: true, endpoint: 'https://github.example' }] as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([{ provider: 'github-issues', name: 'GitHub Issues' }] as never)
     vi.mocked(api.previewTicket).mockImplementation(async (_engagement, finding) => ({ fields: { project: { key: 'SEC' } }, summary: `Ticket ${finding}`, description: `Description ${finding}`, dataClass: 'summary', digest: `digest-${finding}`, mappingVersion: 1, links: [{ label: `Finding ${finding}`, url: `https://console.example/${finding}` }], provider: 'github-issues', endpoint: 'https://github.example' }))
     vi.mocked(api.bulkTickets).mockResolvedValue([{ findingId: 'f-1', intent: { id: 'intent-1', state: 'queued', errorCode: '', version: 1, createdAt: '' } }, { findingId: 'f-2', intent: { id: 'intent-2', state: 'queued', errorCode: '', version: 1, createdAt: '' } }])
@@ -24,6 +24,28 @@ describe('BulkTicketsPanel', () => {
     expect(screen.queryByText(/No ticket mapping/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh tickets' }))
     expect(await screen.findByRole('button', { name: 'Prepare previews' })).toBeEnabled()
+  })
+
+  it('previews disabled mappings but requires an enabled connection and fresh previews to submit the batch', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValueOnce([{ id: 'github', name: 'GitHub sandbox', provider: 'github-issues', enabled: false, endpoint: 'https://github.example' }] as never)
+    const onDone = vi.fn()
+    render(<BulkTicketsPanel engagementId="eng-1" findingIds={['f-1', 'f-2']} onDone={onDone} />)
+    expect(await screen.findByRole('option', { name: /GitHub sandbox.*disabled/ })).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/test and re-enable.*refresh tickets/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare previews' }))
+    const submit = await screen.findByRole('button', { name: 'Submit 2 tickets' })
+    expect(api.previewTicket).toHaveBeenCalledTimes(2)
+    expect(submit).toBeDisabled()
+    fireEvent.click(submit)
+    expect(api.bulkTickets).not.toHaveBeenCalled()
+    expect(onDone).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh tickets' }))
+    const prepare = await screen.findByRole('button', { name: 'Prepare previews' })
+    expect(screen.queryByRole('button', { name: 'Submit 2 tickets' })).not.toBeInTheDocument()
+    fireEvent.click(prepare)
+    expect(await screen.findByRole('button', { name: 'Submit 2 tickets' })).toBeEnabled()
+    expect(api.previewTicket).toHaveBeenCalledTimes(4)
   })
 
   it('blocks the whole batch if a preview lacks a confirmed destination', async () => {
@@ -68,8 +90,8 @@ describe('BulkTicketsPanel', () => {
       { id: 'gitlab-map', integrationId: 'gitlab', projectKey: 'owner/repo', issueType: 'issue', locale: 'en' },
     ] } as never)
     vi.mocked(api.listIntegrations).mockResolvedValue([
-      { id: 'github', name: 'GitHub sandbox', provider: 'github-issues', endpoint: 'https://github.example' },
-      { id: 'gitlab', name: 'GitLab sandbox', provider: 'gitlab-issues', endpoint: 'https://gitlab.example' },
+      { id: 'github', name: 'GitHub sandbox', provider: 'github-issues', enabled: true, endpoint: 'https://github.example' },
+      { id: 'gitlab', name: 'GitLab sandbox', provider: 'gitlab-issues', enabled: true, endpoint: 'https://gitlab.example' },
     ] as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([
       { provider: 'github-issues', name: 'GitHub Issues' },

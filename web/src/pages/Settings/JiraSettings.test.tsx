@@ -116,6 +116,21 @@ describe('JiraSettings', () => {
     expect(api.updateTicketMapping).not.toHaveBeenCalled()
   })
 
+  it('keeps saved Project mappings reachable when every Jira connection is disabled', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
+    vi.mocked(api.listTicketMappings).mockImplementation(async (scope) => scope === 'project' ? [mapping] : [])
+    show()
+    await screen.findByText('No saved Jira mappings for this engagement.')
+    fireEvent.change(screen.getByLabelText('Mapping scope'), { target: { value: 'project' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Jira Cloud · SEC/ }))
+    expect(await screen.findByText(/needs an enabled Jira connection/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create mapping' })).not.toBeInTheDocument()
+    expect(api.jiraMetadata).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete mapping' }))
+    await screen.findByText('No saved Jira mappings for this project.')
+    expect(api.deleteTicketMapping).toHaveBeenCalledWith(mapping)
+  })
+
   it('keeps automatic creation controls unavailable to integration administrators', async () => {
     vi.mocked(api.me).mockResolvedValue({ role: 'integration_admin' } as never)
     show()
@@ -247,7 +262,8 @@ describe('JiraSettings', () => {
     expect(screen.getByLabelText('Jira project')).toBeEnabled()
   })
 
-  it('only enables a connection after the server reports a current successful test', async () => {
+  it.each(['admin', 'integration_admin'])('lets %s enable Jira after a current successful test', async (role) => {
+    vi.mocked(api.me).mockResolvedValue({ role } as never)
     vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([{ id: 'test-1', integrationId: 'jira-1', connectionRevision: 1, credentialRevision: 0, type: 'test', state: 'succeeded', checkpoint: '', counts: { pipelines: 0, runs: 0, linked: 0, unlinked: 0, errors: 0 }, errors: [], pipelines: [], jobId: '', actor: '', startedAt: null, finishedAt: null, createdAt: '', updatedAt: '' }] as never)
     vi.mocked(api.setIntegrationEnabled).mockResolvedValue({ ...integration, enabled: true, version: 2 } as never)
@@ -257,7 +273,16 @@ describe('JiraSettings', () => {
     expect(screen.getByText(/Last test: succeeded/)).toBeInTheDocument()
     fireEvent.click(enable)
     await waitFor(() => expect(api.setIntegrationEnabled).toHaveBeenCalledWith(expect.objectContaining({ id: 'jira-1', version: 1 }), true))
-    expect(await screen.findByRole('button', { name: 'Disable' })).toBeInTheDocument()
+    const disable = await screen.findByRole('button', { name: 'Disable' })
+    if (role === 'integration_admin') {
+      expect(screen.queryByRole('button', { name: 'Add Jira' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Replace credentials' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Create mapping' })).not.toBeInTheDocument()
+      vi.mocked(api.setIntegrationEnabled).mockResolvedValue({ ...integration, version: 3 } as never)
+      fireEvent.click(disable)
+      await waitFor(() => expect(api.setIntegrationEnabled).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'jira-1', version: 2 }), false))
+      expect(await screen.findByRole('button', { name: 'Enable' })).toBeInTheDocument()
+    }
   })
 
   it('clears actionable mapping state until the newly selected scope has loaded', async () => {

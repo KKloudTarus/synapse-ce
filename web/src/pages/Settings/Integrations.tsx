@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useFetch } from '../../hooks'
-import { ciHealth, endpointExample, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
+import { ciHealth, endpointExample, matchesCurrentOperationRevision, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import type {
   Integration,
@@ -360,7 +360,9 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
   const supportsDiscover = provider.capabilities.includes('discover_pipelines')
   const supportsPoll = provider.capabilities.includes('read_runs')
   const requiresCredential = provider.secretFields.length > 0
-  const successfulTest = operations.find((operation) => operation.type === 'test' && operation.state === 'succeeded')
+  const successfulTest = operations.find((operation) =>
+    operation.type === 'test' && operation.state === 'succeeded' && matchesCurrentOperationRevision(operation, integration),
+  )
   const successfulPoll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
   const enableReady = (!requiresCredential || integration.credentialConfigured) && (!supportsTest || !!successfulTest)
   const health = ciHealth(integration, operations, Date.now(), supportsPoll).label.toLowerCase()
@@ -378,7 +380,7 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
           <dl className={cn('grid gap-4 text-sm sm:grid-cols-2', supportsPoll ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
             <Stat label="Endpoint" value={integration.endpoint} />
             <Stat label="Credentials" value={requiresCredential ? (integration.credentialConfigured ? 'Configured' : 'Missing') : 'Not required'} />
-            <Stat label="Last successful test" value={supportsTest ? formatDate(successfulTest?.finishedAt) : 'Not applicable'} />
+            <Stat label="Last successful test" value={!supportsTest ? 'Not applicable' : successfulTest ? formatDate(successfulTest.finishedAt) : 'No test passed for this configuration'} />
             {supportsPoll && <Stat label="Last successful poll" value={formatDate(successfulPoll?.finishedAt)} />}
           </dl>
           {latest?.errors[0] && <ErrorState message={latest.errors[0]} />}

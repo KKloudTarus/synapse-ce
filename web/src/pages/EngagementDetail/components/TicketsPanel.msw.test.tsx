@@ -8,7 +8,7 @@ const mapping = { id: 'mapping-1', integration_id: 'jira-1', scope: 'engagement'
 let linked = false
 
 const server = setupServer(
-  http.get('/api/v1/integrations', () => HttpResponse.json([{ id: 'jira-1', provider: 'jira-cloud', name: 'Security Jira', endpoint: 'https://team.atlassian.net' }])),
+  http.get('/api/v1/integrations', () => HttpResponse.json([{ id: 'jira-1', provider: 'jira-cloud', name: 'Security Jira', enabled: true, endpoint: 'https://team.atlassian.net' }])),
   http.get('/api/v1/integration-providers', () => HttpResponse.json([{ provider: 'jira-cloud', name: 'Jira Cloud' }])),
   http.get('/api/v1/me', () => HttpResponse.json({ id: 'operator-1', role: 'admin' })),
   http.get('/api/v1/engagements/:engagementId/findings/:findingId/ticket-observations', () => HttpResponse.json({ observations: [], proposals: [], comments: [] })),

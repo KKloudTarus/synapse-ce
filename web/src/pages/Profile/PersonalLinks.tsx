@@ -107,7 +107,7 @@ export function PersonalLinks({
                 </div>
                 {!contact.verified_at && (
                   <div className="space-y-2">
-                    <button type="button" disabled={busy !== null} onClick={() => void run(contact.id, () => api.requestMyContactVerification(contact.id), 'Code sent as a Slack direct message.')} className={secondaryButton}>Send code in Slack</button>
+                    <button type="button" disabled={busy !== null} onClick={() => void run(contact.id, () => api.requestMyContactVerification(contact.id), 'Verification code queued. Check your Slack direct messages.')} className={secondaryButton}>Send code in Slack</button>
                     <form onSubmit={(e) => { e.preventDefault(); void run(contact.id, () => api.verifyMyContact(contact.id, codes[contact.id] ?? ''), 'Slack account verified.') }} className="flex flex-col gap-2 sm:flex-row">
                       <label htmlFor={`slack-code-${contact.id}`} className="sr-only">Eight-digit code for Slack {workspaceName(contact.value)}</label>
                       <input id={`slack-code-${contact.id}`} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" required value={codes[contact.id] ?? ''}

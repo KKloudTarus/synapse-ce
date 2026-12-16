@@ -3,7 +3,7 @@ import { Button, ErrorState, Spinner } from '../../../components/ui'
 import { api, type TicketMapping, type TicketPreview } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
 import { canTriage } from '../../../lib/roles'
-import { ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
+import { disabledTicketConnectionMessage, ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
 import type { Integration, IntegrationProviderDescriptor } from '../../../lib/types'
 import { TicketSetup } from '../../Settings/TicketProviderNavigation'
 import { previewDestination, TicketPreviewView } from './TicketPreviewView'
@@ -36,7 +36,7 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
       destinationLoad.current += 1
     }
   }, [engagementId, selectionKey, refresh])
-  async function prepare() { if (!mappingId || !allowed || busy || !destinationReady || findingIds.length === 0 || findingIds.length > bulkLimit) return; const current = generation.current; const selectedMapping = mappingId; const selectedFindings = [...findingIds]; setBusy(true); setError(null); setNotice(null); try { const result = await Promise.all(selectedFindings.map(async (findingId) => ({ findingId, preview: await api.previewTicket(engagementId, findingId, selectedMapping), requestKey: newIdempotencyKey() }))); if (current !== generation.current || selectedMapping !== mappingId) return; setPreviews(result); setNotice(`${result.length} ticket previews are ready. Review every ticket and submit when ready.`) } catch (cause) { if (current === generation.current) { setPreviews([]); setError(message(cause)) } } finally { if (current === generation.current) setBusy(false) } }
+  async function prepare() { if (!mappingId || !allowed || busy || !destinationReady || findingIds.length === 0 || findingIds.length > bulkLimit) return; const current = generation.current; const selectedMapping = mappingId; const selectedFindings = [...findingIds]; setBusy(true); setError(null); setNotice(null); try { const result = await Promise.all(selectedFindings.map(async (findingId) => ({ findingId, preview: await api.previewTicket(engagementId, findingId, selectedMapping), requestKey: newIdempotencyKey() }))); if (current !== generation.current || selectedMapping !== mappingId) return; setPreviews(result); setNotice(`${result.length} ticket previews are ready for review.`) } catch (cause) { if (current === generation.current) { setPreviews([]); setError(message(cause)) } } finally { if (current === generation.current) setBusy(false) } }
   async function submit() {
     if (!canSubmit) return
     const current = generation.current; const selectedMapping = mappingId
@@ -58,7 +58,7 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
   const first = previews[0]?.preview
   const confirmed = first?.provider?.trim() && first.endpoint?.trim() && previews.every(({ preview }) =>
     preview.provider === first.provider && preview.endpoint === first.endpoint && preview.digest?.trim())
-  const canSubmit = allowed && !busy && destinationReady && previews.length === findingIds.length && Boolean(confirmed)
+  const canSubmit = allowed && !busy && destinationReady && selectedDestination?.enabled && previews.length === findingIds.length && Boolean(confirmed)
   if (mappings === null && !error) return <Spinner label="Loading Ticket mappings…" />
   return <section aria-label="Bulk tickets" className="min-w-0 space-y-3 rounded-lg border border-secondary bg-primary p-4 wrap-anywhere">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -85,6 +85,7 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
         : destinations.error ? <p role="alert" className="text-sm text-error-primary">Ticket destination details are unavailable. Refresh tickets before preparing previews.</p>
         : !selectedDestination ? <p role="alert" className="text-sm text-error-primary">The selected mapping no longer resolves to a provider connection. Preparing previews is disabled.</p>
         : !first && <p className="text-sm text-secondary">Destination: {selectedDestination.provider} · {selectedDestination.connection} · {selectedDestination.endpoint}</p>}
+      {selectedDestination && !selectedDestination.enabled && <p role="alert" className="text-sm text-warning-primary">{disabledTicketConnectionMessage}</p>}
       <Button variant="secondary" disabled={!allowed || busy || !destinationReady} onClick={() => void prepare()}>Prepare previews</Button>
     </>}
     {first && <>
