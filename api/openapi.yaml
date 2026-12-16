@@ -11481,9 +11481,10 @@ components:
       type: object
       description: >
         What the run's record and custody evidence support. committed means a success was recorded or the
-        verdict is sealed; failed means a recorded failure, or an interrupted run whose approval was never
-        consumed; unresolved means the approval may have been consumed and the target probed without a
-        recorded result, so the run must not be treated as safe to repeat.
+        verdict is sealed; failed means a recorded failure that names its cause, or an interrupted run or a
+        failure with no error code whose approval was never consumed; unresolved means the approval may
+        have been consumed and the target probed without a recorded result, so the run must not be treated
+        as safe to repeat.
       required: [state, reason]
       properties:
         state: {type: string, enum: [pending, committed, failed, unresolved]}
