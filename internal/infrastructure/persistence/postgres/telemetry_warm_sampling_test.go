@@ -464,8 +464,10 @@ func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
 // run at t+1h and t+2h, or also at t+1h+1s. Event 0 turns warm at t+1h and expires at t+2h; in the first
 // schedule event 1 is dropped in that same sweep, so the batch's first loss must still count event 0 as kept.
 // The prefix cases admit only event 0 first and the full batch right before a later sweep: the survivor may
-// expire with no row of its batch left, and the first loss must still count it. Each schedule runs in its
-// own tenant, because a sweep covers every batch of its tenant.
+// expire with no row of its batch left, and the first loss must still count it. The replay cases admit the
+// full batch first and deliver it again right before a later sweep: a survivor that expired while a row of
+// its batch remained must not be stored again. Each schedule runs in its own tenant, because a sweep covers
+// every batch of its tenant.
 func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
 	if dsn == "" {
@@ -487,22 +489,30 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 		name   string
 		second time.Duration // offset of the batch's second event, the one the sweep drops
 		sweeps []time.Duration
-		// fullBefore, when set, ingests only event 0 at the start and the full batch right before the
-		// sweep at this offset. wantStored is the number of events a hunt sees after that ingest.
+		// fullBefore, when set, ingests the full batch right before the sweep at this offset. wantStored is
+		// the number of events a hunt sees after that ingest.
 		fullBefore time.Duration
 		wantStored int
+		// replay makes the first ingest the full batch too, so the later ingest replays it. Without it the
+		// first ingest holds only event 0.
+		replay bool
 	}{
-		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}, 0, 0},
-		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}, 0, 0},
+		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}, 0, 0, false},
+		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}, 0, 0, false},
 		// The survivor turns warm at t+90m. Its neighbour at t+61m turns warm, and is dropped, at t+121m.
-		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 0, 0},
+		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 0, 0, false},
 		// The extra sweep at t+120m expires the survivor before any loss exists for the batch.
-		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 0, 0},
+		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 0, 0, false},
 		// Control: the longer prefix arrives while the survivor is still stored.
-		{"longer prefix before the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 2},
+		{"longer prefix before the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 2, false},
 		// The survivor expires at t+120m with no row of its batch left. The redelivered event 0 is refused,
 		// so only event 1 is stored.
-		{"longer prefix after the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1},
+		{"longer prefix after the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1, false},
+		// Control: the full batch is replayed while both events are still stored.
+		{"full batch replayed before the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 2, true},
+		// The survivor expires at t+120m and event 1 holds its count. The replayed event 0 is refused, so
+		// only event 1 is stored.
+		{"full batch replayed after the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dropped := t0.Add(tc.second)
@@ -527,7 +537,7 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
 				Events: []detection.Event{event(t0, 1), event(dropped, 2)}}
 			first := batch
-			if tc.fullBefore > 0 {
+			if tc.fullBefore > 0 && !tc.replay {
 				first.Events = batch.Events[:1]
 			}
 			if err := repo.Ingest(tctx, first); err != nil {

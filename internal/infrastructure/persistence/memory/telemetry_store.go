@@ -28,15 +28,16 @@ type TelemetryStore struct {
 	// the Postgres Sampled loss's dropped_idx column.
 	thinned map[shared.ID]map[string]struct{}
 
-	// expired keeps, per tenant and batch, what the sweep removed from a batch that had no Sampled loss and
-	// no row left to carry its survivors. It is the twin of the Postgres telemetry_expired_survivors table.
+	// expired keeps, per tenant and batch, what the sweep removed from a batch that had no Sampled loss when
+	// its warm survivors expired. It is the twin of the Postgres telemetry_expired_survivors table.
 	expired map[shared.ID]map[telemetryBatchKey]*expiredBatch
 }
 
-// expiredBatch is a batch whose every stored row expired before the batch had a Sampled loss. carried is
-// the count of its warm survivors that the batch's first loss still owes, idx the indexes that expired, and
-// at the sweep that last wrote the record. A later delivery that extends the accepted prefix refuses those
-// indexes and the batch's first loss adds carried, so the totals match a schedule with no expiry between.
+// expiredBatch is a batch whose warm survivors expired before the batch had a Sampled loss. carried is the
+// count the batch's first loss still owes when no row of the batch was left to hold it (zero when a
+// remaining row holds it), idx the indexes that expired, and at the sweep that last wrote the record.
+// Ingest refuses those indexes on a later delivery, whether a longer prefix or a replay of the whole batch,
+// and the batch's first loss adds carried, so the totals match a schedule with no expiry between.
 type expiredBatch struct {
 	carried int
 	idx     map[int]struct{}
@@ -307,9 +308,11 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 // loss. A batch's events can sit on both sides of the warm window: one survivor can expire before the
 // sweep that drops its neighbour records the batch's first loss. The count moves to the batch's oldest
 // remaining row, which passes it on again if it expires first, so the first loss counts every survivor
-// whatever the sweep schedule. A batch with no remaining row keeps the count, and the indexes that
-// expired, in an expiredBatch: a later delivery can extend the accepted prefix, and the sweep that drops
-// one of the new events then records the batch's first loss. One pass over the tenant's rows: O(rows).
+// whatever the sweep schedule. A batch with no remaining row keeps the count in an expiredBatch: a later
+// delivery can extend the accepted prefix, and the sweep that drops one of the new events then records the
+// batch's first loss. Either way the expiredBatch lists the indexes that expired, so neither a longer
+// prefix nor a replay of the whole batch stores an expired event again. One pass over the tenant's rows:
+// O(rows).
 func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int, expiringIdx map[telemetryBatchKey][]int, now time.Time) {
 	pending := map[telemetryBatchKey]int{}
 	for key, n := range expiringKept {
@@ -334,7 +337,10 @@ func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept ma
 	}
 	for key, n := range pending {
 		if i, ok := heir[key]; ok {
+			// The remaining row holds the count; the record still lists the indexes that expired, so a
+			// replay of the whole batch cannot store them again.
 			rows[i].carried += n
+			s.recordExpiredBatch(tenant, key, 0, expiringIdx[key], now)
 			continue
 		}
 		s.recordExpiredBatch(tenant, key, n, expiringIdx[key], now)
@@ -370,7 +376,7 @@ func (s *TelemetryStore) takeExpiredCarry(tenant shared.ID, key telemetryBatchKe
 	return n
 }
 
-// expiredIndex reports whether idx of the batch expired with no row of the batch left.
+// expiredIndex reports whether idx of the batch is listed as expired in the batch's expiredBatch.
 func (s *TelemetryStore) expiredIndex(tenant shared.ID, key telemetryBatchKey, idx int) bool {
 	e := s.expired[tenant][key]
 	if e == nil {

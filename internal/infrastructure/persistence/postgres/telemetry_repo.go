@@ -52,8 +52,9 @@ const (
 // batch's Sampled loss lists the indexes the sweep deleted in dropped_idx, and an event with one of those
 // indexes is not inserted again. Any other index is stored: the service can admit a prefix of a batch and a
 // later delivery a longer prefix, so an index the store never held is new, not thinned. An index the
-// primary key already holds is a no-op. An index that expired after every row of its batch was gone is
-// listed in telemetry_expired_survivors and refused too, so a longer prefix cannot bring it back.
+// primary key already holds is a no-op. An index whose warm survivor expired before the batch's first loss
+// is listed in telemetry_expired_survivors and refused too, so neither a longer prefix nor a replay of the
+// whole batch can bring it back.
 const ingestTelemetryEventSQL = `
 INSERT INTO telemetry_events
   (tenant_id, host_id, asset_id, agent_id, class, seq, idx, sample_rate, event, observed_at, tier)
@@ -424,10 +425,12 @@ SELECT count(*) FROM dropped`
 // before the sweep that drops its neighbour records the batch's first loss; without the carry that loss
 // would miss it, and the totals would depend on the sweep schedule. already_warm in warmDownsampleSQL
 // adds the carried counts of every row of a thinned batch, the rows dropped in that statement included,
-// since every CTE reads the same snapshot. A batch with no remaining row keeps the count, and the indexes
-// that expire, in telemetry_expired_survivors: a later delivery can extend the accepted prefix, and the
-// sweep that drops one of the new events records the first loss with it. The expiring and heir lookups
-// use the primary key (tenant, host, class, seq, idx). $1 = warmCut, $2 = tenant, $3 = the sweep time.
+// since every CTE reads the same snapshot. A batch with no remaining row keeps the count in
+// telemetry_expired_survivors: a later delivery can extend the accepted prefix, and the sweep that drops one
+// of the new events records the first loss with it. Either way the record lists the indexes that expire, so
+// neither a longer prefix nor a replay of the whole batch stores an expired event again; when a remaining
+// row holds the count the record carries zero. The expiring and heir lookups use the primary key (tenant,
+// host, class, seq, idx). $1 = warmCut, $2 = tenant, $3 = the sweep time.
 const telemetryCarrySQL = `
 WITH expiring AS (
     SELECT host_id, class, seq,
@@ -461,9 +464,10 @@ carried AS (
     RETURNING 1
 )
 INSERT INTO telemetry_expired_survivors (tenant_id, host_id, class, seq, carried_kept, expired_idx, recorded_at)
-SELECT $2::text, p.host_id, p.class, p.seq, p.kept_count::int, p.expired_idx, $3::timestamptz
+SELECT $2::text, p.host_id, p.class, p.seq,
+       CASE WHEN h.idx IS NULL THEN p.kept_count ELSE 0 END::int, p.expired_idx, $3::timestamptz
 FROM pending p
-WHERE NOT EXISTS (SELECT 1 FROM heir h WHERE h.host_id = p.host_id AND h.class = p.class AND h.seq = p.seq)
+LEFT JOIN heir h ON h.host_id = p.host_id AND h.class = p.class AND h.seq = p.seq
 ON CONFLICT (tenant_id, host_id, class, seq) DO UPDATE SET
     carried_kept = telemetry_expired_survivors.carried_kept + EXCLUDED.carried_kept,
     expired_idx  = telemetry_expired_survivors.expired_idx || EXCLUDED.expired_idx,
