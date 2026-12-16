@@ -462,6 +462,61 @@ func TestRepositoryScanJobReadFailureKeepsDeliveryRetryable(t *testing.T) {
 	}
 }
 
+// TestRepositoryScanCompletionRollsBackATerminalWriteWithItsAcknowledgement runs the
+// repository path on the corrected completion. The terminal Save reaches the job store
+// and the transaction then fails before commit, at the attempt limit. The stored job
+// and the fenced acknowledgement roll back together, so the job stays running and the
+// delivery stays queued; once storage recovers, one delivery commits both.
+func TestRepositoryScanCompletionRollsBackATerminalWriteWithItsAcknowledgement(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		deferred  bool
+		readFails bool
+	}{
+		{name: "ordinary delivery"},
+		{name: "ordinary delivery, read-back unavailable", readFails: true},
+		{name: "deferred delivery", deferred: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepositoryScanFixture(t)
+			job := f.start(t)
+			if got := f.deliver(t, job.ID, delivery{interrupt: true, deferred: tc.deferred}); got.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s, want running", got.Status)
+			}
+			f.maxAttempts = 1
+			store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, afterWrite: true, readFails: tc.readFails}
+			f.svc.jobs = store
+
+			kept := f.deliver(t, job.ID, delivery{deferred: tc.deferred})
+			if !store.refusedAll() {
+				t.Fatal("the redelivery never attempted the terminal write")
+			}
+			if kept.Status != ports.ScanRunning || kept.FinishedAt != nil {
+				t.Fatalf("job after the rolled-back terminal write = %s (%q), want running with no terminal record", kept.Status, kept.Error)
+			}
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Done != 0 || stats.Failed != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+				t.Fatalf("queue after the rolled-back terminal write = %+v, want the delivery queued and not acknowledged", stats)
+			}
+
+			done := f.deliver(t, job.ID, delivery{deferred: tc.deferred})
+			if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.Error != "" {
+				t.Fatalf("job after storage recovered = %s (%q), want succeeded", done.Status, done.Error)
+			}
+			stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
+				t.Fatalf("queue after storage recovered = %+v, want one done delivery", stats)
+			}
+		})
+	}
+}
+
 // TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures: a claimed deferred
 // delivery whose job read fails is retryable and keeps the cause, while a changed
 // identity or an unknown state stays a validation failure that is not retried.
