@@ -112,6 +112,17 @@ reported as `unrendered_charts`; a Kustomize overlay that was not rendered is re
 what to enable, and the raw manifests behind them are still scanned, so the findings that
 were available remain. Execution completing never implies that every input was assessed.
 
+The stored result names each unprocessed chart and overlay in `iac_unprocessed_inputs`: its
+directory relative to the scan root, its kind (`helm_chart` or `kustomization`), the reason
+recorded when the scan ran, and `scope: image_filesystem` for an input found inside a
+container image. The list holds at most 200 entries; the engine counts stay the exact totals.
+The scan panel in the console and the CLI's human report show the same list; when the list
+reaches its cap, both label the count as a lower bound. The console shows the names beside a
+scan job only when the stored result carries that job's `scan_id`, so a cached result from an
+older run is never paired with a newer job's counts. Installing or removing a renderer later
+does not rewrite a stored result, so reopening it shows the coverage of the run that produced
+it. Run a new scan to evaluate those inputs as rendered.
+
 Workspace and materialized image-rootfs coverage are merged conservatively: a successful
 pass cannot erase the other's gap. Indexed Kustomizations unreachable from every render
 root, including cyclic components, remain unassessed and retain their raw resource findings.

@@ -1064,6 +1064,15 @@ export interface EngineOutcome {
   counts: Record<string, number>
 }
 
+/** A Helm chart or Kustomize overlay the scan's renderer did not process, recorded at scan time. */
+export interface IaCUnprocessedInput {
+  path: string
+  kind: 'helm_chart' | 'kustomization' | string
+  reason: string
+  /** Empty for the scanned workspace; `image_filesystem` for an input inside a container image. */
+  scope: string
+}
+
 export interface EngineCoverage {
   status: EngineCoverageStatus
   required: number
@@ -1210,6 +1219,9 @@ export interface ScanResult {
   includesPreviousResults?: boolean
   engineOutcomes?: EngineOutcome[]
   engineCoverage?: EngineCoverage
+  iacUnprocessedInputs?: IaCUnprocessedInput[]
+  /** Sealed evidence link of the run that produced this result; an async scan seals under its job ID. */
+  scanId?: string
   languages: DetectedLanguage[]
   components: Component[]
   dependencies: Dependency[]

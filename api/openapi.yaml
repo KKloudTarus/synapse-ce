@@ -12860,6 +12860,28 @@ components:
           items: {$ref: "#/components/schemas/EngineOutcome"}
         engine_coverage:
           $ref: "#/components/schemas/EngineCoverage"
+        iac_unprocessed_inputs:
+          type: array
+          maxItems: 200
+          description: >-
+            Helm charts and Kustomize overlays the scan's renderer did not process, with the reason recorded
+            when the scan ran. Absent when every rendered input was processed. Installing or removing a
+            renderer later does not change a stored result. The iac engine outcome counts stay the exact
+            totals when this list reaches its cap.
+          items:
+            type: object
+            required: [path, kind, reason]
+            properties:
+              path: {type: string, description: Directory relative to the scan root; "." is the root itself.}
+              kind: {type: string, enum: [helm_chart, kustomization]}
+              reason: {type: string}
+              scope: {type: string, enum: [image_filesystem], description: Present only for an input found in a container image's root filesystem.}
+        scan_id:
+          type: string
+          description: >-
+            Sealed evidence link of the run that produced this result. An async scan seals under its job ID,
+            so a client can tell whether a cached result belongs to the job it shows. Absent when no evidence
+            vault is configured.
         languages:
           type: array
           items: {type: object}
