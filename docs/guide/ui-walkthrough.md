@@ -494,6 +494,8 @@ review the append-only audit history. Check the time, actor, action, target
 and details of a change. **Re-verify** checks the integrity of the chain
 and identifies any unchained entries.
 
+The gray bars in the screenshots cover audit identifiers and record details.
+
 === "Desktop"
 
     ![Audit history and chain verification at desktop width](assets/ui/desktop_settings.webp)
@@ -549,6 +551,10 @@ Start here to see which services are available and how existing connections
 are doing. **Not configured** means the tenant has no saved destination.
 **Off** refers to a deployment setting. An enabled connection still needs a
 successful operation or delivery before you can confirm its health.
+
+**Unknown** in these screenshots means the API has no current observation
+of the worker. Use **Refresh** to check again. A saved connection can still
+appear here when its test action is unavailable.
 
 1. Open **Manage CI/CD** or **Manage documentation** for the corresponding [Connections](#connections). Use **Manage connectors** in **Source control** for [Repository access](#repository-access).
 2. Under **Ticketing**, open **Ticket connections** for credentials or **Manage tickets** for mappings. Use [Jira](#jira) for Jira-specific settings. Under **Messaging**, use **Manage channels** or **Message templates**. **Manage SIEM streams** opens [SIEM](#siem).
@@ -717,7 +723,7 @@ The API and worker need the same PostgreSQL database and vault key. Check
 2. Check the data class and channel state. **Paused** stops sending. Investigate the reason before **Resume**. Only a tenant administrator can change a destination or raise its data class.
 3. In **Routing rules**, choose **Add rule**, select an event and review any **Additional events**. Check the channel, people, scope and cadence in **Rule summary**. Confirm with **Add rule** for a new rule or **Save rule** for an edit. Hourly and daily digest windows use UTC.
 4. In **Personal delivery**, review tenant defaults and **Engagement leads**. Each person manages their own preferences in [Inbox](#inbox).
-5. **Test** queues a real delivery to the selected channel. Use it only with an approved receiver. Open **Delivery history** to inspect attempts and results. If an expected event has no delivery, check **Quarantine** and the [recovery guide](notification-operations.md).
+5. **Test** queues a real delivery to the selected channel. Use it only with an approved receiver. If worker readiness is unconfirmed, as shown below, open **Delivery history** and refresh the status before trying again. Check attempts and results there. If an expected event has no delivery, check **Quarantine** and the [recovery guide](notification-operations.md).
 
 === "Desktop"
 
