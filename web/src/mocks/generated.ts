@@ -13461,6 +13461,21 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "coverage": {},
     "run": {}
   },
+  "POST /api/v1/engagements/{id}/evidence": {
+    "Content": "ZGVtbw==",
+    "CreatedAt": "2026-10-03T09:00:00Z",
+    "CreatedBy": "demo",
+    "EngagementID": "demo",
+    "FindingID": "demo",
+    "Hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "HashScheme": 2,
+    "ID": "ID-001",
+    "Imported": true,
+    "Kind": "demo",
+    "PreviousHash": "demo",
+    "SealedFindingID": "demo",
+    "StorageRef": "demo"
+  },
   "POST /api/v1/engagements/{id}/exploitation/rehearsals": {
     "chain_id": "chain-001",
     "simulated": true,
