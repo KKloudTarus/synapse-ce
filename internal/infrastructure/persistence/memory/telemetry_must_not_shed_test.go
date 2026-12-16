@@ -134,3 +134,38 @@ func TestTelemetryWarmDownsampleKeepsMustNotShedClasses(t *testing.T) {
 		t.Errorf("expiry sweep expired %d rows, want all 13 survivors", rep.Expired)
 	}
 }
+
+// TestTelemetryCarrySkipsMustNotShedClasses: a protected class never records a Sampled loss, so an expiring
+// warm survivor of a protected batch leaves no carried count on the batch's remaining row. A sheddable
+// batch with the same timing carries its survivor, and its first loss later counts it.
+func TestTelemetryCarrySkipsMustNotShedClasses(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	store := NewTelemetryStore(time.Hour, 2*time.Hour)
+	tenant := shared.ID("tenant-mns-carry")
+	ctx := shared.WithTenant(context.Background(), tenant)
+	for seq, c := range []detection.Class{detection.ClassPrivilege, detection.ClassProcess} {
+		events := []detection.Event{classEvent(c, t0), classEvent(c, t0.Add(61*time.Minute))}
+		if err := store.Ingest(ctx, ports.TelemetryBatch{TenantID: tenant, HostID: "host-1", AssetID: "asset-1",
+			AgentID: "agent:1", Class: c, Sequence: uint64(seq + 1), SampleRate: 1, Events: events}); err != nil {
+			t.Fatalf("ingest %s: %v", c, err)
+		}
+	}
+	// The first event of each batch turns warm at t+90m and expires at t+120m, while the second is hot.
+	for _, d := range []time.Duration{90 * time.Minute, 120 * time.Minute} {
+		if _, err := store.RetentionSweep(ctx, t0.Add(d)); err != nil {
+			t.Fatalf("sweep at t+%s: %v", d, err)
+		}
+	}
+	carried := map[detection.Class]int{}
+	store.mu.Lock()
+	for _, r := range store.rows[tenant] {
+		carried[r.class] += r.carried
+	}
+	store.mu.Unlock()
+	if carried[detection.ClassPrivilege] != 0 {
+		t.Errorf("protected batch carries %d survivors, want 0", carried[detection.ClassPrivilege])
+	}
+	if carried[detection.ClassProcess] != 1 {
+		t.Errorf("sheddable batch carries %d survivors, want 1", carried[detection.ClassProcess])
+	}
+}

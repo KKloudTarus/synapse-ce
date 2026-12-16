@@ -431,15 +431,16 @@ SELECT count(*) FROM dropped`
 // telemetry_expired_survivors: a later delivery can extend the accepted prefix, and the sweep that drops one
 // of the new events records the first loss with it. Either way the record lists the indexes that expire, so
 // neither a longer prefix nor a replay of the whole batch stores an expired event again; when a remaining
-// row holds the count the record carries zero. The expiring and heir lookups use the primary key (tenant,
-// host, class, seq, idx). $1 = warmCut, $2 = tenant, $3 = the sweep time.
+// row holds the count the record carries zero. Classes telemetry.MustNotShed protects never record a
+// Sampled loss, so they are not carried. The expiring and heir lookups use the primary key (tenant, host,
+// class, seq, idx). $1 = warmCut, $2 = tenant, $3 = the sweep time, $4 = the never-shed classes.
 const telemetryCarrySQL = `
 WITH expiring AS (
     SELECT host_id, class, seq,
            count(*) FILTER (WHERE tier = 'warm') + COALESCE(sum(carried_kept), 0) AS kept_count,
            array_agg(idx ORDER BY idx) AS expired_idx
     FROM telemetry_events
-    WHERE tenant_id = $2 AND observed_at <= $1
+    WHERE tenant_id = $2 AND observed_at <= $1 AND NOT (class = ANY($4::text[]))
     GROUP BY host_id, class, seq
 ),
 pending AS (
@@ -508,7 +509,7 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		}
 		// Keep the count of expiring survivors whose batch has no Sampled loss yet. This runs after the
 		// down-sample, so a batch whose first loss was recorded above is not carried.
-		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String(), now.UTC()); err != nil {
+		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String(), now.UTC(), protected); err != nil {
 			return fmt.Errorf("carry expiring survivors: %w", err)
 		}
 		// Expire past-warm rows last. The statements above touch only rows newer than warmCut, apart from

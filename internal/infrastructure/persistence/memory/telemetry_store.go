@@ -315,12 +315,12 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 // whatever the sweep schedule. A batch with no remaining row keeps the count in an expiredBatch: a later
 // delivery can extend the accepted prefix, and the sweep that drops one of the new events then records the
 // batch's first loss. Either way the expiredBatch lists the indexes that expired, so neither a longer
-// prefix nor a replay of the whole batch stores an expired event again. One pass over the tenant's rows:
-// O(rows).
+// prefix nor a replay of the whole batch stores an expired event again. Classes telemetry.MustNotShed
+// protects never record a Sampled loss, so they are not carried. One pass over the tenant's rows: O(rows).
 func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int, expiringIdx map[telemetryBatchKey][]int, now time.Time) {
 	pending := map[telemetryBatchKey]int{}
 	for key, n := range expiringKept {
-		if n > 0 && !s.hasSampledLoss(tenant, key) {
+		if n > 0 && !telemetry.MustNotShed(key.class) && !s.hasSampledLoss(tenant, key) {
 			pending[key] = n
 		}
 	}
