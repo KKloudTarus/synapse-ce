@@ -210,7 +210,9 @@ func TestRepositoryScanResumeRefusesUnprovenSealedRun(t *testing.T) {
 		// result reference sits outside the hashes; the status cases recompute
 		// them and keep a partial header, the outcome a non-succeeded lane implies.
 		{name: "primary lane result of another run", reason: "result reference differs", change: func(t *testing.T, f repositoryScanFixture) {
-			f.runs.run = func(run *scanrun.ScanRun) { setPrimaryLane(t, run, func(lane *scanrun.Lane) { lane.ResultRef = "scan-result/other" }) }
+			f.runs.run = func(run *scanrun.ScanRun) {
+				setPrimaryLane(t, run, func(lane *scanrun.Lane) { lane.ResultRef = "scan-result/other" })
+			}
 		}},
 		{name: "failed primary lane under a partial header", reason: "lane terminal status differs", change: func(t *testing.T, f repositoryScanFixture) {
 			f.runs.run = func(run *scanrun.ScanRun) {
