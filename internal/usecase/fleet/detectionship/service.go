@@ -44,9 +44,16 @@ func initialState() ports.DetectionDeliveryState {
 	return ports.DetectionDeliveryState{Version: ports.DetectionDeliveryStateVersion, NextSequence: 1}
 }
 
+// ReceiptReader resolves the producer's source IDs against acknowledged raw batches.
+type ReceiptReader interface {
+	ResolveDetectionSources(ctx context.Context, agentID, assetID shared.ID, sources []detection.EventSource) ([]fleetagent.TelemetryReference, error)
+}
+
 // Config binds one shipper to an enrolled agent and one engagement.
 type Config struct {
 	AgentID      shared.ID
+	AssetID      shared.ID
+	Receipts     ReceiptReader
 	EngagementID shared.ID
 	Token        string
 	KeyValidity  time.Duration
@@ -62,6 +69,9 @@ type Config struct {
 func normalizeConfig(cfg Config) (Config, error) {
 	if cfg.AgentID.IsZero() || cfg.EngagementID.IsZero() || cfg.Token == "" {
 		return Config{}, fmt.Errorf("%w: detection shipper requires agent, engagement and credential", shared.ErrValidation)
+	}
+	if cfg.Receipts != nil && cfg.AssetID.IsZero() {
+		return Config{}, fmt.Errorf("%w: receipt resolution needs an enrolled asset", shared.ErrValidation)
 	}
 	if cfg.KeyValidity == 0 {
 		cfg.KeyValidity = defaultKeyValidity
@@ -100,7 +110,7 @@ func normalizeConfig(cfg Config) (Config, error) {
 
 // Service drains one durable detection lane.
 type Service struct {
-	spool     ports.TelemetrySpool
+	spool     ports.DetectionSpool
 	transport ports.DetectionTransport
 	store     ports.DetectionStateStore
 	cfg       Config
@@ -108,7 +118,7 @@ type Service struct {
 }
 
 // NewService loads and validates durable state before any key registration or network delivery.
-func NewService(spool ports.TelemetrySpool, transport ports.DetectionTransport, store ports.DetectionStateStore, cfg Config) (*Service, error) {
+func NewService(spool ports.DetectionSpool, transport ports.DetectionTransport, store ports.DetectionStateStore, cfg Config) (*Service, error) {
 	if spool == nil || transport == nil || store == nil {
 		return nil, fmt.Errorf("%w: detection shipper is missing a dependency", shared.ErrValidation)
 	}
@@ -145,10 +155,10 @@ func (s *Service) Run(ctx context.Context) error {
 	var attempt uint
 	var rotatedSequence uint64
 	for {
-		delivered, err := s.DeliverOnce(ctx)
+		outcome, err := s.deliverOnce(ctx)
 		if err == nil {
 			attempt, rotatedSequence = 0, 0
-			if delivered {
+			if outcome != idle {
 				continue
 			}
 			if err := wait(ctx, s.cfg.IdleInterval); err != nil {
@@ -157,6 +167,9 @@ func (s *Service) Run(ctx context.Context) error {
 			continue
 		}
 		if errors.Is(err, ErrSigningKeyRejected) {
+			if s.state.Pending != nil && s.state.Pending.Manifest != nil {
+				return fmt.Errorf("retaining already signed detection batch: %w", err)
+			}
 			sequence := s.state.NextSequence
 			if rotatedSequence == sequence {
 				return fmt.Errorf("detection batch sequence %d rejected after key rotation: %w", sequence, err)
@@ -165,6 +178,12 @@ func (s *Service) Run(ctx context.Context) error {
 				return err
 			}
 			rotatedSequence, attempt = sequence, 0
+			continue
+		}
+		if errors.Is(err, ports.ErrDetectionPending) {
+			if err := wait(ctx, s.cfg.IdleInterval); err != nil {
+				return err
+			}
 			continue
 		}
 		retry, delay := s.cfg.Retry(err, attempt)
@@ -178,37 +197,82 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-// DeliverOnce sends at most one batch. delivered=false,nil means the P1 lane is empty.
+type deliveryOutcome uint8
+
+const (
+	idle deliveryOutcome = iota
+	retained
+	delivered
+)
+
+// DeliverOnce reports only confirmed deliveries. An empty lane or a locally retained
+// unresolved record reports false without counting a delivery.
 func (s *Service) DeliverOnce(ctx context.Context) (bool, error) {
+	outcome, err := s.deliverOnce(ctx)
+	return outcome == delivered && err == nil, err
+}
+
+func (s *Service) deliverOnce(ctx context.Context) (deliveryOutcome, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return idle, err
 	}
 	if s.state.Pending != nil {
 		if s.state.Pending.EngagementID != s.cfg.EngagementID {
-			return false, fmt.Errorf("%w: pending detection batch belongs to engagement %s, not %s",
+			return idle, fmt.Errorf("%w: pending detection batch belongs to engagement %s, not %s",
 				shared.ErrForbidden, s.state.Pending.EngagementID, s.cfg.EngagementID)
 		}
 		acked, err := s.pendingAlreadyACKed(ctx)
 		if err != nil {
-			return false, err
+			return idle, err
 		}
 		if acked {
-			return true, s.completePendingState()
+			outcome := delivered
+			if s.state.Pending.Manifest == nil && s.cfg.Receipts != nil {
+				outcome = retained
+			}
+			return outcome, s.completePendingState()
 		}
 	}
-	if err := s.ensureKey(ctx); err != nil {
-		return false, err
+	if s.state.Pending == nil || s.state.Pending.Manifest == nil {
+		if err := s.ensureKey(ctx); err != nil {
+			return idle, err
+		}
 	}
 	records, err := s.recordsForBatch(ctx)
 	if err != nil || len(records) == 0 {
-		return false, err
+		return idle, err
+	}
+	if records[0].SchemaVersion == 1 && s.cfg.Receipts != nil {
+		records, err = s.resolveOrdinary(ctx, records)
+		if err != nil {
+			return idle, err
+		}
+		if len(records) == 0 {
+			return retained, nil
+		}
 	}
 	items, refs, itemsV2, refsV2, version, err := s.decodeRecords(records)
 	if err != nil {
-		return false, err
+		return idle, err
 	}
-	if s.state.Pending == nil {
+	var signed *fleetagent.AgentBatchV2
+	if version == 2 {
+		batch := fleetagent.AgentBatchV2{Context: "synapse-agent-detection-batch:v3", Version: 3, AgentID: s.cfg.AgentID, EngagementID: s.cfg.EngagementID,
+			Sequence: s.state.NextSequence, KeyID: s.state.Key.Key.KeyID, Detections: refsV2}
+		batch.Signature = fleetagent.SignBatchV2(s.state.Key.PrivateKey, batch)
+		if err := batch.Validate(); err != nil {
+			return idle, err
+		}
+		signed = &batch
+	}
+	if s.state.Pending != nil && s.state.Pending.Manifest != nil {
+		if signed == nil || s.state.Pending.Manifest.Signature != signed.Signature {
+			return idle, fmt.Errorf("%w: delivery changed after signing", ErrDeliveryState)
+		}
+		signed = s.state.Pending.Manifest
+	} else if s.state.Pending == nil || signed != nil {
 		pending := &ports.DetectionPendingBatch{EngagementID: s.cfg.EngagementID,
+			Manifest: signed,
 			Sequence: s.state.NextSequence, Epoch: records[0].Position.Epoch,
 			Through: records[len(records)-1].Position.Sequence, EventIDs: make([]shared.ID, len(records))}
 		for i := range records {
@@ -217,45 +281,39 @@ func (s *Service) DeliverOnce(ctx context.Context) (bool, error) {
 		next := s.state
 		next.Pending = pending
 		if err := s.persist(next); err != nil {
-			return false, fmt.Errorf("persist pending detection batch: %w", err)
+			return idle, fmt.Errorf("persist pending detection batch: %w", err)
 		}
 	}
 	var sendErr error
 	if version == 2 {
 		transport, ok := s.transport.(ports.DetectionTransportV2)
 		if !ok {
-			return false, fmt.Errorf("%w: attributed detection transport does not support v2", shared.ErrValidation)
+			return idle, fmt.Errorf("%w: attributed detection transport does not support v2", shared.ErrValidation)
 		}
-		batch := fleetagent.AgentBatchV2{Context: "synapse-agent-detection-batch:v3", Version: 3, AgentID: s.cfg.AgentID, EngagementID: s.state.Pending.EngagementID,
-			Sequence: s.state.Pending.Sequence, KeyID: s.state.Key.Key.KeyID, Detections: refsV2}
-		batch.Signature = fleetagent.SignBatchV2(s.state.Key.PrivateKey, batch)
-		if err := batch.Validate(); err != nil {
-			return false, err
-		}
-		sendErr = transport.SendDetectionBatchV2(ctx, s.cfg.Token, batch, itemsV2)
+		sendErr = transport.SendDetectionBatchV2(ctx, s.cfg.Token, *signed, itemsV2)
 	} else {
 		batch := fleetagent.AgentBatch{AgentID: s.cfg.AgentID, EngagementID: s.state.Pending.EngagementID,
 			Sequence: s.state.Pending.Sequence, KeyID: s.state.Key.Key.KeyID, Detections: refs}
 		batch.Signature = fleetagent.SignBatch(s.state.Key.PrivateKey, batch)
 		if err := batch.Validate(); err != nil {
-			return false, err
+			return idle, err
 		}
 		sendErr = s.transport.SendDetectionBatch(ctx, s.cfg.Token, batch, items)
 	}
 	if sendErr != nil {
 		if errors.Is(sendErr, ports.ErrDetectionSigningKeyRejected) {
-			return false, fmt.Errorf("%w: %v", ErrSigningKeyRejected, sendErr)
+			return idle, fmt.Errorf("%w: %v", ErrSigningKeyRejected, sendErr)
 		}
-		return false, fmt.Errorf("send detection batch: %w", sendErr)
+		return idle, fmt.Errorf("send detection batch: %w", sendErr)
 	}
 	if _, err := s.spool.Ack(ctx, ports.SpoolACK{Priority: fleetagent.PriorityP1,
 		Epoch: s.state.Pending.Epoch, Through: s.state.Pending.Through}); err != nil {
-		return false, fmt.Errorf("ack delivered detection WAL: %w", err)
+		return idle, fmt.Errorf("ack delivered detection WAL: %w", err)
 	}
 	if err := s.completePendingState(); err != nil {
-		return false, err
+		return idle, err
 	}
-	return true, nil
+	return delivered, nil
 }
 
 func (s *Service) ensureKey(ctx context.Context) error {
@@ -362,13 +420,17 @@ func (s *Service) decodeRecords(records []ports.SpoolRecord) ([]fleetagent.Detec
 			if err != nil {
 				return nil, nil, nil, nil, 0, err
 			}
+			attribution, err := json.Marshal(ref)
+			if err != nil {
+				return nil, nil, nil, nil, 0, err
+			}
 			if previous, duplicate := seen[record.EventID]; duplicate {
-				if previous != ref.ContentSHA256 {
+				if previous != string(attribution) {
 					return nil, nil, nil, nil, 0, fmt.Errorf("%w: repeated detection id %s has different content", ErrDeliveryState, record.EventID)
 				}
 				continue
 			}
-			seen[record.EventID] = ref.ContentSHA256
+			seen[record.EventID] = string(attribution)
 			itemsV2, refsV2 = append(itemsV2, item), append(refsV2, ref)
 			continue
 		}

@@ -239,6 +239,9 @@ func (r AIEvaluationReport) Validate() error {
 		if result.GateExempt || result.Critique.GateExempt {
 			return fmt.Errorf("AI evaluation report case %q is not shadow-only", caseID)
 		}
+		if err := validateCitationResult(result); err != nil {
+			return err
+		}
 		if !result.Covered {
 			if result.ConsensusFalsePositive || result.WouldGateExempt || strings.TrimSpace(result.Critique.DedupKey) != "" ||
 				result.Critique.Verdict != "" || result.Critique.Driver != "" || result.Critique.Confidence != 0 ||
@@ -286,6 +289,9 @@ func (r AIEvaluationReport) Validate() error {
 	}
 	if want := evaluationRobustness(r.Results); !reflect.DeepEqual(r.Robustness, want) {
 		return fmt.Errorf("AI evaluation report robustness evidence does not match its results")
+	}
+	if want := evaluationCitationMetrics(r.Results); !reflect.DeepEqual(r.Citations, want) {
+		return fmt.Errorf("AI evaluation report citation metrics do not match its results")
 	}
 	if want := evaluationRunID(r); r.RunID != want {
 		return fmt.Errorf("AI evaluation report run id does not match its canonical content")

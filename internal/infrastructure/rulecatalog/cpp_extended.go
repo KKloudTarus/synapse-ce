@@ -127,7 +127,7 @@ func cppExtendedRules() []rule.Rule {
 		}
 		owaspSlice := []string{}
 		if s.family == "security" {
-			owaspSlice = []string{"A03:2021"}
+			owaspSlice = publishedOWASP2021(s.cwe, "A03:2021")
 		}
 		rules = append(rules, rule.Rule{
 			Key: rule.Key("cpp:" + s.key), Name: s.name, Language: "C++", Type: s.type_, Qualities: []rule.Quality{s.quality}, DefaultSeverity: s.severity,

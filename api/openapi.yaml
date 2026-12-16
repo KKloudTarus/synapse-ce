@@ -46,6 +46,8 @@ tags:
   - name: assessment-comparisons
     description: Immutable ancestry-aware Snapshot comparisons and append-only match review
   - name: findings
+  - name: evidence
+    description: Hash-chained, append-only engagement evidence
   - name: ticketing
     description: Manual links and governed Jira Cloud or Data Center creation
   - name: document-publishing
@@ -97,6 +99,64 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/FindingCommentInput'}}}
       responses:
         '201': {description: Comment created, content: {application/json: {schema: {$ref: '#/components/schemas/FindingComment'}}}}
+  /api/v1/engagements/{id}/evidence:
+    parameters:
+    - $ref: '#/components/parameters/EngagementId'
+    post:
+      tags: [evidence]
+      operationId: captureEvidence
+      summary: Capture a manual artifact into the engagement evidence chain
+      description: >-
+        Operate permission. Stores the bytes content-addressed and appends one sealed, hash-chained
+        link plus one evidence.captured audit event. Send Idempotency-Key to make a retry safe after
+        a lost response: the key is scoped to the engagement, the authenticated submitter and this
+        operation. A repeat with the same key, kind, filename, note and bytes returns the original
+        link with status 200 and Idempotency-Replayed true, keeps the first capture time, and adds no
+        second link or audit event. A repeat with any of those fields changed is a 409 and stores
+        nothing. The key is reserved before any bytes are stored, and a keyed capture reports
+        success only after its audit event is recorded. A replay is acknowledged only while the
+        stored artifact is readable: a missing object is restored from the retried bytes, and an
+        object whose bytes no longer match their hash is a 409 and is left in place. A 503 means a
+        concurrent request holds the key, the audit event is not recorded yet, or the stored artifact
+        could not be read or restored; retry with the same key. The key is retained
+        for the life of the evidence record it created. Without the header every request records a
+        separate observation, even for identical bytes.
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Client operation identity, 1 to 128 visible ASCII characters (0x21 to 0x7E). Send it at most once.
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureEvidenceInput'}
+      responses:
+        '201':
+          description: Artifact captured and sealed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvidenceLink'}
+        '200':
+          description: Retry of an earlier keyed capture with identical data; the original link
+          headers:
+            Idempotency-Replayed:
+              description: Present and true when the original capture was replayed.
+              schema: {type: string, enum: ['true']}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EvidenceLink'}
+        '400': {description: 'Invalid JSON, invalid base64, empty artifact, or an invalid or repeated Idempotency-Key'}
+        '403': {description: Operate permission required}
+        '404': {description: Engagement not found in the caller tenant}
+        '409': {description: 'Idempotency-Key was already used for a different capture, or the replayed capture names a stored artifact that failed integrity verification'}
+        '503':
+          description: Keyed capture not settled; a concurrent request holds the key, the audit event is not recorded yet, or the stored artifact could not be read or restored. Retry with the same Idempotency-Key.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema: {type: string}
   /api/v1/ticket-mappings:
     parameters:
       - name: scope
@@ -3500,7 +3560,9 @@ paths:
         DAST use: server-side scope authorization, a recorded human approver (a machine identity is
         refused), and a blast-radius check on the executed effect. The action id is server-minted. A
         second-approval requirement answers 202. The default executor performs no host effect; a real
-        host executor is a deliberate, review-gated extension.
+        host executor is a deliberate, review-gated extension. An approved action that reaches dispatch
+        while the tenant's response halt is persisted answers 409: the action is cancelled and no
+        execution attempt exists. A storage failure while recording that cancellation answers 500.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseActionRequest'}}}
@@ -3511,6 +3573,8 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalServerError'}
 
   /api/v1/blueteam/response/{id}/decide:
     parameters: [{name: id, in: path, required: true, schema: {type: string}, description: The response action id to decide}]
@@ -3521,7 +3585,18 @@ paths:
       description: >
         Records the reviewer's decision. Approval resumes the exact pending action; a response awaiting
         independent post-condition verification remains pending and returns 202. The reviewer is the
-        authenticated principal, never a request field.
+        authenticated principal, never a request field. An approval that reaches dispatch while the
+        tenant's response halt is persisted answers 409 (code conflict, not retryable), and repeating
+        the approval also answers 409. The fence refusal shows only that this request started no
+        attempt, so the message describes this request's outcome and checks the attempt journal before
+        saying more. For a pending action with no journaled execution attempt, the action is
+        cancelled; a storage failure while recording that cancellation, or while reading the journal,
+        answers 500, never the halt conflict. If an overlapping request already journaled an attempt
+        for the action, that attempt and the stored action are left unchanged and the message names
+        the attempt's state. For a pending reversal of an applied action, this request journals no
+        rollback attempt and does not change the action's state, as on the revert route; it is not
+        cancelled. The message says no rollback attempt exists only when the journal holds none, and
+        otherwise names the rollback attempt it found.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseDecisionRequest'}}}
@@ -3544,7 +3619,11 @@ paths:
       description: >
         Reverses an applied action through the same admission gate and audit — a reversal is a
         first-class governed action. Only an applied action can be reverted, and the target must match
-        the action's target.
+        the action's target. A reversal that reaches dispatch while the tenant's response halt is
+        persisted answers 409: this request journals no rollback attempt and does not change the
+        action's state. The message says no rollback attempt exists only when the journal holds none;
+        if an overlapping request already journaled one, the message names its state and it is left
+        unchanged.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ResponseRevertRequest'}}}
@@ -3554,6 +3633,8 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalServerError'}
 
   /api/v1/blueteam/response:
     get:
@@ -5295,6 +5376,75 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
 
+  /api/v1/fleet/certificate/prepare:
+    post:
+      tags: [fleet]
+      operationId: prepareFleetCertificate
+      summary: Issue a pending client certificate for the authenticated agent
+      description: Requires the active leaf on the configured mTLS host. The current fingerprint stays active.
+      security:
+      - fleetClientCertificate: []
+      parameters:
+      - $ref: '#/components/parameters/FleetProtocolVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Public replacement leaf for the current key, agent and tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [certificate_pem]
+                properties:
+                  certificate_pem: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: The configured lifetime would not extend expiry}
+        '429': {description: Fleet rate limit reached}
+        '503': {description: Renewal unavailable}
+
+  /api/v1/fleet/certificate/activate:
+    post:
+      tags: [fleet]
+      operationId: activateFleetCertificate
+      summary: Confirm the replacement through a new mTLS connection
+      description: Present the staged leaf via mTLS and the previous public certificate in the body. Retrying the same accepted replacement confirms its fingerprint.
+      security:
+      - fleetClientCertificate: []
+      parameters:
+      - $ref: '#/components/parameters/FleetProtocolVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous_certificate_pem]
+              properties:
+                previous_certificate_pem: {type: string}
+      responses:
+        '200':
+          description: Active certificate fingerprint, computed over the DER leaf
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fingerprint]
+                properties:
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', example: '76f3584205982f913372cb8180e7881b61c39f8a28ad37e3119d334c0c30d81a'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: The active fingerprint changed}
+        '429': {description: Fleet rate limit reached}
+        '503': {description: Renewal unavailable}
+
   /api/v1/fleet/keys:
     post:
       tags: [fleet]
@@ -5364,7 +5514,12 @@ paths:
       tags: [fleet]
       operationId: ingestFleetDetectionBatch
       summary: Verify and ingest an independently signed agent detection batch
-      description: Accepts only V2 batches. Verifies authenticated agent identity, key lifecycle, signature, that the batch's engagement is a visible engagement of the agent's tenant, exact membership, causal durable telemetry, privacy-policy attribution, and per-detection content digests before exactly-once evidence sealing. An engagement of another tenant and an engagement id that exists nowhere get the same 403, before anything is written. A failed engagement check, or a failure of the engagement's reconciliation pass (which also repairs other agents' pending detections), is a retryable 500 with a generic body.
+      description: >
+        Requires the attributed batch_v2 and items_v2 envelope. Checks the authenticated agent,
+        key lifecycle, signature, engagement ownership, exact membership and content digests.
+        Sealing requires durable causal telemetry and matching privacy-policy attribution.
+        Missing and cross-tenant engagements both return 403 before admission. A failed engagement
+        lookup or reconciliation of a submitted detection returns a retryable 500 with a generic body.
       security:
       - fleetAgentAuth: []
       parameters:
@@ -5376,7 +5531,7 @@ paths:
             schema: {$ref: '#/components/schemas/AgentDetectionBatchRequest'}
       responses:
         '200':
-          description: The complete batch was admitted or idempotently skipped
+          description: The batch was admitted. Acknowledge the queue only when the receipt confirms every signed ID.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AgentDetectionBatchResult'}
@@ -8215,6 +8370,9 @@ components:
         cookie; the client retries discovery once.
         An OIDC callback for a subject without an approved link answers 403 `access_denied` and
         creates no user or session.
+    fleetClientCertificate:
+      type: mutualTLS
+      description: Verified Fleet client certificate on the configured mTLS host.
     fleetAgentAuth:
       type: http
       scheme: bearer
@@ -10180,9 +10338,16 @@ components:
       type: object
       additionalProperties: false
       required: [context, version, agent_id, engagement_id, sequence, key_id, signature, detections]
+      oneOf:
+      - properties:
+          context: {const: 'synapse-agent-detection-batch:v2'}
+          version: {const: 2}
+      - properties:
+          context: {const: 'synapse-agent-detection-batch:v3'}
+          version: {const: 3}
       properties:
-        context: {type: string, const: 'synapse-agent-detection-batch:v2'}
-        version: {type: integer, const: 2}
+        context: {type: string}
+        version: {type: integer}
         agent_id: {type: string, description: Must equal the authenticated agent identity}
         engagement_id: {type: string, minLength: 1}
         sequence: {type: integer, format: uint64, minimum: 1}
@@ -10224,13 +10389,47 @@ components:
 
     AgentDetectionBatchResult:
       type: object
-      required: [engagement_id, sealed, skipped, missing, replay]
+      description: >
+        The three lists partition the signed detection IDs. Confirmed IDs include both newly
+        sealed records and completed replays. Their count equals sealed plus skipped. Retain
+        the batch if any ID is pending or unresolved, or the receipt fails to match the manifest.
+      required: [engagement_id, manifest_sha256, confirmed_ids, pending_ids, unresolved_ids, sealed, skipped, missing, replay]
+      example:
+        engagement_id: engagement-001
+        manifest_sha256: '63f19da9b64462514557adbb95c54525db6004a7ca7a81950cf134ba47f0b791'
+        confirmed_ids: [detection-001, detection-002]
+        pending_ids: []
+        unresolved_ids: []
+        sealed: 2
+        skipped: 0
+        missing: 0
+        replay: false
+        correlation_scheduled: true
       properties:
-        engagement_id: {type: string}
+        engagement_id: {type: string, minLength: 1}
+        manifest_sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase hexadecimal SHA-256 of the length-framed signed manifest.
+        confirmed_ids:
+          type: array
+          uniqueItems: true
+          items: {type: string, minLength: 1}
+        pending_ids:
+          type: array
+          description: Admitted detections awaiting durable telemetry or reconciliation.
+          uniqueItems: true
+          items: {type: string, minLength: 1}
+        unresolved_ids:
+          type: array
+          description: Detections with broken or expired provenance that cannot be confirmed.
+          uniqueItems: true
+          items: {type: string, minLength: 1}
         sealed: {type: integer, minimum: 0}
         skipped: {type: integer, minimum: 0}
         missing: {type: integer, format: uint64, minimum: 0}
         replay: {type: boolean}
+        correlation_scheduled: {type: boolean}
 
     SetFleetDesiredCapabilitiesRequest:
       type: object
@@ -15415,6 +15614,31 @@ components:
         items: {type: array, items: {$ref: '#/components/schemas/NotificationSourceFailure'}}
         next_offset: {type: integer, minimum: 0}
 
+    CaptureEvidenceInput:
+      type: object
+      required: [content_base64]
+      properties:
+        kind: {type: string, description: 'Evidence kind such as screenshot, http, terminal_log; defaults to artifact'}
+        filename: {type: string}
+        note: {type: string}
+        content_base64: {type: string, format: byte, description: Standard base64 of the artifact bytes}
+    EvidenceLink:
+      type: object
+      description: One sealed evidence chain link. Field names follow the stored record.
+      properties:
+        ID: {type: string}
+        EngagementID: {type: string}
+        FindingID: {type: string}
+        Kind: {type: string}
+        Content: {type: string, format: byte, description: 'Sealed payload: kind, filename, note, blob_sha256, size and captured_at'}
+        StorageRef: {type: string, description: sha256 of the stored artifact bytes}
+        Hash: {type: string}
+        PreviousHash: {type: string}
+        CreatedBy: {type: string}
+        CreatedAt: {type: string, format: date-time}
+        HashScheme: {type: integer}
+        Imported: {type: boolean}
+        SealedFindingID: {type: string}
     FindingCommentInput:
       type: object
       required: [body]
