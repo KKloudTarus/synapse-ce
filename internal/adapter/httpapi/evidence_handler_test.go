@@ -234,6 +234,42 @@ func TestCaptureEvidenceIdempotencyKey(t *testing.T) {
 		}
 	})
 
+	t.Run("replay restores a missing artifact before it answers", func(t *testing.T) {
+		rt, blobs := newEvidenceRouter(t)
+		if rec := post(rt, encode("bytes", "n"), "alice", "key-1"); rec.Code != http.StatusCreated {
+			t.Fatalf("first: %d %s", rec.Code, rec.Body.String())
+		}
+		for k := range blobs.m {
+			delete(blobs.m, k)
+		}
+		again := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" {
+			t.Fatalf("replay: code=%d replayed=%q body=%s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+		}
+		if len(blobs.m) != 1 {
+			t.Fatalf("replay left %d stored objects, want the restored one", len(blobs.m))
+		}
+	})
+
+	t.Run("replay of a corrupt artifact is 409, not a retry hint", func(t *testing.T) {
+		rt, blobs := newEvidenceRouter(t)
+		if rec := post(rt, encode("bytes", "n"), "alice", "key-1"); rec.Code != http.StatusCreated {
+			t.Fatalf("first: %d %s", rec.Code, rec.Body.String())
+		}
+		for k := range blobs.m {
+			blobs.m[k] = []byte("tampered")
+		}
+		rec := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if rec.Code != http.StatusConflict || rec.Header().Get("Retry-After") != "" || !strings.Contains(rec.Body.String(), "integrity") {
+			t.Fatalf("corrupt replay: want 409 naming integrity without Retry-After, got %d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+		for _, v := range blobs.m {
+			if string(v) != "tampered" {
+				t.Fatalf("corrupt object was overwritten with %q", v)
+			}
+		}
+	})
+
 	t.Run("conflicting reuse is 409 and stores nothing", func(t *testing.T) {
 		rt, blobs := newEvidenceRouter(t)
 		if rec := post(rt, encode("bytes", "n"), "alice", "key-1"); rec.Code != http.StatusCreated {

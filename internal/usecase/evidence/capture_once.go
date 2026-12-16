@@ -132,6 +132,8 @@ func captureMatches(existing evdom.Evidence, kind, filename, note, blobSHA strin
 // retry with the same data returns that link with replayed=true and appends nothing. A retry with
 // different bytes, kind, filename or note under the same key fails with shared.ErrConflict and
 // leaves the committed link unchanged. Identical bytes under a different key are a new capture.
+// A replay is acknowledged only while the stored object is readable: a missing object is restored
+// from the retried bytes, and a corrupt one fails with evdom.ErrChainBroken.
 //
 // The key is reserved before any bytes are written, so a concurrent request with different data
 // under the same key stores nothing: it gets ErrCaptureRetry and, on retry, ErrConflict. Success
@@ -182,6 +184,11 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		if !matches(existing) {
 			return evdom.Evidence{}, false, fmt.Errorf("idempotency key already used for a different capture: %w", shared.ErrConflict)
 		}
+		// The link alone does not prove the artifact can be read: the blob store may have lost
+		// the object while the ledger survived, for example a restart on development storage.
+		if err := s.ensureStoredArtifact(callerCtx, ctx, blobSHA, data); err != nil {
+			return evdom.Evidence{}, false, err
+		}
 		if err := s.auditCaptureOnce(ctx, engagementID, existing, actor, kind, blobSHA); err != nil {
 			return evdom.Evidence{}, false, err
 		}
@@ -216,6 +223,35 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		return evdom.Evidence{}, false, err
 	}
 	return link, !created, nil
+}
+
+// ensureStoredArtifact confirms that the object a replayed capture names is readable before the
+// replay is acknowledged. The request carries the bytes whose hash the link stores, so a missing
+// object is restored from them. A failed read or restore is ErrCaptureRetry, and the caller keeps
+// its key. An object whose bytes no longer match its hash is evdom.ErrChainBroken and is never
+// overwritten, so tampering stays visible.
+func (s *Service) ensureStoredArtifact(callerCtx, ctx context.Context, blobSHA string, data []byte) error {
+	stored, err := s.blobs.Get(ctx, blobSHA)
+	if err == nil {
+		sum := sha256.Sum256(stored)
+		if hex.EncodeToString(sum[:]) != blobSHA {
+			return fmt.Errorf("%w: stored artifact bytes do not match their hash", evdom.ErrChainBroken)
+		}
+		return nil
+	}
+	if stopped := captureStopped(callerCtx, ctx, nil); stopped != nil {
+		return stopped
+	}
+	if !errors.Is(err, shared.ErrNotFound) {
+		return fmt.Errorf("%w: read stored artifact: %w", ErrCaptureRetry, err)
+	}
+	if err := s.blobs.Put(ctx, blobSHA, data); err != nil {
+		if stopped := captureStopped(callerCtx, ctx, nil); stopped != nil {
+			return stopped
+		}
+		return fmt.Errorf("%w: restore artifact: %w", ErrCaptureRetry, err)
+	}
+	return nil
 }
 
 // captureStopped classifies how work under a capture reservation ended. A caller that went away

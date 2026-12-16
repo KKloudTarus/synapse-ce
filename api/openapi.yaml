@@ -114,8 +114,11 @@ paths:
         link with status 200 and Idempotency-Replayed true, keeps the first capture time, and adds no
         second link or audit event. A repeat with any of those fields changed is a 409 and stores
         nothing. The key is reserved before any bytes are stored, and a keyed capture reports
-        success only after its audit event is recorded. A 503 means a concurrent request holds the
-        key or the audit event is not recorded yet; retry with the same key. The key is retained
+        success only after its audit event is recorded. A replay is acknowledged only while the
+        stored artifact is readable: a missing object is restored from the retried bytes, and an
+        object whose bytes no longer match their hash is a 409 and is left in place. A 503 means a
+        concurrent request holds the key, the audit event is not recorded yet, or the stored artifact
+        could not be read or restored; retry with the same key. The key is retained
         for the life of the evidence record it created. Without the header every request records a
         separate observation, even for identical bytes.
       parameters:
@@ -147,9 +150,9 @@ paths:
         '400': {description: 'Invalid JSON, invalid base64, empty artifact, or an invalid or repeated Idempotency-Key'}
         '403': {description: Operate permission required}
         '404': {description: Engagement not found in the caller tenant}
-        '409': {description: Idempotency-Key was already used for a different capture}
+        '409': {description: 'Idempotency-Key was already used for a different capture, or the replayed capture names a stored artifact that failed integrity verification'}
         '503':
-          description: Keyed capture not settled; a concurrent request holds the key or the audit event is not recorded yet. Retry with the same Idempotency-Key.
+          description: Keyed capture not settled; a concurrent request holds the key, the audit event is not recorded yet, or the stored artifact could not be read or restored. Retry with the same Idempotency-Key.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.

@@ -76,6 +76,13 @@ func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, errorBody{Error: "Idempotency-Key was already used for a different capture"})
 			return
 		}
+		if errors.Is(err, evdom.ErrChainBroken) {
+			// The committed capture's stored bytes no longer match their hash. A retry cannot
+			// fix that, so this is not a retry hint, and the object is left in place.
+			requestLogger(w, rt.log).Error("keyed evidence capture names a corrupt artifact", "err", err)
+			writeJSON(w, http.StatusConflict, errorBody{Error: "stored artifact for this capture failed integrity verification (tampered)"})
+			return
+		}
 		if err != nil {
 			writeError(w, rt.log, err)
 			return
