@@ -60,7 +60,7 @@ To size the storage a deployment uses today, measure `telemetry_batch_events` di
 
 These semantics describe the code path the tests exercise. They apply to `telemetry_events` only.
 
-`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs four
+`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs five
 statements in one transaction scoped to the caller's tenant:
 
 1. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
@@ -70,11 +70,18 @@ statements in one transaction scoped to the caller's tenant:
    This count is not reported.
 3. **Carry:** for each batch with rows about to expire and no `sampled` loss yet, add the expiring warm
    survivors, and any count those rows already carry, to `carried_kept` on the batch's oldest remaining
-   row. The batch's first `sampled` loss adds the carried counts to its kept count. Without it, a survivor
-   that expires before the sweep that drops its neighbour would be missing from the totals.
+   row. A batch with no remaining row keeps the count, and the indexes that expire, in
+   `telemetry_expired_survivors`; ingest refuses those indexes, so a later delivery that extends the
+   accepted prefix of the batch stores only the events the store never held. The batch's first `sampled`
+   loss adds the carried counts to its kept count. Without it, a survivor that expires before the sweep
+   that drops its neighbour would be missing from the totals.
 4. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`. Expiry runs
    last so that a batch's first `sampled` loss still counts the warm survivors that expire in the same
    sweep. With the carry step, the loss totals do not depend on the sweep schedule.
+5. **Prune:** delete `telemetry_expired_survivors` rows last written at or before `warmCut`. A record
+   lives one warm period, so a batch whose events span less than the warm window keeps its count until a
+   later delivery's events are thinned, and the table holds at most one row per batch that expired within
+   the last warm period.
 
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
