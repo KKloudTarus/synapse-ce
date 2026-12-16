@@ -87,6 +87,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
+  scan result only for a scan run in the same session, so an operator returning to an engagement
+  could not see that the last active phase stopped incomplete, or why. It now reads the newest
+  server-sealed DAST record from the engagement's evidence ledger on entry and shows its phase,
+  complete or incomplete state, bounded reason and counts. Records that arrived in an imported
+  bundle are not shown as this instance's outcome. An active record that omits its proof list or a
+  count, or stores one as null, reads as unreadable with its evidence id and an unknown status, the
+  same verdict the report gives, instead of a complete card or a zero. A proof list holding anything
+  other than proofs with a check id and a hash reads as unreadable, and an empty list reads as zero
+  proofs. A count above the largest safe integer, such as `1e20`, reads as unreadable too. The
+  history shows a record only when the server reports the chain with an explicit `intact: true`;
+  a missing, null or non-boolean verdict reads as unverified, and the Evidence tab shows it as not
+  verified rather than intact or tampered. The DAST card withholds the record with a neutral "not
+  verified" message and the stated reason, so a missing verdict is never described as a failed
+  check. The panel needs only view access, does not depend on whether a new scan can be started,
+  and starts no work. A chain that fails verification, an unreadable record, an empty history and
+  a failed read each show their own state, and a pending read from the previous engagement is
+  discarded on switch.
+
 - **A pnpm project owns its direct dependencies (#1965).** The pnpm reader used importer declarations
   only for scope, so a scanned application had no project links: the frontend lockfile at 8182c72e
   produced 908 package pairs and zero of its 46 declared external dependencies as direct. The reader

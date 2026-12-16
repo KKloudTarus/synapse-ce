@@ -27,28 +27,42 @@ export function EvidenceTab({ engagementId }: { engagementId: string }) {
 }
 
 export function EvidenceIntegrity({ ledger }: { ledger: EvidenceLedger }) {
-  const intact = ledger.intact
+  const intact = ledger.intact === true
+  // A ledger whose verdict the server did not report is unverified: never intact, never tampered.
+  const unreported = !intact && ledger.intactReported === false
+  const tone = intact ? 'accent' : unreported ? 'warning' : 'critical'
   return (
     <div
       className={cn(
         'flex items-start gap-3 rounded-xl border p-4',
-        intact ? 'border-accent/30 bg-accent/10' : 'border-critical/40 bg-critical/10',
+        tone === 'accent' && 'border-accent/30 bg-accent/10',
+        tone === 'warning' && 'border-warning-primary/30 bg-warning-primary/10',
+        tone === 'critical' && 'border-critical/40 bg-critical/10',
       )}
     >
       {intact ? (
         <ShieldTick className="mt-0.5 size-5 shrink-0 text-accent" />
       ) : (
-        <ShieldZap className="mt-0.5 size-5 shrink-0 text-critical" />
+        <ShieldZap className={cn('mt-0.5 size-5 shrink-0', unreported ? 'text-warning-primary' : 'text-critical')} />
       )}
       <div className="min-w-0">
-        <p className={cn('text-sm font-semibold', intact ? 'text-accent' : 'text-critical')}>
-          {intact ? 'Evidence chain intact' : 'Evidence chain TAMPERED'}
+        <p
+          className={cn(
+            'text-sm font-semibold',
+            tone === 'accent' && 'text-accent',
+            tone === 'warning' && 'text-warning-primary',
+            tone === 'critical' && 'text-critical',
+          )}
+        >
+          {intact ? 'Evidence chain intact' : unreported ? 'Evidence chain not verified' : 'Evidence chain TAMPERED'}
         </p>
         <p className="mt-0.5 text-xs text-tertiary">
           {ledger.verified} hash-chained link{ledger.verified === 1 ? '' : 's'} verified.{' '}
           {intact
             ? 'Each link binds to the previous, so any edit, insertion, or removal is detectable.'
-            : ledger.error || 'The chain failed verification – the report path is blocked.'}
+            : unreported
+              ? ledger.error || 'The server did not report a verification result for this chain.'
+              : ledger.error || 'The chain failed verification – the report path is blocked.'}
         </p>
       </div>
     </div>

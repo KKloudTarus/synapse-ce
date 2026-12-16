@@ -11,6 +11,7 @@ function mapEvidenceItem(r: any): EvidenceItem {
     storageRef: r.StorageRef ?? '',
     createdBy: r.CreatedBy ?? '',
     createdAt: r.CreatedAt ?? null,
+    imported: r.Imported === true,
   }
 }
 
@@ -51,7 +52,10 @@ export const evidenceApi = {
     const r = await req(`/engagements/${encodeURIComponent(engagementId)}/evidence`)
     return {
       items: (r.items ?? []).map(mapEvidenceItem),
-      intact: r.intact ?? true,
+      // Only an explicit boolean true is a verified chain. A missing, null or non-boolean verdict
+      // is never read as intact; intactReported tells "not reported" apart from "failed".
+      intact: r.intact === true,
+      intactReported: typeof r.intact === 'boolean',
       head: r.head ?? '',
       verified: r.verified ?? 0,
       error: r.error ?? '',

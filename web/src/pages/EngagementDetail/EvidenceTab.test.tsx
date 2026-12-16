@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
-import { CaptureEvidenceForm } from './EvidenceTab'
+import type { EvidenceLedger } from '../../lib/types'
+import { CaptureEvidenceForm, EvidenceIntegrity } from './EvidenceTab'
 
 vi.mock('../../lib/api', () => ({
   api: { captureEvidence: vi.fn() },
@@ -144,5 +145,29 @@ describe('CaptureEvidenceForm while a capture is in flight', () => {
     expect(fileInput).not.toBeDisabled()
     expect(noteInput.value).toBe('')
     expect(screen.getByText('Drop file or click to choose')).toBeInTheDocument()
+  })
+})
+
+function ledger(over: Partial<EvidenceLedger>): EvidenceLedger {
+  return { items: [], intact: true, intactReported: true, head: '', verified: 2, error: '', ...over }
+}
+
+describe('EvidenceIntegrity', () => {
+  it('shows an intact chain only for an explicit verdict', () => {
+    render(<EvidenceIntegrity ledger={ledger({})} />)
+    expect(screen.getByText('Evidence chain intact')).toBeInTheDocument()
+  })
+
+  it('shows a reported failure as tampered', () => {
+    render(<EvidenceIntegrity ledger={ledger({ intact: false, error: 'link 2 hash mismatch' })} />)
+    expect(screen.getByText('Evidence chain TAMPERED')).toBeInTheDocument()
+    expect(screen.getByText(/link 2 hash mismatch/)).toBeInTheDocument()
+  })
+
+  it('shows a missing verdict as not verified, neither intact nor tampered', () => {
+    render(<EvidenceIntegrity ledger={ledger({ intact: false, intactReported: false })} />)
+    expect(screen.getByText('Evidence chain not verified')).toBeInTheDocument()
+    expect(screen.queryByText('Evidence chain intact')).not.toBeInTheDocument()
+    expect(screen.queryByText('Evidence chain TAMPERED')).not.toBeInTheDocument()
   })
 })
