@@ -8,8 +8,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -50,7 +53,7 @@ type HTTPError struct {
 	Body       string
 }
 
-// NetworkError distinguishes a request that never received an HTTP response from a permanent local
+// NetworkError distinguishes an interrupted HTTP exchange from a permanent local
 // validation/state failure. Durable shippers may retry it with bounded jitter.
 type NetworkError struct {
 	Method string
@@ -76,7 +79,7 @@ func HTTPStatus(err error) (status int, retryAfter string, ok bool) {
 	return target.StatusCode, target.RetryAfter, true
 }
 
-// IsNetworkError reports whether the request failed before an HTTP response was available.
+// IsNetworkError reports a transport failure, including an interrupted receipt body.
 func IsNetworkError(err error) bool {
 	var target *NetworkError
 	return errors.As(err, &target)
@@ -112,7 +115,17 @@ func (c *Client) ActivateCredential(cred Credential, keyPEM []byte) error {
 	}
 	pair, err := tls.X509KeyPair([]byte(cred.CertificatePEM), keyPEM)
 	if err != nil {
-		return fmt.Errorf("fleetclient: load enrolled client certificate: %w", err)
+		return errors.New("fleetclient: invalid enrolled client certificate or key, operator intervention required")
+	}
+	if pair.Leaf == nil {
+		// Older runtimes or GODEBUG=x509keypairleaf=0 leave Leaf unset.
+		pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return errInvalidRenewal
+		}
+	}
+	if err := checkCertificateTime(pair.Leaf, time.Now()); err != nil {
+		return err
 	}
 
 	var transport *http.Transport
@@ -135,6 +148,7 @@ func (c *Client) ActivateCredential(cred Credential, keyPEM []byte) error {
 		}
 	}
 	transport.TLSClientConfig.Certificates = []tls.Certificate{pair}
+	transport.TLSClientConfig.ClientSessionCache = nil
 	c.http.Transport = transport
 	c.clientCertificate = true
 	return nil
@@ -332,14 +346,75 @@ func (c *Client) SendDetectionBatch(ctx context.Context, token string, batch fle
 	return translateDetectionBatchError(c.do(ctx, http.MethodPost, "/api/v1/fleet/detections", token, body, nil))
 }
 
-// SendDetectionBatchV2 posts the separately signed v2 attribution contract. The endpoint remains
-// shared with v1 so enrolled agents retain one narrowly scoped delivery capability.
+// SendDetectionBatchV2 permits a WAL acknowledgement only for an exact, fully confirmed receipt.
 func (c *Client) SendDetectionBatchV2(ctx context.Context, token string, batch fleetagent.AgentBatchV2, items []fleetagent.DetectionBatchItemV2) error {
 	body := struct {
 		Batch fleetagent.AgentBatchV2           `json:"batch_v2"`
 		Items []fleetagent.DetectionBatchItemV2 `json:"items_v2"`
 	}{Batch: batch, Items: items}
-	return translateDetectionBatchError(c.do(ctx, http.MethodPost, "/api/v1/fleet/detections", token, body, nil))
+	var receipt detectionReceipt
+	if err := c.do(ctx, http.MethodPost, "/api/v1/fleet/detections", token, body, &receipt); err != nil {
+		return translateDetectionBatchError(err)
+	}
+	return receipt.validate(batch, items)
+}
+
+type detectionReceipt struct {
+	EngagementID   shared.ID   `json:"engagement_id"`
+	ManifestSHA256 string      `json:"manifest_sha256"`
+	ConfirmedIDs   []shared.ID `json:"confirmed_ids"`
+	PendingIDs     []shared.ID `json:"pending_ids"`
+	UnresolvedIDs  []shared.ID `json:"unresolved_ids"`
+	Sealed         *uint       `json:"sealed"`
+	Skipped        *uint       `json:"skipped"`
+	Missing        *uint64     `json:"missing"`
+	Replay         *bool       `json:"replay"`
+}
+
+func (r detectionReceipt) validate(batch fleetagent.AgentBatchV2, items []fleetagent.DetectionBatchItemV2) error {
+	if r.EngagementID.IsZero() || r.EngagementID != batch.EngagementID || r.ManifestSHA256 == "" ||
+		r.ManifestSHA256 != hex.EncodeToString(fleetagent.DetectionBatchManifestDigest(batch)) {
+		return errors.New("fleetclient: detection receipt does not match signed manifest")
+	}
+	if r.ConfirmedIDs == nil || r.PendingIDs == nil || r.UnresolvedIDs == nil ||
+		r.Sealed == nil || r.Skipped == nil || r.Missing == nil || r.Replay == nil {
+		return errors.New("fleetclient: incomplete detection receipt")
+	}
+	confirmed := uint(len(r.ConfirmedIDs))
+	if *r.Sealed > confirmed || *r.Skipped != confirmed-*r.Sealed || *r.Missing >= batch.Sequence || (*r.Replay && *r.Missing != 0) {
+		return errors.New("fleetclient: inconsistent detection receipt counts")
+	}
+	if len(items) == 0 || len(items) != len(batch.Detections) {
+		return errors.New("fleetclient: missing detection batch members")
+	}
+	members := make(map[shared.ID]bool, len(items))
+	for _, ref := range batch.Detections {
+		members[ref.ID] = false
+	}
+	for _, item := range items {
+		if seen, signed := members[item.ID]; item.ID.IsZero() || !signed || seen {
+			return errors.New("fleetclient: detection items differ from signed membership")
+		}
+		members[item.ID] = true
+	}
+	for _, ids := range [][]shared.ID{r.ConfirmedIDs, r.PendingIDs, r.UnresolvedIDs} {
+		for _, id := range ids {
+			if !members[id] {
+				return errors.New("fleetclient: unexpected or repeated detection receipt member")
+			}
+			delete(members, id)
+		}
+	}
+	if len(members) != 0 {
+		return errors.New("fleetclient: detection receipt omits signed members")
+	}
+	if len(r.UnresolvedIDs) != 0 {
+		return ports.ErrDetectionUnresolved
+	}
+	if len(r.PendingIDs) != 0 {
+		return ports.ErrDetectionPending
+	}
+	return nil
 }
 
 func translateDetectionBatchError(err error) error {
@@ -379,6 +454,20 @@ func (c *Client) doAtBase(ctx context.Context, baseURL, method, path, token stri
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return &HTTPError{Method: method, Path: path, StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"), Body: strings.TrimSpace(string(snippet))}
+	}
+	if receipt, ok := out.(*detectionReceipt); ok {
+		// This response releases WAL records. Require one complete document without duplicate fields.
+		if resp.StatusCode != http.StatusOK {
+			return errors.New("fleetclient: invalid detection receipt")
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+		if err != nil {
+			return &NetworkError{Method: method, Path: path, Err: err}
+		}
+		if len(body) > maxResponseBytes || jsonv2.Unmarshal(body, receipt) != nil {
+			return errors.New("fleetclient: invalid detection receipt")
+		}
+		return nil
 	}
 	if out != nil {
 		// Cap the decoded body: Timeout bounds time, not size, and the control plane is not fully

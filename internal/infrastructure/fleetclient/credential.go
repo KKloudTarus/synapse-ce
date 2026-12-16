@@ -98,19 +98,63 @@ func (s *CredentialStore) Persist(cred Credential, keyPEM []byte) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("state dir: %w", err)
 	}
+	lock, err := s.lockCredentials()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	// Inventory and observer loops can still hold the pre-renewal credential.
+	if active, ok := s.Load(); ok {
+		if active.AgentID != cred.AgentID || active.Token != cred.Token || active.CertificatePEM != cred.CertificatePEM {
+			return errors.New("fleetclient: credential changed, restart the agent before updating bindings")
+		}
+	} else if _, err := os.Lstat(s.credentialPath()); !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("fleetclient: stored credential unreadable, operator intervention required")
+	}
 	if len(keyPEM) > 0 {
 		if err := WriteSecret(s.keyPath(), keyPEM, 0o600); err != nil {
 			return fmt.Errorf("write key: %w", err)
 		}
 	}
-	b, err := json.MarshalIndent(cred, "", "  ")
+	return s.writeState(s.credentialPath(), cred)
+}
+
+// Lock a stable file across renames. The OS releases ownership on close or process exit.
+func (s *CredentialStore) lockCredentials() (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(s.dir, "credential.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, errors.New("fleetclient: cannot open credential lock, check the state directory and permissions")
+	}
+	if err := lockCredentialFile(f); err != nil {
+		_ = f.Close()
+		return nil, errors.New("fleetclient: cannot lock credential, stop other writers and retry")
+	}
+	return f, nil
+}
+
+func (s *CredentialStore) writeState(path string, state any) error {
+	b, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal credential: %w", err)
 	}
-	if err := WriteSecret(s.credentialPath(), b, 0o600); err != nil {
-		return fmt.Errorf("write credential: %w", err)
+	f, err := os.CreateTemp(s.dir, ".credential-*")
+	if err != nil {
+		return err
 	}
-	return nil
+	defer func() { _ = os.Remove(f.Name()) }()
+	if err = protectSecret(f.Name(), 0o600); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err := replaceStateFile(f.Name(), path); err != nil {
+		return err
+	}
+	return syncStateDirectory(s.dir)
 }
 
 // PersistAssetBinding updates only the server-reconciled canonical asset while retaining
@@ -150,6 +194,10 @@ func WriteSecret(path string, data []byte, mode os.FileMode) error {
 	if err := os.WriteFile(path, data, mode); err != nil {
 		return err
 	}
+	return protectSecret(path, mode)
+}
+
+func protectSecret(path string, mode os.FileMode) error {
 	if err := os.Chmod(path, mode); err != nil {
 		return err
 	}
@@ -216,7 +264,23 @@ type Enroller interface {
 // capabilities; its CSRPEM is filled in here (the private key never leaves the host — only the CSR is
 // sent). It errors when there is neither a stored credential nor an enrolment token.
 func EnsureEnrolled(ctx context.Context, e Enroller, store *CredentialStore, enrolToken string, req EnrolRequest) (Credential, error) {
-	if cred, ok := store.Load(); ok {
+	cred, ok := store.Load()
+	pending, err := store.readPending()
+	if err != nil {
+		return Credential{}, err
+	}
+	if pending != nil {
+		if !ok {
+			return Credential{}, errInvalidRenewal
+		}
+		if pending.CertificatePEM != cred.CertificatePEM {
+			if _, err := store.CertificateStatus(); err != nil {
+				return Credential{}, err
+			}
+			return Credential{}, errRenewalPending
+		}
+	}
+	if ok {
 		var keyPEM []byte
 		if cred.CertificatePEM != "" {
 			var err error
@@ -230,6 +294,9 @@ func EnsureEnrolled(ctx context.Context, e Enroller, store *CredentialStore, enr
 		}
 		return cred, nil
 	}
+	if _, err := os.Lstat(store.credentialPath()); !errors.Is(err, fs.ErrNotExist) {
+		return Credential{}, errors.New("fleetclient: stored credential unreadable, operator intervention required")
+	}
 	if enrolToken == "" {
 		return Credential{}, errors.New("fleetclient: no stored credential and no enrolment token provided")
 	}
@@ -242,7 +309,7 @@ func EnsureEnrolled(ctx context.Context, e Enroller, store *CredentialStore, enr
 	if err != nil {
 		return Credential{}, fmt.Errorf("fleetclient: enrol: %w", err)
 	}
-	cred := Credential{AgentID: resp.AgentID, Token: resp.Token, CertificatePEM: resp.CertificatePEM}
+	cred = Credential{AgentID: resp.AgentID, Token: resp.Token, CertificatePEM: resp.CertificatePEM}
 	if err := store.Persist(cred, keyPEM); err != nil {
 		return Credential{}, err
 	}
