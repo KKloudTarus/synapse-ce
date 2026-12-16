@@ -3,6 +3,7 @@ package sca
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -289,6 +290,9 @@ func TestStoredReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tampered := cloneReport(t, report)
+			if tc.parsed != nil {
+				tampered.Results[0].Critique.EvidenceTokens = append([]string(nil), tc.parsed...)
+			}
 			rubric := *tampered.Results[0].Citation
 			rubric.ReplyCitations = append([]string(nil), tc.reply...)
 			scored := scoreCitation(rubric, tampered.Results[0].Covered, tampered.Results[0].Critique)
@@ -324,6 +328,8 @@ func TestStoredReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 // and counts one rejected token. Swapping the kept identifier for the required one, then recomputing
 // the score, the metrics and the run ID, would credit a complete citation the critique never made.
 // Validation and read-back must refuse that record and any count the parsed critique cannot explain.
+// They must also refuse a parsed critique the parser could not have produced: keeping ev:scope and the
+// rejected token while the critique names an identifier that was never supplied.
 func TestStoredPaddedReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 	required := []string{citeLocation}
 	dataset := citationDataset(citationCase("padded", AIEvaluationTruePositive, required, nil))
@@ -364,9 +370,11 @@ func TestStoredPaddedReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 		name     string
 		reply    []string
 		rejected int
+		parsed   []string
 		ok       bool
 	}{
 		{name: "required identifier kept in place of the parsed one", reply: []string{citeLocation}, rejected: 1},
+		{name: "parsed identifier replaced by an unsupplied one", reply: []string{citeScope}, rejected: 1, parsed: []string{"ev:invented", citeScope}},
 		{name: "the other parsed identifier kept", reply: []string{citeCWE}, rejected: 1, ok: true},
 		{name: "rejected token dropped", reply: []string{citeScope}},
 		{name: "extra rejected token", reply: []string{citeScope}, rejected: 2},
@@ -407,14 +415,22 @@ func TestStoredPaddedReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 
 // replyMatchesParsedCitations follows the parser: every rejected token of a covered reply is a padded
 // identifier the parser trimmed into the critique, so kept and rejected tokens together account for
-// the parsed identifiers.
+// the parsed identifiers. Every parsed identifier must be supplied, and the parser accepts at most
+// fptriage.MaxEvidenceCitations of them.
 func TestReplyMatchesParsedCitations(t *testing.T) {
 	parsed := []string{citeCWE, citeScope}
+	supplied := setOf([]string{citeCWE, citeScope, citeLocation})
+	atLimit := make([]string, 0, fptriage.MaxEvidenceCitations+1)
+	for i := 0; i <= fptriage.MaxEvidenceCitations; i++ {
+		atLimit = append(atLimit, fmt.Sprintf("ev:id_%02d", i))
+	}
+	wide := setOf(atLimit)
 	for _, tc := range []struct {
 		name              string
 		reply             []string
 		rejected, repeats int
 		parsed            []string
+		supplied          map[string]struct{}
 		want              bool
 	}{
 		{name: "exact match in reply order", reply: []string{citeScope, citeCWE}, parsed: parsed, want: true},
@@ -427,9 +443,17 @@ func TestReplyMatchesParsedCitations(t *testing.T) {
 		{name: "kept identifier repeated", reply: []string{citeScope, citeScope}, parsed: parsed},
 		{name: "empty critique", parsed: nil},
 		{name: "unsorted critique", reply: []string{citeScope, citeCWE}, parsed: []string{citeScope, citeCWE}},
+		{name: "padded token trimmed into an unsupplied identifier", reply: []string{citeScope}, rejected: 1, parsed: []string{"ev:invented", citeScope}},
+		{name: "unsupplied identifier with no rejected token", reply: []string{"ev:invented", citeScope}, parsed: []string{"ev:invented", citeScope}},
+		{name: "parser limit reached", reply: atLimit[1:fptriage.MaxEvidenceCitations], rejected: 1, parsed: atLimit[:fptriage.MaxEvidenceCitations], supplied: wide, want: true},
+		{name: "parser limit exceeded", reply: atLimit[1:], rejected: 1, parsed: atLimit, supplied: wide},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := replyMatchesParsedCitations(tc.reply, tc.rejected, tc.repeats, tc.parsed); got != tc.want {
+			set := tc.supplied
+			if set == nil {
+				set = supplied
+			}
+			if got := replyMatchesParsedCitations(tc.reply, tc.rejected, tc.repeats, tc.parsed, set); got != tc.want {
 				t.Fatalf("replyMatchesParsedCitations(%v, %d, %d, %v) = %v, want %v", tc.reply, tc.rejected, tc.repeats, tc.parsed, got, tc.want)
 			}
 		})

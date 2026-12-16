@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
+	fptriageuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fptriage"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -369,8 +370,9 @@ func validateCitationResult(r AIEvaluationResult) error {
 			return fmt.Errorf("AI evaluation report case %q has malformed rejected reply counts", r.CaseID)
 		}
 		// Re-scoring checks the reply only against itself, so a covered reply must also agree with
-		// the critique the parser produced from it.
-		if r.Covered && !replyMatchesParsedCitations(c.ReplyCitations, c.ReplyRejected, c.ReplyRejectedRepeats, r.Critique.EvidenceTokens) {
+		// the critique the parser produced from it, and that critique must be one the parser could
+		// produce from the supplied identifiers.
+		if r.Covered && !replyMatchesParsedCitations(c.ReplyCitations, c.ReplyRejected, c.ReplyRejectedRepeats, r.Critique.EvidenceTokens, supplied) {
 			return fmt.Errorf("AI evaluation report case %q reply citations do not match the parsed critique", r.CaseID)
 		}
 	case citationSourceCritique:
@@ -400,10 +402,18 @@ func validateCitationResult(r AIEvaluationResult) error {
 // reply therefore has no repeated unknown token, and each rejected token is a padded identifier that
 // the parser trimmed into the critique. The kept identifiers must be distinct members of the parsed
 // critique, and the kept and rejected tokens together must account for every parsed identifier.
-// With no rejected token this is an exact match.
-func replyMatchesParsedCitations(reply []string, rejected, rejectedRepeats int, parsed []string) bool {
-	if rejectedRepeats != 0 || len(parsed) == 0 || !sortedUnique(parsed) || len(parsed) != len(reply)+rejected {
+// With no rejected token this is an exact match. The parser also accepts at most
+// fptriageuc.MaxEvidenceCitations identifiers and only supplied ones, so every parsed identifier,
+// including one a rejected padded token was trimmed into, must be supplied and the count bounded.
+func replyMatchesParsedCitations(reply []string, rejected, rejectedRepeats int, parsed []string, supplied map[string]struct{}) bool {
+	if rejectedRepeats != 0 || len(parsed) == 0 || len(parsed) > fptriageuc.MaxEvidenceCitations ||
+		!sortedUnique(parsed) || len(parsed) != len(reply)+rejected {
 		return false
+	}
+	for _, id := range parsed {
+		if _, ok := supplied[id]; !ok {
+			return false
+		}
 	}
 	want := setOf(parsed)
 	seen := make(map[string]struct{}, len(reply))

@@ -20,7 +20,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   supplied evidence ID are kept only as counts, so rejected reply text never enters the report. Report
   validation re-scores each record and checks a covered reply against its parsed critique: the kept IDs
   must be distinct parsed IDs, and the kept and rejected tokens together must account for every parsed
-  ID. A stored reply, padded or not, cannot be rewritten into credit its critique never gave. The
+  ID. Every parsed ID must also be a supplied ID, and a critique may hold at most the 8 IDs the parser
+  accepts. A stored reply, padded or not, cannot be rewritten into credit its critique never gave. The
   scores are measurements only: the gate policy and the promotion boundary do not read
   them, and a dataset without a rubric produces the same report and `run_id` as before.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of

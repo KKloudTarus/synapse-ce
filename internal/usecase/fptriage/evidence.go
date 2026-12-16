@@ -18,6 +18,10 @@ const (
 	maxEvidenceCitations = 8
 )
 
+// MaxEvidenceCitations is the most evidence identifiers the reply parser accepts in one critique.
+// Offline evaluation reports use it to reject a stored critique the parser could not have produced.
+const MaxEvidenceCitations = maxEvidenceCitations
+
 var (
 	evidenceIDRE   = regexp.MustCompile(`^ev:[a-z][a-z0-9_]{0,47}$`)
 	evidenceKindRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
