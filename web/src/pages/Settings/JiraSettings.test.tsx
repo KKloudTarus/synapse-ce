@@ -235,13 +235,17 @@ describe('JiraSettings', () => {
 
     const beforeFirstSelection = vi.mocked(api.jiraMetadata).mock.calls.length
     fireEvent.click(buttons[0])
+    fireEvent.change(screen.getByLabelText('Summary template'), { target: { value: 'Draft summary' } })
+    fireEvent.click(buttons[0])
+    expect(screen.getByLabelText('Summary template')).toHaveValue('Draft summary')
     await waitFor(() => expect(api.jiraMetadata).toHaveBeenCalledTimes(beforeFirstSelection + 1))
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
 
     const beforeSecondSelection = vi.mocked(api.jiraMetadata).mock.calls.length
     fireEvent.click(buttons[1])
+    expect(screen.getByLabelText('Summary template')).toHaveValue('')
     await waitFor(() => expect(api.jiraMetadata).toHaveBeenCalledTimes(beforeSecondSelection + 1))
-    expect(screen.getByLabelText('Jira project')).toBeEnabled()
+    await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
   })
 
   it('does not leave metadata loading when New mapping returns to an already blank destination', async () => {

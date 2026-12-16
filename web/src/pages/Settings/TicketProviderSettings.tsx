@@ -92,7 +92,13 @@ export function TicketProviderSettings() {
     mappingEpoch.current++; setSelected(null); setMappings([]); setError(null); setMappingError(null)
     setDraft(blank(eligible ? draft.integrationId : active[0]?.id, scopeId, scope)); setNotice('')
   }
-  function choose(mapping: TicketMapping) { setSelected(mapping); setDraft({ ...mapping }); setError(null); setNotice('') }
+  function choose(mapping: TicketMapping) {
+    if (selected?.id === mapping.id) return
+    setSelected(mapping)
+    setDraft({ ...mapping })
+    setError(null)
+    setNotice('')
+  }
   async function save() {
     if (saveDisabled) return
     setBusy(true); setError(null)

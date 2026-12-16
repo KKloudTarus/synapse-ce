@@ -152,7 +152,15 @@ export function JiraSettings() {
   function changeScopeTarget(scopeId: string) {
     if (scopeId !== selectedScope) resetScope(mappingScope, scopeId)
   }
-  function chooseMapping(value: TicketMapping) { setSelected(value); setMappingScope(value.scope); setSelectedScope(value.scopeId); invalidateMetadata(Boolean(value.integrationId)); setDraft(({ ...value, transitionId: '', id: undefined, version: undefined }) as MappingDraft); setNotice(null) }
+  function chooseMapping(value: TicketMapping) {
+    if (selected?.id === value.id) return
+    setSelected(value)
+    setMappingScope(value.scope)
+    setSelectedScope(value.scopeId)
+    invalidateMetadata(Boolean(value.integrationId))
+    setDraft(({ ...value, transitionId: '', id: undefined, version: undefined }) as MappingDraft)
+    setNotice(null)
+  }
   function newMapping() { setSelected(null); invalidateMetadata(Boolean(defaultIntegrationId)); setDraft(blankMapping(mappingScope, selectedScope, defaultIntegrationId)); setNotice(null) }
   async function saveMapping() {
     if (!canAdmin || !mappingReady || !connection || !metadata || busy || metadataLoading) return
