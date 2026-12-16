@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/pressly/goose/v3"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 // TestMigration0292AdmitsSampledTelemetryLosses: before 0292 telemetry_losses refuses a 'sampled'
@@ -34,6 +37,19 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
 		requireMigrationWriteRejected(t, tx, insertLoss(1, "sampled"))
+		// The old writer accepted a longer prefix with another asset for the same sequence.
+		if _, err := tx.Exec(`INSERT INTO telemetry_events
+			(tenant_id,host_id,asset_id,agent_id,class,seq,idx,event,observed_at)
+			SELECT $1,'mixed',CASE WHEN i < 2 THEN 'a' ELSE 'b' END,'agent','process',1,i,'{}','2026-01-01 UTC'
+			FROM generate_series(0,3) i`, tenant); err != nil {
+			t.Fatal(err)
+		}
+		// A pre-upgrade warm row has no surviving evidence of which neighbours were thinned.
+		if _, err := tx.Exec(`INSERT INTO telemetry_events
+			(tenant_id,host_id,asset_id,agent_id,class,seq,idx,sample_rate,event,observed_at,tier)
+			VALUES ($1,'legacy-host','asset-1','agent-1','process',1,0,1,'{}','2026-01-01 UTC','warm')`, tenant); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	hasColumn := func(table, column string) bool {
@@ -58,8 +74,8 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	if hasExpiredSurvivors() {
 		t.Fatal("telemetry_expired_survivors exists before 0292")
 	}
-	if hasDroppedIdx() {
-		t.Fatal("telemetry_losses has dropped_idx before 0292")
+	if hasDroppedIdx() || hasColumn("telemetry_losses", "expired_through") {
+		t.Fatal("telemetry_losses has replay columns before 0292")
 	}
 	if hasCarriedKept() {
 		t.Fatal("telemetry_events has carried_kept before 0292")
@@ -67,6 +83,16 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 
 	if err := Migrate(context.Background(), isolated.dsn); err != nil {
 		t.Fatal(err)
+	}
+	ctx := shared.WithTenant(t.Context(), tenant)
+	pool, err := Connect(ctx, isolated.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	repo := NewTelemetryRepository(pool, time.Hour, 2*time.Hour)
+	if rep, err := repo.RetentionSweep(ctx, time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)); err != nil || rep.WarmDownsampled != 0 {
+		t.Fatalf("first sweep of legacy data = %+v, %v", rep, err)
 	}
 	if !hasDroppedIdx() {
 		t.Fatal("0292 did not add telemetry_losses.dropped_idx")
@@ -77,6 +103,17 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	if !hasExpiredSurvivors() {
 		t.Fatal("0292 did not create telemetry_expired_survivors")
 	}
+	if !hasColumn("telemetry_expired_survivors", "asset_id") {
+		t.Fatal("expiry guards must retain the asset after all events expire")
+	}
+	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
+		requireMigrationWriteRejected(t, tx, `INSERT INTO telemetry_expired_survivors
+			(tenant_id,host_id,class,seq,recorded_at) VALUES ($1,'host','process',1,now())`, tenant)
+		if _, err := tx.Exec(`INSERT INTO telemetry_expired_survivors
+			(tenant_id,host_id,asset_id,class,seq,recorded_at) VALUES ($1,'host','asset','process',1,now())`, tenant); err != nil {
+			t.Fatal(err)
+		}
+	})
 	var survivorsForced bool
 	if err := db.QueryRow(`SELECT relforcerowsecurity FROM pg_class WHERE oid = 'telemetry_expired_survivors'::regclass`).Scan(&survivorsForced); err != nil {
 		t.Fatal(err)
@@ -85,6 +122,20 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 		t.Fatal("telemetry_expired_survivors does not force row level security")
 	}
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
+		var mixed int
+		if err := tx.QueryRow(`SELECT count(*) FROM telemetry_events
+			WHERE host_id='mixed' AND tier='hot' AND sample_rate=1 AND asset_id=CASE WHEN idx<2 THEN 'a' ELSE 'b' END`).Scan(&mixed); err != nil || mixed != 4 {
+			t.Fatalf("preserved mixed rows = %d, %v", mixed, err)
+		}
+		var legacy, losses int
+		if err := tx.QueryRow(`SELECT
+			(SELECT count(*) FROM telemetry_events WHERE host_id='legacy-host' AND tier='warm' AND sample_rate=1 AND carried_kept=0),
+			(SELECT count(*) FROM telemetry_losses WHERE host_id='legacy-host')`).Scan(&legacy, &losses); err != nil {
+			t.Fatal(err)
+		}
+		if legacy != 1 || losses != 0 {
+			t.Fatalf("migration changed historical sampling: unchanged warm rows=%d losses=%d", legacy, losses)
+		}
 		if _, err := tx.Exec(insertLoss(1, "sampled")); err != nil {
 			t.Fatalf("sampled loss after 0292: %v", err)
 		}
@@ -92,12 +143,12 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 			t.Fatalf("truncated loss after 0292: %v", err)
 		}
 		requireMigrationWriteRejected(t, tx, insertLoss(3, "bogus"))
-		var droppedIdx int
-		if err := tx.QueryRow(`SELECT cardinality(dropped_idx) FROM telemetry_losses WHERE seq = 2`).Scan(&droppedIdx); err != nil {
+		var droppedIdx, expiredThrough int
+		if err := tx.QueryRow(`SELECT cardinality(dropped_idx), expired_through FROM telemetry_losses WHERE seq = 2`).Scan(&droppedIdx, &expiredThrough); err != nil {
 			t.Fatal(err)
 		}
-		if droppedIdx != 0 {
-			t.Fatalf("a loss that does not name dropped_idx holds %d indexes, want 0", droppedIdx)
+		if droppedIdx != 0 || expiredThrough != -1 {
+			t.Fatalf("replay defaults: dropped indexes=%d expired through=%d, want 0 and -1", droppedIdx, expiredThrough)
 		}
 	})
 	withMigrationTenant(t, db, otherTenant, func(tx *sql.Tx) {
@@ -128,8 +179,8 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	if otherSampled != 0 {
 		t.Fatalf("after rollback the other tenant keeps %d sampled losses, want 0", otherSampled)
 	}
-	if hasDroppedIdx() {
-		t.Fatal("rollback left telemetry_losses.dropped_idx in place")
+	if hasDroppedIdx() || hasColumn("telemetry_losses", "expired_through") {
+		t.Fatal("rollback left replay columns in place")
 	}
 	if hasCarriedKept() {
 		t.Fatal("rollback left telemetry_events.carried_kept in place")
@@ -143,5 +194,11 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	}
 	if !forced {
 		t.Fatal("rollback left telemetry_losses without FORCE ROW LEVEL SECURITY")
+	}
+	if err := Migrate(ctx, isolated.dsn); err != nil {
+		t.Fatalf("reapply 0292: %v", err)
+	}
+	if !hasColumn("telemetry_expired_survivors", "asset_id") {
+		t.Fatal("reapplying 0292 failed to restore the asset guard")
 	}
 }

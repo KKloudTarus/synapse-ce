@@ -12,8 +12,38 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
+
+func TestSpoolQueuedTelemetrySurvivesRestart(t *testing.T) {
+	cfg := testConfig(t)
+	s := mustOpen(t, cfg)
+	mustEnqueue(t, s, testItem(fleetagent.PriorityP1, "only-detection", 16))
+	mustEnqueue(t, s, testItem(fleetagent.PriorityP2, "file", 16))
+	pos := mustEnqueue(t, s, testItem(fleetagent.PriorityP3, "process", 16))
+	mustEnqueue(t, s, testItem(fleetagent.PriorityP3, "other", 16))
+	check := func(id shared.ID, want bool) {
+		t.Helper()
+		if got, err := s.HasQueuedTelemetry(t.Context(), map[shared.ID]struct{}{id: {}}); err != nil || got != want {
+			t.Fatalf("queued %s = %v, want %v, err=%v", id, got, want, err)
+		}
+	}
+	check("file", true)
+	check("process", true)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = mustOpen(t, cfg)
+	check("only-detection", false)
+	check("file", true)
+	check("process", true)
+	if _, err := s.Ack(t.Context(), ports.SpoolACK{Priority: pos.Priority, Epoch: pos.Epoch, Through: pos.Sequence}); err != nil {
+		t.Fatal(err)
+	}
+	check("process", false)
+	check("other", true)
+}
 
 func TestSpoolPriorityDrainAndLaneOrdering(t *testing.T) {
 	s := mustOpen(t, testConfig(t))
