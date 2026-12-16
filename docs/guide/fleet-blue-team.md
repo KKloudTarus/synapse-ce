@@ -265,14 +265,27 @@ then seals each detection exactly once. The engagement must be a visible engagem
 tenant. Any other id, including one that exists in another tenant, is refused with `403` and audited
 as `detection.v2_batch_rejected` before anything is written.
 
-A pending batch coordinate, membership, and engagement attribution are written before the network
-request. If the agent restarts or loses the HTTP response, it retries the same sequence and membership;
-the control plane idempotently skips what was already sealed. Changing the configured engagement while
-a batch is pending fails closed instead of re-attributing it. The local P1 WAL is ACKed only after a
-complete 2xx response, and per-epoch ACK history lets a reboot finish committing a batch whose WAL
-records were already reclaimed. Keys rotate before expiry, and one `403` causes one new key registration
-plus a retry of the same pending sequence. A second rejection stops that delivery lane instead of
-generating keys indefinitely; the raw telemetry and durable-gap workers remain independent.
+Enable raw telemetry ingest and upgrade the receiver first. The agent records the source event IDs,
+digests, rule catalogue and redaction policy when it queues a detection. After raw upload it reads
+the acknowledged batch coordinates from `telemetry-batches/`. Each raw lane keeps its last 128
+batches, up to 256 events per batch. An event's local queue number cannot identify its server batch.
+
+Before sending `batch_v2` and `items_v2`, the agent saves the signed manifest, engagement and queue
+positions. After a restart or lost reply it retries that manifest. A delivery requires HTTP 200,
+the matching engagement and manifest digest, and every signed ID in `confirmed_ids`. Replays count
+previously sealed IDs in `skipped`. Any `pending_ids` keep the batch queued for retry.
+`unresolved_ids`, a rejected signature or a malformed receipt leave the batch in P1 for inspection.
+Check the engagement, enrollment and key status before restarting the agent. Keep the original state
+directory. Changing the engagement or signing an in-flight batch with a different key would change
+its attribution. Keys rotate between batches. Raw telemetry and gap delivery run independently.
+
+Inspect `unresolved-detections/` in the protected state directory for older records without provenance,
+conflicting sources and unavailable raw receipts. A missing receipt waits at least five minutes from
+enqueue and while a source event remains queued or in a pending raw batch. Unrelated traffic does
+not delay this check. Each retained file contains the engagement, reason and
+original redacted queue record. These files never count as delivered. Archive them securely under your
+retention policy. If a write fails or the directory reaches 4,096 entries, P1 keeps the affected records
+until space is available. Restart the agent after freeing space to resume delivery.
 
 ### Rate rules
 
