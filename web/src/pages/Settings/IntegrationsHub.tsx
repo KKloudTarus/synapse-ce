@@ -91,7 +91,7 @@ export function IntegrationsHub() {
       {capabilities === undefined && <ErrorState message="The capability catalog is unavailable. Refresh to check readiness." />}
       {!canAdmin && (
         <p className="rounded-lg border border-secondary bg-secondary/40 px-4 py-3 text-sm text-tertiary">
-          You can view external integrations. Source control, messaging, SIEM and test actions need a tenant administrator or an integration administrator.
+          You can view external integrations. Source control, messaging, ticketing, SIEM and test actions need a tenant administrator or an integration administrator.
         </p>
       )}
       <ProviderIntegrationGroup key={`ci-${generation}`} category="ci" canAdmin={canAdmin} inventory={inventory} />
@@ -124,7 +124,7 @@ export function IntegrationsHub() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-3xl text-sm text-secondary">
-          Manage connections and review recent activity by service.
+          {canAdmin ? 'Manage' : 'View'} connections and review recent activity by service.
         </p>
         <Button variant="secondary" aria-disabled={checking} onClick={() => {
           if (checking) return
@@ -348,19 +348,22 @@ const PROVIDER_GROUP: Record<Exclude<ProviderGroup, 'ticketing'>, {
   icon: ComponentType<{ className?: string }>
   info: string
   manageLabel: string
+  viewLabel: string
   loadingLabel: string
   disabledTitle: string
 }> = {
   ci: {
     title: 'CI/CD', icon: Dataflow01,
     info: 'CI/CD and inbound SCM integrations. Poll-capable providers link external runs to Project analyses; inbound-only providers receive authenticated events.',
-    manageLabel: 'Manage CI/CD', loadingLabel: 'Loading CI/CD integrations…',
+    manageLabel: 'Manage CI/CD', viewLabel: 'View CI/CD',
+    loadingLabel: 'Loading CI/CD integrations…',
     disabledTitle: 'CI/CD integrations are not enabled on this deployment',
   },
   documentation: {
     title: 'Documentation', icon: BookOpen01,
     info: 'Publish reports to Confluence, Google Drive, Notion, OneDrive, SharePoint or S3-compatible storage.',
-    manageLabel: 'Manage documentation', loadingLabel: 'Loading documentation integrations…',
+    manageLabel: 'Manage documentation', viewLabel: 'View documentation',
+    loadingLabel: 'Loading documentation integrations…',
     disabledTitle: 'Documentation integrations are not enabled on this deployment',
   },
 }
@@ -423,7 +426,10 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory, testBlocked, 
       info={copy.info}
       status={inventory?.state === 'off' ? 'Off' : capability?.readiness?.state === 'unavailable'
         ? 'Unavailable' : testBlocked ? 'Unknown' : rows && groupSummary(rows.map((item) => item.health))}
-      manage={inventory?.state === 'off' ? undefined : { to: `/settings/integrations/ci?group=${category}`, label: copy.manageLabel }}
+      manage={inventory?.state === 'off' ? undefined : {
+        to: `/settings/integrations/ci?group=${category}`,
+        label: canAdmin ? copy.manageLabel : copy.viewLabel,
+      }}
     >
       {capability?.readiness && (!testBlocked || !items?.length) && <Notice>{capabilityHint(capability)}</Notice>}
       {notice && <Notice tone="success">{notice}</Notice>}

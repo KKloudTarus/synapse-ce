@@ -177,7 +177,8 @@ function AlertingTasks({ canAdmin, initialCapabilities }: { canAdmin: boolean; i
   const events = catalog.data ?? []
   const channelList = channels ?? []
   const ruleList = rules.data ?? []
-  const canAdd = canAdmin && CHANNEL_TYPE_ORDER.some((type) => !operatorDisabled(type, types))
+  const hasChannelTypes = CHANNEL_TYPE_ORDER.some((type) => !operatorDisabled(type, types))
+  const canAdd = canAdmin && hasChannelTypes
   const canEditChannels = !!channels && !channelsError
   const canRoute = events.some((event) => !event.operator_only) && canEditChannels
   const paused = channelList.filter((c) => c.health?.state === 'paused').length
@@ -251,7 +252,7 @@ function AlertingTasks({ canAdmin, initialCapabilities }: { canAdmin: boolean; i
       )}
       <div hidden={section !== 'channels'} className="space-y-4">
         {channels && testBlocked && !readinessShownInList && (
-          <p className="break-words text-sm text-warning-primary">{testBlocked}</p>
+          <p className="break-words text-sm text-secondary">{testBlocked}</p>
         )}
         {editingChannel ? (
           <ChannelCreate
@@ -272,13 +273,13 @@ function AlertingTasks({ canAdmin, initialCapabilities }: { canAdmin: boolean; i
           />
         ) : (
           <>
-            {!canAdmin ? (
-              <p className="text-sm text-secondary" id="channel-list-action" tabIndex={-1}>
-                Only tenant administrators can add a channel or change its destination. Integration administrators can manage existing channels and routing rules.
-              </p>
-            ) : !canAdd && (
+            {!hasChannelTypes ? (
               <p className="text-sm text-secondary" id="channel-list-action" tabIndex={-1}>
                 The operator has disabled every notification channel type with <code>{PROVIDERS_DISABLED_SWITCH}</code>.
+              </p>
+            ) : !canAdmin && (
+              <p className="text-sm text-secondary" id="channel-list-action" tabIndex={-1}>
+                Only tenant administrators can add a channel or change its destination. Integration administrators can manage existing channels and routing rules.
               </p>
             )}
             <div className="flex flex-wrap items-center justify-end gap-3">
@@ -288,7 +289,13 @@ function AlertingTasks({ canAdmin, initialCapabilities }: { canAdmin: boolean; i
               {canAdd && <Button id="channel-list-action" onClick={() => setEditingChannel('new')}><Plus className="size-4" />Add channel</Button>}
             </div>
             {checking && !channels && <Spinner label="Loading channels…" />}
-            {channels && (channelList.length > 0 && !matchingChannels.length ? (
+            {channels && (!channelList.length ? (
+              <EmptyState
+                icon={BellRinging01}
+                title="No notification channels"
+                hint={canAdd ? 'Add a channel to send notifications to a shared destination.' : undefined}
+              />
+            ) : !matchingChannels.length ? (
               <p className="text-sm text-secondary">No channels match your search.</p>
             ) : (
               <ChannelList channels={matchingChannels} types={types} canAdmin={canEditChannels} testBlocked={testBlocked} refresh={refreshChannels} notify={notify} onEdit={setEditingChannel} />
@@ -917,14 +924,6 @@ export function ChannelList({
       notify(e instanceof ApiError && e.code ? `${e.message} (${e.code})` : e instanceof Error ? e.message : 'Channel action failed', 'error')
     }
   }
-  if (channels.length === 0)
-    return (
-      <EmptyState
-        icon={BellRinging01}
-        title="No notification channels"
-        hint="Add a chat, email, pager or signed webhook destination."
-      />
-    )
   async function toggle(c: NotificationChannel) {
     await api.updateNotificationChannel(c.id, {
       name: c.name,
@@ -962,7 +961,7 @@ export function ChannelList({
               </div>
               <p className="text-sm text-tertiary">{c.destination}</p>
               {testReason && (
-                <p id={reasonId} className="break-words text-sm text-warning-primary">
+                <p id={reasonId} className="break-words text-sm text-secondary">
                   {testReason}
                 </p>
               )}
@@ -2014,7 +2013,7 @@ function DeliveryHistory({
         >
           Redrive
         </Button>
-        {reason && <p id={hintId} className="max-w-sm break-words text-sm text-warning-primary">{reason}</p>}
+        {reason && <p id={hintId} className="max-w-sm break-words text-sm text-secondary">{reason}</p>}
       </>
     )
   }

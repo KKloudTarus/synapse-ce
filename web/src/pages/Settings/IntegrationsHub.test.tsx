@@ -601,10 +601,15 @@ describe('IntegrationsHub', () => {
   // #1358: everything the hub reads or tests needs manage_integrations, which integration_admin holds.
   it('shows an integration_admin every group and lets them run a test', async () => {
     vi.mocked(api.me).mockResolvedValue({ id: 'u', name: 'Integrator', role: 'integration_admin' })
+    vi.mocked(api.listCapabilities).mockResolvedValue([
+      capability({ key: 'docpublish' }), capability({ key: 'ticketing' }), capability({ key: 'notifications' }),
+    ])
     vi.mocked(api.listIntegrations).mockResolvedValue([integration])
     renderHub()
     const card = within(await screen.findByRole('listitem', { name: 'Production Jenkins' }))
     expect(card.getByRole('button', { name: 'Test Production Jenkins' })).toBeEnabled()
+    expect(screen.getByRole('link', { name: 'Manage CI/CD' })).toHaveAttribute('href', '/settings/integrations/ci?group=ci')
+    expect(screen.getByRole('link', { name: 'Manage documentation' })).toHaveAttribute('href', '/settings/integrations/ci?group=documentation')
     expect(await (await group('Source control')).findByText('Not configured')).toBeInTheDocument()
     expect(await (await group('Messaging')).findByText('Not configured')).toBeInTheDocument()
     expect(await (await group('SIEM')).findByText('Not configured')).toBeInTheDocument()
@@ -614,15 +619,21 @@ describe('IntegrationsHub', () => {
     expect(api.listSIEMSinks).toHaveBeenCalled()
   })
 
-  it('limits a non-admin to viewing CI/CD and never calls admin-only APIs', async () => {
-    vi.mocked(api.me).mockResolvedValue({ id: 'u', name: 'Member', role: 'member' })
+  it.each(['member', 'readonly'] as const)('lets %s view CI/CD and documentation without calling admin-only APIs', async (role) => {
+    vi.mocked(api.me).mockResolvedValue({ id: 'u', name: 'Viewer', role })
+    vi.mocked(api.listCapabilities).mockResolvedValue([capability({ key: 'docpublish' }), capability({ key: 'ticketing' })])
     vi.mocked(api.listIntegrations).mockResolvedValue([integration])
     renderHub()
     const card = within(await screen.findByRole('listitem', { name: 'Production Jenkins' }))
+    expect(screen.getByRole('link', { name: 'View CI/CD' })).toHaveAttribute('href', '/settings/integrations/ci?group=ci')
+    expect(screen.getByRole('link', { name: 'View documentation' })).toHaveAttribute('href', '/settings/integrations/ci?group=documentation')
+    expect(screen.queryByRole('link', { name: /^Manage / })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Ticket connections' })).not.toBeInTheDocument()
     expect(card.getByRole('button', { name: 'Test Production Jenkins' })).toBeDisabled()
     expect(card.getByText('Only tenant administrators and integration administrators can run a test.')).toBeInTheDocument()
     expect((await group('Source control')).getByText('Administrator access required')).toBeInTheDocument()
     expect((await group('Messaging')).getByText('Administrator access required')).toBeInTheDocument()
+    expect((await group('Ticketing')).getByText('Administrator access required')).toBeInTheDocument()
     expect((await group('SIEM')).getByText('Administrator access required')).toBeInTheDocument()
     expect(api.listConnectors).not.toHaveBeenCalled()
     expect(api.listNotificationChannels).not.toHaveBeenCalled()

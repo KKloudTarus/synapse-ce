@@ -76,10 +76,31 @@ describe('operator kill switch in notification settings', () => {
     expect(screen.queryByRole('option', { name: 'Slack incoming webhook' })).not.toBeInTheDocument()
   })
 
-  it('says why no channel can be added when every type is disabled', async () => {
+  it.each(['admin', 'integration_admin'])('offers empty-state creation guidance only when %s can add a channel', async (role) => {
+    vi.mocked(api.me).mockResolvedValue({ role } as never)
+    vi.mocked(api.listCapabilities).mockResolvedValue(capabilities(['email']))
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([])
+    renderAlerting()
+    expect(await screen.findByText('No notification channels')).toBeVisible()
+    const guidance = screen.queryByText(/^Add a /)
+    const add = screen.queryByRole('button', { name: 'Add channel' })
+    if (role === 'admin') {
+      expect(guidance).toBeVisible()
+      expect(add).toBeEnabled()
+    } else {
+      expect(screen.getByText(/Only tenant administrators can add a channel/)).toBeVisible()
+      expect(guidance).not.toBeInTheDocument()
+      expect(add).not.toBeInTheDocument()
+    }
+  })
+
+  it.each(['admin', 'integration_admin'])('explains disabled channel types to %s without suggesting creation', async (role) => {
+    vi.mocked(api.me).mockResolvedValue({ role } as never)
     vi.mocked(api.listCapabilities).mockResolvedValue(capabilities([]))
     vi.mocked(api.listNotificationChannels).mockResolvedValue([])
     renderAlerting()
+    expect(await screen.findByText('No notification channels')).toBeVisible()
+    expect(screen.queryByText(/^Add a /)).not.toBeInTheDocument()
     expect(await screen.findByText(/disabled every notification channel type/)).toBeInTheDocument()
     expect(screen.getByText('SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Type' })).not.toBeInTheDocument()
