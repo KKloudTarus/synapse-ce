@@ -556,7 +556,7 @@ successful operation or delivery before you can confirm its health.
 of the worker. Use **Refresh** to check again. A saved connection can still
 appear here when its test action is unavailable.
 
-1. Open **Manage CI/CD** or **Manage documentation** for the corresponding [Connections](#connections). Use **Manage connectors** in **Source control** for [Repository access](#repository-access).
+1. Open **Manage CI/CD** or **Manage documentation** for the corresponding [Connections](#connections). With view-only access, choose **View CI/CD** or **View documentation**. Administrators can open [Repository access](#repository-access) from **Manage connectors** in **Source control**.
 2. Under **Ticketing**, open **Ticket connections** for credentials or **Manage tickets** for mappings. Use [Jira](#jira) for Jira-specific settings. Under **Messaging**, use **Manage channels** or **Message templates**. **Manage SIEM streams** opens [SIEM](#siem).
 3. A tenant administrator (`admin`) or integration administrator (`integration_admin`) can inspect protected groups and use **Test** where supported. A connection test contacts the provider. A channel test queues a real delivery. Check its result in [Alerting](#alerting). A read-only user cannot run these actions.
 
