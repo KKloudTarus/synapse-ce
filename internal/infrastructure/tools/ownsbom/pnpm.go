@@ -24,8 +24,8 @@ func (Pnpm) Ecosystem() string { return "npm" }
 func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 
 type pnpmDep struct {
-	key        string
-	optional   bool
+	key      string
+	optional bool
 	// legacyPeer marks a key read from a v5 peer suffix (1.0.0_react@18.2.0 or
 	// /plugin/1.0.0_react@18.2.0). Only such a key needs its own peer snapshot in
 	// a lock without importers; a v6 or v9 peer group collapses as before.
