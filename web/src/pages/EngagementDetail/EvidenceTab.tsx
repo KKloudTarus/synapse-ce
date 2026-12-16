@@ -3,6 +3,7 @@ import { Download01, File06, Loading01, ShieldZap, ShieldTick, Upload01 } from '
 import { Button, Card, EmptyState, ErrorState, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
+import { newIdempotencyKey } from '../../lib/api/client'
 import type { EvidenceItem, EvidenceLedger } from '../../lib/types'
 
 export const EVIDENCE_KINDS = ['screenshot', 'http', 'terminal_log', 'pcap', 'artifact']
@@ -68,6 +69,8 @@ export function EvidenceIntegrity({ ledger }: { ledger: EvidenceLedger }) {
   )
 }
 
+type CaptureAttempt = { key: string; engagementId: string; kind: string; note: string; file: File }
+
 export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId: string; onCaptured: () => void }) {
   const [kind, setKind] = useState('screenshot')
   const [note, setNote] = useState('')
@@ -76,6 +79,32 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
   const [err, setErr] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  // One capture attempt keeps one idempotency key, so retrying after a lost response returns the
+  // first record instead of adding a second. Any change to the engagement or the submitted data
+  // starts a new attempt with a new key.
+  const attemptRef = useRef<CaptureAttempt | null>(null)
+
+  function attemptKey(current: Omit<CaptureAttempt, 'key'>): string {
+    const prev = attemptRef.current
+    if (
+      prev &&
+      prev.engagementId === current.engagementId &&
+      prev.kind === current.kind &&
+      prev.note === current.note &&
+      prev.file === current.file
+    ) {
+      return prev.key
+    }
+    const next = { ...current, key: newIdempotencyKey() }
+    attemptRef.current = next
+    return next.key
+  }
+
+  function clearFile() {
+    setFile(null)
+    attemptRef.current = null
+    if (fileRef.current) fileRef.current.value = ''
+  }
 
   async function capture() {
     if (!file) {
@@ -85,11 +114,12 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
     setBusy(true)
     setErr(null)
     try {
+      const trimmed = note.trim()
+      const key = attemptKey({ engagementId, kind, note: trimmed, file })
       const b64 = await fileToBase64(file)
-      await api.captureEvidence(engagementId, kind, file.name, note.trim(), b64)
-      setFile(null)
+      await api.captureEvidence(engagementId, kind, file.name, trimmed, b64, key)
+      clearFile()
       setNote('')
-      if (fileRef.current) fileRef.current.value = ''
       onCaptured()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Capture failed')
@@ -101,6 +131,9 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault()
     setDragOver(false)
+    // The form is locked while a capture is in flight, so the success path that clears it
+    // never discards a draft typed or chosen after submission.
+    if (busy) return
     const f = e.dataTransfer.files[0]
     if (f) setFile(f)
   }
@@ -116,6 +149,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <Select
               value={kind}
               onValueChange={setKind}
+              disabled={busy}
               ariaLabel="Evidence kind"
               options={EVIDENCE_KINDS.map((k) => ({ value: k, label: k.replace('_', ' ') }))}
             />
@@ -127,13 +161,17 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <div
               onDragOver={(e) => {
                 e.preventDefault()
-                setDragOver(true)
+                if (!busy) setDragOver(true)
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={handleDrop}
-              onClick={() => fileRef.current?.click()}
+              onClick={() => {
+                if (!busy) fileRef.current?.click()
+              }}
+              aria-disabled={busy}
               className={cn(
-                'flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm transition-colors',
+                'flex h-9 items-center gap-2 rounded-lg border px-3 text-sm transition-colors',
+                busy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
                 dragOver
                   ? 'border-brand bg-brand/5'
                   : file
@@ -148,10 +186,10 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
               {file && (
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={(e) => {
                     e.stopPropagation()
-                    setFile(null)
-                    if (fileRef.current) fileRef.current.value = ''
+                    clearFile()
                   }}
                   className="ml-auto shrink-0 rounded p-0.5 text-quaternary hover:text-primary"
                   aria-label="Remove file"
@@ -163,6 +201,7 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
             <input
               ref={fileRef}
               type="file"
+              disabled={busy}
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="hidden"
               aria-hidden="true"
@@ -172,7 +211,13 @@ export function CaptureEvidenceForm({ engagementId, onCaptured }: { engagementId
           {/* Note */}
           <div className="w-full sm:w-44">
             <label className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-tertiary">Note</label>
-            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="optional" aria-label="Evidence note" />
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              disabled={busy}
+              placeholder="optional"
+              aria-label="Evidence note"
+            />
           </div>
 
           {/* Capture button - inline */}

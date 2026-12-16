@@ -276,6 +276,13 @@ func (c *Coordinator) observeEvidenceCall(ctx context.Context, llm ports.LLM, br
 		observer.record(callMetricForPrompt(role, provider, req.Model, findingID, dedupKey, evidencePromptVersion, started, resp, classifyCallError(ctx, err), price))
 		return judgment.CritiqueClaim{}, nil, err
 	}
+	if role == "proposer" {
+		// Offline evaluation only: keep the citations as the model wrote them. No scan installs a
+		// collector, and the parse below decides exactly as before.
+		if diagnostics := ports.AITriageCitationDiagnosticsFrom(ctx); diagnostics != nil {
+			diagnostics.Record(dedupKey, rawEvidenceCitations(resp.Content))
+		}
+	}
 	claim, citations, err := parseCritiqueWithEvidence(resp.Content, evidence)
 	if err != nil {
 		breaker.failure()
