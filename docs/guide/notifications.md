@@ -45,6 +45,7 @@ entry or a queued test alone cannot confirm that a provider received a message.
 - <a id="enable-the-framework"></a>[Enable the framework](notification-operations.md#enable-the-framework)
 - <a id="disable-a-channel-type-deployment-wide"></a>[Disable a channel type deployment-wide](notification-operations.md#disable-a-channel-type-deployment-wide)
 - <a id="retry-and-cutover-behavior"></a>[Retry and cutover behavior](notification-operations.md#retry-and-cutover-behavior)
+- <a id="redrive-a-delivery"></a>[Redrive a delivery](notification-operations.md#redrive-a-dead-lettered-delivery)
 - <a id="channel-health-and-automatic-pause"></a>[Channel health and automatic pause](notification-operations.md#channel-health-and-automatic-pause)
 - <a id="source-coverage-and-deduplication"></a>[Source coverage and deduplication](notification-operations.md#source-coverage-and-deduplication)
 - <a id="recovering-snapshot-sources"></a>[Recovering snapshot sources](notification-operations.md#recovering-snapshot-sources)

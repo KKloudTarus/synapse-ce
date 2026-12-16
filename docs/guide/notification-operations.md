@@ -23,11 +23,13 @@ access to the API and worker configuration. Begin with the service checks below.
 3. Check the [queue consumer inventory](background-ownership.md#queue-consumers)
    for `notification.deliver` and the contact and personal job kinds. Choose
    an owner that matches the [deployment topology](topology-cutover.md).
-4. After startup, confirm that [capabilities](configuration.md#reading-the-enabled-set-back)
-   show notifications and the expected channel types. With an approved
-   destination, follow [channel setup](notification-channels.md#add-or-change-a-channel)
-   and check the result in delivery history. Check [metrics](#metrics)
-   separately if enabled.
+4. After startup, check [the capability catalog](configuration.md#reading-the-enabled-set-back).
+   `notifications.channel_types` lists the types you can configure. When
+   `notifications` shows `enabled: true` and `readiness.state: unknown`, the
+   API has no current observation of the delivery worker. [Check the worker](#check-the-worker)
+   before relying on delivery. Follow [channel setup](notification-channels.md#add-or-change-a-channel)
+   for an approved destination and check the result in delivery history.
+   Check [metrics](#metrics) separately if enabled.
 
 ### Check the worker
 
@@ -88,10 +90,15 @@ pages to 200. Queue saturation rolls back source handoff for a later poll.
 
 ### Redrive a dead-lettered delivery
 
-Only a tenant administrator can redrive a dead-lettered channel delivery from
-**Settings → Alerting → Delivery history**, or call
+In **Settings → Alerting → Delivery history**, only a tenant administrator
+can select **Redrive** for an eligible dead-lettered delivery. The console
+requires an allowed channel type and `notifications` with `readiness.state: available`.
+Without a delivery worker observation, **Redrive** stays disabled.
+
+The API requires `administer` permission. Send
 `POST /api/v1/notifications/deliveries/{id}/redrive` with a 1–500 character
-`reason` and `expected_fence` set to the delivery's current `redrive_fence`. The API requires `administer`. Redrive reuses the same event, delivery and queue job, resets the
+`reason` and `expected_fence` set to the delivery's current `redrive_fence`.
+Redrive reuses the same event, delivery and queue job, resets the
 queue's eight-attempt budget, and preserves the lifetime attempt count and all
 attempt records. Its reason and safe destination summary are audited. A stale
 fence, non-dead delivery, missing queue job, or changed channel configuration
@@ -390,7 +397,7 @@ Before rolling back, stop workers that can claim `personal.slack` or
 jobs stay queued until a capable worker returns. Keep migration `0229` applied.
 Its Down step deletes contacts and preferences. Workers predating `slack_bot`
 dead-letter shared channel deliveries as `unsupported_channel`. An administrator
-can redrive eligible deliveries after upgrading.
+can [check redrive eligibility](#redrive-a-dead-lettered-delivery) after upgrading.
 
 Do not switch `slack_bot` off or unset `SYNAPSE_TEAMS_BOT_*` on workers of the current release while they
 run. Such a worker still claims personal jobs, and a claimed job then ends for good with
@@ -565,8 +572,10 @@ never prints the URL, which can embed a credential. The webhook's companion
 settings (signing secret, private-network and unsigned opt-ins, severity floor)
 are no longer read.
 
-Before upgrading, configure and test the replacement channel if the installed
-version supports it. Create an `incident.created` [routing rule](notification-channels.md#configure-routing)
+Before upgrading, configure the replacement channel if the installed version
+supports it. When [the test prerequisites](notification-channels.md#add-or-change-a-channel)
+are met, send a test and check its outcome in **Delivery history**.
+Create an `incident.created` [routing rule](notification-channels.md#configure-routing)
 with the former severity floor. Unset the legacy alert variables on the API
 and worker before restarting. If upgrading from a version without tenant rules,
 complete channel and rule setup after starting the upgraded services.

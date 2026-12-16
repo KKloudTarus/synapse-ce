@@ -296,21 +296,29 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 	return rep, nil
 }
 
-// Footprint reports the GLOBAL store size — an operator spend metric across all tenants, not a
-// per-tenant figure. Both numbers are global and coherent: an estimated row count from the planner
-// statistics (pg_class.reltuples) paired with the real on-disk size (pg_total_relation_size). These are
-// catalog reads, unaffected by RLS, and carry only counts/bytes — never tenant data — so a global scope
-// leaks nothing. reltuples is an estimate (refreshed by ANALYZE/autovacuum), which is the right shape for
+// Footprint reports the GLOBAL store size: an operator spend metric across all tenants, not a
+// per-tenant figure. It counts the two relations that hold telemetry, each once: telemetry_events
+// (the columnar tier) and telemetry_batch_events (the accepted raw batch events the shipped agent
+// ingest path writes). BatchEventRows and BatchEventBytes carry the second relation's share of the
+// totals. Each relation contributes an estimated row count from the planner statistics
+// (pg_class.reltuples) and its real on-disk size (pg_total_relation_size). These are catalog reads,
+// unaffected by RLS, and carry only counts and bytes (never tenant data), so a global scope leaks
+// nothing. reltuples is an estimate (refreshed by ANALYZE/autovacuum), which is the right shape for
 // "predict spend, don't discover it".
 func (r *TelemetryRepository) Footprint(ctx context.Context) (ports.TelemetryFootprint, error) {
-	var fp ports.TelemetryFootprint
-	if err := r.pool.QueryRow(ctx, `SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE relname = 'telemetry_events'`).Scan(&fp.Rows); err != nil {
-		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry footprint rows: %w", err)
+	var eventRows, eventBytes, batchRows, batchBytes int64
+	if err := r.pool.QueryRow(ctx, `SELECT GREATEST(e.reltuples, 0)::bigint, pg_total_relation_size(e.oid),
+			GREATEST(b.reltuples, 0)::bigint, pg_total_relation_size(b.oid)
+		FROM pg_class e, pg_class b
+		WHERE e.oid = 'telemetry_events'::regclass AND b.oid = 'telemetry_batch_events'::regclass`).Scan(&eventRows, &eventBytes, &batchRows, &batchBytes); err != nil {
+		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry footprint: %w", err)
 	}
-	if err := r.pool.QueryRow(ctx, `SELECT pg_total_relation_size('telemetry_events')`).Scan(&fp.Bytes); err != nil {
-		return ports.TelemetryFootprint{}, fmt.Errorf("telemetry footprint bytes: %w", err)
-	}
-	return fp, nil
+	return ports.TelemetryFootprint{
+		Rows:            eventRows + batchRows,
+		Bytes:           eventBytes + batchBytes,
+		BatchEventRows:  batchRows,
+		BatchEventBytes: batchBytes,
+	}, nil
 }
 
 // telemetryKey uniquely identifies a (host, class) stream for grouping sequences in hunt queries.

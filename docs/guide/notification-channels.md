@@ -41,10 +41,15 @@ before changing permissions.
 3. Check the state. **Enabled** describes configuration. **Paused** prevents
    sending until someone resumes the channel. **Disabled** requires enabling
    the channel. **Disabled by operator** requires a deployment change.
-4. With permission to contact the receiver, choose **Test**. A `202` response
-   means the worker has a queued delivery. Open
-   [Delivery history](notification-operations.md#delivery-history) to see the
-   result. A provider acknowledgement may still precede final delivery.
+4. With permission to contact the receiver, choose **Test**. The console
+   requires an allowed channel type, an unpaused channel and `notifications`
+   with `readiness.state: available`. When readiness is `unknown`, **Test** stays
+   disabled. You can still [configure routing](#configure-routing).
+
+The channel test API, `POST /api/v1/notifications/channels/{nid}/test`, returns
+`202` with a delivery ID when the API queues the test. Use that ID in
+[Delivery history](notification-operations.md#delivery-history) to check the
+result. A provider acknowledgement may still precede final delivery.
 
 | Channel type | Destination to supply |
 | --- | --- |

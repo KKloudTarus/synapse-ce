@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { api } from '../../lib/api'
+import { capabilityActionBlocked, capabilityHint, loadCapabilities, resetCapabilityCache } from '../../lib/capabilities'
 import { useFetch } from '../../hooks'
-import { ciHealth, endpointExample, matchesCurrentOperationRevision, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
+import { endpointExample, operationLabel, providerGroup, TERMINAL_STATES, type ProviderGroup } from './integrationProviders'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
+import { ciHealth, currentSuccessfulTest, testHistoryIncomplete } from './integrationHealth'
 import type {
   Integration,
   IntegrationBinding,
@@ -36,11 +38,10 @@ function Connections({ group }: { group: ProviderGroup | null }) {
   const [bindings, setBindings] = useState<IntegrationBinding[]>([])
   const [runs, setRuns] = useState<IntegrationExternalRun[]>([])
   const [loading, setLoading] = useState(true)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailError, setDetailError] = useState('')
+  const [detail, setDetail] = useState<{ id: string; error?: string }>()
   const [creating, setCreating] = useState<boolean | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [credentialOpen, setCredentialOpen] = useState(false)
+  const [editVersion, setEditVersion] = useState<number>()
+  const [credentialVersion, setCredentialVersion] = useState<number>()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -57,6 +58,14 @@ function Connections({ group }: { group: ProviderGroup | null }) {
   const selected = integrations.find((item) => item.id === selectedId) ?? null
   const provider = providers.find((item) => item.provider === selected?.provider) ?? null
   const isCI = !!provider && providerGroup(provider) === 'ci'
+  const { data: capabilities, loading: checking, refetch } = useFetch(loadCapabilities)
+  const detailReady = detail?.id === selectedId && detail.error === undefined
+  const documentation = provider?.capabilities.includes('documents')
+  const testBlocked = documentation
+    ? checking ? 'Checking documentation readiness…' : capabilityActionBlocked(capabilities, 'docpublish')
+    : null
+  const publication = documentation && capabilities?.get('docpublish')
+  const testHint = testBlocked ?? (publication && publication.readiness ? capabilityHint(publication) : undefined)
 
   const loadOverview = useCallback(async () => {
     setLoading(true)
@@ -81,29 +90,28 @@ function Connections({ group }: { group: ProviderGroup | null }) {
     }
   }, [group])
 
-  const loadDetail = useCallback(async (integrationId: string, quiet = false) => {
+  const loadDetail = useCallback(async (integrationId: string, mode: 'select' | 'quiet' | 'retry' = 'select') => {
     if (!integrationId || selectedIdRef.current !== integrationId) return
     const generation = ++detailGeneration.current
-    setDetailError('')
-    if (!quiet) setDetailLoading(true)
+    if (mode !== 'quiet') setDetail(undefined)
     try {
-      const [item, operationItems, bindingItems, runItems] = await Promise.all([
+      const [item, operationItems, bindingItems, runItems, projectItems] = await Promise.all([
         api.getIntegration(integrationId),
         api.listIntegrationOperations(integrationId),
         isCI ? api.listIntegrationBindings(integrationId) : [],
         isCI ? api.listIntegrationExternalRuns(integrationId) : [],
+        isCI && mode === 'retry' ? api.listProjects() : undefined,
       ])
       if (generation !== detailGeneration.current || selectedIdRef.current !== integrationId) return
       setIntegrations((current) => current.map((entry) => entry.id === item.id ? item : entry))
       setOperations(operationItems)
       setBindings(bindingItems)
       setRuns(runItems)
+      if (projectItems) setProjects(projectItems)
+      setDetail({ id: integrationId })
     } catch (caught) {
       if (generation !== detailGeneration.current || selectedIdRef.current !== integrationId) return
-      if (quiet) setError(message(caught))
-      else setDetailError(message(caught))
-    } finally {
-      if (generation === detailGeneration.current && selectedIdRef.current === integrationId) setDetailLoading(false)
+      setDetail({ id: integrationId, error: message(caught) })
     }
   }, [isCI])
 
@@ -112,8 +120,8 @@ function Connections({ group }: { group: ProviderGroup | null }) {
     setOperations([])
     setBindings([])
     setRuns([])
-    setEditing(false)
-    setCredentialOpen(false)
+    setEditVersion(undefined)
+    setCredentialVersion(undefined)
     void loadDetail(selectedId)
   }, [loadDetail, selectedId])
 
@@ -129,7 +137,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
         if (!isCurrent()) return
         setOperations((items) => items.map((item) => item.id === current.id ? current : item))
         if (TERMINAL_STATES.has(current.state)) {
-          void loadDetail(selectedId, true)
+          void loadDetail(selectedId, 'quiet')
           setNotice(`${operationLabel(current.type)} ${current.state}.`)
         } else {
           timer = window.setTimeout(poll, 1000)
@@ -176,12 +184,12 @@ function Connections({ group }: { group: ProviderGroup | null }) {
     await operate('update', async () => {
       const item = await api.updateIntegration(selected, input)
       setIntegrations((current) => current.map((entry) => entry.id === item.id ? item : entry))
-      setEditing(false)
+      setEditVersion(undefined)
     }, 'Integration configuration updated.')
   }
 
   async function runOperation(type: IntegrationOperationType) {
-    if (!selected) return
+    if (!selected || (type === 'test' && testBlocked)) return
     await operate(`operation:${type}`, async () => {
       const operation = await api.startIntegrationOperation(selected.id, type)
       setOperations((current) => [operation, ...current.filter((item) => item.id !== operation.id)])
@@ -211,8 +219,8 @@ function Connections({ group }: { group: ProviderGroup | null }) {
     if (!selected) return
     await operate('credential', async () => {
       await api.setIntegrationCredential(selected, secrets)
-      setCredentialOpen(false)
-      await loadDetail(selected.id, true)
+      setCredentialVersion(undefined)
+      await loadDetail(selected.id, 'quiet')
     }, 'Credentials saved and cleared from the form.')
   }
 
@@ -220,7 +228,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
     if (!selected || !window.confirm(`Delete credentials for ${selected.name}?`)) return
     await operate('delete-credential', async () => {
       await api.deleteIntegrationCredential(selected)
-      await loadDetail(selected.id, true)
+      await loadDetail(selected.id, 'quiet')
     }, 'Credentials deleted.')
   }
 
@@ -244,7 +252,7 @@ function Connections({ group }: { group: ProviderGroup | null }) {
           {!group && <p className="mt-1 text-sm text-tertiary">Connect external systems for ticketing, documentation, repository events, and Project analyses.</p>}
         </div>
         {canAdmin && providers.length > 0 && !showCreateForm && (
-          <Button autoFocus={creating === false} disabled={!!busy} onClick={() => { setEditing(false); setCredentialOpen(false); setCreating(true) }}>
+          <Button autoFocus={creating === false} disabled={!!busy} onClick={() => { setEditVersion(undefined); setCredentialVersion(undefined); setCreating(true) }}>
             <Plus className="size-4" />Add integration
           </Button>
         )}
@@ -292,40 +300,47 @@ function Connections({ group }: { group: ProviderGroup | null }) {
             </ul>
           </Card>
 
-          {detailLoading || !selected ? <Spinner label="Loading integration details…" /> : detailError ? (
-            <div className="space-y-3">
-              <ErrorState message={detailError} />
-              <Button variant="secondary" onClick={() => loadDetail(selected.id)}>Retry</Button>
-            </div>
-          ) : !provider ? (
+          {!selected ? <Spinner label="Loading integration details…" /> : !provider ? (
             <ErrorState message="This connection’s provider is unavailable on this deployment." />
           ) : (
             <div key={selected.id} className="min-w-0 space-y-5">
+              {detail?.id !== selected.id ? <Spinner label="Loading integration details…" /> : detail.error !== undefined && (
+                <div className="space-y-3">
+                  <ErrorState message={`Connection details and operation history are unavailable. ${detail.error}`} />
+                  <Button variant="secondary" onClick={() => void loadDetail(selected.id, 'retry')}>Retry</Button>
+                </div>
+              )}
               <IntegrationOverview
+                detailReady={detailReady}
                 integration={selected}
                 provider={provider}
                 operations={operations}
                 activeOperation={activeOperation}
                 busy={busy}
-                editing={editing}
-                credentialOpen={credentialOpen}
+                editVersion={canAdmin ? editVersion : undefined}
+                credentialVersion={canAdmin ? credentialVersion : undefined}
                 canAdmin={canAdmin}
                 canManage={canManage}
-                onEdit={() => setEditing(true)}
-                onCancelEdit={() => setEditing(false)}
+                onEdit={() => setEditVersion(selected.version)}
+                onCancelEdit={() => setEditVersion(undefined)}
                 onUpdate={saveUpdated}
-                onCredentialOpen={() => setCredentialOpen(true)}
-                onCredentialClose={() => setCredentialOpen(false)}
+                onCredentialOpen={() => setCredentialVersion(selected.version)}
+                onCredentialClose={() => setCredentialVersion(undefined)}
                 onCredentialSave={saveCredential}
                 onCredentialDelete={deleteCredential}
+                testBlocked={!!testBlocked}
+                testHint={testHint}
+                onRetry={documentation && !checking && capabilities === undefined ? () => { resetCapabilityCache(); refetch() } : undefined}
                 onOperation={runOperation}
                 onToggle={toggleEnabled}
                 onArchive={archiveSelected}
               />
-              {isCI && <BindingsCard canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, true)} />}
-              {selected.provider === 'bitbucket' && <BitbucketWebhookCard key={selected.id} canAdmin={canAdmin} integration={selected} bound={bindings.length === 1} />}
-              {isCI && <RunsCard runs={runs} />}
-              <OperationsCard canManage={canManage} operations={operations} activeOperation={activeOperation} busy={busy} operate={operate} />
+              {isCI && <BindingsCard detailReady={detailReady} canManage={canManage} integration={selected} provider={provider} projects={projects} operations={operations} bindings={bindings} busy={busy} operate={operate} onReload={() => loadDetail(selected.id, 'quiet')} />}
+              {detailReady && <>
+                {selected.provider === 'bitbucket' && <BitbucketWebhookCard key={selected.id} canAdmin={canAdmin} integration={selected} bound={bindings.length === 1} />}
+                {isCI && <RunsCard runs={runs} />}
+                <OperationsCard canManage={canManage} operations={operations} activeOperation={activeOperation} busy={busy} operate={operate} />
+              </>}
             </div>
           )}
         </div>
@@ -334,14 +349,15 @@ function Connections({ group }: { group: ProviderGroup | null }) {
   )
 }
 
-function IntegrationOverview({ integration, provider, operations, activeOperation, busy, editing, credentialOpen, canAdmin, canManage, onEdit, onCancelEdit, onUpdate, onCredentialOpen, onCredentialClose, onCredentialSave, onCredentialDelete, onOperation, onToggle, onArchive }: {
+function IntegrationOverview({ detailReady, integration, provider, operations, activeOperation, busy, editVersion, credentialVersion, canAdmin, canManage, onEdit, onCancelEdit, onUpdate, onCredentialOpen, onCredentialClose, onCredentialSave, onCredentialDelete, testBlocked, testHint, onRetry, onOperation, onToggle, onArchive }: {
+  detailReady: boolean
   integration: Integration
   provider: IntegrationProviderDescriptor
   operations: IntegrationOperation[]
   activeOperation?: IntegrationOperation
   busy: string
-  editing: boolean
-  credentialOpen: boolean
+  editVersion?: number
+  credentialVersion?: number
   canAdmin: boolean
   canManage: boolean
   onEdit: () => void
@@ -351,48 +367,61 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
   onCredentialClose: () => void
   onCredentialSave: (secrets: Record<string, string>) => Promise<void>
   onCredentialDelete: () => Promise<void>
+  testBlocked: boolean
+  testHint?: string
+  onRetry?: () => void
   onOperation: (type: IntegrationOperationType) => Promise<void>
   onToggle: () => Promise<void>
   onArchive: () => Promise<void>
 }) {
+  const editing = editVersion !== undefined
+  const credentialOpen = credentialVersion !== undefined
+  if (!detailReady && !editing && !credentialOpen) return null
+  const connectionChanged = (editing && editVersion !== integration.version) || (credentialOpen && credentialVersion !== integration.version)
   const latest = operations[0]
   const supportsTest = provider.capabilities.includes('test_connection')
   const supportsDiscover = provider.capabilities.includes('discover_pipelines')
   const supportsPoll = provider.capabilities.includes('read_runs')
   const requiresCredential = provider.secretFields.length > 0
-  const successfulTest = operations.find((operation) =>
-    operation.type === 'test' && operation.state === 'succeeded' && matchesCurrentOperationRevision(operation, integration),
-  )
+  const changingCredentials = busy === 'credential' || busy === 'delete-credential'
+  const successfulTest = currentSuccessfulTest(integration, operations)
   const successfulPoll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
+  const documentation = provider.capabilities.includes('documents')
+  const incomplete = documentation && !successfulTest && testHistoryIncomplete(operations)
   const enableReady = (!requiresCredential || integration.credentialConfigured) && (!supportsTest || !!successfulTest)
-  const health = ciHealth(integration, operations, Date.now(), supportsPoll).label.toLowerCase()
+  const health = ciHealth(integration, operations, Date.now(), supportsPoll, documentation).label.toLowerCase()
 
   return (
     <Card
       titleClassName="min-w-0"
-      title={<span className="flex flex-wrap items-center gap-2">{integration.name}<Pill>{provider.name}</Pill><StatusPill value={health} /></span>}
-      actions={<span className="text-xs text-tertiary">v{integration.version}</span>}
+      title={<span className="flex flex-wrap items-center gap-2">{integration.name}<Pill>{provider.name}</Pill>{detailReady && <StatusPill value={health} />}</span>}
+      actions={detailReady && <span className="text-xs text-tertiary">v{integration.version}</span>}
     >
+      {detailReady && connectionChanged && <ErrorState message="The connection changed while you were editing. Cancel and reopen the affected form to use the latest settings." />}
       {editing ? (
-        <IntegrationForm providers={[provider]} integration={integration} loading={busy === 'update'} onCancel={onCancelEdit} onSubmit={(input) => onUpdate(input)} />
-      ) : (
+        <IntegrationForm providers={[provider]} integration={integration} loading={busy === 'update'} onCancel={onCancelEdit} onSubmit={detailReady && editVersion === integration.version ? onUpdate : undefined} />
+      ) : detailReady && (
         <div className="space-y-5">
           <dl className={cn('grid gap-4 text-sm sm:grid-cols-2', supportsPoll ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
             <Stat label="Endpoint" value={integration.endpoint} />
             <Stat label="Credentials" value={requiresCredential ? (integration.credentialConfigured ? 'Configured' : 'Missing') : 'Not required'} />
-            <Stat label="Last successful test" value={!supportsTest ? 'Not applicable' : successfulTest ? formatDate(successfulTest.finishedAt) : 'No test passed for this configuration'} />
+            <Stat label="Last successful test" value={!supportsTest ? 'Not applicable'
+              : successfulTest ? formatDate(successfulTest.finishedAt ?? successfulTest.updatedAt)
+                : incomplete ? 'None in recent history' : documentation ? 'Never' : 'No test passed for this configuration'} />
             {supportsPoll && <Stat label="Last successful poll" value={formatDate(successfulPoll?.finishedAt)} />}
           </dl>
           {latest?.errors[0] && <ErrorState message={latest.errors[0]} />}
+          {testHint && <p id="connection-readiness" className="break-words text-sm text-tertiary">{testHint}</p>}
+          {onRetry && <Button variant="secondary" onClick={onRetry}>Refresh</Button>}
           <div className="flex flex-wrap gap-2">
             {canAdmin && <Button variant="secondary" onClick={onEdit}>Edit configuration</Button>}
-            {canAdmin && requiresCredential && <Button variant="secondary" onClick={onCredentialOpen}>{integration.credentialConfigured ? 'Replace credentials' : 'Add credentials'}</Button>}
+            {canAdmin && requiresCredential && <Button variant="secondary" disabled={credentialOpen} onClick={onCredentialOpen}>{integration.credentialConfigured ? 'Replace credentials' : 'Add credentials'}</Button>}
             {canAdmin && requiresCredential && integration.credentialConfigured && <Button variant="ghost" loading={busy === 'delete-credential'} onClick={onCredentialDelete}>Delete credentials</Button>}
             {canManage && <>
-            {supportsTest && <Button variant="secondary" disabled={!!activeOperation || (requiresCredential && !integration.credentialConfigured)} loading={busy === 'operation:test'} onClick={() => onOperation('test')}>Test connection</Button>}
+            {supportsTest && <Button variant="secondary" aria-describedby={testHint ? 'connection-readiness' : undefined} disabled={changingCredentials || testBlocked || !!activeOperation || (requiresCredential && !integration.credentialConfigured)} loading={busy === 'operation:test'} onClick={() => onOperation('test')}>Test connection</Button>}
             {supportsDiscover && <Button variant="secondary" disabled={!!activeOperation || (requiresCredential && !integration.credentialConfigured)} loading={busy === 'operation:discover'} onClick={() => onOperation('discover')}>Discover</Button>}
             {supportsPoll && <Button variant="secondary" disabled={!!activeOperation || !integration.enabled} loading={busy === 'operation:poll'} onClick={() => onOperation('poll')}>Poll now</Button>}
-            <Button disabled={!!activeOperation || (!integration.enabled && !enableReady)} loading={busy === 'toggle'} onClick={onToggle}>{integration.enabled ? 'Disable' : 'Enable'}</Button>
+            <Button disabled={changingCredentials || !!activeOperation || (!integration.enabled && !enableReady)} loading={busy === 'toggle'} onClick={onToggle}>{integration.enabled ? 'Disable' : 'Enable'}</Button>
             <Button variant="ghost" loading={busy === 'archive'} onClick={onArchive}>Archive</Button>
             </>}
           </div>
@@ -400,7 +429,7 @@ function IntegrationOverview({ integration, provider, operations, activeOperatio
       )}
       {credentialOpen && (
         <div className="mt-5 border-t border-secondary pt-5">
-          <CredentialForm fields={provider.secretFields} loading={busy === 'credential'} onCancel={onCredentialClose} onSubmit={onCredentialSave} />
+          <CredentialForm fields={provider.secretFields} loading={busy === 'credential'} onCancel={onCredentialClose} onSubmit={detailReady && credentialVersion === integration.version ? onCredentialSave : undefined} />
         </div>
       )}
     </Card>
@@ -412,7 +441,7 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
   integration?: Integration
   loading: boolean
   onCancel: () => void
-  onSubmit: (input: IntegrationInput, secrets: Record<string, string>) => Promise<void>
+  onSubmit?: (input: IntegrationInput, secrets: Record<string, string>) => Promise<void>
 }) {
   const [providerSlug, setProviderSlug] = useState(integration?.provider ?? providers[0]?.provider ?? '')
   const descriptor = providers.find((item) => item.provider === providerSlug) ?? providers[0]
@@ -438,6 +467,7 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (!onSubmit) return
     setFormError('')
     if (!descriptor || !name.trim() || !endpoint.trim()) return setFormError('Provider, name, and HTTPS endpoint are required.')
     const seconds = supportsPoll ? Number(pollInterval) : (integration?.pollIntervalSeconds ?? 300)
@@ -470,17 +500,18 @@ function IntegrationForm({ providers, integration, loading, onCancel, onSubmit }
             {descriptor.secretFields.map((field) => <DynamicField key={field.name} field={field} value={secrets[field.name]} onChange={(value) => setSecrets((current) => ({ ...current, [field.name]: String(value) }))} />)}
           </div>
         )}
-        <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="ghost" disabled={loading} onClick={onCancel}>Cancel</Button><Button type="submit" loading={loading}>{integration ? 'Save changes' : 'Create integration'}</Button></div>
+        <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="ghost" disabled={loading} onClick={onCancel}>Cancel</Button><Button type="submit" disabled={!onSubmit} loading={loading}>{integration ? 'Save changes' : 'Create integration'}</Button></div>
       </form>
     </Card>
   )
 }
 
-function CredentialForm({ fields, loading, onCancel, onSubmit }: { fields: IntegrationFieldDescriptor[]; loading: boolean; onCancel: () => void; onSubmit: (values: Record<string, string>) => Promise<void> }) {
+function CredentialForm({ fields, loading, onCancel, onSubmit }: { fields: IntegrationFieldDescriptor[]; loading: boolean; onCancel: () => void; onSubmit?: (values: Record<string, string>) => Promise<void> }) {
   const [values, setValues] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState('')
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (!onSubmit) return
     if (fields.some((field) => field.required && !values[field.name]?.trim())) return setFormError('Complete all required credential fields.')
     await onSubmit(values)
     setValues({})
@@ -490,7 +521,7 @@ function CredentialForm({ fields, loading, onCancel, onSubmit }: { fields: Integ
       <div><h3 className="text-sm font-semibold text-primary">Write-only credentials</h3><p className="mt-1 text-xs text-tertiary">Saved values are encrypted and never loaded back into this form.</p></div>
       {formError && <ErrorState message={formError} />}
       <div className="grid gap-4 md:grid-cols-2">{fields.map((field) => <DynamicField key={field.name} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: String(value) }))} />)}</div>
-      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button><Button type="submit" loading={loading}>Save credentials</Button></div>
+      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button><Button type="submit" disabled={!onSubmit} loading={loading}>Save credentials</Button></div>
     </form>
   )
 }
@@ -502,19 +533,20 @@ function DynamicField({ field, value, onChange }: { field: IntegrationFieldDescr
   return <Field label={field.label} hint={field.description} htmlFor={`integration-field-${field.name}`}><Input id={`integration-field-${field.name}`} type={field.kind === 'password' ? 'password' : 'text'} autoComplete={field.kind === 'password' ? 'new-password' : 'off'} value={typeof value === 'string' ? value : ''} onChange={(event) => onChange(event.target.value)} required={field.required} /></Field>
 }
 
-function BindingsCard({ canManage, integration, provider, projects, operations, bindings, busy, operate, onReload }: { canManage: boolean; integration: Integration; provider: IntegrationProviderDescriptor; projects: Project[]; operations: IntegrationOperation[]; bindings: IntegrationBinding[]; busy: string; operate: (key: string, action: () => Promise<void>, success: string) => Promise<void>; onReload: () => Promise<void> }) {
+function BindingsCard({ detailReady, canManage, integration, provider, projects, operations, bindings, busy, operate, onReload }: { detailReady: boolean; canManage: boolean; integration: Integration; provider: IntegrationProviderDescriptor; projects: Project[]; operations: IntegrationOperation[]; bindings: IntegrationBinding[]; busy: string; operate: (key: string, action: () => Promise<void>, success: string) => Promise<void>; onReload: () => Promise<void> }) {
   const supportsDiscover = provider.capabilities.includes('discover_pipelines')
   const bindableProjects = !supportsDiscover ? projects.filter((item) => item.sourceBinding.kind === 'git') : projects
-  const pipelines = useMemo(() => operations.find((operation) => operation.type === 'discover' && operation.pipelines.length > 0)?.pipelines ?? [], [operations])
+  const pipelines = useMemo(() => operations.find((operation) => operation.type === 'discover' && operation.state === 'succeeded')?.pipelines ?? [], [operations])
   const available = pipelines.filter((pipeline) => !bindings.some((binding) => binding.externalKey === pipeline.externalKey))
   const [pipelineKey, setPipelineKey] = useState('')
   const [projectId, setProjectId] = useState('')
+  if (!detailReady) return null
   const projectNames = new Map(projects.map((project) => [project.id, project.name]))
   const selectedPipeline = available.find((pipeline) => pipeline.externalKey === pipelineKey)
   const selectedProject = bindableProjects.find((project) => project.id === projectId)
 
   async function bind() {
-    if (!projectId) return
+    if (!selectedProject) return
     if (supportsDiscover) {
       if (!selectedPipeline) return
       await operate('bind', async () => {
@@ -525,7 +557,7 @@ function BindingsCard({ canManage, integration, provider, projects, operations, 
       }, 'Pipeline bound to Project.')
       return
     }
-    if (!selectedProject || bindings.length > 0) return
+    if (bindings.length > 0) return
     await operate('bind', async () => {
       await api.createIntegrationBinding(integration.id, projectId, `/inbound/${projectId}`, selectedProject.name)
       setProjectId('')
@@ -539,16 +571,16 @@ function BindingsCard({ canManage, integration, provider, projects, operations, 
         {!canManage ? null : supportsDiscover ? (
           pipelines.length === 0 ? <p className="text-sm text-tertiary">Run discovery to select a pipeline.</p> : (
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-              <Select className="min-w-0 w-full" value={pipelineKey} onValueChange={setPipelineKey} ariaLabel="Discovered pipeline" placeholder="Select pipeline" options={available.map((pipeline) => ({ value: pipeline.externalKey, label: `${pipeline.fullName || pipeline.name} (${pipeline.kind})` }))} />
-              <Select className="min-w-0 w-full" value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={projects.map((project) => ({ value: project.id, label: project.name }))} />
-              <Button disabled={!selectedPipeline || !projectId} loading={busy === 'bind'} onClick={bind}>Bind</Button>
+              <Select className="min-w-0 w-full" value={selectedPipeline?.externalKey ?? ''} onValueChange={setPipelineKey} ariaLabel="Discovered pipeline" placeholder="Select pipeline" options={available.map((pipeline) => ({ value: pipeline.externalKey, label: `${pipeline.fullName || pipeline.name} (${pipeline.kind})` }))} />
+              <Select className="min-w-0 w-full" value={selectedProject?.id ?? ''} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={projects.map((project) => ({ value: project.id, label: project.name }))} />
+              <Button disabled={!selectedPipeline || !selectedProject} loading={busy === 'bind'} onClick={bind}>Bind</Button>
             </div>
           )
         ) : bindings.length > 0 ? (
           <p className="text-sm text-tertiary">This inbound integration is already bound to a Project. Remove the binding before choosing another Project.</p>
         ) : (
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
-            <Select className="min-w-0 w-full" value={projectId} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={bindableProjects.map((project) => ({ value: project.id, label: project.name }))} />
+            <Select className="min-w-0 w-full" value={selectedProject?.id ?? ''} onValueChange={setProjectId} ariaLabel="Synapse Project" placeholder="Select Project" options={bindableProjects.map((project) => ({ value: project.id, label: project.name }))} />
             <Button disabled={!selectedProject} loading={busy === 'bind'} onClick={bind}>Bind Project</Button>
           </div>
         )}

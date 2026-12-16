@@ -143,11 +143,14 @@ restarting, which is the only path that moves it.
 Disabling or demoting a tenant's last enabled admin is refused with `409`, so an admin cannot lock
 its own tenant out.
 
-`GET /api/v1/capabilities` is readable by any authenticated caller, including the read-only role. It
-reports which optional subsystems this deployment has switched on and names the `SYNAPSE_*` variable
-that controls each, never a variable's value. That is deployment topology, and it is exposed
-deliberately so the dashboard can explain a disabled feature to the person looking at it rather than
-showing a bare `404`.
+Any authenticated caller, including the read-only role, can read
+[`GET /api/v1/capabilities`](configuration.md#reading-the-enabled-set-back).
+The catalog reports each subsystem's effective configuration and names its `SYNAPSE_*`
+switch when one exists. It never returns environment variable values. The `readiness`
+object gives a state, a source and a fixed one-line reason. The observation time and
+age appear only when the API has an observation.
+The dashboard can explain a disabled feature without exposing host paths, worker identities or
+error text.
 
 Assessment lifecycle projections are additive and fail closed behind independent rollout gates. Cycle, member, request, backfill, integrity, and Snapshot tables use tenant ownership constraints and forced PostgreSQL RLS. Native Snapshot finalization recomputes aggregate and lane manifest hashes from server-stored Scan Runs; callers submit identifiers only and cannot forge target, coverage, version, or evidence fields. Retained writes use idempotency keys, and pointer changes use optimistic concurrency.
 ## Browser OIDC access

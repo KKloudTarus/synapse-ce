@@ -24,23 +24,51 @@ old behaviour: for example `synapse-cluster-agent` still uses its default for a 
 
 ## Reading the enabled set back
 
-`GET /api/v1/capabilities` reports each subsystem's key, name and availability.
-An environment-controlled feature also names its switch. A derived capability
-such as `docpublish` can be enabled without a switch.
+`GET /api/v1/capabilities` reports, for every optional subsystem, a stable key, a human name,
+whether this deployment enables it, and the `SYNAPSE_*` variable that controls it, if any.
 
 ```json
 {"capabilities": [
-  {"key": "fleet", "name": "Agent fleet transport", "enabled": false, "switch": "SYNAPSE_FLEET_ENABLED"},
+  {"key": "fleet", "name": "Agent fleet transport", "enabled": false, "switch": "SYNAPSE_FLEET_ENABLED",
+   "readiness": {"state": "unavailable", "source": "configuration",
+                 "reason": "Switched off by configuration."}},
   {"key": "cspm", "name": "Cloud security posture management", "enabled": false,
-   "switch": "SYNAPSE_CSPM_ENABLED", "requires": ["fleet_assets"]}
+   "switch": "SYNAPSE_CSPM_ENABLED", "requires": ["fleet_assets"],
+   "readiness": {"state": "unavailable", "source": "configuration",
+                 "reason": "Switched off, or a capability it requires is off."}}
 ]}
 ```
 
-A missing route can mean that a subsystem is disabled. Check its capability
-before diagnosing a `404`. The `requires` list names other capabilities a
-feature needs. A switch can be on while `enabled` is false because a
-prerequisite is missing. Any authenticated role can read this response.
-It omits configured secrets.
+Any authenticated role can read the catalog. It names environment variables without exposing
+their values. `enabled` reflects the effective configuration. If a dependency listed in `requires`
+is off, the subsystem reports `enabled: false` even when its own switch is on.
+
+Check `readiness` before enabling an action. A subsystem can report `enabled: true` even when
+the API could not register its routes, as in this example.
+
+```json
+{"key": "dast", "name": "Governed DAST", "enabled": true,
+ "switch": "SYNAPSE_SANDBOX_ENABLED", "requires": ["sandbox", "judgments"],
+ "readiness": {"state": "unavailable", "source": "this_process",
+   "reason": "DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.",
+   "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `available` | The API has a current observation that the subsystem is ready (`source: this_process`). |
+| `unavailable` | Switched off, missing a required capability, or observed not wired. |
+| `unknown` | Switched on, but the API has no current observation of a required worker, helper or provider. |
+
+`unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
+`SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
+probes from the worker). It also covers `agent`, `ai_triage` and `taint` when the API cannot observe
+the model provider or sandboxed helper.
+
+On PostgreSQL, enabled `notifications`, `ticketing` and `docpublish` depend on `synapse-worker`.
+Without a worker observation they report `unknown` with source `none` and omit both `observed_at`
+and `observed_age_seconds`. A disabled capability reports `unavailable` with source `configuration`.
+Treat only `available` as ready. The fixed `reason` never contains a host path or worker identity.
 
 - `notifications.channel_types` lists the channel types available to this tenant
   in `values`. It starts with the driver registry and removes the types in
@@ -51,9 +79,9 @@ It omits configured secrets.
   minimum confirmed-finding severity. Automatic policies also require
   PostgreSQL and `SYNAPSE_NOTIFICATIONS_ENABLED=true` for their durable
   finding event source. See [Jira ticketing](jira-ticketing.md).
-- `docpublish` reports whether the API has mounted the PostgreSQL-backed
-  document publishing routes. For schedules, see
-  [document publishing requirements](#document-publishing).
+- `docpublish` has no dedicated switch. Its `switch` field is empty and
+  `enabled` reflects whether the API has PostgreSQL persistence. For schedules,
+  see [document publishing requirements](#document-publishing).
 
 Native ticket destinations (`github-issues`, `gitlab-issues`, `azure-boards`,
 `servicenow`, `linear`) use the same ticketing worker and durable intent controls.
@@ -81,17 +109,39 @@ effective sharing, including inherited, guest, and anonymous-link access. Synaps
 cannot verify the effective ACL, and a missing Notion `public_url` does not prove a
 page is private. See [Notion destination-managed snapshots](document-publishing.md#configure-notion-destination-managed-snapshots).
 
-For example, a deployment with two available channel types could return
-these entries in `capabilities`.
+In this PostgreSQL example the operator allows only webhooks and email. The API
+can list both types but has no observation of the workers that handle delivery,
+ticketing and publishing.
 
 ```json
-[
+{"capabilities": [
   {"key": "notifications.channel_types", "name": "Notification channel types", "enabled": true,
    "switch": "SYNAPSE_NOTIFICATIONS_ENABLED", "requires": ["notifications"],
-   "values": ["webhook", "email"]},
-  {"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED"},
-  {"key": "docpublish", "name": "Documentation publishing", "enabled": true}
-]
+   "values": ["webhook", "email"],
+   "readiness": {"state": "available", "source": "this_process",
+                 "reason": "Wired in this API process at startup.",
+                 "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}},
+  {"key": "notifications", "name": "Tenant notifications", "enabled": true,
+   "switch": "SYNAPSE_NOTIFICATIONS_ENABLED",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}},
+  {"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}},
+  {"key": "docpublish", "name": "Documentation publishing", "enabled": true, "switch": "",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}}
+]}
+```
+
+In development with in-memory persistence, the API can report `ticketing` as available when
+it starts the ticket runner in its own process. The observation includes a time and age.
+
+```json
+{"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED",
+ "readiness": {"state": "available", "source": "this_process",
+               "reason": "The development ticket runner is wired in this API process.",
+               "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}}
 ```
 
 ## Required
@@ -567,7 +617,10 @@ reports whether traversal was truncated; lowering a bound never produces a resul
 
 ## Fleet, leader election, and DAST
 
-All off by default. The fleet needs PostgreSQL + `synapse-worker`; agents run on Linux hosts / Kubernetes. Enable leader election when running more than one API/worker so scheduled work fires once.
+Fleet transport and ingestion are off by default. The fleet needs PostgreSQL and
+`synapse-worker`. Agents run on Linux hosts or Kubernetes. Enable leader election
+when running multiple replicas so scheduled work runs once. Raw telemetry retention
+defaults to `720h` from receipt even if ingestion is later switched off.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -576,6 +629,7 @@ All off by default. The fleet needs PostgreSQL + `synapse-worker`; agents run on
 | `SYNAPSE_FLEET_HOST_INGEST_ENABLED` | `false` | Accept host-inventory from `synapse-agent`. |
 | `SYNAPSE_FLEET_CLUSTER_INGEST_ENABLED` | `false` | Accept Kubernetes inventory from `synapse-cluster-agent`. |
 | `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` | `false` | Accept signed agent telemetry batches (A3, `POST /api/v1/fleet/telemetry`); verified + idempotently sequenced server-side. |
+| `SYNAPSE_TELEMETRY_BATCH_RETENTION` | `720h` | How long the worker keeps an accepted raw telemetry event in `telemetry_batch_events` after the server received it. The `control` worker, or the `all` worker's leader, deletes older events every 15 minutes in steps of 1,000 per tenant. Each step that deletes commits a `telemetry.batch_retention` audit obligation with its counts in the same transaction, delivered to the audit chain afterwards and retried until delivered. It never deletes an event that a detection provenance transition references, whatever the detection's status. `0` turns retention off and the table grows without bound; any other value below `24h` is rejected, because a detection can reach the server after the events it cites. A value that is not a Go duration (for example `365d`; use `8760h`) stops the worker at startup instead of falling back to the default. Surrounding whitespace is trimmed, and a blank value keeps the default. Events stored before the upgrade count from the upgrade. |
 | `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED` | `false` | Accept signed agent detection batches (A4, `POST /api/v1/fleet/detections`); sealed once into the evidence chain. |
 | `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections. |
 | `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. |

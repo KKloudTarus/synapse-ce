@@ -28,6 +28,21 @@ and redacted summary and description. The preview uses the effective data class
 and the selected English, Vietnamese or custom template. A manual HTTPS link
 needs neither a mapping nor a console base URL.
 
+Check `ticketing` in `GET /api/v1/capabilities` before relying on the runner. With PostgreSQL,
+`synapse-worker` processes durable intents. Without a worker observation, enabled ticketing
+reports `unknown` with source `none` and omits the observation time and age. Disabled ticketing
+reports `unavailable` with source `configuration`. In development with in-memory storage, the
+API can start an inline ticket runner and report `available` with source `this_process`,
+`observed_at` and `observed_age_seconds`. The observation covers the runner. Check the intent
+for the result of a particular Jira request.
+
+With ticketing enabled, a human with triage permission can submit a reviewed preview even
+when worker readiness is `unknown`. A `202` response to `POST /api/v1/engagements/{id}/findings/{fid}/ticket-submit`
+confirms that the API accepted the intent. It can remain `pending` until a worker claims it.
+Read `GET /api/v1/engagements/{id}/findings/{fid}/tickets` to follow the returned intent ID
+and check the resulting link. Existing links and intent history remain readable with view
+permission while worker readiness is unknown. Avoid submitting a second request to check progress.
+
 If a request times out, select **Reconcile** before considering **Retry…**.
 Jira search can lag, so an empty result does not prove the issue is missing.
 [Resolve an uncertain ticket](ticket-providers.md#resolve-an-uncertain-ticket)

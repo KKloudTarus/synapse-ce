@@ -34,7 +34,7 @@ establish receipt, effective sharing or successful removal.
 
 ## Publish a report in the console
 
-1. As an administrator, open **Settings → Connections**. [Add, test and enable](integrations.md#add-and-enable-a-connection) the provider using the requirements below. Check the intended readers before releasing any data.
+1. As an administrator, open **Settings → Connections**. [Add, test and enable](integrations.md#add-and-enable-a-connection) the provider using the requirements below. If the console cannot confirm worker readiness, follow the [document connection API workflow](integrations.md#set-up-a-new-document-connection-through-the-api). Check the intended readers before releasing any data.
 2. Open **Publish report** on the source. For an **Engagement**, use **Engagement report**. For a **Project**, choose **Project quality summary** or a **Closure report** from a completed assessment cycle with an active closure manifest.
 3. Review the selected report and **Document connection**. If none is available, use **Set up document connections** as a tenant administrator or ask one to check that the connection is enabled and eligible. If the lookup failed, choose **Retry connections**. If a selection disappeared, explicitly choose the replacement.
 4. Choose **Publish report** once. Use **Refresh status** to follow the command and **Open** to inspect the resulting link. Check the revision, content hash and sharing status. For Notion, use **Publication history** to distinguish the current snapshot from earlier pages.

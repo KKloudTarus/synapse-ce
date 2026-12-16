@@ -1,4 +1,3 @@
-import type { Health } from './channelHealth'
 import type { Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
 
 export type ProviderGroup = 'ci' | 'documentation' | 'ticketing'
@@ -15,23 +14,6 @@ export function matchesCurrentOperationRevision(operation: IntegrationOperation 
   return operation?.integrationId === integration.id &&
     operation.connectionRevision === integration.connectionRevision &&
     operation.credentialRevision === integration.credentialRevision
-}
-
-/** Operations are ordered newest first. A partial poll cannot refresh stale data. */
-export function ciHealth(integration: Integration, operations: IntegrationOperation[], now = Date.now(), supportsPoll = true): Health {
-  const latest = operations[0]
-  const active = operations.find((operation) => !TERMINAL_STATES.has(operation.state))
-  if (active) return { label: 'Running', tone: 'neutral' }
-  if (latest?.state === 'failed') return { label: 'Error', tone: 'danger' }
-  if (integration.enabled && supportsPoll) {
-    const poll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
-    const staleAfter = Math.max(integration.pollIntervalSeconds * 2, 600) * 1000
-    if (!poll || now - Date.parse(poll.finishedAt ?? poll.updatedAt) > staleAfter) return { label: 'Stale', tone: 'warning' }
-  }
-  if (latest?.state === 'partial') return { label: 'Partial', tone: 'warning' }
-  if (!integration.enabled) return { label: 'Disabled', tone: 'neutral' }
-  if (!supportsPoll && latest?.state !== 'succeeded') return { label: 'Enabled', tone: 'neutral' }
-  return { label: 'Healthy', tone: 'good' }
 }
 
 export function operationLabel(type: IntegrationOperation['type']) {

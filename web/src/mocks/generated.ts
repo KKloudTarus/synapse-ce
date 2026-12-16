@@ -3152,67 +3152,87 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/blueteam/response/halt": {
+    "dispatch_halt": "confirmed",
+    "error": "demo",
+    "generation": 1,
+    "pending_verification": [
+      {
+        "action_id": "action-001",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-002",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-003",
+        "reversal": true,
+        "state": "active"
+      }
+    ],
+    "verification_known": true
+  },
   "GET /api/v1/capabilities": {
     "capabilities": [
       {
         "enabled": true,
         "key": "fleet",
         "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Wired in this API process at startup.",
+          "source": "this_process",
+          "state": "available"
+        },
+        "switch": "SYNAPSE_FLEET_ENABLED"
+      },
+      {
+        "enabled": false,
+        "key": "sla",
+        "name": "SLA governance",
+        "readiness": {
+          "reason": "Switched off by configuration.",
+          "source": "configuration",
+          "state": "unavailable"
+        },
+        "switch": "SYNAPSE_SLA_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "notifications",
+        "name": "Tenant notifications",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_NOTIFICATIONS_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "ticketing",
+        "name": "Ticketing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_TICKETING_ENABLED"
+      },
+      {
+        "enabled": true,
+        "key": "docpublish",
+        "name": "Documentation publishing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": ""
       }
     ]
   },
@@ -15248,6 +15268,30 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "halted": true,
     "requested_at": "2026-10-03T09:00:00Z",
+    "response_halt": {
+      "dispatch_halt": "confirmed",
+      "failures": 2,
+      "generation": 1,
+      "halted": 2,
+      "pending_verification": [
+        {
+          "action_id": "action-001",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-002",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-003",
+          "reversal": true,
+          "state": "active"
+        }
+      ],
+      "verification_known": true
+    },
     "stated_bound_ms": 2,
     "within_bound": true
   },

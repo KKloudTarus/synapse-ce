@@ -110,7 +110,12 @@ the event's data, its template context or template source, and it is never
 logged. Preview uses the send-time renderer and carries the message at the channel's
 effective class, or the suppressed state when the engagement's override is `none`.
 
-**Send fixture test** queues a real channel delivery. Use an approved destination.
+You can preview a template without a delivery worker. **Send fixture test**
+queues a real channel delivery. Use an approved destination. The console
+requires an allowed channel type and `notifications` with
+[`readiness.state: available`](configuration.md#reading-the-enabled-set-back).
+Without a worker observation, the send button stays disabled.
+
 `POST /api/v1/notifications/templates/preview/send-test` accepts the same template input,
 but only the published fixture (`event_id` is refused). It snapshots the selected fields
 on the test event and queues ordinary channel delivery. Retries reuse that snapshot even
