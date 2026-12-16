@@ -40,7 +40,9 @@ func (rt *Router) captureEvidence(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, errorBody{Error: "send at most one Idempotency-Key header"})
 			return
 		}
-		key = strings.TrimSpace(values[0])
+		// Strip only HTTP optional whitespace (space and tab). strings.TrimSpace would also drop
+		// Unicode spaces such as U+00A0 and turn an invalid key into a different, valid one.
+		key = strings.Trim(values[0], " \t")
 		if err := evidenceuc.ValidateCaptureKey(key); err != nil {
 			writeJSON(w, http.StatusBadRequest, errorBody{Error: fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters", evidenceuc.MaxCaptureKeyLength)})
 			return

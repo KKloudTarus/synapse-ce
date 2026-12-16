@@ -287,6 +287,18 @@ func TestCaptureEvidenceIdempotencyKey(t *testing.T) {
 		}
 	})
 
+	t.Run("optional whitespace around a key is stripped", func(t *testing.T) {
+		rt, _ := newEvidenceRouter(t)
+		first := post(rt, encode("bytes", "n"), "alice", " \tkey-1\t ")
+		if first.Code != http.StatusCreated {
+			t.Fatalf("padded key: want 201, got %d %s", first.Code, first.Body.String())
+		}
+		again := post(rt, encode("bytes", "n"), "alice", "key-1")
+		if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" {
+			t.Fatalf("bare key after padded key: code=%d replayed=%q body=%s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+		}
+	})
+
 	invalid := []struct {
 		name string
 		keys []string
@@ -295,6 +307,9 @@ func TestCaptureEvidenceIdempotencyKey(t *testing.T) {
 		{"too long", []string{strings.Repeat("k", evidenceuc.MaxCaptureKeyLength+1)}},
 		{"control character", []string{"key\x01"}},
 		{"non-ascii", []string{"kéy"}},
+		{"leading no-break space", []string{"\u00a0key"}},
+		{"trailing no-break space", []string{"key\u00a0"}},
+		{"leading next line", []string{"\u0085key"}},
 		{"repeated header", []string{"a", "b"}},
 	}
 	for _, c := range invalid {
