@@ -24,8 +24,12 @@ func (Pnpm) Ecosystem() string { return "npm" }
 func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 
 type pnpmDep struct {
-	key      string
-	optional bool
+	key        string
+	optional   bool
+	// legacyPeer marks a key read from a v5 peer suffix (1.0.0_react@18.2.0 or
+	// /plugin/1.0.0_react@18.2.0). Only such a key needs its own peer snapshot in
+	// a lock without importers; a v6 or v9 peer group collapses as before.
+	legacyPeer bool
 }
 
 // Iterate the lock's mappings directly. Decoding a large packages map into a Go
@@ -72,25 +76,32 @@ var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+
 // explicit package ID, so a package whose name opens with a full version and an
 // underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
+	key, _ := pnpmResolveDepKey(name, value)
+	return key
+}
+
+// pnpmResolveDepKey is pnpmDepKey that also reports whether the key came from a
+// legacy v5 peer suffix.
+func pnpmResolveDepKey(name, value string) (key string, legacyPeer bool) {
 	slashed := strings.HasPrefix(value, "/")
 	explicit := slashed || strings.HasPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "/")
 	bare, _, _ := strings.Cut(value, "(")
 	if name == "" || strings.Contains(bare, ":") {
-		return ""
+		return "", false
 	}
 	if slashed {
 		if _, _, key, ok := pnpmV5PeerKey(bare); ok {
-			return key
+			return key, true
 		}
 	}
 	if slashed && strings.LastIndexByte(bare, '@') <= 0 {
 		pkg, version, ok := pnpmSpecNameVersion(bare)
 		if !ok || strings.Contains(version, "_") {
-			return ""
+			return "", false
 		}
-		return pkg + "@" + version
+		return pkg + "@" + version, false
 	}
 	if prefix, _, ok := strings.Cut(bare, "_"); ok && !explicit && pnpmLegacyPeerVersion.MatchString(prefix) {
 		// A bare legacy v5 version_peers value (plugin: 1.0.0_react@18.2.0) is the
@@ -99,18 +110,18 @@ func pnpmDepKey(name, value string) string {
 		// /plugin/1.0.0_react@18.2.0 packages row. With no such row the key matches
 		// no snapshot, so it is reported as unresolved and gives no edge.
 		if _, _, key, ok := pnpmV5PeerKey(name + "/" + bare); ok {
-			return key
+			return key, true
 		}
-		return ""
+		return "", false
 	}
 	if i := strings.LastIndexByte(bare, '@'); i > 0 {
 		name, value = bare[:i], value[i+1:]
 		bare = bare[i+1:]
 	}
 	if !sbom.IsResolvedVersion(bare) || strings.Contains(bare, "_") {
-		return ""
+		return "", false
 	}
-	return name + "@" + value
+	return name + "@" + value, false
 }
 
 func pnpmCoordinate(key string) string {
@@ -138,8 +149,8 @@ func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 		if aliased && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "npm:") {
 			value = "npm:" + value
 		}
-		if key := pnpmDepKey(name, value); key != "" {
-			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies"})
+		if key, legacyPeer := pnpmResolveDepKey(name, value); key != "" {
+			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies", legacyPeer: legacyPeer})
 		}
 	}
 	return deps
@@ -390,8 +401,8 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
-			if scopes == nil && !pnpmSnapshotSelected(graph, dep.key) {
-				continue // a lock without importers still needs the requested peer context
+			if scopes == nil && dep.legacyPeer && !pnpmSnapshotSelected(graph, dep.key) {
+				continue // a legacy peer value in a lock without importers needs its own peer snapshot
 			}
 			if targets[ref] == nil {
 				targets[ref] = map[string]npmEdgeMeta{}
@@ -406,11 +417,13 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 	return edges
 }
 
-// pnpmSnapshotSelected reports whether a dependency key may collapse to its base coordinate. A key
-// with a peer context (thing@1.0.0(react@18.2.0)) names one snapshot, so it collapses only when that
-// snapshot exists. The importer path already marks such a key ScopeUnknown; a lock without importers
-// has no scopes, so this check keeps the base coordinate from standing in for the missing context.
-// A key without a peer context is its own coordinate and needs no snapshot here.
+// pnpmSnapshotSelected reports whether a legacy v5 peer key may collapse to its base coordinate. Such
+// a key (thing@1.0.0(react@18.2.0), read from thing: 1.0.0_react@18.2.0) names one packages row, so it
+// collapses only when that row exists. The importer path already marks it ScopeUnknown; a lock without
+// importers has no scopes, so this check keeps the base coordinate from standing in for the missing
+// context. A v6 or v9 peer group (bytes: 3.1.2(supports-color@8.1.1)) is never passed here: those
+// locks key the target by its base coordinate, so the edge collapses as it always has. A key without a
+// peer context is its own coordinate and needs no snapshot.
 func pnpmSnapshotSelected(graph map[string][]pnpmDep, key string) bool {
 	if pnpmCoordinate(key) == key {
 		return true

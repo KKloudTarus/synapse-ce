@@ -402,6 +402,19 @@ snapshots:
 `,
 			want: true,
 		},
+		{
+			// Control: a v9 peer group without its own snapshot still collapses to the
+			// base coordinate; only the legacy v5 value needs the peer snapshot.
+			name: "v9 peer group without the peer snapshot",
+			lock: head + `  thing@1.0.0: {}
+snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0(react@18.2.0)
+  thing@1.0.0: {}
+`,
+			want: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(tc.lock)})
@@ -452,6 +465,29 @@ func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
 	} {
 		if got := pnpmDepKey(tc.name, tc.value); got != tc.want {
 			t.Errorf("pnpmDepKey(%q, %q) = %q, want %q", tc.name, tc.value, got, tc.want)
+		}
+	}
+}
+
+// Only a key read from a legacy v5 peer suffix needs its own peer snapshot in a lock without
+// importers. A v6 or v9 peer group, a v6 alias and a v5 alias without peers keep collapsing to the
+// base coordinate, so the flag must stay false for them.
+func TestPnpmResolveDepKeyMarksOnlyLegacyPeerKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, key string
+		legacyPeer       bool
+	}{
+		{name: "bytes", value: "3.1.2(supports-color@8.1.1)", key: "bytes@3.1.2(supports-color@8.1.1)"},
+		{name: "debug", value: "obug@1.0.2(ms@2.1.3)", key: "obug@1.0.2(ms@2.1.3)"},
+		{name: "debug", value: "/ms@2.1.3", key: "ms@2.1.3"},
+		{name: "execa", value: "/safe-execa/0.1.1", key: "safe-execa@0.1.1"},
+		{name: "thing", value: "1.0.0", key: "thing@1.0.0"},
+		{name: "thing", value: "1.0.0_react@18.2.0", key: "thing@1.0.0(react@18.2.0)", legacyPeer: true},
+		{name: "alias", value: "/plugin/1.0.0_react@18.2.0", key: "plugin@1.0.0(react@18.2.0)", legacyPeer: true},
+	} {
+		key, legacyPeer := pnpmResolveDepKey(tc.name, tc.value)
+		if key != tc.key || legacyPeer != tc.legacyPeer {
+			t.Errorf("pnpmResolveDepKey(%q, %q) = (%q, %v), want (%q, %v)", tc.name, tc.value, key, legacyPeer, tc.key, tc.legacyPeer)
 		}
 	}
 }
