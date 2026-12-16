@@ -356,7 +356,8 @@ snapshots:
 }
 
 // A v5-style `_peer` dependency value (whose peer part may contain '@') must never be misread as an alias
-// package id: it is dropped (a safe missed edge), never turned into a wrong edge.
+// package id. Here no package matches its peer context, so it gives no edge (a safe missed edge), never a
+// wrong edge to 1.0.0_react@18.2.0.
 func TestPnpmParseV5PeerValueDropped(t *testing.T) {
 	const lock = `lockfileVersion: '9.0'
 packages:
@@ -372,7 +373,7 @@ snapshots:
 		t.Fatalf("parse: %v", err)
 	}
 	if len(deps) != 0 {
-		t.Errorf("a v5 _peer value must be dropped (no wrong edge), got %+v", deps)
+		t.Errorf("a v5 _peer value with no matching package must give no edge, got %+v", deps)
 	}
 }
 
@@ -399,8 +400,10 @@ func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
 		// A v5 alias with a peer context resolves to the graph key of its packages row.
 		{name: "alias", value: "/plugin/1.0.0_react@18.2.0", want: "plugin@1.0.0(react@18.2.0)"},
 		{name: "alias", value: "/@scope/pkg/1.0.0_@babel+core@7.23.0", want: "@scope/pkg@1.0.0(@babel+core@7.23.0)"},
-		{name: "thing", value: "1.0.0_react@18.2.0", want: ""},
-		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: ""},
+		// A plain v5 value with a peer suffix is the declared package in that peer context.
+		{name: "thing", value: "1.0.0_react@18.2.0", want: "thing@1.0.0(react@18.2.0)"},
+		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: "thing@1.0.0-rc.1(react@18.2.0)"},
+		{name: "@scope/thing", value: "1.0.0_react-dom@18.2.0+react@18.2.0", want: "@scope/thing@1.0.0(react-dom@18.2.0+react@18.2.0)"},
 		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},
 	} {
 		if got := pnpmDepKey(tc.name, tc.value); got != tc.want {

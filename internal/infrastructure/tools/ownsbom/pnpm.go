@@ -66,7 +66,9 @@ var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+
 // (/safe-execa/0.1.1), the form of its packages keys, and resolves to the
 // same name@version key. A v5 alias with a peer context
 // (/plugin/1.0.0_react@18.2.0) resolves to the graph key of that packages row,
-// whose coordinate is plugin@1.0.0. A slash or npm: prefix marks the value as an
+// whose coordinate is plugin@1.0.0. A plain v5 value with a peer suffix
+// (plugin: 1.0.0_react@18.2.0) resolves to that same packages row under the
+// declared name. A slash or npm: prefix marks the value as an
 // explicit package ID, so a package whose name opens with a full version and an
 // underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
@@ -90,11 +92,18 @@ func pnpmDepKey(name, value string) string {
 		}
 		return pkg + "@" + version
 	}
-	if i := strings.LastIndexByte(bare, '@'); i > 0 {
-		// A bare legacy v5 version_peer@version must not be mistaken for an alias.
-		if prefix, _, ok := strings.Cut(bare, "_"); ok && !explicit && pnpmLegacyPeerVersion.MatchString(prefix) {
-			return ""
+	if prefix, _, ok := strings.Cut(bare, "_"); ok && !explicit && pnpmLegacyPeerVersion.MatchString(prefix) {
+		// A bare legacy v5 version_peers value (plugin: 1.0.0_react@18.2.0) is the
+		// declared package itself in one peer context, never an alias: the @ in the
+		// suffix belongs to the peer. It resolves to the graph key of the matching
+		// /plugin/1.0.0_react@18.2.0 packages row. With no such row the key matches
+		// no snapshot, so it is reported as unresolved and gives no edge.
+		if _, _, key, ok := pnpmV5PeerKey(name + "/" + bare); ok {
+			return key
 		}
+		return ""
+	}
+	if i := strings.LastIndexByte(bare, '@'); i > 0 {
 		name, value = bare[:i], value[i+1:]
 		bare = bare[i+1:]
 	}
