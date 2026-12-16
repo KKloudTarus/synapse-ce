@@ -173,7 +173,18 @@ describe('DASTTab', () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.evidenceLedger).mockResolvedValue({ ...ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)), intact: false, error: 'link 2 hash mismatch' } as never)
       renderTab()
-      expect(await screen.findByText(/evidence chain failed verification: link 2 hash mismatch/)).toBeInTheDocument()
+      expect(await screen.findByText('The stored scan outcome is not shown because the evidence chain is not verified: link 2 hash mismatch')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
+    })
+
+    it('withholds the record without claiming a failed check when the server reported no verdict', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue({ ...ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)), intact: false, intactReported: false, error: '' } as never)
+      renderTab()
+      expect(
+        await screen.findByText('The stored scan outcome is not shown because the evidence chain is not verified: The server did not report whether the evidence chain verified.'),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/failed verification/)).not.toBeInTheDocument()
       expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
     })
 

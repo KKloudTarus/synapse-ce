@@ -68,7 +68,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   proofs. A count above the largest safe integer, such as `1e20`, reads as unreadable too. The
   history shows a record only when the server reports the chain with an explicit `intact: true`;
   a missing, null or non-boolean verdict reads as unverified, and the Evidence tab shows it as not
-  verified rather than intact or tampered. The panel needs only view access, does not depend on whether a new scan can be started,
+  verified rather than intact or tampered. The DAST card withholds the record with a neutral "not
+  verified" message and the stated reason, so a missing verdict is never described as a failed
+  check. The panel needs only view access, does not depend on whether a new scan can be started,
   and starts no work. A chain that fails verification, an unreadable record, an empty history and
   a failed read each show their own state, and a pending read from the previous engagement is
   discarded on switch.

@@ -61,7 +61,7 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
   } else if (view.state === 'empty') {
     body = <EmptyState icon={ClockRewind} title="No scan outcome is stored for this engagement" hint="A scan's outcome appears here once it has been sealed into the evidence chain." />
   } else if (view.state === 'unverified') {
-    body = <ErrorState message={`The stored scan outcome is not shown because the evidence chain failed verification: ${view.reason}`} />
+    body = <ErrorState message={`The stored scan outcome is not shown because the evidence chain is not verified: ${view.reason}`} />
   } else if (view.state === 'unreadable') {
     body = <ErrorState message={`The latest stored scan record (${view.evidenceId}) could not be read, so its status is unknown.`} />
   } else {
