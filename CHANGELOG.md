@@ -71,6 +71,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pnpm project owns its direct dependencies (#1965).** The pnpm reader used importer declarations
+  only for scope, so a scanned application had no project links: the frontend lockfile at 8182c72e
+  produced 908 package pairs and zero of its 46 declared external dependencies as direct. The reader
+  now links the project, named by the `package.json` beside the lock, to each external package its
+  own `.` importer declares, resolved through aliases and peer contexts, with development and optional
+  markers kept. Other workspace importers, local links and declarations without a collected package
+  add no project link. An unnamed project keeps the previous rootless graph. A pnpm 7 package ID with
+  a peer suffix, such as `/plugin/1.0.0_react@18.2.0`, now reads as `plugin@1.0.0` instead of a
+  package named `plugin/1.0.0_react`. A plain pnpm 7 direct dependency in a peer context, such as
+  `plugin: 1.0.0_react@18.2.0`, now resolves to that package row instead of being dropped; with no
+  matching row it still adds no link. A lock without importers also needs that peer-qualified row:
+  the base `plugin@1.0.0` row alone no longer stands in for it. This applies only to such pnpm 7
+  peer values; a pnpm 8 or 9 peer group (`bytes: 3.1.2(supports-color@8.1.1)`) still links to its
+  base row. The owned producer is now `ownsbom/0.21.0`, so an SBOM cached
+  under 0.20.0 without these links is regenerated.
 - **An approval blocked by a response halt answers 409 instead of 500 (#1919).** After the kill switch
   latched a tenant's response dispatch, approving a pending response action cancelled it with no
   execution attempt but answered HTTP 500, so the operator could not tell a halt from a server fault.
