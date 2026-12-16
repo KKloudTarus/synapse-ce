@@ -67,7 +67,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   before saying more: when an overlapping request already journaled an attempt for the same action or
   reversal, the 409 names that attempt's state, and neither the attempt nor the stored action is
   rewritten. The response console keeps the server's explanation on screen and reloads the
-  action into its stored state. After a decision, a reversal or a conflict, the row offers no control
+  action into its stored state. A 409 from Apply reloads the actions ledger too, so a cancelled
+  record shows up even when the page had no outstanding row and was not polling. After a decision, a reversal or a conflict, the row offers no control
   until a read that started after the change completes; a pending or failed read keeps it inactive.
 
 - **A judgment acceptance commits with its audit obligation (#1911).** Accepting an ungated

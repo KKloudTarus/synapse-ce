@@ -186,6 +186,9 @@ function PlanApply({ onApplied }: { onApplied: () => void }) {
       onApplied()
     } catch (e) {
       if (current === generation.current) setError(e instanceof Error ? e.message : 'Apply failed')
+      // A 409 means the server stored an outcome for this request (for example a halt cancelled it).
+      // Reload the ledger so that record appears; the conflict message above stays.
+      if (e instanceof ApiError && e.status === 409) onApplied()
     } finally { setBusy(false) }
   }
 

@@ -188,6 +188,35 @@ describe('ResponseOps', () => {
     await waitFor(() => expect(api.decideResponse).toHaveBeenCalledWith('r-1', { approve: false, reason: 'Not approved' }))
   })
 
+  it('reloads the ledger after an apply conflict so a stored cancellation appears without resubmitting', async () => {
+    const processId = `pe_${'e'.repeat(32)}`
+    let stored: ResponseRecord[] = []
+    vi.mocked(api.listResponses).mockImplementation(async (s) => stored.filter((r) => r.state === s))
+    vi.mocked(api.listEngagements).mockResolvedValue([{ id: 'eng-1', name: 'Test' }] as never)
+    vi.mocked(api.planResponse).mockResolvedValue({ kind: 'stop_process', target: processId, steps: [] })
+    const { ApiError } = await import('../../lib/api')
+    const halted = 'this request did not dispatch response r-9 because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled'
+    vi.mocked(api.applyResponse).mockImplementation(async () => {
+      stored = [{ id: 'r-9', kind: 'stop_process', target: processId, state: 'cancelled', approvalState: 'approved', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }]
+      throw new ApiError(409, halted)
+    })
+    render(<ResponseOps />)
+    await screen.findByRole('combobox', { name: 'Response action' })
+    // The page opens with no stored rows, so nothing is outstanding and polling stays off.
+    await waitFor(() => expect(api.listResponses).toHaveBeenCalledTimes(5))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Response action' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Stop process' }))
+    fireEvent.change(screen.getByLabelText('Process entity ID'), { target: { value: processId } })
+    fireEvent.change(screen.getByLabelText('Process asset ID'), { target: { value: 'asset-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Plan (dry run)' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply through the gate' }))
+    expect(await screen.findByText(halted)).toBeInTheDocument()
+    await waitFor(() => expect(api.listResponses).toHaveBeenCalledTimes(10))
+    await waitFor(() => expect(screen.getByText('cancelled', { selector: 'td' })).toBeInTheDocument())
+    expect(api.applyResponse).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(halted)).toBeInTheDocument()
+  })
+
   it('keeps a halt conflict visible and reloads the action into its cancelled state', async () => {
     const processId = `pe_${'d'.repeat(32)}`
     let state: 'pending' | 'cancelled' = 'pending'
