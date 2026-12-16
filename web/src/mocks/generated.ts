@@ -3152,6 +3152,29 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/blueteam/response/halt": {
+    "dispatch_halt": "confirmed",
+    "error": "demo",
+    "generation": 1,
+    "pending_verification": [
+      {
+        "action_id": "action-001",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-002",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-003",
+        "reversal": true,
+        "state": "active"
+      }
+    ],
+    "verification_known": true
+  },
   "GET /api/v1/capabilities": {
     "capabilities": [
       {
@@ -15248,6 +15271,30 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "halted": true,
     "requested_at": "2026-10-03T09:00:00Z",
+    "response_halt": {
+      "dispatch_halt": "confirmed",
+      "failures": 2,
+      "generation": 1,
+      "halted": 2,
+      "pending_verification": [
+        {
+          "action_id": "action-001",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-002",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-003",
+          "reversal": true,
+          "state": "active"
+        }
+      ],
+      "verification_known": true
+    },
     "stated_bound_ms": 2,
     "within_bound": true
   },

@@ -1,4 +1,5 @@
 import { req } from './client'
+import { ApiError } from './errors'
 
 /**
  * Blue-team governed response (#425) + the offensive kill switch. The response loop is admission-gated,
@@ -48,12 +49,84 @@ export interface ResponsePlan {
   steps: ResponsePlanStep[]
 }
 
+/** The durable response dispatch fence. `unknown` asserts neither a halt nor its absence. */
+export type ResponseDispatchHalt = 'confirmed' | 'absent' | 'unknown'
+
+/** A command dispatched before the halt whose effect still awaits independent verification. */
+export interface ResponsePendingVerification {
+  actionId: string
+  reversal: boolean
+  state: string
+}
+
+export interface ResponseHaltOutcome {
+  dispatchHalt: ResponseDispatchHalt
+  generation: number
+  halted: number
+  pendingVerification: ResponsePendingVerification[]
+  verificationKnown: boolean
+  failures: number
+}
+
+export interface ResponseHaltStatus {
+  dispatchHalt: ResponseDispatchHalt
+  generation: number
+  pendingVerification: ResponsePendingVerification[]
+  verificationKnown: boolean
+  error?: string
+}
+
 export interface HaltResult {
   halted: boolean
   withinBound: boolean
   durationMs: number
   ordersHalted?: string[]
   chainsHalted?: string[]
+  /** The response layer, absent when it is not wired. */
+  responseHalt?: ResponseHaltOutcome
+}
+
+function mapDispatchHalt(v: unknown): ResponseDispatchHalt {
+  // Anything the server did not state as confirmed or absent reads as unknown, never as either.
+  return v === 'confirmed' || v === 'absent' ? v : 'unknown'
+}
+
+function mapPendingVerification(v: unknown): ResponsePendingVerification[] {
+  if (!Array.isArray(v)) return []
+  return v.map((p: any) => ({ actionId: String(p?.action_id ?? ''), reversal: p?.reversal === true, state: String(p?.state ?? '') }))
+}
+
+function mapResponseHalt(r: any): ResponseHaltOutcome | undefined {
+  if (!r || typeof r !== 'object') return undefined
+  return {
+    dispatchHalt: mapDispatchHalt(r.dispatch_halt),
+    generation: typeof r.generation === 'number' ? r.generation : 0,
+    halted: typeof r.halted === 'number' ? r.halted : 0,
+    pendingVerification: mapPendingVerification(r.pending_verification),
+    verificationKnown: r.verification_known === true,
+    failures: typeof r.failures === 'number' ? r.failures : 0,
+  }
+}
+
+function mapHaltStatus(r: any): ResponseHaltStatus {
+  return {
+    dispatchHalt: mapDispatchHalt(r?.dispatch_halt),
+    generation: typeof r?.generation === 'number' ? r.generation : 0,
+    pendingVerification: mapPendingVerification(r?.pending_verification),
+    verificationKnown: r?.verification_known === true,
+    error: typeof r?.error === 'string' && r.error !== '' ? r.error : undefined,
+  }
+}
+
+function mapHaltResult(r: any): HaltResult {
+  return {
+    halted: r?.halted === true, withinBound: r?.within_bound === true, durationMs: r?.duration_ms ?? 0,
+    ordersHalted: r?.orders_halted, chainsHalted: r?.chains_halted, responseHalt: mapResponseHalt(r?.response_halt),
+  }
+}
+
+function isHaltBody(body: unknown): boolean {
+  return !!body && typeof body === 'object' && 'halted' in body
 }
 
 function mapRecord(r: any): ResponseRecord {
@@ -135,10 +208,10 @@ function mapPurpleWorkItem(r: any): PurpleWorkItem {
 
 export const blueteamApi = {
   /** null when the deployment does not expose governed response (route 404). */
-  listResponses: async (state?: ResponseState): Promise<ResponseRecord[] | null> => {
+  listResponses: async (state?: ResponseState, signal?: AbortSignal): Promise<ResponseRecord[] | null> => {
     try {
       const q = state ? `?state=${encodeURIComponent(state)}` : ''
-      const res = await req(`/blueteam/response${q}`)
+      const res = await req(`/blueteam/response${q}`, { signal })
       return Array.isArray(res?.responses) ? res.responses.map(mapRecord) : []
     } catch (e: any) {
       if (e?.status === 404) return null
@@ -209,9 +282,25 @@ export const blueteamApi = {
     })
     return { chainId: r?.chain_id ?? '', state: r?.state ?? '', steps: r?.steps ?? 0, simulated: r?.simulated === true }
   },
-  /** Halt every offensive path fleet-wide (kill switch). PermAdminister. */
+  /** Halt every offensive path fleet-wide (kill switch). PermAdminister. A partial halt answers 500 with
+   *  the result attached; that body is returned so the operator sees what was durably halted. */
   haltOffensive: async (reason: string): Promise<HaltResult> => {
-    const r = await req('/redteam/halt', { method: 'POST', body: JSON.stringify({ reason }) })
-    return { halted: r?.halted === true, withinBound: r?.within_bound === true, durationMs: r?.duration_ms ?? 0, ordersHalted: r?.orders_halted, chainsHalted: r?.chains_halted }
+    try {
+      return mapHaltResult(await req('/redteam/halt', { method: 'POST', body: JSON.stringify({ reason }) }))
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 500 && isHaltBody(e.body)) return mapHaltResult(e.body)
+      throw e
+    }
+  },
+  /** Read the stored response halt state back. Null when the response subsystem is not enabled. A 503
+   *  carries only what storage confirmed, with dispatch_halt unknown when the fence could not be read. */
+  responseHaltStatus: async (signal?: AbortSignal): Promise<ResponseHaltStatus | null> => {
+    try {
+      return mapHaltStatus(await req('/blueteam/response/halt', { signal }))
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null
+      if (e instanceof ApiError && e.status === 503 && e.body && typeof e.body === 'object') return mapHaltStatus(e.body)
+      throw e
+    }
   },
 }

@@ -1,6 +1,6 @@
 import { Play, RefreshCw01, ShieldTick, Zap } from '@untitledui/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, type ResponseKind, type ResponsePlan, type ResponseRecord, type ResponseFingerprint } from '../../lib/api'
+import { api, ApiError, type ResponseKind, type ResponsePlan, type ResponseRecord, type ResponseFingerprint, type ResponseDispatchHalt, type ResponsePendingVerification } from '../../lib/api'
 import type { Engagement } from '../../lib/types'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 
@@ -18,6 +18,32 @@ const STATE_TONE: Record<string, string> = {
   cancelled: 'text-tertiary',
 }
 
+function useBoundedRead() {
+  const reads = useRef(new Set<AbortController>())
+  useEffect(() => {
+    const active = reads.current
+    return () => { for (const controller of active) controller.abort() }
+  }, [])
+  return useCallback(async <T,>(label: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const controller = new AbortController()
+    const { signal } = controller
+    reads.current.add(controller)
+    const timer = setTimeout(() => controller.abort(new Error(`${label} timed out`)), 30000)
+    try {
+      // Resume polling even if a transport never settles after cancellation.
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+      return await Promise.race([read(signal), cancelled])
+    } finally {
+      clearTimeout(timer)
+      reads.current.delete(controller)
+      // A failed list may leave other ledger requests in flight.
+      controller.abort()
+    }
+  }, [])
+}
+
 export function ResponseOps() {
   const [records, setRecords] = useState<ResponseRecord[] | null | undefined>(undefined)
   const [unsupported, setUnsupported] = useState(false)
@@ -27,12 +53,20 @@ export function ResponseOps() {
   // just changed stays nonactionable until this reaches a read that started after the change.
   const [confirmedGeneration, setConfirmedGeneration] = useState(0)
   const mounted = useRef(false)
+  const [completedLoad, setCompletedLoad] = useState(0)
+  const read = useBoundedRead()
+  const haltState = useResponseHalt(read)
+  const { readStatus, verificationOutstanding } = haltState
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (statusOnly = false) => {
     if (!mounted.current) return
+    const status = readStatus()
     const generation = ++loadGeneration.current
     try {
-      const lists = await Promise.all((['pending', 'applied', 'reverted', 'cancelled', 'violation'] as const).map((state) => api.listResponses(state)))
+      if (statusOnly) return
+      const lists = await read('Response ledger', (signal) => Promise.all(
+        (['pending', 'applied', 'reverted', 'cancelled', 'violation'] as const).map((state) => api.listResponses(state, signal)),
+      ))
       if (generation !== loadGeneration.current) return
       setLoadError(null)
       setConfirmedGeneration(generation)
@@ -45,10 +79,18 @@ export function ResponseOps() {
       }
     } catch (e) {
       if (generation === loadGeneration.current) setLoadError(e instanceof Error ? e.message : 'Failed to load responses')
+    } finally {
+      await status
+      if (generation === loadGeneration.current) setCompletedLoad(generation)
     }
-  }, [])
+  }, [read, readStatus])
 
-  useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; loadGeneration.current++ } }, [load])
+  useEffect(() => {
+    const generation = loadGeneration
+    mounted.current = true
+    void load()
+    return () => { mounted.current = false; generation.current++ }
+  }, [load])
 
   // Starts a read and returns its generation. `load` takes the generation before its first await, so
   // the value returned here names the read this call started.
@@ -57,19 +99,19 @@ export function ResponseOps() {
     return loadGeneration.current
   }, [load])
 
-  const hasOutstanding = records?.some((record) =>
+  const ledgerOutstanding = records?.some((record) =>
     record.state === 'pending' || record.approvalState === 'pending' || record.verification === 'pending' ||
     (record.state === 'applied' && (!record.verification || (record.reversalRequestedBy &&
       (record.approvalState === 'approved' || record.approvalState === 'consumed')))),
-  ) ?? false
+  )
   useEffect(() => {
-    if (!hasOutstanding) return
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout>
-    const schedule = () => { timer = setTimeout(async () => { await load(); if (!stopped) schedule() }, 10000) }
-    schedule()
-    return () => { stopped = true; clearTimeout(timer) }
-  }, [hasOutstanding, load])
+    if (!completedLoad || (!ledgerOutstanding && !verificationOutstanding)) return
+    // A manual refresh supersedes the timer, even if one of its two reads is still in flight.
+    const timer = setTimeout(() => {
+      if (completedLoad === loadGeneration.current) void load(!ledgerOutstanding)
+    }, 10000)
+    return () => clearTimeout(timer)
+  }, [ledgerOutstanding, verificationOutstanding, completedLoad, load])
 
   return (
     <div className="mx-auto max-w-[1600px] animate-fade-in space-y-6 pb-12">
@@ -81,7 +123,10 @@ export function ResponseOps() {
             gate and human approval as an offensive step and is sealed to the evidence ledger.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2"><Button variant="secondary" onClick={() => void load()}><RefreshCw01 className="size-4" /> Refresh responses</Button><KillSwitch /></div>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <Button variant="secondary" onClick={() => void load()}><RefreshCw01 className="size-4" /> Refresh responses</Button>
+          <KillSwitch {...haltState} refresh={refresh} />
+        </div>
       </header>
 
       <div className="rounded-lg border border-utility-orange-300 bg-warning-primary px-4 py-3 text-sm text-warning-primary">
@@ -106,28 +151,237 @@ export function ResponseOps() {
   )
 }
 
-function KillSwitch() {
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<string | null>(null)
-  const halt = async () => {
-    if (!window.confirm('Halt ALL offensive work fleet-wide? Running work orders and exploitation chains stop immediately.')) return
-    setBusy(true)
-    setResult(null)
-    try {
-      const r = await api.haltOffensive('operator halt from console')
-      setResult(r.halted ? `Halted (${r.durationMs} ms)` : 'Halt reported incomplete')
-    } catch (e) {
-      setResult(e instanceof ApiError ? e.message : 'Halt failed')
-    } finally {
-      setBusy(false)
+type ResponseHaltView = {
+  dispatchHalt: ResponseDispatchHalt
+  generation: number
+  pendingVerification: ResponsePendingVerification[]
+  verificationKnown: boolean
+}
+
+/** A halt view with the start order of the request that produced it. */
+type StartedHaltView = { view: ResponseHaltView | null; started: number }
+
+/** Whether the fence itself was read. An `unknown` fence carries a placeholder generation, not a confirmed one. */
+function fenceRead(view: ResponseHaltView): boolean {
+  return view.dispatchHalt !== 'unknown'
+}
+
+/** Whether a read left part of the halt state unknown: the fence, or the commands awaiting verification. */
+function incompleteRead(view: ResponseHaltView | null): boolean {
+  return !view || !fenceRead(view) || !view.verificationKnown
+}
+
+/**
+ * Whether an incoming halt view should replace the one on screen. The stored fence generation only
+ * grows, so a higher confirmed generation always wins and a lower one never does, whichever request
+ * returned it and whenever it arrived. An unknown fence can supersede an older absence. Only a
+ * positive generation can survive an uncertain read as the last confirmed halt. At equal generations
+ * the request that started later carries the fresher verification state. A missing status endpoint
+ * cannot undo a confirmed generation.
+ */
+function newerHaltView(current: StartedHaltView | undefined, incoming: StartedHaltView): boolean {
+  if (current === undefined) return true
+  if (incoming.view === null && current.view?.dispatchHalt === 'confirmed') return false
+  if (current.view === null && incoming.view?.dispatchHalt === 'confirmed') return true
+  if (current.view !== null && incoming.view !== null) {
+    const currentRead = fenceRead(current.view)
+    const incomingRead = fenceRead(incoming.view)
+    if (currentRead !== incomingRead) {
+      if (current.view.dispatchHalt === 'confirmed' || incoming.view.dispatchHalt === 'confirmed') return incomingRead
+      return incoming.started > current.started
+    }
+    if (currentRead && current.view.generation !== incoming.view.generation) {
+      return incoming.view.generation > current.view.generation
     }
   }
+  return incoming.started > current.started
+}
+
+function useResponseHalt(read: ReturnType<typeof useBoundedRead>) {
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<string | null>(null)
+  // undefined while the stored state loads; null when the response subsystem is not enabled.
+  const [responseHalt, setResponseHalt] = useState<ResponseHaltView | null | undefined>(undefined)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const [verificationOutstanding, setVerificationOutstanding] = useState(false)
+  const [lastObservation, setLastObservation] = useState<StartedHaltView & { cleared: boolean }>()
+  // True when the newest read (by start order) left the halt state incomplete and did not replace
+  // the view on screen. The header then keeps the last confirmed generation and says the newest
+  // verification read was incomplete, so an older pending count is not presented as current.
+  const [superseded, setSuperseded] = useState(false)
+  // Every status read and every halt request takes a start ticket before it is sent. A result
+  // replaces the view on screen only when `newerHaltView` says so, so a halt response that arrives
+  // after a newer refresh cannot roll the header back. An error shows only when no request that
+  // started later has returned a result, including an incomplete one that did not replace the view,
+  // and a view clears only errors from requests that started earlier. Unmounting drops every late
+  // result.
+  const started = useRef(0)
+  const shown = useRef<StartedHaltView | undefined>(undefined)
+  const errorStarted = useRef(0)
+  const newest = useRef<{ started: number; incomplete: boolean }>({ started: 0, incomplete: false })
+  const live = useRef(true)
+  const deniedAt = useRef(0)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  const apply = useCallback((view: ResponseHaltView | null, ticket: number) => {
+    if (!live.current || ticket <= deniedAt.current) return
+    if (errorStarted.current !== 0 && errorStarted.current < ticket) {
+      errorStarted.current = 0
+      setStatusError(null)
+    }
+    const incoming = { view, started: ticket }
+    const accepted = newerHaltView(shown.current, incoming)
+    if (accepted) {
+      shown.current = incoming
+      setResponseHalt(view)
+    }
+    // A partial list proves which rows were seen. Only a complete empty read can clear them.
+    if (view && (view.pendingVerification.length || !incompleteRead(view))) {
+      setLastObservation((prior) => {
+        if (!newerHaltView(prior, incoming)) return prior
+        const cleared = !!prior?.view?.pendingVerification.length && !view.pendingVerification.length
+        return { ...incoming, cleared }
+      })
+    }
+    if (ticket > newest.current.started) newest.current = { started: ticket, incomplete: incompleteRead(view) }
+    const stale = newest.current.incomplete && shown.current !== undefined && shown.current.started < newest.current.started
+    setSuperseded(stale)
+    // Even a partial read that cannot replace a confirmed generation may reveal outstanding work.
+    if (view?.pendingVerification.length && (accepted || (stale && ticket === newest.current.started))) {
+      setVerificationOutstanding(true)
+    } else if (accepted && !stale && !incompleteRead(view)) {
+      setVerificationOutstanding(false)
+    }
+  }, [])
+  const fail = useCallback((error: unknown, ticket: number) => {
+    if (!live.current) return
+    // `newest` holds the latest fulfilled read by start order, whether or not it replaced the view.
+    // A rejection older than it is stale: it would hide both the last confirmed state and the
+    // newer incomplete-read warning.
+    if (newest.current.started > ticket) return
+    if (errorStarted.current > ticket) return
+    errorStarted.current = ticket
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      // Earlier reads must not restore history after access was revoked.
+      deniedAt.current = ticket
+      shown.current = undefined
+      setResponseHalt(undefined)
+      setLastObservation(undefined)
+      setVerificationOutstanding(false)
+      setSuperseded(false)
+    }
+    setStatusError(error instanceof Error ? error.message : 'Response halt state could not be read')
+  }, [])
+  const readStatus = useCallback(async () => {
+    const ticket = ++started.current
+    try {
+      apply(await read('Response halt status', api.responseHaltStatus), ticket)
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') return
+      fail(e, ticket)
+    }
+  }, [apply, fail, read])
+  const halt = async (refresh: () => void) => {
+    if (!window.confirm('Halt ALL offensive work fleet-wide? Running work orders and exploitation chains stop immediately.')) return
+    const ticket = ++started.current
+    setBusy(true)
+    setResult(null)
+    // A read started before the outcome may predate the write. Give uncertainty a fresh ticket.
+    const reconcile = (view?: ResponseHaltView) => {
+      apply(view ?? { dispatchHalt: 'unknown', generation: 0, pendingVerification: [], verificationKnown: false }, ++started.current)
+      refresh()
+    }
+    try {
+      const r = await api.haltOffensive('operator halt from console')
+      if (!live.current) return
+      setResult(r.halted ? `Halted (${r.durationMs} ms)` : 'Halt reported incomplete')
+      if (!r.responseHalt || r.responseHalt.dispatchHalt === 'unknown') reconcile(r.responseHalt)
+      else apply(r.responseHalt, ticket)
+    } catch (e) {
+      if (!live.current) return
+      setResult(e instanceof ApiError ? `Halt request failed (${e.message})` : 'Could not confirm the halt result')
+      const denied = e instanceof ApiError && (e.status === 401 || e.status === 403)
+      if (!denied) reconcile()
+    } finally {
+      if (live.current) setBusy(false)
+    }
+  }
+  const history = lastObservation?.view
+  const unavailable = !responseHalt || (statusError && responseHalt.dispatchHalt !== 'confirmed')
+  const missingList = responseHalt && !responseHalt.verificationKnown && !responseHalt.pendingVerification.length
+  const stalePartial = (superseded || statusError) && !history?.verificationKnown
+  const lastKnown = history?.pendingVerification.length && history.generation === (responseHalt?.generation ?? 0) &&
+    (unavailable || missingList || stalePartial) ? history : undefined
+  const cleared = lastObservation?.cleared && !statusError && !superseded && responseHalt === history
+  return {
+    readStatus, responseHalt, statusError, superseded, lastKnown, cleared, halt, busy, result,
+    verificationOutstanding: verificationOutstanding || !!lastKnown,
+  }
+}
+
+function KillSwitch({ responseHalt, statusError, superseded, lastKnown, cleared, halt, busy, result, refresh }: ReturnType<typeof useResponseHalt> & { refresh: () => void }) {
   return (
-    <div className="flex flex-col items-end gap-1">
-      <Button variant="secondary" onClick={halt} loading={busy} className="border-error text-error-primary hover:bg-error-primary">
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-1 wrap-anywhere">
+      <Button variant="secondary" onClick={() => void halt(refresh)} loading={busy} className="border-error text-error-primary hover:bg-error-primary">
         <Zap className="size-4" /> Halt offensive work
       </Button>
-      {result && <span className="text-xs text-tertiary">{result}</span>}
+      {result && <span role="status" className="text-xs text-secondary">{result}</span>}
+      <span role="status" className="sr-only">{cleared ? 'No commands await verification.' : ''}</span>
+      <ResponseHaltLine view={responseHalt} error={statusError} superseded={superseded} lastKnown={lastKnown} />
+    </div>
+  )
+}
+
+/** The stored response dispatch fence and the commands it cannot retract, kept apart from the aggregate
+ *  halt result: dispatch can be durably halted while earlier commands still await verification. */
+function ResponseHaltLine({ view, error, superseded, lastKnown }: {
+  view: ResponseHaltView | null | undefined
+  error: string | null
+  superseded: boolean
+  lastKnown?: ResponseHaltView
+}) {
+  if (!view || (error && view.dispatchHalt !== 'confirmed')) {
+    if (lastKnown) view = { dispatchHalt: 'unknown', generation: 0, pendingVerification: [], verificationKnown: false }
+    else if (error) return <span className="text-xs text-error-primary" role="status">Response halt state unavailable: {error}</span>
+  }
+  if (view === undefined) return <span className="text-xs text-tertiary" role="status">Reading response halt state…</span>
+  if (view === null) return null
+  // The verification read can fail on its own, after the fence itself was read (for example a
+  // generation-zero fence followed by a journal failure), so it is reported whatever the generation.
+  // A newer incomplete read that did not replace this view is reported the same way: the view stays
+  // as the last confirmed state, and its details are no longer presented as current.
+  const pending = lastKnown ? [] : view.pendingVerification
+  const details = lastKnown?.pendingVerification ?? pending
+  const incomplete = error
+    ? <span className="text-mediumtext">Response halt state unavailable: {error} · showing the last confirmed state</span>
+    : superseded
+    ? <span className="text-mediumtext">· newest read incomplete: verification state could not be read; showing the last confirmed state</span>
+    : !view.verificationKnown && <span className="text-mediumtext">· {pending.length ? 'verification list may be incomplete' : 'verification state could not be read'}</span>
+  const absent = view.dispatchHalt === 'absent'
+  if (absent && !incomplete && pending.length === 0) return null
+  return (
+    <div className="max-w-full text-xs text-secondary">
+      <div className="flex flex-wrap items-center gap-1" role="status">
+        {view.dispatchHalt === 'unknown' && !error && <span className="text-mediumtext">Response dispatch halt state unknown</span>}
+        {absent && <span>Response dispatch not halted</span>}
+        {view.dispatchHalt === 'confirmed' && <span>Response dispatch halted ({superseded || error ? 'last confirmed generation' : 'generation'} {view.generation})</span>}
+        {pending.length > 0 && (
+          <span className="text-mediumtext">· {!view.verificationKnown && 'at least '}{pending.length} {pending.length === 1 ? 'command awaits' : 'commands await'} verification</span>
+        )}
+        {incomplete}
+      </div>
+      {details.length > 0 && (
+        <details className="max-w-md">
+          <summary className="min-h-6 cursor-pointer rounded py-1 font-semibold focus-visible:ring-2 focus-visible:ring-brand">
+            {lastKnown ? `Last known verification details (${lastKnown.verificationKnown ? '' : 'at least '}${details.length})` : 'Verification details'}
+          </summary>
+          {view.dispatchHalt === 'confirmed' && <p>These commands were dispatched before the halt. The halt cannot retract them or confirm their effects.</p>}
+          <ul className="list-disc space-y-1 pl-4">
+            {details.map((p) => (
+              <li key={`${p.actionId}:${p.reversal}`}>{p.actionId} · {p.reversal ? 'Reversal' : 'Apply'} · {p.state}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   )
 }
