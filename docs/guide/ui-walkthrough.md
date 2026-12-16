@@ -2,105 +2,41 @@
 
 [Documentation home](README.md)
 
-Every screen in the dashboard, as it renders, with what it is for and what to press.
-Seventy-five screens including the detail pages and their sub-tabs, each captured at desktop
-(1440px) and phone (390px) width.
+Choose a task and switch between **Desktop** and **Phone** to see where its
+controls appear. Your tenant's enabled features, role and saved data determine
+what you can open.
+
+| Task | Start here |
+| --- | --- |
+| Read a message or verify a contact | [Inbox](#inbox) or [Profile](#profile) |
+| Connect a service or repository | [Integrations](#integrations), [Connections](#connections) or [Repository access](#repository-access) |
+| Configure a destination for a finding | [Jira](#jira) or [Tickets](#tickets) |
+| Route alerts or edit their wording | [Alerting](#alerting), [Email delivery](#email-delivery), [Templates](#templates) or [Language and time zone](#language-and-time-zone) |
+| Create a ticket | [Engagement findings](#findings) or [Project source findings](#source-findings) |
+| Publish or schedule a report | [Engagement report](#publish-an-engagement-report) or [Project report](#publish-a-project-report) |
+| Inspect an event stream | [SIEM](#siem) |
 
 ## How these were captured
 
-Against a real `synapse-api` on a real PostgreSQL with row-level security enforced, driven through
-a browser so every request hit the live backend; the mock service worker was off. The data is real,
-produced by running the product rather than seeded into its tables:
+The [integration screenshot manifest](assets/ui/integration-manifest.json)
+identifies the capture date, source revision, viewport, theme, role and data
+source for each refreshed example. The screenshots use a lab tenant. Display
+names and counts can differ in your tenant. For historical provider receipts,
+see [Integration evidence and limits](notification-delivery-acceptance.md).
 
-- an engagement scanned against a clone of OWASP Juice Shop: **2,862 findings**, and a supply chain
-  of **1,171 components over 733 dependency edges**, so each of its **86 vulnerabilities carries a
-  path** from a direct dependency rather than appearing as an unattributed transitive;
-- a code-quality project analysed from the same source: **2,768 issues**, with the managed quality
-  gate failed on new code at 21 critical and 137 high;
-- a live reconnaissance run: `httpx` against a host inside the engagement's scope, returning its
-  server banner and detected technologies, executed sandboxed-live with egress restricted to that
-  single destination;
-- three fleet agents shipping signed detections that correlate into **three incidents**;
-- a placed legal hold, with erasure refused for as long as it stands;
-- four business assets.
-
-Seventeen of the nineteen capabilities were on. Cloud posture and OIDC browser login were off,
-because each needs credentials this host had no reason to hold, and the screens behind them say so
-rather than showing an empty result. Coverage Windows is empty for a stated reason of its own: it
-materialises from sensor-state observations, and the eBPF sensors cannot load here, so the agent
-reports no runtime evidence and there is nothing to window.
-
-Capture faults were fixed before any of this was published, each of
-which had put something untrue in this guide:
-
-- The screenshots held one viewport, not the screen. The app scrolls inside a container rather than
-  the document, so asking for a full-page capture changed nothing and every image stopped at the
-  fold. The sweep now measures the page-level scroller and grows the viewport to it, which is why
-  the longer screens here run to several thousand pixels.
-- Risk Stories was published as a spinner. `networkidle` is not "the screen has rendered": a tab
-  that starts its own fetch after hydration is still loading when the network goes quiet. The sweep
-  waits for the main region to stop saying it is loading, and reports a screen that never stops
-  rather than photographing it.
-- Four screens were captured while the API was restarting and show the signed-out state. The
-  heading check caught them and they were retaken.
-
-The Code screen changed for a different reason: `synapse-cli publish-source` could not publish
-anything until it was repaired, so it read "Source preview unavailable: Not retained" beside a
-caption promising annotated source.
-
-Regenerate them with the dev server running and a token the backend accepts:
-
-```bash
-cd web
-VITE_API_PROXY_TARGET=http://localhost:8080 pnpm dev   # in one shell
-UI_AUDIT_TOKEN=<api token> pnpm ui:audit               # in another
-```
-
-`pnpm ui:audit` also reports what a screenshot cannot show: a rendered error, a screen still
-loading, a capture that ran past the cap, a missing page heading, content clipped where a user
-cannot reach it, a focusable control inside `aria-hidden`, a button with no accessible name, and
-a failed API call. Pass `UI_ROUTES` to sweep detail screens and sub-tabs, and
-`UI_AUDIT_NAV_TIMEOUT` / `UI_AUDIT_SETTLE_TIMEOUT` when the backend is remote: an engagement's
-scan result is measured in megabytes, and against a slow link the default budget photographs the
-screen before its data arrives.
-
-Each of those checks is written to fire only on something a user would notice. A wide table in
-its own scroller, a full-bleed bar, a truncated id whose row carries the full value in a title,
-and a closed drawer held out of the tab order by `inert` are all correct, and a check that
-reports them buries the ones that are not. A 404 from a tenant-scoped read is absence, not
-failure, and is reported as such: this engagement has no imported SBOM, no published source, no
-threat model, no Assessment Cycle.
+Screens outside that manifest come from an
+[earlier walkthrough](https://github.com/KKloudTarus/synapse-ce/blob/b4114cca43ca87be583ea3fd4d44238ef5da2462/docs/guide/ui-walkthrough.md#how-these-were-captured).
+Those captures used a browser connected to the Synapse API and PostgreSQL
+with row-level security. They can show an earlier navigation layout.
 
 ## What the sweep measured
 
-`pnpm ui:audit` also records every `/api/v1` request the app makes while it drives the screens, so
-API coverage can be read from what the product actually calls rather than from a static scan of the
-client. Loading all 75 screens exercised **98 of the 371 registered routes**.
-
-The other 275 are not unreachable; they need something a page load does not do:
-
-- **176 are mutations** (`POST`, `PUT`, `PATCH`, `DELETE`). A read-only sweep never presses a button.
-- **99 are GETs that open on a selection**: `/agent/sessions/{sid}`, `/recon/runs/{rid}`,
-  `/evidence/{sha}`, `/findings/{fid}/comments`, the report and export downloads. You reach them by
-  clicking a row, not by loading a screen.
-
-So this number bounds coverage from below, and does not answer "is anything unreachable" on its own.
-That question was answered separately by auditing every method in `web/src/lib/api` against its
-consumers: 331 methods, of which 12 have no caller. None is an unmapped capability. Two are
-superseded (`reopenAssessmentCycle` lost to the preview-and-commit flow, `listNotificationDeliveries`
-to its paged replacement) and the rest are single-record reads whose list already carries the row
-(`assessmentSnapshot`, `findingSLA`, `getDastRun`, `getProjectIssue`, `ownershipPolicy`,
-`ownershipTeam`, `projectAnalysis`, `reconRun`, `vulnerabilityAdvisory`) or a duplicate accessor
-(`listCapabilities`).
-
-Run the same audit yourself against a sweep's output: `api-calls.json` in the capture directory
-holds every route the app requested, and the registered set comes from the `mux.HandleFunc`
-literals across `internal/adapter/httpapi`. The count from this pass was 371 registered, 98
-exercised, and **nothing the frontend calls that no route serves**.
-
-Where that audit found a real gap, the gap was closed rather than recorded: user administration,
-the assessment-cycle archive, snapshot finalize, issue review history, and the SLA decision record
-all reached the API and no screen before this pass.
+The browser audit in `web/scripts/ui-audit.mjs` records page loads, API calls,
+rendered errors, loading states, control names and layout problems. It checks
+desktop and phone widths. A page load cannot show whether a later action
+succeeded or a provider received a message. The
+[original route counts](https://github.com/KKloudTarus/synapse-ce/blob/b4114cca43ca87be583ea3fd4d44238ef5da2462/docs/guide/ui-walkthrough.md#what-the-sweep-measured)
+apply only to that earlier run.
 
 ## Start
 
@@ -135,16 +71,16 @@ Every time-boxed assessment with its scope, status and finding counts.
 1. Read **Total**, **Active**, **Completed**, **Unassigned**.
 2. Narrow with the search box and the `All Status` / `All Scope` selects.
 3. The **Findings** column breaks down by **crit**, **high**, **med**, **low**, and **unrated** when a finding carries no severity yet.
-4. Click a name to open the engagement; the copy icon copies its id.
+4. Select the Engagement name in the table or phone list. Check its status and scope before opening a finding or report.
 5. `Import bundle` takes a CI bundle; `New Engagement` starts one.
 
 === "Desktop"
 
-    ![engagements at desktop width](assets/ui/desktop_engagements.webp)
+    ![Engagement list at desktop width](assets/ui/desktop_engagements.webp)
 
 === "Phone"
 
-    ![engagements at phone width](assets/ui/phone_engagements.webp)
+    ![Engagement list at phone width](assets/ui/phone_engagements.webp)
 
 ### New Engagement
 
@@ -288,7 +224,7 @@ Advisory ingest, the vulnerabilities it produced, and the machinery that keeps b
 Long-lived project identities and their health, separate from time-boxed engagements.
 
 1. Filter with `All health states`; order with `Recently analyzed`.
-2. Open a project for its hotspots, issues, code, dependencies, measures, comparison, analysis and activity.
+2. Open a Project for its hotspots, issues, [source findings](#source-findings), code, dependencies, measures, comparison, analysis and activity.
 3. `New project` registers one.
 
 === "Desktop"
@@ -501,44 +437,91 @@ Defensive actions against a live target. Every action is planned as a dry run fi
 
     ![blueteam_response at phone width](assets/ui/phone_blueteam_response.webp)
 
+## Personal notifications
+
+### Inbox
+
+`/inbox`
+
+Open the bell or **Notifications** with your own account. Your personal inbox
+is separate from the [ownership inbox](#ownership-inbox) for team assignments.
+
+1. Use **Unread only** to narrow the list. Choose **Show all notifications** to clear an empty unread view.
+2. Follow **Open** when a message has a linked page. Choose **Mark read** for one message or **Mark all read** for the current unread set. New arrivals stay unread.
+3. Expand an event under **Delivery preferences**. Choose the tenant default, enable delivery or disable it. Changes save individually. Use **Reload choice** after a failed save.
+4. Keep **In-app** enabled for personal email, Slack or Teams copies. Verify the contact in [Profile](#profile). Required notices can override a preference.
+
+=== "Desktop"
+
+    ![Notifications and delivery preferences at desktop width](assets/ui/desktop_inbox.webp)
+
+=== "Phone"
+
+    ![Notifications and delivery preferences at phone width](assets/ui/phone_inbox.webp)
+
+### Profile
+
+`/profile`
+
+In **My profile**, verify where Synapse may send your personal messages.
+
+1. Enter your address and choose **Add email**. Check **Email contacts** for the pending address.
+2. **Send verification code** sends mail through the operator relay. Enter the newest eight-digit code and choose **Verify**. Check for **Verified** before selecting the address for delivery.
+3. If your organization offers Slack or Teams, follow the [personal delivery instructions](notification-personal.md) to link your account. Use [Inbox](#inbox) to choose the events you want.
+
+=== "Desktop"
+
+    ![My profile and email contacts at desktop width](assets/ui/desktop_profile.webp)
+
+=== "Phone"
+
+    ![My profile and email contacts at phone width](assets/ui/phone_profile.webp)
+
 ## Settings
+
+On a wide screen, the navigation groups **Services**, **Notifications**,
+**People & access** and **Governance** by task. In a narrow window, use the
+**Settings section** selector. If a feature is missing, check the
+[enabled capabilities](configuration.md#reading-the-enabled-set-back) and
+your role before adding another connection.
 
 ### Audit trail
 
 `/settings`
 
-The audit log is hash-chained and append-only, and this screen can verify the chain.
-
-1. Read **Time**, **Actor**, **Action**, **Target**, **Details**.
-2. `Re-verify` re-walks the chain and reports whether it is intact, including unchained entries.
+Tenant administrators and reviewers can choose **Governance → Audit** to
+review the append-only audit history. Check the time, actor, action, target
+and details of a change. **Re-verify** checks the integrity of the chain
+and identifies any unchained entries.
 
 === "Desktop"
 
-    ![settings at desktop width](assets/ui/desktop_settings.webp)
+    ![Audit history and chain verification at desktop width](assets/ui/desktop_settings.webp)
 
 === "Phone"
 
-    ![settings at phone width](assets/ui/phone_settings.webp)
+    ![Audit history and chain verification at phone width](assets/ui/phone_settings.webp)
 
 ### Team
 
 `/settings/team`
 
-Who can sign in, what they can do, and their API keys.
+A tenant administrator manages accounts under **People & access → Team**.
+**Integration admin** (`integration_admin`) can operate existing integrations,
+manage rules and templates, and inspect delivery history. This role alone
+cannot change destinations, triage findings or release reports.
 
-1. Type a name, pick a role, press `Add`. The API key appears once.
-2. `Change role` opens a radio group on the row; pick a role, then `Save role`. Selecting alone does nothing, because a privilege change should not happen on a stray click.
-3. `Disable` revokes access and keeps the account and its audit trail; it becomes `Enable`.
-4. `Rotate key` issues a new key and stops the previous one immediately.
-5. A failed action is written on the row, not only in the toast.
+1. Enter a name, select a role and choose **Add**. Store the one-time API key securely.
+2. Use **Change role** and review the selection before **Save role**. Check the affected row for errors.
+3. **Disable** revokes access and preserves the account and its audit trail. **Enable** restores the account. Use **Rotate key** to replace an API key. The old key stops working immediately.
 
 === "Desktop"
 
-    ![settings_team at desktop width](assets/ui/desktop_settings_team.webp)
+    ![Team administration and assigned roles at desktop width](assets/ui/desktop_settings_team.webp)
 
 === "Phone"
 
-    ![settings_team at phone width](assets/ui/phone_settings_team.webp)
+    ![Team administration and assigned roles at phone width](assets/ui/phone_settings_team.webp)
 
 ### Finding ownership
 
@@ -562,39 +545,128 @@ Teams, members and the routing policy that decides which team owns a finding.
 
 `/settings/integrations`
 
-Every external system Synapse talks to, grouped by capability: CI/CD, Source control, Messaging, Ticketing, Documentation and SIEM.
+Start here to see which services are available and how existing connections
+are doing. **Not configured** means the tenant has no saved destination.
+**Off** refers to a deployment setting. An enabled connection still needs a
+successful operation or delivery before you can confirm its health.
 
-1. Each card shows the integration's health, last success and last error. A field its API does not report reads **Not reported by this integration**.
-2. **Test** runs the integration's own test (a CI/CD connection test or a notification test delivery). Only tenant administrators can run it, and only administrators see source-control connectors and notification channels.
-3. A group whose capability is switched off shows **Off** and the switch that turns it on. Ticketing, Documentation and SIEM show **Not available yet** until they ship.
-4. **Manage CI/CD** (`/settings/integrations/ci`), **Manage connectors** and **Manage channels** open the pages where each integration is configured.
+1. Open **Manage CI/CD** or **Manage documentation** for the corresponding [Connections](#connections). Use **Manage connectors** in **Source control** for [Repository access](#repository-access).
+2. Under **Ticketing**, open **Ticket connections** for credentials or **Manage tickets** for mappings. Use [Jira](#jira) for Jira-specific settings. Under **Messaging**, use **Manage channels** or **Message templates**. **Manage SIEM streams** opens [SIEM](#siem).
+3. A tenant administrator (`admin`) or integration administrator (`integration_admin`) can inspect protected groups and use **Test** where supported. A connection test contacts the provider. A channel test queues a real delivery. Check its result in [Alerting](#alerting). A read-only user cannot run these actions.
+
+For an empty deployment, see [Connect services](integrations.md). The
+[worker ownership table](background-ownership.md) lists which profiles handle
+queued tests, notification deliveries, ticket commands, publication, schedules
+and SIEM export. Check the corresponding worker if a request stays queued.
 
 === "Desktop"
 
-    ![settings_integrations at desktop width](assets/ui/desktop_settings_integrations.webp)
+    ![Integrations grouped by service at desktop width](assets/ui/desktop_settings_integrations.webp)
 
 === "Phone"
 
-    ![settings_integrations at phone width](assets/ui/phone_settings_integrations.webp)
+    ![Integrations grouped by service at phone width](assets/ui/phone_settings_integrations.webp)
 
-### Connectors
+### Connections
+
+`/settings/integrations/ci`
+
+Use **Connections** for provider configuration. Links from Integrations can
+filter this page to CI/CD, ticketing or documentation.
+
+1. As a tenant administrator, choose **Add integration** if the form is closed. Choose the provider first, then enter its name, HTTPS endpoint and required fields. Keep credentials in the write-only fields and choose **Create integration**.
+2. If credentials are missing, use **Add credentials** on the existing connection. An integration administrator can also run **Test connection** where supported. Check **Operation history** for success before **Enable**.
+3. Complete the provider-specific step. For [CI/CD or inbound webhooks](ci-integrations.md), bind the Project. For tickets, configure a mapping. For documents, choose the destination from a report.
+
+=== "Desktop"
+
+    ![Service connections and provider settings at desktop width](assets/ui/desktop_settings_integrations_ci.webp)
+
+=== "Phone"
+
+    ![Service connections and provider settings at phone width](assets/ui/phone_settings_integrations_ci.webp)
+
+### Repository access
+
+<a id="connectors"></a>
 
 `/settings/connectors`
 
-Source-control hosts a scan can clone a private repository from.
+An integration administrator can inspect the tenant's source-control connectors.
+A tenant administrator can add or remove one.
 
-1. Pick the **Provider**, then fill **Name**, **Host**, **Username** and the **Personal access token**.
-2. For GitHub Enterprise Server or self-managed GitLab, optionally fill **API base URL** (`https://<host>/api/v3` or `https://<host>/api/v4`) so PR decoration reaches that forge. The host must match **Host** and be on the operator's allowlist; see [Self-hosted forges](configuration.md#self-hosted-forges-github-enterprise-server-self-managed-gitlab).
-3. The token is encrypted at rest and supplied to git only at clone time.
-4. `Add connector` saves it.
+1. Choose the provider, name, host and username. Enter the token in **Personal access token**.
+2. For GitHub Enterprise Server or self-managed GitLab, check the [self-hosted forge requirements](configuration.md#self-hosted-forges-github-enterprise-server-self-managed-gitlab) before setting the optional **API base URL**.
+3. Choose **Add connector** and check the host in the list. [GitHub Issues and GitLab Issues](ticket-providers.md) reuse the tenant connector for that host.
 
 === "Desktop"
 
-    ![settings_connectors at desktop width](assets/ui/desktop_settings_connectors.webp)
+    ![Repository access and source-control connectors at desktop width](assets/ui/desktop_settings_connectors.webp)
 
 === "Phone"
 
-    ![settings_connectors at phone width](assets/ui/phone_settings_connectors.webp)
+    ![Repository access and source-control connectors at phone width](assets/ui/phone_settings_connectors.webp)
+
+### Jira
+
+`/settings/integrations/jira`
+
+Use [Jira ticketing](jira-ticketing.md) for Jira Cloud or Data Center. Only
+a tenant administrator can create a connection, change credentials, edit a
+mapping or configure a signed webhook. An integration administrator can review
+saved mappings, test a connection and enable it.
+
+1. Choose **Add Jira** and **Create connection**. Use **Add credentials** for a Cloud account email and API token or a Data Center personal access token. Data Center also requires operator approval of the host.
+2. Run **Test connection**, choose **Refresh test result** and **Enable** after success.
+3. Choose **Engagement** or **Project** and the intended scope. Check the discovered Jira project, issue type, security level and required fields, then choose **Create mapping**. Return to [Findings](#findings) or [Source findings](#source-findings) to preview.
+
+=== "Desktop"
+
+    ![Jira connection and mapping setup at desktop width](assets/ui/desktop_settings_integrations_jira.webp)
+
+=== "Phone"
+
+    ![Jira connection and mapping setup at phone width](assets/ui/phone_settings_integrations_jira.webp)
+
+### Tickets
+
+`/settings/integrations/tickets`
+
+Use **Tickets** for GitHub Issues, GitLab Issues, Azure Boards, ServiceNow or
+Linear. Go to [Jira](#jira) for Jira mappings.
+
+1. If no enabled connection exists, a tenant administrator can use **Manage connections and credentials** to [set one up](ticket-providers.md). Integration administrators can inspect existing mappings.
+2. Select the scope and target, then the enabled connection. Check the provider project or repository, issue type, data class and language. A tenant administrator can choose **Create ticket mapping**.
+3. If you came from a finding or batch, choose **Back to finding** or **Back to selected findings**. Check the scope and destination again before preparing a preview.
+
+=== "Desktop"
+
+    ![Ticket provider setup at desktop width](assets/ui/desktop_settings_integrations_tickets.webp)
+
+=== "Phone"
+
+    ![Ticket provider setup at phone width](assets/ui/phone_settings_integrations_tickets.webp)
+
+### SIEM
+
+`/settings/siem`
+
+A tenant administrator can choose **Add sink** for Splunk HEC, Elasticsearch,
+Syslog over TLS or Microsoft Sentinel. Review the origin, target and credential
+before saving. A new sink starts enabled. An integration administrator can also
+perform the following checks.
+
+1. Open **Status** and check the cursor, lag, backlog age and coverage. **Refresh status** reads the latest state.
+2. **Test** sends a synthetic Signal record even while paused. It leaves the cursor unchanged. **Success requires** describes the acknowledgement mode. Look for **Test passed** or **Test failed** and the completion time. Results belong to the current page.
+3. **Pause** stops new stream sends. Correct any block before choosing **Resume**. Verify searchability separately in the receiver. See [SIEM acknowledgement modes](siem-stream.md#read-the-acknowledgement).
+
+=== "Desktop"
+
+    ![SIEM stream destinations at desktop width](assets/ui/desktop_settings_siem.webp)
+
+=== "Phone"
+
+    ![SIEM stream destinations at phone width](assets/ui/phone_settings_siem.webp)
 
 ### SLA policy
 
@@ -636,59 +708,101 @@ What offensive tooling is permitted and under what authorization.
 
 `/settings/alerting`
 
-Where notifications go, which events trigger them, and what was delivered.
+With [notifications enabled](notification-operations.md#enable-the-framework),
+tenant and integration administrators can manage routing and inspect delivery.
+The API and worker need the same PostgreSQL database and vault key. Check
+[worker ownership](background-ownership.md) if a delivery stays pending.
 
-1. `Add channel`, choose **Type** (signed webhook, Slack incoming webhook, or email), and set
-   **Name**. A signed webhook needs a **Webhook URL** and **HMAC secret**; Slack needs its incoming
-   webhook URL; email needs **Recipients**.
-2. Add rules mapping events to channels.
-3. Click `Test` on a channel row. This queues a test delivery for that channel; the returned
-   delivery ID and `pending` state do **not** mean the receiver acknowledged it.
-4. Review delivery history using the channel / event / state filters. Open the delivery to
-   inspect its attempts and confirm whether it was delivered.
+1. In **Channels**, find an existing destination. A tenant administrator can open **Add channel**, choose an available type, enter the destination and confirm with **Add channel**. Use **Save channel** when editing. The [channel guide](notification-channels.md) covers email, signed webhooks, chat and paging providers. The server controls which types appear.
+2. Check the data class and channel state. **Paused** stops sending. Investigate the reason before **Resume**. Only a tenant administrator can change a destination or raise its data class.
+3. In **Routing rules**, choose **Add rule**, select an event and review any **Additional events**. Check the channel, people, scope and cadence in **Rule summary**. Confirm with **Add rule** for a new rule or **Save rule** for an edit. Hourly and daily digest windows use UTC.
+4. In **Personal delivery**, review tenant defaults and **Engagement leads**. Each person manages their own preferences in [Inbox](#inbox).
+5. **Test** queues a real delivery to the selected channel. Use it only with an approved receiver. Open **Delivery history** to inspect attempts and results. If an expected event has no delivery, check **Quarantine** and the [recovery guide](notification-operations.md).
 
 === "Desktop"
 
-    ![settings_alerting at desktop width](assets/ui/desktop_settings_alerting.webp)
+    ![Alerting tasks and notification channels at desktop width](assets/ui/desktop_settings_alerting.webp)
 
 === "Phone"
 
-    ![settings_alerting at phone width](assets/ui/phone_settings_alerting.webp)
+    ![Alerting tasks and notification channels at phone width](assets/ui/phone_settings_alerting.webp)
+
+### Email delivery
+
+`/settings/email`
+
+Only a tenant administrator can change the relay and verified domains.
+**Use the operator relay** depends on a working deployment relay. Saving a
+tenant relay does not test SMTP.
+
+1. Check **Relay for tenant channels**. Configure or replace the tenant relay only if needed. Choose the required authentication method and complete the fields.
+2. Follow the DNS instructions for each new domain in **Verified domains**. Choose **Save email settings**. For individual addresses, verify the contact in [Profile](#profile).
+3. If a recipient is refused, check [recipient eligibility](notification-channels.md#recipient-domain-proof). Personal verification mail uses the operator relay.
+
+=== "Desktop"
+
+    ![Email delivery settings for tenant channels at desktop width](assets/ui/desktop_settings_email.webp)
+
+=== "Phone"
+
+    ![Email delivery settings for tenant channels at phone width](assets/ui/phone_settings_email.webp)
+
+### Language and time zone
+
+`/settings/regional`
+
+A tenant administrator can set **Default language** and **Time zone** and
+choose **Save**. Use an IANA name such as `Asia/Ho_Chi_Minh`. These defaults
+control how notification dates and times appear. Channel digest windows stay
+in UTC. A new report schedule starts in the browser's time zone and keeps its
+own saved zone after a tenant change.
+
+=== "Desktop"
+
+    ![Tenant language and time zone at desktop width](assets/ui/desktop_settings_regional.webp)
+
+=== "Phone"
+
+    ![Tenant language and time zone at phone width](assets/ui/phone_settings_regional.webp)
 
 ### Templates
 
 `/settings/templates`
 
-The wording of notification messages. Only tenant administrators and integration administrators
-see this tab's content; everyone else sees **Administrator access required**.
+Tenant and integration administrators can search **Built-in defaults** and
+**Custom templates** together. Enter a name or event key and filter by event,
+channel family and language. **Custom status** applies only to custom entries.
+Use **Clear filters** to restore the full list.
 
-1. **Built-in defaults** lists the read-only default templates in a scrolling table (event,
-   channel family, language) with `Clone to customize`, which opens a new draft pre-filled with
-   the default's key and text. Until the default template set ships, the section says the
-   defaults are not available in this build yet.
-2. **Custom templates** lists the tenant's templates grouped by event type, then channel family,
-   with status (`Draft`, `Active`, `Archived`), language, the latest version and the version that
-   renders. Filter by event, channel family and status.
-3. `New template` (`/settings/templates/new`) asks for a name, the event (or **Any event (*)**),
-   the channel family and the language; these three are fixed after creation. Each family has its
-   own fields (chat: title and body; email: subject and body; pager: summary; ticket: summary and
-   description; webhook: body).
-4. The **Variables** panel lists the variables the chosen event exposes, with their data class and
-   list cap in a tooltip; pressing one inserts `{{.name}}` at the cursor. An event without
-   variables says so.
-5. `Save new version` appends a version; a field the template engine rejects shows its message and
-   line under that field. `Activate` makes the latest saved version render, and `Archive` retires
-   the template. If someone else changed the template meanwhile, the page reloads it, keeps your
-   unsaved text and says so.
-6. **Version history** lists every version with who saved it and when (`Load older versions` pages
-   past the newest 200). The comparison opens on the version that renders against the latest, or
-   on the latest against the one before it; `Changes in vN` shows what a version changed, and the
-   **From** and **To** selects compare any two, including the rendering and latest versions when
-   they are older than the loaded pages; a version that is not loaded is read on its own. Each field
-   is shown side by side, removed lines on
-   the left and added lines on the right; picking the same version twice shows it on its own.
-   `Roll back to vN` asks for confirmation first, naming the version that stops rendering and the
-   fields that differ.
+1. To start from a translation, choose **Email** and **Vietnamese**, find the event and choose **Clone**. You can also choose **New template**.
+2. The built-in catalog covers chat, email, pager and webhook messages. A default can be a wildcard or digest. Check the [event catalog](notification-content.md#event-catalog) for what a routing rule can select.
+3. To review a saved template, open its name and compare the latest saved version with the version in use. An archived template retains its history.
+
+=== "Desktop"
+
+    ![Template filters and message library at desktop width](assets/ui/desktop_settings_templates.webp)
+
+=== "Phone"
+
+    ![Template filters and message library at phone width](assets/ui/phone_settings_templates.webp)
+
+### Edit and publish a template
+
+`/settings/templates/new` or `/settings/templates/{id}`
+
+1. Check the event, family and language before creating the draft. These identify the template and cannot be changed afterward.
+2. Focus a field and use the variable picker. Read any validation message beside the field. For **Any event (*)**, choose a variable valid across events.
+3. Choose a compatible enabled channel, event and sample in the preview. Use **Expand email** for a long message. A preview stays in the console. A test send contacts the channel and uses fixture data, even when the preview shows a recent event.
+4. Choose **Create draft** or **Save new version**. In **Version history**, compare **From** and **To**. **Activate vN** switches rendering to the latest saved version. Check **Renders** to confirm the version in use.
+5. To restore a prior version, review the comparison and confirm **Roll back to vN**. **Archive** retires the template and preserves its versions. See [Templates and translations](notification-content.md) for resolution and fallback rules.
+
+=== "Desktop"
+
+    ![Message template editor at desktop width](assets/ui/desktop_settings_template_editor.webp)
+
+=== "Phone"
+
+    ![Message template editor at phone width](assets/ui/phone_settings_template_editor.webp)
 
 ### Telemetry privacy
 
@@ -743,9 +857,11 @@ Per-person preferences and the session.
 
 ## Engagement detail
 
-`/engagements/{id}/{tab}`: twenty-eight tabs in five groups. The header carries `Build report`,
-`Export`, `Import`, `Scan settings` and `Run scan` on every tab, and the scan panel shows the
-pipeline stages with their timings.
+`/engagements/{id}/{tab}`
+
+Use the grouped tabs or the **Engagement view** selector on a narrow screen.
+The header includes **Build report**, **Publish report**, **Export** and **Import**.
+A report uses stored data. Publishing it requires a separate release decision.
 
 ### Overview
 
@@ -761,31 +877,50 @@ Scan health, the pipeline journey with per-stage timings, risk analysis and inve
 
 === "Desktop"
 
-    ![engagements_engagement_overview at desktop width](assets/ui/desktop_engagements_engagement_overview.webp)
+    ![Engagement overview at desktop width](assets/ui/desktop_engagements_engagement_overview.webp)
 
 === "Phone"
 
-    ![engagements_engagement_overview at phone width](assets/ui/phone_engagements_engagement_overview.webp)
+    ![Engagement overview at phone width](assets/ui/phone_engagements_engagement_overview.webp)
+
+### Publish an Engagement report
+
+Open **Publish report** in the Engagement header. Inspect existing links and
+delivery history. An active tenant reviewer or administrator can release the
+**Engagement report**. Publishing requires PostgreSQL and the
+[document publication worker](background-ownership.md). Schedules also need
+notifications enabled and a shared vault key.
+
+1. Check the scope and **Document connection**. A tenant administrator can use **Set up document connections** if no eligible destination exists. If the lookup failed, use **Retry connections**.
+2. Review who can read the destination. Choose **Publish report** in the panel once to request release. Use **Refresh status** until the command finishes and check the resulting link. For an uncertain outcome, preserve the request and follow [publication recovery](document-publishing.md#release-and-unpublish).
+3. For **Scheduled delivery**, choose an eligible document connection or verified email channel. Check the report source, cadence, calendar time, IANA time zone and next run before **Schedule delivery**. A verified email schedule can work without a document connection. Notion only accepts [manual PDF snapshots](document-publishing.md#configure-notion-destination-managed-snapshots).
+4. Inspect recent runs after the due time. **Disable** stops future runs. **Unpublish** acts on a published document and can permanently remove it. Review the [destination rules](document-publishing.md#choose-a-destination) before confirming.
+
+=== "Desktop"
+
+    ![Engagement report publication and scheduled delivery at desktop width](assets/ui/desktop_engagement_publish.webp)
+
+=== "Phone"
+
+    ![Engagement report publication and scheduled delivery at phone width](assets/ui/phone_engagement_publish.webp)
 
 ### Findings
 
 `/engagements/{id}/findings`
 
-Every finding, ranked. Columns: **Pri**, **Severity**, **Finding & Details**, **Scope**, **Status**.
-
-1. Filter by severity, kind, status and producer; the search box matches title, rule and path.
-2. Sort by pressing a column header. The page size control offers 25, 50 or 100.
-3. Open a finding to read its evidence, its judgment history, and the retests recorded against it.
-4. Change status or severity from the finding, and record the reason; the change is written to the append-only audit log.
-5. The count beside the tab is the filtered total, so it moves as you narrow.
+1. Search by title, rule or path. Filter the list and select a row to review the finding's evidence, judgment history and retests.
+2. In **Tickets**, inspect existing links. With triage permission, link an existing HTTPS ticket or select a mapping and choose **Preview ticket**. Check the provider, endpoint, destination and text before **Submit ticket**.
+3. To prepare a batch, use the row checkboxes and **Create tickets**. Inspect the preview for every selected finding. Check each result separately after submitting.
+4. If this scope has no mapping, a tenant administrator can use [Jira](#jira) or [Tickets](#tickets) and return to the selection. A read-only user can inspect existing links and request setup from an administrator.
+5. **Refresh tickets** checks the current state. For an uncertain result, **Reconcile** looks for the stored marker. Investigate missing or multiple matches. Only a tenant administrator can choose **Retry…**, acknowledge the duplicate risk and enter a reason. See [Ticket recovery](ticket-providers.md#resolve-an-uncertain-ticket).
 
 === "Desktop"
 
-    ![engagements_engagement_findings at desktop width](assets/ui/desktop_engagements_engagement_findings.webp)
+    ![Engagement findings at desktop width](assets/ui/desktop_engagements_engagement_findings.webp)
 
 === "Phone"
 
-    ![engagements_engagement_findings at phone width](assets/ui/phone_engagements_engagement_findings.webp)
+    ![Engagement findings at phone width](assets/ui/phone_engagements_engagement_findings.webp)
 
 ### Imported
 
@@ -1285,15 +1420,16 @@ Scope, authorization window, rules of engagement, and the engagement lifecycle.
 2. **Authorization window** bounds when execution is permitted. Press **Save window**.
 3. **Live reconnaissance** is the switch that makes execution against a real target possible. Enabling it re-confirms the acceptable-use policy version and records a lab-authorization attestation; both go to the append-only audit log. Disabling needs neither.
 4. **Offensive rules of engagement** set the maximum blast radius, from prohibited through low, medium and high. Unset means offensive actions are refused. Press **Save RoE**.
-5. **Asset assignment** binds the engagement to a business asset; **Lifecycle** activates, completes or archives it.
+5. **Asset assignment** binds the Engagement to a business asset. **Lifecycle** activates, completes or archives it.
+6. Under **External notifications**, choose **None** to suppress external notifications, **Signal** to limit them to basic event information or **Inherit** to apply the destination's data class. An integration administrator can lower the limit. Only a tenant administrator can raise it. Choose **Save notification limit**. If the revision changed, review the latest value before saving again.
 
 === "Desktop"
 
-    ![engagements_engagement_settings at desktop width](assets/ui/desktop_engagements_engagement_settings.webp)
+    ![Engagement settings at desktop width](assets/ui/desktop_engagements_engagement_settings.webp)
 
 === "Phone"
 
-    ![engagements_engagement_settings at phone width](assets/ui/phone_engagements_engagement_settings.webp)
+    ![Engagement settings at phone width](assets/ui/phone_engagements_engagement_settings.webp)
 
 ## Asset detail
 
@@ -1412,7 +1548,7 @@ The assessment history for the asset.
 
 ## Code quality project
 
-`/code-quality/projects/{key}` and its tabs.
+Open `/code-quality/projects/{key}`. On a narrow screen, use **Project view** to switch between tabs.
 
 ### Overview
 
@@ -1424,15 +1560,36 @@ Project health, the managed gate verdict, and the trend.
 2. The ratings are **Security**, **Reliability** and **Maintainability**, beside coverage and duplication.
 3. Switch between **Overall Code** and **New Code**; a gate usually fails on new code, which is the code you can still change.
 4. The branch selector offers the branches that have analyses. A project bound to a local path has no branch name and shows "no branch".
-5. Press **Run analysis** to start one, or **Coverage** to upload a coverage report the analysis cannot produce itself.
+5. **More actions → Add coverage report** attaches a file for the next analysis. **Publish report** opens the [Project publication panel](#publish-a-project-report).
 
 === "Desktop"
 
-    ![code-quality_projects_juice-shop at desktop width](assets/ui/desktop_code-quality_projects_juice-shop.webp)
+    ![Project overview at desktop width](assets/ui/desktop_code-quality_projects_juice-shop.webp)
 
 === "Phone"
 
-    ![code-quality_projects_juice-shop at phone width](assets/ui/phone_code-quality_projects_juice-shop.webp)
+    ![Project overview at phone width](assets/ui/phone_code-quality_projects_juice-shop.webp)
+
+### Publish a Project report
+
+Open **Publish report** in the Project header. A tenant reviewer or administrator
+can select **Project quality summary** or a **Closure report** from a completed
+assessment cycle with an active closure manifest. Verify the Project and cycle
+before choosing a destination. Engagement reports belong to their own Engagement.
+
+Use **Publish report** in the panel for a manual release, or **Scheduled
+delivery** to choose a document destination or verified email channel. Check
+the next run in the schedule and tenant time zones. If a destination disappears,
+select a replacement explicitly. Check [publication status and schedule history](document-publishing.md)
+before trying another release.
+
+=== "Desktop"
+
+    ![Project report publication and scheduled delivery at desktop width](assets/ui/desktop_project_publish.webp)
+
+=== "Phone"
+
+    ![Project report publication and scheduled delivery at phone width](assets/ui/phone_project_publish.webp)
 
 ### Security hotspots
 
@@ -1471,6 +1628,26 @@ Every issue with its rule, severity and status. The inspector shows the review h
 === "Phone"
 
     ![code-quality_projects_juice-shop_issues at phone width](assets/ui/phone_code-quality_projects_juice-shop_issues.webp)
+
+### Source findings
+
+`/code-quality/projects/{key}/source-findings`
+
+Open a Project and choose **Source findings**. The **Issues** view covers
+code quality and has no ticket actions. Choose a finding to review its
+provenance, status and **Tickets** panel.
+
+1. If there is no mapping, a tenant administrator can open [Jira](#jira) or [Tickets](#tickets) for this Project. Check the Project on return.
+2. With triage permission, choose **Preview ticket**. Review the finding, destination and approved fields before **Submit ticket**. Use **Refresh tickets** to follow the result.
+3. If the result is uncertain, use **Reconcile** to search for the existing ticket. Only a tenant administrator can retry after reviewing the duplicate risk. See [Ticket recovery](ticket-providers.md#resolve-an-uncertain-ticket).
+
+=== "Desktop"
+
+    ![Source findings for a Project at desktop width](assets/ui/desktop_source_findings.webp)
+
+=== "Phone"
+
+    ![Source findings for a Project at phone width](assets/ui/phone_source_findings.webp)
 
 ### Code
 

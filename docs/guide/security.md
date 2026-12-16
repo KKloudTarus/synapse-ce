@@ -104,7 +104,7 @@ Assessment lifecycle projections are additive and fail closed behind independent
 
 Closure manifests use bounded canonical inputs and SHA-256 hashes, immutable path/reference rows, one active manifest per Cycle, and a Cycle-version binding that blocks silent post-closure drift. Historical relationship review accepts only exact frozen boundaries plus deterministic evidence; imported references are hash-only, reasons reject credential material, and confirmation emits only an append-only repair plan marked `execution: blocked`. No endpoint in this slice can move or merge Cycle members.
 
-External CI/CD integrations add a write-only encrypted credential boundary and an SSRF-resistant outbound connector. HTTPS, redirect rejection, per-dial address validation, tenant RLS, bounded responses, and exact-commit-only correlation are documented in [External CI/CD integrations](integrations.md).
+External connections use write-only encrypted credentials and an SSRF-resistant outbound connector. See [connection security boundaries](integrations.md#security-boundaries) and [CI/CD correlation](ci-integrations.md#architecture).
 ## Operator identities and key revocation
 
 Every operator has its own bearer key, so each action is attributable to a person. Key management is

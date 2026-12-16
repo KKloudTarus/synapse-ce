@@ -10,6 +10,8 @@ repo_name: KKloudTarus/synapse-ce
 edit_uri: edit/main/docs/guide/
 docs_dir: docs/guide
 site_dir: site
+hooks:
+  - docs/check_guide_tables.py
 copyright: Apache-2.0 licensed. Authorized security testing only.
 
 theme:
@@ -36,7 +38,6 @@ theme:
         name: Switch to dark mode
   features:
     - navigation.instant
-    - navigation.tracking
     - navigation.top
     - navigation.sections
     - navigation.footer
@@ -85,30 +86,31 @@ nav:
           - Detection RulePack lifecycle: rulepack.md
       - Notifications and routing:
           - Finding ownership and routing: finding-ownership.md
-          - Notifications and webhooks: notifications.md
-          - Notification channels: notification-channels.md
-          - Notification content and capture rollout: notification-content.md
-          - Lifecycle notification delivery: notification-lifecycle-events.md
-          - Notification event live validation: notification-events-e2e.md
-          - Notification delivery acceptance: notification-delivery-acceptance.md
+          - Notifications: notifications.md
+          - Personal notifications: notification-personal.md
+          - Channels and routing rules: notification-channels.md
+          - Templates and translations: notification-content.md
+          - Operations and recovery: notification-operations.md
           - Notification event schemas: schemas/events/README.md
   - Integrate:
+      - Connect services: integrations.md
+      - CI/CD and inbound webhooks: ci-integrations.md
+      - Jira ticketing: jira-ticketing.md
+      - Other ticket providers: ticket-providers.md
+      - Governed document publishing: document-publishing.md
+      - SIEM streams: siem-stream.md
+      - MCP integration: mcp-integration.md
       - Scanning and rules:
           - CLI: cli.md
           - Scan coverage: scan-coverage.md
           - Infrastructure-as-code evaluation: iac-evaluation.md
           - DAST scanning: dast.md
           - Code quality rule authoring: code-quality-rules.md
-      - CI and external tools:
-          - CI/CD integrations: integrations.md
-          - Bitbucket webhook review evidence: bitbucket-webhook-evidence.md
-          - MCP integration: mcp-integration.md
-          - SIEM streams: siem-stream.md
-      - Ticketing and publishing:
-          - Ticketing foundation: ticketing-foundation.md
-          - Jira ticketing: jira-ticketing.md
-          - Documentation publishing foundation: docpublish-foundation.md
-          - Governed document publishing: document-publishing.md
+  - Integration evidence:
+      - Notification delivery acceptance: notification-delivery-acceptance.md
+      - Notification event validation: notification-events-e2e.md
+      - Lifecycle notification delivery: notification-lifecycle-events.md
+      - Bitbucket webhook review: bitbucket-webhook-evidence.md
   - Benchmarks and evaluation:
       - Engine-neutral benchmark core: benchmark-core.md
       - Trusted benchmark provisioning: trusted-benchmark-provisioning.md
@@ -124,6 +126,9 @@ nav:
   - Architecture and security:
       - Architecture: architecture.md
       - Security model: security.md
+      - Integration architecture:
+          - Ticketing foundation: ticketing-foundation.md
+          - Document publishing foundation: docpublish-foundation.md
       - Repository decisions and policies:
           - Telemetry store ADR: repository/telemetry-store-adr.md
           - CSPM helper ADR: repository/cspm-helper-adr.md
