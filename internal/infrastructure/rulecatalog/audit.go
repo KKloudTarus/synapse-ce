@@ -9,31 +9,27 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulemeta"
 )
 
-// owasp2021DirectByCWE contains only CWE-to-category relationships that appear
-// in OWASP Top 10:2021's own "List of Mapped CWEs" pages. Keep this table
-// deliberately conservative: a CWE that is security-relevant but absent from
-// OWASP's published crosswalk belongs in reviewedOWASP2021FallbackByCWE below,
-// not here.
-var owasp2021DirectByCWE = map[string]string{
-	"CWE-201": "A01:2021",
-	"CWE-276": "A01:2021",
-	"CWE-322": "A02:2021",
-	"CWE-760": "A02:2021",
-	"CWE-98":  "A03:2021",
-	"CWE-434": "A04:2021",
-	"CWE-384": "A07:2021",
-	"CWE-613": "A07:2021",
-	"CWE-353": "A08:2021",
-	"CWE-426": "A08:2021",
-}
-
 // reviewedOWASP2021FallbackByCWE is a Synapse-owned classification for shipped
 // security rules whose CWE is not present in OWASP Top 10:2021's published
 // mapped-CWE lists. These values are review decisions, not claims that OWASP
 // publishes the same CWE crosswalk. Keeping them separate from
-// owasp2021DirectByCWE makes that provenance explicit and reviewable.
+// owasp2021PublishedByCWE makes that provenance explicit and reviewable, and a
+// test rejects any entry for a CWE the published lists already place.
 var reviewedOWASP2021FallbackByCWE = map[string]string{
-	"CWE-939":  "A01:2021",
+	// CWE-732 sits beside CWE-276 (Incorrect Default Permissions), which A01 lists.
+	"CWE-732": "A01:2021",
+	"CWE-939": "A01:2021",
+	// Interpreter and query-construction weaknesses OWASP does not list, kept with
+	// injection as the catalog classified them before this table existed.
+	"CWE-111":  "A03:2021",
+	"CWE-134":  "A03:2021",
+	"CWE-749":  "A03:2021",
+	"CWE-943":  "A03:2021",
+	"CWE-1333": "A03:2021",
+	// Leftover debug code and missing protection mechanisms, kept with
+	// misconfiguration as the catalog classified them before this table existed.
+	"CWE-489":  "A05:2021",
+	"CWE-693":  "A05:2021",
 	"CWE-119":  "A04:2021",
 	"CWE-120":  "A04:2021",
 	"CWE-242":  "A04:2021",
@@ -64,29 +60,17 @@ var owasp2021ByRuleKey = map[rule.Key]string{
 	"js-jquery-ajax-sync":              "A04:2021",
 	"python-assert-for-validation":     "A04:2021",
 	"python-bind-all-interfaces":       "A05:2021",
-	"swift:keychain-accessible-always": "A02:2021",
-	"swift:userdefaults-sensitive":     "A02:2021",
 	"text:invisible-unicode":           "A08:2021",
 }
 
-// auditRuleMetadata completes OWASP coverage for security-quality rules. It
-// first uses direct OWASP-published CWE mappings plus mappings already present
-// in the catalog. If those do not apply, it falls back to an explicit
-// Synapse-reviewed rule/CWE classification. New unmapped security rules fail
-// closed so additions cannot silently ship without an audit decision.
+// auditRuleMetadata completes OWASP coverage for security-quality rules that
+// carry no OWASP tag. It uses an explicit rule-level decision when one exists,
+// then the categories OWASP itself publishes for the rule's CWEs, and only when
+// neither applies, the Synapse-reviewed fallback for CWEs OWASP does not list.
+// It never copies another rule's tags: one wrong tag would otherwise spread to
+// every untagged rule sharing the CWE. New unmapped security rules fail closed
+// so additions cannot silently ship without an audit decision.
 func auditRuleMetadata(entries []rule.Rule) ([]rule.Rule, error) {
-	byCWE := make(map[string]map[string]struct{})
-	for cwe, category := range owasp2021DirectByCWE {
-		addOWASPMapping(byCWE, cwe, category)
-	}
-	for _, entry := range entries {
-		for _, cwe := range entry.CWE {
-			for _, category := range entry.OWASP {
-				addOWASPMapping(byCWE, cwe, category)
-			}
-		}
-	}
-
 	audited := make([]rule.Rule, len(entries))
 	var unmapped []string
 	for i, entry := range entries {
@@ -98,7 +82,7 @@ func auditRuleMetadata(entries []rule.Rule) ([]rule.Rule, error) {
 				categories[category] = struct{}{}
 			}
 			for _, cwe := range current.CWE {
-				for category := range byCWE[normalizeCWE(cwe)] {
+				for _, category := range owasp2021PublishedByCWE[normalizeCWE(cwe)] {
 					categories[category] = struct{}{}
 				}
 			}
@@ -123,12 +107,15 @@ func auditRuleMetadata(entries []rule.Rule) ([]rule.Rule, error) {
 	return audited, nil
 }
 
-func addOWASPMapping(index map[string]map[string]struct{}, cwe, category string) {
-	key := normalizeCWE(cwe)
-	if index[key] == nil {
-		index[key] = make(map[string]struct{})
+// publishedOWASP2021 returns the categories OWASP Top 10:2021 publishes for cwe,
+// or fallback when the published lists do not contain it. Rule builders that
+// assign a category per family use it so a listed CWE never carries a category
+// its published list contradicts.
+func publishedOWASP2021(cwe string, fallback ...string) []string {
+	if categories := owasp2021PublishedByCWE[normalizeCWE(cwe)]; len(categories) > 0 {
+		return append([]string(nil), categories...)
 	}
-	index[key][category] = struct{}{}
+	return append([]string{}, fallback...)
 }
 
 func normalizeCWE(value string) string {
