@@ -91,7 +91,7 @@ export function IntegrationsHub() {
       {capabilities === undefined && <ErrorState message="The capability catalog is unavailable. Refresh to check readiness." />}
       {!canAdmin && (
         <p className="rounded-lg border border-secondary bg-secondary/40 px-4 py-3 text-sm text-tertiary">
-          You can view external integrations. Source control, messaging, ticketing, SIEM and test actions need a tenant administrator or an integration administrator.
+          You can view external integrations. Source control, messaging, ticket settings, SIEM and test actions require a tenant administrator or an integration administrator.
         </p>
       )}
       <ProviderIntegrationGroup key={`ci-${generation}`} category="ci" canAdmin={canAdmin} inventory={inventory} />
@@ -561,7 +561,7 @@ function TicketingGroup({ canAdmin, capabilities, inventory }: { canAdmin: boole
       {capabilities !== undefined && !available ? (
         <GroupMessage title={capability?.switch ? 'Ticketing is off' : 'Ticketing is not available in this build yet'} hint={capability?.switch ? capabilityHint(capability) : undefined} />
       ) : !canAdmin ? (
-        <GroupMessage title="Administrator access required" hint="Only tenant administrators and integration administrators can view ticket connections." />
+        <GroupMessage title="Administrator access required" hint="Only tenant administrators and integration administrators can manage ticket settings. You can view ticket connections in Connections." />
       ) : !inventory ? (
         <Spinner label="Loading ticket connections…" />
       ) : inventory.state === 'off' ? (
