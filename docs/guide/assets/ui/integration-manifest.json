@@ -1,6 +1,6 @@
 {
-  "source_commit": "f92ed9127d93be254d4a7c43fbab2b9c2a801c6b",
-  "generated_at_utc": "2026-12-16T16:33:08.746Z",
+  "source_commit": "6cb6a1c6037154e38329c61a17722a948bb550d7",
+  "generated_at_utc": "2026-12-16T18:24:47.585Z",
   "environment": {
     "host": "Ubuntu ARM64",
     "runtime": "Docker Compose",
@@ -20,7 +20,7 @@
     {
       "file": "desktop_settings_integrations.webp",
       "route": "/settings/integrations",
-      "captured_at_utc": "2026-12-16T16:20:11.753Z",
+      "captured_at_utc": "2026-12-16T18:21:46.826Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -40,7 +40,7 @@
     {
       "file": "desktop_settings_integrations_ci.webp",
       "route": "/settings/integrations/ci",
-      "captured_at_utc": "2026-12-16T16:20:14.055Z",
+      "captured_at_utc": "2026-12-16T18:21:49.727Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -51,13 +51,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "0e344011ab2a4670dde993e370aad28642504b819ddb9faf07d9a5581f895bf2",
+      "sha256": "ffd69ff3f105ab64a69df52b3d7a17dff6fd4066780163692a84f9d172f09af6",
       "predecessor": null
     },
     {
       "file": "desktop_settings_connectors.webp",
       "route": "/settings/connectors",
-      "captured_at_utc": "2026-12-16T16:20:15.502Z",
+      "captured_at_utc": "2026-12-16T18:21:52.973Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -77,7 +77,7 @@
     {
       "file": "desktop_settings_integrations_jira.webp",
       "route": "/settings/integrations/jira",
-      "captured_at_utc": "2026-12-16T16:20:17.054Z",
+      "captured_at_utc": "2026-12-16T18:21:56.088Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -88,13 +88,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "27560ec4038be948c91a1004ac2e7341db1a1eb71473d7426a0a01cda32f3e49",
+      "sha256": "b935aa335981fbc37f0f1a920c76a90d524c2309a3653e04d06497cf6b31cb5c",
       "predecessor": null
     },
     {
       "file": "desktop_settings_integrations_tickets.webp",
       "route": "/settings/integrations/tickets",
-      "captured_at_utc": "2026-12-16T16:20:18.506Z",
+      "captured_at_utc": "2026-12-16T18:21:59.713Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -105,13 +105,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "bab4a315b130300603d2fa0ad8fabc4f164e73d8cbe92174161cb36ee38a102c",
+      "sha256": "0e2aa88a35b79c36843eadb2d1a9547a6db30593cd39fc7e64f8e9b684cf85b0",
       "predecessor": null
     },
     {
       "file": "desktop_settings_siem.webp",
       "route": "/settings/siem",
-      "captured_at_utc": "2026-12-16T16:20:19.967Z",
+      "captured_at_utc": "2026-12-16T18:22:03.038Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -128,7 +128,7 @@
     {
       "file": "desktop_settings_alerting.webp",
       "route": "/settings/alerting",
-      "captured_at_utc": "2026-12-16T16:20:21.501Z",
+      "captured_at_utc": "2026-12-16T18:22:06.468Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -148,7 +148,7 @@
     {
       "file": "desktop_settings_email.webp",
       "route": "/settings/email",
-      "captured_at_utc": "2026-12-16T16:20:22.967Z",
+      "captured_at_utc": "2026-12-16T18:22:09.648Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -165,7 +165,7 @@
     {
       "file": "desktop_settings_regional.webp",
       "route": "/settings/regional",
-      "captured_at_utc": "2026-12-16T16:20:24.399Z",
+      "captured_at_utc": "2026-12-16T18:22:13.958Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -176,13 +176,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "52f7f8a5777c811ed2988df6171ced742ff6f29d6496efffb9d02e06b5751333",
+      "sha256": "42ed6d666e77269f8de21ec5c7adf0a2327217b1fb0e2d18c357269a76036e1f",
       "predecessor": null
     },
     {
       "file": "desktop_settings_templates.webp",
       "route": "/settings/templates",
-      "captured_at_utc": "2026-12-16T16:20:25.945Z",
+      "captured_at_utc": "2026-12-16T18:22:18.207Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -199,7 +199,7 @@
     {
       "file": "desktop_settings_template_editor.webp",
       "route": "/settings/templates/new",
-      "captured_at_utc": "2026-12-16T16:20:28.728Z",
+      "captured_at_utc": "2026-12-16T18:22:27.950Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -216,7 +216,7 @@
     {
       "file": "desktop_inbox.webp",
       "route": "/inbox",
-      "captured_at_utc": "2026-12-16T16:20:30.147Z",
+      "captured_at_utc": "2026-12-16T18:22:30.993Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -233,7 +233,7 @@
     {
       "file": "desktop_profile.webp",
       "route": "/profile",
-      "captured_at_utc": "2026-12-16T16:20:31.565Z",
+      "captured_at_utc": "2026-12-16T18:22:34.126Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -250,7 +250,7 @@
     {
       "file": "desktop_settings_team.webp",
       "route": "/settings/team",
-      "captured_at_utc": "2026-12-16T16:20:33.045Z",
+      "captured_at_utc": "2026-12-16T18:22:38.166Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -270,7 +270,7 @@
     {
       "file": "desktop_settings.webp",
       "route": "/settings",
-      "captured_at_utc": "2026-12-16T16:20:34.615Z",
+      "captured_at_utc": "2026-12-16T18:22:42.709Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -281,7 +281,7 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 70,
-      "sha256": "96161eb855ccc9d9610d9366c22008698b81f0ccf135144bcce7fae81591ffc1",
+      "sha256": "ce72fa54d75a14415d243de24b6c188b34400d3590e645b3bb90098a1163148d",
       "predecessor": {
         "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
         "path": "docs/guide/assets/ui/desktop_settings.webp"
@@ -290,7 +290,7 @@
     {
       "file": "desktop_engagements.webp",
       "route": "/engagements",
-      "captured_at_utc": "2026-12-16T16:20:36.186Z",
+      "captured_at_utc": "2026-12-16T18:22:47.221Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -301,7 +301,7 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 1,
-      "sha256": "6b73c61f5e0b96b0010c7b7a384f34b801f9bd818834514eadd4e6fb121cb493",
+      "sha256": "f4d1fb0bd59e00caa432d714a54bc363c9b2962bccbdcded28356b454a9ad44b",
       "predecessor": {
         "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
         "path": "docs/guide/assets/ui/desktop_engagements.webp"
@@ -310,7 +310,7 @@
     {
       "file": "desktop_engagements_engagement_overview.webp",
       "route": "/engagements/{id}/overview",
-      "captured_at_utc": "2026-12-16T16:20:38.478Z",
+      "captured_at_utc": "2026-12-16T18:22:53.625Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -321,7 +321,7 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "962e894580f8c5450cfbd89748ae924b7272ee1751c255f156d877105adcbbb3",
+      "sha256": "f099de66748036e1210463df4157cd5c74e8c80a9413d83091634f6bb4fd93c9",
       "predecessor": {
         "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
         "path": "docs/guide/assets/ui/desktop_engagements_engagement_overview.webp"
@@ -336,7 +336,7 @@
     {
       "file": "desktop_engagements_engagement_settings.webp",
       "route": "/engagements/{id}/settings",
-      "captured_at_utc": "2026-12-16T16:20:40.378Z",
+      "captured_at_utc": "2026-12-16T18:22:58.311Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -362,7 +362,7 @@
     {
       "file": "desktop_engagements_engagement_findings.webp",
       "route": "/engagements/{id}/findings",
-      "captured_at_utc": "2026-12-16T16:33:03.644Z",
+      "captured_at_utc": "2026-12-16T18:23:03.065Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -388,7 +388,7 @@
     {
       "file": "desktop_engagement_publish.webp",
       "route": "/engagements/{id}",
-      "captured_at_utc": "2026-12-16T16:20:44.799Z",
+      "captured_at_utc": "2026-12-16T18:23:07.816Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -402,7 +402,7 @@
         "GET /api/v1/integrations"
       ],
       "redactions": 0,
-      "sha256": "5015fe37733eee251929b90c1ebabfd2897f76d624da9a1d87a4fc91b51f56eb",
+      "sha256": "c07067859ff67b66121c7b140bc39ba8e437cd68f38a567a1a69e8773995f9b7",
       "predecessor": null,
       "absent_records_404": [
         "GET /api/v1/engagements/{id}/sbom",
@@ -414,7 +414,7 @@
     {
       "file": "desktop_code-quality_projects_juice-shop.webp",
       "route": "/code-quality/projects/{key}",
-      "captured_at_utc": "2026-12-16T16:20:47.164Z",
+      "captured_at_utc": "2026-12-16T18:23:12.306Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -437,7 +437,7 @@
     {
       "file": "desktop_source_findings.webp",
       "route": "/code-quality/projects/{key}/source-findings",
-      "captured_at_utc": "2026-12-16T16:20:49.020Z",
+      "captured_at_utc": "2026-12-16T18:23:16.362Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -453,7 +453,7 @@
         "GET /api/v1/projects/{key}/source-findings/{id}/tickets"
       ],
       "redactions": 0,
-      "sha256": "fa72c7cb009771cb0cf4cb10f41cbf4431ef838e01911fdbed91f3f8da387cd8",
+      "sha256": "21160ce605606f8d1151564b97050e45cca1e05eb3a5b67259a9868fb9d804a3",
       "predecessor": null,
       "absent_records_404": [
         "GET /api/v1/projects/{key}/analysis-status"
@@ -462,7 +462,7 @@
     {
       "file": "desktop_project_publish.webp",
       "route": "/code-quality/projects/{key}",
-      "captured_at_utc": "2026-12-16T16:20:51.536Z",
+      "captured_at_utc": "2026-12-16T18:23:20.766Z",
       "role": "admin",
       "viewport": {
         "width": 1440,
@@ -485,7 +485,7 @@
     {
       "file": "phone_settings_integrations.webp",
       "route": "/settings/integrations",
-      "captured_at_utc": "2026-12-16T16:20:55.469Z",
+      "captured_at_utc": "2026-12-16T18:23:29.614Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -505,7 +505,7 @@
     {
       "file": "phone_settings_integrations_ci.webp",
       "route": "/settings/integrations/ci",
-      "captured_at_utc": "2026-12-16T16:20:56.782Z",
+      "captured_at_utc": "2026-12-16T18:23:32.129Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -516,13 +516,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "f78b7351584631bd761bcda802a291c4849096220043d2cafbbf422fb0c1feaf",
+      "sha256": "60ae45d23baed0276a2612e60b6c47228705d303c17fcc84fdd6b367eaeb88f2",
       "predecessor": null
     },
     {
       "file": "phone_settings_connectors.webp",
       "route": "/settings/connectors",
-      "captured_at_utc": "2026-12-16T16:20:58.083Z",
+      "captured_at_utc": "2026-12-16T18:23:34.592Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -542,7 +542,7 @@
     {
       "file": "phone_settings_integrations_jira.webp",
       "route": "/settings/integrations/jira",
-      "captured_at_utc": "2026-12-16T16:20:59.442Z",
+      "captured_at_utc": "2026-12-16T18:23:36.989Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -559,7 +559,7 @@
     {
       "file": "phone_settings_integrations_tickets.webp",
       "route": "/settings/integrations/tickets",
-      "captured_at_utc": "2026-12-16T16:21:00.703Z",
+      "captured_at_utc": "2026-12-16T18:23:38.906Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -576,7 +576,7 @@
     {
       "file": "phone_settings_siem.webp",
       "route": "/settings/siem",
-      "captured_at_utc": "2026-12-16T16:21:01.995Z",
+      "captured_at_utc": "2026-12-16T18:23:41.268Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -593,7 +593,7 @@
     {
       "file": "phone_settings_alerting.webp",
       "route": "/settings/alerting",
-      "captured_at_utc": "2026-12-16T16:21:03.303Z",
+      "captured_at_utc": "2026-12-16T18:23:44.930Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -613,7 +613,7 @@
     {
       "file": "phone_settings_email.webp",
       "route": "/settings/email",
-      "captured_at_utc": "2026-12-16T16:21:04.623Z",
+      "captured_at_utc": "2026-12-16T18:23:48.406Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -630,7 +630,7 @@
     {
       "file": "phone_settings_regional.webp",
       "route": "/settings/regional",
-      "captured_at_utc": "2026-12-16T16:21:05.889Z",
+      "captured_at_utc": "2026-12-16T18:23:51.271Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -641,13 +641,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "e6d9b55239c12434d4b0f697acf789cc14f7b35e5f565d1cb063d24ab3ce5958",
+      "sha256": "b948829fdbd49f7d3c5e2e83a010a34d4b6d530330d70b24a1d468b2c3f545b4",
       "predecessor": null
     },
     {
       "file": "phone_settings_templates.webp",
       "route": "/settings/templates",
-      "captured_at_utc": "2026-12-16T16:21:07.208Z",
+      "captured_at_utc": "2026-12-16T18:23:53.887Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -664,7 +664,7 @@
     {
       "file": "phone_settings_template_editor.webp",
       "route": "/settings/templates/new",
-      "captured_at_utc": "2026-12-16T16:21:09.671Z",
+      "captured_at_utc": "2026-12-16T18:24:00.623Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -681,7 +681,7 @@
     {
       "file": "phone_inbox.webp",
       "route": "/inbox",
-      "captured_at_utc": "2026-12-16T16:21:10.904Z",
+      "captured_at_utc": "2026-12-16T18:24:03.120Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -698,7 +698,7 @@
     {
       "file": "phone_profile.webp",
       "route": "/profile",
-      "captured_at_utc": "2026-12-16T16:21:12.150Z",
+      "captured_at_utc": "2026-12-16T18:24:06.852Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -709,13 +709,13 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 0,
-      "sha256": "adb59da8c3f94620ced77f352cb86e340e30b40c2e743b88727ace6ce095e53f",
+      "sha256": "d02dcc6a4875a0fb0c1c7a937ff85e799bd7246cba7a318f1399161beaa6444d",
       "predecessor": null
     },
     {
       "file": "phone_settings_team.webp",
       "route": "/settings/team",
-      "captured_at_utc": "2026-12-16T16:21:13.399Z",
+      "captured_at_utc": "2026-12-16T18:24:10.037Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -735,7 +735,7 @@
     {
       "file": "phone_settings.webp",
       "route": "/settings",
-      "captured_at_utc": "2026-12-16T16:21:14.692Z",
+      "captured_at_utc": "2026-12-16T18:24:14.071Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -746,7 +746,7 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 24,
-      "sha256": "e2920e0833adab372076f6400a39b7ee789a63909d33395122911d3c16ca5c17",
+      "sha256": "ee68a1f0bdba4986c8ead14dfcfbb94223cab92ac32cb8d04780701ae6c7c86f",
       "predecessor": {
         "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
         "path": "docs/guide/assets/ui/phone_settings.webp"
@@ -755,7 +755,7 @@
     {
       "file": "phone_engagements.webp",
       "route": "/engagements",
-      "captured_at_utc": "2026-12-16T16:21:16.007Z",
+      "captured_at_utc": "2026-12-16T18:24:17.904Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -775,7 +775,7 @@
     {
       "file": "phone_engagements_engagement_overview.webp",
       "route": "/engagements/{id}/overview",
-      "captured_at_utc": "2026-12-16T16:21:17.766Z",
+      "captured_at_utc": "2026-12-16T18:24:22.372Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -801,7 +801,7 @@
     {
       "file": "phone_engagements_engagement_settings.webp",
       "route": "/engagements/{id}/settings",
-      "captured_at_utc": "2026-12-16T16:21:19.461Z",
+      "captured_at_utc": "2026-12-16T18:24:26.568Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -827,7 +827,7 @@
     {
       "file": "phone_engagements_engagement_findings.webp",
       "route": "/engagements/{id}/findings",
-      "captured_at_utc": "2026-12-16T16:33:08.473Z",
+      "captured_at_utc": "2026-12-16T18:24:32.170Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -838,7 +838,7 @@
       "data_source": "Synthetic tenant via the lab API.",
       "fixture_requests": [],
       "redactions": 3,
-      "sha256": "7590b988082e78ea704f8712bae22a46a0be13c6a9a77524e95d9f998f634ad2",
+      "sha256": "43df946ca6bdb383316aa8fa2232a1f714ddeebf3c59727cc7431a0abf28d299",
       "predecessor": {
         "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
         "path": "docs/guide/assets/ui/phone_engagements_engagement_findings.webp"
@@ -853,7 +853,7 @@
     {
       "file": "phone_engagement_publish.webp",
       "route": "/engagements/{id}",
-      "captured_at_utc": "2026-12-16T16:21:22.855Z",
+      "captured_at_utc": "2026-12-16T18:24:36.066Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -879,7 +879,7 @@
     {
       "file": "phone_code-quality_projects_juice-shop.webp",
       "route": "/code-quality/projects/{key}",
-      "captured_at_utc": "2026-12-16T16:21:24.791Z",
+      "captured_at_utc": "2026-12-16T18:24:40.191Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -902,7 +902,7 @@
     {
       "file": "phone_source_findings.webp",
       "route": "/code-quality/projects/{key}/source-findings",
-      "captured_at_utc": "2026-12-16T16:21:26.438Z",
+      "captured_at_utc": "2026-12-16T18:24:43.774Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -927,7 +927,7 @@
     {
       "file": "phone_project_publish.webp",
       "route": "/code-quality/projects/{key}",
-      "captured_at_utc": "2026-12-16T16:21:28.172Z",
+      "captured_at_utc": "2026-12-16T18:24:47.086Z",
       "role": "admin",
       "viewport": {
         "width": 390,
@@ -941,7 +941,7 @@
         "GET /api/v1/integrations"
       ],
       "redactions": 0,
-      "sha256": "c4abc5080ef633a0857ea2ffe711e375e9c38b1a0a12cf17845e5127ad83ccd6",
+      "sha256": "f1301c1f4d5b1ae9b5216f0d643e553024706385208a44bd41e74f7a845b9da5",
       "predecessor": null,
       "absent_records_404": [
         "GET /api/v1/projects/{key}/analysis-status"
