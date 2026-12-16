@@ -1,9 +1,13 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../lib/api'
 import type { Finding } from '../../lib/types'
 import { FindingsTab } from './FindingsTab'
+
+const auth = vi.hoisted(() => ({ currentUser: { role: 'reviewer' } }))
+vi.mock('../../auth/AuthContext', () => ({ useOptionalAuth: () => auth }))
 
 vi.mock('../../lib/api', () => ({
   ApiError: class ApiError extends Error {
@@ -13,7 +17,9 @@ vi.mock('../../lib/api', () => ({
     listIntegrations: vi.fn().mockResolvedValue([]),
     listIntegrationProviders: vi.fn().mockResolvedValue([]),
     findingTickets: vi.fn().mockResolvedValue({ links: [], intents: [], mappings: [] }),
-    me: vi.fn().mockResolvedValue({ role: 'reviewer' }),
+    me: vi.fn(async () => auth.currentUser),
+    ownershipCapability: vi.fn().mockResolvedValue({ enabled: false }),
+    userChoices: vi.fn().mockResolvedValue({ items: [] }),
     ticketObservations: vi.fn().mockResolvedValue({ observations: [], proposals: [], comments: [] }),
     addFindingComment: vi.fn().mockResolvedValue(undefined),
     createFinding: vi.fn().mockResolvedValue(undefined),
@@ -115,6 +121,65 @@ describe('FindingsTab', () => {
     )
     expect(depthError).toBeUndefined()
     errorSpy.mockRestore()
+  })
+})
+
+describe('Finding permissions', () => {
+  function open(role: string) {
+    auth.currentUser = { role }
+    return render(<MemoryRouter initialEntries={[{
+      pathname: '/engagements/eng-1/findings',
+      state: { ticketSelection: { engagementId: 'eng-1', findingIds: ['f-1'], open: true } },
+    }]}>
+      <FindingsTab findings={[finding('f-1', { kind: 'exploitation', assignee: 'Stored reviewer' })]}
+        scan={null} engagementId="eng-1" filter="all" setFilter={vi.fn()} focusedFindingId="f-1" onUpdated={vi.fn()} onReload={vi.fn()} />
+    </MemoryRouter>)
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    Element.prototype.scrollIntoView = vi.fn()
+    vi.mocked(api.findingComments).mockResolvedValue([{ id: 'c-1', findingId: 'f-1', author: 'Reviewer', body: 'Recorded comment', createdAt: null }])
+    vi.mocked(api.findingRetests).mockResolvedValue([{ id: 'r-1', engagementId: 'eng-1', findingId: 'f-1', tester: 'Reviewer', outcome: 'remediated', note: 'Recorded retest', at: null }])
+  })
+
+  it.each(['readonly', 'integration_admin'])('preserves the history without requesting user choices or offering writes to %s', async (role) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      open(role)
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(api.userChoices).not.toHaveBeenCalled()
+      expect(screen.getByText('Recorded comment')).toBeInTheDocument()
+      expect(screen.getByText(/Recorded retest/)).toBeInTheDocument()
+      expect(screen.getByText(/Stored reviewer/)).toBeInTheDocument()
+      expect(screen.getByText('No linked tickets.')).toBeInTheDocument()
+      expect(screen.getByText('Unproven (Not reportable)')).toBeInTheDocument()
+      expect(screen.getByLabelText(/Triage status for Finding f-1/)).toBeDisabled()
+      expect(screen.queryByRole('button', { name: /^(New finding|Verify finding|Record|Post|Create tickets.*)$/ })).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('New comment')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Search eligible users to mention')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Retest outcome')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Select Finding f-1 for ticket')).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Bulk tickets' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['admin', true, true],
+    ['reviewer', false, true],
+    ['consultant', true, false],
+    ['member', true, false],
+  ] as const)('keeps triage and the authorized creation and verification actions for %s', async (role, create, verify) => {
+    open(role)
+    await screen.findByText('Recorded comment')
+    expect(screen.getByLabelText('New comment')).toBeEnabled()
+    expect(screen.getByLabelText('Retest outcome')).toBeEnabled()
+    expect(screen.getByRole('searchbox', { name: 'Assignee' })).toBeEnabled()
+    expect(screen.getByLabelText('Select Finding f-1 for ticket')).toBeChecked()
+    expect(!!screen.queryByRole('button', { name: 'New finding' })).toBe(create)
+    expect(!!screen.queryByRole('button', { name: 'Verify finding' })).toBe(verify)
   })
 })
 

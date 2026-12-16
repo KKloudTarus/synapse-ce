@@ -33,7 +33,9 @@ describe('TicketsPanel with the real ticketing client', () => {
     expect(await screen.findByText('SEC: SQL injection')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open finding' })).toHaveAttribute('href', 'https://console.example/findings/finding-1')
     expect(screen.getByText(/recorded administrator waiver/)).toBeInTheDocument()
-    expect(screen.getByText('security')).toBeInTheDocument()
+    expect(screen.getByText('security', { selector: 'dt' })).toBeInTheDocument()
+    expect(screen.getByText('security-1')).toBeInTheDocument()
+    expect(screen.getByText('security', { selector: 'dd' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Submit ticket' }))
     expect(await screen.findByText(/Ticket request recorded/)).toBeInTheDocument()
 

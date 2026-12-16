@@ -55,6 +55,37 @@ describe('native ticket provider settings', () => {
  it('shows the empty destination state', async () => {
   vi.mocked(api.listIntegrations).mockResolvedValue([])
   show(); expect(await screen.findByText('No ticket provider connections')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Manage connections and credentials' })).toHaveAttribute('href', '/settings/integrations/ci?group=ticketing')
+  expect(screen.queryByLabelText('Ticket connection')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Create ticket mapping' })).not.toBeInTheDocument()
+ })
+ it('never substitutes the first available project when a scoped link points to a missing one', async () => {
+  vi.mocked(api.listProjects).mockResolvedValue([{ id: 'other', key: 'other', name: 'Other' }] as never)
+  render(<MemoryRouter initialEntries={['/settings/integrations/tickets?scope=project&projectKey=missing']}><TicketProviderSettings /></MemoryRouter>)
+  expect(await screen.findByLabelText('Ticket mapping scope')).toHaveValue('project')
+  expect(screen.getByLabelText('Ticket scope target')).toHaveValue('')
+  expect(api.listTicketMappings).not.toHaveBeenCalled()
+  expect(screen.getByText(/scope is unavailable/i)).toBeInTheDocument()
+ })
+ it('links back to the originating project finding even if a different scope is selected', async () => {
+  vi.mocked(api.listProjects).mockResolvedValue([{ id: 'id-1', key: 'billing', name: 'Billing' }] as never)
+  render(<MemoryRouter initialEntries={[{
+    pathname: '/settings/integrations/tickets', search: '?scope=project&projectKey=billing',
+    state: { ticketOrigin: { projectKey: 'billing', findingId: 'source-2' } },
+  }]}><TicketProviderSettings /></MemoryRouter>)
+  expect(await screen.findByLabelText('Ticket scope target')).toHaveValue('id-1')
+  expect(screen.getByRole('link', { name: 'Source findings' })).toHaveAttribute('href', '/code-quality/projects/billing/source-findings')
+  fireEvent.change(screen.getByLabelText('Ticket mapping scope'), { target: { value: 'engagement' } })
+  expect(screen.getByRole('link', { name: 'Back to finding' })).toHaveAttribute('href', '/code-quality/projects/billing/source-findings#finding-source-2')
+  expect(screen.getByLabelText('Ticket scope target')).toHaveValue('eng')
+  await waitFor(() => expect(screen.getByLabelText('Provider project')).toBeEnabled())
+ })
+ it('waits for an enabled connection before attempting metadata discovery', async () => {
+  vi.mocked(api.listIntegrations).mockResolvedValue([{ ...connection, enabled: false }] as never)
+  show()
+  expect(await screen.findByText(/No enabled ticket provider connections/)).toBeInTheDocument()
+  expect(api.ticketMetadata).not.toHaveBeenCalled()
+  expect(screen.queryByLabelText('Provider project')).not.toBeInTheDocument()
  })
  it('keeps an orphaned mapping available for inspection and deletion without a connection', async () => {
   const orphan = { id: 'removed-mapping', integrationId: 'removed', scope: 'engagement', scopeId: 'other', projectKey: 'owner/repo', issueType: 'issue', component: '', labels: [], priorityMap: {}, securityLevel: '', waiverReason: '', dataClass: 'summary', locale: 'en', summaryTemplate: '', descriptionTemplate: '', fieldValues: {}, transitionId: '', statusTransitions: {}, groupingMode: 'finding', autoPushEnabled: false, autoPushMinSeverity: 'high', version: 1 }

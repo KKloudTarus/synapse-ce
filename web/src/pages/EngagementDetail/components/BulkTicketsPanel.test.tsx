@@ -17,6 +17,36 @@ describe('BulkTicketsPanel', () => {
     vi.mocked(api.bulkTickets).mockResolvedValue([{ findingId: 'f-1', intent: { id: 'intent-1', state: 'queued', errorCode: '', version: 1, createdAt: '' } }, { findingId: 'f-2', intent: { id: 'intent-2', state: 'queued', errorCode: '', version: 1, createdAt: '' } }])
   })
 
+  it('distinguishes loading errors from empty mappings and can recover in place', async () => {
+    vi.mocked(api.findingTickets).mockRejectedValueOnce(new Error('Mapping lookup failed'))
+    render(<BulkTicketsPanel engagementId="eng-1" findingIds={['f-1', 'f-2']} onDone={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Mapping lookup failed')
+    expect(screen.queryByText(/No ticket mapping/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh tickets' }))
+    expect(await screen.findByRole('button', { name: 'Prepare previews' })).toBeEnabled()
+  })
+
+  it('blocks the whole batch if a preview lacks a confirmed destination', async () => {
+    vi.mocked(api.previewTicket).mockResolvedValueOnce({ fields: {}, summary: 'Unknown destination', description: '', dataClass: 'summary', digest: 'digest', mappingVersion: 1 })
+    render(<BulkTicketsPanel engagementId="eng-1" findingIds={['f-1', 'f-2']} onDone={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare previews' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('no confirmed destination')
+    expect(screen.getByRole('button', { name: 'Submit 2 tickets' })).toBeDisabled()
+    expect(api.bulkTickets).not.toHaveBeenCalled()
+  })
+
+  it('keeps submit locked when previews resolve to different destinations', async () => {
+    vi.mocked(api.previewTicket).mockResolvedValueOnce({
+      fields: {}, summary: 'Redirected preview', description: '', dataClass: 'summary', digest: 'digest', mappingVersion: 1,
+      provider: 'github-issues', endpoint: 'https://other.example',
+    })
+    render(<BulkTicketsPanel engagementId="eng-1" findingIds={['f-1', 'f-2']} onDone={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare previews' }))
+    expect(await screen.findByRole('button', { name: 'Submit 2 tickets' })).toBeDisabled()
+    expect(screen.getByText(/Every preview must confirm the same destination/)).toBeInTheDocument()
+    expect(api.bulkTickets).not.toHaveBeenCalled()
+  })
+
   it('previews every selected finding before enabling one bulk submit', async () => {
     render(<BulkTicketsPanel engagementId="eng-1" findingIds={['f-1', 'f-2']} onDone={vi.fn()} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Prepare previews' }))

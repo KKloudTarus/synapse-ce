@@ -4,7 +4,8 @@ import { api, type TicketMapping, type TicketPreview } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
 import { ticketDestination, ticketDestinationLabel } from '../../../lib/ticket-destinations'
 import type { Integration, IntegrationProviderDescriptor } from '../../../lib/types'
-import { TicketPreviewView } from './TicketPreviewView'
+import { TicketSetup } from '../../Settings/TicketProviderNavigation'
+import { previewDestination, TicketPreviewView } from './TicketPreviewView'
 
 const submitRoles = new Set(['admin', 'consultant', 'member', 'reviewer'])
 const message = (cause: unknown) => cause instanceof Error ? cause.message : 'Ticket preparation failed.'
@@ -15,6 +16,7 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
   const [mappings, setMappings] = useState<TicketMapping[] | null>(null); const [role, setRole] = useState(''); const [mappingId, setMappingId] = useState('')
   const [previews, setPreviews] = useState<Array<{ findingId: string; preview: TicketPreview; requestKey: string }>>([]); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null)
   const [destinations, setDestinations] = useState<{ integrations: Integration[]; providers: IntegrationProviderDescriptor[]; error: string | null; loading: boolean }>({ integrations: [], providers: [], error: null, loading: true })
+  const [refresh, setRefresh] = useState(0)
   const generation = useRef(0); const destinationLoad = useRef(0); const selection = useRef(findingIds); selection.current = findingIds; const selectionKey = findingIds.join('\u001f')
   useEffect(() => {
     const current = ++generation.current
@@ -29,10 +31,14 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
     Promise.all([api.listIntegrations(), api.listIntegrationProviders()]).then(([integrations, providers]) => {
       if (destinationCurrent === destinationLoad.current) setDestinations({ integrations, providers, error: null, loading: false })
     }, (cause) => { if (destinationCurrent === destinationLoad.current) setDestinations({ integrations: [], providers: [], error: message(cause), loading: false }) })
-  }, [engagementId, selectionKey])
-  async function prepare() { if (!mappingId || findingIds.length === 0 || findingIds.length > bulkLimit) return; const current = generation.current; const selectedMapping = mappingId; const selectedFindings = [...findingIds]; setBusy(true); setError(null); setNotice(null); try { const result = await Promise.all(selectedFindings.map(async (findingId) => ({ findingId, preview: await api.previewTicket(engagementId, findingId, selectedMapping), requestKey: newIdempotencyKey() }))); if (current !== generation.current || selectedMapping !== mappingId) return; setPreviews(result); setNotice(`${result.length} ticket previews are ready. Review every ticket and submit when ready.`) } catch (cause) { if (current === generation.current) { setPreviews([]); setError(message(cause)) } } finally { if (current === generation.current) setBusy(false) } }
+    return () => {
+      generation.current += 1
+      destinationLoad.current += 1
+    }
+  }, [engagementId, selectionKey, refresh])
+  async function prepare() { if (!mappingId || !allowed || busy || !destinationReady || findingIds.length === 0 || findingIds.length > bulkLimit) return; const current = generation.current; const selectedMapping = mappingId; const selectedFindings = [...findingIds]; setBusy(true); setError(null); setNotice(null); try { const result = await Promise.all(selectedFindings.map(async (findingId) => ({ findingId, preview: await api.previewTicket(engagementId, findingId, selectedMapping), requestKey: newIdempotencyKey() }))); if (current !== generation.current || selectedMapping !== mappingId) return; setPreviews(result); setNotice(`${result.length} ticket previews are ready. Review every ticket and submit when ready.`) } catch (cause) { if (current === generation.current) { setPreviews([]); setError(message(cause)) } } finally { if (current === generation.current) setBusy(false) } }
   async function submit() {
-    if (!mappingId || !previews.length) return
+    if (!canSubmit) return
     const current = generation.current; const selectedMapping = mappingId
     setBusy(true); setError(null); setNotice(null)
     try {
@@ -49,6 +55,48 @@ export function BulkTicketsPanel({ engagementId, findingIds, onDone }: { engagem
   const selectedMapping = mappings?.find((mapping) => mapping.id === mappingId)
   const selectedDestination = selectedMapping ? ticketDestination(selectedMapping, destinations.integrations, destinations.providers) : null
   const destinationReady = !destinations.loading && !destinations.error && Boolean(selectedDestination)
+  const first = previews[0]?.preview
+  const confirmed = first?.provider?.trim() && first.endpoint?.trim() && previews.every(({ preview }) =>
+    preview.provider === first.provider && preview.endpoint === first.endpoint && preview.digest?.trim())
+  const canSubmit = allowed && !busy && destinationReady && previews.length === findingIds.length && Boolean(confirmed)
   if (mappings === null && !error) return <Spinner label="Loading Ticket mappings…" />
-  return <section aria-label="Bulk tickets" className="space-y-3 rounded-lg border border-secondary bg-secondary/40 p-3"><p className="text-sm font-semibold text-primary">Create tickets for {findingIds.length} selected findings</p>{error && <ErrorState message={error} />}{notice && <p role="status" className="text-xs text-success-primary">{notice}</p>}{!allowed && mappings?.length ? <p className="text-xs text-tertiary">A consultant, reviewer, or administrator must prepare and submit tickets.</p> : null}{!mappings?.length ? <p className="text-xs text-tertiary">No ticket mapping is configured for this engagement. An administrator can add one in Settings → Ticket providers or Settings → Jira.</p> : <><select aria-label="Bulk Ticket mapping" value={mappingId} disabled={busy} onChange={(event) => { generation.current++; setMappingId(event.target.value); setPreviews([]); setNotice(null); setError(null) }} className="w-full rounded-lg border border-secondary bg-primary px-3 py-2 text-sm text-primary">{mappings.map((mapping) => <option key={mapping.id} value={mapping.id}>{ticketDestinationLabel(mapping, destinations.integrations, destinations.providers)}</option>)}</select>{destinations.loading ? <p role="status" className="text-xs text-tertiary">Loading ticket destination details…</p> : destinations.error ? <p role="alert" className="text-xs text-error-primary">Ticket destination details are unavailable. Refresh the findings before preparing previews.</p> : !selectedDestination ? <p role="alert" className="text-xs text-error-primary">The selected mapping no longer resolves to a provider connection. Preparing previews is disabled.</p> : <p className="text-xs text-secondary">Destination: {selectedDestination.provider} · {selectedDestination.connection} · {selectedDestination.endpoint}</p>}<div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={!allowed || busy || !destinationReady} onClick={() => void prepare()}>Prepare previews</Button><Button disabled={!allowed || busy || previews.length !== findingIds.length || previews.some((item) => !item.preview.provider || !item.preview.endpoint)} onClick={() => void submit()}>Submit {previews.length || ''} tickets</Button><Button variant="ghost" disabled={busy} onClick={onDone}>Cancel</Button></div></>}{previews.length > 0 && <div className="space-y-3" aria-label="Bulk ticket previews">{previews.map((item) => <TicketPreviewView key={item.findingId} findingId={item.findingId} preview={item.preview} />)}</div>}</section>
+  return <section aria-label="Bulk tickets" className="min-w-0 space-y-3 rounded-lg border border-secondary bg-primary p-4 wrap-anywhere">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-sm font-semibold text-primary">Create tickets for {findingIds.length} selected findings</h3>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={busy} onClick={() => setRefresh((value) => value + 1)}>Refresh tickets</Button>
+        <Button variant="ghost" disabled={busy} onClick={onDone}>Cancel</Button>
+      </div>
+    </div>
+    {error && <ErrorState message={error} />}
+    {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
+    {!allowed && mappings?.length ? <p className="text-sm text-secondary">A consultant, reviewer, or administrator must prepare and submit tickets.</p> : null}
+    {!error && mappings?.length === 0 && <TicketSetup role={role} origin={{ engagementId, findingIds }} />}
+    {mappings && mappings.length > 0 && <>
+      <label className="block space-y-1.5 text-sm font-medium text-secondary">
+        <span>Ticket mapping</span>
+        <select aria-label="Bulk Ticket mapping" value={mappingId} disabled={busy}
+          onChange={(event) => { generation.current++; setMappingId(event.target.value); setPreviews([]); setNotice(null); setError(null) }}
+          className="block w-full min-w-0 rounded-lg border border-secondary bg-secondary px-3 py-2.5 font-normal text-primary">
+          {mappings.map((mapping) => <option key={mapping.id} value={mapping.id}>{ticketDestinationLabel(mapping, destinations.integrations, destinations.providers)}</option>)}
+        </select>
+      </label>
+      {destinations.loading ? <p role="status" className="text-sm text-secondary">Loading ticket destination details…</p>
+        : destinations.error ? <p role="alert" className="text-sm text-error-primary">Ticket destination details are unavailable. Refresh tickets before preparing previews.</p>
+        : !selectedDestination ? <p role="alert" className="text-sm text-error-primary">The selected mapping no longer resolves to a provider connection. Preparing previews is disabled.</p>
+        : !first && <p className="text-sm text-secondary">Destination: {selectedDestination.provider} · {selectedDestination.connection} · {selectedDestination.endpoint}</p>}
+      <Button variant="secondary" disabled={!allowed || busy || !destinationReady} onClick={() => void prepare()}>Prepare previews</Button>
+    </>}
+    {first && <>
+      <div className="space-y-3" aria-label="Bulk ticket previews">
+        {previews.map((item) => <TicketPreviewView key={item.findingId} findingId={item.findingId} preview={item.preview} />)}
+      </div>
+      <div role="group" aria-label="Bulk ticket submission" className="flex flex-wrap items-center justify-between gap-3">
+        {confirmed
+          ? <p className="min-w-0 text-sm text-secondary">{[first.provider, first.endpoint, previewDestination(first)].filter(Boolean).join(' · ')}</p>
+          : <p className="text-sm text-error-primary">Every preview must confirm the same destination and a valid digest. Prepare fresh previews before submitting.</p>}
+        <Button disabled={!canSubmit} onClick={() => void submit()}>Submit {previews.length} tickets</Button>
+      </div>
+    </>}
+  </section>
 }

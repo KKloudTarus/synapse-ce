@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { JiraSettings } from './JiraSettings'
@@ -14,23 +15,110 @@ vi.mock('../../lib/api', () => ({
 const integration = { id: 'jira-1', provider: 'jira-cloud', name: 'Jira Cloud', endpoint: 'https://team.atlassian.net', archived: false, enabled: false, version: 1, connectionRevision: 1, credentialRevision: 0, credentialConfigured: true }
 const mapping = { id: 'mapping-1', integrationId: 'jira-1', scope: 'project' as const, scopeId: 'project-1', projectKey: 'SEC', issueType: '10001', component: '', labels: [], priorityMap: {}, securityLevel: 'security-1', waiverReason: '', dataClass: 'summary' as const, locale: 'en' as const, summaryTemplate: '', descriptionTemplate: '', fieldValues: {}, transitionId: '', statusTransitions: {}, groupingMode: 'finding' as const, autoPushEnabled: false, autoPushMinSeverity: 'high' as const, version: 1 }
 
+function show(route = '/settings/integrations/jira') {
+  return render(<MemoryRouter initialEntries={[route]}><JiraSettings /></MemoryRouter>)
+}
+
 describe('JiraSettings', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.mocked(api.me).mockResolvedValue({ role: 'admin' } as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([{ provider: 'jira-cloud', name: 'Jira Cloud', description: '', secretFields: [] }] as never)
-    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
+    vi.mocked(api.listIntegrations).mockResolvedValue([{ ...integration, enabled: true }] as never)
     vi.mocked(api.listEngagements).mockResolvedValue([{ id: 'eng-1', name: 'Quarterly assessment' }, { id: 'eng-2', name: 'Follow-up assessment' }] as never)
-    vi.mocked(api.listProjects).mockResolvedValue([{ id: 'project-1', name: 'Platform' }] as never)
+    vi.mocked(api.listProjects).mockResolvedValue([{ id: 'project-1', name: 'Platform', key: 'platform' }] as never)
     vi.mocked(api.listTicketMappings).mockResolvedValue([])
     vi.mocked(api.jiraMetadata).mockResolvedValue({ projects: [{ id: 'SEC', name: 'Security' }], issueTypes: [{ id: '10001', name: 'Bug' }], priorities: [{ id: '1', name: 'Highest' }], securityLevels: [{ id: 'security-1', name: 'Internal' }], components: [], transitions: [{ id: '31', name: 'Start progress' }], fields: [{ id: 'customfield_101', name: 'Owning team', required: true, values: [], type: '', itemType: '', hasDefault: true }] })
     vi.mocked(api.createTicketMapping).mockResolvedValue(mapping)
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([])
   })
 
+  it('offers one next action before setup and changes the suggested endpoint with the provider', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([])
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue([
+      { provider: 'jira-cloud', name: 'Jira Cloud', secretFields: [] },
+      { provider: 'jira-dc', name: 'Jira Data Center', secretFields: [] },
+    ] as never)
+    show()
+    const add = await screen.findByRole('button', { name: 'Add Jira' })
+    expect(screen.queryByText('Connect Jira before creating a mapping')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Signed Jira webhooks' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Optional signed webhook/i)).toBeInTheDocument()
+    fireEvent.click(add)
+    expect(screen.getByLabelText('HTTPS endpoint')).toHaveAttribute('placeholder', 'https://team.atlassian.net')
+    fireEvent.change(screen.getByLabelText('Jira provider'), { target: { value: 'jira-dc' } })
+    expect(screen.getByLabelText('HTTPS endpoint')).toHaveAttribute('placeholder', 'https://jira.example.com')
+    expect(screen.queryByRole('button', { name: 'Add Jira' })).not.toBeInTheDocument()
+  })
+
+  it('withholds mapping and webhook editors until the connection is enabled and surfaces test errors', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
+    vi.mocked(api.listIntegrationOperations).mockRejectedValue(new Error('Test history unavailable'))
+    show()
+    expect(await screen.findByText('Test history unavailable')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Jira project')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Webhook secret')).not.toBeInTheDocument()
+    expect(api.jiraMetadata).not.toHaveBeenCalled()
+  })
+
+  it('checks the role before requesting restricted Jira data', async () => {
+    vi.mocked(api.me).mockResolvedValue({ role: 'readonly' } as never)
+    show()
+    expect(await screen.findByText('Jira settings require integration access')).toBeInTheDocument()
+    expect(api.listIntegrations).not.toHaveBeenCalled()
+    expect(api.jiraMetadata).not.toHaveBeenCalled()
+    expect(api.listTicketMappings).not.toHaveBeenCalled()
+  })
+
+  it('selects the scoped project by key, links to Source findings and filters out other providers', async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([
+      { id: 'other', key: 'other', name: 'Other' },
+      { id: 'project-1', key: 'billing', name: 'Billing' },
+    ] as never)
+    vi.mocked(api.listTicketMappings).mockResolvedValue([mapping, { ...mapping, id: 'native', integrationId: 'git', projectKey: 'other/repo' }])
+    show('/settings/integrations/jira?scope=project&projectKey=billing')
+    expect(await screen.findByRole('link', { name: 'Source findings' })).toHaveAttribute('href', '/code-quality/projects/billing/source-findings')
+    expect(screen.getByLabelText('Mapping scope target')).toHaveValue('project-1')
+    expect(await screen.findByLabelText('Saved Jira mappings')).toHaveTextContent('SEC')
+    expect(api.listTicketMappings).toHaveBeenCalledWith('project', 'project-1')
+    expect(screen.queryByText(/other\/repo/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Mapping scope'), { target: { value: 'engagement' } })
+    await waitFor(() => expect(screen.getByLabelText('Mapping scope target')).toHaveValue('eng-1'))
+    expect(screen.queryByRole('link', { name: 'Source findings' })).not.toBeInTheDocument()
+  })
+
+  it('ignores old metadata after switching to Project and back to Engagement', async () => {
+    const base = { projects: [], issueTypes: [], priorities: [], securityLevels: [], components: [], transitions: [], fields: [] }
+    let resolveOld!: (metadata: typeof base) => void
+    vi.mocked(api.jiraMetadata)
+      .mockResolvedValueOnce(base)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve }))
+      .mockResolvedValue({ ...base, projects: [{ id: 'fresh', name: 'Current project' }] })
+    show()
+    const scope = await screen.findByLabelText('Mapping scope')
+    await waitFor(() => expect(api.jiraMetadata).toHaveBeenCalledTimes(1))
+    fireEvent.change(scope, { target: { value: 'project' } })
+    await waitFor(() => expect(api.jiraMetadata).toHaveBeenCalledTimes(2))
+    fireEvent.change(scope, { target: { value: 'engagement' } })
+    expect(await screen.findByRole('option', { name: 'Current project' })).toBeInTheDocument()
+    resolveOld(base)
+    await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
+    expect(screen.getByRole('option', { name: 'Current project' })).toBeInTheDocument()
+  })
+
+  it('does not enable save after the saved destination fails metadata discovery', async () => {
+    vi.mocked(api.listTicketMappings).mockResolvedValue([{ ...mapping, scope: 'engagement', scopeId: 'eng-1' }])
+    vi.mocked(api.jiraMetadata).mockRejectedValue(new Error('Jira discovery failed'))
+    show()
+    fireEvent.click((await screen.findByLabelText('Saved Jira mappings')).querySelector('button')!)
+    await screen.findByText('Jira discovery failed')
+    expect(screen.getByRole('button', { name: 'Save mapping' })).toBeDisabled()
+    expect(api.updateTicketMapping).not.toHaveBeenCalled()
+  })
+
   it('keeps automatic creation controls unavailable to integration administrators', async () => {
     vi.mocked(api.me).mockResolvedValue({ role: 'integration_admin' } as never)
-    render(<JiraSettings />)
+    show()
     await screen.findByText(/Only tenant administrators can change a Jira destination/)
     expect(screen.queryByLabelText('Automatically push confirmed findings')).not.toBeInTheDocument()
     expect(api.createTicketMapping).not.toHaveBeenCalled()
@@ -38,7 +126,7 @@ describe('JiraSettings', () => {
 
   it.each([true, false])('keeps required reporter mapping blocked unless its authenticated identity is resolved (%s)', async (resolved) => {
     vi.mocked(api.jiraMetadata).mockResolvedValue({ projects: [{ id: 'SEC', name: 'Security' }], issueTypes: [{ id: '10001', name: 'Task' }], priorities: [], securityLevels: [{ id: 'security-1', name: 'Internal' }], components: [], transitions: [], fields: [{ id: 'reporter', name: 'Reporter', required: true, values: [], type: 'user', itemType: '', hasDefault: false }], resolvedReporter: resolved ? 'sandbox-admin' : undefined })
-    render(<JiraSettings />)
+    show()
     await screen.findByLabelText('Mapping scope')
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
     fireEvent.change(screen.getByLabelText('Jira project'), { target: { value: 'SEC' } })
@@ -58,7 +146,7 @@ describe('JiraSettings', () => {
   })
 
   it('creates a project mapping with the selected Synapse project and no unsupported transition', async () => {
-    render(<JiraSettings />)
+    show()
     const scope = await screen.findByLabelText('Mapping scope')
     expect(screen.getByLabelText('Ticket grouping')).toHaveValue('finding')
     expect(screen.getByRole('option', { name: 'One ticket per vulnerability and project' })).toBeDisabled()
@@ -92,12 +180,15 @@ describe('JiraSettings', () => {
     fireEvent.change(screen.getByLabelText('Reopen transition ID'), { target: { value: '41' } })
     fireEvent.change(screen.getByLabelText('Accepted risk transition ID'), { target: { value: '51' } })
     fireEvent.change(screen.getByLabelText('Accepted risk transition ID'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Labels (comma separated)'), { target: { value: 'first,' } })
+    expect(screen.getByLabelText('Labels (comma separated)')).toHaveValue('first,')
+    fireEvent.change(screen.getByLabelText('Labels (comma separated)'), { target: { value: 'first, second, ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create mapping' }))
-    await waitFor(() => expect(api.createTicketMapping).toHaveBeenCalledWith(expect.objectContaining({ statusTransitions: { remediated: '31', reopen: '41' }, groupingMode: 'vulnerability_project', autoPushEnabled: true, autoPushMinSeverity: 'critical', scope: 'project', scopeId: 'project-1', projectKey: 'SEC', issueType: '10001', securityLevel: 'security-1', priorityMap: {}, fieldValues: {}, dataClass: 'detail', summaryTemplate: '', descriptionTemplate: '', transitionId: '' })))
+    await waitFor(() => expect(api.createTicketMapping).toHaveBeenCalledWith(expect.objectContaining({ labels: ['first', 'second'], statusTransitions: { remediated: '31', reopen: '41' }, groupingMode: 'vulnerability_project', autoPushEnabled: true, autoPushMinSeverity: 'critical', scope: 'project', scopeId: 'project-1', projectKey: 'SEC', issueType: '10001', securityLevel: 'security-1', priorityMap: {}, fieldValues: {}, dataClass: 'detail', summaryTemplate: '', descriptionTemplate: '', transitionId: '' })))
   })
 
   it('discovers transitions only for an explicit existing Jira issue and never saves one into the mapping', async () => {
-    render(<JiraSettings />)
+    show()
     await screen.findByLabelText('Mapping scope')
     await screen.findByRole('option', { name: 'Security' })
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
@@ -118,7 +209,7 @@ describe('JiraSettings', () => {
     const first = { ...mapping, scope: 'engagement' as const, scopeId: 'eng-1' }
     const second = { ...first, id: 'mapping-2' }
     vi.mocked(api.listTicketMappings).mockResolvedValue([first, second])
-    render(<JiraSettings />)
+    show()
 
     const saved = await screen.findByLabelText('Saved Jira mappings')
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
@@ -139,7 +230,7 @@ describe('JiraSettings', () => {
   it('does not leave metadata loading when New mapping returns to an already blank destination', async () => {
     const blank = { ...mapping, projectKey: '', issueType: '', scope: 'engagement' as const, scopeId: 'eng-1' }
     vi.mocked(api.listTicketMappings).mockResolvedValue([blank])
-    render(<JiraSettings />)
+    show()
 
     const saved = await screen.findByLabelText('Saved Jira mappings')
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
@@ -157,9 +248,10 @@ describe('JiraSettings', () => {
   })
 
   it('only enables a connection after the server reports a current successful test', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([{ id: 'test-1', integrationId: 'jira-1', connectionRevision: 1, credentialRevision: 0, type: 'test', state: 'succeeded', checkpoint: '', counts: { pipelines: 0, runs: 0, linked: 0, unlinked: 0, errors: 0 }, errors: [], pipelines: [], jobId: '', actor: '', startedAt: null, finishedAt: null, createdAt: '', updatedAt: '' }] as never)
     vi.mocked(api.setIntegrationEnabled).mockResolvedValue({ ...integration, enabled: true, version: 2 } as never)
-    render(<JiraSettings />)
+    show()
     const enable = await screen.findByRole('button', { name: 'Enable' })
     await waitFor(() => expect(enable).toBeEnabled())
     expect(screen.getByText(/Last test: succeeded/)).toBeInTheDocument()
@@ -174,7 +266,7 @@ describe('JiraSettings', () => {
       if (scope === 'engagement' && scopeId === 'eng-2') return new Promise((resolve) => { resolveSecond = resolve })
       return Promise.resolve([{ ...mapping, scope: 'engagement', scopeId: 'eng-1' }])
     })
-    render(<JiraSettings />)
+    show()
     const target = await screen.findByLabelText('Mapping scope target')
     await waitFor(() => expect(screen.getByLabelText('Jira connection')).toBeEnabled())
     fireEvent.change(target, { target: { value: 'eng-2' } })
@@ -187,7 +279,7 @@ describe('JiraSettings', () => {
   })
 
   it('renders discovered transitions as a readable list instead of a disabled select', async () => {
-    render(<JiraSettings />)
+    show()
     await screen.findByLabelText('Mapping scope')
     await screen.findByRole('option', { name: 'Security' })
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
@@ -202,12 +294,13 @@ describe('JiraSettings', () => {
   })
 
   it('requires a refreshed operation result before enabling a queued connection test', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
     const queued = { id: 'test-queued', integrationId: 'jira-1', connectionRevision: 1, credentialRevision: 0, type: 'test' as const, state: 'queued' as const, checkpoint: '', counts: { pipelines: 0, runs: 0, linked: 0, unlinked: 0, errors: 0 }, errors: [], pipelines: [], jobId: '', actor: '', startedAt: null, finishedAt: null, createdAt: '', updatedAt: '' }
     const succeeded = { ...queued, state: 'succeeded' as const }
     vi.mocked(api.startIntegrationOperation).mockResolvedValue(queued)
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([queued])
     vi.mocked(api.getIntegrationOperation).mockResolvedValue(succeeded)
-    render(<JiraSettings />)
+    show()
     const testConnection = await screen.findByRole('button', { name: 'Test connection' })
     fireEvent.click(testConnection)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled())
@@ -217,13 +310,14 @@ describe('JiraSettings', () => {
   })
 
   it('does not reuse a successful test after credentials replace its revision', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
     let resolvePending!: (value: any[]) => void
     const pending = new Promise<any[]>((resolve) => { resolvePending = resolve })
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([{ provider: 'jira-cloud', name: 'Jira Cloud', description: '', secretFields: [{ name: 'token', label: 'API token', kind: 'password', required: true, description: '' }] }] as never)
     vi.mocked(api.listIntegrationOperations).mockReturnValueOnce(pending as never).mockResolvedValue([])
     vi.mocked(api.setIntegrationCredential).mockResolvedValue(undefined)
     vi.mocked(api.getIntegration).mockResolvedValue({ ...integration, version: 2, connectionRevision: 2, credentialRevision: 1 } as never)
-    render(<JiraSettings />)
+    show()
     await screen.findByRole('button', { name: 'Replace credentials' })
     fireEvent.click(screen.getByRole('button', { name: 'Replace credentials' }))
     fireEvent.change(screen.getByLabelText('API token'), { target: { value: 'replacement' } })
@@ -237,7 +331,7 @@ describe('JiraSettings', () => {
     let resolvePending!: (value: any) => void
     const pending = new Promise<any>((resolve) => { resolvePending = resolve })
     vi.mocked(api.createIntegration).mockReturnValue(pending)
-    render(<JiraSettings />)
+    show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add Jira' }))
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Jira Data Center' } })
     fireEvent.change(screen.getByLabelText('HTTPS endpoint'), { target: { value: 'https://jira.example.test' } })
@@ -250,8 +344,8 @@ describe('JiraSettings', () => {
 
   it('initializes the existing mapping draft when the first Jira connection is created', async () => {
     vi.mocked(api.listIntegrations).mockResolvedValue([])
-    vi.mocked(api.createIntegration).mockResolvedValue({ ...integration, id: 'jira-new' } as never)
-    render(<JiraSettings />)
+    vi.mocked(api.createIntegration).mockResolvedValue({ ...integration, id: 'jira-new', enabled: true } as never)
+    show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add Jira' }))
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'First Jira' } })
     fireEvent.change(screen.getByLabelText('HTTPS endpoint'), { target: { value: 'https://jira.example.test' } })
@@ -268,10 +362,11 @@ describe('JiraSettings', () => {
   })
 
   it('shows a current failed refresh and clears the earlier queued notice', async () => {
+    vi.mocked(api.listIntegrations).mockResolvedValue([integration] as never)
     const queued = { id: 'test-queued', integrationId: 'jira-1', connectionRevision: 1, credentialRevision: 0, type: 'test' as const, state: 'queued' as const, checkpoint: '', counts: { pipelines: 0, runs: 0, linked: 0, unlinked: 0, errors: 0 }, errors: [], pipelines: [], jobId: '', actor: '', startedAt: null, finishedAt: null, createdAt: '', updatedAt: '' }
     vi.mocked(api.startIntegrationOperation).mockResolvedValue(queued)
     vi.mocked(api.getIntegrationOperation).mockResolvedValue({ ...queued, state: 'failed' as const, errors: ['Credential rejected'] })
-    render(<JiraSettings />)
+    show()
     fireEvent.click(await screen.findByRole('button', { name: 'Test connection' }))
     expect(await screen.findByText('Connection test queued for Jira Cloud.')).toBeInTheDocument()
     vi.mocked(api.listIntegrationOperations).mockResolvedValue([queued])

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../../lib/api'
 import { newIdempotencyKey } from '../../../lib/api/client'
@@ -22,6 +23,48 @@ describe('TicketsPanel', () => {
     vi.mocked(api.me).mockResolvedValue({ role: 'reviewer' } as never)
     vi.mocked(api.listIntegrations).mockResolvedValue([{ id: 'jira-1', name: 'Private forge', provider: 'github-issues', endpoint: 'https://github.example' }] as never)
     vi.mocked(api.listIntegrationProviders).mockResolvedValue([{ provider: 'github-issues', name: 'GitHub Issues' }] as never)
+  })
+
+  it('routes an administrator to mappings for the exact project and returns to its source finding', async () => {
+    vi.mocked(api.me).mockResolvedValue({ role: 'admin' } as never)
+    vi.mocked(api.projectSourceFindingTickets).mockResolvedValue(ticketData({ mappings: [] }))
+    render(<MemoryRouter><TicketsPanel projectKey="billing" findingId="finding-2" /></MemoryRouter>)
+    expect(await screen.findByRole('link', { name: 'Jira' })).toHaveAttribute('href', '/settings/integrations/jira?scope=project&projectKey=billing')
+    expect(screen.getByRole('link', { name: 'Tickets' })).toHaveAttribute('href', '/settings/integrations/tickets?scope=project&projectKey=billing')
+  })
+
+  it('explains who can map a destination without sending viewers to admin settings', async () => {
+    vi.mocked(api.me).mockResolvedValue({ role: 'readonly' } as never)
+    vi.mocked(api.findingTickets).mockResolvedValue(ticketData({ mappings: [] }))
+    render(<TicketsPanel engagementId="eng-1" findingId="finding-1" />)
+    expect(await screen.findByText(/tenant administrator/i)).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('drops the reason and duplicate acknowledgement when canceling a retry', async () => {
+    vi.mocked(api.me).mockResolvedValue({ role: 'admin' } as never)
+    vi.mocked(api.findingTickets).mockResolvedValue(ticketData({ intents: ['a', 'b'].map((id) => ({ id, state: 'failed', version: 1 })) }))
+    render(<TicketsPanel engagementId="eng-1" findingId="finding-1" />)
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Retry…' }))[0])
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.change(screen.getByLabelText('Retry reason'), { target: { value: 'Only the first request' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retry…' })[1])
+    expect(screen.getByRole('checkbox')).not.toBeChecked()
+    expect(screen.getByLabelText('Retry reason')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Retry ticket request' })).toBeDisabled()
+    expect(api.retryTicketIntent).not.toHaveBeenCalled()
+  })
+
+  it('keeps the finding and the immutable destination next to submit', async () => {
+    vi.mocked(api.previewTicket).mockResolvedValue({ fields: {}, summary: 'Reviewed ticket', description: 'Long body', dataClass: 'summary', digest: 'digest', mappingVersion: 1, provider: 'github-issues', endpoint: 'https://approved.example' })
+    render(<TicketsPanel engagementId="eng-1" findingId="finding-1" findingTitle="Library update" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview ticket' }))
+    const submission = await screen.findByRole('group', { name: 'Ticket submission' })
+    expect(submission).toHaveTextContent('Library update')
+    expect(submission).toHaveTextContent('github-issues')
+    expect(submission).toHaveTextContent('https://approved.example')
+    expect(submission).not.toHaveTextContent('https://github.example')
   })
 
   it('requires a preview digest before it submits a durable ticket intent', async () => {
