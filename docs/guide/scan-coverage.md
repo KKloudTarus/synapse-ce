@@ -117,7 +117,10 @@ directory relative to the scan root, its kind (`helm_chart` or `kustomization`),
 recorded when the scan ran, and `scope: image_filesystem` for an input found inside a
 container image. The list holds at most 200 entries; the engine counts stay the exact totals.
 The scan panel in the console and the CLI's human report show the same list; when the list
-reaches its cap, both label the count as a lower bound. The console shows the names beside a
+reaches its cap, both label the count as a lower bound. They call the engine counts exact
+totals only when every kind on the list has its own counter (`unrendered_charts` for charts,
+`files_unscanned` for overlays) at least as large as the number of that kind named; the CLI
+then prints those totals. The console shows the names beside a
 scan job only when the stored result carries that job's `scan_id`, so a cached result from an
 older run is never paired with a newer job's counts. Installing or removing a renderer later
 does not rewrite a stored result, so reopening it shows the coverage of the run that produced
