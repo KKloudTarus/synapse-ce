@@ -59,7 +59,27 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 		}
 	}
 
+	requireLock := func(want bool) {
+		t.Helper()
+		var function, trigger bool
+		if err := isolated.db.QueryRow(`SELECT to_regprocedure('synapse_lock_telemetry_references()') IS NOT NULL,
+			EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='detection_provenance_transitions'::regclass
+				AND tgname='telemetry_reference_retention_lock' AND tgenabled='O')`).Scan(&function, &trigger); err != nil {
+			t.Fatal(err)
+		}
+		if function != want || trigger != want {
+			t.Fatalf("retention lock function=%t, trigger=%t, want both %t", function, trigger, want)
+		}
+	}
+
 	up()
+	requireLock(true)
+	// Simulate an interrupted non-transactional migration just before Goose records success.
+	if _, err := isolated.db.Exec(`DELETE FROM goose_db_version WHERE version_id=290`); err != nil {
+		t.Fatal(err)
+	}
+	up()
+	requireLock(true)
 	requireIndexes()
 	var backfilled bool
 	withMigrationTenant(t, isolated.db, tenant, func(tx *sql.Tx) {
@@ -72,6 +92,7 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 	}
 
 	down()
+	requireLock(false)
 	var column sql.NullString
 	if err := isolated.db.QueryRow(`SELECT column_name FROM information_schema.columns WHERE table_name='telemetry_batch_events' AND column_name='received_at'`).Scan(&column); err != sql.ErrNoRows {
 		t.Fatalf("down kept received_at (%v, err %v)", column, err)
@@ -99,6 +120,7 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 	}
 	up()
 	requireIndexes()
+	requireLock(true)
 }
 
 // TestMigration0290RetentionStepReadsTheRetentionIndex: the generic plan of one expiry step, run under

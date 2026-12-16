@@ -18,6 +18,13 @@ describe('Shared dev mock contracts', () => {
     vi.stubEnv('VITE_PLAYGROUND', '1')
     expect((await request('/some/unmocked/thing', method)).status).toBe(422)
   })
+  it('reads back the confirmed response halt after a mock halt request', async () => {
+    const result = await request('/redteam/halt', 'POST')
+    const status = await request('/blueteam/response/halt')
+    const expected = { dispatch_halt: 'confirmed', generation: 1, pending_verification: [], verification_known: true }
+    expect((await result.json()).response_halt).toEqual({ ...expected, halted: 0, failures: 0 })
+    expect(await status.json()).toEqual(expected)
+  })
   it('retains generated write response shapes in plain dev', async () => {
     vi.stubEnv('VITE_PLAYGROUND', '')
     const path = '/api/v1/quality-gates/gate-1'

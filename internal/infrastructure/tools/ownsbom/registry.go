@@ -37,7 +37,9 @@ const (
 	// 0.12.0: GitHub Actions `uses:` references in workflows and composite actions are components (#1665). A
 	// cached SBOM would not carry them.
 	// 0.13.0: retain Go requirement provenance and the root module graph status.
-	ownsbomVersion = "ownsbom/0.20.0"
+	// 0.21.0: pnpm resolves v5 aliases and plain peer-suffixed values to their peer-context rows. A graph
+	// cached under 0.20.0 can lack those direct children and edges.
+	ownsbomVersion = "ownsbom/0.21.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

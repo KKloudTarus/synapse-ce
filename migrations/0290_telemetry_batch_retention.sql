@@ -35,6 +35,23 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS telemetry_batch_events_retention_idx
 -- containment, which is not leakproof, so a step reads the tenant's referencing transitions once
 -- instead.
 
+-- Order every reference writer, including older binaries, against the worker's exclusive
+-- tenant lock. The AFTER trigger runs after RLS checks and holds the shared lock until commit.
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION synapse_lock_telemetry_references() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('telemetry-batch-retention:' || NEW.tenant_id, 0));
+    RETURN NULL;
+END $$;
+-- +goose StatementEnd
+CREATE OR REPLACE TRIGGER telemetry_reference_retention_lock
+    AFTER INSERT ON detection_provenance_transitions
+    FOR EACH ROW WHEN (jsonb_typeof(NEW.telemetry_refs) = 'array' AND NEW.telemetry_refs <> '[]'::jsonb)
+    EXECUTE FUNCTION synapse_lock_telemetry_references();
+
 -- +goose Down
+DROP TRIGGER IF EXISTS telemetry_reference_retention_lock ON detection_provenance_transitions;
+DROP FUNCTION IF EXISTS synapse_lock_telemetry_references();
 DROP INDEX CONCURRENTLY IF EXISTS telemetry_batch_events_retention_idx;
 ALTER TABLE telemetry_batch_events DROP COLUMN IF EXISTS received_at;

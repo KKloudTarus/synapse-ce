@@ -3152,6 +3152,29 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/blueteam/response/halt": {
+    "dispatch_halt": "confirmed",
+    "error": "demo",
+    "generation": 1,
+    "pending_verification": [
+      {
+        "action_id": "action-001",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-002",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-003",
+        "reversal": true,
+        "state": "active"
+      }
+    ],
+    "verification_known": true
+  },
   "GET /api/v1/capabilities": {
     "capabilities": [
       {
@@ -13461,6 +13484,21 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "coverage": {},
     "run": {}
   },
+  "POST /api/v1/engagements/{id}/evidence": {
+    "Content": "ZGVtbw==",
+    "CreatedAt": "2026-10-03T09:00:00Z",
+    "CreatedBy": "demo",
+    "EngagementID": "demo",
+    "FindingID": "demo",
+    "Hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "HashScheme": 2,
+    "ID": "ID-001",
+    "Imported": true,
+    "Kind": "demo",
+    "PreviousHash": "demo",
+    "SealedFindingID": "demo",
+    "StorageRef": "demo"
+  },
   "POST /api/v1/engagements/{id}/exploitation/rehearsals": {
     "chain_id": "chain-001",
     "simulated": true,
@@ -13761,11 +13799,19 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "certificate_pem": "demo"
   },
   "POST /api/v1/fleet/detections": {
+    "confirmed_ids": [
+      "detection-001",
+      "detection-002"
+    ],
+    "correlation_scheduled": true,
     "engagement_id": "engagement-001",
-    "missing": 2,
-    "replay": true,
+    "manifest_sha256": "63f19da9b64462514557adbb95c54525db6004a7ca7a81950cf134ba47f0b791",
+    "missing": 0,
+    "pending_ids": [],
+    "replay": false,
     "sealed": 2,
-    "skipped": 2
+    "skipped": 0,
+    "unresolved_ids": []
   },
   "POST /api/v1/fleet/engagements/{id}/correlate": {
     "evicted": 2,
@@ -15225,6 +15271,30 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "halted": true,
     "requested_at": "2026-10-03T09:00:00Z",
+    "response_halt": {
+      "dispatch_halt": "confirmed",
+      "failures": 2,
+      "generation": 1,
+      "halted": 2,
+      "pending_verification": [
+        {
+          "action_id": "action-001",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-002",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-003",
+          "reversal": true,
+          "state": "active"
+        }
+      ],
+      "verification_known": true
+    },
     "stated_bound_ms": 2,
     "within_bound": true
   },

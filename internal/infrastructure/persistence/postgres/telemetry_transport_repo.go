@@ -752,8 +752,8 @@ func (r *TelemetryTransportRepository) ResolveTelemetryReferences(ctx context.Co
 		// caller reads the referencing provenance transition before it resolves, so a step that runs
 		// after this resolution sees that transition and keeps the events, and a step that ran before
 		// leaves them visibly missing, never durable-then-deleted.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))`, telemetryBatchRetentionLock+tenant.String()); err != nil {
-			return fmt.Errorf("lock telemetry references against retention: %w", err)
+		if err := lockTelemetryBatchRetention(ctx, tx, tenant, false); err != nil {
+			return err
 		}
 		for _, ref := range refs {
 			if err := ref.Validate(); err != nil {
@@ -778,5 +778,8 @@ func (r *TelemetryTransportRepository) ResolveTelemetryReferences(ctx context.Co
 		}
 		return nil
 	})
-	return status, err
+	if err != nil {
+		return "", err
+	}
+	return status, nil
 }

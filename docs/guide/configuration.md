@@ -1076,6 +1076,9 @@ The token is sealed together with the API base: changing the base in the databas
 ## MCP server (synapse-mcp)
 
 Read and propose only. It never executes. The token and engagement ID are required to start it.
+With `SYNAPSE_DB_DSN` set, it looks up the tenant recorded on the engagement at startup and reads every
+tool call under that tenant. It refuses to start when no tenant owns the engagement, or when the DSN sets
+`pool_max_conns` below 2: the single-instance lock holds one connection for the life of the process.
 
 | Variable | Default | Description |
 | --- | --- | --- |

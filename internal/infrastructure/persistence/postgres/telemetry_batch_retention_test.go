@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -416,6 +417,182 @@ func TestTelemetryBatchRetentionValidatesTheStep(t *testing.T) {
 	}
 	if _, err := f.repo.ExpireBatchEvents(context.Background(), ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1, AuditAt: auditAt}); !errors.Is(err, shared.ErrValidation) {
 		t.Fatalf("no tenant: err = %v, want validation", err)
+	}
+}
+
+func TestTelemetryBatchRetentionRejectsStaleSnapshots(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := shared.WithTenant(t.Context(), f.tenant)
+	cfg := f.pool.Config()
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	repo := mustNewTelemetryTransportRepository(t, pool)
+	event := retentionEvent{name: "expired", tenant: f.tenant, agent: f.agent, stream: f.stream, sequence: 1, receivedAt: f.cutoff.Add(-time.Hour)}
+	f.insert(t, event)
+	_, err = repo.ExpireBatchEvents(ctx, ports.TelemetryBatchExpiry{Cutoff: f.cutoff, Limit: 1, AuditAt: f.cutoff.Add(24 * time.Hour)})
+	if err == nil || !strings.Contains(err.Error(), "requires read committed") || len(f.remaining(t, f.tenant)) != 1 {
+		t.Fatalf("expiry must leave the event intact under repeatable read, got %v", err)
+	}
+	status, err := repo.ResolveTelemetryReferences(ctx, f.agent, f.asset, retentionRedactionDigest, []fleetagent.TelemetryReference{event.ref()})
+	if err == nil || !strings.Contains(err.Error(), "requires read committed") || status == ports.TelemetryReferencesDurable {
+		t.Fatalf("resolution under repeatable read = %s, %v", status, err)
+	}
+}
+
+func TestTelemetryBatchRetentionOrdersAgainstAdmission(t *testing.T) {
+	for _, first := range []string{"admission", "expiry"} {
+		t.Run(first, func(t *testing.T) {
+			f := newBatchRetentionFixture(t)
+			ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), f.tenant), 15*time.Second)
+			defer cancel()
+			provenance := mustNewDetectionProvenanceRepository(t, f.pool)
+			current, received := f.admission(t)
+			ref := received.TelemetryRefs[0]
+			if _, err := f.pool.Exec(ctx, `INSERT INTO telemetry_batch_events
+				(tenant_id,agent_id,stream_id,asset_id,epoch,sequence,event_id,class,digest,redaction_policy_digest,schema_version,payload,observed_at,received_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,'process',$8,$9,1,'\x01',$10,$10)`,
+				f.tenant, f.agent, ref.StreamID, f.asset, ref.Epoch, ref.Sequence, ref.EventID, ref.Digest,
+				retentionRedactionDigest, f.cutoff.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+
+			// Observe the actual wait chain. A statement finishing before its blocker commits is a failure.
+			waiter := func(pid int, done <-chan struct{}) int {
+				t.Helper()
+				for {
+					var blocked int
+					if err := f.pool.QueryRow(ctx, `SELECT COALESCE(min(pid),0) FROM pg_stat_activity
+						WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))`, pid).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked != 0 {
+						return blocked
+					}
+					select {
+					case <-done:
+						return 0
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}
+
+			expired, admitted := make(chan struct{}), make(chan struct{})
+			var expiredEarly, admittedEarly bool
+			var result ports.TelemetryBatchExpiryResult
+			var expiryErr, admissionErr error
+			err := NewTenantTransactionRunner(f.pool).Run(ctx, f.tenant, func(held context.Context) error {
+				tx := held.Value(tenantTransactionKey{}).(tenantTransaction).tx
+				if first == "admission" {
+					if err := provenance.AdmitPending(held, current, received); err != nil {
+						return err
+					}
+				} else {
+					// Stop DELETE after it has taken its snapshot and found no references.
+					if _, err := tx.Exec(ctx, `SELECT 1 FROM telemetry_batch_events WHERE tenant_id=$1 FOR UPDATE`, f.tenant); err != nil {
+						return err
+					}
+				}
+				go func() {
+					defer close(expired)
+					result, expiryErr = f.repo.ExpireBatchEvents(ctx, ports.TelemetryBatchExpiry{
+						Cutoff: f.cutoff, Limit: 1, AuditAt: f.cutoff.Add(24 * time.Hour),
+					})
+				}()
+				expiryPID := waiter(int(tx.Conn().PgConn().PID()), expired)
+				expiredEarly = expiryPID == 0
+				if first == "expiry" {
+					go func() {
+						defer close(admitted)
+						admissionErr = provenance.AdmitPending(ctx, current, received)
+					}()
+					admittedEarly = waiter(expiryPID, admitted) == 0
+				} else {
+					// Resolution must reuse the shared lock even with an exclusive waiter queued.
+					status, err := f.repo.ResolveTelemetryReferences(held, f.agent, f.asset, retentionRedactionDigest, received.TelemetryRefs)
+					if err != nil || status != ports.TelemetryReferencesDurable {
+						t.Fatalf("resolution during admission = %s, %v", status, err)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-expired
+			if first == "expiry" {
+				<-admitted
+			}
+			if expiryErr != nil || admissionErr != nil {
+				t.Fatalf("expiry error = %v, admission error = %v", expiryErr, admissionErr)
+			}
+			history, err := provenance.ListTransitions(ctx, f.engagement, f.detection)
+			if err != nil || len(history) != 1 || len(history[0].TelemetryRefs) != 1 {
+				t.Fatalf("admitted history = %v, %v", history, err)
+			}
+			status, err := f.repo.ResolveTelemetryReferences(ctx, f.agent, f.asset, retentionRedactionDigest, history[0].TelemetryRefs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deleted, intents := f.durableRetentionDeleted(t)
+			wantDeleted, wantStatus := 0, ports.TelemetryReferencesDurable
+			if first == "expiry" {
+				wantDeleted, wantStatus = 1, ports.TelemetryReferencesMissing
+			}
+			if expiredEarly || admittedEarly || result.Deleted != wantDeleted || result.Retained != 1-wantDeleted ||
+				deleted != wantDeleted || intents != wantDeleted || status != wantStatus {
+				t.Fatalf("expiry committed early=%t, admission committed early=%t, references=%d, retained=%d, deleted=%d, audited=%d in %d intents, resolution=%s",
+					expiredEarly, admittedEarly, len(history[0].TelemetryRefs), result.Retained, result.Deleted, deleted, intents, status)
+			}
+		})
+	}
+}
+
+func TestTelemetryBatchRetentionLocksOnlyReferencedTenant(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	role := newDetectionProvenanceRLSRole(t, f.detectionProvenancePostgresFixture)
+	if _, err := f.pool.Exec(ctx, `GRANT INSERT ON detection_provenance_transitions TO `+role); err != nil {
+		t.Fatal(err)
+	}
+	// A legacy writer only issues INSERT. A second connection must still be able to read
+	// references for this tenant and expire events independently for other tenants.
+	err := withDetectionProvenanceRLSRole(ctx, f.pool, f.tenant, role, func(tx pgx.Tx) error {
+		for i, refs := range []string{"null", "[]", `[{"stream_id":"stream","epoch":1,"sequence":1,"event_id":"event"}]`} {
+			if _, err := tx.Exec(ctx, `INSERT INTO detection_provenance_transitions
+				(tenant_id,engagement_id,detection_id,sequence,kind,status,telemetry_refs,entry_hash,occurred_at)
+				VALUES ($1,$2,$3,1,'received','pending',$4,'hash',now())`,
+				f.tenant, f.engagement, fmt.Sprintf("reference-%d", i), refs); err != nil {
+				return err
+			}
+			var exclusive bool
+			if err := f.pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))`,
+				telemetryBatchRetentionLock+f.tenant.String()).Scan(&exclusive); err != nil {
+				return err
+			}
+			if exclusive != (i < 2) {
+				t.Fatalf("exclusive retention lock acquired=%t for references %s", exclusive, refs)
+			}
+		}
+		var shared, other bool
+		if err := f.pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1,0)),
+			pg_try_advisory_xact_lock(hashtextextended($2,0))`,
+			telemetryBatchRetentionLock+f.tenant.String(), telemetryBatchRetentionLock+f.otherTenant.String()).Scan(&shared, &other); err != nil {
+			return err
+		}
+		if !shared || !other {
+			t.Fatalf("same tenant reader acquired=%t, other tenant expiry acquired=%t", shared, other)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

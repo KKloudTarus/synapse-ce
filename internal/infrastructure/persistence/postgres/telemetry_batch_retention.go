@@ -15,10 +15,25 @@ var _ ports.TelemetryBatchRetentionStore = (*TelemetryTransportRepository)(nil)
 var _ ports.TelemetryBatchFootprintReader = (*TelemetryTransportRepository)(nil)
 
 // telemetryBatchRetentionLock names the per-tenant advisory lock that orders an expiry step against
-// a causal-reference resolution. Expiry takes it exclusively and resolution takes it shared, so a
-// resolution never reports an event durable while a concurrent step deletes it: whichever transaction
-// takes the lock second sees the other's committed result.
+// reference insertion (the trigger in 0290) and resolution. Both take it shared. Expiry takes it
+// exclusively in a separate statement so its DELETE sees every reference committed before the lock.
 const telemetryBatchRetentionLock = "telemetry-batch-retention:"
+
+// A transaction-wide snapshot could miss a reference or deletion committed during the lock wait.
+func lockTelemetryBatchRetention(ctx context.Context, tx pgx.Tx, tenant shared.ID, exclusive bool) error {
+	query := `SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0)), current_setting('transaction_isolation')`
+	if exclusive {
+		query = `SELECT pg_advisory_xact_lock(hashtextextended($1,0)), current_setting('transaction_isolation')`
+	}
+	var isolation string
+	if err := tx.QueryRow(ctx, query, telemetryBatchRetentionLock+tenant.String()).Scan(nil, &isolation); err != nil {
+		return fmt.Errorf("lock telemetry batch retention: %w", err)
+	}
+	if isolation != "read committed" {
+		return fmt.Errorf("telemetry batch retention requires read committed isolation, got %q", isolation)
+	}
+	return nil
+}
 
 // expireTelemetryBatchEventsSQL examines one window of the tenant's events received before the
 // cutoff, in received order after the cursor, and deletes the examined events that no detection
@@ -119,8 +134,8 @@ func (r *TelemetryTransportRepository) ExpireBatchEvents(ctx context.Context, q 
 	var res ports.TelemetryBatchExpiryResult
 	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
 		tenant, _ := shared.TenantFrom(ctx)
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, telemetryBatchRetentionLock+tenant.String()); err != nil {
-			return fmt.Errorf("lock telemetry batch retention: %w", err)
+		if err := lockTelemetryBatchRetention(ctx, tx, tenant, true); err != nil {
+			return err
 		}
 		after := q.After
 		var (

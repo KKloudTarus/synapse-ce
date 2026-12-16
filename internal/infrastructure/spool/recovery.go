@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 type recoveredFrame struct {
-	bytes    []byte
-	header   frameHeader
-	observed int64
+	bytes   []byte
+	header  frameHeader
+	eventID shared.ID
 }
 
 func (s *Spool) recoverSegmentsLocked() (uint64, error) {
@@ -100,7 +101,7 @@ func (s *Spool) recoverSegmentsLocked() (uint64, error) {
 			seg.live++
 			s.records[candidate.priority] = append(s.records[candidate.priority], &recordRef{
 				segment: seg, offset: offset, length: length, header: frame.header,
-				observed: unixNanoUTC(frame.observed),
+				eventID: frame.eventID,
 			})
 			offset += length
 		}
@@ -199,7 +200,7 @@ func (s *Spool) scanSegmentLocked(path string, expectedPriority fleetagent.Deliv
 			offset = next
 			continue
 		}
-		frames = append(frames, recoveredFrame{bytes: frameBytes, header: header, observed: header.ObservedNS})
+		frames = append(frames, recoveredFrame{bytes: frameBytes, header: header, eventID: record.EventID})
 		offset += length
 	}
 	return frames, damaged, nil
