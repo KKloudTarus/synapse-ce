@@ -87,6 +87,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`GET /api/v1/capabilities` no longer presents a switched-on subsystem as ready (#2014).** The
+  catalog reported configuration only, so with `SYNAPSE_SANDBOX_ENABLED=true` and judgments on, `dast`
+  answered `enabled: true` while the API had logged `DAST execution workflows DISABLED` and served none
+  of its routes. Every entry now carries `readiness`: `state` (`available`, `unavailable` or
+  `unknown`), `source`, a fixed one-line `reason`, and `observed_at` with `observed_age_seconds` when an
+  observation exists. `dast` reports `unavailable` when its routes were not wired, and `js_reachability`
+  when startup skipped it because judgments are off. `sandbox`, `dast` and
+  `cspm` report `unknown` when their work runs on `synapse-worker`, and `agent`, `ai_triage` and `taint`
+  report `unknown` because this server records no model-provider or helper readiness. `available`
+  means this API process wired the subsystem. The console gates navigation on `unavailable`, and its new
+  `capabilityActionable` helper offers an action only for `available`. Readiness outside the published
+  contract (an unsupported pairing, a missing `reason`, a partial date, a calendar date that does not
+  exist such as 2026-02-29, a fractional age, a blank or multiline `reason`) reads as `unknown`. The
+  notification channel Test button on the Alerting page and on the Messaging card of the
+  Integrations page uses the action check, so it is disabled while `notifications` readiness is not
+  `available`, or when a reported catalog does not list `notifications`; the channel list stays open.
+  A server without the field keeps the old behaviour.
+
 - **Accepted raw telemetry now expires (#2052).** The agent ingest path stores every accepted event in
   `telemetry_batch_events`, and nothing ever deleted those rows, so the table grew for the life of the
   deployment. The worker now deletes events older than `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default

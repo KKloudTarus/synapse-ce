@@ -158,29 +158,45 @@ const RISK_STORIES = [
 // --- Capabilities ---
 // Wire shape: `capabilityView` in internal/adapter/httpapi/capability_handler.go, resolved from
 // internal/usecase/capabilities/service.go.
+const WIRED = {
+  state: 'available', source: 'this_process', reason: 'Wired in this API process at startup.',
+  observed_at: NOW, observed_age_seconds: 0,
+}
+const UNOBSERVED_WORKER = {
+  state: 'unknown', source: 'none', reason: 'Work runs on synapse-worker; this server records no worker readiness.',
+}
+const UNOBSERVED_MODEL = {
+  state: 'unknown', source: 'none', reason: 'Calls the configured model provider; this server records no provider readiness.',
+}
 const CAPABILITIES = [
-  { key: 'fleet', name: 'Agent fleet transport', enabled: true, switch: 'SYNAPSE_FLEET_ENABLED' },
-  { key: 'fleet_assets', name: 'Fleet asset model', enabled: true, switch: 'SYNAPSE_FLEET_ASSETS_ENABLED' },
-  { key: 'fleet_host_ingest', name: 'Fleet host ingest', enabled: true, switch: 'SYNAPSE_FLEET_HOST_INGEST_ENABLED' },
-  { key: 'fleet_detection_ingest', name: 'Fleet detection ingest', enabled: true, switch: 'SYNAPSE_FLEET_DETECTION_INGEST_ENABLED' },
-  { key: 'fleet_telemetry_ingest', name: 'Fleet telemetry ingest', enabled: true, switch: 'SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED' },
-  { key: 'fleet_cluster_ingest', name: 'Fleet cluster ingest', enabled: true, switch: 'SYNAPSE_FLEET_CLUSTER_INGEST_ENABLED' },
-  { key: 'agent', name: 'AI agent orchestration', enabled: true, switch: 'SYNAPSE_AGENT_ENABLED' },
-  { key: 'ai_triage', name: 'AI false-positive triage', enabled: true, switch: 'SYNAPSE_FP_TRIAGE_ENABLED' },
-  { key: 'judgments', name: 'Judgment lifecycle', enabled: true, switch: 'SYNAPSE_JUDGMENTS_ENABLED' },
-  { key: 'sla', name: 'SLA governance', enabled: true, switch: 'SYNAPSE_SLA_ENABLED' },
-  { key: 'cspm', name: 'Cloud posture', enabled: true, switch: 'SYNAPSE_CSPM_ENABLED' },
-  { key: 'dast', name: 'Dynamic testing', enabled: true, switch: 'SYNAPSE_DAST_ENABLED' },
-  { key: 'taint', name: 'Taint analysis', enabled: true, switch: 'SYNAPSE_TAINT_ENABLED' },
-  { key: 'js_reachability', name: 'JavaScript reachability', enabled: true, switch: 'SYNAPSE_JS_REACHABILITY_ENABLED' },
-  { key: 'sandbox', name: 'Sandboxed execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED' },
-  { key: 'ownership', name: 'Ownership routing', enabled: true, switch: 'SYNAPSE_OWNERSHIP_MODE' },
-  { key: 'notifications', name: 'Notifications', enabled: true, switch: 'SYNAPSE_NOTIFICATIONS_ENABLED' },
-  { key: 'ticketing', name: 'Ticketing', enabled: true, switch: 'SYNAPSE_TICKETING_ENABLED' },
-  { key: 'inbound_webhooks', name: 'Inbound SCM webhooks', enabled: true, switch: 'SYNAPSE_INBOUND_WEBHOOKS_ENABLED' },
-  { key: 'writeup_drafts', name: 'Write-up drafts', enabled: true, switch: 'SYNAPSE_WRITEUP_DRAFTS_ENABLED' },
-  { key: 'docpublish', name: 'Document publishing', enabled: true, switch: 'SYNAPSE_DOCPUBLISH_ENABLED' },
-  { key: 'oidc', name: 'OIDC sign-in', enabled: true, switch: 'SYNAPSE_OIDC_ENABLED' },
+  { key: 'fleet', name: 'Agent fleet transport', enabled: true, switch: 'SYNAPSE_FLEET_ENABLED', readiness: WIRED },
+  { key: 'fleet_assets', name: 'Fleet asset model', enabled: true, switch: 'SYNAPSE_FLEET_ASSETS_ENABLED', readiness: WIRED },
+  { key: 'fleet_host_ingest', name: 'Fleet host ingest', enabled: true, switch: 'SYNAPSE_FLEET_HOST_INGEST_ENABLED', readiness: WIRED },
+  { key: 'fleet_detection_ingest', name: 'Fleet detection ingest', enabled: true, switch: 'SYNAPSE_FLEET_DETECTION_INGEST_ENABLED', readiness: WIRED },
+  { key: 'fleet_telemetry_ingest', name: 'Fleet telemetry ingest', enabled: true, switch: 'SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED', readiness: WIRED },
+  { key: 'fleet_cluster_ingest', name: 'Fleet cluster ingest', enabled: true, switch: 'SYNAPSE_FLEET_CLUSTER_INGEST_ENABLED', readiness: WIRED },
+  { key: 'agent', name: 'AI agent orchestration', enabled: true, switch: 'SYNAPSE_AGENT_ENABLED', readiness: UNOBSERVED_MODEL },
+  { key: 'ai_triage', name: 'AI false-positive triage', enabled: true, switch: 'SYNAPSE_FP_TRIAGE_ENABLED', readiness: UNOBSERVED_MODEL },
+  { key: 'judgments', name: 'Judgment lifecycle', enabled: true, switch: 'SYNAPSE_JUDGMENTS_ENABLED', readiness: WIRED },
+  { key: 'sla', name: 'SLA governance', enabled: true, switch: 'SYNAPSE_SLA_ENABLED', readiness: WIRED },
+  { key: 'cspm', name: 'Cloud posture', enabled: true, switch: 'SYNAPSE_CSPM_ENABLED', readiness: UNOBSERVED_WORKER },
+  { key: 'dast', name: 'Dynamic testing', enabled: true, switch: 'SYNAPSE_DAST_ENABLED', readiness: UNOBSERVED_WORKER },
+  {
+    key: 'taint', name: 'Taint analysis', enabled: true, switch: 'SYNAPSE_TAINT_ENABLED',
+    readiness: { state: 'unknown', source: 'none', reason: 'Runs a sandboxed helper during scans; this server records no helper readiness.' },
+  },
+  { key: 'js_reachability', name: 'JavaScript reachability', enabled: true, switch: 'SYNAPSE_JS_REACHABILITY_ENABLED', readiness: WIRED },
+  { key: 'sandbox', name: 'Sandboxed execution', enabled: true, switch: 'SYNAPSE_SANDBOX_ENABLED', readiness: UNOBSERVED_WORKER },
+  { key: 'ownership', name: 'Ownership routing', enabled: true, switch: 'SYNAPSE_OWNERSHIP_MODE', readiness: WIRED },
+  { key: 'notifications', name: 'Tenant notifications', enabled: true, switch: 'SYNAPSE_NOTIFICATIONS_ENABLED', readiness: UNOBSERVED_WORKER },
+  { key: 'ticketing', name: 'Ticketing', enabled: true, switch: 'SYNAPSE_TICKETING_ENABLED', readiness: UNOBSERVED_WORKER },
+  { key: 'inbound_webhooks', name: 'Inbound SCM webhooks', enabled: true, switch: 'SYNAPSE_INBOUND_WEBHOOKS_ENABLED', readiness: WIRED },
+  { key: 'writeup_drafts', name: 'Write-up drafts', enabled: true, switch: 'SYNAPSE_WRITEUP_DRAFTS_ENABLED', readiness: WIRED },
+  { key: 'docpublish', name: 'Documentation publishing', enabled: true, switch: '', readiness: UNOBSERVED_WORKER },
+  {
+    key: 'oidc', name: 'OIDC sign-in', enabled: false, switch: 'SYNAPSE_OIDC_ENABLED',
+    readiness: { state: 'unavailable', source: 'configuration', reason: 'Switched off by configuration.' },
+  },
 ]
 
 // --- Engagements ---
@@ -806,8 +822,6 @@ export const handlers = [
   http.post('/api/v1/aup/accept', () => HttpResponse.json({ ok: true })),
 
   // --- Optional-subsystem catalog ---
-  // Wire shape: `capabilityView` in internal/adapter/httpapi/capability_handler.go. The demo
-  // deployment runs everything the browser mock can serve, so every entry is enabled here.
   http.get('/api/v1/capabilities', () => HttpResponse.json({ capabilities: CAPABILITIES })),
 
   // Engine detection-accuracy trend (#860 D8.6). Newest first; a small precision improvement across runs.

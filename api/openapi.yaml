@@ -570,7 +570,11 @@ paths:
     post:
       tags: [ticketing]
       summary: Submit a previewed Jira ticket command
-      description: Human triage permission. Rechecks preview digest and creates a durable immutable intent before worker dispatch. Request keys are tenant/integration scoped.
+      description: >
+        Requires human triage permission. The API rechecks the preview digest and records an
+        immutable intent even when the ticket worker's readiness is unknown. Request keys are
+        scoped to the tenant and integration. Read the finding's ticket links and intents to
+        check the outcome.
       requestBody:
         required: true
         content:
@@ -578,7 +582,7 @@ paths:
             schema: {$ref: "#/components/schemas/TicketSubmitInput"}
       responses:
         '202':
-          description: Successful tenant-scoped ticket operation
+          description: Intent accepted. The worker may still need to process it.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/TicketIntent"}
@@ -1700,11 +1704,15 @@ paths:
       tags: [platform]
       summary: List optional subsystems and whether this deployment enables them
       description: >
-        Every optional subsystem registers its routes only when its `SYNAPSE_*` switch is on, so a
-        disabled subsystem and a broken one both answer 404. This endpoint reports, per subsystem, a
-        stable key, a human name, whether it is enabled, and the environment variable that controls
-        it, so a client can render "disabled" rather than a dead link. It returns configuration
-        booleans and variable NAMES only, never a configured value, and is gated at the view floor.
+        Each entry reports the subsystem's key, display name, effective configuration and readiness.
+        `enabled` alone does not guarantee that the API serves the routes or that a worker can
+        perform the action. Without a worker observation, enabled notifications, document publishing
+        and PostgreSQL-backed ticketing report `unknown` with source `none` and no observation time
+        or age. A development API that starts its own ticket runner can report `available` with
+        source `this_process`, an observation time and an age. Disabled capabilities report
+        `unavailable` with source `configuration`.
+        Any authenticated role can read this catalog. It names configuration variables without
+        exposing their values, host paths or worker identities.
       responses:
         "200":
           description: The deployment's capability catalog
@@ -1717,6 +1725,49 @@ paths:
                   capabilities:
                     type: array
                     items: {$ref: "#/components/schemas/Capability"}
+                    example:
+                      - key: fleet
+                        name: Agent fleet transport
+                        enabled: true
+                        switch: SYNAPSE_FLEET_ENABLED
+                        readiness:
+                          state: available
+                          source: this_process
+                          reason: Wired in this API process at startup.
+                          observed_at: "2026-10-03T09:00:00Z"
+                          observed_age_seconds: 2
+                      - key: sla
+                        name: SLA governance
+                        enabled: false
+                        switch: SYNAPSE_SLA_ENABLED
+                        readiness:
+                          state: unavailable
+                          source: configuration
+                          reason: Switched off by configuration.
+                      - key: notifications
+                        name: Tenant notifications
+                        enabled: true
+                        switch: SYNAPSE_NOTIFICATIONS_ENABLED
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
+                      - key: ticketing
+                        name: Ticketing
+                        enabled: true
+                        switch: SYNAPSE_TICKETING_ENABLED
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
+                      - key: docpublish
+                        name: Documentation publishing
+                        enabled: true
+                        switch: ""
+                        readiness:
+                          state: unknown
+                          source: none
+                          reason: Work runs on synapse-worker; this server records no worker readiness.
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
 
@@ -6248,6 +6299,11 @@ paths:
       tags: [integrations]
       operationId: startIntegrationOperation
       summary: Queue a connection test, discovery, or poll operation
+      description: >
+        Requires `manage_integrations`. A provider with `test_connection` supports a test on a
+        disabled, unarchived connection even when worker readiness is unknown. Follow the returned
+        operation ID until the test succeeds for the current connection and credential revisions
+        before enabling the connection.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/StartIntegrationOperationRequest'}}}}
       responses:
         '202': {description: Durable operation accepted, content: {application/json: {schema: {$ref: '#/components/schemas/IntegrationOperation'}}}}
@@ -10959,7 +11015,7 @@ components:
 
     Capability:
       type: object
-      required: [key, name, enabled, switch]
+      required: [key, name, enabled, switch, readiness]
       properties:
         key:
           type: string
@@ -10973,12 +11029,14 @@ components:
           example: Agent fleet transport
         enabled:
           type: boolean
-          description: Whether this deployment serves the subsystem's routes.
+          description: >
+            Whether the deployment enables this subsystem after accounting for its requirements.
+            Check `readiness` to see whether the subsystem can do work.
         switch:
           type: string
           description: >
-            The SYNAPSE_* environment variable an operator sets to change `enabled`. Empty when
-            `planned` is true.
+            The SYNAPSE_* environment variable an operator sets to change `enabled`. Empty for
+            planned subsystems and those whose configuration has no dedicated switch.
           example: SYNAPSE_FLEET_ENABLED
         requires:
           type: array
@@ -11000,6 +11058,46 @@ components:
           description: >
             True for a declared subsystem this build does not ship yet.
             It is always disabled and names no switch. Omitted when false.
+        readiness: {$ref: "#/components/schemas/CapabilityReadiness"}
+
+    CapabilityReadiness:
+      type: object
+      required: [state, source, reason]
+      description: >
+        Whether this server can confirm the capability is ready now. Enable controls that require
+        current readiness only for `available`. An enabled subsystem with `unknown` worker readiness
+        can still serve history and accept durable requests such as a reviewed ticket intent.
+        Acceptance does not confirm execution. Servers built before this field omit it, and a client
+        then falls back to `enabled`.
+      properties:
+        state:
+          type: string
+          enum: [available, unavailable, unknown]
+          description: >
+            `available`: this API process observed the subsystem wired and the observation is current.
+            `unavailable`: switched off, missing a required capability, not shipped, or observed not
+            wired. `unknown`: switched on, but readiness depends on something this server does not
+            record, or the last observation is no longer current.
+        source:
+          type: string
+          enum: [configuration, this_process, none]
+          description: >
+            `configuration` reflects deployment settings. `this_process` includes an observation time
+            and age. `none` means the server has no observation and omits both fields.
+        reason:
+          type: string
+          maxLength: 200
+          description: Fixed one-line explanation. Never a host path, worker identity or error text.
+          example: Work runs on synapse-worker; this server records no worker readiness.
+        observed_at:
+          type: string
+          format: date-time
+          description: When the observation was made. Omitted when there is no observation.
+        observed_age_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Seconds since `observed_at` when the catalog was read. Present exactly when `observed_at` is.
 
     TenantLocale:
       type: string

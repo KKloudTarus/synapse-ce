@@ -3181,61 +3181,58 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "enabled": true,
         "key": "fleet",
         "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Wired in this API process at startup.",
+          "source": "this_process",
+          "state": "available"
+        },
+        "switch": "SYNAPSE_FLEET_ENABLED"
+      },
+      {
+        "enabled": false,
+        "key": "sla",
+        "name": "SLA governance",
+        "readiness": {
+          "reason": "Switched off by configuration.",
+          "source": "configuration",
+          "state": "unavailable"
+        },
+        "switch": "SYNAPSE_SLA_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "notifications",
+        "name": "Tenant notifications",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_NOTIFICATIONS_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "ticketing",
+        "name": "Ticketing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_TICKETING_ENABLED"
+      },
+      {
+        "enabled": true,
+        "key": "docpublish",
+        "name": "Documentation publishing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": ""
       }
     ]
   },
