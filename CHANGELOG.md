@@ -66,9 +66,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
   (`scan` also before connecting to the database). A
   scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
-  whose verdict findings outside the change could still change has no verdict (exit `3`): a passed
-  `total_critical <= 0`, for example. A failed `total_critical <= 0` still exits `1`, and `total_critical >= 0`
-  passes at any count.
+  whose verdict findings outside the change could still change is open: a passed `total_critical <= 0`, for
+  example. The gate then exits `3` unless another condition has already failed, which exits `1`. A failed
+  `total_critical <= 0` still exits `1`, and `total_critical >= 0` passes at any count.
 
 - **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
   static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
