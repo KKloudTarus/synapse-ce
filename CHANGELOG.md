@@ -61,7 +61,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   terminal record and the fenced acknowledgement together. The in-memory queue now rolls back an
   acknowledgement written inside a failed tenant transaction, as Postgres does, and the in-memory
   scan-job store rolls back a terminal write in the same transaction, so a write followed by a
-  failure before commit leaves the job running. The stale-scan sweeper finalizes only a running
+  failure before commit leaves the job running. Until that transaction commits or rolls back, the
+  job keeps its engagement's running slot, so another context cannot admit a second running scan
+  that the rollback would leave beside it. The stale-scan sweeper finalizes only a running
   record it reads under the run lease. A candidate it cannot read is reported and skipped, so a
   completion that commits between enumeration and the lease is never replaced.
 

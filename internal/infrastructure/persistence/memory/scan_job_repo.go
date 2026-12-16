@@ -19,11 +19,20 @@ type ScanJobStore struct {
 	byID   map[string]ports.ScanJob
 	owners map[string]shared.ID // job id -> immutable admission tenant
 	latest map[shared.ID]string // engagement -> latest job id
+	// reserved holds the running slot of a job whose move out of running is not
+	// yet committed. PostgreSQL keeps that row locked until commit or rollback,
+	// so no other transaction can admit a second running job in the meantime.
+	reserved map[shared.ID]map[*tenantTransaction]int
 }
 
 // NewScanJobStore returns an empty in-memory scan-job store.
 func NewScanJobStore() *ScanJobStore {
-	return &ScanJobStore{byID: map[string]ports.ScanJob{}, owners: map[string]shared.ID{}, latest: map[shared.ID]string{}}
+	return &ScanJobStore{
+		byID:     map[string]ports.ScanJob{},
+		owners:   map[string]shared.ID{},
+		latest:   map[shared.ID]string{},
+		reserved: map[shared.ID]map[*tenantTransaction]int{},
+	}
 }
 
 var _ ports.ScanJobStore = (*ScanJobStore)(nil)
@@ -46,6 +55,9 @@ func (s *ScanJobStore) CreateRunning(ctx context.Context, j ports.ScanJob) error
 		if j.Kind != "ci-import" && current.Kind != "ci-import" && current.EngagementID == j.EngagementID && current.Status == ports.ScanRunning {
 			return shared.ErrConflict
 		}
+	}
+	if j.Kind != "ci-import" && s.slotReservedByAnother(ctx, shared.ID(j.EngagementID)) {
+		return shared.ErrConflict
 	}
 	s.registerScanJobRollback(ctx, j.ID, shared.ID(j.EngagementID))
 	s.byID[j.ID] = cloneScanJobSource(j)
@@ -99,6 +111,11 @@ func (s *ScanJobStore) Save(ctx context.Context, j ports.ScanJob) error {
 		}
 		j = withMemoryScanBaseline(s.byID, j)
 	}
+	if existed && stored.Status == ports.ScanRunning && j.Status != ports.ScanRunning && stored.Kind != "ci-import" {
+		// Registered before the record rollback so that, run in reverse, the slot
+		// is released only after the running record has been restored.
+		s.reserveRunningSlot(ctx, shared.ID(stored.EngagementID))
+	}
 	s.registerScanJobRollback(ctx, j.ID, shared.ID(j.EngagementID))
 	if !existed {
 		s.owners[j.ID] = scanJobOwnerTenant(ctx, j)
@@ -137,6 +154,50 @@ func (s *ScanJobStore) registerScanJobRollback(ctx context.Context, id string, e
 			}
 		}
 	})
+}
+
+// reserveRunningSlot keeps the engagement's running slot taken until the
+// enclosing tenant transaction commits or rolls back. Outside a transaction the
+// write is already final and nothing is reserved. The caller holds s.mu.
+func (s *ScanJobStore) reserveRunningSlot(ctx context.Context, engagement shared.ID) {
+	transaction, ok := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	if !ok || transaction == nil {
+		return
+	}
+	holders := s.reserved[engagement]
+	if holders == nil {
+		holders = map[*tenantTransaction]int{}
+		s.reserved[engagement] = holders
+	}
+	holders[transaction]++
+	release := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		current := s.reserved[engagement]
+		if current[transaction] <= 1 {
+			delete(current, transaction)
+		} else {
+			current[transaction]--
+		}
+		if len(current) == 0 {
+			delete(s.reserved, engagement)
+		}
+	}
+	registerTenantRollback(ctx, release)
+	registerTenantCommit(ctx, release)
+}
+
+// slotReservedByAnother reports whether a transaction other than the caller's
+// still holds the engagement's running slot. The holder itself sees its own
+// uncommitted write, as it would in PostgreSQL. The caller holds s.mu.
+func (s *ScanJobStore) slotReservedByAnother(ctx context.Context, engagement shared.ID) bool {
+	own, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	for holder := range s.reserved[engagement] {
+		if own == nil || holder != own {
+			return true
+		}
+	}
+	return false
 }
 
 // validateMemoryScanSnapshotAdmission makes the in-memory adapter enforce the

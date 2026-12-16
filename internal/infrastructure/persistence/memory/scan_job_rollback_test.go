@@ -92,3 +92,96 @@ func TestScanJobWritesRollBackWithTheirTransaction(t *testing.T) {
 		}
 	})
 }
+
+// TestScanJobRunningSlotStaysReservedUntilCommit holds the engagement's running
+// slot while a running job's move to a terminal state is uncommitted, as the
+// locked PostgreSQL row does. Another context cannot admit a second running job in
+// that window, so a rollback never leaves two running jobs for one engagement.
+func TestScanJobRunningSlotStaysReservedUntilCommit(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	started := time.Unix(100, 0).UTC()
+	finished := started.Add(time.Minute)
+	errAfterWrite := errors.New("transaction failed after the write")
+	jobA := ports.ScanJob{ID: "job-a", EngagementID: "assessment", Kind: ports.TargetGit, Target: "repo", Status: ports.ScanRunning, Stage: "sbom", StartedAt: started}
+	jobB := ports.ScanJob{ID: "job-b", EngagementID: "assessment", Kind: ports.TargetGit, Target: "repo", Status: ports.ScanRunning, StartedAt: started.Add(time.Second)}
+	terminalA := jobA
+	terminalA.Status, terminalA.Stage, terminalA.Progress, terminalA.FinishedAt = ports.ScanSucceeded, "done", 100, &finished
+
+	tests := []struct {
+		name string
+		// sameTx admits B inside A's transaction instead of from an independent context.
+		sameTx bool
+		fail   bool
+		// wantInside is the admission error for B while A's transaction is open.
+		wantInside error
+		wantA      ports.ScanStatus
+		// wantB is the error GetJob returns for B after the transaction ends.
+		wantB error
+		// wantAfter is the admission error for B once the transaction has ended.
+		wantAfter error
+	}{
+		{name: "independent admission before rollback", fail: true, wantInside: shared.ErrConflict, wantA: ports.ScanRunning, wantB: shared.ErrNotFound, wantAfter: shared.ErrConflict},
+		{name: "independent admission before commit", wantInside: shared.ErrConflict, wantA: ports.ScanSucceeded, wantB: shared.ErrNotFound, wantAfter: nil},
+		{name: "same transaction admission rolls back with it", sameTx: true, fail: true, wantInside: nil, wantA: ports.ScanRunning, wantB: shared.ErrNotFound, wantAfter: shared.ErrConflict},
+		{name: "same transaction admission commits with it", sameTx: true, wantInside: nil, wantA: ports.ScanSucceeded, wantB: nil, wantAfter: shared.ErrConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewScanJobStore()
+			tx := NewTenantTransactionRunner()
+			if err := store.CreateRunning(ctx, jobA); err != nil {
+				t.Fatal(err)
+			}
+			err := tx.Run(ctx, "tenant", func(txCtx context.Context) error {
+				if err := store.Save(txCtx, terminalA); err != nil {
+					return err
+				}
+				admitCtx := ctx
+				if tc.sameTx {
+					admitCtx = txCtx
+				}
+				if err := store.CreateRunning(admitCtx, jobB); !errors.Is(err, tc.wantInside) {
+					t.Fatalf("admission inside the open transaction: err = %v, want %v", err, tc.wantInside)
+				}
+				if tc.fail {
+					return errAfterWrite
+				}
+				return nil
+			})
+			if tc.fail && !errors.Is(err, errAfterWrite) {
+				t.Fatalf("transaction error = %v, want %v", err, errAfterWrite)
+			}
+			if !tc.fail && err != nil {
+				t.Fatal(err)
+			}
+			gotA, err := store.GetJob(ctx, jobA.ID)
+			if err != nil || gotA.Status != tc.wantA {
+				t.Fatalf("job A after the transaction = %+v, %v; want status %s", gotA, err, tc.wantA)
+			}
+			gotB, err := store.GetJob(ctx, jobB.ID)
+			if !errors.Is(err, tc.wantB) {
+				t.Fatalf("job B after the transaction = %+v, err %v; want %v", gotB, err, tc.wantB)
+			}
+			if tc.wantB == nil && gotB.Status != ports.ScanRunning {
+				t.Fatalf("job B after the transaction = %+v, want running", gotB)
+			}
+			running := 0
+			for _, id := range []string{jobA.ID, jobB.ID} {
+				if job, err := store.GetJob(ctx, id); err == nil && job.Status == ports.ScanRunning {
+					running++
+				}
+			}
+			if running > 1 {
+				t.Fatalf("running jobs for one engagement = %d, want at most 1", running)
+			}
+			if tc.wantB != nil {
+				if err := store.CreateRunning(ctx, jobB); !errors.Is(err, tc.wantAfter) {
+					t.Fatalf("admission after the transaction: err = %v, want %v", err, tc.wantAfter)
+				}
+			}
+			if len(store.reserved) != 0 {
+				t.Fatalf("reservations after the transaction = %v, want none", store.reserved)
+			}
+		})
+	}
+}
