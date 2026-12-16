@@ -11,11 +11,11 @@ import (
 
 // TestMigration0292AdmitsSampledTelemetryLosses: before 0292 telemetry_losses refuses a 'sampled'
 // disposition; after it the retention sweep's Sampled loss is accepted while an unknown disposition is
-// still refused, dropped_idx exists with an empty default for rows that do not name it, and
-// telemetry_events gains carried_kept. Rolling 0292 back with Sampled rows in two tenants, run as the
-// RLS-subject migration owner with no tenant set, deletes every tenant's Sampled rows, keeps the other
-// losses, restores the narrower constraint, drops dropped_idx and carried_kept, and leaves RLS forced on
-// the table.
+// still refused, dropped_idx exists with an empty default for rows that do not name it, telemetry_events
+// gains carried_kept, and telemetry_expired_survivors exists with RLS forced. Rolling 0292 back with
+// Sampled rows in two tenants, run as the RLS-subject migration owner with no tenant set, deletes every
+// tenant's Sampled rows, keeps the other losses, restores the narrower constraint, drops dropped_idx,
+// carried_kept and telemetry_expired_survivors, and leaves RLS forced on telemetry_losses.
 func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	isolated := newIsolatedMigrationDB(t, 292, 291)
 	db := isolated.db
@@ -47,6 +47,17 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	}
 	hasDroppedIdx := func() bool { return hasColumn("telemetry_losses", "dropped_idx") }
 	hasCarriedKept := func() bool { return hasColumn("telemetry_events", "carried_kept") }
+	hasExpiredSurvivors := func() bool {
+		t.Helper()
+		var name sql.NullString
+		if err := db.QueryRow(`SELECT to_regclass('telemetry_expired_survivors')::text`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		return name.Valid
+	}
+	if hasExpiredSurvivors() {
+		t.Fatal("telemetry_expired_survivors exists before 0292")
+	}
 	if hasDroppedIdx() {
 		t.Fatal("telemetry_losses has dropped_idx before 0292")
 	}
@@ -62,6 +73,16 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	}
 	if !hasCarriedKept() {
 		t.Fatal("0292 did not add telemetry_events.carried_kept")
+	}
+	if !hasExpiredSurvivors() {
+		t.Fatal("0292 did not create telemetry_expired_survivors")
+	}
+	var survivorsForced bool
+	if err := db.QueryRow(`SELECT relforcerowsecurity FROM pg_class WHERE oid = 'telemetry_expired_survivors'::regclass`).Scan(&survivorsForced); err != nil {
+		t.Fatal(err)
+	}
+	if !survivorsForced {
+		t.Fatal("telemetry_expired_survivors does not force row level security")
 	}
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
 		if _, err := tx.Exec(insertLoss(1, "sampled")); err != nil {
@@ -112,6 +133,9 @@ func TestMigration0292AdmitsSampledTelemetryLosses(t *testing.T) {
 	}
 	if hasCarriedKept() {
 		t.Fatal("rollback left telemetry_events.carried_kept in place")
+	}
+	if hasExpiredSurvivors() {
+		t.Fatal("rollback left telemetry_expired_survivors in place")
 	}
 	var forced bool
 	if err := db.QueryRow(`SELECT relforcerowsecurity FROM pg_class WHERE oid = 'telemetry_losses'::regclass`).Scan(&forced); err != nil {

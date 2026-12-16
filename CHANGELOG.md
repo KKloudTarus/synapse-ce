@@ -57,12 +57,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   when a batch straddles the hot cutoff across sweeps, when two sweeps of a tenant overlap, and when a
   batch is redelivered during a sweep: the sweep holds a per-tenant lock that ingest takes shared. A
   survivor that expires in the sweep that first thins its batch, or in an earlier sweep, is still counted
-  as kept: an earlier expiry moves its count onto the batch's oldest remaining event. The totals therefore
-  do not depend on the sweep schedule. A redelivered batch does not bring back an event the sweep already deleted, and a longer accepted prefix
-  of a batch still stores the events the store never held. Migration 0292 admits the `sampled`
-  disposition in `telemetry_losses`, adds `dropped_idx`, the batch indexes each sweep deleted, and adds
-  `telemetry_events.carried_kept`, the carried survivor count. Rolling it back deletes those rows and both
-  columns. The Postgres and in-memory stores compute the same
+  as kept: an earlier expiry moves its count onto the batch's oldest remaining event, or, when no event of
+  the batch is left, into a per-batch record that a later, longer delivery of the batch picks up. The
+  totals therefore do not depend on the sweep schedule. A redelivered batch does not bring back an event
+  the sweep already deleted or expired, and a longer accepted prefix of a batch still stores the events
+  the store never held. Migration 0292 admits the `sampled` disposition in `telemetry_losses`, adds
+  `dropped_idx`, the batch indexes each sweep deleted, adds `telemetry_events.carried_kept`, the carried
+  survivor count, and adds `telemetry_expired_survivors`, the per-batch record, which the sweep deletes
+  one warm period after writing it. Rolling it back deletes those rows, both columns and the table. The Postgres and in-memory stores compute the same
   rates, including 1073741823, which doubles to 2147483646 in both (#2051).
 
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only

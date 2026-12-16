@@ -52,7 +52,8 @@ const (
 // batch's Sampled loss lists the indexes the sweep deleted in dropped_idx, and an event with one of those
 // indexes is not inserted again. Any other index is stored: the service can admit a prefix of a batch and a
 // later delivery a longer prefix, so an index the store never held is new, not thinned. An index the
-// primary key already holds is a no-op.
+// primary key already holds is a no-op. An index that expired after every row of its batch was gone is
+// listed in telemetry_expired_survivors and refused too, so a longer prefix cannot bring it back.
 const ingestTelemetryEventSQL = `
 INSERT INTO telemetry_events
   (tenant_id, host_id, asset_id, agent_id, class, seq, idx, sample_rate, event, observed_at, tier)
@@ -61,6 +62,10 @@ WHERE NOT EXISTS (
     SELECT 1 FROM telemetry_losses l
     WHERE l.tenant_id = $1::text AND l.host_id = $2::text AND l.class = $5::text AND l.seq = $6::bigint
       AND l.disposition = 'sampled' AND $7::int = ANY(l.dropped_idx))
+  AND NOT EXISTS (
+    SELECT 1 FROM telemetry_expired_survivors x
+    WHERE x.tenant_id = $1::text AND x.host_id = $2::text AND x.class = $5::text AND x.seq = $6::bigint
+      AND $7::int = ANY(x.expired_idx))
 ON CONFLICT (tenant_id, host_id, class, seq, idx) DO NOTHING`
 
 // Ingest bulk-inserts the batch's events, idempotent on (tenant, host, class, seq, idx), including events a
@@ -317,7 +322,9 @@ func (r *TelemetryRepository) Query(ctx context.Context, q ports.HuntQuery) (por
 // this sweep adds its drops and its entering survivors; when the batch has no loss yet, it also adds the
 // survivors that turned warm in earlier sweeps, which no loss counted. already_warm includes survivors past
 // warmCut: RetentionSweep expires them only after this statement, so the totals do not depend on whether a
-// sweep ran between a survivor's promotion and its expiry. In extended, a batch that already
+// sweep ran between a survivor's promotion and its expiry. expired_carry adds the survivors of a batch whose
+// every row expired before its first loss, kept in telemetry_expired_survivors, and consumed clears that
+// count once the loss holds it. In extended, a batch that already
 // has a loss and only gains survivors in this sweep adds them, so a later drop does not leave them out.
 //
 // dropped_idx accumulates the indexes each sweep deleted, so ingest can refuse a redelivered copy of a
@@ -364,16 +371,32 @@ already_warm AS (
                       WHERE r.host_id = e.host_id AND r.class = e.class AND r.seq = e.seq)
     GROUP BY e.host_id, e.class, e.seq
 ),
+expired_carry AS (
+    SELECT x.host_id, x.class, x.seq, x.carried_kept AS kept_count
+    FROM telemetry_expired_survivors x
+    JOIN thinned t ON t.host_id = x.host_id AND t.class = x.class AND t.seq = x.seq
+    WHERE x.tenant_id = $3 AND x.carried_kept > 0
+      AND NOT EXISTS (SELECT 1 FROM recorded_before r
+                      WHERE r.host_id = x.host_id AND r.class = x.class AND r.seq = x.seq)
+),
+consumed AS (
+    UPDATE telemetry_expired_survivors x
+    SET carried_kept = 0
+    FROM expired_carry c
+    WHERE x.tenant_id = $3 AND x.host_id = c.host_id AND x.class = c.class AND x.seq = c.seq
+    RETURNING 1
+),
 recorded AS (
     INSERT INTO telemetry_losses (tenant_id, host_id, asset_id, class, seq, disposition,
         observed_count, kept_count, dropped_count, reason, from_at, to_at, dropped_idx)
     SELECT $3::text, t.host_id, t.asset_id, t.class, t.seq, 'sampled',
-           t.dropped_count + COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0),
-           COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0), t.dropped_count,
+           t.dropped_count + COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0) + COALESCE(c.kept_count, 0),
+           COALESCE(n.kept_count, 0) + COALESCE(w.kept_count, 0) + COALESCE(c.kept_count, 0), t.dropped_count,
            $4::text, t.from_at, t.to_at, t.dropped_idx
     FROM thinned t
     LEFT JOIN entering n ON n.host_id = t.host_id AND n.class = t.class AND n.seq = t.seq
     LEFT JOIN already_warm w ON w.host_id = t.host_id AND w.class = t.class AND w.seq = t.seq
+    LEFT JOIN expired_carry c ON c.host_id = t.host_id AND c.class = t.class AND c.seq = t.seq
     ON CONFLICT (tenant_id, host_id, class, seq, disposition) DO UPDATE SET
         observed_count = telemetry_losses.observed_count + EXCLUDED.observed_count,
         kept_count     = telemetry_losses.kept_count + EXCLUDED.kept_count,
@@ -401,19 +424,21 @@ SELECT count(*) FROM dropped`
 // before the sweep that drops its neighbour records the batch's first loss; without the carry that loss
 // would miss it, and the totals would depend on the sweep schedule. already_warm in warmDownsampleSQL
 // adds the carried counts of every row of a thinned batch, the rows dropped in that statement included,
-// since every CTE reads the same snapshot. A batch with no remaining row can record no further loss and
-// keeps no count. The expiring and heir lookups use the primary key (tenant, host, class, seq, idx).
-// $1 = warmCut, $2 = tenant.
+// since every CTE reads the same snapshot. A batch with no remaining row keeps the count, and the indexes
+// that expire, in telemetry_expired_survivors: a later delivery can extend the accepted prefix, and the
+// sweep that drops one of the new events records the first loss with it. The expiring and heir lookups
+// use the primary key (tenant, host, class, seq, idx). $1 = warmCut, $2 = tenant, $3 = the sweep time.
 const telemetryCarrySQL = `
 WITH expiring AS (
     SELECT host_id, class, seq,
-           count(*) FILTER (WHERE tier = 'warm') + COALESCE(sum(carried_kept), 0) AS kept_count
+           count(*) FILTER (WHERE tier = 'warm') + COALESCE(sum(carried_kept), 0) AS kept_count,
+           array_agg(idx ORDER BY idx) AS expired_idx
     FROM telemetry_events
     WHERE tenant_id = $2 AND observed_at <= $1
     GROUP BY host_id, class, seq
 ),
 pending AS (
-    SELECT x.host_id, x.class, x.seq, x.kept_count
+    SELECT x.host_id, x.class, x.seq, x.kept_count, x.expired_idx
     FROM expiring x
     WHERE x.kept_count > 0
       AND NOT EXISTS (SELECT 1 FROM telemetry_losses l
@@ -426,12 +451,23 @@ heir AS (
     JOIN pending p ON p.host_id = e.host_id AND p.class = e.class AND p.seq = e.seq
     WHERE e.tenant_id = $2 AND e.observed_at > $1
     ORDER BY e.host_id, e.class, e.seq, e.observed_at, e.idx
+),
+carried AS (
+    UPDATE telemetry_events e
+    SET carried_kept = (e.carried_kept + p.kept_count)::int
+    FROM heir h
+    JOIN pending p ON p.host_id = h.host_id AND p.class = h.class AND p.seq = h.seq
+    WHERE e.tenant_id = $2 AND e.host_id = h.host_id AND e.class = h.class AND e.seq = h.seq AND e.idx = h.idx
+    RETURNING 1
 )
-UPDATE telemetry_events e
-SET carried_kept = (e.carried_kept + p.kept_count)::int
-FROM heir h
-JOIN pending p ON p.host_id = h.host_id AND p.class = h.class AND p.seq = h.seq
-WHERE e.tenant_id = $2 AND e.host_id = h.host_id AND e.class = h.class AND e.seq = h.seq AND e.idx = h.idx`
+INSERT INTO telemetry_expired_survivors (tenant_id, host_id, class, seq, carried_kept, expired_idx, recorded_at)
+SELECT $2::text, p.host_id, p.class, p.seq, p.kept_count::int, p.expired_idx, $3::timestamptz
+FROM pending p
+WHERE NOT EXISTS (SELECT 1 FROM heir h WHERE h.host_id = p.host_id AND h.class = p.class AND h.seq = p.seq)
+ON CONFLICT (tenant_id, host_id, class, seq) DO UPDATE SET
+    carried_kept = telemetry_expired_survivors.carried_kept + EXCLUDED.carried_kept,
+    expired_idx  = telemetry_expired_survivors.expired_idx || EXCLUDED.expired_idx,
+    recorded_at  = EXCLUDED.recorded_at`
 
 // RetentionSweep down-samples the warm window (drops 1-in-2 by idx for reduced resolution) and expires
 // the past-warm window, for the ctx tenant. Returns the counts so the caller can audit the expiry.
@@ -462,7 +498,7 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		}
 		// Keep the count of expiring survivors whose batch has no Sampled loss yet. This runs after the
 		// down-sample, so a batch whose first loss was recorded above is not carried.
-		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String()); err != nil {
+		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String(), now.UTC()); err != nil {
 			return fmt.Errorf("carry expiring survivors: %w", err)
 		}
 		// Expire past-warm rows last. The statements above touch only rows newer than warmCut, apart from
@@ -472,6 +508,13 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 			return fmt.Errorf("expire telemetry: %w", err)
 		}
 		rep.Expired = ct.RowsAffected()
+		// Forget batches whose every row expired more than one warm period ago. The record lives that long
+		// so a batch whose events span less than the warm window still has it when a later delivery's
+		// events are thinned; the bound keeps the table from growing with every batch that ever expired.
+		if _, err := tx.Exec(ctx, `DELETE FROM telemetry_expired_survivors WHERE tenant_id = $1 AND recorded_at <= $2`,
+			tenant.String(), warmCut); err != nil {
+			return fmt.Errorf("prune expired telemetry batches: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

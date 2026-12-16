@@ -262,20 +262,31 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 // TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence: with 1h hot and 2h warm retention, a two-event batch
 // at t and t+1s ends with the same Sampled loss whether the sweeps run at t+1h and t+2h, or also at t+1h+1s.
 // Event 0 turns warm at t+1h and expires at t+2h; in the first schedule event 1 is dropped in that same
-// sweep, so the batch's first loss must still count event 0 as kept.
+// sweep, so the batch's first loss must still count event 0 as kept. The prefix cases admit only event 0
+// first and the full batch right before a later sweep: the survivor may expire with no row of its batch
+// left, and the first loss must still count it.
 func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 	t0 := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
 		second time.Duration // offset of the batch's second event, the one the sweep drops
 		sweeps []time.Duration
+		// fullBefore, when set, ingests only event 0 at the start and the full batch right before the
+		// sweep at this offset. wantStored is the number of events a hunt sees after that ingest.
+		fullBefore time.Duration
+		wantStored int
 	}{
-		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}},
-		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}},
+		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}, 0, 0},
+		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}, 0, 0},
 		// The survivor turns warm at t+90m. Its neighbour at t+61m turns warm, and is dropped, at t+121m.
-		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}},
+		{"staggered events", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 0, 0},
 		// The extra sweep at t+120m expires the survivor before any loss exists for the batch.
-		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}},
+		{"survivor expires before the first loss", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 0, 0},
+		// Control: the longer prefix arrives while the survivor is still stored.
+		{"longer prefix before the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 2},
+		// The survivor expires at t+120m with no row of its batch left. The redelivered event 0 is refused,
+		// so only event 1 is stored.
+		{"longer prefix after the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dropped := t0.Add(tc.second)
@@ -286,10 +297,27 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 			batch := ports.TelemetryBatch{TenantID: tenant, HostID: host, AssetID: "asset-1", AgentID: "agent:1",
 				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
 				Events: []detection.Event{warmTestEvent(host, "p", t0), warmTestEvent(host, "p", dropped)}}
-			if err := store.Ingest(ctx, batch); err != nil {
+			first := batch
+			if tc.fullBefore > 0 {
+				first.Events = batch.Events[:1]
+			}
+			if err := store.Ingest(ctx, first); err != nil {
 				t.Fatalf("ingest: %v", err)
 			}
 			for _, d := range tc.sweeps {
+				if tc.fullBefore > 0 && d == tc.fullBefore {
+					if err := store.Ingest(ctx, batch); err != nil {
+						t.Fatalf("ingest the full batch: %v", err)
+					}
+					stored, err := store.Query(ctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess,
+						Since: t0.Add(-time.Hour), Until: t0.Add(3 * time.Hour)})
+					if err != nil {
+						t.Fatalf("query after the full batch: %v", err)
+					}
+					if len(stored.Events) != tc.wantStored {
+						t.Errorf("%d events stored after the full batch, want %d", len(stored.Events), tc.wantStored)
+					}
+				}
 				if _, err := store.RetentionSweep(ctx, t0.Add(d)); err != nil {
 					t.Fatalf("sweep at t+%s: %v", d, err)
 				}

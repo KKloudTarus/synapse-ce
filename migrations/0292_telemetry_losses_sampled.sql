@@ -28,6 +28,27 @@ ALTER TABLE telemetry_losses ADD COLUMN IF NOT EXISTS dropped_idx integer[] NOT 
 -- constant, so adding it rewrites no row of telemetry_events.
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS carried_kept integer NOT NULL DEFAULT 0;
 
+-- telemetry_expired_survivors keeps that count when the batch has no row left to carry it: every stored
+-- row of the batch expired before its first Sampled loss. A later delivery can extend the accepted prefix
+-- of the batch, and the sweep that drops one of the new events then records the first loss with this
+-- count. expired_idx lists the indexes that expired, so ingest refuses a redelivered copy of an expired
+-- event the way it refuses a thinned one. The sweep deletes a row one warm period after it last wrote it
+-- (recorded_at), so the table holds at most one row per batch expired within the last warm period. A new
+-- table is invisible to binaries that predate this change.
+CREATE TABLE IF NOT EXISTS telemetry_expired_survivors (
+    tenant_id    TEXT NOT NULL REFERENCES tenants(id),
+    host_id      TEXT NOT NULL,
+    class        TEXT NOT NULL,
+    seq          BIGINT NOT NULL,
+    carried_kept INT NOT NULL DEFAULT 0 CHECK (carried_kept >= 0),
+    expired_idx  INTEGER[] NOT NULL DEFAULT '{}',
+    recorded_at  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (tenant_id, host_id, class, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_expired_survivors_recorded
+    ON telemetry_expired_survivors (tenant_id, recorded_at);
+CALL synapse_enable_tenant_rls('telemetry_expired_survivors');
+
 -- +goose Down
 -- The narrower constraint refuses 'sampled', so the rollback deletes those rows first. A binary from before
 -- 0292 never reads them, and converting one to 'dropped' would report thinned events as lost data.
@@ -37,6 +58,7 @@ ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS carried_kept integer NOT N
 ALTER TABLE telemetry_losses NO FORCE ROW LEVEL SECURITY;
 DELETE FROM telemetry_losses WHERE disposition = 'sampled';
 ALTER TABLE telemetry_losses FORCE ROW LEVEL SECURITY;
+DROP TABLE IF EXISTS telemetry_expired_survivors;
 ALTER TABLE telemetry_events DROP COLUMN IF EXISTS carried_kept;
 ALTER TABLE telemetry_losses DROP COLUMN IF EXISTS dropped_idx;
 ALTER TABLE telemetry_losses DROP CONSTRAINT IF EXISTS telemetry_losses_disposition_check;

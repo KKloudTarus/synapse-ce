@@ -27,6 +27,20 @@ type TelemetryStore struct {
 	// thinned holds the rowKey of every event a warm down-sample deleted, per tenant. It is the twin of
 	// the Postgres Sampled loss's dropped_idx column.
 	thinned map[shared.ID]map[string]struct{}
+
+	// expired keeps, per tenant and batch, what the sweep removed from a batch that had no Sampled loss and
+	// no row left to carry its survivors. It is the twin of the Postgres telemetry_expired_survivors table.
+	expired map[shared.ID]map[telemetryBatchKey]*expiredBatch
+}
+
+// expiredBatch is a batch whose every stored row expired before the batch had a Sampled loss. carried is
+// the count of its warm survivors that the batch's first loss still owes, idx the indexes that expired, and
+// at the sweep that last wrote the record. A later delivery that extends the accepted prefix refuses those
+// indexes and the batch's first loss adds carried, so the totals match a schedule with no expiry between.
+type expiredBatch struct {
+	carried int
+	idx     map[int]struct{}
+	at      time.Time
 }
 
 type telemetryRow struct {
@@ -50,7 +64,8 @@ var _ ports.TelemetryStore = (*TelemetryStore)(nil)
 func NewTelemetryStore(hot, warm time.Duration) *TelemetryStore {
 	return &TelemetryStore{
 		rows: map[shared.ID][]telemetryRow{}, losses: map[shared.ID][]ports.TelemetryLoss{},
-		thinned: map[shared.ID]map[string]struct{}{}, hot: hot, warm: warm,
+		thinned: map[shared.ID]map[string]struct{}{}, expired: map[shared.ID]map[telemetryBatchKey]*expiredBatch{},
+		hot: hot, warm: warm,
 	}
 }
 
@@ -120,6 +135,9 @@ func (s *TelemetryStore) Ingest(ctx context.Context, batch ports.TelemetryBatch)
 			continue
 		}
 		if _, thinned := s.thinned[tenant][rowKey(batch.HostID, batch.Class, batch.Sequence, i)]; thinned {
+			continue
+		}
+		if s.expiredIndex(tenant, telemetryBatchKey{host: batch.HostID, class: batch.Class, seq: batch.Sequence}, i) {
 			continue
 		}
 		s.rows[tenant] = append(s.rows[tenant], telemetryRow{
@@ -211,6 +229,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	keptInWindow := map[telemetryBatchKey]int{}
 	alreadyWarm := map[telemetryBatchKey]int{}
 	expiringKept := map[telemetryBatchKey]int{}
+	expiringIdx := map[telemetryBatchKey][]int{}
 	{
 		rows := s.rows[tenant]
 		kept := rows[:0]
@@ -229,6 +248,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 					expiringKept[key]++
 				}
 				expiringKept[key] += r.carried
+				expiringIdx[key] = append(expiringIdx[key], r.idx)
 				rep.Expired++
 				continue
 			case !r.event.At.After(hotCut):
@@ -261,12 +281,13 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	// later sweep extends its one record. The counts follow each event once, as the Postgres twin's do: a
 	// batch that straddles hotCut can turn a survivor warm in a sweep that drops nothing from it. The first
 	// loss of a batch also counts the survivors that turned warm before it, including those that expire in
-	// this sweep and those that expired in an earlier sweep (carried by a remaining row), and a batch that
-	// already has a loss adds survivors that turn warm in a sweep without drops.
+	// this sweep and those that expired in an earlier sweep (carried by a remaining row or by the batch's
+	// expiredBatch record), and a batch that already has a loss adds survivors that turn warm in a sweep
+	// without drops.
 	for key, loss := range thinned {
 		loss.KeptCount = keptInWindow[key]
 		if !s.hasSampledLoss(tenant, key) {
-			loss.KeptCount += alreadyWarm[key]
+			loss.KeptCount += alreadyWarm[key] + s.takeExpiredCarry(tenant, key)
 		}
 		loss.ObservedCount = loss.KeptCount + loss.DroppedCount
 		s.mergeThinnedLoss(tenant, *loss)
@@ -277,7 +298,8 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 		}
 		s.extendSampledLoss(tenant, key, kept)
 	}
-	s.carryExpiredSurvivors(tenant, expiringKept)
+	s.carryExpiredSurvivors(tenant, expiringKept, expiringIdx, now)
+	s.pruneExpiredBatches(tenant, warmCut)
 	return rep, nil
 }
 
@@ -285,9 +307,10 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 // loss. A batch's events can sit on both sides of the warm window: one survivor can expire before the
 // sweep that drops its neighbour records the batch's first loss. The count moves to the batch's oldest
 // remaining row, which passes it on again if it expires first, so the first loss counts every survivor
-// whatever the sweep schedule. A batch with no remaining row can record no further loss, and its count
-// is discarded with it. One pass over the tenant's rows: O(rows).
-func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int) {
+// whatever the sweep schedule. A batch with no remaining row keeps the count, and the indexes that
+// expired, in an expiredBatch: a later delivery can extend the accepted prefix, and the sweep that drops
+// one of the new events then records the batch's first loss. One pass over the tenant's rows: O(rows).
+func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int, expiringIdx map[telemetryBatchKey][]int, now time.Time) {
 	pending := map[telemetryBatchKey]int{}
 	for key, n := range expiringKept {
 		if n > 0 && !s.hasSampledLoss(tenant, key) {
@@ -309,8 +332,63 @@ func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept ma
 			heir[key] = i
 		}
 	}
-	for key, i := range heir {
-		rows[i].carried += pending[key]
+	for key, n := range pending {
+		if i, ok := heir[key]; ok {
+			rows[i].carried += n
+			continue
+		}
+		s.recordExpiredBatch(tenant, key, n, expiringIdx[key], now)
+	}
+}
+
+// recordExpiredBatch adds a batch's expired survivors and indexes to its expiredBatch record.
+func (s *TelemetryStore) recordExpiredBatch(tenant shared.ID, key telemetryBatchKey, carried int, idx []int, now time.Time) {
+	if s.expired[tenant] == nil {
+		s.expired[tenant] = map[telemetryBatchKey]*expiredBatch{}
+	}
+	e := s.expired[tenant][key]
+	if e == nil {
+		e = &expiredBatch{idx: map[int]struct{}{}}
+		s.expired[tenant][key] = e
+	}
+	e.carried += carried
+	for _, i := range idx {
+		e.idx[i] = struct{}{}
+	}
+	e.at = now
+}
+
+// takeExpiredCarry returns the survivors a batch's expiredBatch still owes its first loss, and clears
+// them. The expired indexes stay, so a redelivery cannot bring an expired event back.
+func (s *TelemetryStore) takeExpiredCarry(tenant shared.ID, key telemetryBatchKey) int {
+	e := s.expired[tenant][key]
+	if e == nil {
+		return 0
+	}
+	n := e.carried
+	e.carried = 0
+	return n
+}
+
+// expiredIndex reports whether idx of the batch expired with no row of the batch left.
+func (s *TelemetryStore) expiredIndex(tenant shared.ID, key telemetryBatchKey, idx int) bool {
+	e := s.expired[tenant][key]
+	if e == nil {
+		return false
+	}
+	_, ok := e.idx[idx]
+	return ok
+}
+
+// pruneExpiredBatches drops the expiredBatch records last written at or before warmCut. A record lives
+// one warm period after the sweep that wrote it, so a batch whose events span less than the warm window
+// still has it when a later delivery's events are thinned. The bound keeps the records from growing with
+// every batch that ever expired: there is at most one per batch expired within the last warm period.
+func (s *TelemetryStore) pruneExpiredBatches(tenant shared.ID, warmCut time.Time) {
+	for key, e := range s.expired[tenant] {
+		if !e.at.After(warmCut) {
+			delete(s.expired[tenant], key)
+		}
 	}
 }
 
