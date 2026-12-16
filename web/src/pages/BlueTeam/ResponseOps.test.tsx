@@ -194,7 +194,7 @@ describe('ResponseOps', () => {
     const record = (): ResponseRecord => ({ id: 'r-3', kind: 'stop_process', target: processId, state, approvalState: state === 'pending' ? 'pending' : 'approved', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } })
     vi.mocked(api.listResponses).mockImplementation(async (s) => s === state ? [record()] : [])
     const { ApiError } = await import('../../lib/api')
-    const halted = 'response r-3 was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt'
+    const halted = 'this request did not dispatch response r-3 because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled'
     vi.mocked(api.decideResponse).mockImplementation(async () => { state = 'cancelled'; throw new ApiError(409, halted) })
     render(<ResponseOps />)
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
@@ -232,7 +232,7 @@ describe('ResponseOps', () => {
     const record: ResponseRecord = { id: 'r-5', kind: 'stop_process', target: processId, state: 'pending', approvalState: 'pending', submittedBy: 'alice', targetKind: 'process', fingerprint: { kind: 'process', process_asset_id: 'asset-1', process_entity_id: processId } }
     const reads = holdReads((s) => s === undefined || s === 'pending' ? [record] : [])
     const { ApiError } = await import('../../lib/api')
-    const halted = 'response r-5 was not dispatched because tenant response dispatch is halted'
+    const halted = 'this request did not dispatch response r-5 because tenant response dispatch is halted'
     vi.mocked(api.decideResponse).mockRejectedValue(new ApiError(409, halted))
     render(<ResponseOps />)
     const approve = await screen.findByRole('button', { name: 'Approve' })

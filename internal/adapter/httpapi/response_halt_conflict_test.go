@@ -18,8 +18,9 @@ import (
 // route. A storage failure while settling it stays an internal error, so the operator can tell a
 // confirmed halt from an outcome nobody could persist.
 func TestResponseHaltConflictIsDistinctFromStorageFailure(t *testing.T) {
-	haltConflict := fmt.Errorf("%w: response act-1 was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
-	reversalConflict := fmt.Errorf("%w: reversal act-1 was not dispatched because tenant response dispatch is halted; no rollback attempt was journaled (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
+	haltConflict := fmt.Errorf("%w: this request did not dispatch response act-1 because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
+	reversalConflict := fmt.Errorf("%w: this request did not dispatch reversal act-1 because tenant response dispatch is halted; no rollback attempt is journaled for it and this request left the action's state unchanged (%w)", shared.ErrConflict, responsesaga.ErrHaltLatched)
+	overlapConflict := fmt.Errorf("%w: this request did not dispatch response act-1 because tenant response dispatch is halted; the journal already holds an execution attempt for it in state command_failed, left unchanged, and the action's stored state is cancelled (%w)", shared.ErrConflict, responsesaga.ErrStaleHaltGeneration)
 	storageFailure := fmt.Errorf("cancel response act-1 after the halt fence refused dispatch (%v): %w", responsesaga.ErrHaltLatched, errors.New("store unavailable"))
 	routes := []struct {
 		name string
@@ -43,8 +44,9 @@ func TestResponseHaltConflictIsDistinctFromStorageFailure(t *testing.T) {
 			wantCode int
 			wantBody string
 		}{
-			{name: "halt conflict", err: haltConflict, wantCode: http.StatusConflict, wantBody: "it is cancelled with no execution attempt"},
-			{name: "reversal halt conflict", err: reversalConflict, wantCode: http.StatusConflict, wantBody: "no rollback attempt was journaled"},
+			{name: "halt conflict", err: haltConflict, wantCode: http.StatusConflict, wantBody: "no execution attempt is journaled for it and it is cancelled"},
+			{name: "reversal halt conflict", err: reversalConflict, wantCode: http.StatusConflict, wantBody: "no rollback attempt is journaled for it"},
+			{name: "overlapping halt conflict", err: overlapConflict, wantCode: http.StatusConflict, wantBody: "already holds an execution attempt for it in state command_failed"},
 			{name: "storage failure", err: storageFailure, wantCode: http.StatusInternalServerError, wantBody: "internal error"},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {

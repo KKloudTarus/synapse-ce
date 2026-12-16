@@ -36,7 +36,7 @@ func (s *haltCancelStore) Transition(ctx context.Context, r Record, from State) 
 }
 
 // An approval that reaches dispatch after a persisted halt is a conflict that names the halt, leaves the
-// action cancelled with no execution attempt, and stays a conflict when it is repeated. A failed
+// action cancelled with no execution attempt in the journal, and stays a conflict when it is repeated. A failed
 // cancellation write or a stored state other than cancelled is never reported as that confirmed conflict.
 func TestApprovalBlockedByPersistedHalt(t *testing.T) {
 	errStorage := errors.New("response store unavailable")
@@ -105,6 +105,9 @@ func TestApprovalBlockedByPersistedHalt(t *testing.T) {
 			}
 			if tc.wantConflict && (rec.ID != pending.ID || rec.State != StateCancelled) {
 				t.Fatalf("conflict record = %+v, want the cancelled action", rec)
+			}
+			if tc.wantConflict && !strings.Contains(err.Error(), "no execution attempt is journaled") {
+				t.Fatalf("Decide() error = %q, want the journal-backed cancellation", err)
 			}
 			if exec.count() != 0 {
 				t.Fatalf("halt-blocked approval executed %d times", exec.count())
@@ -191,7 +194,7 @@ func TestReversalDecisionBlockedByPersistedHalt(t *testing.T) {
 		if !errors.Is(err, shared.ErrConflict) || !errors.Is(err, responsesaga.ErrHaltLatched) {
 			t.Fatalf("approval %d: Decide() error = %v, want a halt conflict", attempt, err)
 		}
-		if !strings.Contains(err.Error(), "no rollback attempt was journaled") || strings.Contains(err.Error(), "cancelled") {
+		if !strings.Contains(err.Error(), "no rollback attempt is journaled") || strings.Contains(err.Error(), "cancelled") {
 			t.Fatalf("approval %d: Decide() error = %q, want the reversal outcome, not a cancellation", attempt, err)
 		}
 		if h.exec.count() != runs {
@@ -207,5 +210,144 @@ func TestReversalDecisionBlockedByPersistedHalt(t *testing.T) {
 	}
 	if approvals.decision.ActionID != reversalID || approvals.decision.State != agent.ApprovalApproved {
 		t.Fatalf("reversal approval = %+v, want the reversal recorded as approved", approvals.decision)
+	}
+}
+
+// overlapStore reproduces an overlapping request: just before the delayed request's own journal insert,
+// the same action is journaled through the memory store and the halt runs. The delayed insert then meets
+// the fence while the journal already holds the other request's attempt.
+type overlapStore struct {
+	*memory.ResponseStore
+	reversal bool
+	before   func(context.Context, responsesaga.ResponseAttempt)
+	fired    bool
+}
+
+func (s *overlapStore) StartAttempt(ctx context.Context, a responsesaga.ResponseAttempt) (responsesaga.ResponseAttempt, bool, error) {
+	if !s.fired && s.before != nil && a.IsReversal == s.reversal {
+		s.fired = true
+		s.before(ctx, a)
+	}
+	return s.ResponseStore.StartAttempt(ctx, a)
+}
+
+// overlapState is what the journal and the action held once the overlapping request and the halt ran.
+type overlapState struct {
+	attempt responsesaga.SagaState
+	record  State
+}
+
+// journalAndHalt journals a and then halts, recording the attempt and action state the halt left.
+func journalAndHalt(t *testing.T, mem *memory.ResponseStore, svc *Service, got *overlapState) func(context.Context, responsesaga.ResponseAttempt) {
+	return func(ctx context.Context, a responsesaga.ResponseAttempt) {
+		if _, _, err := mem.StartAttempt(ctx, a); err != nil {
+			t.Errorf("overlapping request journal insert: %v", err)
+			return
+		}
+		if _, err := svc.HaltResponses(ctx, "t1", "operator@example.test", "kill switch"); err != nil {
+			t.Errorf("halt: %v", err)
+			return
+		}
+		stored, found, err := mem.GetAttempt(ctx, a.IdempotencyKey)
+		if err != nil || !found {
+			t.Errorf("overlapping attempt after halt: found=%v err=%v", found, err)
+			return
+		}
+		rec, found, err := mem.Get(ctx, a.ActionID)
+		if err != nil || !found {
+			t.Errorf("action after halt: found=%v err=%v", found, err)
+			return
+		}
+		got.attempt, got.record = stored.State, rec.State
+	}
+}
+
+// A delayed apply that meets the fence after an overlapping request journaled the same action must not
+// claim there was no execution attempt. The conflict names the journaled attempt, and neither that
+// attempt nor the stored action is rewritten by the delayed request.
+func TestOverlappingApprovalBlockedByHaltKeepsJournaledAttempt(t *testing.T) {
+	mem := memory.NewResponseStore()
+	store := &overlapStore{ResponseStore: mem}
+	admit, exec, audit := &fakeAdmitter{}, &fakeExec{}, &fakeAudit{}
+	svc, err := newService(admit, exec, store, audit, fixedClock{t: time.Unix(1000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.receipts = &fakeReceiptValidator{}
+	var after overlapState
+	store.before = journalAndHalt(t, mem, svc, &after)
+
+	_, err = svc.Apply(tctx(), "eng-1", act("a1"), target(), fingerprint(), "alice")
+	if !store.fired {
+		t.Fatal("the overlapping request never ran")
+	}
+	if !errors.Is(err, shared.ErrConflict) || !haltFencedDispatch(err) {
+		t.Fatalf("Apply() error = %v, want a halt conflict", err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "no execution attempt") {
+		t.Fatalf("Apply() error = %q claims no attempt while the journal holds one", msg)
+	}
+	if !strings.Contains(msg, "this request did not dispatch") || !strings.Contains(msg, "already holds an execution attempt") ||
+		!strings.Contains(msg, string(after.attempt)) {
+		t.Fatalf("Apply() error = %q, want the blocked request's outcome and the journaled attempt state %s", msg, after.attempt)
+	}
+	if exec.count() != 0 {
+		t.Fatalf("halt-blocked overlapping approval executed %d times", exec.count())
+	}
+	stored, found, err := mem.GetAttempt(tctx(), responseAttemptKey(act("a1"), false))
+	if err != nil || !found || stored.State != after.attempt {
+		t.Fatalf("journaled attempt = %+v found=%v err=%v, want state %s unchanged", stored, found, err, after.attempt)
+	}
+	rec, found, err := mem.Get(tctx(), "a1")
+	if err != nil || !found || rec.State != after.record {
+		t.Fatalf("stored action = %+v found=%v err=%v, want state %s unchanged", rec, found, err, after.record)
+	}
+}
+
+// The same overlap on a reversal: the conflict names the rollback attempt the journal already holds and
+// never says that none was journaled, and the delayed request rewrites neither the attempt nor the action.
+func TestOverlappingReversalBlockedByHaltKeepsJournaledAttempt(t *testing.T) {
+	mem := memory.NewResponseStore()
+	store := &overlapStore{ResponseStore: mem, reversal: true}
+	admit, exec, audit := &fakeAdmitter{}, &fakeExec{}, &fakeAudit{}
+	svc, err := newService(admit, exec, store, audit, fixedClock{t: time.Unix(1000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.receipts = &fakeReceiptValidator{}
+	svc.verify = &fakeVerifier{outcome: VerificationSucceeded}
+	if _, err := svc.Apply(tctx(), "eng-1", act("a1"), target(), fingerprint(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	runs := exec.count()
+	var after overlapState
+	store.before = journalAndHalt(t, mem, svc, &after)
+
+	_, err = svc.Revert(tctx(), "a1", target(), fingerprint(), "alice")
+	if !store.fired {
+		t.Fatal("the overlapping reversal never ran")
+	}
+	if !errors.Is(err, shared.ErrConflict) || !haltFencedDispatch(err) {
+		t.Fatalf("Revert() error = %v, want a halt conflict", err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "no rollback attempt") {
+		t.Fatalf("Revert() error = %q claims no rollback attempt while the journal holds one", msg)
+	}
+	if !strings.Contains(msg, "this request did not dispatch reversal") || !strings.Contains(msg, "already holds a rollback attempt") ||
+		!strings.Contains(msg, string(after.attempt)) {
+		t.Fatalf("Revert() error = %q, want the blocked request's outcome and the rollback attempt state %s", msg, after.attempt)
+	}
+	if exec.count() != runs {
+		t.Fatal("a halt-blocked overlapping reversal executed")
+	}
+	stored, found, err := mem.GetAttempt(tctx(), responseAttemptKey(act("a1"), true))
+	if err != nil || !found || stored.State != after.attempt {
+		t.Fatalf("rollback attempt = %+v found=%v err=%v, want state %s unchanged", stored, found, err, after.attempt)
+	}
+	rec, found, err := mem.Get(tctx(), "a1")
+	if err != nil || !found || rec.State != after.record {
+		t.Fatalf("stored action = %+v found=%v err=%v, want state %s unchanged", rec, found, err, after.record)
 	}
 }

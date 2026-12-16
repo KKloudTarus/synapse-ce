@@ -308,11 +308,29 @@ func haltFencedDispatch(err error) bool {
 	return errors.Is(err, responsesaga.ErrHaltLatched) || errors.Is(err, responsesaga.ErrStaleHaltGeneration)
 }
 
-// cancelHaltFencedApply settles an approved apply that the halt fence refused before any execution
-// attempt was journaled. The action is cancelled and the caller receives a conflict that names the
-// halt. The conflict is returned only once the cancellation is durable: a failed write or a state that
-// is not cancelled stays a distinct error, so an operator never reads a cancellation nobody persisted.
+// cancelHaltFencedApply settles an approved apply whose own journal insert the halt fence refused.
+// The refusal proves only that this request started no attempt: an overlapping request may already have
+// journaled one for the same action before the halt. The journal is read first. When it holds an
+// attempt, that attempt and the stored action are left as they are and the conflict names the
+// attempt's state. When it holds none, the action is cancelled and the conflict says so, but only once
+// the cancellation is durable: a failed write or a state that is not cancelled stays a distinct error,
+// so an operator never reads a cancellation nobody persisted.
 func (s *Service) cancelHaltFencedApply(ctx context.Context, pending Record, fenceErr error) (Record, error) {
+	existing, journaled, err := s.store.GetAttempt(ctx, responseAttemptKey(pending.Action, false))
+	if err != nil {
+		return Record{}, fmt.Errorf("read response %s attempt journal after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+	}
+	if journaled {
+		current, found, err := s.store.Get(ctx, pending.ID)
+		if err != nil {
+			return Record{}, fmt.Errorf("read response %s after the halt fence refused dispatch (%v): %w", pending.ID, fenceErr, err)
+		}
+		state := "absent"
+		if found {
+			state = string(current.State)
+		}
+		return current, fmt.Errorf("%w: this request did not dispatch response %s because tenant response dispatch is halted; the journal already holds an execution attempt for it in state %s, left unchanged, and the action's stored state is %s (%w)", shared.ErrConflict, pending.ID, existing.State, state, fenceErr)
+	}
 	cancelled := pending
 	cancelled.State = StateCancelled
 	cancelled.UpdatedAt = s.clock.Now().UTC()
@@ -334,5 +352,5 @@ func (s *Service) cancelHaltFencedApply(ctx context.Context, pending Record, fen
 		}
 		cancelled = current
 	}
-	return cancelled, fmt.Errorf("%w: response %s was not dispatched because tenant response dispatch is halted; it is cancelled with no execution attempt (%w)", shared.ErrConflict, pending.ID, fenceErr)
+	return cancelled, fmt.Errorf("%w: this request did not dispatch response %s because tenant response dispatch is halted; no execution attempt is journaled for it and it is cancelled (%w)", shared.ErrConflict, pending.ID, fenceErr)
 }
