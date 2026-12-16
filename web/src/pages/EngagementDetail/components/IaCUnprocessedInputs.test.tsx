@@ -91,7 +91,10 @@ describe('iacExactCountsShown', () => {
   const outcome = (engine: string, counts: Record<string, number>) => ({ engine, counts }) as EngineOutcome
   it.each([
     { name: 'no engine outcomes', outcomes: [], want: false },
-    { name: 'iac outcome with counts', outcomes: [outcome('iac', { unrendered_charts: 250 })], want: true },
+    { name: 'iac outcome with an unrendered chart total', outcomes: [outcome('iac', { unrendered_charts: 250 })], want: true },
+    { name: 'iac outcome with an unevaluated input total', outcomes: [outcome('iac', { findings: 0, files_unscanned: 230 })], want: true },
+    { name: 'iac outcome with only a findings count', outcomes: [outcome('iac', { findings: 0 })], want: false },
+    { name: 'iac outcome with zero input totals', outcomes: [outcome('iac', { findings: 4, unrendered_charts: 0, files_unscanned: 0 })], want: false },
     { name: 'iac outcome without counts', outcomes: [outcome('iac', {})], want: false },
     { name: 'only another engine has counts', outcomes: [outcome('sca', { components: 3 })], want: false },
   ])('$name', ({ outcomes, want }) => {

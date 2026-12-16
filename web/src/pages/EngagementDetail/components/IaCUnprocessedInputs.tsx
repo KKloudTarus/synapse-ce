@@ -25,12 +25,25 @@ export function iacUnprocessedInputsForDisplay(job: ScanJob | null, summary: Sca
   return summary.iacUnprocessedInputs ?? []
 }
 
+// The iac engine counts that total the unprocessed inputs: Helm charts that did not render, and inputs (such as
+// Kustomize overlays) the owning capability did not evaluate. Other iac counts, such as findings, say nothing
+// about how many inputs went unprocessed.
+const IAC_UNPROCESSED_INPUT_TOTALS = ['unrendered_charts', 'files_unscanned'] as const
+
 /**
- * Reports whether the panel shows the iac engine's exact counts: an iac outcome with at least one count.
- * The capped list may point readers at those counts only when they are on screen.
+ * Reports whether the panel shows the iac engine's exact unprocessed-input totals: an iac outcome carrying a
+ * positive unrendered-chart or unevaluated-input count. The capped list may point readers at those totals only
+ * when they are on screen; an outcome with only a findings count keeps the lower bound.
  */
 export function iacExactCountsShown(outcomes: EngineOutcome[]): boolean {
-  return outcomes.some((outcome) => outcome.engine === 'iac' && Object.keys(outcome.counts ?? {}).length > 0)
+  return outcomes.some(
+    (outcome) =>
+      outcome.engine === 'iac' &&
+      IAC_UNPROCESSED_INPUT_TOTALS.some((measure) => {
+        const total = outcome.counts?.[measure]
+        return typeof total === 'number' && Number.isFinite(total) && total > 0
+      }),
+  )
 }
 
 export function IaCUnprocessedInputs({ inputs, exactCountsShown = false }: { inputs: IaCUnprocessedInput[]; exactCountsShown?: boolean }) {
