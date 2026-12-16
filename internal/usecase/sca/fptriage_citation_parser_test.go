@@ -195,7 +195,8 @@ func TestEvaluateFPTriageKeepsRejectedReplyTextOutOfTheReport(t *testing.T) {
 }
 
 // A stored report cannot smuggle reply text back in: a reply citation that is not a supplied
-// identifier, or rejected counts that cannot come from a reply, fail validation.
+// identifier, or rejected counts that cannot come from a reply, fail validation. The base record is a
+// reply the parser rejected, since its unknown and repeated tokens leave the case uncovered.
 func TestValidateRejectsReplyTextInAStoredCitation(t *testing.T) {
 	base := AIEvaluationCitation{
 		Required: []string{citeCWE}, Supplied: []string{citeCWE, citeLocation},
@@ -220,14 +221,13 @@ func TestValidateRejectsReplyTextInAStoredCitation(t *testing.T) {
 			rubric := base
 			rubric.ReplyCitations = append([]string(nil), base.ReplyCitations...)
 			tc.mutate(&rubric)
-			scored := scoreCitation(rubric, true, ports.AICritique{Verdict: "sound", Driver: "attacker_controlled", Confidence: 90})
+			scored := scoreCitation(rubric, false, ports.AICritique{})
 			if tc.tamper != nil {
 				// Scoring drops reply counts under a critique source, so write them into the stored
 				// record directly.
 				tc.tamper(&scored)
 			}
-			err := validateCitationResult(AIEvaluationResult{CaseID: "stored", Covered: true,
-				Critique: ports.AICritique{Verdict: "sound", Driver: "attacker_controlled", Confidence: 90}, Citation: &scored})
+			err := validateCitationResult(AIEvaluationResult{CaseID: "stored", Citation: &scored})
 			if tc.ok && err != nil {
 				t.Fatalf("validate: %v", err)
 			}
@@ -313,6 +313,124 @@ func TestStoredReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
 			}
 			if validateErr == nil || loadErr == nil {
 				t.Fatalf("validate = %v, load = %v, want both to reject", validateErr, loadErr)
+			}
+		})
+	}
+}
+
+// A covered reply with a rejected token is checked against the parsed critique too. The reply below
+// pads ev:cwe and cites ev:scope against a rubric that requires only ev:source_location. The parser
+// trims the padded token, so the critique holds ev:cwe and ev:scope, while the record keeps ev:scope
+// and counts one rejected token. Swapping the kept identifier for the required one, then recomputing
+// the score, the metrics and the run ID, would credit a complete citation the critique never made.
+// Validation and read-back must refuse that record and any count the parsed critique cannot explain.
+func TestStoredPaddedReplyCitationsMustMatchTheParsedCritique(t *testing.T) {
+	required := []string{citeLocation}
+	dataset := citationDataset(citationCase("padded", AIEvaluationTruePositive, required, nil))
+	llm := &fixedReplyLLM{proposer: map[string]string{"padded": proposerReply(`[" ev:cwe","ev:scope"]`)}}
+	coord := fptriage.NewWithIdentity(llm, "fixture-provider", "fixture-proposer").
+		WithIndependentVerifier(llm, "fixture-provider", "fixture-verifier", ports.AIIndependenceModelFamily)
+	reader := NewAIEvaluationSourceReader(dataset)
+	triager := fptriage.NewTriager(coord, func(string) ports.SourceSnippetReader { return reader })
+
+	report, err := EvaluateFPTriage(context.Background(), dataset, citationRun(), triager)
+	if err != nil {
+		t.Fatalf("EvaluateFPTriage: %v", err)
+	}
+	if len(report.Results) != 1 || report.Results[0].Citation == nil {
+		t.Fatalf("results = %+v, want one citation-scored case", report.Results)
+	}
+	original := report.Results[0]
+	c := original.Citation
+	if !original.Covered || c.CitationSource != citationSourceReply || !reflect.DeepEqual(c.ReplyCitations, []string{citeScope}) ||
+		c.ReplyRejected != 1 || c.ReplyRejectedRepeats != 0 || c.Complete || c.RequiredCited != 0 {
+		t.Fatalf("original = covered %v %+v, want a covered reply keeping ev:scope with one rejected token and no required citation", original.Covered, c)
+	}
+	if want := []string{citeCWE, citeScope}; !reflect.DeepEqual(original.Critique.EvidenceTokens, want) {
+		t.Fatalf("parsed critique = %v, want %v", original.Critique.EvidenceTokens, want)
+	}
+	if err := report.Validate(); err != nil {
+		t.Fatalf("report.Validate(original): %v", err)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAIEvaluationReport(encoded); err != nil {
+		t.Fatalf("LoadAIEvaluationReport(original): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		reply    []string
+		rejected int
+		ok       bool
+	}{
+		{name: "required identifier kept in place of the parsed one", reply: []string{citeLocation}, rejected: 1},
+		{name: "the other parsed identifier kept", reply: []string{citeCWE}, rejected: 1, ok: true},
+		{name: "rejected token dropped", reply: []string{citeScope}},
+		{name: "extra rejected token", reply: []string{citeScope}, rejected: 2},
+		{name: "both parsed identifiers kept beside the rejected token", reply: []string{citeCWE, citeScope}, rejected: 1},
+		{name: "kept identifier repeated", reply: []string{citeScope, citeScope}, rejected: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tampered := cloneReport(t, report)
+			rubric := *tampered.Results[0].Citation
+			rubric.ReplyCitations = append([]string(nil), tc.reply...)
+			rubric.ReplyRejected = tc.rejected
+			scored := scoreCitation(rubric, tampered.Results[0].Covered, tampered.Results[0].Critique)
+			tampered.Results[0].Citation = &scored
+			tampered.Citations = evaluationCitationMetrics(tampered.Results)
+			tampered.RunID = evaluationRunID(tampered)
+			if tc.name == "required identifier kept in place of the parsed one" && (!scored.Complete || scored.RequiredCited != 1) {
+				t.Fatalf("re-scored citation = %+v, want the forged complete citation this test guards against", scored)
+			}
+
+			validateErr := tampered.Validate()
+			b, err := json.Marshal(tampered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, loadErr := LoadAIEvaluationReport(b)
+			if tc.ok {
+				if validateErr != nil || loadErr != nil {
+					t.Fatalf("validate = %v, load = %v, want both to accept", validateErr, loadErr)
+				}
+				return
+			}
+			if validateErr == nil || loadErr == nil {
+				t.Fatalf("validate = %v, load = %v, want both to reject", validateErr, loadErr)
+			}
+		})
+	}
+}
+
+// replyMatchesParsedCitations follows the parser: every rejected token of a covered reply is a padded
+// identifier the parser trimmed into the critique, so kept and rejected tokens together account for
+// the parsed identifiers.
+func TestReplyMatchesParsedCitations(t *testing.T) {
+	parsed := []string{citeCWE, citeScope}
+	for _, tc := range []struct {
+		name              string
+		reply             []string
+		rejected, repeats int
+		parsed            []string
+		want              bool
+	}{
+		{name: "exact match in reply order", reply: []string{citeScope, citeCWE}, parsed: parsed, want: true},
+		{name: "one padded identifier", reply: []string{citeScope}, rejected: 1, parsed: parsed, want: true},
+		{name: "every identifier padded", rejected: 2, parsed: parsed, want: true},
+		{name: "kept identifier outside the critique", reply: []string{citeLocation}, rejected: 1, parsed: parsed},
+		{name: "rejected count too low", reply: []string{citeScope}, parsed: parsed},
+		{name: "rejected count too high", reply: []string{citeScope}, rejected: 2, parsed: parsed},
+		{name: "repeated unknown token", reply: []string{citeScope}, rejected: 1, repeats: 1, parsed: parsed},
+		{name: "kept identifier repeated", reply: []string{citeScope, citeScope}, parsed: parsed},
+		{name: "empty critique", parsed: nil},
+		{name: "unsorted critique", reply: []string{citeScope, citeCWE}, parsed: []string{citeScope, citeCWE}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := replyMatchesParsedCitations(tc.reply, tc.rejected, tc.repeats, tc.parsed); got != tc.want {
+				t.Fatalf("replyMatchesParsedCitations(%v, %d, %d, %v) = %v, want %v", tc.reply, tc.rejected, tc.repeats, tc.parsed, got, tc.want)
 			}
 		})
 	}

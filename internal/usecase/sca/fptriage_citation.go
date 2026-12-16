@@ -368,12 +368,9 @@ func validateCitationResult(r AIEvaluationResult) error {
 		if c.ReplyRejected < 0 || c.ReplyRejectedRepeats < 0 || (c.ReplyRejectedRepeats > 0 && c.ReplyRejected == 0) {
 			return fmt.Errorf("AI evaluation report case %q has malformed rejected reply counts", r.CaseID)
 		}
-		// Re-scoring checks the reply only against itself. A covered reply with no rejected token
-		// is the reply the parser accepted, so its identifiers must be exactly the parsed critique's.
-		// A reply with rejected tokens stays outside this check: the parser trims a padded token
-		// that the record keeps only as a count.
-		if r.Covered && c.ReplyRejected == 0 && c.ReplyRejectedRepeats == 0 &&
-			!replyMatchesParsedCitations(c.ReplyCitations, r.Critique.EvidenceTokens) {
+		// Re-scoring checks the reply only against itself, so a covered reply must also agree with
+		// the critique the parser produced from it.
+		if r.Covered && !replyMatchesParsedCitations(c.ReplyCitations, c.ReplyRejected, c.ReplyRejectedRepeats, r.Critique.EvidenceTokens) {
 			return fmt.Errorf("AI evaluation report case %q reply citations do not match the parsed critique", r.CaseID)
 		}
 	case citationSourceCritique:
@@ -397,23 +394,27 @@ func validateCitationResult(r AIEvaluationResult) error {
 	return nil
 }
 
-// replyMatchesParsedCitations applies the reply parser's rules to reply identifiers that already
-// name supplied evidence exactly: the parser rejects an empty list or a repeated identifier, and
-// returns the rest sorted. The reply agrees with the critique when that result equals the
-// critique's identifiers element for element.
-func replyMatchesParsedCitations(reply, parsed []string) bool {
-	if len(reply) == 0 || len(reply) != len(parsed) {
+// replyMatchesParsedCitations reports whether a covered reply's stored identifiers are consistent
+// with the critique the parser accepted from it. The parser accepts a reply only when every token,
+// once trimmed, names a distinct supplied identifier, and returns those identifiers sorted. A covered
+// reply therefore has no repeated unknown token, and each rejected token is a padded identifier that
+// the parser trimmed into the critique. The kept identifiers must be distinct members of the parsed
+// critique, and the kept and rejected tokens together must account for every parsed identifier.
+// With no rejected token this is an exact match.
+func replyMatchesParsedCitations(reply []string, rejected, rejectedRepeats int, parsed []string) bool {
+	if rejectedRepeats != 0 || len(parsed) == 0 || !sortedUnique(parsed) || len(parsed) != len(reply)+rejected {
 		return false
 	}
-	sorted := append([]string(nil), reply...)
-	sort.Strings(sorted)
-	for i, id := range sorted {
-		if i > 0 && sorted[i-1] == id {
+	want := setOf(parsed)
+	seen := make(map[string]struct{}, len(reply))
+	for _, id := range reply {
+		if _, ok := want[id]; !ok {
 			return false
 		}
-		if parsed[i] != id {
+		if _, dup := seen[id]; dup {
 			return false
 		}
+		seen[id] = struct{}{}
 	}
 	return true
 }
