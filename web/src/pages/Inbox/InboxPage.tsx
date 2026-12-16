@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronDown } from '@untitledui/icons'
 import { inboxEvents } from '../../components/layout/NotificationBell'
@@ -170,19 +170,24 @@ export function InboxPage() {
     return () => { generation.current += 1 }
   }, [load])
 
-  const onCount = useEffectEvent((event: Event) => {
-    const count = (event as CustomEvent<number>).detail
-    setUnreadCount(count)
-    if (!items || loading || marking || loadError || unreadCount === count) return
-    const visible = items.filter(row => !row.read_at).length
-    // A partial page cannot explain the first count. Later changes include new arrivals.
-    if (unreadCount !== null || count < visible || (!next && count > visible)) void load()
-  })
   useEffect(() => {
+    const onCount = (event: Event) => setUnreadCount((event as CustomEvent<number>).detail)
     inboxEvents.addEventListener('count', onCount)
     inboxEvents.dispatchEvent(new Event('refresh'))
     return () => inboxEvents.removeEventListener('count', onCount)
   }, [])
+
+  // Reconcile the latest bell update once the list settles, even if the count never changes again.
+  const reconciledCount = useRef<number | null>(null)
+  useEffect(() => {
+    if (!items || loading || marking || loadError || unreadCount === reconciledCount.current) return
+    const previous = reconciledCount.current
+    reconciledCount.current = unreadCount
+    if (unreadCount === null) return
+    const visible = items.filter(row => !row.read_at).length
+    // Unread messages can be beyond the first page. A later change still requires a refresh.
+    if (next ? previous !== null || unreadCount < visible : unreadCount !== visible) void load()
+  }, [items, loading, marking, loadError, unreadCount, next, load])
 
   async function readOne(item: InboxItem) {
     if (item.read_at || marking) return

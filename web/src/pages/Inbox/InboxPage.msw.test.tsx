@@ -70,6 +70,35 @@ afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
 describe('InboxPage over the real client', () => {
+  it('reconciles a bell update once when a delayed unread page returns an old empty list', async () => {
+    rows = []
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let unreadRequests = 0
+    server.use(http.get('/api/v1/me/inbox', async ({ request }) => {
+      const items = [...rows]
+      if (new URL(request.url).searchParams.get('unread') === 'true' && ++unreadRequests === 1) await pending
+      return HttpResponse.json({ items })
+    }))
+    render(<MemoryRouter><NotificationBell /><InboxPage /></MemoryRouter>)
+    await screen.findByRole('link', { name: 'Notifications, 0 unread' })
+    await screen.findByText('No notifications.')
+    fireEvent.click(screen.getByLabelText('Unread only'))
+    try {
+      await waitFor(() => expect(unreadRequests).toBe(1))
+      rows = [notice]
+      document.dispatchEvent(new Event('visibilitychange'))
+      await screen.findByRole('link', { name: 'Notifications, 1 unread' })
+      expect(unreadRequests).toBe(1)
+    } finally {
+      release()
+    }
+    expect(await screen.findByText(notice.title)).toBeInTheDocument()
+    expect(screen.queryByText('No unread notifications.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled()
+    expect(unreadRequests).toBe(2)
+  })
+
   it('uses the total beyond a read first page and retries the right page after refresh fails', async () => {
     const first = { ...notice, read_at: '2026-10-18T14:00:00Z' }
     rows = [first, external]
