@@ -25,7 +25,7 @@ SECURITY`).
 | | `telemetry_events` | `telemetry_batch_events` |
 |---|---|---|
 | Role | Retained event store behind `ports.TelemetryStore` | Raw signed delivery records of the A3 transport |
-| Created by | migration 0075 | migrations 0109 and 0122; 0290 adds `received_at` and the retention indexes |
+| Created by | migration 0075 | migrations 0109 and 0122; 0290 adds `received_at` and the retention index |
 | Written by | `TelemetryRepository.Ingest`, which no binary constructs (see below) | `POST /api/v1/fleet/telemetry` through `TelemetryTransportRepository`, when `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED=true` |
 | Primary key | `(tenant_id, host_id, class, seq, idx)` | `(tenant_id, agent_id, stream_id, epoch, sequence, event_id)` |
 | Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | btree `(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)` for retention (0290), beside btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
@@ -82,6 +82,11 @@ Retention counts from `received_at`, the server's insert time, never from `obser
 asserts. Rows stored before migration 0290 count from the upgrade. The step takes a per-tenant advisory
 lock exclusively, and reference resolution takes it shared, so a resolution never reports a row durable
 while a step deletes it.
+
+A step reads the tenant's referencing provenance transitions once and matches its window against them
+in one semi-join, so it costs O(R + window) for R stored references. No index on `telemetry_refs`
+serves a lookup per examined row: jsonb containment is not leakproof, so under RLS the planner applies
+the tenant policy first, and each probe rescanned the tenant's transitions under the exclusive lock.
 
 The runner then delivers each intent to the audit chain with `RecordOnce` and acknowledges it. If the
 audit write fails or the worker stops first, the intent stays pending with its counts. The runner
