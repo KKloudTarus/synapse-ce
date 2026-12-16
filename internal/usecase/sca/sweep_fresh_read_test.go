@@ -28,7 +28,7 @@ func (s *sweepRaceJobStore) ListStaleRunning(ctx context.Context, olderThan time
 		done := candidate.Job
 		finished := done.StartedAt.Add(time.Minute)
 		done.Status, done.Stage, done.Progress, done.FinishedAt = ports.ScanSucceeded, "done", 100, &finished
-		if err := s.fakeJobStore.Save(ctx, done); err != nil {
+		if err := s.Save(ctx, done); err != nil {
 			return nil, err
 		}
 	}
