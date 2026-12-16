@@ -35,7 +35,7 @@ function AuditHistory() {
       cell: (e) => <span className={cn(e.action.endsWith('.denied') ? 'text-critical' : 'text-primary')}>{e.action}</span>,
     },
     { header: 'Target', className: 'w-48 shrink-0 truncate font-mono text-xs text-tertiary', cell: (e) => e.target || '–' },
-    { header: 'Details', className: 'flex-1 truncate text-xs text-quaternary', cell: (e) => metaSummary(e.metadata) },
+    { header: 'Details', className: 'flex-1 truncate text-xs text-tertiary', cell: (e) => metaSummary(e.metadata) },
   ]
 
   return (
@@ -53,8 +53,15 @@ function AuditHistory() {
         <EmptyState icon={File01} title="No audit entries yet" hint="Actions appear here as they happen." />
       )}
       {entries && entries.length > 0 && (
-        <Card bodyClass="p-0">
-          <VirtualTable ariaLabel="Audit history" columns={columns} items={entries} rowKey={(_, i) => String(i)} />
+        <Card bodyClass="@container px-0 py-3">
+          <p className="px-4 pb-3 text-xs text-secondary @5xl:hidden">Scroll horizontally to see all five columns.</p>
+          <VirtualTable
+            ariaLabel="Audit history"
+            tableMinWidthClass="min-w-5xl"
+            columns={columns}
+            items={entries}
+            rowKey={(_, i) => String(i)}
+          />
         </Card>
       )}
     </div>

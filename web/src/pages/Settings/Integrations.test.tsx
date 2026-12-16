@@ -612,8 +612,8 @@ describe('Integrations settings', () => {
   })
 
   it.each([
-    ['azure-boards', 'dev.azure.com/organization/project'],
-    ['azure-pipelines', 'dev.azure.com/organization/project'],
+    ['azure-boards', 'dev.azure.com/org/ui'],
+    ['azure-pipelines', 'dev.azure.com/org/ui'],
     ['bitbucket', 'bitbucket.org'],
     ['confluence-cloud', 'example.atlassian.net'],
     ['confluence-dc', 'confluence.example.com'],

@@ -27,7 +27,13 @@ export function Team() {
   const { data: users, loading, error, forbidden, refetch } = useUserList()
 
   if (forbidden) {
-    return <EmptyState icon={ShieldTick} title="Admin only" hint="Ask an admin to add you to the team or grant the admin role." />
+    return (
+      <EmptyState
+        icon={ShieldTick}
+        title="Admin only"
+        hint="Only tenant administrators can view the member list or change roles. Contact your tenant administrator to request a change."
+      />
+    )
   }
 
   if (enterprise) return <EnterpriseTeam />

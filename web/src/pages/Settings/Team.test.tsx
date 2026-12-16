@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { User } from '../../lib/types'
 import { ToastProvider } from '../../components/synapse/Toast'
 import { Team } from './Team'
@@ -55,6 +55,14 @@ describe('Team administration', () => {
     expect(await screen.findByText(/Bob added as Integration admin/)).toBeInTheDocument()
     expect(api.createUser).toHaveBeenCalledWith('Bob', 'integration_admin')
     expect(screen.queryByText(/integration_admin/)).not.toBeInTheDocument()
+  })
+
+  it('directs members to their tenant administrator when the member list is restricted', async () => {
+    vi.mocked(api.listUsers).mockRejectedValueOnce(new ApiError(403, 'forbidden'))
+    renderTeam()
+    expect(await screen.findByText('Admin only')).toBeVisible()
+    expect(screen.getByText(/Only tenant administrators can view the member list or change roles/))
+      .toHaveTextContent('Contact your tenant administrator to request a change.')
   })
 
   it('recovers from a roster failure before offering member changes', async () => {

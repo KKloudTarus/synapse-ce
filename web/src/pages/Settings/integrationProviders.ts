@@ -21,8 +21,8 @@ export function operationLabel(type: IntegrationOperation['type']) {
 }
 
 const endpointExamples: Record<string, string> = {
-  'azure-boards': 'https://dev.azure.com/organization/project',
-  'azure-pipelines': 'https://dev.azure.com/organization/project',
+  'azure-boards': 'https://dev.azure.com/org/ui',
+  'azure-pipelines': 'https://dev.azure.com/org/ui',
   bitbucket: 'https://bitbucket.org',
   'confluence-cloud': 'https://example.atlassian.net',
   'confluence-dc': 'https://confluence.example.com',
