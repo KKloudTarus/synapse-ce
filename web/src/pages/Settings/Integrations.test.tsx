@@ -589,6 +589,7 @@ describe('Integrations settings', () => {
     render(<MemoryRouter initialEntries={['/settings/integrations/ci?group=' + group]}><Integrations /></MemoryRouter>)
     expect(await screen.findByRole('button', { name: new RegExp(item.name) })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByText('Reports')).not.toBeInTheDocument()
+    expect(await screen.findByText('No operations have run yet.')).toBeVisible()
     expect(api.getIntegration).toHaveBeenCalledWith(item.id)
     if (group === 'ticketing') {
       expect(screen.queryByText('Project bindings')).not.toBeInTheDocument()

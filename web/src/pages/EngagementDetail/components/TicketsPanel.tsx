@@ -105,7 +105,7 @@ export function TicketsPanel({ findingId, findingTitle, ...scope }: TicketFindin
           <div className="min-w-0 space-y-2">
             <label htmlFor={`ticket-link-${findingId}`} className="block text-sm font-medium text-secondary">Add an existing ticket link</label>
             <div className="flex gap-2">
-              <Input id={`ticket-link-${findingId}`} type="url" className="min-w-0" value={url} disabled={!allowed || busy} placeholder="https://jira.example/browse/SEC-123" onChange={(event) => setURL(event.target.value)} />
+              <Input id={`ticket-link-${findingId}`} type="url" className="min-w-0" value={url} disabled={!allowed || busy} placeholder="Ticket URL" onChange={(event) => setURL(event.target.value)} />
               <Button className="shrink-0 whitespace-nowrap" variant="secondary" disabled={!allowed || busy || !url.trim()} onClick={() => void addLink()}><Link01 className="size-4" /> Link</Button>
             </div>
             <Links links={data.links} busy={busy} canEdit={allowed} onUnlink={unlink} />

@@ -484,7 +484,7 @@ describe('IntegrationsHub', () => {
       expect(card.getByText('Healthy')).toBeInTheDocument()
       const test = card.getByRole('button', { name: 'Test Security Slack' })
       expect(test).toBeDisabled()
-      expect(card.getByText(/readiness is unconfirmed/)).toBeVisible()
+      expect(card.getByText(/Notification delivery .*readiness is unconfirmed/)).toBeVisible()
       expect(test).toHaveAccessibleDescription(/readiness is unconfirmed/)
       fireEvent.click(test)
       expect(api.testNotificationChannel).not.toHaveBeenCalled()

@@ -92,11 +92,12 @@ export function disabledChannelTypeReason(type: string, types: string[] | null):
 export function capabilityHint(capability: Capability): string {
   if (capability.enabled && capability.readiness) {
     const { state, reason, observedAgeSeconds: age } = capability.readiness
+    const name = capability.key === 'notifications' ? 'Notification delivery' : capability.name
     const status = state === 'available' ? 'is available'
       : state === 'unavailable' ? 'is switched on but not available'
         : 'is switched on, but its readiness is unconfirmed'
     const observed = age == null ? '' : ` Observed ${age} second${age === 1 ? '' : 's'} before this catalog was read.`
-    return `${capability.name} ${status}.${reason ? ` ${reason}` : ''}${observed}`
+    return `${name} ${status}.${reason ? ` ${reason}` : ''}${observed}`
   }
   if (capability.key === 'docpublish' && !capability.planned && !capability.switch) {
     return 'This deployment needs durable PostgreSQL persistence before documentation publishing is available.'
