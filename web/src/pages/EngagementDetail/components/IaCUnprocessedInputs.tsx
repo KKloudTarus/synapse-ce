@@ -37,7 +37,9 @@ const IAC_KIND_TOTAL = new Map<string, string>([
  * Reports whether the iac engine counts on screen are the exact totals behind the named inputs. That holds only
  * when the result has one iac outcome and every kind on the list has its own positive whole-number counter that
  * is at least the number of inputs of that kind the list names. A kind with no counter, an unknown kind, or a
- * counter smaller than its named inputs keeps the lower bound.
+ * counter smaller than its named inputs keeps the lower bound. A reported counter for a kind the list does not
+ * name must also be a non-negative whole number: a malformed counter means the totals on screen cannot be
+ * exact, the same rule the CLI applies.
  */
 export function iacExactCountsShown(outcomes: EngineOutcome[], inputs: IaCUnprocessedInput[]): boolean {
   const iac = outcomes.filter((outcome) => outcome.engine === 'iac')
@@ -49,6 +51,12 @@ export function iacExactCountsShown(outcomes: EngineOutcome[], inputs: IaCUnproc
     if (!measure) return false
     const total = iac[0].counts?.[measure]
     if (typeof total !== 'number' || !Number.isInteger(total) || total <= 0 || total < count) return false
+  }
+  for (const [kind, measure] of IAC_KIND_TOTAL) {
+    if (named.has(kind)) continue
+    const total = iac[0].counts?.[measure]
+    if (total === undefined) continue
+    if (typeof total !== 'number' || !Number.isInteger(total) || total < 0) return false
   }
   return true
 }
