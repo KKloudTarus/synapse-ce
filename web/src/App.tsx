@@ -232,7 +232,7 @@ function Shell() {
   const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
   return (
-    <div className="h-screen overflow-hidden bg-primary md:grid md:grid-cols-[auto_1fr]">
+    <div className="relative grid h-dvh grid-cols-1 grid-rows-1 overflow-hidden bg-primary md:grid-cols-[auto_minmax(0,1fr)]">
       <VulnerabilityExposureNotifier />
       <a
         href="#main-content"
@@ -252,7 +252,7 @@ function Shell() {
       <MobileSidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
       <div className="flex min-h-0 min-w-0 flex-col bg-primary md:pt-4">
         {/* Mobile hamburger only */}
-        <div className="flex h-14 shrink-0 items-center justify-between px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between px-4 md:justify-end">
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
@@ -266,7 +266,7 @@ function Shell() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 overflow-auto bg-secondary p-4 sm:p-6 xl:p-8 outline-none md:rounded-tl-[40px] md:border-t md:border-l md:border-secondary md:shadow-md"
+          className="relative min-h-0 flex-1 overflow-auto overscroll-y-contain bg-secondary p-4 sm:p-6 xl:p-8 outline-none md:rounded-tl-[40px] md:border-t md:border-l md:border-secondary md:shadow-md"
         >
           {error && <div role="alert" className="mb-6 space-y-2 rounded-lg border border-error-primary bg-error-primary p-4 text-sm text-error-primary">
             <p>{error}</p>

@@ -32,7 +32,7 @@ export function Audit() {
       )}
       {entries && entries.length > 0 && (
         <Card bodyClass="p-0">
-          <VirtualTable columns={columns} items={entries} rowKey={(_, i) => String(i)} />
+          <VirtualTable ariaLabel="Audit history" columns={columns} items={entries} rowKey={(_, i) => String(i)} />
         </Card>
       )}
     </div>

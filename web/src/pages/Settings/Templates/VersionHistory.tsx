@@ -268,6 +268,7 @@ function RollbackSummary({
 function FieldDiffView({ diff, from, to }: { diff: FieldDiff; from: number; to: number }) {
   const label = FIELD_LABEL[diff.field] ?? diff.field
   const viewing = from === to
+  const caption = viewing ? `${label} in v${to}` : `${label}: changes from v${from} to v${to}`
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -285,9 +286,14 @@ function FieldDiffView({ diff, from, to }: { diff: FieldDiff; from: number; to: 
           The same {diff.rows.length === 1 ? 'line' : `${diff.rows.length} lines`} in v{from} and v{to}.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-secondary">
-          <table className="w-full min-w-[36rem] table-fixed border-collapse font-mono text-xs">
-            <caption className="sr-only">{viewing ? `${label} in v${to}` : `${label}: changes from v${from} to v${to}`}</caption>
+        <div
+          role="region"
+          aria-label={caption}
+          tabIndex={0}
+          className="overflow-x-auto rounded-lg border border-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+          <table className={`w-full table-fixed border-collapse font-mono text-xs ${viewing ? '' : 'min-w-[36rem]'}`}>
+            <caption className="sr-only">{caption}</caption>
             <thead className="bg-secondary text-left text-[11px] font-semibold text-tertiary">
               <tr>
                 <th scope="col" className="px-3 py-1.5">

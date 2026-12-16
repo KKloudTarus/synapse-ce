@@ -441,12 +441,14 @@ function Editor({ id }: { id: string | undefined }) {
                 </Field>
               </div>
             ) : (
-              <dl className="grid gap-4 text-sm sm:grid-cols-3">
-                <KeyFact label="Event" value={eventLabel(catalog ?? [], eventType)} />
-                <KeyFact label="Channel family" value={FAMILY_LABEL[family]} info={FAMILY_INFO[family]} />
-                <KeyFact label="Language" value={LOCALE_LABEL[locale] ?? locale} />
-                <p className="text-xs text-tertiary sm:col-span-3">The event, family and language are fixed after creation.</p>
-              </dl>
+              <div className="space-y-2">
+                <dl className="grid gap-4 text-sm sm:grid-cols-3">
+                  <KeyFact label="Event" value={eventLabel(catalog ?? [], eventType)} />
+                  <KeyFact label="Channel family" value={FAMILY_LABEL[family]} info={FAMILY_INFO[family]} />
+                  <KeyFact label="Language" value={LOCALE_LABEL[locale] ?? locale} />
+                </dl>
+                <p className="text-xs text-tertiary">The event, family and language are fixed after creation.</p>
+              </div>
             )}
             {catalogError && <p className="text-sm text-warning-primary">Could not load the event catalog: {catalogError}</p>}
 
@@ -540,7 +542,7 @@ function KeyFact({ label, value, info }: { label: string; value: string; info?: 
         {label}
         {info && <InfoNote label={`About ${label.toLowerCase()}`}>{info}</InfoNote>}
       </dt>
-      <dd className="mt-1 text-primary">{value}</dd>
+      <dd className="mt-1 text-primary wrap-anywhere">{value}</dd>
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Finding } from '../../lib/types'
@@ -59,6 +60,28 @@ describe('FindingsTab', () => {
   // jsdom does not implement scrollIntoView, which the deep-link effect calls.
   beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('selects tickets from the full label and with Space without opening either row', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <FindingsTab findings={[finding('a'), finding('b')]} scan={null} engagementId="eng-1"
+          filter="all" setFilter={() => {}} focusedFindingId="" onUpdated={() => {}} onReload={() => {}} />
+      </MemoryRouter>,
+    )
+    const first = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select Finding a for ticket' })
+    const second = screen.getByRole('checkbox', { name: 'Select Finding b for ticket' })
+    expect(first.labels).toHaveLength(1)
+    await user.click(first.labels![0])
+    second.focus()
+    await user.keyboard(' ')
+    expect(screen.getByRole('button', { name: 'Create tickets (2)' })).toBeEnabled()
+    await user.click(first)
+    expect(screen.getByRole('button', { name: 'Create tickets (1)' })).toBeEnabled()
+    for (const button of screen.getAllByRole('button', { name: /Toggle details for Finding/ })) {
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+    }
   })
 
   // Regression: the deep-link effect had the derived `rows` array in its deps and

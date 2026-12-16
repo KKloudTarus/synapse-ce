@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
+import type { InboxPreference } from '../../lib/api'
 import { InboxPage } from './InboxPage'
 
 // The page is driven through the real API client here, so these tests pin the HTTP contract the
@@ -67,6 +68,35 @@ afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
 describe('InboxPage over the real client', () => {
+  it('restores the inherited choice with the saved revision after reopening the inbox', async () => {
+    let current: InboxPreference = {
+      event_type: 'approval.decided', channel: 'in_app', state: 'inherit', revision: 0,
+      available: true, mandatory: false, default: true,
+    }
+    const changes: unknown[] = []
+    server.use(
+      http.get('/api/v1/me/notification-preferences', () => HttpResponse.json({ items: [current] })),
+      http.put('/api/v1/me/notification-preferences', async ({ request }) => {
+        const body = await request.json() as InboxPreference
+        changes.push(body)
+        current = { ...current, state: body.state, revision: current.revision + 1 }
+        return HttpResponse.json(current)
+      }),
+    )
+    const view = render(<MemoryRouter><InboxPage /></MemoryRouter>)
+    fireEvent.change(await screen.findByDisplayValue('Use the default (on)'), { target: { value: 'disabled' } })
+    await screen.findByText('Saved')
+    view.unmount()
+    render(<MemoryRouter><InboxPage /></MemoryRouter>)
+    fireEvent.change(await screen.findByDisplayValue('Disabled'), { target: { value: 'inherit' } })
+    await screen.findByText('Saved')
+    expect(screen.getByDisplayValue('Use the default (on)')).toBeInTheDocument()
+    expect(changes).toEqual([
+      { event_type: 'approval.decided', channel: 'in_app', state: 'disabled', revision: 0 },
+      { event_type: 'approval.decided', channel: 'in_app', state: 'inherit', revision: 1 },
+    ])
+  })
+
   it('lists what the API returned and asks for the documented page size', async () => {
     render(<MemoryRouter><InboxPage /></MemoryRouter>)
     expect(await screen.findByText('Notification destination created')).toBeInTheDocument()

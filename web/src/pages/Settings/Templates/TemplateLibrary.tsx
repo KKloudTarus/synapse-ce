@@ -1,5 +1,5 @@
 import { BellRinging01, Copy01, FileCode02, Plus, RefreshCw01 } from '@untitledui/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { VirtualTable, type Column } from '../../../components/synapse/VirtualTable'
 import { Button, Card, EmptyState, ErrorState, InfoNote, Pill, Select, Spinner } from '../../../components/ui'
@@ -140,7 +140,7 @@ function Library() {
           Message templates decide the wording of notifications. Each template is keyed by event type, channel
           family and language; the active one replaces the built-in default for that key.
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={reload}>
             <RefreshCw01 className="size-4" /> Refresh
           </Button>
@@ -154,12 +154,13 @@ function Library() {
       </div>
 
       <Card
+        bodyClass="max-sm:p-3"
         title={
           <span className="inline-flex items-center gap-1.5">
             Built-in defaults
             <InfoNote label="About built-in defaults">
-              Synapse ships one default per event type, channel family and language. They are read-only; clone one
-              to start a custom template from the exact text in use.
+              Clone a read-only default to start a custom template for that event, channel family and language.
+              On a Clone button, use the up and down arrows to move between rows, or Home and End to jump to the first and last.
             </InfoNote>
           </span>
         }
@@ -216,7 +217,7 @@ function Library() {
           <div className="space-y-6">
             {groups.map((group) => (
               <section key={group.eventType} aria-label={eventLabel(catalog, group.eventType)} className="space-y-3">
-                <h3 className="text-sm font-semibold text-primary">
+                <h3 className="wrap-anywhere text-sm font-semibold text-primary">
                   {eventLabel(catalog, group.eventType)}{' '}
                   {group.eventType !== ANY_EVENT && <span className="font-mono text-xs font-normal text-tertiary">{group.eventType}</span>}
                 </h3>
@@ -246,7 +247,7 @@ function TemplateRow({ template }: { template: NotificationTemplate }) {
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <div className="min-w-0 space-y-1">
-        <Link to={`/settings/templates/${encodeURIComponent(template.id)}`} className="text-sm font-semibold text-brand-secondary hover:underline">
+        <Link to={`/settings/templates/${encodeURIComponent(template.id)}`} className="wrap-anywhere text-sm font-semibold text-brand-secondary hover:underline">
           {template.name}
         </Link>
         <div className="flex flex-wrap items-center gap-2 text-xs text-tertiary">
@@ -274,6 +275,7 @@ function BuiltinList({
   catalog: NotificationEventSpec[]
   onClone: (builtin: BuiltinNotificationTemplate) => void
 }) {
+  const pendingFocus = useRef<BuiltinNotificationTemplate | null>(null)
   if (builtins === undefined) return <Spinner label="Loading built-in defaults…" />
   if (error) return <ErrorState message={`Could not load the built-in defaults: ${error}`} />
   if (builtins.length === 0) {
@@ -285,43 +287,86 @@ function BuiltinList({
       />
     )
   }
-  // One default per event type, channel family and language: 264 rows today, growing with the event
-  // catalogue rather than with anything the reader asked for. VirtualTable keeps the card at a fixed
-  // height and only the visible rows in the DOM (#1704).
+  const rowHeight = 64
+  function moveFocus(event: KeyboardEvent<HTMLButtonElement>, current: BuiltinNotificationTemplate) {
+    if (!builtins || event.altKey || event.ctrlKey || event.metaKey) return
+    let next: number
+    switch (event.key) {
+      case 'Home': next = 0; break
+      case 'End': next = builtins.length - 1; break
+      case 'ArrowUp': next = builtins.indexOf(current) - 1; break
+      case 'ArrowDown': next = builtins.indexOf(current) + 1; break
+      default: return
+    }
+    const table = event.currentTarget.closest('[role="table"]')
+    if (!table || !builtins[next]) return
+    event.preventDefault()
+    pendingFocus.current = null
+    // The header occupies row 1. A distant row receives focus when the virtual window moves.
+    const button = table.querySelector<HTMLButtonElement>(`[aria-rowindex="${next + 2}"] button`)
+    if (button) {
+      button.focus()
+    } else {
+      pendingFocus.current = builtins[next]
+      table.scrollTop = next * rowHeight
+    }
+  }
+
   const columns: Column<BuiltinNotificationTemplate>[] = [
     {
       header: 'Event',
-      className: 'flex-1 min-w-[12rem]',
+      className: 'min-w-0 flex-1',
       cell: (builtin) => (
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium text-primary" title={eventLabel(catalog, builtin.event_type)}>
+          <div className="line-clamp-2 text-sm leading-4 font-medium whitespace-normal wrap-anywhere text-primary @2xl:line-clamp-1" title={eventLabel(catalog, builtin.event_type)}>
             {eventLabel(catalog, builtin.event_type)}
           </div>
-          {builtin.event_type !== ANY_EVENT && <div className="truncate font-mono text-[11px] text-tertiary">{builtin.event_type}</div>}
+          <div className="mt-0.5 text-xs text-secondary @2xl:hidden">
+            {FAMILY_LABEL[builtin.family]} · {LOCALE_LABEL[builtin.locale] ?? builtin.locale}
+          </div>
+          {builtin.event_type !== ANY_EVENT && <div className="hidden truncate font-mono text-[11px] text-tertiary @2xl:block">{builtin.event_type}</div>}
         </div>
       ),
     },
-    { header: 'Family', className: 'w-28 shrink-0 text-secondary', cell: (builtin) => FAMILY_LABEL[builtin.family] },
-    { header: 'Language', className: 'w-28 shrink-0 text-secondary', cell: (builtin) => LOCALE_LABEL[builtin.locale] ?? builtin.locale },
+    { header: 'Family', className: 'hidden w-24 shrink-0 text-secondary @2xl:block', cell: (builtin) => FAMILY_LABEL[builtin.family] },
+    { header: 'Language', className: 'hidden w-32 shrink-0 text-secondary @2xl:block', cell: (builtin) => LOCALE_LABEL[builtin.locale] ?? builtin.locale },
     {
       header: <span className="sr-only">Clone</span>,
-      className: 'w-52 shrink-0 text-right',
+      className: 'shrink-0 text-right @2xl:w-28',
       cell: (builtin) => (
-        <Button variant="secondary" aria-label={`Clone ${builtinLabel(catalog, builtin)}`} onClick={() => onClone(builtin)}>
-          <Copy01 className="size-4" /> Clone to customize
-        </Button>
+        <div
+          className="p-1"
+          ref={(node) => {
+            if (node && pendingFocus.current === builtin) {
+              pendingFocus.current = null
+              node.querySelector('button')?.focus()
+            }
+          }}
+        >
+          <Button
+            variant="secondary"
+            className="min-h-10 @max-2xl:px-2.5"
+            aria-label={`Clone ${builtinLabel(catalog, builtin)}`}
+            aria-keyshortcuts="ArrowUp ArrowDown Home End"
+            onKeyDown={(event) => moveFocus(event, builtin)}
+            onClick={() => onClone(builtin)}
+          >
+            <Copy01 className="hidden size-4 @2xl:block" /> Clone
+          </Button>
+        </div>
       ),
     },
   ]
   return (
-    <div className="rounded-lg border border-secondary">
+    <div className="@container rounded-lg border border-secondary">
       <VirtualTable
         items={builtins}
         columns={columns}
         rowKey={(builtin) => `${builtin.event_type}/${builtin.family}/${builtin.locale}`}
-        rowHeight={60}
-        maxHeightClass="max-h-[60vh]"
-        tableMinWidthClass="min-w-[40rem]"
+        rowHeight={rowHeight}
+        maxHeightClass="max-h-[60dvh] scroll-pt-12"
+        headerClassName="@max-2xl:px-2"
+        rowClassName="@max-2xl:gap-2 @max-2xl:px-2"
       />
     </div>
   )

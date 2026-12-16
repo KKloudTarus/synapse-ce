@@ -176,12 +176,22 @@ describe('template library', () => {
 
   it('clones a built-in into a pre-filled draft', async () => {
     vi.mocked(api.listBuiltinNotificationTemplates).mockResolvedValue([
+      { event_type: 'incident.created', family: 'email', locale: 'en', fields: { subject: 'New incident', body: 'Open console' } },
       { event_type: 'incident.created', family: 'email', locale: 'vi', fields: { subject: 'Sự cố mới', body: 'Mở bảng điều khiển' } },
     ])
     vi.mocked(api.createNotificationTemplate).mockResolvedValue({ ...DETAIL, id: 'tpl-new', family: 'email', locale: 'vi', status: 'draft' })
     renderAt('/settings/templates')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Clone Incident created · Email · Vietnamese' }))
+    const first = await screen.findByRole('button', { name: 'Clone Incident created · Email · English' })
+    const last = screen.getByRole('button', { name: 'Clone Incident created · Email · Vietnamese' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'Home' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(last).toHaveFocus()
+    fireEvent.click(last)
 
     expect(await screen.findByRole('heading', { name: 'New template' })).toBeInTheDocument()
     expect(screen.getByText('Cloned from the built-in default. Save to create your draft.')).toBeInTheDocument()
@@ -204,6 +214,10 @@ describe('template library', () => {
   })
 
   it('renders the built-in catalogue through a windowed table (#1704)', async () => {
+    // Give the virtualizer a viewport in jsdom, which has no layout engine.
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(480)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 480))
     // One default per event type, channel family and language: 33 x 4 x 2 = 264 rows today.
     const builtins: BuiltinNotificationTemplate[] = Array.from({ length: 33 }, (_, event) =>
       (['chat', 'email', 'pager', 'webhook'] as const).flatMap((family) =>
@@ -219,6 +233,16 @@ describe('template library', () => {
     expect(rendered).toBeGreaterThan(0)
     expect(rendered).toBeLessThan(builtins.length)
     expect(within(table).getAllByRole('button', { name: /^Clone / })).toHaveLength(rendered)
+
+    // Jump to an unmounted row. Assigning scrollTop in jsdom emits no scroll event.
+    const first = within(table).getByRole('button', { name: 'Clone event_0.happened · Chat · English' })
+    const last = { name: 'Clone event_32.happened · Webhook · Vietnamese' }
+    expect(within(table).queryByRole('button', last)).not.toBeInTheDocument()
+    first.focus()
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(table.scrollTop).toBeGreaterThan(0)
+    fireEvent.scroll(table)
+    expect(await within(table).findByRole('button', last)).toHaveFocus()
   })
 
   it('shows the permission state and no controls to a user without manage_integrations', async () => {
@@ -238,6 +262,14 @@ describe('template library', () => {
 })
 
 describe('template editor', () => {
+  it('keeps the key explanation outside the list of terms and definitions', async () => {
+    renderAt('/settings/templates/tpl-1')
+    const explanation = await screen.findByText('The event, family and language are fixed after creation.')
+    expect(explanation.closest('dl')).toBeNull()
+    expect(screen.getAllByRole('term')).toHaveLength(3)
+    expect(screen.getAllByRole('definition')).toHaveLength(3)
+  })
+
   it('creates a draft with the key and the family fields', async () => {
     vi.mocked(api.createNotificationTemplate).mockResolvedValue({ ...DETAIL, id: 'tpl-new', status: 'draft' })
     renderAt('/settings/templates/new')
@@ -410,6 +442,11 @@ describe('template version history (#1375)', () => {
     renderAt('/settings/templates/tpl-1')
 
     const title = await screen.findByRole('table', { name: 'Title: changes from v1 to v3' })
+    const region = screen.getByRole('region', { name: 'Title: changes from v1 to v3' })
+    expect(region).toContainElement(title)
+    expect(region).toHaveAttribute('tabindex', '0')
+    region.focus()
+    expect(region).toHaveFocus()
     expect(within(title).getByText('Old title')).toBeInTheDocument()
     expect(within(title).getByText('Incident')).toBeInTheDocument()
     expect(within(title).getByText('Removed:')).toBeInTheDocument()

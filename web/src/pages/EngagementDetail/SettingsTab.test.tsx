@@ -4,12 +4,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { api, ApiError } from '../../lib/api'
 import { ToastProvider } from '../../components/synapse/Toast'
 import type { Engagement } from '../../lib/types'
-import { ExternalNotificationCard, LifecycleCard, ScopeEditorCard, isTerminalStatus } from './SettingsTab'
+import { AssetAssignmentCard, ExternalNotificationCard, LifecycleCard, ScopeEditorCard, isTerminalStatus } from './SettingsTab'
 
 vi.mock('../../lib/api', () => ({
   api: {
     transitionEngagement: vi.fn(),
     me: vi.fn(),
+    listBusinessAssets: vi.fn().mockResolvedValue({ items: [] }),
     getNotificationEngagementSetting: vi.fn(),
     updateNotificationEngagementSetting: vi.fn(),
     updateScope: vi.fn(),
@@ -40,6 +41,11 @@ function engagement(status: string): Engagement {
     businessAssetId: '',
   }
 }
+
+it('names the asset selector and exposes the unassigned state', async () => {
+  render(<AssetAssignmentCard eng={engagement('active')} onUpdated={vi.fn()} />)
+  expect(await screen.findByRole('combobox', { name: 'Link to a business asset' })).toHaveTextContent('Unassigned')
+})
 
 describe('ScopeEditorCard', () => {
   it('saves and displays an exact process scope target', async () => {

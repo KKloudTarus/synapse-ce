@@ -177,13 +177,15 @@ export function AssetAssignmentCard({ eng, onUpdated }: { eng: Engagement; onUpd
   return (
     <Card title="Asset assignment">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-tertiary">Link to a business asset</span>
+        <label className="text-sm text-tertiary" htmlFor="engagement-asset">Link to a business asset</label>
         <Select
+          id="engagement-asset"
+          placeholder="Unassigned"
           value={eng.businessAssetId || ''}
           onValueChange={assign}
           disabled={saving}
           size="sm"
-          className="w-72"
+          className="w-72 max-w-full"
           options={[
             { value: '', label: 'Unassigned' },
             ...(assets ?? []).map((a) => ({ value: a.id, label: `${a.name} (${a.key})` })),
