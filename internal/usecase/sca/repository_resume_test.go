@@ -413,38 +413,108 @@ func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
 
 // A claimed delivery that cannot read its own job is released without spending an
 // attempt, even at the attempt limit, and the next delivery resumes the sealed run.
+// TestRepositoryScanJobReadFailureKeepsDeliveryRetryable covers both delivery types.
+// An ordinary delivery first reads its job in the runScanJob guard; a deferred one
+// reads it earlier, in admitQueuedScanJob. Either way one transient read error at
+// the attempt limit must leave the delivery queued, and the next delivery resumes.
 func TestRepositoryScanJobReadFailureKeepsDeliveryRetryable(t *testing.T) {
-	f := newRepositoryScanFixture(t)
-	job := f.start(t)
-	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
-		t.Fatalf("interrupted job = %s, want running", got.Status)
-	}
-	f.maxAttempts = 1
-	f.svc.jobs = &flakyJobs{ScanJobStore: f.jobs, fail: 1, err: errTransientJobRead}
+	for _, tc := range []struct {
+		name     string
+		deferred bool
+	}{
+		{name: "ordinary delivery"},
+		{name: "deferred delivery", deferred: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepositoryScanFixture(t)
+			job := f.start(t)
+			if got := f.deliver(t, job.ID, delivery{interrupt: true, deferred: tc.deferred}); got.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s, want running", got.Status)
+			}
+			f.maxAttempts = 1
+			f.svc.jobs = &flakyJobs{ScanJobStore: f.jobs, fail: 1, err: errTransientJobRead}
 
-	if got := f.deliver(t, job.ID, delivery{}); got.Status != ports.ScanRunning {
-		t.Fatalf("job after the failed read = %s (%q), want running", got.Status, got.Error)
-	}
-	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Failed != 0 || stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
-		t.Fatalf("queue after the failed read = %+v, want the delivery queued, not dead-lettered", stats)
-	}
-	if projected := f.observer.projected(); len(projected) != 1 {
-		t.Fatalf("lifecycle projections = %v, want only the interrupted delivery's", projected)
-	}
+			if got := f.deliver(t, job.ID, delivery{deferred: tc.deferred}); got.Status != ports.ScanRunning {
+				t.Fatalf("job after the failed read = %s (%q), want running", got.Status, got.Error)
+			}
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Failed != 0 || stats.Done != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+				t.Fatalf("queue after the failed read = %+v, want the delivery queued, not dead-lettered", stats)
+			}
+			if projected := f.observer.projected(); len(projected) != 1 {
+				t.Fatalf("lifecycle projections = %v, want only the interrupted delivery's", projected)
+			}
 
-	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded || done.Error != "" {
-		t.Fatalf("job after the store recovered = %s (%q), want succeeded", done.Status, done.Error)
+			if done := f.deliver(t, job.ID, delivery{deferred: tc.deferred}); done.Status != ports.ScanSucceeded || done.Error != "" {
+				t.Fatalf("job after the store recovered = %s (%q), want succeeded", done.Status, done.Error)
+			}
+			stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
+				t.Fatalf("queue after resume = %+v, want one done delivery", stats)
+			}
+		})
 	}
-	stats, err = f.queue.Stats(f.ctx, ScanJobKind)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
-		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
+}
+
+// TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures: a claimed deferred
+// delivery whose job read fails is retryable and keeps the cause, while a changed
+// identity or an unknown state stays a validation failure that is not retried.
+func TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures(t *testing.T) {
+	base := ports.ScanJob{ID: "job-1", EngagementID: "assessment", Kind: ports.TargetGit, Target: "https://example.com/fixture/repository.git", Status: ports.ScanRunning, StartedAt: time.Unix(100, 0).UTC()}
+	for _, tc := range []struct {
+		name       string
+		target     string // the delivery's target; empty keeps the stored one
+		state      ports.ScanStatus
+		readFails  bool
+		retryable  bool
+		validation bool
+	}{
+		{name: "transient read", readFails: true, retryable: true},
+		{name: "changed identity", target: "https://example.com/other.git", validation: true},
+		{name: "unknown state", state: ports.ScanStatus("paused"), validation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := ports.WithQueueClaim(shared.WithTenant(t.Context(), "tenant"), "queue-1", 3)
+			jobs := memory.NewScanJobStore()
+			if err := jobs.CreateRunning(ctx, base); err != nil {
+				t.Fatal(err)
+			}
+			if tc.state != "" {
+				stored := base
+				stored.Status = tc.state
+				if err := jobs.Save(ctx, stored); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delivered := base
+			if tc.target != "" {
+				delivered.Target = tc.target
+			}
+			payload := scaJobPayload{EngagementID: base.EngagementID, Req: ports.AcquireRequest{Kind: ports.TargetGit, Value: delivered.Target}, Job: delivered, DeferredAdmission: true}
+			var store ports.ScanJobStore = jobs
+			if tc.readFails {
+				store = &flakyJobs{ScanJobStore: jobs, fail: 1, err: errTransientJobRead}
+			}
+			terminal, err := (&Service{jobs: store}).admitQueuedScanJob(ctx, payload)
+			if terminal || err == nil {
+				t.Fatalf("admit = %t, %v; want an error", terminal, err)
+			}
+			if got := errors.Is(err, ports.ErrRetryable); got != tc.retryable {
+				t.Fatalf("admit = %v; retryable %t, want %t", err, got, tc.retryable)
+			}
+			if got := errors.Is(err, shared.ErrValidation); got != tc.validation {
+				t.Fatalf("admit = %v; validation %t, want %t", err, got, tc.validation)
+			}
+			if tc.readFails && !errors.Is(err, errTransientJobRead) {
+				t.Fatalf("admit = %v; want the storage error kept", err)
+			}
+		})
 	}
 }
 

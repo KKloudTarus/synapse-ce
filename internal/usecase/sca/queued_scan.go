@@ -20,8 +20,12 @@ func (s *Service) StartQueuedScanWithOptions(ctx context.Context, actor string, 
 }
 
 // admitQueuedScanJob returns true for an already terminal scan. Contention is
-// retryable without consuming queue delivery attempts; database errors remain
-// ordinary failures. The existing unique running-scan index is the arbiter.
+// retryable without consuming queue delivery attempts. A claimed delivery that
+// cannot read its job is released the same way, keeping the storage error next to
+// ErrRetryable, so a transient read cannot spend the last attempt and dead-letter a
+// scan that is still running. Identity and state mismatches stay validation
+// failures, and a failed admission write stays an ordinary failure. The existing
+// unique running-scan index is the arbiter.
 func (s *Service) admitQueuedScanJob(ctx context.Context, p scaJobPayload) (bool, error) {
 	if s.jobs == nil || !validQueuedScanIdentity(p) {
 		return false, fmt.Errorf("%w: invalid queued scan identity", shared.ErrValidation)
@@ -37,6 +41,9 @@ func (s *Service) admitQueuedScanJob(ctx context.Context, p scaJobPayload) (bool
 		return stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed, nil
 	}
 	if !errors.Is(err, shared.ErrNotFound) {
+		if _, claimed := ports.QueueClaimFrom(ctx); claimed {
+			return false, fmt.Errorf("load queued scan %s: %w: %w", p.Job.ID, err, ports.ErrRetryable)
+		}
 		return false, fmt.Errorf("load queued scan: %w", err)
 	}
 	if err := s.jobs.CreateRunning(ctx, p.Job); err != nil {

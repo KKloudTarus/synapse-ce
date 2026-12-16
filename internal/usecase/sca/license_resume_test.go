@@ -182,6 +182,7 @@ type delivery struct {
 	interrupt bool // cancel inside the lifecycle projection, after the native seal
 	stale     bool // run under a superseded fence, as a worker that lost its claim
 	legacy    bool // drop the admitted inventory generation, as a payload from an older binary
+	deferred  bool // set DeferredAdmission, as a queued webhook scan admitted by the worker
 }
 
 // deliver runs the planned deliveries through the durable worker and stops once the
@@ -210,19 +211,24 @@ func (f importedLicenseFixture) deliver(t *testing.T, jobID string, plan ...deli
 			f.observer.mu.Unlock()
 		}
 		payload := queued.Payload
-		if step.legacy {
+		if step.legacy || step.deferred {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(payload, &fields); err != nil {
 				t.Errorf("decode payload: %v", err)
 				return err
 			}
-			delete(fields, "inventory_admission")
-			stripped, err := json.Marshal(fields)
+			if step.legacy {
+				delete(fields, "inventory_admission")
+			}
+			if step.deferred {
+				fields["deferred_admission"] = json.RawMessage("true")
+			}
+			rewritten, err := json.Marshal(fields)
 			if err != nil {
 				t.Errorf("encode payload: %v", err)
 				return err
 			}
-			payload = stripped
+			payload = rewritten
 		}
 		if step.stale {
 			runCtx, _ = ports.WithQueueClaim(runCtx, queued.ID, queued.Fence-1)

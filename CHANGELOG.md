@@ -55,6 +55,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
   hook already failed stays failed with its reason, even after a newer scan started for the same
   assessment. A claimed delivery that cannot read its job is released without spending an attempt.
+  That includes a deferred webhook delivery, which reads its job earlier, during worker admission;
+  a changed identity or an unknown stored state still fails the delivery as invalid.
 
 - **An imported license scan resumes after an interruption that followed its native seal (#1981).**
   A worker interrupted after the native scan run was sealed left the job running. The redelivery
