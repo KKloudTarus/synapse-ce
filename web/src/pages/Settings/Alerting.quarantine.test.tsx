@@ -17,7 +17,7 @@ describe('quarantined notification sources', () => {
         failed_reason: 'event_data_too_large',
       }],
     })
-    render(<QuarantinedSources event="all" from="" to="" />)
+    render(<QuarantinedSources eventTypes={[]} />)
     expect(await screen.findByText('scan.completed')).toBeInTheDocument()
     expect(screen.getByText('scan_job: scan-1')).toBeInTheDocument()
     expect(screen.getByText('Event data exceeds 16 KiB')).toBeInTheDocument()

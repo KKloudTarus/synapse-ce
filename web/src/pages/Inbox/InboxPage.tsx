@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronDown } from '@untitledui/icons'
+import { inboxEvents } from '../../components/layout/NotificationBell'
 import { useFetch } from '../../hooks/useFetch'
 import { api, type InboxItem, type InboxPreference } from '../../lib/api'
 
@@ -137,79 +138,126 @@ export function InboxPage() {
   const [items, setItems] = useState<InboxItem[] | null>(null)
   const [next, setNext] = useState<string>()
   const [unreadOnly, setUnreadOnly] = useState(false)
+  const [unreadCount, setUnreadCount] = useState<number | null>(null)
+  const [marking, setMarking] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState<{ message: string; cursor?: string }>()
   const [loading, setLoading] = useState(false)
   const generation = useRef(0)
 
-  const load = useCallback(async (cursor?: string, unread = unreadOnly) => {
+  const load = useCallback(async (cursor?: string) => {
     const current = ++generation.current
     setLoading(true)
+    setLoadError(undefined)
     setError('')
     try {
-      const page = await api.inboxPage(cursor, unread)
+      const page = await api.inboxPage(cursor, unreadOnly)
       if (current !== generation.current) return
       setItems((existing) => cursor ? [...(existing ?? []), ...(page.items ?? [])] : (page.items ?? []))
       setNext(page.next)
     } catch (err) {
       if (current !== generation.current) return
-      if (!cursor) setItems([])
-      setError(err instanceof Error ? err.message : 'Could not load notifications')
+      setLoadError({ message: err instanceof Error ? err.message : 'Could not load notifications', cursor })
     } finally {
       if (current === generation.current) setLoading(false)
     }
   }, [unreadOnly])
 
-  useEffect(() => { void load(undefined, unreadOnly) }, [load, unreadOnly])
+  useEffect(() => {
+    setItems(null)
+    setNext(undefined)
+    void load()
+    return () => { generation.current++ }
+  }, [load])
+
+  const onCount = useEffectEvent((event: Event) => {
+    const count = (event as CustomEvent<number>).detail
+    setUnreadCount(count)
+    if (!items || loading || marking || loadError || unreadCount === count) return
+    const visible = items.filter(row => !row.read_at).length
+    // A partial page cannot explain the first count. Later changes include new arrivals.
+    if (unreadCount !== null || count < visible || (!next && count > visible)) void load()
+  })
+  useEffect(() => {
+    inboxEvents.addEventListener('count', onCount)
+    inboxEvents.dispatchEvent(new Event('refresh'))
+    return () => inboxEvents.removeEventListener('count', onCount)
+  }, [])
 
   async function readOne(item: InboxItem) {
+    if (item.read_at || marking) return
+    setMarking(true)
     setError('')
     try {
       await api.markInboxRead(item.id)
-      setItems((current) => current?.map((row) => row.id === item.id ? { ...row, read_at: row.read_at ?? new Date().toISOString() } : row) ?? [])
+      setItems(current => current && (unreadOnly
+        ? current.filter(row => row.id !== item.id)
+        : current.map(row => row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row)))
+      setUnreadCount(null)
+      inboxEvents.dispatchEvent(new Event('refresh'))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark the notification read')
+    } finally {
+      setMarking(false)
     }
   }
 
   async function readAll() {
+    setMarking(true)
     setError('')
     try {
       await api.markInboxAllRead()
+      setUnreadCount(0)
+      inboxEvents.dispatchEvent(new Event('refresh'))
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark notifications read')
+    } finally {
+      setMarking(false)
     }
   }
 
+  const hasUnread = unreadCount === null ? items?.some(row => !row.read_at) : unreadCount > 0
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-primary">Notifications</h1>
-          <p className="mt-1 text-sm text-secondary">Messages addressed to you. Other people in this tenant cannot open this list.</p>
-        </div>
-        <button type="button" onClick={() => void readAll()} className="rounded-lg border border-secondary px-3 py-2 text-sm text-primary">Mark all read</button>
+    <div className="mx-auto max-w-3xl space-y-4 wrap-anywhere">
+      <header>
+        <h1 className="text-2xl font-semibold text-primary">Notifications</h1>
+        <p className="mt-1 text-sm text-secondary">Only you can open these messages.</p>
       </header>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <label className="flex min-h-11 items-center gap-2 text-secondary">
+          <input type="checkbox" className="size-4" checked={unreadOnly} disabled={marking} onChange={(event) => setUnreadOnly(event.target.checked)} />
+          Unread only
+        </label>
+        <button type="button" disabled={loading || marking || !items || !hasUnread} onClick={() => void readAll()} className="min-h-11 rounded-lg border border-secondary px-3 text-primary disabled:cursor-not-allowed disabled:text-tertiary">Mark all read</button>
+      </div>
       {error && <p role="alert" className="rounded-lg border border-error-primary p-3 text-sm text-error-primary">{error}</p>}
-      <label className="flex items-center gap-2 text-sm text-secondary">
-        <input type="checkbox" checked={unreadOnly} onChange={(event) => setUnreadOnly(event.target.checked)} />
-        Unread only
-      </label>
-      {items === null || (loading && items.length === 0) ? <p role="status" className="text-secondary">Loading notifications…</p> : items.length === 0 ? <p className="rounded-lg border border-secondary p-4 text-secondary">No notifications.</p> : (
+      {loadError && <div className="flex flex-wrap items-center gap-x-3 rounded-lg border border-error-primary px-3 text-sm">
+        <p role="alert" className="text-error-primary">{loadError.message}</p>
+        <button type="button" className="min-h-11 text-brand-primary underline" onClick={() => void load(loadError.cursor)}>Retry</button>
+      </div>}
+      {loading && <p role="status" className="text-secondary">Loading notifications…</p>}
+      {items && items.length === 0 && !loading && !loadError && !next && (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-lg border border-secondary px-4 py-2 text-sm text-secondary">
+          <p>{unreadOnly ? 'No unread notifications.' : 'No notifications.'}</p>
+          {unreadOnly && <button type="button" className="min-h-11 text-brand-primary underline" onClick={() => setUnreadOnly(false)}>Show all notifications</button>}
+        </div>
+      )}
+      {items && items.length > 0 && (
         <ul className="divide-y divide-secondary rounded-xl border border-secondary bg-primary">
           {items.map((item) => (
             <li key={item.id} className="space-y-1 px-4 py-3">
               <p className="font-medium text-primary">{item.title}</p>
               <p className="text-sm text-secondary">{item.summary}</p>
-              <div className="flex flex-wrap gap-3 text-sm">
-                {safePath(item.link_path) ? <Link className="text-brand-primary underline" to={item.link_path} onClick={() => void readOne(item)}>Open</Link> : <span className="text-tertiary">No linked page</span>}
-                {!item.read_at && <button type="button" className="text-primary underline" onClick={() => void readOne(item)}>Mark read</button>}
+              <div className="flex flex-wrap items-center gap-x-4 text-sm">
+                {safePath(item.link_path) ? <Link className="inline-flex min-h-11 items-center text-brand-primary underline" to={item.link_path} onClick={() => void readOne(item)}>Open</Link> : <span className="text-tertiary">No linked page</span>}
+                {!item.read_at && <button type="button" disabled={marking || loading} className="min-h-11 text-primary underline disabled:opacity-50" onClick={() => void readOne(item)}>Mark read</button>}
               </div>
             </li>
           ))}
         </ul>
       )}
-      {next && <button type="button" disabled={loading} onClick={() => void load(next)} className="text-sm text-brand-primary underline disabled:opacity-50">Load more</button>}
+      {next && !loadError && <button type="button" disabled={loading || marking} onClick={() => void load(next)} className="min-h-11 text-sm text-brand-primary underline disabled:opacity-50">Load more</button>}
       <DeliveryPreferences />
     </div>
   )

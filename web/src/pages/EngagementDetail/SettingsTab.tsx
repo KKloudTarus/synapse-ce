@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../../components/synapse/ConfirmDialog'
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
 import { api, ApiError } from '../../lib/api'
-import type { EngagementExternalNotifications } from '../../lib/api'
+import type { EngagementExternalNotifications, NotificationEngagementSetting } from '../../lib/api'
 import { kindLabel } from '../../lib/format'
 import { EDIT_SCOPE_KINDS, PROCESS_SCOPE_HINT } from '../../lib/scopeTargets'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
@@ -43,44 +43,38 @@ function externalNotificationRank(value: EngagementExternalNotifications): numbe
 
 /** Controls how much information about this engagement may leave through notification channels. */
 export function ExternalNotificationCard({ eng }: { eng: Engagement }) {
-  const { data: me, loading: permissionsLoading } = useFetch(
-    () => api.me().catch(() => null),
-    { deps: [] },
-  )
+  const permissions = useFetch(() => api.me())
+  const me = permissions.data
   const canManage = canManageIntegrations(me?.role)
   const canAdmin = isAdminRole(me?.role)
-  const [refresh, setRefresh] = useState(0)
-  const { data: setting, loading, error, refetch } = useFetch(
+  const { data, loading, error, refetch } = useFetch(
     () => api.getNotificationEngagementSetting(eng.id),
-    { enabled: canManage, deps: [eng.id, refresh] },
+    { enabled: canManage, deps: [eng.id] },
   )
-  const [selection, setSelection] = useState<EngagementExternalNotifications>('inherit')
+  const [saved, setSaved] = useState<NotificationEngagementSetting | null>(null)
+  const setting = saved ?? data
+  const [draft, setDraft] = useState<EngagementExternalNotifications>()
+  const selection = draft ?? setting?.external_notifications ?? 'inherit'
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [hasConflict, setHasConflict] = useState(false)
-
-  useEffect(() => {
-    if (!setting) return
-    setSelection(setting.external_notifications)
-    if (!hasConflict) setSaveError(null)
-  }, [setting, hasConflict])
 
   async function save() {
     if (!setting || saving) return
     setSaving(true)
     setSaveError(null)
-    setHasConflict(false)
     try {
-      await api.updateNotificationEngagementSetting(eng.id, {
+      const updated = await api.updateNotificationEngagementSetting(eng.id, {
         external_notifications: selection,
         revision: setting.revision,
       })
-      setRefresh((current) => current + 1)
+      setSaved(updated)
+      setDraft(undefined)
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setHasConflict(true)
-        setSaveError('This setting changed elsewhere. It has been reloaded; review it before saving again.')
-        setRefresh((current) => current + 1)
+        setDraft(undefined)
+        setSaved(null)
+        setSaveError('This setting changed elsewhere. Review the latest limit before saving again.')
+        refetch()
       } else {
         setSaveError(e instanceof Error ? e.message : 'Could not save external notification setting')
       }
@@ -91,8 +85,13 @@ export function ExternalNotificationCard({ eng }: { eng: Engagement }) {
 
   return (
     <Card title="External notifications">
-      {permissionsLoading ? (
+      {permissions.loading ? (
         <Spinner label="Loading notification permissions…" />
+      ) : permissions.error ? (
+        <div className="space-y-3">
+          <ErrorState message={permissions.error} />
+          <Button variant="secondary" onClick={permissions.refetch}>Retry</Button>
+        </div>
       ) : !canManage ? (
         <p className="text-sm text-tertiary">
           Tenant administrators and integration administrators can view and manage external
@@ -108,41 +107,49 @@ export function ExternalNotificationCard({ eng }: { eng: Engagement }) {
           </Button>
         </div>
       ) : setting ? (
-        <div className="grid grid-cols-1 items-end gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
-          <Field
-            label="External notification limit"
-            htmlFor="engagement-external-notifications"
-            hint={
-              selection === 'none'
-                ? 'No external channel receives events about this engagement.'
-                : canAdmin
-                  ? 'Raising the limit can disclose more event data to an external destination.'
-                  : 'You can lower this limit. Raising it requires a tenant administrator.'
-            }
-          >
-            <Select
-              id="engagement-external-notifications"
-              ariaDescribedBy="engagement-external-notifications-hint"
-              value={selection}
-              onValueChange={(value) =>
-                setSelection(value as EngagementExternalNotifications)
+        <div className="@container max-w-2xl space-y-2">
+          <div className="grid grid-cols-1 items-end gap-4 @2xl:grid-cols-[minmax(0,24rem)_auto] @2xl:justify-start">
+            <Field
+              label="External notification limit"
+              htmlFor="engagement-external-notifications"
+              hint={
+                selection === 'none'
+                  ? 'No external channel receives events about this engagement.'
+                  : canAdmin
+                    ? 'Raising the limit can disclose more event data to an external destination.'
+                    : 'You can lower this limit. Raising it requires a tenant administrator.'
               }
-              options={EXTERNAL_NOTIFICATION_OPTIONS.filter(
-                (option) =>
-                  canAdmin ||
-                  externalNotificationRank(option.value) <=
-                    externalNotificationRank(setting.external_notifications),
-              )}
-            />
-          </Field>
-          <Button
-            loading={saving}
-            disabled={saving || selection === setting.external_notifications}
-            onClick={() => void save()}
-          >
-            Save notification limit
-          </Button>
-          {saveError && <ErrorState message={saveError} />}
+            >
+              <Select
+                id="engagement-external-notifications"
+                className="h-auto min-h-10 py-2 [&>span:first-child]:whitespace-normal"
+                ariaDescribedBy="engagement-external-notifications-hint"
+                value={selection}
+                disabled={saving}
+                onValueChange={(value) => {
+                  setDraft(value as EngagementExternalNotifications)
+                  setSaveError(null)
+                }}
+                options={EXTERNAL_NOTIFICATION_OPTIONS.filter(
+                  (option) =>
+                    canAdmin ||
+                    externalNotificationRank(option.value) <=
+                      externalNotificationRank(setting.external_notifications),
+                )}
+              />
+            </Field>
+            <Button
+              className="min-h-10"
+              loading={saving}
+              disabled={saving || selection === setting.external_notifications}
+              onClick={() => void save()}
+            >
+              Save notification limit
+            </Button>
+          </div>
+          {saveError ? <ErrorState message={saveError} /> : saved && draft === undefined && (
+            <p role="status" className="text-sm text-success-primary">Notification limit saved.</p>
+          )}
         </div>
       ) : null}
     </Card>
@@ -764,7 +771,7 @@ export function RoeEditorCard({ eng, onUpdated }: { eng: Engagement; onUpdated: 
                     'rounded-md px-3 py-1.5 text-sm font-medium capitalize ring-1 ring-inset transition-colors',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40',
                     on
-                      ? 'bg-brand-primary text-brand-secondary ring-brand'
+                      ? 'bg-brand-primary_alt text-primary ring-brand'
                       : 'bg-secondary text-tertiary ring-secondary hover:text-primary',
                   )}
                 >

@@ -40,7 +40,7 @@ describe('personal delivery settings (#1415, #1418)', () => {
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Finding ownership changed by Slack DM' })).not.toBeChecked())
   })
 
-  it('is read-only without manage_integrations and absent without the inbox', async () => {
+  it('is read-only without manage_integrations and explains an unavailable inbox', async () => {
     vi.mocked(api.listPersonalDefaults).mockResolvedValue([{ event_type: 'finding.ownership_changed', channel: 'email', enabled: false, builtin: true, revision: 0 }])
     const { unmount } = render(<PersonalDelivery canManage={false} eventTypes={events} />)
     expect(await screen.findByRole('checkbox', { name: 'Finding ownership changed by Email' })).toBeDisabled()
@@ -49,7 +49,20 @@ describe('personal delivery settings (#1415, #1418)', () => {
     vi.mocked(api.listPersonalDefaults).mockRejectedValue(new ApiError(404, 'not found'))
     render(<PersonalDelivery canManage eventTypes={events} />)
     await waitFor(() => expect(api.listPersonalDefaults).toHaveBeenCalledTimes(2))
-    expect(screen.queryByText('Personal delivery defaults')).not.toBeInTheDocument()
+    expect(await screen.findByText(/Personal delivery defaults are unavailable/)).toBeVisible()
+  })
+
+  it('recovers each section independently and never presents a failed lookup as an empty list', async () => {
+    vi.mocked(api.listPersonalDefaults).mockRejectedValueOnce(new Error('Defaults offline')).mockResolvedValue([])
+    vi.mocked(api.listEngagements).mockRejectedValueOnce(new Error('Directory offline')).mockResolvedValue([])
+    render(<PersonalDelivery canManage eventTypes={events} />)
+    expect(await screen.findByText('Defaults offline')).toBeVisible()
+    expect(await screen.findByText('Directory offline')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry defaults' }))
+    expect(await screen.findByText(/No personal delivery defaults/)).toBeVisible()
+    expect(api.listEngagements).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry engagements' }))
+    expect(await screen.findByText(/No engagements/)).toBeVisible()
   })
 
   it('clears an engagement lead keeping the external override', async () => {

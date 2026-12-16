@@ -163,6 +163,15 @@ describe('ExternalNotificationCard', () => {
     } as never)
   })
 
+  it('recovers from an unavailable permission check without fetching the limit too early', async () => {
+    vi.mocked(api.me).mockRejectedValueOnce(new Error('Role unavailable'))
+    render(<ExternalNotificationCard eng={engagement('active')} />)
+    expect(await screen.findByText(/Role unavailable/)).toBeVisible()
+    expect(api.getNotificationEngagementSetting).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('combobox', { name: 'External notification limit' })).toBeEnabled()
+  })
+
   it('lets an integration administrator lower an engagement notification limit with its revision', async () => {
     vi.mocked(api.updateNotificationEngagementSetting).mockResolvedValue({
       engagement_id: 'eng-1',
@@ -177,6 +186,8 @@ describe('ExternalNotificationCard', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Signal — event/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Save notification limit' }))
 
+    expect(await screen.findByRole('status')).toHaveTextContent('Notification limit saved')
+    expect(screen.getByRole('combobox', { name: 'External notification limit' })).toHaveTextContent('Signal')
     await waitFor(() =>
       expect(api.updateNotificationEngagementSetting).toHaveBeenCalledWith('eng-1', {
         external_notifications: 'signal',

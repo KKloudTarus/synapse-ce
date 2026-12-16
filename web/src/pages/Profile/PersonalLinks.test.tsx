@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import { ProfilePage } from './ProfilePage'
 
 vi.mock('../../lib/api', () => ({
@@ -60,13 +60,32 @@ describe('Slack and Teams in My profile (#1419, #1420)', () => {
     expect(screen.queryByText(teamsLinked.value)).not.toBeInTheDocument()
   })
 
-  it('hides Slack and Teams when the deployment cannot link them', async () => {
+  it('explains each service that is not set up without offering retries', async () => {
     vi.mocked(api.myPersonalChannels).mockResolvedValue({ slack: { available: false, workspaces: [] }, teams: { available: false } })
     vi.mocked(api.listMyContacts).mockResolvedValue([])
     render(<ProfilePage />)
     expect(await screen.findByText('No email addresses yet.')).toBeInTheDocument()
     await waitFor(() => expect(api.myPersonalChannels).toHaveBeenCalled())
-    expect(screen.queryByRole('heading', { name: 'Slack' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Microsoft Teams' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/Slack app is not set up/i)).toBeInTheDocument()
+    expect(screen.getByText(/Teams bot is not set up/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+  })
+
+  it('retries a failed chat lookup without disturbing email drafts or reloading contacts', async () => {
+    let fail!: (reason: Error) => void
+    vi.mocked(api.listMyContacts).mockResolvedValue([])
+    vi.mocked(api.myPersonalChannels).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    render(<ProfilePage />)
+    const email = await screen.findByLabelText('Add an email address')
+    fireEvent.change(email, { target: { value: 'draft@example.test' } })
+    expect(screen.getByText(/Loading Slack and Microsoft Teams/i)).toBeInTheDocument()
+    fail(new ApiError(503, 'Service unavailable'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Slack and Microsoft Teams/)
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    expect(await screen.findByText('No Slack account linked yet.')).toBeInTheDocument()
+    expect(screen.getByText('No Teams account linked yet.')).toBeInTheDocument()
+    expect(email).toHaveValue('draft@example.test')
+    expect(api.listMyContacts).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

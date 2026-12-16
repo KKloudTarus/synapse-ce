@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import type { InboxPreference } from '../../lib/api'
+import { NotificationBell } from '../../components/layout/NotificationBell'
 import { InboxPage } from './InboxPage'
 
 // The page is driven through the real API client here, so these tests pin the HTTP contract the
@@ -36,6 +37,7 @@ const seen: { inbox: string[]; reads: string[]; markAll: number } = { inbox: [],
 let inboxStatus = 200
 
 const server = setupServer(
+  http.get('/api/v1/me/inbox/unread', () => HttpResponse.json({ unread: rows.filter(row => !row.read_at).length })),
   http.get('/api/v1/me/inbox', ({ request }) => {
     const url = new URL(request.url)
     seen.inbox.push(url.search)
@@ -68,6 +70,53 @@ afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
 describe('InboxPage over the real client', () => {
+  it('uses the total beyond a read first page and retries the right page after refresh fails', async () => {
+    const first = { ...notice, read_at: '2026-10-18T14:00:00Z' }
+    rows = [first, external]
+    let fail = false
+    server.use(http.get('/api/v1/me/inbox', ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor')
+      if (cursor) return HttpResponse.json({ items: [external] })
+      if (fail) return new HttpResponse(null, { status: 503 })
+      return HttpResponse.json({ items: [rows[0]], next: 'later' })
+    }))
+    render(<MemoryRouter><NotificationBell /><InboxPage /></MemoryRouter>)
+    await screen.findByText(first.title)
+    await screen.findByRole('link', { name: 'Notifications, 1 unread' })
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled()
+    fail = true
+    rows.unshift({ ...notice, id: 'new', title: 'A new notification' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 503')
+    expect(screen.getByText(first.title)).toBeInTheDocument()
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('A new notification')).toBeInTheDocument()
+    expect(screen.queryByText(external.title)).not.toBeInTheDocument()
+  })
+
+  it('syncs the bell and unread filter on arrival and reading the last message', async () => {
+    rows = []
+    render(<MemoryRouter><NotificationBell /><InboxPage /></MemoryRouter>)
+    await screen.findByRole('link', { name: 'Notifications, 0 unread' })
+    const markAll = screen.getByRole('button', { name: 'Mark all read' })
+    expect(markAll).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Unread only'))
+    await screen.findByRole('button', { name: 'Show all notifications' })
+    rows = [notice]
+    document.dispatchEvent(new Event('visibilitychange'))
+    await screen.findByRole('link', { name: 'Notifications, 1 unread' })
+    const read = await screen.findByRole('button', { name: 'Mark read' })
+    expect(markAll).toBeEnabled()
+    fireEvent.click(read)
+    await screen.findByRole('link', { name: 'Notifications, 0 unread' })
+    expect(markAll).toBeDisabled()
+    expect(screen.queryByText(notice.title)).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all notifications' }))
+    expect(await screen.findByText(notice.title)).toBeInTheDocument()
+    expect(screen.getByLabelText('Unread only')).not.toBeChecked()
+  })
+
   it('restores the inherited choice with the saved revision after reopening the inbox', async () => {
     let current: InboxPreference = {
       event_type: 'approval.decided', channel: 'in_app', state: 'inherit', revision: 0,
@@ -124,21 +173,26 @@ describe('InboxPage over the real client', () => {
   })
 
   it('marks every row read and reloads from the server instead of guessing', async () => {
-    render(<MemoryRouter><InboxPage /></MemoryRouter>)
+    render(<MemoryRouter><NotificationBell /><InboxPage /></MemoryRouter>)
+    await screen.findByRole('link', { name: 'Notifications, 2 unread' })
     await screen.findByText('Notification destination created')
     fireEvent.click(screen.getByRole('button', { name: 'Mark all read' }))
     await waitFor(() => expect(seen.markAll).toBe(1))
     await waitFor(() => expect(seen.inbox.length).toBeGreaterThan(1))
     fireEvent.click(screen.getByLabelText('Unread only'))
-    expect(await screen.findByText('No notifications.')).toBeInTheDocument()
+    expect(await screen.findByText('No unread notifications.')).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Notifications, 0 unread' })).toBeInTheDocument()
   })
 
   it('reports a failing API instead of showing an empty inbox as if it were quiet', async () => {
     inboxStatus = 503
     render(<MemoryRouter><InboxPage /></MemoryRouter>)
-    expect(await screen.findByText(/No notifications\./)).toBeInTheDocument()
     // The page subtitle is permanent prose, so the assertion has to be the alert itself.
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('HTTP 503')
+    expect(screen.queryByText('No notifications.')).not.toBeInTheDocument()
+    inboxStatus = 200
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    expect(await screen.findByText(notice.title)).toBeInTheDocument()
   })
 })

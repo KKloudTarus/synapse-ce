@@ -177,7 +177,7 @@ function RegionalSettingsForm({
         <div className="space-y-2 text-sm text-secondary md:col-span-2">
           <p id="tenant-time-preview" className="flex items-center gap-2" aria-live="polite">
             <Globe01 className="size-4 shrink-0" aria-hidden />
-            {preview ? `Current time there: ${preview}` : 'Not a known time zone name.'}
+            {preview ? <span>Current time there: <span className="inline-block">{preview}</span></span> : 'Not a known time zone name.'}
           </p>
           <p id="tenant-schedule-note" className="text-tertiary">
             Hourly and daily digest windows use UTC. New report schedules start in your browser’s time zone.

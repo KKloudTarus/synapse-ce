@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
 import type { Capability } from '../../lib/types'
-import { Alerting } from './Alerting'
+import { openNewChannel, renderAlerting } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -69,7 +69,7 @@ describe('operator kill switch in notification settings', () => {
   it('does not offer a disabled type when creating a channel', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(capabilities(['webhook', 'email']))
     vi.mocked(api.listNotificationChannels).mockResolvedValue([])
-    render(<Alerting />)
+    await openNewChannel()
     fireEvent.click(await screen.findByRole('combobox', { name: 'Type' }))
     expect(await screen.findByRole('option', { name: 'Signed webhook' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Email (SMTP)' })).toBeInTheDocument()
@@ -79,7 +79,7 @@ describe('operator kill switch in notification settings', () => {
   it('says why no channel can be added when every type is disabled', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(capabilities([]))
     vi.mocked(api.listNotificationChannels).mockResolvedValue([])
-    render(<Alerting />)
+    renderAlerting()
     expect(await screen.findByText(/disabled every notification channel type/)).toBeInTheDocument()
     expect(screen.getByText('SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Type' })).not.toBeInTheDocument()
@@ -93,7 +93,7 @@ describe('operator kill switch in notification settings', () => {
       channel('p', 'Paused Slack', 'slack', false),
       channel('w', 'Security hook', 'webhook'),
     ])
-    render(<Alerting />)
+    renderAlerting()
     await screen.findByText('Ops Slack')
 
     const slack = within(row('Ops Slack'))
@@ -116,7 +116,7 @@ describe('operator kill switch in notification settings', () => {
   it('explains the kill switch when editing a channel of a disabled type', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(capabilities(['webhook', 'email']))
     vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('s', 'Ops Slack', 'slack')])
-    render(<Alerting />)
+    renderAlerting()
     await screen.findByText('Ops Slack')
     fireEvent.click(within(row('Ops Slack')).getByRole('button', { name: 'Edit channel' }))
     expect(await screen.findByText(/You can rename it or switch it\s+off/)).toBeInTheDocument()
@@ -125,7 +125,7 @@ describe('operator kill switch in notification settings', () => {
   it('marks nothing when the server does not report channel types', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(null)
     vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('s', 'Ops Slack', 'slack')])
-    render(<Alerting />)
+    renderAlerting()
     await screen.findByText('Ops Slack')
     expect(screen.queryByText('Disabled by operator')).not.toBeInTheDocument()
     expect(within(row('Ops Slack')).getByRole('button', { name: 'Test' })).toBeEnabled()
