@@ -1400,11 +1400,16 @@ export interface EvidenceItem {
   storageRef: string // blob sha256 for an artifact; '' for a sealed summary
   createdBy: string
   createdAt: string | null
+  // True for a link that arrived in an imported engagement bundle instead of being sealed here.
+  imported?: boolean
 }
 
 export interface EvidenceLedger {
   items: EvidenceItem[]
+  // True only when the server reported an explicit boolean true.
   intact: boolean
+  // False when the server sent no boolean verdict. intact is then false too.
+  intactReported?: boolean
   head: string
   verified: number
   error?: string

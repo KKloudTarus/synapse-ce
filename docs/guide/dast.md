@@ -88,6 +88,14 @@ keeps the proofs it already has. A crawl that stops at its page, request, or wal
 still probed, over the requests it reached. A crawl that lost its session or was refused is not, and
 the phase reports `crawl_incomplete`.
 
+Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
+the sealed record id, the phase, `complete` or `incomplete`, the reason, and the active phase's
+request, insertion-point, skipped and proof counts. A passive phase appears only when its proof set
+was sealed, which happens after a complete crawl. A record that cannot be decoded shows as
+`unreadable` and never as `complete`. That covers an active record whose proof list is missing or
+null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. A stored reason outside the list above, `context_cancelled`
+and `active_phase_missing` prints as `unrecognized`. A report lists the newest 50 records and counts the older ones.
+
 ## Running a scan
 
 ```http

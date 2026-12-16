@@ -185,6 +185,14 @@ func (rt *Router) SetFleetResponseObserverBindings(reader fleetResponseObserverB
 // verifies the fingerprint against the stored one. Parsing failure is an unauthenticated result,
 // never a 500, so a malformed header cannot be distinguished from a wrong credential.
 func (f *fleetRouter) authByClientCert(ctx context.Context, headerVal string) (*fleetagent.Agent, error) {
+	cert, err := forwardedFleetCertificate(headerVal)
+	if err != nil {
+		return nil, err
+	}
+	return f.agents.AuthenticateCertificate(ctx, shared.ID(cert.Subject.OrganizationalUnit[0]), shared.ID(cert.Subject.CommonName), fleetagent.CertFingerprint(cert.Raw))
+}
+
+func forwardedFleetCertificate(headerVal string) (*x509.Certificate, error) {
 	raw := headerVal
 	// A raw PEM already contains the literal header; only URL-unescape when it does not (some proxies
 	// pass the certificate URL-escaped). Unescaping a raw PEM would corrupt its base64 '+' bytes.
@@ -211,9 +219,7 @@ func (f *fleetRouter) authByClientCert(ctx context.Context, headerVal string) (*
 	if agentID == "" || len(cert.Subject.OrganizationalUnit) == 0 || cert.Subject.OrganizationalUnit[0] == "" {
 		return nil, fleetagentuc.ErrUnauthenticated
 	}
-	tenant := cert.Subject.OrganizationalUnit[0]
-	fingerprint := fleetagent.CertFingerprint(cert.Raw)
-	return f.agents.AuthenticateCertificate(ctx, shared.ID(tenant), shared.ID(agentID), fingerprint)
+	return cert, nil
 }
 
 // fleetAdminService is the operator-facing (human, RBAC-gated) view of fleet agent management.
@@ -432,6 +438,9 @@ const (
 	// fleetGuardEnrolment throttles per client IP and checks the protocol version on the enrolment
 	// host. The handler redeems the one-use enrolment token itself: no agent credential exists yet.
 	fleetGuardEnrolment
+	// fleetGuardCertificate requires a valid proxy-verified leaf. The renewal
+	// service authenticates its binding to the currently stored identity.
+	fleetGuardCertificate
 )
 
 // fleetAgentPlaneRoutes is the single source of truth consumed by BOTH fleetRouter.handler() (which
@@ -442,6 +451,10 @@ func fleetAgentPlaneRoutes() []fleetAgentPlaneRoute {
 			func(f *fleetRouter) http.HandlerFunc { return f.enrol }},
 		{"POST /api/v1/fleet/heartbeat", "/api/v1/fleet/heartbeat", fleetGuardAgent,
 			func(f *fleetRouter) http.HandlerFunc { return f.heartbeat }},
+		{"POST /api/v1/fleet/certificate/prepare", "/api/v1/fleet/certificate/prepare", fleetGuardCertificate,
+			func(f *fleetRouter) http.HandlerFunc { return f.prepareCertificate }},
+		{"POST /api/v1/fleet/certificate/activate", "/api/v1/fleet/certificate/activate", fleetGuardCertificate,
+			func(f *fleetRouter) http.HandlerFunc { return f.activateCertificate }},
 		{"GET /api/v1/fleet/privacy-policy", "/api/v1/fleet/privacy-policy", fleetGuardAgent,
 			func(f *fleetRouter) http.HandlerFunc { return f.activePrivacyPolicy }},
 		{"POST /api/v1/fleet/decommission", "/api/v1/fleet/decommission", fleetGuardAgent,
@@ -502,6 +515,8 @@ func (f *fleetRouter) guard(declared fleetRouteGuard, next http.HandlerFunc) htt
 	switch declared {
 	case fleetGuardAgent:
 		return f.entry(f.authed(next))
+	case fleetGuardCertificate:
+		return f.entry(f.requireFleetCertificate(next))
 	case fleetGuardEnrolment:
 		return f.entryForHost(f.enrollmentHost, next)
 	}

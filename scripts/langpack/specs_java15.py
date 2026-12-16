@@ -5,7 +5,7 @@ r = run_path(str(Path(__file__).with_name("java_rule_defaults.py")))["security_r
 
 # Java security pack: Spring Security config weakening + weak password encoders + injection sinks.
 RULES = [
-    r(id="java-spring-frame-options-disable", type="hotspot", qual="sec", sev="medium", cwe="CWE-1021", owasp="A05:2021",
+    r(id="java-spring-frame-options-disable", type="hotspot", qual="sec", sev="medium", cwe="CWE-1021", owasp="A04:2021",
       title="X-Frame-Options disabled", desc="Disabling frame options removes clickjacking protection.",
       rationale="frameOptions().disable() lets the app be framed, enabling clickjacking.",
       remediation="Keep frame options (sameOrigin/deny).", source="https://cwe.mitre.org/data/definitions/1021.html",
@@ -50,7 +50,7 @@ RULES = [
       rationale="Turning off X-Content-Type-Options: nosniff enables MIME-sniffing attacks.",
       remediation="Keep contentTypeOptions enabled.", source="https://cwe.mitre.org/data/definitions/693.html",
       re=r"contentTypeOptions\s*\(\s*\)\s*\.\s*disable", nc="http.headers().contentTypeOptions().disable();", c="http.headers();"),
-    r(id="java-hsts-disable", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A05:2021",
+    r(id="java-hsts-disable", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A02:2021",
       title="HSTS disabled", desc="Disabling HSTS lets browsers connect over plaintext HTTP.",
       rationale="Turning off HTTP Strict Transport Security permits protocol downgrade.",
       remediation="Keep HSTS enabled with an appropriate max-age.", source="https://cwe.mitre.org/data/definitions/319.html",

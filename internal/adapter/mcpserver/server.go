@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // protocolVersion is the MCP revision this server speaks.
@@ -34,6 +36,7 @@ const protocolVersion = "2024-11-05"
 type Server struct {
 	catalog      *agenttools.Catalog
 	engagementID shared.ID
+	tenantID     shared.ID // the pinned engagement's recorded owner, bound to every dispatch
 	sessionID    shared.ID // synthetic session id used for catalog dispatch + audit attribution
 	token        string    // bearer token (role-locked "mcp"); never logged
 	serverName   string
@@ -41,8 +44,19 @@ type Server struct {
 	log          *slog.Logger
 }
 
+// Option configures a Server at construction.
+type Option func(*Server)
+
+// WithTenant binds every tool call to tenantID, the owner recorded on the pinned engagement.
+// Tenant-scoped stores (PostgreSQL row-level security) read nothing without a bound tenant, so the
+// composition root resolves the engagement's owner and passes it here. Without this option the
+// server binds shared.DefaultTenant, the single-tenant default.
+func WithTenant(tenantID shared.ID) Option {
+	return func(s *Server) { s.tenantID = shared.TenantOrDefault(tenantID) }
+}
+
 // New validates dependencies and returns an MCP server bound to one engagement.
-func New(catalog *agenttools.Catalog, engagementID shared.ID, token, version string, log *slog.Logger) (*Server, error) {
+func New(catalog *agenttools.Catalog, engagementID shared.ID, token, version string, log *slog.Logger, opts ...Option) (*Server, error) {
 	if catalog == nil {
 		return nil, fmt.Errorf("%w: mcp server needs a catalog", shared.ErrValidation)
 	}
@@ -55,11 +69,15 @@ func New(catalog *agenttools.Catalog, engagementID shared.ID, token, version str
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{
-		catalog: catalog, engagementID: engagementID,
+	s := &Server{
+		catalog: catalog, engagementID: engagementID, tenantID: shared.DefaultTenant,
 		sessionID: shared.ID("mcp-" + engagementID.String()),
 		token:     token, serverName: "synapse-mcp", version: version, log: log,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 // --- JSON-RPC 2.0 wire types ---
@@ -174,11 +192,11 @@ func (s *Server) handleToolCall(ctx context.Context, w http.ResponseWriter, req 
 		writeJSON(w, http.StatusOK, errResp(req.ID, codeInvalidRequest, "tools/call needs a tool name"))
 		return
 	}
-	sess := agent.Session{ID: s.sessionID, EngagementID: s.engagementID, InitiatedBy: "mcp"}
-	res, err := s.catalog.Dispatch(ctx, sess, agent.ToolCall{ID: "mcp", Name: p.Name, Arguments: p.Arguments})
+	sess := agent.Session{ID: s.sessionID, TenantID: s.tenantID, EngagementID: s.engagementID, InitiatedBy: "mcp"}
+	res, err := s.catalog.Dispatch(shared.WithTenant(ctx, s.tenantID), sess, agent.ToolCall{ID: "mcp", Name: p.Name, Arguments: p.Arguments})
 	if err != nil {
 		// A tool/argument error is reported as an MCP tool error (isError), not a transport error.
-		writeJSON(w, http.StatusOK, okResp(req.ID, toolResult(err.Error(), true)))
+		writeJSON(w, http.StatusOK, okResp(req.ID, toolResult(s.toolErrorText(p.Name, err), true)))
 		return
 	}
 	var text string
@@ -199,6 +217,42 @@ func (s *Server) handleToolCall(ctx context.Context, w http.ResponseWriter, req 
 		text = string(res.Data)
 	}
 	writeJSON(w, http.StatusOK, okResp(req.ID, toolResult(text, false)))
+}
+
+// unavailableText is the tool error for a read the backing store could not complete. It is fixed
+// text, so a client can tell a failed read from a successful empty list (a normal result with a
+// zero total) without seeing driver errors, hosts or SQL.
+const unavailableText = "engagement data is temporarily unavailable: the read did not complete; retry later"
+
+// outcomeUnknownText is the tool error for a proposal whose commit status is uncertain. The record
+// may already be saved (for example when the audit write after the save failed), so a retry could
+// create a second proposal with a new id. It is fixed text, like unavailableText.
+const outcomeUnknownText = "the proposal outcome is unknown: it may have been recorded before the failure; check the engagement's proposals before submitting it again"
+
+// toolErrorText returns the client-facing text for a failed dispatch. A partial write (a record
+// saved before a follow-up such as its audit failed) always reports an unknown outcome, even when
+// the follow-up error wraps a domain sentinel, because the client must not read it as a refusal
+// and retry. Domain refusals (bad arguments, an unknown record, an out-of-scope request, a
+// conflict) carry their own message. Anything else is an infrastructure failure, logged here. A
+// read-only tool reports it as a read that did not complete and may be retried; any other tool
+// reports an unknown outcome, because a proposal may have committed before the failure.
+func (s *Server) toolErrorText(tool string, err error) string {
+	var partial *ports.PartialWriteError
+	if errors.As(err, &partial) {
+		s.log.Error("mcp tool write outcome unknown", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+		return outcomeUnknownText
+	}
+	for _, domain := range []error{shared.ErrValidation, shared.ErrNotFound, shared.ErrForbidden, shared.ErrConflict} {
+		if errors.Is(err, domain) {
+			return err.Error()
+		}
+	}
+	if agenttools.IsReadOnlyTool(tool) {
+		s.log.Error("mcp tool read unavailable", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+		return unavailableText
+	}
+	s.log.Error("mcp tool write outcome unknown", "tool", tool, "engagement", s.engagementID.String(), "err", err)
+	return outcomeUnknownText
 }
 
 // toolResult builds an MCP tools/call result (a single text content block).

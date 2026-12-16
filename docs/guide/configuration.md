@@ -11,6 +11,16 @@ For tenant relay, provider, threading, and notification test-operation guidance,
 
 Conventions: an empty value means unset, so the built-in default applies. Booleans accept
 `1/0/true/false`. Durations use Go syntax such as `30s`, `10m`, `1h`. Sizes are byte counts.
+Surrounding whitespace is ignored.
+
+Every binary that reads its settings through the shared configuration loader (`config.Load`) checks
+the syntax of those boolean, duration and integer settings at startup, before any other startup check.
+A value that does not parse, such as `2d` for a duration or `yes` for a boolean, stops the process with
+an error that names each such variable and the syntax it accepts. The error never repeats the value.
+Earlier releases ignored such a value and ran on the default. Range checks, such as a minimum interval,
+stay with the setting that needs them. A few agent settings are read outside that loader and keep the
+old behaviour: for example `synapse-cluster-agent` still uses its default for a malformed
+`SYNAPSE_CLUSTER_RESYNC`.
 
 ## Reading the enabled set back
 
@@ -156,8 +166,8 @@ Changing the settings does not declare cutover or enable required SSO for an org
 | `SYNAPSE_LOG_LEVEL` | `info` | Log verbosity. |
 | `SYNAPSE_SINGLE_TENANT` | `true` | Single-tenant mode. |
 | `SYNAPSE_AUP_VERSION` | `1.0` | Acceptable Use Policy version the operator accepts on first run. |
-| `SYNAPSE_AUP_FILE` | `data/aup-accepted.json` | File-backed path, in-memory mode only. |
-| `SYNAPSE_AUDIT_FILE` | `data/audit.jsonl` | File-backed path, in-memory mode only. |
+| `SYNAPSE_AUP_FILE` | `data/aup-accepted.json` | File-backed path, in-memory mode only. A relative path resolves against the working directory; the container images run from the runtime user's home (`/home/synapse`, or `/home/nonroot` for the `api` target). |
+| `SYNAPSE_AUDIT_FILE` | `data/audit.jsonl` | File-backed path, in-memory mode only. Resolves like `SYNAPSE_AUP_FILE`. |
 | `SYNAPSE_MEASURE_CURSOR_SECRET` | Ephemeral in development; required in production | HMAC key for signing Measures pagination cursors; minimum 32 bytes |
 
 ## Inbound provider webhooks (WS10 / #1434)
@@ -408,8 +418,8 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | `SYNAPSE_FP_TRIAGE_MODEL` | `SYNAPSE_LLM_MODEL` | Proposer model for false-positive analysis. |
 | `SYNAPSE_FP_TRIAGE_PROVIDER` | `SYNAPSE_LLM_PROVIDER` | Explicit provider identity for the triage proposer model. |
 | `SYNAPSE_FP_TRIAGE_MODE` | `shadow` | `shadow` records `would_gate_exempt` but always keeps the finding gating. `enforce` permits the verified-consensus policy to set `gate_exempt`. Empty or unknown values fail closed to shadow. |
-| `SYNAPSE_FP_TRIAGE_MAX_FINDINGS` | `100` | Hard per-scan cap on eligible findings sent to AI triage (range `1..1000`). When capped, deterministic policy-impact/severity/risk ordering selects work; skipped findings remain reported and gating, and counts are exposed in `ai_triage_budget`. Invalid values restore the finite default. |
-| `SYNAPSE_FP_TRIAGE_CONCURRENCY` | `6` | Maximum simultaneous AI finding assessments (range `1..32`). A distinct verifier makes at most two provider calls per attempted finding. Invalid values restore the finite default. |
+| `SYNAPSE_FP_TRIAGE_MAX_FINDINGS` | `100` | Hard per-scan cap on eligible findings sent to AI triage (range `1..1000`). When capped, deterministic policy-impact/severity/risk ordering selects work; skipped findings remain reported and gating, and counts are exposed in `ai_triage_budget`. A value that is not an integer stops startup; an integer outside the range restores the finite default. |
+| `SYNAPSE_FP_TRIAGE_CONCURRENCY` | `6` | Maximum simultaneous AI finding assessments (range `1..32`). A distinct verifier makes at most two provider calls per attempted finding. A value that is not an integer stops startup; an integer outside the range restores the finite default. |
 | `SYNAPSE_FP_TRIAGE_MAX_TOKENS` | `1000000` | Conservative per-scan token reservation ceiling. Both proposer/verifier requests are reserved before a finding is scheduled; work that does not fit remains gating. |
 | `SYNAPSE_FP_TRIAGE_MAX_COST_MICRO_USD` | `0` | Optional per-scan cost ceiling in integer micro-USD (`0` disables cost enforcement). When enabled, all active role prices must be configured or triage fails closed without provider calls. |
 | `SYNAPSE_FP_TRIAGE_PROPOSER_INPUT_MICRO_USD_PER_MILLION` | `0` | Proposer input price in micro-USD per million tokens, for deterministic cost reservation and observed-cost metrics. |
@@ -569,7 +579,7 @@ split deployments cannot suppress another profile's maintenance. See
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
 | `SYNAPSE_FLEET_MIN_AGENT_VERSION` | empty | Reject agents below this version (empty = no floor). |
 | `SYNAPSE_FLEET_ENROL_URL` | `SYNAPSE_FLEET_URL` | One-time enrollment API base URL for `synapse-agent`; after enrollment, the agent uses `SYNAPSE_FLEET_URL`. HTTPS is required except for a loopback host. |
-| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty | Enrolment PKI for agent client certificates (never logged). |
+| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty / empty / `720h` | Enrolment PKI for agent client certificates (never logged). |
 | `SYNAPSE_FLEET_SIGNER_KEY` | empty | Signing key for agent packages/updates (never logged). |
 | `SYNAPSE_RESPONSE_EXECUTION_ENABLED` | `false` | Opt in to live governed response. The API requires fleet transport, assets, host ingest, telemetry ingest, key registration, and the command-signing key. An endpoint agent additionally requires process detection and a pinned command trust bundle. |
 | `SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE` | empty | Owner-readable Ed25519 response-command private-key document. The API reads it, and so does the control worker under `SYNAPSE_SINGLETON_OWNER=control`, which re-dispatches live attempts; include both when you rotate it. Never mount it into an endpoint agent or an execution worker. |
@@ -1019,7 +1029,7 @@ not operator settings and must not be injected manually.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_FLEET_CA_KEY` | empty | Private key for the fleet client-certificate CA. Required with the fleet CA certificate; treat as a production secret. |
-| `SYNAPSE_FLEET_CERT_TTL` | `24h` | Lifetime of issued fleet client certificates. |
+| `SYNAPSE_FLEET_CERT_TTL` | `720h` | Lifetime of fleet client certificates issued from now on (Go duration such as `720h`; no day unit). `notAfter` is issuance time plus this value; `notBefore` is 60 seconds before issuance. Existing certificates keep their encoded expiry. An unparseable value such as `2d` stops startup with an error that names the variable and its syntax; zero or negative stops startup when the fleet CA is set. See [client certificate lifetime](fleet-blue-team.md#client-certificate-lifetime). |
 | `SYNAPSE_FLEET_CLIENT_CERT_HEADER` | empty | Trusted reverse-proxy header carrying the verified client certificate. Enable only behind a proxy that strips all client-supplied copies and sets the header after mTLS verification. Required when fleet is enabled in production. |
 | `SYNAPSE_FLEET_CLIENT_CERT_HOST` | empty | Dedicated mTLS virtual host for post-enrollment fleet transport. Required and distinct from the enrollment host in production. |
 | `SYNAPSE_FLEET_ENROLLMENT_HOST` | empty | Dedicated TLS-only virtual host for one-time bearer enrollment. Required and distinct from the mTLS host in production. |
@@ -1087,6 +1097,9 @@ The token is sealed together with the API base: changing the base in the databas
 ## MCP server (synapse-mcp)
 
 Read and propose only. It never executes. The token and engagement ID are required to start it.
+With `SYNAPSE_DB_DSN` set, it looks up the tenant recorded on the engagement at startup and reads every
+tool call under that tenant. It refuses to start when no tenant owns the engagement, or when the DSN sets
+`pool_max_conns` below 2: the single-instance lock holds one connection for the life of the process.
 
 | Variable | Default | Description |
 | --- | --- | --- |
