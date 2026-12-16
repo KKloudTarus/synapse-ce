@@ -346,7 +346,8 @@ synapse-cli scan registry.example/app:1 --image --platform all --fail-on high
 Rules that apply to `--platform`:
 
 - It needs `--image`. Without it, or with a value that is not `os/arch`, `os/arch/variant` or `all`, the
-  CLI exits 2 before anything is pulled.
+  CLI exits 2 before anything is pulled. A value with leading or trailing spaces (`" all "`) also exits 2;
+  the value is never trimmed.
 - A platform the index does not list stops the scan with exit 3, and the error names the platforms the
   index does list. A tag that names a single-platform image is scanned as is when `--platform` is not set;
   with an explicit `--platform` the image's own platform must match, or the scan exits 3. The same check

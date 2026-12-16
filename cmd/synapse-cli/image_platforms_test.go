@@ -31,6 +31,12 @@ func TestValidatePlatformFlag(t *testing.T) {
 		{name: "all with json", platform: "all", image: true, json: true, wantErr: "single document"},
 		{name: "all with sarif", platform: "all", image: true, sarif: true, wantErr: "single document"},
 		{name: "all with sbom", platform: "all", image: true, sbom: true, wantErr: "single document"},
+		{name: "padded all", platform: " all ", image: true, wantErr: "leading or trailing spaces"},
+		{name: "trailing space all", platform: "all ", image: true, wantErr: "leading or trailing spaces"},
+		{name: "padded explicit", platform: " linux/arm64", image: true, wantErr: "leading or trailing spaces"},
+		{name: "tab padded", platform: "linux/arm64\t", image: true, wantErr: "leading or trailing spaces"},
+		{name: "blank", platform: " ", image: true, wantErr: "leading or trailing spaces"},
+		{name: "padded without image", platform: " all ", wantErr: "leading or trailing spaces"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -15,8 +15,12 @@ import (
 // target, and its value is os/arch[/variant] or "all". "all" runs one scan per platform, each with
 // its own human report and gate, so it cannot share stdout with one --json, --sarif or --sbom
 // document, and one --sarif-out file would be overwritten by every platform after the first.
+// The caller branches on the exact flag value, so a padded value is rejected here instead of being
+// trimmed: " all " must not pass validation and then miss the all-platform branch.
 func validatePlatformFlag(platform string, image, jsonOut, sarifOut, sbomOut bool) error {
-	platform = strings.TrimSpace(platform)
+	if platform != strings.TrimSpace(platform) {
+		return errors.New("--platform must not have leading or trailing spaces")
+	}
 	if platform == "" {
 		return nil
 	}

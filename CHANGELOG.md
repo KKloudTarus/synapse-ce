@@ -15,6 +15,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `--platform all` scans each runnable platform with its own report and gate (exit `3` if any platform could
   not be scanned, else `1` if any failed the gate). A platform the index does not list is refused with the
   list of platforms it does carry, and an explicit platform must match a single-platform image or archive.
+  A padded value such as `" all "` is refused with exit `2` rather than trimmed.
   When a tag is an index and only one platform was scanned, the result names the platforms left out in
   `source_warnings` and in the new `image.index_digest` and `image.unscanned_platforms` fields, so a clean
   `linux/amd64` result is not read as a clean image. BuildKit attestation manifests are not treated as
