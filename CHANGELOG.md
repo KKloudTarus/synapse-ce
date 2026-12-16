@@ -68,7 +68,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   surrounding whitespace is trimmed and a blank value keeps `720h`. A value that is not a Go duration, such
   as `365d`, stops the worker at startup instead of falling back to `720h`. An event
   that a detection provenance transition references is never deleted; the delete statement carries that
-  guard, and reference resolution takes a shared lock against it. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
+  guard, and reference resolution takes a shared lock against it. The guard reads the tenant's
+  referencing transitions once per step instead of once per examined event, and 0290 no longer builds a
+  GIN index on `telemetry_refs`, which RLS kept it from using. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
   from the time the agent reports. Events stored before the upgrade count from the upgrade. The store
   footprint counts this table and `telemetry_events` once each. The one-minute tenant budget covers the
   tenant's audit deliveries as well as its steps, so a blocked audit sink delays only that tenant; a step

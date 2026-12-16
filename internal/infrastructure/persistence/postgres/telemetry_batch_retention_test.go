@@ -544,3 +544,115 @@ func TestTelemetryBatchRetentionDefaultsReceivedAtToInsertTime(t *testing.T) {
 		t.Fatalf("received_at is %s before now, want the insert time and not observed_at", lag)
 	}
 }
+
+// TestTelemetryBatchExpiryReadsReferencesOncePerStep runs one complete expiry step under a role that
+// RLS applies to, against a tenant whose transitions hold many references that match no examined
+// event. The step must read the tenant's transitions once, not once per examined row, and must still
+// keep the one examined event a transition references.
+func TestTelemetryBatchExpiryReadsReferencesOncePerStep(t *testing.T) {
+	f := newBatchRetentionFixture(t)
+	ctx := context.Background()
+	role := newDetectionProvenanceRLSRole(t, f.detectionProvenancePostgresFixture)
+	if _, err := f.pool.Exec(ctx, `GRANT SELECT, DELETE ON telemetry_batch_events TO `+role); err != nil {
+		t.Fatalf("grant the RLS role: %v", err)
+	}
+
+	const window, misses, perTransition = 200, 2000, 100
+	expired := make([]retentionEvent, 0, window)
+	fresh := make([]retentionEvent, 0, window)
+	for i := 0; i < window; i++ {
+		expired = append(expired, retentionEvent{
+			name: fmt.Sprintf("once-expired-%d", i), tenant: f.tenant, agent: f.agent, stream: f.stream,
+			sequence: uint64(i + 1), receivedAt: f.cutoff.Add(-time.Hour + time.Duration(i)*time.Millisecond),
+		})
+		fresh = append(fresh, retentionEvent{
+			name: fmt.Sprintf("once-fresh-%d", i), tenant: f.tenant, agent: f.agent, stream: f.stream,
+			sequence: uint64(window + i + 1), receivedAt: f.cutoff.Add(time.Hour + time.Duration(i)*time.Millisecond),
+		})
+	}
+	f.insert(t, expired...)
+	f.insert(t, fresh...)
+	// Same-tenant references to events that do not exist: every comparison against the window misses.
+	for i := 0; i < misses/perTransition; i++ {
+		refs := make([]fleetagent.TelemetryReference, 0, perTransition)
+		for j := 0; j < perTransition; j++ {
+			n := i*perTransition + j
+			refs = append(refs, fleetagent.TelemetryReference{
+				StreamID: f.stream, Epoch: 2, Sequence: uint64(n + 1),
+				EventID: shared.ID(fmt.Sprintf("evt-absent-%d", n)), Digest: "digest-absent",
+			})
+		}
+		f.reference(t, f.tenant, f.engagement, f.agent, "pending", refs...)
+	}
+	cited := expired[window/2]
+	f.reference(t, f.tenant, f.engagement, f.agent, "pending", cited.ref())
+	for _, table := range []string{"telemetry_batch_events", "detection_provenance_transitions"} {
+		if _, err := f.pool.Exec(ctx, `ANALYZE `+table); err != nil {
+			t.Fatalf("analyze %s: %v", table, err)
+		}
+	}
+
+	// The step really runs (EXPLAIN ANALYZE executes the delete) and is rolled back afterwards.
+	errRollback := errors.New("roll back the measured step")
+	var plan []byte
+	err := withDetectionProvenanceRLSRole(ctx, f.pool, f.tenant, role, func(tx pgx.Tx) error {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT row_security_active('telemetry_batch_events')
+			AND row_security_active('detection_provenance_transitions')`).Scan(&active); err != nil {
+			return fmt.Errorf("read row_security_active: %w", err)
+		}
+		if !active {
+			return errors.New("row security is not active for the measured role")
+		}
+		if err := tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+expireTelemetryBatchEventsSQL,
+			f.tenant.String(), f.cutoff, time.Time{}.UTC(), "", "", int64(0), int64(0), "", window,
+		).Scan(&plan); err != nil {
+			return fmt.Errorf("explain the expiry step: %w", err)
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatalf("measure the expiry step: %v", err)
+	}
+
+	var explained []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(plan, &explained); err != nil || len(explained) != 1 {
+		t.Fatalf("decode plan: %v\n%s", err, plan)
+	}
+	var transitionScans, deletes []map[string]any
+	var walk func(node map[string]any)
+	walk = func(node map[string]any) {
+		if node["Relation Name"] == "detection_provenance_transitions" {
+			transitionScans = append(transitionScans, node)
+		}
+		if node["Node Type"] == "ModifyTable" && node["Operation"] == "Delete" {
+			deletes = append(deletes, node)
+		}
+		children, _ := node["Plans"].([]any)
+		for _, child := range children {
+			if next, ok := child.(map[string]any); ok {
+				walk(next)
+			}
+		}
+	}
+	walk(explained[0].Plan)
+
+	if len(transitionScans) == 0 {
+		t.Fatalf("the step never reads detection_provenance_transitions: %s", plan)
+	}
+	for _, scan := range transitionScans {
+		if loops, _ := scan["Actual Loops"].(float64); loops != 1 {
+			t.Fatalf("the step read detection_provenance_transitions %v times in one %s node, want once per step: %s",
+				scan["Actual Loops"], scan["Node Type"], plan)
+		}
+	}
+	if len(deletes) != 1 {
+		t.Fatalf("found %d delete nodes, want 1: %s", len(deletes), plan)
+	}
+	if rows, _ := deletes[0]["Actual Rows"].(float64); rows != window-1 {
+		t.Fatalf("the step deleted %v of %d expired events, want all but the referenced %s: %s",
+			deletes[0]["Actual Rows"], window, cited.name, plan)
+	}
+}

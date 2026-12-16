@@ -28,30 +28,29 @@ const telemetryBatchRetentionLock = "telemetry-batch-retention:"
 // any detection_provenance_transitions row of the tenant is never deleted, whatever the detection's
 // status or agent. The guard is evaluated in the delete statement, against the statement's snapshot.
 // Matching ignores the agent on purpose: keeping an extra event is safe, deleting a referenced one is
-// not.
+// not. A reference matches when its four fields equal the event's as JSON values, which is what
+// containment of a one-element array tests for scalar fields.
 //
 // Retention runs on received_at, the server's insert time, never on observed_at, which the agent
 // asserts. Referenced events stay in the window and are counted as retained, and the cursor moves
 // past them, so each step does bounded work however many referenced events precede it.
 //
-// The guard runs once per examined row, so at most Limit times. The delete addresses the rows by
-// ctid, so it needs no join back to the window. The ctids are stable within the statement because
-// updates are forbidden (0122) and the tenant lock excludes another step.
+// The reference lookup reads the tenant's referencing transitions once per step and matches the
+// window against them with one semi-join, so a step costs O(R + Limit) for R stored references. A
+// lookup per examined row cannot use an index under RLS: jsonb containment is not leakproof, so the
+// planner applies the tenant policy first and each probe rescans the tenant's transitions, which made
+// a step cost O(Limit x R) while it held the exclusive tenant lock.
+//
+// The delete addresses the rows by ctid, so it needs no join back to the window. The ctids are stable
+// within the statement because updates are forbidden (0122) and the tenant lock excludes another step.
 //
 // The statement also returns the first and last deleted rows in received order. A row is deleted at
 // most once, so those positions name exactly one committed batch, and the audit obligation is bound
 // to them. The last examined row cannot do that alone: a retained, referenced row can end two
 // different deleting batches.
 const expireTelemetryBatchEventsSQL = `
-WITH examined AS (
-    SELECT b.ctid AS row_id, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id, b.received_at,
-           EXISTS (
-               SELECT 1 FROM detection_provenance_transitions t
-               WHERE t.tenant_id = b.tenant_id
-                 AND t.telemetry_refs <> '[]'::jsonb AND t.telemetry_refs <> 'null'::jsonb
-                 AND t.telemetry_refs @> jsonb_build_array(jsonb_build_object(
-                     'stream_id', b.stream_id, 'epoch', b.epoch, 'sequence', b.sequence, 'event_id', b.event_id))
-           ) AS referenced
+WITH examined AS MATERIALIZED (
+    SELECT b.ctid AS row_id, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id, b.received_at
     FROM telemetry_batch_events b
     WHERE b.tenant_id = $1
       AND b.received_at < $2
@@ -59,9 +58,30 @@ WITH examined AS (
     ORDER BY b.received_at, b.agent_id, b.stream_id, b.epoch, b.sequence, b.event_id
     LIMIT $9
 ),
+tenant_refs AS MATERIALIZED (
+    SELECT r.value -> 'stream_id' AS stream_id, r.value -> 'epoch' AS epoch,
+           r.value -> 'sequence' AS sequence, r.value -> 'event_id' AS event_id
+    FROM detection_provenance_transitions t
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(t.telemetry_refs) = 'array' THEN t.telemetry_refs ELSE '[]'::jsonb END
+    ) AS r(value)
+    WHERE t.tenant_id = $1
+      AND t.telemetry_refs <> '[]'::jsonb AND t.telemetry_refs <> 'null'::jsonb
+),
+referenced AS MATERIALIZED (
+    SELECT x.row_id FROM examined x
+    WHERE EXISTS (
+        SELECT 1 FROM tenant_refs r
+        WHERE r.stream_id = to_jsonb(x.stream_id) AND r.epoch = to_jsonb(x.epoch)
+          AND r.sequence = to_jsonb(x.sequence) AND r.event_id = to_jsonb(x.event_id)
+    )
+),
 deleted AS (
     DELETE FROM telemetry_batch_events d
-    WHERE d.ctid = ANY (ARRAY(SELECT row_id FROM examined WHERE NOT referenced))
+    WHERE d.ctid = ANY (ARRAY(
+        SELECT x.row_id FROM examined x
+        WHERE NOT EXISTS (SELECT 1 FROM referenced f WHERE f.row_id = x.row_id)
+    ))
       AND d.tenant_id = $1
     RETURNING d.received_at, d.agent_id, d.stream_id, d.epoch, d.sequence, d.event_id
 )

@@ -11,14 +11,12 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-const (
-	batchRetentionIndex = "telemetry_batch_events_retention_idx"
-	refsIndex           = "detection_provenance_transitions_telemetry_refs_idx"
-)
+const batchRetentionIndex = "telemetry_batch_events_retention_idx"
 
-// TestMigration0290AddsReceivedAtAndIndexes (#2052): the up step adds received_at with a server-time
-// default to rows that existed before it, builds both indexes, and replaces an invalid index left by an
-// interrupted build; the down step removes all three.
+// TestMigration0290AddsReceivedAtAndIndexes: the up step adds received_at with a server-time default
+// to rows that existed before it, builds the retention index, and replaces an invalid index left by an
+// interrupted build; the down step removes both. It builds no index on telemetry_refs, which RLS keeps
+// the retention guard from using.
 func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 	isolated := newIsolatedMigrationDB(t, 290, 289)
 	const tenant = "batch-retention-tenant"
@@ -46,18 +44,18 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 	}
 	requireIndexes := func() {
 		t.Helper()
-		for name, want := range map[string]string{
-			batchRetentionIndex: "(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)",
-			refsIndex:           "USING gin (telemetry_refs jsonb_path_ops) WHERE ((telemetry_refs <> '[]'::jsonb) AND (telemetry_refs <> 'null'::jsonb))",
-		} {
-			var valid bool
-			var definition string
-			if err := isolated.db.QueryRow(`SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indexrelid = to_regclass($1)`, name).Scan(&valid, &definition); err != nil {
-				t.Fatalf("read %s: %v", name, err)
-			}
-			if !valid || !strings.Contains(definition, want) {
-				t.Fatalf("%s valid=%t def=%q, want a valid index containing %q", name, valid, definition, want)
-			}
+		const want = "(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)"
+		var valid bool
+		var definition string
+		if err := isolated.db.QueryRow(`SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indexrelid = to_regclass($1)`, batchRetentionIndex).Scan(&valid, &definition); err != nil {
+			t.Fatalf("read %s: %v", batchRetentionIndex, err)
+		}
+		if !valid || !strings.Contains(definition, want) {
+			t.Fatalf("%s valid=%t def=%q, want a valid index containing %q", batchRetentionIndex, valid, definition, want)
+		}
+		var refs sql.NullString
+		if err := isolated.db.QueryRow(`SELECT to_regclass('detection_provenance_transitions_telemetry_refs_idx')::text`).Scan(&refs); err != nil || refs.Valid {
+			t.Fatalf("0290 built an index on telemetry_refs (%v, err %v), which the retention guard cannot use under RLS", refs, err)
 		}
 	}
 
@@ -78,30 +76,25 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 	if err := isolated.db.QueryRow(`SELECT column_name FROM information_schema.columns WHERE table_name='telemetry_batch_events' AND column_name='received_at'`).Scan(&column); err != sql.ErrNoRows {
 		t.Fatalf("down kept received_at (%v, err %v)", column, err)
 	}
-	for _, name := range []string{batchRetentionIndex, refsIndex} {
-		var left sql.NullString
-		if err := isolated.db.QueryRow(`SELECT to_regclass($1)::text`, name).Scan(&left); err != nil || left.Valid {
-			t.Fatalf("down left %s (%v, err %v)", name, left, err)
-		}
+	var left sql.NullString
+	if err := isolated.db.QueryRow(`SELECT to_regclass($1)::text`, batchRetentionIndex).Scan(&left); err != nil || left.Valid {
+		t.Fatalf("down left %s (%v, err %v)", batchRetentionIndex, left, err)
 	}
 
 	// An interrupted build: a unique build over two rows of one tenant fails and leaves an invalid
 	// index of the same name, with the wrong definition.
 	withMigrationTenant(t, isolated.db, tenant, func(tx *sql.Tx) {
-		if _, err := tx.Exec(`INSERT INTO engagements(id,tenant_id,name) VALUES ('e1',$1,'e1')`, tenant); err != nil {
-			t.Fatalf("seed engagement: %v", err)
-		}
-		if _, err := tx.Exec(`INSERT INTO detection_provenance_transitions
-			(tenant_id,engagement_id,detection_id,sequence,kind,status,entry_hash,occurred_at)
-			VALUES ($1,'e1','d1',1,'received','pending','h1',now()),($1,'e1','d2',1,'received','pending','h2',now())`, tenant); err != nil {
-			t.Fatalf("seed transitions: %v", err)
+		if _, err := tx.Exec(`INSERT INTO telemetry_batch_events
+			(tenant_id,agent_id,stream_id,asset_id,epoch,sequence,event_id,class,digest,schema_version,payload,observed_at)
+			VALUES ($1,'agent','stream','asset',1,2,'second-before-0290','process','digest',1,'\x01','2001-01-01T00:00:00Z')`, tenant); err != nil {
+			t.Fatalf("seed a second event: %v", err)
 		}
 	})
-	if _, err := isolated.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + refsIndex + ` ON detection_provenance_transitions (tenant_id)`); err == nil {
+	if _, err := isolated.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + batchRetentionIndex + ` ON telemetry_batch_events (tenant_id)`); err == nil {
 		t.Fatal("the unique build over a duplicate tenant succeeded; the test needs it to fail")
 	}
 	var valid bool
-	if err := isolated.db.QueryRow(`SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)`, refsIndex).Scan(&valid); err != nil || valid {
+	if err := isolated.db.QueryRow(`SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)`, batchRetentionIndex).Scan(&valid); err != nil || valid {
 		t.Fatalf("interrupted build valid=%t err=%v, want an invalid index left behind", valid, err)
 	}
 	up()
@@ -110,18 +103,18 @@ func TestMigration0290AddsReceivedAtAndIndexes(t *testing.T) {
 
 // TestMigration0290RetentionStepReadsTheRetentionIndex: the generic plan of one expiry step, run under
 // a role that RLS applies to, walks the tenant's events through the retention index with the cursor in
-// the index condition. The reference guard's predicate matches the partial GIN
-// index, so the planner can probe it once a tenant's transitions make a tenant-prefix scan expensive.
+// the index condition. TestTelemetryBatchExpiryReadsReferencesOncePerStep covers the reference lookup
+// with the complete statement.
 func TestMigration0290RetentionStepReadsTheRetentionIndex(t *testing.T) {
 	fixture := newDetectionProvenancePostgresFixture(t) // migrates
 	role := newDetectionProvenanceRLSRole(t, fixture)
 	if _, err := fixture.pool.Exec(context.Background(), `GRANT SELECT, DELETE ON telemetry_batch_events TO `+role); err != nil {
 		t.Fatalf("grant the RLS role: %v", err)
 	}
-	explain := func(query, asRole string) map[string]any {
+	explain := func(query string) map[string]any {
 		t.Helper()
 		var plan []byte
-		err := withDetectionProvenanceRLSRole(context.Background(), fixture.pool, fixture.tenant, asRole, func(tx pgx.Tx) error {
+		err := withDetectionProvenanceRLSRole(context.Background(), fixture.pool, fixture.tenant, role, func(tx pgx.Tx) error {
 			// A sequential scan is ruled out so the plan shows which index a step reads, whatever the
 			// size of the shared test table.
 			if _, err := tx.Exec(context.Background(), `SET LOCAL enable_seqscan = off`); err != nil {
@@ -149,20 +142,12 @@ func TestMigration0290RetentionStepReadsTheRetentionIndex(t *testing.T) {
 		return explained[0].Plan
 	}
 
-	step := explain(expireTelemetryBatchEventsSQL, role)
+	step := explain(expireTelemetryBatchEventsSQL)
 	scan := findPlanNode(step, func(node map[string]any) bool { return node["Index Name"] == batchRetentionIndex })
 	if scan == nil {
 		t.Fatalf("the expiry step does not read %s: %v", batchRetentionIndex, step)
 	}
 	if cond, _ := scan["Index Cond"].(string); !strings.Contains(cond, "ROW(received_at, agent_id, stream_id, epoch, sequence, event_id) > ROW(") {
 		t.Fatalf("the cursor is not an index condition (%q): %v", cond, step)
-	}
-
-	// The guard's own predicate, without the tenant qual RLS adds: on this small shared table the
-	// planner reads the tenant prefix instead, which hides whether the GIN index's predicate matches.
-	guard := explain(`SELECT 1 FROM detection_provenance_transitions t
-		WHERE t.telemetry_refs <> '[]'::jsonb AND t.telemetry_refs <> 'null'::jsonb AND t.telemetry_refs @> $1::jsonb`, "NONE")
-	if findPlanNode(guard, func(node map[string]any) bool { return node["Index Name"] == refsIndex }) == nil {
-		t.Fatalf("the reference guard's predicate cannot use %s: %v", refsIndex, guard)
 	}
 }
