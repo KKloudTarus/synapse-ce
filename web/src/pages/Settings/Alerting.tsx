@@ -27,7 +27,7 @@ import {
 import { useToast } from '../../components/synapse/Toast'
 import { ConfirmDialog } from '../../components/synapse/ConfirmDialog'
 import { TextAreaBase } from '@/components/base/textarea/textarea'
-import { capabilityHint, disabledCapability, loadCapabilities } from '../../lib/capabilities'
+import { capabilityActionable, capabilityHint, disabledCapability, loadCapabilities } from '../../lib/capabilities'
 import type { Capability } from '../../lib/types'
 import { useFetch } from '../../hooks'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
@@ -99,6 +99,7 @@ export function Alerting() {
   const [catalogError, setCatalogError] = useState<string | null>(null)
   const [disabled, setDisabled] = useState<Capability | null>(null)
   const [channelTypes, setChannelTypes] = useState<string[] | null>(null)
+  const [testBlocked, setTestBlocked] = useState<string | null>(null)
   const [channelsError, setChannelsError] = useState<string | null>(null)
   // The catalog loads on its own so a failure there leaves channels and rules usable.
   const loadCatalog = useCallback(async () => {
@@ -132,6 +133,12 @@ export function Alerting() {
       return
     }
     setDisabled(null)
+    // Navigation stays open while readiness is unconfirmed, but a test send makes the framework do
+    // work, so it needs a reported `available` (or a server that predates readiness).
+    const notifications = capabilities?.get('notifications')
+    setTestBlocked(
+      notifications && !capabilityActionable(capabilities, 'notifications') ? capabilityHint(notifications) : null,
+    )
     // An enabled notifications.channel_types is authoritative: the server leaves out the types the
     // operator switched off, and an empty list means every type is off. A server that does not
     // report it gets every known type.
@@ -200,6 +207,7 @@ export function Alerting() {
               channels={channels}
               types={channelTypes}
               canAdmin={canManage}
+              testBlocked={testBlocked}
               refresh={load}
               notify={notify}
               onEdit={setEditingChannel}
@@ -803,6 +811,7 @@ export function ChannelList({
   channels,
   types,
   canAdmin,
+  testBlocked = null,
   refresh,
   notify,
 }: {
@@ -811,6 +820,8 @@ export function ChannelList({
   /** Channel types the server advertises; null means it does not say. */
   types: string[] | null
   canAdmin: boolean
+  /** Why a test send is not offered (readiness not reported available); null offers it. */
+  testBlocked?: string | null
   refresh: () => void
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void
 }) {
@@ -915,13 +926,13 @@ export function ChannelList({
             </Button>
             <Button
               variant="secondary"
-              disabled={!canAdmin || paused || offByOperator}
+              disabled={!canAdmin || paused || offByOperator || testBlocked !== null}
               title={
                 paused
                   ? 'Resume the channel before sending a test.'
                   : offByOperator
                     ? 'The operator disabled this channel type for the deployment.'
-                    : undefined
+                    : (testBlocked ?? undefined)
               }
               onClick={async () => {
                 await action(async () => {

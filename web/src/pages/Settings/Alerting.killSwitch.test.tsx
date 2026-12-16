@@ -122,6 +122,54 @@ describe('operator kill switch in notification settings', () => {
     expect(await screen.findByText(/You can rename it or switch it\s+off/)).toBeInTheDocument()
   })
 
+  describe('test send gated on notifications readiness', () => {
+    function withReadiness(readiness: Capability['readiness']): Capability[] {
+      const [notifications, types] = capabilities(['webhook'])
+      return [{ ...notifications, readiness }, types]
+    }
+
+    it('keeps the channel list but blocks Test while readiness is unknown', async () => {
+      vi.mocked(api.listCapabilities).mockResolvedValue(withReadiness({
+        state: 'unknown', source: 'none', reason: 'Work runs on synapse-worker; this server records no worker readiness.',
+        observedAt: '', observedAgeSeconds: null,
+      }))
+      vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Security hook', 'webhook')])
+      render(<Alerting />)
+      await screen.findByText('Security hook')
+
+      // Navigation stays available: the framework is not reported off.
+      expect(screen.queryByText('Notification framework is not enabled')).not.toBeInTheDocument()
+      const hook = within(row('Security hook'))
+      const test = hook.getByRole('button', { name: 'Test' })
+      expect(test).toBeDisabled()
+      expect(test).toHaveAttribute('title', expect.stringMatching(/readiness is unconfirmed/))
+      // Settings that start no work stay available.
+      expect(hook.getByRole('button', { name: 'Disable' })).toBeEnabled()
+      expect(hook.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
+      fireEvent.click(test)
+      expect(api.testNotificationChannel).not.toHaveBeenCalled()
+    })
+
+    it('offers Test when readiness is reported available', async () => {
+      vi.mocked(api.listCapabilities).mockResolvedValue(withReadiness({
+        state: 'available', source: 'this_process', reason: 'Wired in this API process at startup.',
+        observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 0,
+      }))
+      vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Security hook', 'webhook')])
+      render(<Alerting />)
+      await screen.findByText('Security hook')
+      expect(within(row('Security hook')).getByRole('button', { name: 'Test' })).toBeEnabled()
+    })
+
+    it('offers Test when the server predates readiness', async () => {
+      vi.mocked(api.listCapabilities).mockResolvedValue(withReadiness(undefined))
+      vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('w', 'Security hook', 'webhook')])
+      render(<Alerting />)
+      await screen.findByText('Security hook')
+      expect(within(row('Security hook')).getByRole('button', { name: 'Test' })).toBeEnabled()
+    })
+  })
+
   it('marks nothing when the server does not report channel types', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(null)
     vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('s', 'Ops Slack', 'slack')])
