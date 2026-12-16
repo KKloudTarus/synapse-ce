@@ -25,25 +25,32 @@ export function iacUnprocessedInputsForDisplay(job: ScanJob | null, summary: Sca
   return summary.iacUnprocessedInputs ?? []
 }
 
-// The iac engine counts that total the unprocessed inputs: Helm charts that did not render, and inputs (such as
-// Kustomize overlays) the owning capability did not evaluate. Other iac counts, such as findings, say nothing
-// about how many inputs went unprocessed.
-const IAC_UNPROCESSED_INPUT_TOTALS = ['unrendered_charts', 'files_unscanned'] as const
+// The iac engine count that totals each kind of unprocessed input: Helm charts that did not render, and inputs
+// (such as Kustomize overlays) the owning capability did not evaluate. Other iac counts, such as findings, say
+// nothing about how many inputs went unprocessed.
+const IAC_KIND_TOTAL = new Map<string, string>([
+  ['helm_chart', 'unrendered_charts'],
+  ['kustomization', 'files_unscanned'],
+])
 
 /**
- * Reports whether the panel shows the iac engine's exact unprocessed-input totals: an iac outcome carrying a
- * positive unrendered-chart or unevaluated-input count. The capped list may point readers at those totals only
- * when they are on screen; an outcome with only a findings count keeps the lower bound.
+ * Reports whether the iac engine counts on screen are the exact totals behind the named inputs. That holds only
+ * when the result has one iac outcome and every kind on the list has its own positive whole-number counter that
+ * is at least the number of inputs of that kind the list names. A kind with no counter, an unknown kind, or a
+ * counter smaller than its named inputs keeps the lower bound.
  */
-export function iacExactCountsShown(outcomes: EngineOutcome[]): boolean {
-  return outcomes.some(
-    (outcome) =>
-      outcome.engine === 'iac' &&
-      IAC_UNPROCESSED_INPUT_TOTALS.some((measure) => {
-        const total = outcome.counts?.[measure]
-        return typeof total === 'number' && Number.isFinite(total) && total > 0
-      }),
-  )
+export function iacExactCountsShown(outcomes: EngineOutcome[], inputs: IaCUnprocessedInput[]): boolean {
+  const iac = outcomes.filter((outcome) => outcome.engine === 'iac')
+  if (iac.length !== 1 || inputs.length === 0) return false
+  const named = new Map<string, number>()
+  for (const input of inputs) named.set(input.kind, (named.get(input.kind) ?? 0) + 1)
+  for (const [kind, count] of named) {
+    const measure = IAC_KIND_TOTAL.get(kind)
+    if (!measure) return false
+    const total = iac[0].counts?.[measure]
+    if (typeof total !== 'number' || !Number.isInteger(total) || total <= 0 || total < count) return false
+  }
+  return true
 }
 
 export function IaCUnprocessedInputs({ inputs, exactCountsShown = false }: { inputs: IaCUnprocessedInput[]; exactCountsShown?: boolean }) {

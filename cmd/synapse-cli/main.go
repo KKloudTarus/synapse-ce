@@ -2458,7 +2458,7 @@ func printReport(target string, res *scauc.ScanResult) {
 	for _, w := range res.SourceWarnings {
 		fmt.Printf("  ! %s\n", w)
 	}
-	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs)
+	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs, res.EngineOutcomes)
 	if n := len(res.SuppressedFindings); n > 0 {
 		fmt.Printf("  accepted-risk via .synapseignore: %d (still reported + evidence-sealed; exempt from --fail-on)\n", n)
 		for _, s := range res.SuppressedFindings {

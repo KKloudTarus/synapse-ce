@@ -15,9 +15,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded at scan time, and an `image_filesystem` scope for inputs inside a container image (at most 200
   entries; the engine counts stay exact). The scan panel lists them and shows each engine's counts, so an
   incomplete scan with no findings reads differently from a complete one. The CLI human report prints the
-  same list, and both label a list at its cap as a lower bound. The panel points at exact totals only when
-  the `iac` outcome carries an unrendered-chart or unevaluated-input count; a findings count alone keeps the
-  lower bound. The result also carries `scan_id`, its sealed
+  same list, and both label a list at its cap as a lower bound. Both claim exact totals only when the result
+  has one `iac` outcome and every kind on the list has its own counter (`unrendered_charts` for charts,
+  `files_unscanned` for overlays) at least as large as the number of that kind named. A missing counter, a
+  counter smaller than its named inputs, or a findings count alone keeps the lower bound. The CLI prints the
+  totals it relies on, since its human report shows no engine counts elsewhere. The result also carries `scan_id`, its sealed
   evidence link, and the panel shows the names beside a job only when that job produced the stored result. A
   stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
   A Helm refusal the scanner does not recognise is stored as a fixed sentence, so helm's own text, which can

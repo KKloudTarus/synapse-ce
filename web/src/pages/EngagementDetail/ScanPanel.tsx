@@ -423,7 +423,7 @@ export function ScanPanel({
         </details>
       )}
 
-      {!running && <IaCUnprocessedInputs inputs={iacUnprocessed} exactCountsShown={iacExactCountsShown(engineOutcomes)} />}
+      {!running && <IaCUnprocessedInputs inputs={iacUnprocessed} exactCountsShown={iacExactCountsShown(engineOutcomes, iacUnprocessed)} />}
 
       {/* ModalForm for Scan Configuration */}
       <ScanConfigModal

@@ -89,16 +89,37 @@ describe('IaCUnprocessedInputs', () => {
 
 describe('iacExactCountsShown', () => {
   const outcome = (engine: string, counts: Record<string, number>) => ({ engine, counts }) as EngineOutcome
-  it.each([
-    { name: 'no engine outcomes', outcomes: [], want: false },
-    { name: 'iac outcome with an unrendered chart total', outcomes: [outcome('iac', { unrendered_charts: 250 })], want: true },
-    { name: 'iac outcome with an unevaluated input total', outcomes: [outcome('iac', { findings: 0, files_unscanned: 230 })], want: true },
-    { name: 'iac outcome with only a findings count', outcomes: [outcome('iac', { findings: 0 })], want: false },
-    { name: 'iac outcome with zero input totals', outcomes: [outcome('iac', { findings: 4, unrendered_charts: 0, files_unscanned: 0 })], want: false },
-    { name: 'iac outcome without counts', outcomes: [outcome('iac', {})], want: false },
-    { name: 'only another engine has counts', outcomes: [outcome('sca', { components: 3 })], want: false },
-  ])('$name', ({ outcomes, want }) => {
-    expect(iacExactCountsShown(outcomes)).toBe(want)
+  const overlays = (n: number) => Array.from({ length: n }, (_, i) => ({ ...overlay, path: `apps/o${i}` }))
+  const charts = (n: number) => Array.from({ length: n }, (_, i) => ({ ...chart, path: `helm/c${i}` }))
+  // The shape from review: 199 named charts and one overlay, with a counter for the overlays only.
+  const mixed = [...charts(199), ...overlays(1)]
+  it.each<{ name: string; outcomes: EngineOutcome[]; inputs: IaCUnprocessedInput[]; want: boolean }>([
+    { name: 'no engine outcomes', outcomes: [], inputs: overlays(200), want: false },
+    { name: 'no named inputs', outcomes: [outcome('iac', { files_unscanned: 3 })], inputs: [], want: false },
+    { name: 'charts named without a chart counter', outcomes: [outcome('iac', { files_unscanned: 1 })], inputs: mixed, want: false },
+    { name: 'overlays named without an overlay counter', outcomes: [outcome('iac', { unrendered_charts: 199 })], inputs: mixed, want: false },
+    { name: 'every named kind has a counter', outcomes: [outcome('iac', { unrendered_charts: 199, files_unscanned: 1 })], inputs: mixed, want: true },
+    { name: 'named overlays exceed the counter', outcomes: [outcome('iac', { files_unscanned: 150 })], inputs: overlays(200), want: false },
+    { name: 'counter equals the named overlays', outcomes: [outcome('iac', { files_unscanned: 200 })], inputs: overlays(200), want: true },
+    { name: 'counter above the named overlays', outcomes: [outcome('iac', { findings: 0, files_unscanned: 230 })], inputs: overlays(200), want: true },
+    { name: 'chart counter above the named charts', outcomes: [outcome('iac', { unrendered_charts: 250 })], inputs: charts(200), want: true },
+    { name: 'only a findings count', outcomes: [outcome('iac', { findings: 0 })], inputs: overlays(200), want: false },
+    { name: 'zero input totals', outcomes: [outcome('iac', { findings: 4, unrendered_charts: 0, files_unscanned: 0 })], inputs: overlays(1), want: false },
+    { name: 'fractional counter', outcomes: [outcome('iac', { files_unscanned: 200.5 })], inputs: overlays(200), want: false },
+    { name: 'unknown input kind', outcomes: [outcome('iac', { files_unscanned: 5 })], inputs: [{ ...overlay, kind: 'terraform_module' }], want: false },
+    { name: 'kind named like an object key', outcomes: [outcome('iac', { files_unscanned: 5 })], inputs: [{ ...overlay, kind: 'constructor' }], want: false },
+    { name: 'two iac outcomes', outcomes: [outcome('iac', { files_unscanned: 200 }), outcome('iac', { files_unscanned: 200 })], inputs: overlays(200), want: false },
+    { name: 'only another engine has counts', outcomes: [outcome('sca', { files_unscanned: 300 })], inputs: overlays(200), want: false },
+  ])('$name', ({ outcomes, inputs, want }) => {
+    expect(iacExactCountsShown(outcomes, inputs)).toBe(want)
+  })
+
+  it('keeps the lower bound on the panel for a partially reported outcome', () => {
+    const outcomes = [outcome('iac', { files_unscanned: 1 })]
+    render(<IaCUnprocessedInputs inputs={mixed} exactCountsShown={iacExactCountsShown(outcomes, mixed)} />)
+    const note = screen.getByText(/Only the first 200 inputs are named/)
+    expect(note).toHaveTextContent('At least this many were not processed.')
+    expect(note).not.toHaveTextContent(/exact/)
   })
 })
 
