@@ -49,8 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
   port rules are not evaluated for them because the API rejects those fields. The legacy
   `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
-  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init and Job
-  findings are unchanged.
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. Within one
+  container entry, a key written after an inline YAML merge (`<<`) now places the finding on that
+  override, not on the inherited line. App, init and Job findings are otherwise unchanged.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it

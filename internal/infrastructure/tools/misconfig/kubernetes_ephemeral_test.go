@@ -779,3 +779,85 @@ quoted:
 		t.Errorf("quoted << resolved %+v, want no merge", v)
 	}
 }
+
+// TestFirstKeyLinePrefersAnOverrideAfterAnInlineMerge pins the key search inside one container entry: an
+// explicit key wins over a merged one wherever the inline << sits, and the merged line is used only when the
+// entry has no key of its own.
+func TestFirstKeyLinePrefersAnOverrideAfterAnInlineMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		doc    string
+		key    string
+		marker string
+	}{
+		{
+			name: "override after an inline merge",
+			doc: `- name: app
+  <<: {image: inherited-one, imagePullPolicy: Never}
+  image: override-two
+`,
+			key:    "image",
+			marker: "image: override-two",
+		},
+		{
+			name: "override before an inline merge",
+			doc: `- name: app
+  image: override-two
+  <<: {image: inherited-one}
+`,
+			key:    "image",
+			marker: "image: override-two",
+		},
+		{
+			name: "nested override after a block merge",
+			doc: `- name: app
+  <<:
+    securityContext:
+      privileged: false
+  securityContext:
+    privileged: true
+`,
+			key:    "privileged",
+			marker: "privileged: true",
+		},
+		{
+			name: "inherited key without an override",
+			doc: `- name: app
+  <<: {image: inherited-one}
+  imagePullPolicy: Always
+`,
+			key:    "image",
+			marker: "image: inherited-one",
+		},
+		{
+			name: "last of two merge keys",
+			doc: `- name: app
+  <<: {image: first-one}
+  <<: {image: last-one}
+`,
+			key:    "image",
+			marker: "image: last-one",
+		},
+		{
+			name: "quoted << is an ordinary key",
+			doc: `- name: app
+  "<<": {image: quoted-one}
+  image: own-two
+`,
+			key:    "image",
+			marker: "image: quoted-one",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			entry := sequenceItems(root.Content[0])[0]
+			want := lineAfter(t, "\n"+tc.doc, "", tc.marker) - 1
+			if got := firstKeyLine(entry, tc.key); got != want {
+				t.Errorf("firstKeyLine(%q) = %d, want %d (the line of %q)", tc.key, got, want, tc.marker)
+			}
+		})
+	}
+}
