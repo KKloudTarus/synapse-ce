@@ -59,7 +59,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   completion transaction fails is no longer acknowledged when the read-back finds the job running or
   cannot read it: the claim is released without spending an attempt, and the redelivery commits the
   terminal record and the fenced acknowledgement together. The in-memory queue now rolls back an
-  acknowledgement written inside a failed tenant transaction, as Postgres does.
+  acknowledgement written inside a failed tenant transaction, as Postgres does, and the in-memory
+  scan-job store rolls back a terminal write in the same transaction, so a write followed by a
+  failure before commit leaves the job running. The stale-scan sweeper finalizes only a running
+  record it reads under the run lease. A candidate it cannot read is reported and skipped, so a
+  completion that commits between enumeration and the lease is never replaced.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

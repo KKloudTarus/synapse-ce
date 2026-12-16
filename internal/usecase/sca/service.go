@@ -2716,9 +2716,17 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 		}
 		reclaimed, candidateErr := func() (bool, error) {
 			defer release()
-			if fresh, gerr := s.jobs.GetJob(ctx, job.ID); gerr == nil && (fresh.Status == ports.ScanSucceeded || fresh.Status == ports.ScanFailed) {
+			// The enumerated copy may be stale: a completion can commit between the
+			// list and the lock. Finalize only from a record read under the lock, and
+			// leave a candidate that cannot be read for the next pass.
+			fresh, gerr := s.jobs.GetJob(ctx, job.ID)
+			if gerr != nil {
+				return false, fmt.Errorf("read stranded scan job %s: %w", job.ID, gerr)
+			}
+			if fresh.Status != ports.ScanRunning {
 				return false, nil
 			}
+			job = fresh
 			if staleJob.TenantID.IsZero() {
 				return false, fmt.Errorf("%w: stranded scan owner tenant is missing", shared.ErrValidation)
 			}
