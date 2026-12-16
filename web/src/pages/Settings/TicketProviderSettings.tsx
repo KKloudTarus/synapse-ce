@@ -119,6 +119,7 @@ export function TicketProviderSettings() {
   const visibleMappings = mappings.filter((mapping) => !isJira(knownIntegrations.find((item) => item.id === mapping.integrationId)?.provider ?? ''))
   const selectedDestination = selected ? ticketDestination(selected, integrations, providers) : null
   const selectedDestinationUnavailable = Boolean(selected && !selectedDestination)
+  const hasOtherScopes = scopes.engagement.length + scopes.project.length > (draft.scopeId ? 1 : 0)
   const saveDisabled = !canAdmin || busy || mappingLoading || Boolean(mappingError) || !eligible || selectedDestinationUnavailable ||
     !draft.scopeId || !draft.projectKey || !draft.issueType || metadataLoading || !metadata?.projects.some((item) => item.id === draft.projectKey) ||
     !metadata.issueTypes.some((item) => item.id === draft.issueType)
@@ -141,7 +142,7 @@ export function TicketProviderSettings() {
         ? 'Test and enable a connection, then map an engagement or project to its ticket destination.'
         : 'Ask a tenant administrator to add and enable a ticket destination.'}</p>
     </div>}
-    {(active.length > 0 || visibleMappings.length > 0 || scopes.engagement.length + scopes.project.length > 1 || requested.missing || mappingError) && <Card title={active.length ? 'Ticket mappings' : 'Saved mappings'} bodyClass="space-y-4">
+    {(active.length > 0 || visibleMappings.length > 0 || hasOtherScopes || requested.missing || mappingError) && <Card title={active.length ? 'Ticket mappings' : 'Saved mappings'} bodyClass="space-y-4">
       {!canAdmin && <p className="text-sm text-tertiary">Only tenant administrators can create or change ticket destinations. Existing mappings remain visible.</p>}
       <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2"><Field label="Scope"><select aria-label="Ticket mapping scope" className={selectClass} value={draft.scope} disabled={busy} onChange={(event) => changeScope(event.target.value === 'project' ? 'project' : 'engagement')}><option value="engagement">Engagement</option><option value="project">Project</option></select></Field><Field label="Scope target"><select aria-label="Ticket scope target" className={selectClass} value={draft.scopeId} disabled={busy} onChange={(event) => changeScope(draft.scope, event.target.value)}><option value="">Select scope</option>{choices(scopes[draft.scope])}</select></Field></div>
       {!draft.scopeId && requested.missing && <p role="alert" className="text-sm text-error-primary">The requested scope is unavailable. Select a scope target to continue.</p>}

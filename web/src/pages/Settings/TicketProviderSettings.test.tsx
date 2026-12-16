@@ -94,6 +94,22 @@ describe('native ticket provider settings', () => {
   expect(api.ticketMetadata).not.toHaveBeenCalled()
   expect(screen.queryByLabelText('Provider project')).not.toBeInTheDocument()
  })
+ it('keeps the only project reachable without an engagement or an enabled connection', async () => {
+  vi.mocked(api.listEngagements).mockResolvedValue([])
+  vi.mocked(api.listProjects).mockResolvedValue([{ id: 'project', key: 'billing', name: 'Billing' }] as never)
+  vi.mocked(api.listIntegrations).mockResolvedValue([{ ...connection, enabled: false }] as never)
+  vi.mocked(api.listTicketMappings).mockResolvedValue([{ id: 'saved', integrationId: 'forge', scope: 'project', scopeId: 'project', projectKey: 'owner/repo', issueType: 'issue', locale: 'en' }] as never)
+  show()
+  fireEvent.change(await screen.findByLabelText('Ticket mapping scope'), { target: { value: 'project' } })
+  const saved = await screen.findByRole('button', { name: /Private forge.*owner\/repo/ })
+  expect(api.listTicketMappings).toHaveBeenCalledWith('project', 'project')
+  fireEvent.click(saved)
+  expect(screen.getByRole('button', { name: 'Delete mapping' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Save ticket mapping' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Ticket scope target'), { target: { value: '' } })
+  expect(screen.getByLabelText('Ticket scope target')).toBeEnabled()
+  expect(api.ticketMetadata).not.toHaveBeenCalled()
+ })
  it('keeps an orphaned mapping available for inspection and deletion without a connection', async () => {
   const orphan = { id: 'removed-mapping', integrationId: 'removed', scope: 'engagement', scopeId: 'other', projectKey: 'owner/repo', issueType: 'issue', component: '', labels: [], priorityMap: {}, securityLevel: '', waiverReason: '', dataClass: 'summary', locale: 'en', summaryTemplate: '', descriptionTemplate: '', fieldValues: {}, transitionId: '', statusTransitions: {}, groupingMode: 'finding', autoPushEnabled: false, autoPushMinSeverity: 'high', version: 1 }
   vi.mocked(api.listIntegrations).mockResolvedValue([])
