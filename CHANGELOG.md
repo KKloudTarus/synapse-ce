@@ -53,7 +53,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a peer suffix, such as `/plugin/1.0.0_react@18.2.0`, now reads as `plugin@1.0.0` instead of a
   package named `plugin/1.0.0_react`. A plain pnpm 7 direct dependency in a peer context, such as
   `plugin: 1.0.0_react@18.2.0`, now resolves to that package row instead of being dropped; with no
-  matching row it still adds no link. The owned producer is now `ownsbom/0.21.0`, so an SBOM cached
+  matching row it still adds no link. A lock without importers also needs that peer-qualified row:
+  the base `plugin@1.0.0` row alone no longer stands in for it. The owned producer is now `ownsbom/0.21.0`, so an SBOM cached
   under 0.20.0 without these links is regenerated.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without

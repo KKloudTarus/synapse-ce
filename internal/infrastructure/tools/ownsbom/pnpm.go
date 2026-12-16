@@ -390,6 +390,9 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
+			if scopes == nil && !pnpmSnapshotSelected(graph, dep.key) {
+				continue // a lock without importers still needs the requested peer context
+			}
 			if targets[ref] == nil {
 				targets[ref] = map[string]npmEdgeMeta{}
 			}
@@ -401,6 +404,19 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 		edges = pnpmGroupEdges(edges, ref, targets[ref], false)
 	}
 	return edges
+}
+
+// pnpmSnapshotSelected reports whether a dependency key may collapse to its base coordinate. A key
+// with a peer context (thing@1.0.0(react@18.2.0)) names one snapshot, so it collapses only when that
+// snapshot exists. The importer path already marks such a key ScopeUnknown; a lock without importers
+// has no scopes, so this check keeps the base coordinate from standing in for the missing context.
+// A key without a peer context is its own coordinate and needs no snapshot here.
+func pnpmSnapshotSelected(graph map[string][]pnpmDep, key string) bool {
+	if pnpmCoordinate(key) == key {
+		return true
+	}
+	_, ok := graph[key]
+	return ok
 }
 
 // pnpmSpecNameVersion splits a pnpm-lock `packages:` key into (name, version), across lockfile versions:

@@ -2,6 +2,7 @@ package ownsbom
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -359,21 +360,64 @@ snapshots:
 // package id. Here no package matches its peer context, so it gives no edge (a safe missed edge), never a
 // wrong edge to 1.0.0_react@18.2.0.
 func TestPnpmParseV5PeerValueDropped(t *testing.T) {
-	const lock = `lockfileVersion: '9.0'
+	const head = `lockfileVersion: '9.0'
 packages:
   root@1.0.0:
     resolution: {integrity: sha512-r}
+`
+	for _, tc := range []struct {
+		name, lock string
+		want       bool
+	}{
+		{
+			name: "no matching package",
+			lock: head + `snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0_react@18.2.0
+`,
+		},
+		{
+			// The base coordinate exists but the requested peer context does not. A lock
+			// without importers must not let thing@1.0.0 stand in for it.
+			name: "base coordinate without the peer snapshot",
+			lock: head + `  thing@1.0.0: {}
 snapshots:
   root@1.0.0:
     dependencies:
       thing: 1.0.0_react@18.2.0
-`
-	_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(lock)})
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if len(deps) != 0 {
-		t.Errorf("a v5 _peer value with no matching package must give no edge, got %+v", deps)
+  thing@1.0.0: {}
+`,
+		},
+		{
+			// Control: with the peer-qualified snapshot the value resolves and the edge
+			// collapses to the base coordinate.
+			name: "peer snapshot present",
+			lock: head + `  thing@1.0.0: {}
+snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0_react@18.2.0
+  thing@1.0.0(react@18.2.0): {}
+`,
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(tc.lock)})
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !tc.want {
+				if len(deps) != 0 {
+					t.Errorf("a v5 _peer value with no matching peer snapshot must give no edge, got %+v", deps)
+				}
+				return
+			}
+			if len(deps) != 1 || deps[0].Ref != "pkg:npm/root@1.0.0" || !slices.Equal(deps[0].DependsOn, []string{"pkg:npm/thing@1.0.0"}) {
+				t.Errorf("want one edge root@1.0.0 -> thing@1.0.0, got %+v", deps)
+			}
+		})
 	}
 }
 
