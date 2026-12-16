@@ -354,3 +354,67 @@ func TestJobQueueAggregateJobQueueStatsAggregatesAllTenants(t *testing.T) {
 		t.Fatalf("aggregate stats = %+v, want 1 queued + 1 claimed across both tenants", stats)
 	}
 }
+
+// TestJobQueueAcknowledgementRollsBackWithItsTransaction: an acknowledgement written
+// inside a tenant transaction that rolls back leaves the claim held at its fence, as
+// the Postgres UPDATE would, so the worker can still release it for retry. A committed
+// transaction keeps the acknowledgement.
+func TestJobQueueAcknowledgementRollsBackWithItsTransaction(t *testing.T) {
+	errWrite := errors.New("terminal record write failed")
+	for _, tc := range []struct {
+		name    string
+		leased  bool
+		fail    bool
+		wantAck bool
+	}{
+		{name: "leased rolled back", leased: true, fail: true},
+		{name: "fenced rolled back", fail: true},
+		{name: "leased committed", leased: true, wantAck: true},
+		{name: "fenced committed", wantAck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := NewJobQueue(&seqIDs{}, time.Now)
+			ctx := shared.WithTenant(context.Background(), "tenant-test")
+			id, err := q.Enqueue(ctx, "scan", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := q.Claim(ctx, time.Minute)
+			if err != nil || job == nil {
+				t.Fatalf("claim = %+v, %v", job, err)
+			}
+			err = NewTenantTransactionRunner().Run(ctx, "tenant-test", func(txCtx context.Context) error {
+				ack := q.Complete
+				if tc.leased {
+					ack = q.CompleteLeased
+				}
+				if err := ack(txCtx, id, job.Fence); err != nil {
+					return err
+				}
+				if tc.fail {
+					return errWrite
+				}
+				return nil
+			})
+			if tc.fail != errors.Is(err, errWrite) {
+				t.Fatalf("transaction = %v", err)
+			}
+			stats, err := q.Stats(ctx, "scan")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantAck {
+				if stats.Done != 1 || stats.Claimed != 0 {
+					t.Fatalf("committed acknowledgement = %+v, want one done job", stats)
+				}
+				return
+			}
+			if stats.Done != 0 || stats.Claimed != 1 {
+				t.Fatalf("rolled-back acknowledgement = %+v, want the claim still held", stats)
+			}
+			if err := q.Retry(ctx, id, job.Fence, 0); err != nil {
+				t.Fatalf("release after rollback = %v, want the claim held at fence %d", err, job.Fence)
+			}
+		})
+	}
+}

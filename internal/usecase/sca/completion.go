@@ -31,9 +31,11 @@ var errAtomicCompletionUnavailable = errors.New("scan completion: the job was cl
 // When the recorder fails, the transaction rolls back and a second one commits the scan as failed with
 // the same acknowledgement. When the claim is no longer held it writes nothing and returns an error
 // wrapping ports.ErrStaleLease, so the worker abandons the delivery instead of acknowledging it. When the
-// outcome is unknown, the scan job is read back: a terminal record means the transaction committed;
-// otherwise it returns nil without marking the claim, the worker acknowledges the job as it did before
-// this change, and SweepStaleScans finalizes the scan.
+// outcome is unknown, the scan job is read back: a terminal record means the transaction committed.
+// A record that is still running, or a read-back that fails, proves nothing committed, so the error is
+// returned wrapped with ports.ErrRetryable: the worker releases the claim through its fence without
+// spending an attempt, and the redelivery commits the terminal record and the acknowledgement together.
+// Acknowledging here would mark the delivery done while the job has no terminal record.
 //
 // It reports whether this delivery recorded a terminal outcome.
 func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID, job ports.ScanJob, fin time.Time, result *ScanResult, runErr error, opts ScanOptions, claim ports.QueueClaim) (bool, error) {
@@ -101,10 +103,15 @@ func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID
 	// Unknown outcome: read the scan job back to learn whether the transaction committed.
 	readCtx, readCancel := context.WithTimeout(detached, s.projectAnalysisCompletionTimeout)
 	defer readCancel()
-	if stored, readErr := s.jobs.GetJob(readCtx, job.ID); readErr == nil && (stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed) {
+	stored, readErr := s.jobs.GetJob(readCtx, job.ID)
+	if readErr == nil && (stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed) {
 		claim.MarkCompleted()
 		return true, nil
 	}
-	s.logger().Error("atomic scan completion failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", err, "scan_err", runErr)
-	return false, nil
+	if readErr != nil {
+		s.logger().Error("atomic scan completion failed and its read-back failed; releasing the delivery for retry", "job_id", job.ID, "err", err, "read_err", readErr, "scan_err", runErr)
+		return false, fmt.Errorf("scan %s completion outcome unknown: %w; read back: %w: %w", job.ID, err, readErr, ports.ErrRetryable)
+	}
+	s.logger().Error("atomic scan completion failed; releasing the delivery for retry", "job_id", job.ID, "status", stored.Status, "err", err, "scan_err", runErr)
+	return false, fmt.Errorf("scan %s completion did not commit (job %s): %w: %w", job.ID, stored.Status, err, ports.ErrRetryable)
 }

@@ -178,28 +178,59 @@ func TestAtomicCompletionOfAnOrdinaryScan(t *testing.T) {
 }
 
 // failingSaveJobs refuses the terminal save, so the transaction's outcome is a failure the read-back sees.
-type failingSaveJobs struct{ *fakeJobStore }
+// With readFails set, the read-back that follows a refused save fails too.
+type failingSaveJobs struct {
+	*fakeJobStore
+	readFails bool
+	refused   *bool
+}
 
 func (f failingSaveJobs) Save(ctx context.Context, j ports.ScanJob) error {
 	if j.Status == ports.ScanSucceeded || j.Status == ports.ScanFailed {
+		*f.refused = true
 		return errors.New("connection reset")
 	}
 	return f.fakeJobStore.Save(ctx, j)
 }
 
+func (f failingSaveJobs) GetJob(ctx context.Context, id string) (ports.ScanJob, error) {
+	if f.readFails && *f.refused {
+		return ports.ScanJob{}, errors.New("read-back unavailable")
+	}
+	return f.fakeJobStore.GetJob(ctx, id)
+}
+
 // TestAtomicCompletionReadsBackAnUncertainOutcome: when the transaction fails for another reason, the
-// job is read back; still running means nothing committed, so the worker acknowledges it as before and
-// SweepStaleScans finalizes it.
+// job is read back. A job still running, or a read-back that fails, proves nothing committed: the
+// delivery must reach the worker as ErrRetryable so the claim is released, not acknowledged, and the
+// job keeps no terminal record and no acknowledgement.
 func TestAtomicCompletionReadsBackAnUncertainOutcome(t *testing.T) {
-	repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
-	inner := newFakeJobStore()
-	jobs := failingSaveJobs{inner}
-	svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
-	queue := &fakeLeasedQueue{}
-	svc.SetAtomicCompletion(&fakeTx{queue: queue, jobs: inner}, queue)
-	final, claim := runAtomic(t, svc, inner, false)
-	if final.Status != ports.ScanRunning || queue.done != 0 || claim.Completed() {
-		t.Fatalf("status=%s done=%d completed=%t", final.Status, queue.done, claim.Completed())
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+	}{
+		{name: "read-back running"},
+		{name: "read-back unavailable", readFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
+			inner := newFakeJobStore()
+			refused := false
+			jobs := failingSaveJobs{fakeJobStore: inner, readFails: tc.readFails, refused: &refused}
+			svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
+			queue := &fakeLeasedQueue{}
+			svc.SetAtomicCompletion(&fakeTx{queue: queue, jobs: inner}, queue)
+			final, claim, err := runAtomicErr(t, svc, inner, false)
+			if !refused {
+				t.Fatal("the terminal save was never attempted")
+			}
+			if !errors.Is(err, ports.ErrRetryable) {
+				t.Fatalf("an unconfirmed completion = %v, want ErrRetryable so the worker does not acknowledge it", err)
+			}
+			if final.Status != ports.ScanRunning || final.FinishedAt != nil || queue.done != 0 || claim.Completed() {
+				t.Fatalf("status=%s finished=%v done=%d completed=%t", final.Status, final.FinishedAt, queue.done, claim.Completed())
+			}
+		})
 	}
 }
 

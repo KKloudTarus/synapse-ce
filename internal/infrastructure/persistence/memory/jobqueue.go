@@ -122,7 +122,7 @@ func (q *JobQueue) Heartbeat(_ context.Context, id string, fence int64, extend t
 	return nil
 }
 
-func (q *JobQueue) Complete(_ context.Context, id string, fence int64) error {
+func (q *JobQueue) Complete(ctx context.Context, id string, fence int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j := q.jobs[id]
@@ -132,15 +132,29 @@ func (q *JobQueue) Complete(_ context.Context, id string, fence int64) error {
 	if j.status != "claimed" || j.claimFence != fence {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
+	q.markDoneLocked(ctx, j)
+	return nil
+}
+
+// markDoneLocked acknowledges a claimed job. Inside a tenant transaction the claim is
+// restored when the transaction rolls back, as the Postgres UPDATE would be, so an
+// acknowledgement never outlives the terminal record written beside it. The caller
+// holds q.mu; the restore runs after the mutation has returned and unlocked.
+func (q *JobQueue) markDoneLocked(ctx context.Context, j *memJob) {
+	status, claimedUntil := j.status, j.claimedUntil
+	registerTenantRollback(ctx, func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		j.status, j.claimedUntil = status, claimedUntil
+	})
 	j.status = "done"
 	j.claimedUntil = time.Time{}
-	return nil
 }
 
 var _ ports.LeasedJobCompleter = (*JobQueue)(nil)
 
 // CompleteLeased marks the job done only while it is claimed at fence with an unexpired lease.
-func (q *JobQueue) CompleteLeased(_ context.Context, id string, fence int64) error {
+func (q *JobQueue) CompleteLeased(ctx context.Context, id string, fence int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j := q.jobs[id]
@@ -150,8 +164,7 @@ func (q *JobQueue) CompleteLeased(_ context.Context, id string, fence int64) err
 	if j.status != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
-	j.status = "done"
-	j.claimedUntil = time.Time{}
+	q.markDoneLocked(ctx, j)
 	return nil
 }
 

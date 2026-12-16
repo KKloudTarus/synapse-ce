@@ -55,7 +55,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   every redelivery is lost. Both reasons tell the operator to start a new license scan. A
   redelivery that finds the run lease held elsewhere is released without spending an attempt
   until the stored job is terminal, including when its status read fails, so a transient storage
-  error at the attempt limit no longer dead-letters a scan that is still running.
+  error at the attempt limit no longer dead-letters a scan that is still running. A claimed scan whose
+  completion transaction fails is no longer acknowledged when the read-back finds the job running or
+  cannot read it: the claim is released without spending an attempt, and the redelivery commits the
+  terminal record and the fenced acknowledgement together. The in-memory queue now rolls back an
+  acknowledgement written inside a failed tenant transaction, as Postgres does.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

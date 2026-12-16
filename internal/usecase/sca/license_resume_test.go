@@ -926,3 +926,109 @@ func TestContendedScanReadFailureAtAttemptLimitKeepsDelivery(t *testing.T) {
 		t.Fatalf("queue after resume = %+v, want one done delivery", stats)
 	}
 }
+
+// failingTerminalSave refuses the next terminal Save, as a storage error inside the
+// completion transaction, then writes through. With readFails set, the read-back that
+// follows the refused save fails once too.
+type failingTerminalSave struct {
+	*memory.ScanJobStore
+	mu        sync.Mutex
+	saves     int
+	readFails bool
+	armed     bool
+}
+
+var errTerminalJobSave = errors.New("scan job store rejected the terminal write")
+
+func (s *failingTerminalSave) Save(ctx context.Context, job ports.ScanJob) error {
+	s.mu.Lock()
+	if s.saves > 0 && (job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed) {
+		s.saves--
+		s.armed = s.readFails
+		s.mu.Unlock()
+		return errTerminalJobSave
+	}
+	s.mu.Unlock()
+	return s.ScanJobStore.Save(ctx, job)
+}
+
+func (s *failingTerminalSave) GetJob(ctx context.Context, id string) (ports.ScanJob, error) {
+	s.mu.Lock()
+	if s.armed {
+		s.armed = false
+		s.mu.Unlock()
+		return ports.ScanJob{}, errTransientJobRead
+	}
+	s.mu.Unlock()
+	return s.ScanJobStore.GetJob(ctx, id)
+}
+
+func (s *failingTerminalSave) refusedAll() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saves == 0
+}
+
+// TestImportedLicenseCompletionKeepsDeliveryWhenTerminalWriteFails runs the atomic
+// completion through the worker. A terminal write that fails inside the completion
+// transaction rolls back the fenced acknowledgement with it. Whether the read-back
+// finds the job running or cannot read it, the delivery must stay queued without
+// spending its attempt, and once storage recovers the terminal record and the
+// acknowledgement commit together.
+func TestImportedLicenseCompletionKeepsDeliveryWhenTerminalWriteFails(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+	}{
+		{name: "read-back running"},
+		{name: "read-back unavailable", readFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportedLicenseFixture(t)
+			job := f.start(t)
+			if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s, want running", got.Status)
+			}
+			f.sealedRun(t, job.ID)
+			links := f.scanEvidenceLinks()
+
+			// Every claim sits at the attempt limit: a delivery that spent its attempt
+			// on the failed write would be dead-lettered.
+			f.maxAttempts = 1
+			store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, readFails: tc.readFails}
+			f.svc.jobs = store
+
+			kept := f.deliver(t, job.ID, delivery{})
+			if !store.refusedAll() {
+				t.Fatal("the redelivery never attempted the terminal write")
+			}
+			if kept.Status != ports.ScanRunning || kept.FinishedAt != nil {
+				t.Fatalf("job after the failed terminal write = %s (%s), want running with no terminal record", kept.Status, kept.Error)
+			}
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Done != 0 || stats.Failed != 0 || stats.Queued != 1 || stats.Claimed != 0 {
+				t.Fatalf("queue after the failed terminal write = %+v, want the delivery queued and not acknowledged", stats)
+			}
+
+			// Storage has recovered: the next delivery resumes the sealed run and
+			// commits the terminal record with the fenced acknowledgement.
+			done := f.deliver(t, job.ID, delivery{})
+			if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.Error != "" {
+				t.Fatalf("job after storage recovered = %s (%s), want succeeded", done.Status, done.Error)
+			}
+			stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
+				t.Fatalf("queue after storage recovered = %+v, want one done delivery", stats)
+			}
+			if got := f.scanEvidenceLinks(); got != links {
+				t.Fatalf("scan evidence links = %d after recovery, %d after the seal; want no new link", got, links)
+			}
+		})
+	}
+}
