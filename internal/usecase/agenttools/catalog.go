@@ -72,6 +72,30 @@ const (
 	ToolGetIncidentDetail       = "get_incident_detail"       // read ONE incident of the session engagement, so a hypothesis can cite what it saw
 )
 
+// readOnlyTools are the catalog tools that create no record. Each still audits its read, but a
+// failed call can be repeated without creating a second proposal. Every other tool records a
+// proposal, a judgment, a draft or an audited execute request, so it may have committed before it
+// failed.
+var readOnlyTools = map[string]struct{}{
+	ToolListFindings:            {},
+	ToolGetFindingDetail:        {},
+	ToolListSASTValidation:      {},
+	ToolPlanRuntimeVerification: {},
+	ToolListEvidence:            {},
+	ToolVerifyCustody:           {},
+	ToolListReconTools:          {},
+	ToolEvidenceSufficiency:     {},
+	ToolReachabilityContext:     {},
+	ToolGetIncidentDetail:       {},
+}
+
+// IsReadOnlyTool reports whether name is a catalog tool that creates no record, so a caller may
+// retry it after an infrastructure failure. An unknown name is not read-only.
+func IsReadOnlyTool(name string) bool {
+	_, ok := readOnlyTools[name]
+	return ok
+}
+
 // MaxPlanNodes bounds how many nodes a single propose_plan may carry (mirrors the domain cap);
 // a larger proposal is rejected, never truncated.
 const MaxPlanNodes = agent.MaxPlanNodes

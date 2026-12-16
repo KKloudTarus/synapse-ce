@@ -117,6 +117,12 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 
 	adj := map[string]map[string]bool{}
 	entry := map[string]bool{}
+	kinds := map[string]domaincg.RootKind{} // entrypoint → strongest root kind seen for it
+	setKind := func(id string, k domaincg.RootKind) {
+		if cur, ok := kinds[id]; !ok || k.Stronger(cur) {
+			kinds[id] = k
+		}
+	}
 	positions := map[string]string{}         // first-party symbol → "relpath:line" (def-use precision for taint findings)
 	reflectiveFns := map[string]bool{}       // node id → performs a reflective invocation the graph cannot target
 	pluginFns := map[string]bool{}           // node id → loads a Go plugin (plugin.Open / Lookup): arbitrary code
@@ -128,8 +134,9 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 		if caller == "" {
 			continue
 		}
-		if isEntrypoint(fn, firstParty) {
+		if k, ok := entrypointKind(fn, firstParty); ok {
 			entry[caller] = true
+			setKind(caller, k)
 		}
 		// Reflection blindness is scoped to the REACHABLE surface below, so it is collected for EVERY function
 		// (a dependency helper that reflectively invokes a first-party-supplied function can hide a symbol too;
@@ -160,6 +167,16 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 			handlers, blind := routeHandlers(fn, firstParty)
 			for _, h := range handlers {
 				entry[h] = true // EPIC #1042 #1065: a handler registered on an HTTP router is a reachability root
+				setKind(h, domaincg.RootRouteHandler)
+				// The registration is what makes the handler run, so the registering function leads to it.
+				// The edge lets an executable root that performs the registration reach the handler;
+				// it only adds reachability from a function that already reaches the router call.
+				if h != caller {
+					if adj[caller] == nil {
+						adj[caller] = map[string]bool{}
+					}
+					adj[caller][h] = true
+				}
 			}
 			if blind {
 				routeBlind = true // a handler value we could not resolve: don't let its reached symbols suppress
@@ -222,7 +239,7 @@ func BuildGraphAndExecFacts(ctx context.Context, dir string) (*domaincg.Graph, t
 			execFuncs[caller] = taint.ExecFuncFacts{SafeSinks: safe}
 		}
 	}
-	g := &domaincg.Graph{Entrypoints: sortedKeys(entry), Edges: edgesOf(adj), Positions: positions}
+	g := &domaincg.Graph{Entrypoints: sortedKeys(entry), Edges: edgesOf(adj), Positions: positions, RootKinds: kinds}
 	// Blind constructs are analysis-wide: any not_reachable derived from this graph is unsound while one is
 	// present, so the reachproof coordinator refuses to suppress on it (EPIC #1042 #1065). Reflection is
 	// flagged only when a REACHABLE function performs it (a reflect.Value.Call/Method the CHA graph cannot
@@ -789,29 +806,49 @@ func recvTypeName(t types.Type) string {
 	return ""
 }
 
-// isEntrypoint reports whether fn is a reachability root: an exported function/method of a FIRST-PARTY
-// (loaded-module) package, or a package main's main func. These are where external callers / the runtime
-// enter the first-party code.
-func isEntrypoint(fn *ssa.Function, firstParty map[string]bool) bool {
+// entrypointKind reports whether fn is a reachability root and why: a first-party package main's main func,
+// a first-party initializer, or an exported function/method of a FIRST-PARTY (loaded-module) package. These
+// are where external callers / the runtime enter the first-party code. The kind separates executable entry
+// evidence (main, and the initializers of package main) from the conservative library surface.
+func entrypointKind(fn *ssa.Function, firstParty map[string]bool) (domaincg.RootKind, bool) {
 	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil {
-		return false
+		return "", false
 	}
 	path := fn.Pkg.Pkg.Path()
 	if !firstParty[path] {
-		return false
+		return "", false
 	}
-	if fn.Name() == "main" && fn.Pkg.Pkg.Name() == "main" {
-		return true
+	isMainPkg := fn.Pkg.Pkg.Name() == "main"
+	isFunc := fn.Signature.Recv() == nil
+	if fn.Name() == "main" && isMainPkg {
+		if isFunc {
+			return domaincg.RootProgramMain, true
+		}
+		// A method named main is not the program entry. It stays a root (the root set predates root kinds and
+		// shrinking it could turn a reachable verdict into not_reachable), but only in the library view.
+		return domaincg.RootExportedAPI, true
 	}
 	// A first-party package initializer is a reachability root: the runtime runs it at program start, so a
 	// vulnerable symbol reached only from a `func init()` (or the synthesized package `init`) is genuinely
 	// reachable. go/ssa names the synthesized initializer "init" and each source `func init()` "init#1",
 	// "init#2", ... Missing these under-approximated reachability (EPIC #1042 #1055, the noted init gap);
 	// adding them is sound in the raise direction, since an extra root can only make more symbols reachable.
+	// Only package main's initializers are executable on their own: the synthesized init of package main calls
+	// the init of every imported package, so another package's initializer is executable only when reached.
 	if fn.Name() == "init" || strings.HasPrefix(fn.Name(), "init#") {
-		return true
+		switch {
+		case !isFunc:
+			return domaincg.RootExportedAPI, true // a method named init: kept as a library-view root, as above
+		case isMainPkg:
+			return domaincg.RootProgramInit, true
+		default:
+			return domaincg.RootPackageInit, true
+		}
 	}
-	return token.IsExported(fn.Name())
+	if token.IsExported(fn.Name()) {
+		return domaincg.RootExportedAPI, true
+	}
+	return "", false
 }
 
 func sortedKeys(set map[string]bool) []string {

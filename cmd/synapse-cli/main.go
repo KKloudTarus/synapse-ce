@@ -1410,6 +1410,9 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("unsigned local OVAL cannot be imported into durable advisory storage; configure an API-managed OVAL source with a pinned OpenPGP key, trusted provider metadata, or the exact SUSE HTTPS-origin option")
 	}
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return usageFailed("%v", err)
+	}
 	if cfg.DBDSN == "" {
 		return fmt.Errorf("SYNAPSE_DB_DSN is required: ingesting into an ephemeral in-memory store does nothing")
 	}
@@ -1653,6 +1656,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// single-tenant dogfood path, so bind the default tenant, same as the other CLI commands.
 	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return usageFailed("%v", err)
+	}
 	if verifySecrets { // --verify-secrets opts this run into active secret verification (default-off)
 		cfg.SecretVerifyEnabled = true
 	}

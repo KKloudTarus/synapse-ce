@@ -39,6 +39,9 @@ func run(ctx context.Context, datasetPath, outputPath string) error {
 	}
 
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(cfg.FPTriageModel) == "" || strings.TrimSpace(cfg.VerifierModel) == "" {
 		return fmt.Errorf("SYNAPSE_FP_TRIAGE_MODEL and a distinct SYNAPSE_VERIFIER_MODEL are required")
 	}

@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -33,6 +34,10 @@ import (
 func main() {
 	cfg := config.Load()
 	log := logging.New(cfg.LogLevel)
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		log.Error("invalid setting", "err", err)
+		os.Exit(1)
+	}
 	log.Info("starting synapse-mcp", "env", cfg.Environment)
 
 	// Fail closed: a token + a target engagement are required (no anonymous, no global scope).
@@ -58,6 +63,9 @@ func main() {
 	var evidenceStore ports.EvidenceStore
 	var auditLog ports.AuditLogger
 	var judgmentStore analysis.Store // #640 E: lets MCP clients PROPOSE judgments (investigation hypotheses etc.)
+	// owner is the tenant recorded on the pinned engagement. Every tool call reads under it, because
+	// the tenant-scoped PostgreSQL stores return nothing without a bound tenant.
+	owner := shared.DefaultTenant
 	if cfg.DBDSN != "" {
 		startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -77,6 +85,13 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
+		// openPostgres already refused a role that bypasses RLS and, without auto-migration, a
+		// database whose migrations are not current. The singleton lock below pins one connection
+		// of this pool for the life of the process, so a one-slot pool cannot serve the owner lookup.
+		if err := checkLockPoolSize(pool.Config().MaxConns); err != nil {
+			log.Error("database pool too small for synapse-mcp", "err", err)
+			os.Exit(1)
+		}
 		lockConn, ok, lerr := postgres.AcquireSingletonLock(startup, pool, "mcp")
 		if lerr != nil {
 			log.Error("mcp single-instance lock check failed", "err", lerr)
@@ -87,6 +102,11 @@ func main() {
 			os.Exit(1)
 		}
 		defer lockConn.Release()
+		owner, err = resolveEngagementOwner(startup, postgres.NewEngagementRepository(pool), shared.ID(cfg.MCPEngagementID))
+		if err != nil {
+			log.Error("cannot resolve the owner of SYNAPSE_MCP_ENGAGEMENT_ID", "engagement", cfg.MCPEngagementID, "err", err)
+			os.Exit(1)
+		}
 		findingRepo = postgres.NewFindingRepository(pool)
 		evidenceStore = postgres.NewEvidenceStore(pool)
 		auditLog = postgres.NewAuditLog(pool)
@@ -100,40 +120,17 @@ func main() {
 		log.Warn("persistence: in-memory (set SYNAPSE_DB_DSN to serve the API's data)")
 	}
 
-	reconToolList := make([]ports.ReconTool, 0, len(recontools.Registry()))
-	for _, t := range recontools.Registry() {
-		reconToolList = append(reconToolList, t)
-	}
-	catalog, err := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+	catalog, judgmentsEnabled, err := buildCatalog(findingRepo, evidenceStore, auditLog, judgmentStore, clock, ids)
 	if err != nil {
 		log.Error("agent catalog init failed", "err", err)
 		os.Exit(1)
 	}
-	// #640 E — enable the propose-only judgment tools (reachability / sast / critique / threat / …) for
-	// external MCP clients. The MCP path stays propose-only — analysis.Service exposes ONLY Propose (never
-	// Verify/Accept), so a client can PROPOSE but a HUMAN must accept; nothing is executed.
-	//
-	// propose_investigation is NOT on this surface (#1117): it also requires an incident reader, so a
-	// hypothesis can only bind to an incident the catalog has read and found inside the engagement, and the
-	// incident store is tenant-scoped while this server binds an engagement and no tenant. Wiring a reader
-	// here would advertise a tool that fails on every call; giving MCP a tenant is a separate decision.
-	if idempotentAudit, ok := auditLog.(ports.IdempotentAuditLogger); ok {
-		evidenceSvc, everr := evidenceuc.NewService(evidenceStore, nil, auditLog, clock, ids)
-		if everr != nil {
-			log.Error("evidence service init failed", "err", everr)
-			os.Exit(1)
-		}
-		analysisSvc, aerr := analysis.NewService(judgmentStore, evidenceSvc, idempotentAudit, clock, ids)
-		if aerr != nil {
-			log.Error("analysis service init failed", "err", aerr)
-			os.Exit(1)
-		}
-		catalog.EnableJudgments(analysisSvc)
-		log.Info("MCP judgment proposals ENABLED (propose-only: reachability/critique/threat; a human accepts). investigation is not on this surface: it needs a tenant-bound incident reader")
+	if judgmentsEnabled {
+		log.Info("MCP judgment proposals ENABLED (propose-only: reachability/critique/threat; a human accepts). investigation is not on this surface: it needs an incident reader")
 	} else {
 		log.Warn("MCP judgment proposals disabled: audit log is not idempotent")
 	}
-	srv, err := mcpserver.New(catalog, shared.ID(cfg.MCPEngagementID), cfg.MCPToken, buildinfo.App(), log)
+	srv, err := mcpserver.New(catalog, shared.ID(cfg.MCPEngagementID), cfg.MCPToken, buildinfo.App(), log, mcpserver.WithTenant(owner))
 	if err != nil {
 		log.Error("mcp server init failed", "err", err)
 		os.Exit(1)
@@ -141,10 +138,45 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	log.Info("synapse-mcp listening", "addr", cfg.MCPAddr, "engagement", cfg.MCPEngagementID)
+	log.Info("synapse-mcp listening", "addr", cfg.MCPAddr, "engagement", cfg.MCPEngagementID, "tenant", owner.String())
 	if err := httpserver.Run(ctx, cfg.MCPAddr, srv.Handler(), log); err != nil {
 		log.Error("mcp server error", "err", err)
 		os.Exit(1)
 	}
 	log.Info("synapse-mcp stopped")
+}
+
+// buildCatalog wires the read-only agent catalog over the given stores and reports whether the
+// propose-only judgment tools are enabled.
+//
+// The judgment tools (reachability / sast / critique / threat / ...) are enabled for external
+// MCP clients. The MCP path stays propose-only: analysis.Service exposes ONLY Propose (never
+// Verify/Accept), so a client can PROPOSE but a HUMAN must accept; nothing is executed.
+//
+// propose_investigation is NOT on this surface: it also requires an incident reader, so a
+// hypothesis can only bind to an incident the catalog has read and found inside the engagement.
+// Wiring a reader here would widen the MCP surface, which is a separate decision.
+func buildCatalog(findingRepo ports.FindingRepository, evidenceStore ports.EvidenceStore, auditLog ports.AuditLogger, judgmentStore analysis.Store, clock ports.Clock, ids ports.IDGenerator) (*agenttools.Catalog, bool, error) {
+	reconToolList := make([]ports.ReconTool, 0, len(recontools.Registry()))
+	for _, t := range recontools.Registry() {
+		reconToolList = append(reconToolList, t)
+	}
+	catalog, err := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+	if err != nil {
+		return nil, false, err
+	}
+	idempotentAudit, ok := auditLog.(ports.IdempotentAuditLogger)
+	if !ok {
+		return catalog, false, nil
+	}
+	evidenceSvc, err := evidenceuc.NewService(evidenceStore, nil, auditLog, clock, ids)
+	if err != nil {
+		return nil, false, fmt.Errorf("evidence service: %w", err)
+	}
+	analysisSvc, err := analysis.NewService(judgmentStore, evidenceSvc, idempotentAudit, clock, ids)
+	if err != nil {
+		return nil, false, fmt.Errorf("analysis service: %w", err)
+	}
+	catalog.EnableJudgments(analysisSvc)
+	return catalog, true, nil
 }
