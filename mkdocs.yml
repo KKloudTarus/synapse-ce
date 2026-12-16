@@ -37,7 +37,6 @@ theme:
         icon: material/weather-night
         name: Switch to dark mode
   features:
-    - navigation.instant
     - navigation.top
     - navigation.sections
     - navigation.footer
