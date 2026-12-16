@@ -163,6 +163,7 @@ describe('JiraSettings', () => {
   it('creates a project mapping with the selected Synapse project and no unsupported transition', async () => {
     show()
     const scope = await screen.findByLabelText('Mapping scope')
+    await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
     expect(screen.getByLabelText('Ticket grouping')).toHaveValue('finding')
     expect(screen.getByRole('option', { name: 'One ticket per vulnerability and project' })).toBeDisabled()
     expect(screen.queryByLabelText('Transition')).not.toBeInTheDocument()
@@ -171,6 +172,7 @@ describe('JiraSettings', () => {
     fireEvent.change(scope, { target: { value: 'project' } })
     await waitFor(() => expect(api.listTicketMappings).toHaveBeenCalledWith('project', 'project-1'))
     await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
+    expect(scope).toHaveValue('project')
     fireEvent.change(screen.getByLabelText('Jira project'), { target: { value: 'SEC' } })
     await waitFor(() => expect(screen.getByLabelText('Issue type')).toBeEnabled())
     fireEvent.change(screen.getByLabelText('Issue type'), { target: { value: '10001' } })
@@ -283,6 +285,21 @@ describe('JiraSettings', () => {
       await waitFor(() => expect(api.setIntegrationEnabled).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'jira-1', version: 2 }), false))
       expect(await screen.findByRole('button', { name: 'Enable' })).toBeInTheDocument()
     }
+  })
+
+  it('keeps the loaded mappings and draft when the current project is selected again', async () => {
+    vi.mocked(api.listTicketMappings).mockResolvedValue([mapping])
+    show('/settings/integrations/jira?scope=project&projectKey=platform')
+    await screen.findByLabelText('Saved Jira mappings')
+    expect(screen.getByText(/Enabled · No test result for this configuration/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('Jira project')).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('Labels (comma separated)'), { target: { value: 'triage' } })
+    fireEvent.change(screen.getByLabelText('Mapping scope target'), { target: { value: 'project-1' } })
+    expect(screen.queryByText('Loading Jira mappings…')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Saved Jira mappings')).toHaveTextContent('SEC')
+    expect(screen.getByLabelText('Labels (comma separated)')).toHaveValue('triage')
+    expect(screen.getByLabelText('Jira project')).toBeEnabled()
+    expect(api.listTicketMappings).toHaveBeenCalledTimes(1)
   })
 
   it('clears actionable mapping state until the newly selected scope has loaded', async () => {

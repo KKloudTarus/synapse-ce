@@ -36,6 +36,10 @@ describe('native ticket provider settings', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Create ticket mapping' }))
   await waitFor(() => expect(api.createTicketMapping).toHaveBeenCalledWith(expect.objectContaining({ integrationId: 'forge', projectKey: 'owner/repo', issueType: 'issue', securityLevel: '', waiverReason: '', groupingMode: 'finding', statusTransitions: {} })))
   expect(await screen.findByText('Ticket mapping saved.')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Ticket scope target'), { target: { value: 'eng' } })
+  expect(screen.getByLabelText('Provider project')).toHaveValue('owner/repo')
+  expect(screen.getByRole('button', { name: 'Save ticket mapping' })).toBeEnabled()
+  expect(api.listTicketMappings).toHaveBeenCalledTimes(1)
   expect(screen.queryByLabelText('Security waiver reason')).not.toBeInTheDocument()
  })
  it('shows a permission state and never discovers metadata for readonly users', async () => {

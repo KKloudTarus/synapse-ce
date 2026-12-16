@@ -87,7 +87,8 @@ export function TicketProviderSettings() {
     if ((value.integrationId !== undefined && value.integrationId !== draft.integrationId) || (value.projectKey !== undefined && value.projectKey !== draft.projectKey)) { metadataEpoch.current++; setMetadata(null); setMetadataLoading(true) }
     setDraft((current) => ({ ...current, ...value })); setNotice('')
   }
-  function changeScope(scope: Draft['scope'], scopeId = scopes[scope][0]?.id ?? '') {
+  function changeScope(scope: Draft['scope'], scopeId = scope === draft.scope ? draft.scopeId : scopes[scope][0]?.id ?? '') {
+    if (scope === draft.scope && scopeId === draft.scopeId) return
     mappingEpoch.current++; setSelected(null); setMappings([]); setError(null); setMappingError(null)
     setDraft(blank(eligible ? draft.integrationId : active[0]?.id, scopeId, scope)); setNotice('')
   }

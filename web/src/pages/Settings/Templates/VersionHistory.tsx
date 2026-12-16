@@ -292,7 +292,7 @@ function FieldDiffView({ diff, from, to }: { diff: FieldDiff; from: number; to: 
           role="region"
           aria-label={caption}
           tabIndex={0}
-          className="overflow-x-auto rounded-lg border border-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          className="relative overflow-x-auto rounded-lg border border-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
         >
           <table className={`w-full table-fixed border-collapse font-mono text-xs ${viewing ? '' : 'min-w-[36rem]'}`}>
             <caption className="sr-only">{caption}</caption>
