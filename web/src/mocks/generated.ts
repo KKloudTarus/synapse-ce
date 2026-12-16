@@ -3159,6 +3159,13 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "key": "fleet",
         "name": "Agent fleet transport",
         "planned": true,
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "configuration",
+          "state": "available"
+        },
         "requires": [
           "demo"
         ],
@@ -3179,6 +3186,13 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "key": "fleet",
         "name": "Agent fleet transport",
         "planned": true,
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "configuration",
+          "state": "available"
+        },
         "requires": [
           "demo"
         ],
@@ -3199,6 +3213,13 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "key": "fleet",
         "name": "Agent fleet transport",
         "planned": true,
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "configuration",
+          "state": "available"
+        },
         "requires": [
           "demo"
         ],
