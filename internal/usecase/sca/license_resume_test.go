@@ -928,14 +928,17 @@ func TestContendedScanReadFailureAtAttemptLimitKeepsDelivery(t *testing.T) {
 }
 
 // failingTerminalSave refuses the next terminal Save, as a storage error inside the
-// completion transaction, then writes through. With readFails set, the read-back that
-// follows the refused save fails once too.
+// completion transaction, then writes through. With afterWrite set, the terminal Save
+// reaches the store first and the error follows it, as a transaction that fails after
+// its last write and before commit. With readFails set, the read-back that follows the
+// refused save fails once too.
 type failingTerminalSave struct {
 	*memory.ScanJobStore
-	mu        sync.Mutex
-	saves     int
-	readFails bool
-	armed     bool
+	mu         sync.Mutex
+	saves      int
+	afterWrite bool
+	readFails  bool
+	armed      bool
 }
 
 var errTerminalJobSave = errors.New("scan job store rejected the terminal write")
@@ -945,7 +948,13 @@ func (s *failingTerminalSave) Save(ctx context.Context, job ports.ScanJob) error
 	if s.saves > 0 && (job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed) {
 		s.saves--
 		s.armed = s.readFails
+		afterWrite := s.afterWrite
 		s.mu.Unlock()
+		if afterWrite {
+			if err := s.ScanJobStore.Save(ctx, job); err != nil {
+				return err
+			}
+		}
 		return errTerminalJobSave
 	}
 	s.mu.Unlock()
@@ -971,17 +980,21 @@ func (s *failingTerminalSave) refusedAll() bool {
 
 // TestImportedLicenseCompletionKeepsDeliveryWhenTerminalWriteFails runs the atomic
 // completion through the worker. A terminal write that fails inside the completion
-// transaction rolls back the fenced acknowledgement with it. Whether the read-back
-// finds the job running or cannot read it, the delivery must stay queued without
-// spending its attempt, and once storage recovers the terminal record and the
-// acknowledgement commit together.
+// transaction rolls back the fenced acknowledgement with it. So does a terminal write
+// that lands and is followed by a failure before commit: the stored record and the
+// acknowledgement share one rollback. Whether the read-back finds the job running or
+// cannot read it, the delivery must stay queued without spending its attempt, and once
+// storage recovers the terminal record and the acknowledgement commit together.
 func TestImportedLicenseCompletionKeepsDeliveryWhenTerminalWriteFails(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		readFails bool
+		name       string
+		afterWrite bool
+		readFails  bool
 	}{
 		{name: "read-back running"},
 		{name: "read-back unavailable", readFails: true},
+		{name: "write lands then the transaction fails", afterWrite: true},
+		{name: "write lands then the transaction fails, read-back unavailable", afterWrite: true, readFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newImportedLicenseFixture(t)
@@ -995,7 +1008,7 @@ func TestImportedLicenseCompletionKeepsDeliveryWhenTerminalWriteFails(t *testing
 			// Every claim sits at the attempt limit: a delivery that spent its attempt
 			// on the failed write would be dead-lettered.
 			f.maxAttempts = 1
-			store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, readFails: tc.readFails}
+			store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, afterWrite: tc.afterWrite, readFails: tc.readFails}
 			f.svc.jobs = store
 
 			kept := f.deliver(t, job.ID, delivery{})

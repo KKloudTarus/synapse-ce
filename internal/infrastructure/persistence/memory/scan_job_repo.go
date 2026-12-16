@@ -47,6 +47,7 @@ func (s *ScanJobStore) CreateRunning(ctx context.Context, j ports.ScanJob) error
 			return shared.ErrConflict
 		}
 	}
+	s.registerScanJobRollback(ctx, j.ID, shared.ID(j.EngagementID))
 	s.byID[j.ID] = cloneScanJobSource(j)
 	s.owners[j.ID] = scanJobOwnerTenant(ctx, j)
 	s.latest[shared.ID(j.EngagementID)] = j.ID
@@ -98,12 +99,44 @@ func (s *ScanJobStore) Save(ctx context.Context, j ports.ScanJob) error {
 		}
 		j = withMemoryScanBaseline(s.byID, j)
 	}
+	s.registerScanJobRollback(ctx, j.ID, shared.ID(j.EngagementID))
 	if !existed {
 		s.owners[j.ID] = scanJobOwnerTenant(ctx, j)
 		s.latest[shared.ID(j.EngagementID)] = j.ID
 	}
 	s.byID[j.ID] = cloneScanJobSource(j)
 	return nil
+}
+
+// registerScanJobRollback restores the job's previous record when the enclosing
+// tenant transaction rolls back, as the PostgreSQL row would be. A terminal write
+// therefore never outlives the fenced acknowledgement committed beside it. The
+// caller holds s.mu; the restore runs after the write has returned and unlocked.
+func (s *ScanJobStore) registerScanJobRollback(ctx context.Context, id string, engagement shared.ID) {
+	previous, existed := s.byID[id]
+	owner, owned := s.owners[id]
+	latest, hadLatest := s.latest[engagement]
+	registerTenantRollback(ctx, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if existed {
+			s.byID[id] = previous
+		} else {
+			delete(s.byID, id)
+		}
+		if owned {
+			s.owners[id] = owner
+		} else {
+			delete(s.owners, id)
+		}
+		if s.latest[engagement] == id {
+			if hadLatest {
+				s.latest[engagement] = latest
+			} else {
+				delete(s.latest, engagement)
+			}
+		}
+	})
 }
 
 // validateMemoryScanSnapshotAdmission makes the in-memory adapter enforce the
