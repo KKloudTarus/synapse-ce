@@ -2,9 +2,12 @@ package ownsbom
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"maps"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,6 +26,10 @@ func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 type pnpmDep struct {
 	key      string
 	optional bool
+	// legacyPeer marks a key read from a v5 peer suffix (1.0.0_react@18.2.0 or
+	// /plugin/1.0.0_react@18.2.0). Only such a key needs its own peer snapshot in
+	// a lock without importers; a v6 or v9 peer group collapses as before.
+	legacyPeer bool
 }
 
 // Iterate the lock's mappings directly. Decoding a large packages map into a Go
@@ -49,26 +56,72 @@ func pnpmField(node *yaml.Node, name string) *yaml.Node {
 	return nil
 }
 
+// pnpmLegacyPeerVersion matches the version that opens a legacy v5 peer suffix
+// (1.0.0_react@17.0.2): a full major.minor.patch with optional prerelease and
+// build. A package name that starts with a digit and holds an underscore
+// (3d_tool) does not match, so its package ID still resolves as an alias.
+var pnpmLegacyPeerVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+
 // A resolved value is a version or the real package ID behind an alias.
-// Only the part before the first peer group can identify an alias.
+// Only the part before the first peer group can identify an alias. A v6 lock
+// writes the aliased package ID with a leading slash (/ms@2.1.3); the slash is
+// dropped here exactly as it is dropped from the snapshot keys, so the alias
+// resolves to the same coordinate. A v5 lock writes it as /name/version
+// (/safe-execa/0.1.1), the form of its packages keys, and resolves to the
+// same name@version key. A v5 alias with a peer context
+// (/plugin/1.0.0_react@18.2.0) resolves to the graph key of that packages row,
+// whose coordinate is plugin@1.0.0. A plain v5 value with a peer suffix
+// (plugin: 1.0.0_react@18.2.0) resolves to that same packages row under the
+// declared name. A slash or npm: prefix marks the value as an
+// explicit package ID, so a package whose name opens with a full version and an
+// underscore (/1.0.0_tool@2.0.0) is never read as a legacy v5 peer suffix.
 func pnpmDepKey(name, value string) string {
+	key, _ := pnpmResolveDepKey(name, value)
+	return key
+}
+
+// pnpmResolveDepKey is pnpmDepKey that also reports whether the key came from a
+// legacy v5 peer suffix.
+func pnpmResolveDepKey(name, value string) (key string, legacyPeer bool) {
+	slashed := strings.HasPrefix(value, "/")
+	explicit := slashed || strings.HasPrefix(value, "npm:")
 	value = strings.TrimPrefix(value, "npm:")
+	value = strings.TrimPrefix(value, "/")
 	bare, _, _ := strings.Cut(value, "(")
 	if name == "" || strings.Contains(bare, ":") {
-		return ""
+		return "", false
+	}
+	if slashed {
+		if _, _, key, ok := pnpmV5PeerKey(bare); ok {
+			return key, true
+		}
+	}
+	if slashed && strings.LastIndexByte(bare, '@') <= 0 {
+		pkg, version, ok := pnpmSpecNameVersion(bare)
+		if !ok || strings.Contains(version, "_") {
+			return "", false
+		}
+		return pkg + "@" + version, false
+	}
+	if prefix, _, ok := strings.Cut(bare, "_"); ok && !explicit && pnpmLegacyPeerVersion.MatchString(prefix) {
+		// A bare legacy v5 version_peers value (plugin: 1.0.0_react@18.2.0) is the
+		// declared package itself in one peer context, never an alias: the @ in the
+		// suffix belongs to the peer. It resolves to the graph key of the matching
+		// /plugin/1.0.0_react@18.2.0 packages row. With no such row the key matches
+		// no snapshot, so it is reported as unresolved and gives no edge.
+		if _, _, key, ok := pnpmV5PeerKey(name + "/" + bare); ok {
+			return key, true
+		}
+		return "", false
 	}
 	if i := strings.LastIndexByte(bare, '@'); i > 0 {
-		// A legacy v5 version_peer@version must not be mistaken for an alias.
-		if prefix, _, ok := strings.Cut(bare, "_"); ok && sbom.IsResolvedVersion(prefix) {
-			return ""
-		}
 		name, value = bare[:i], value[i+1:]
 		bare = bare[i+1:]
 	}
 	if !sbom.IsResolvedVersion(bare) || strings.Contains(bare, "_") {
-		return ""
+		return "", false
 	}
-	return name + "@" + value
+	return name + "@" + value, false
 }
 
 func pnpmCoordinate(key string) string {
@@ -79,14 +132,25 @@ func pnpmCoordinate(key string) string {
 func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 	var deps []pnpmDep
 	for name, row := range pnpmFields(pnpmField(node, field)) {
+		aliased := false
 		if row.Kind == yaml.MappingNode {
+			// A v6 or v9 importer row keeps its specifier. An npm: specifier marks the
+			// version as the aliased package ID (1.0.0_tool@2.0.0), never as a legacy
+			// v5 peer suffix, even without a leading slash.
+			if spec := pnpmField(row, "specifier"); spec != nil && spec.Kind == yaml.ScalarNode {
+				aliased = strings.HasPrefix(spec.Value, "npm:")
+			}
 			row = pnpmField(row, "version")
 		}
 		if row == nil || row.Kind != yaml.ScalarNode {
 			continue
 		}
-		if key := pnpmDepKey(name, row.Value); key != "" {
-			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies"})
+		value := row.Value
+		if aliased && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "npm:") {
+			value = "npm:" + value
+		}
+		if key, legacyPeer := pnpmResolveDepKey(name, value); key != "" {
+			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies", legacyPeer: legacyPeer})
 		}
 	}
 	return deps
@@ -135,7 +199,9 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			continue
 		}
 		key := strings.TrimPrefix(spec, "/")
-		if strings.HasSuffix(key, "/"+version) { // v5 stores /name/version
+		if _, _, peerKey, ok := pnpmV5PeerKey(key); ok { // v5 stores /name/version_peers
+			key = peerKey
+		} else if strings.HasSuffix(key, "/"+version) { // v5 stores /name/version
 			key = name + "@" + version
 		}
 		if _, dup := graph[key]; dup {
@@ -164,7 +230,104 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			producerNotesFrom(ctx).add("pnpm " + coord + " has no path from an importer, scope unknown")
 		}
 	}
-	return set.components(), pnpmResolveEdges(graph, purls, scopes, base), nil
+	edges := pnpmResolveEdges(graph, purls, scopes, base)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), pnpmProjectImporter(root), purls, scopes, base)...)
+	return set.components(), edges, nil
+}
+
+// pnpmProjectImporter returns the declarations of the project that owns the lock: the "." importer, or
+// the document itself in a single-project v5/v6 lock. Other workspace importers are never the project.
+func pnpmProjectImporter(root *yaml.Node) *yaml.Node {
+	if importers := pnpmField(root, "importers"); importers != nil {
+		return pnpmField(importers, ".")
+	}
+	return root
+}
+
+// pnpmProjectRef names the project from the package.json beside the lock, the same name@version identity
+// npm reads from its lock's root entry. The lock does not record it, and an unnamed project has no
+// identity to own links, so it keeps the existing rootless graph.
+func pnpmProjectRef(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	content, ok := readManifestFile(filepath.Join(dir, "package.json"))
+	if !ok {
+		return ""
+	}
+	var manifest struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(content, &manifest) != nil {
+		return ""
+	}
+	name, version := strings.TrimSpace(manifest.Name), strings.TrimSpace(manifest.Version)
+	if !validNPMName(name) || strings.ContainsAny(version, "/\\:@ ") {
+		return ""
+	}
+	ref := "pkg:npm/" + strings.Replace(name, "@", "%40", 1)
+	if version != "" {
+		ref += "@" + version
+	}
+	return ref
+}
+
+// pnpmProjectEdges links the project to each external package its own importer declares, resolved
+// through an alias and peer context to the selected coordinate. Local links and declarations without a
+// collected snapshot produce no edge; pnpmScopes already reported the missing ones.
+func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]string, base string) []sbom.Dependency {
+	if ref == "" || project == nil || scopes == nil {
+		return nil
+	}
+	targets := map[string]npmEdgeMeta{}
+	for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
+		scope := base
+		if field == "devDependencies" && base == sbom.ScopeProduction {
+			scope = sbom.ScopeDevelopment
+		}
+		for _, dep := range pnpmDeps(project, field) {
+			target := purls[pnpmCoordinate(dep.key)]
+			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
+				continue
+			}
+			targets[target] = pnpmMergeEdge(targets, target, npmEdgeMeta{scope: scope, optional: dep.optional})
+		}
+	}
+	return pnpmGroupEdges(nil, ref, targets, true)
+}
+
+// pnpmMergeEdge keeps the stronger declaration of one relationship. Required wins over optional within
+// a scope, and a dev-only requirement cannot make an optional production path mandatory.
+func pnpmMergeEdge(targets map[string]npmEdgeMeta, target string, meta npmEdgeMeta) npmEdgeMeta {
+	prev, ok := targets[target]
+	switch {
+	case !ok:
+		return meta
+	case prev.scope == meta.scope:
+		meta.optional = prev.optional && meta.optional
+		return meta
+	case sbom.MergeScope(prev.scope, meta.scope) == prev.scope:
+		return prev
+	default:
+		return meta
+	}
+}
+
+// pnpmGroupEdges appends one row per scope and optionality, with sorted targets.
+func pnpmGroupEdges(edges []sbom.Dependency, ref string, targets map[string]npmEdgeMeta, projectRoot bool) []sbom.Dependency {
+	groups := map[npmEdgeMeta]int{}
+	for _, target := range slices.Sorted(maps.Keys(targets)) {
+		meta := targets[target]
+		i, ok := groups[meta]
+		if !ok {
+			i = len(edges)
+			groups[meta] = i
+			edges = append(edges, sbom.Dependency{Ref: ref, ProjectRoot: projectRoot, Scope: meta.scope, Optional: meta.optional})
+		}
+		edges[i].DependsOn = append(edges[i].DependsOn, target)
+	}
+	return edges
 }
 
 // A key is queued only when an importer supplies a stronger scope. Even in a
@@ -238,51 +401,54 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
+			if scopes == nil && dep.legacyPeer && !pnpmSnapshotSelected(graph, dep.key) {
+				continue // a legacy peer value in a lock without importers needs its own peer snapshot
+			}
 			if targets[ref] == nil {
 				targets[ref] = map[string]npmEdgeMeta{}
 			}
-			meta := npmEdgeMeta{scope: scope, optional: dep.optional}
-			if prev, ok := targets[ref][target]; ok {
-				// A dev-only requirement cannot make an optional production path mandatory.
-				if prev.scope == scope {
-					meta.optional = prev.optional && dep.optional
-				} else if sbom.MergeScope(prev.scope, scope) == prev.scope {
-					continue
-				}
-			}
-			targets[ref][target] = meta
+			targets[ref][target] = pnpmMergeEdge(targets[ref], target, npmEdgeMeta{scope: scope, optional: dep.optional})
 		}
 	}
 	var edges []sbom.Dependency
 	for _, ref := range slices.Sorted(maps.Keys(targets)) {
-		groups := map[npmEdgeMeta]int{}
-		for _, target := range slices.Sorted(maps.Keys(targets[ref])) {
-			meta := targets[ref][target]
-			i, ok := groups[meta]
-			if !ok {
-				i = len(edges)
-				groups[meta] = i
-				edges = append(edges, sbom.Dependency{Ref: ref, Scope: meta.scope, Optional: meta.optional})
-			}
-			edges[i].DependsOn = append(edges[i].DependsOn, target)
-		}
+		edges = pnpmGroupEdges(edges, ref, targets[ref], false)
 	}
 	return edges
+}
+
+// pnpmSnapshotSelected reports whether a legacy v5 peer key may collapse to its base coordinate. Such
+// a key (thing@1.0.0(react@18.2.0), read from thing: 1.0.0_react@18.2.0) names one packages row, so it
+// collapses only when that row exists. The importer path already marks it ScopeUnknown; a lock without
+// importers has no scopes, so this check keeps the base coordinate from standing in for the missing
+// context. A v6 or v9 peer group (bytes: 3.1.2(supports-color@8.1.1)) is never passed here: those
+// locks key the target by its base coordinate, so the edge collapses as it always has. A key without a
+// peer context is its own coordinate and needs no snapshot.
+func pnpmSnapshotSelected(graph map[string][]pnpmDep, key string) bool {
+	if pnpmCoordinate(key) == key {
+		return true
+	}
+	_, ok := graph[key]
+	return ok
 }
 
 // pnpmSpecNameVersion splits a pnpm-lock `packages:` key into (name, version), across lockfile versions:
 //
 //	v9: lodash@4.17.21 @babel/core@7.23.0
 //	v6: /lodash@4.17.21(react@18.0.0) /@babel/core@7.23.0
-//	v5: /lodash/4.17.21 /@babel/core/7.23.0
+//	v5: /lodash/4.17.21 /@babel/core/7.23.0 /plugin/1.0.0_react@18.2.0
 //
-// It strips a leading `/` and any `(peer…)` suffix, then splits on the version separator: the last `@`
-// AFTER index 0 (v6/v9 – a leading `@` is the scope, not the separator), else the last `/` (v5). The
-// version must be a resolved (pinned) version, else the key is dropped.
+// It strips a leading `/` and any `(peer…)` suffix. A v5 key with a `_peer` suffix is split on the slash
+// after the name first, because the suffix may itself hold `@`. Otherwise it splits on the version
+// separator: the last `@` AFTER index 0 (v6/v9 – a leading `@` is the scope, not the separator), else the
+// last `/` (v5). The version must be a resolved (pinned) version, else the key is dropped.
 func pnpmSpecNameVersion(spec string) (name, version string, ok bool) {
 	spec = strings.TrimPrefix(spec, "/")
 	if i := strings.IndexByte(spec, '('); i >= 0 {
 		spec = spec[:i] // drop the peer-deps suffix (v6); it may itself contain '@', so strip before splitting
+	}
+	if name, version, _, ok := pnpmV5PeerKey(spec); ok {
+		return name, version, true
 	}
 	sep := -1
 	for i := 1; i < len(spec); i++ { // last '@' after index 0 = the v6/v9 separator
@@ -301,4 +467,34 @@ func pnpmSpecNameVersion(spec string) (name, version string, ok bool) {
 		return "", "", false
 	}
 	return name, version, true
+}
+
+// pnpmV5PeerKey reads a v5 package ID that carries a peer suffix, name/version_peers, with the leading
+// slash removed: plugin/1.0.0_react@18.2.0 or @scope/pkg/1.0.0_@babel+core@7.23.0. The slash after the
+// name separates the version, and the version ends at the first underscore, so an @ in the peer suffix
+// is never read as the version separator. v5 writes a scoped peer as scope+name, so the suffix holds no
+// slash. The key it returns, name@version(peers), keeps one peer context apart from another, and its
+// coordinate is name@version. Any other shape, including a v6 or v9 ID and a v5 ID without peers, is
+// left to the general split.
+func pnpmV5PeerKey(spec string) (name, version, key string, ok bool) {
+	if strings.ContainsAny(spec, "()") { // a v6 or v9 peer context, never a v5 ID
+		return "", "", "", false
+	}
+	parts := strings.Split(spec, "/")
+	want := 2
+	if strings.HasPrefix(spec, "@") {
+		want = 3
+	}
+	if len(parts) != want {
+		return "", "", "", false
+	}
+	version, peers, cut := strings.Cut(parts[want-1], "_")
+	if !cut || peers == "" || !pnpmLegacyPeerVersion.MatchString(version) || !sbom.IsResolvedVersion(version) {
+		return "", "", "", false
+	}
+	name = strings.Join(parts[:want-1], "/")
+	if !validNPMName(name) {
+		return "", "", "", false
+	}
+	return name, version, name + "@" + version + "(" + peers + ")", true
 }

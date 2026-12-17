@@ -56,6 +56,15 @@ func TestPostgresAssessmentComparisonRepositoryLifecycle(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create stored=%+v created=%v err=%v", stored, created, err)
 	}
+	if found, err := repository.HasLifecycleComparison(ctx, tenantID, cycleID, baseline.ID, current.ID, queued.FingerprintVersion, queued.RiskModelVersion); err != nil || !found {
+		t.Fatalf("stored lifecycle pair found=%v err=%v", found, err)
+	}
+	if found, err := repository.HasLifecycleComparison(ctx, tenantID, cycleID, baseline.ID, current.ID, queued.FingerprintVersion+1, queued.RiskModelVersion); err != nil || found {
+		t.Fatalf("other fingerprint version found=%v err=%v", found, err)
+	}
+	if found, err := repository.HasLifecycleComparison(ctx, "other", cycleID, baseline.ID, current.ID, queued.FingerprintVersion, queued.RiskModelVersion); err != nil || found {
+		t.Fatalf("cross-tenant lifecycle pair found=%v err=%v", found, err)
+	}
 	backlog, err := repository.GetAssessmentComparisonBacklog(ctx, tenantID)
 	if err != nil || backlog.Queued != 1 || backlog.OldestActiveAt == nil {
 		t.Fatalf("queued backlog=%+v err=%v", backlog, err)

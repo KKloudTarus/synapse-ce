@@ -63,8 +63,11 @@ type AgentHalter interface {
 // ResponseHalter halts pending/in-flight DEFENSIVE response actions for a tenant (#425): the kill switch
 // stops response actions exactly as it stops offensive work — a defensive action that changes a
 // production system must be as haltable as an offensive one. Optional; nil means no response layer.
+//
+// The report carries the durable dispatch fence and the commands awaiting verification separately from
+// the error, so the result can say "dispatch is halted" without claiming every effect is safe.
 type ResponseHalter interface {
-	HaltResponses(ctx context.Context, tenantID shared.ID, actor, reason string) (int, error)
+	HaltResponsesReport(ctx context.Context, tenantID shared.ID, actor, reason string) (ports.ResponseHaltReport, error)
 }
 
 // HaltResult is what the operator gets back. It reports partial failure honestly: a halt that cancelled
@@ -85,9 +88,20 @@ type HaltResult struct {
 	// which lands in Chains.Failed). It is a failure to halt and must not read like success.
 	ChainHaltError string
 	// ResponsesHalted counts the pending/in-flight defensive response actions this halt cancelled;
-	// ResponseHaltError is set when that layer could not be driven at all.
+	// ResponseHaltError is set whenever that layer did not prove every operation safe, including when
+	// commands only await verification. It keeps the aggregate Halted() contract.
 	ResponsesHalted   int
 	ResponseHaltError string
+	// ResponseDispatchHalt is the durable response dispatch fence: confirmed once stored, unknown when
+	// the write could not be confirmed. Empty when no response layer is wired.
+	ResponseDispatchHalt   ports.ResponseDispatchHaltState
+	ResponseHaltGeneration int64
+	// ResponsesPendingVerification lists commands dispatched before the halt whose effect still awaits
+	// independent verification. ResponseVerificationKnown is false when that list may be incomplete.
+	ResponsesPendingVerification []ports.ResponsePendingVerification
+	ResponseVerificationKnown    bool
+	// ResponseHaltFailures counts response halt operations that failed outright.
+	ResponseHaltFailures int
 	// AgentsHalted counts the LLM agent runs this halt cancelled in this process; AgentHaltError is
 	// set when that layer could not be driven at all.
 	AgentsHalted   int
@@ -211,8 +225,17 @@ func (k *KillSwitch) Halt(ctx context.Context, tenantID shared.ID, actor, reason
 	}
 	// And the defensive-response layer: pending/in-flight response actions are halted like offensive work.
 	if k.responses != nil {
-		n, rerr := k.responses.HaltResponses(ctx, tenantID, actor, reason)
-		result.ResponsesHalted = n
+		report, rerr := k.responses.HaltResponsesReport(ctx, tenantID, actor, reason)
+		result.ResponsesHalted = report.Halted
+		result.ResponseDispatchHalt = report.DispatchHalt
+		if result.ResponseDispatchHalt == "" {
+			// A halter that reports nothing about the fence has not confirmed it.
+			result.ResponseDispatchHalt = ports.ResponseDispatchHaltUnknown
+		}
+		result.ResponseHaltGeneration = report.Generation
+		result.ResponsesPendingVerification = report.PendingVerification
+		result.ResponseVerificationKnown = report.VerificationKnown
+		result.ResponseHaltFailures = report.Failures
 		if rerr != nil {
 			result.ResponseHaltError = rerr.Error()
 		}
@@ -315,6 +338,13 @@ func (k *KillSwitch) recordAudit(ctx context.Context, actor, reason string, tena
 	}
 	if result.ResponseHaltError != "" {
 		meta["response_halt_error"] = result.ResponseHaltError
+	}
+	if result.ResponseDispatchHalt != "" {
+		meta["response_dispatch_halt"] = string(result.ResponseDispatchHalt)
+		meta["response_halt_generation"] = fmt.Sprint(result.ResponseHaltGeneration)
+		meta["responses_pending_verification"] = fmt.Sprint(len(result.ResponsesPendingVerification))
+		meta["response_verification_known"] = fmt.Sprint(result.ResponseVerificationKnown)
+		meta["response_halt_failures"] = fmt.Sprint(result.ResponseHaltFailures)
 	}
 	if note != "" {
 		meta["note"] = note

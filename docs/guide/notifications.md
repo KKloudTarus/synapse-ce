@@ -70,6 +70,11 @@ development memory store does not emulate durable delivery.
 `SYNAPSE_NOTIFICATION_SMTP_REQUIRE_TLS=false` is intended only for a controlled
 development relay. Production relays must support verified STARTTLS.
 
+In `GET /api/v1/capabilities`, the `notifications` entry can report `enabled: true` and
+`readiness.state: unknown` together. The API has no current observation of the delivery worker.
+The list in `notifications.channel_types` tells you which types you can configure. It does
+not confirm that a worker can deliver a message.
+
 ### Disable a channel type deployment-wide
 
 An operator can switch off any channel or provider type for every tenant, for
@@ -105,8 +110,10 @@ inbox email and contact verification email use the SMTP relay directly.
 
 ## Configure routing
 
-Open **Settings → Alerting**. Create a channel, test it, then create rules for one
-of these events:
+Open **Settings → Alerting** and create a channel. The console enables **Test** only when
+`notifications` reports `readiness.state: available`, the operator allows the channel type
+and the channel is not paused. Without a current delivery worker observation, readiness is
+`unknown` and **Test** stays disabled. You can still configure rules for these events.
 
 - `vulnerability_action.created`
 - `scan.completed`
@@ -338,6 +345,10 @@ chat content uses the element-only Markdown renderer. Email text and HTML includ
 same typed severity palette as chat, independent of editable template fields. Stored samples are restricted to
 the twenty newest readable events. Raw-event webhooks bypass templates, so template
 preview/test requests for that mode are refused.
+
+You can preview a template without a delivery worker. **Send fixture test** also requires
+an allowed channel type and `notifications` readiness of `available`. With no worker
+observation, the console keeps the send button disabled.
 
 `POST /api/v1/notifications/templates/preview/send-test` accepts the same template input,
 but only the published fixture (`event_id` is refused). It snapshots the selected fields
@@ -659,9 +670,9 @@ SLA and fleet relevance is checked again immediately before sending. Resolving a
 SLA, changing its assessment/deadline, entering an exception, passing the deadline,
 or receiving a new heartbeat cancels the old pending reminder.
 
-Channel tests return `202` with a delivery ID. This means the test is durably
-queued; inspect Delivery history for the final result. Disabling or deleting a
-channel cancels pending deliveries, and so does an automatic pause (see
+The channel test API, `POST /api/v1/notifications/channels/{nid}/test`, returns `202`
+with a delivery ID when it queues a test. Check **Delivery history** for the outcome.
+Disabling or deleting a channel cancels pending deliveries, and so does an automatic pause (see
 [Channel health and automatic pause](#channel-health-and-automatic-pause)).
 Existing in-flight requests cannot be recalled.
 
@@ -801,8 +812,8 @@ switch `slack_bot` off on running workers of this release: they also send person
 and with the type off they end those jobs for good with `slack_workspace_unavailable`. Slack app
 channel deliveries still queued when the older workers start are dead-lettered with
 `unsupported_channel`, which does not count towards a channel pause; after a later upgrade an
-administrator can redrive them from the delivery history. Existing Slack app channels stay stored;
-migration `0228` down only restores the template family guard.
+administrator can [check redrive eligibility](#redrive-a-delivery). Existing Slack app channels stay
+stored. Migration `0228` down only restores the template family guard.
 
 ## Retry and cutover behavior
 
@@ -864,11 +875,17 @@ channel ID, recipient, host, URL, provider credentials or raw error text
 can become a metric label. Counters restart with each worker process;
 the pending-age gauge reads durable state at scrape time.
 
-Administrators can manually redrive one dead-lettered channel delivery from
-**Settings → Alerting → Delivery history**, or call
+### Redrive a delivery
+
+In **Settings → Alerting → Delivery history**, administrators can select **Redrive** for an
+eligible dead-lettered channel delivery only when the operator allows the channel type and
+`notifications` reports `readiness.state: available`. If the API has no delivery worker
+observation, the console keeps **Redrive** disabled.
+
+The redrive API requires `administer` permission. Send
 `POST /api/v1/notifications/deliveries/{id}/redrive` with a 1–500 character
-`reason` and `expected_fence` set to the delivery's current `redrive_fence`. The API requires administer
-permission. Redrive reuses the same event, delivery and queue job, resets the
+`reason` and `expected_fence` set to the delivery's current `redrive_fence`.
+Redrive reuses the same event, delivery and queue job, resets the
 queue's eight-attempt budget, and preserves the lifetime attempt count and all
 attempt records. Its reason and safe destination summary are audited. A stale
 fence, non-dead delivery, missing queue job, or changed channel configuration
@@ -985,7 +1002,8 @@ are no longer read.
 
 To upgrade:
 
-1. Create a channel for the receiver and test it.
+1. Create a channel for the receiver. When [the test prerequisites](#configure-routing) are
+   met, send a test and check its outcome in **Delivery history**.
 2. Create an `incident.created` rule under **Settings > Alerting** with the
    severity floor the old webhook used.
 3. Unset `SYNAPSE_ALERT_WEBHOOK_URL` and the other legacy alert variables on the

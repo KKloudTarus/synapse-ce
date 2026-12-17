@@ -177,6 +177,16 @@ func TestTheAPIPassesTheHaltWriterToTheResponseBuilder(t *testing.T) {
 	}
 }
 
+func TestScanAdmissionIsIndependentOfSnapshotAndWorkerRoles(t *testing.T) {
+	calls := reconcilerCalls(t)
+	if got := calls["scaService.SetScanAdmissionTransactions"]; len(got) != 1 || len(got[0]) != 0 {
+		t.Fatalf("admission transaction must be wired for every API role, got gates %v", got)
+	}
+	if got := calls["scaService.SetScanRunProvenance"]; len(got) != 1 || !slices.Equal(got[0], []string{"cfg.AssessmentSnapshotEnabled"}) {
+		t.Fatalf("native writer must remain behind the snapshot flag, got gates %v", got)
+	}
+}
+
 // reconcilerCalls maps "runner.Method" to the if-conditions enclosing each call of it in main.go.
 func reconcilerCalls(t *testing.T) map[string][][]string {
 	t.Helper()
@@ -209,7 +219,7 @@ func reconcilerCalls(t *testing.T) map[string][][]string {
 			return true
 		}
 		recv, ok := sel.X.(*ast.Ident)
-		if !ok || (recv.Name != "promotionRunner" && recv.Name != "detectionRunner" && recv.Name != "responseRunner" && recv.Name != "os") {
+		if !ok || (recv.Name != "promotionRunner" && recv.Name != "detectionRunner" && recv.Name != "responseRunner" && recv.Name != "scaService" && recv.Name != "os") {
 			return true
 		}
 		var conds []string

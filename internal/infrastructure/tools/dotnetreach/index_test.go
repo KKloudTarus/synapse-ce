@@ -8,7 +8,8 @@ import (
 )
 
 // assemblyWithNamespaces builds a synthetic .NET assembly (PE + metadata) that defines one type in each of
-// the given namespaces, so ExportedNamespaces returns exactly those namespaces.
+// the given namespaces, so ExportedNamespaces returns exactly those namespaces. Every type is public, so each
+// namespace belongs to the public surface.
 func assemblyWithNamespaces(t *testing.T, namespaces ...string) []byte {
 	t.Helper()
 	items := append([]string{"T"}, namespaces...)
@@ -17,6 +18,7 @@ func assemblyWithNamespaces(t *testing.T, namespaces ...string) []byte {
 	rowBytes := append([]byte{}, moduleRow...)
 	for _, ns := range namespaces {
 		row := make([]byte, 14)
+		binary.LittleEndian.PutUint32(row[0:], visPublic)
 		binary.LittleEndian.PutUint16(row[4:], uint16(off["T"]))
 		binary.LittleEndian.PutUint16(row[6:], uint16(off[ns]))
 		rowBytes = append(rowBytes, row...)
