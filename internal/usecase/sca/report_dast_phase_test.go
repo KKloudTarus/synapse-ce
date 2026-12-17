@@ -159,21 +159,32 @@ func TestStoredDASTPhaseCellsInEveryReportFormat(t *testing.T) {
 	docs.RegisterFormat(reportuc.FormatDOCX, reportinfra.NewDOCXRenderer())
 	for _, format := range []string{reportuc.FormatHTML, reportuc.FormatDOCX, "pdf"} {
 		t.Run(format, func(t *testing.T) {
-			var data []byte
-			var err error
-			if format == "pdf" {
-				data, _, err = docs.Generate(ctx, shared.DefaultTenant, eng.ID)
-			} else {
-				data, _, _, err = docs.Render(ctx, shared.DefaultTenant, eng.ID, reportuc.Options{Format: format})
+			render := func() []byte {
+				var data []byte
+				var err error
+				if format == "pdf" {
+					data, _, err = docs.Generate(ctx, shared.DefaultTenant, eng.ID)
+				} else {
+					data, _, _, err = docs.Render(ctx, shared.DefaultTenant, eng.ID, reportuc.Options{Format: format})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
 			}
-			if err != nil {
-				t.Fatal(err)
+			data := render()
+			if !bytes.Equal(data, render()) {
+				t.Fatal("same stored records changed on repeat render")
 			}
 			cells := " " + strings.Join(storedReportCells(t, format, data), " ") + " "
+			previous := -1
 			for _, row := range wantRows {
-				if want := " " + strings.Join(row, " ") + " "; !strings.Contains(cells, want) {
-					t.Errorf("missing row %q in visible cells %q", strings.TrimSpace(want), strings.TrimSpace(cells))
+				want := " " + strings.Join(row, " ") + " "
+				pos := strings.Index(cells, want)
+				if pos <= previous {
+					t.Fatalf("missing or out-of-order row %q in visible cells %q", strings.TrimSpace(want), strings.TrimSpace(cells))
 				}
+				previous = pos
 			}
 		})
 	}
