@@ -920,6 +920,8 @@ type VulnerabilityOccurrenceReconciliationStore interface {
 }
 
 type VulnerabilityAdvisoryReadStore interface {
+	// GetVulnerabilityAdvisory follows the current alias and reads the saved canonical and revision together.
+	GetVulnerabilityAdvisory(ctx context.Context, advisoryID string) (vulnerabilityintel.AdvisoryItem, error)
 	ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error)
 	ListVulnerabilityAdvisoryRevisions(ctx context.Context, query vulnerabilityintel.AdvisoryRevisionQuery) (vulnerabilityintel.AdvisoryRevisionPage, error)
 	ListVulnerabilitySyncRunRevisions(ctx context.Context, runIDs []shared.ID, limitPerRun int) (map[shared.ID]vulnerabilityintel.AdvisoryRevisionLinkPage, error)

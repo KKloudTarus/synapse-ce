@@ -1622,6 +1622,32 @@ func (r *AdvisoryMaterializer) OldestUnevaluatedAdvisory(ctx context.Context, te
 	return lag, err
 }
 
+func (r *AdvisoryMaterializer) GetVulnerabilityAdvisory(ctx context.Context, id string) (vulnerabilityintel.AdvisoryItem, error) {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	var owner string
+	var revision int64
+	var payload []byte
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT advisory_id,revision,data FROM advisory_revisions
+			WHERE advisory_id=COALESCE((SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1),$1)
+			ORDER BY revision DESC LIMIT 1`, id).Scan(&owner, &revision, &payload)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory %s: %w", id, shared.ErrNotFound)
+	}
+	if err != nil {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("load current advisory: %w", err)
+	}
+	canonical, err := decodeCanonical(payload)
+	if err != nil {
+		return vulnerabilityintel.AdvisoryItem{}, err
+	}
+	if canonical.Advisory.ID != owner {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory revision does not match its owner")
+	}
+	return vulnerabilityintel.AdvisoryItem{Canonical: canonical, Revision: revision}, nil
+}
+
 func (r *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error) {
 	contextTenant, ok := shared.TenantFrom(ctx)
 	tenantID = shared.TenantOrDefault(tenantID)

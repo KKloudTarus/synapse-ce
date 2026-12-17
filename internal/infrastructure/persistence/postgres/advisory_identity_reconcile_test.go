@@ -16,6 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityintel"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/vulnerabilityinteluc"
 )
 
 // TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent is the Postgres twin of the
@@ -241,6 +242,10 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 		t.Fatalf("successor revision = %d, %v; want 3", successorRevision, err)
 	}
 	tenantCtx := shared.WithTenant(ctx, shared.DefaultTenant)
+	detail, err := materializer.GetVulnerabilityAdvisory(tenantCtx, ghsaA)
+	if err != nil || detail.Canonical.Advisory.ID != cve || detail.Revision != 3 {
+		t.Fatalf("current detail of retired id = %+v, %v; want successor revision 3", detail, err)
+	}
 	history := func(id string, before int64, limit int) []vulnerabilityintel.AdvisoryRevisionItem {
 		t.Helper()
 		page, err := materializer.ListVulnerabilityAdvisoryRevisions(tenantCtx, vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: id, BeforeRevision: before, Limit: limit})
@@ -509,5 +514,124 @@ func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
 	page, err = reader.ListVulnerabilityAdvisoryRevisions(ctx, query)
 	if err != nil || len(page.Items) != 1 || page.Items[0].Revision != 2 || page.Next != 2 {
 		t.Fatalf("canonical history after retirement = %+v, %v", page, err)
+	}
+}
+
+type afterAdvisoryRead struct {
+	change func(context.Context)
+}
+
+func (f *afterAdvisoryRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if f.change != nil && strings.Contains(data.SQL, "advisory_revisions") {
+		return context.WithValue(ctx, f, true)
+	}
+	return ctx
+}
+
+func (f *afterAdvisoryRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(f) == true {
+		change := f.change
+		f.change = nil
+		change(ctx)
+	}
+}
+
+func TestAdvisoryDetailUsesOneSnapshot(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), shared.DefaultTenant), 20*time.Second)
+	defer cancel()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	id := "DETAIL-" + strings.ToUpper(randHex(t))
+	alias, next := id+"-ALIAS", id+"-NEXT"
+	if _, err := pool.Exec(ctx, `INSERT INTO advisories(id,data)
+		SELECT id,jsonb_build_object('ID',id,'Summary','original') FROM unnest($1::text[]) id`, []string{id, next}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=ANY($1::text[])`, []string{id, next})
+	})
+	if _, err := pool.Exec(ctx, `INSERT INTO advisory_aliases(alias_id,canonical_id) VALUES($1,$2)`, alias, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+		SELECT id,1,'original',data FROM advisories WHERE id=ANY($1::text[])`, []string{id, next}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Commit on another connection as soon as the reader has its first saved revision.
+	tracer := &afterAdvisoryRead{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = tracer
+	reader, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	store := NewAdvisoryMaterializer(reader)
+	occurrences, risks := NewVulnerabilityOccurrenceStore(pool), NewVulnerabilityRiskAssessmentStore(pool)
+	service, err := vulnerabilityinteluc.NewService(store, store, store, occurrences, occurrences, risks, risks, NewVulnerabilityActionStore(pool), NewSyncRunStore(pool, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := []struct{ owner, summary string }{{id, "original"}, {next, "reassigned"}, {next, "edited"}}
+	for i, want := range versions {
+		revision := int64(i + 1)
+		if i+1 < len(versions) {
+			update := versions[i+1]
+			tracer.change = func(ctx context.Context) {
+				_, err := pool.Exec(ctx, `WITH moved AS (
+					UPDATE advisory_aliases SET canonical_id=$2 WHERE alias_id=$1 RETURNING canonical_id
+				) INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+				SELECT canonical_id,$3,$4,jsonb_build_object('ID',canonical_id,'Summary',$4::text) FROM moved`,
+					alias, update.owner, revision+1, update.summary)
+				if err != nil {
+					t.Errorf("change advisory: %v", err)
+				}
+			}
+		}
+		got, err := service.GetAdvisory(ctx, " "+strings.ToLower(alias)+" ")
+		if tracer.change != nil || err != nil || got.Canonical.Advisory.ID != want.owner || got.Revision != revision || got.Canonical.Advisory.Summary != want.summary {
+			t.Errorf("detail = %s rev %d %q, %v, want %s rev %d %q", got.Canonical.Advisory.ID, got.Revision, got.Canonical.Advisory.Summary, err, want.owner, revision, want.summary)
+		}
+	}
+}
+
+func TestAdvisoryDetailRequiresSavedOwner(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), shared.DefaultTenant), 20*time.Second)
+	defer cancel()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	reader := NewAdvisoryMaterializer(pool)
+	id := "LEGACY-" + strings.ToUpper(randHex(t))
+	if _, err := pool.Exec(ctx, `INSERT INTO advisories(id,data) VALUES($1,jsonb_build_object('ID',$1::text))`, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=$1`, id) })
+	if _, err := reader.GetVulnerabilityAdvisory(t.Context(), id); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("missing tenant: %v", err)
+	}
+	if _, err := reader.GetVulnerabilityAdvisory(ctx, id); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("legacy record without a revision: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+		VALUES($1,1,'mismatch',jsonb_build_object('ID',$2::text))`, id, id+"-OTHER"); err != nil {
+		t.Fatal(err)
+	}
+	if item, err := reader.GetVulnerabilityAdvisory(ctx, id); err == nil || item.Canonical.Advisory.ID != "" || item.Revision != 0 {
+		t.Fatalf("mismatched revision owner returned %+v, %v", item, err)
 	}
 }

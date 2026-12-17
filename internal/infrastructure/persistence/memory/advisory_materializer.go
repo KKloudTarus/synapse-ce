@@ -889,6 +889,23 @@ func (m *AdvisoryMaterializer) OldestUnevaluatedAdvisory(ctx context.Context, te
 	return oldest, nil
 }
 
+func (m *AdvisoryMaterializer) GetVulnerabilityAdvisory(ctx context.Context, id string) (vulnerabilityintel.AdvisoryItem, error) {
+	if _, ok := shared.TenantFrom(ctx); !ok {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("%w: tenant context is required", shared.ErrValidation)
+	}
+	id = strings.ToUpper(strings.TrimSpace(id))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if canonicalID, ok := m.aliases[id]; ok {
+		id = canonicalID
+	}
+	revisions := m.revisions[id]
+	if len(revisions) == 0 {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory %s: %w", id, shared.ErrNotFound)
+	}
+	return vulnerabilityintel.AdvisoryItem{Canonical: revisions[len(revisions)-1].canonical, Revision: int64(len(revisions))}, nil
+}
+
 func (m *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error) {
 	contextTenant, ok := shared.TenantFrom(ctx)
 	tenantID = shared.TenantOrDefault(tenantID)
