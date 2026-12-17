@@ -2530,3 +2530,68 @@ func TestProjectAnalysisWithoutRecorderFailsJob(t *testing.T) {
 func (failingSourceArtifacts) Backend() string { return "local" }
 
 func (*recordingSourceArtifacts) Backend() string { return "local" }
+
+type storedReasonRuns struct {
+	ports.ScanRunProvenanceStore
+	run scanrun.ScanRun
+}
+
+func (s storedReasonRuns) GetScanRun(context.Context, shared.ID, string) (scanrun.ScanRun, error) {
+	return s.run, nil
+}
+
+func TestStrandedScanReasonFromStoredRun(t *testing.T) {
+	sealed := time.Unix(100, 0).UTC()
+	license := scanrun.Lane{LaneKey: "license", Producer: "license", SealedAt: &sealed}
+	sca := scanrun.Lane{LaneKey: "sca", Producer: "sca", SealedAt: &sealed}
+	inventory := sca
+	inventory.EngineOutcomes = []scanrun.EngineOutcome{{Engine: "inventory"}, {Engine: "dependency_resolution"}}
+	required := []scanrun.EngineOutcome{{Engine: "sca", Required: true}}
+	mixed := sca
+	mixed.EngineOutcomes = required
+	record := func(lanes ...scanrun.Lane) scanrun.ScanRun {
+		return scanrun.ScanRun{
+			ID: "job", TenantID: "tenant", EngagementID: "engagement", SealedAt: &sealed,
+			Provenance: scanrun.ProvenanceNative, TerminalStatus: scanrun.StatusPartial, Lanes: lanes,
+		}
+	}
+	imported := ports.ScanJob{ID: "job", EngagementID: "engagement", Kind: importedSBOMKind}
+	full := imported
+	full.EngineOutcomes = required
+	repo := imported
+	repo.Kind = "repository"
+	other := record(license)
+	other.ID = "another-job"
+	legacy := record(license)
+	legacy.Provenance = scanrun.ProvenanceLegacy
+
+	for _, tc := range []struct {
+		name string
+		job  ports.ScanJob
+		run  scanrun.ScanRun
+		want string
+	}{
+		{"license", imported, record(license), strandedScanReasonSealedRun},
+		{"license with inventory", imported, record(inventory, license), strandedScanReasonSealedRun},
+		{"sca", imported, record(sca), strandedScanReasonSealedScanRun},
+		{"mixed", imported, record(license, mixed), strandedScanReasonSealedScanRun},
+		{"unknown sca outcomes", imported, record(sca, license), strandedScanReasonSealedScanRun},
+		{"required sca plan", full, record(license), strandedScanReasonSealedScanRun},
+		{"missing lanes", imported, record(), strandedScanReasonSealedScanRun},
+		{"inventory only", imported, record(inventory), strandedScanReasonSealedScanRun},
+		{"duplicate license", imported, record(license, license), strandedScanReasonSealedScanRun},
+		{"duplicate inventory", imported, record(license, inventory, inventory), strandedScanReasonSealedScanRun},
+		{"unsealed lane", imported, record(scanrun.Lane{LaneKey: "license", Producer: "license"}), strandedScanReasonSealedScanRun},
+		{"conflicting key", imported, record(scanrun.Lane{LaneKey: "sca", Producer: "license", SealedAt: &sealed}), strandedScanReasonSealedScanRun},
+		{"repository", repo, record(license), strandedScanReasonSealedScanRun},
+		{"other job", imported, other, strandedScanReasonDefault},
+		{"legacy", imported, legacy, strandedScanReasonDefault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := Service{runProvenance: storedReasonRuns{run: tc.run}}
+			if got := svc.strandedScanReason(t.Context(), "tenant", tc.job); got != tc.want {
+				t.Errorf("reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

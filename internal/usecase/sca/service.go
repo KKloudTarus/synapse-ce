@@ -2774,21 +2774,52 @@ const (
 	strandedScanReasonSealedScanRun = "scan publication was interrupted after its native run was sealed and did not resume; start a new scan"
 )
 
-// strandedScanReason names the sweeper's failure. A job that already sealed its native
-// run gets the specific recovery action from the guide: imported SBOM jobs and
-// every other async scan.
+// Only a sealed license-only import warrants the license-specific message.
 func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
 	if s.runProvenance == nil {
 		return strandedScanReasonDefault
 	}
 	run, err := s.runProvenance.GetScanRun(ctx, tenantID, job.ID)
-	if err != nil || run.EngagementID.String() != job.EngagementID || !run.IsSealed() {
+	if err != nil || run.TenantID != tenantID || run.ID != job.ID || run.EngagementID.String() != job.EngagementID ||
+		run.Provenance != scanrun.ProvenanceNative || !run.IsSealed() {
 		return strandedScanReasonDefault
 	}
-	if job.Kind == importedSBOMKind {
+	if isLicenseOnlyImport(job, run.Lanes) {
 		return strandedScanReasonSealedRun
 	}
 	return strandedScanReasonSealedScanRun
+}
+
+func isLicenseOnlyImport(job ports.ScanJob, lanes []scanrun.Lane) bool {
+	if job.Kind != importedSBOMKind || slices.ContainsFunc(job.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+		return o.Engine == "sca" && o.Required
+	}) {
+		return false
+	}
+	var license, inventory bool
+	for _, lane := range lanes {
+		if lane.LaneKey != lane.Producer || lane.SealedAt == nil || lane.SealedAt.IsZero() {
+			return false
+		}
+		switch lane.Producer {
+		case "license":
+			if license {
+				return false
+			}
+			license = true
+		case "sca":
+			// License-only imports also record inventory in the sca lane.
+			if inventory || len(lane.EngineOutcomes) == 0 || slices.ContainsFunc(lane.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+				return o.Engine != "inventory" && o.Engine != "dependency_resolution"
+			}) {
+				return false
+			}
+			inventory = true
+		default:
+			return false
+		}
+	}
+	return license
 }
 
 // LatestJob returns the engagement's most recent scan job (for the status poll).
