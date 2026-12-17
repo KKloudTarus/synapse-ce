@@ -167,7 +167,11 @@ type SweepReport struct {
 }
 
 // TelemetryFootprint is the measured store size, so spend is observable rather than discovered.
+// Rows and Bytes are totals. BatchEventRows and BatchEventBytes are the share held by the accepted raw
+// batch events (telemetry_batch_events), which the shipped agent ingest path writes.
 type TelemetryFootprint struct {
-	Rows  int64
-	Bytes int64
+	Rows            int64
+	Bytes           int64
+	BatchEventRows  int64
+	BatchEventBytes int64
 }
