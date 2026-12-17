@@ -431,6 +431,30 @@ selected and whose adapter could not be built, for example because
 required coverage, so `--require-complete` rejects the run. An engine nobody selected
 reports `not_selected`.
 
+### Language coverage in pattern SAST
+
+The `sast_language_coverage` array in `--json` has one row per admitted source language.
+Each row counts the files the walk admitted (`files_admitted`), those evaluation reached
+(`files_evaluated`) and those it missed (`files_missing`). Evaluated plus missing equals admitted.
+The optional `files_partial` counts evaluated files that stopped early or hit a line or statement
+limit. A file that dropped a quality match and kept going does not count as partial for that reason.
+
+The row also gives the language-specific and generic rule counts. `available_properties` lists
+the CWE identifiers in the language catalogue. `properties` lists those identifiers only when
+at least one file completed evaluation. They apply to the completed files
+(`files_evaluated` minus `files_partial`). A row with one stopped file and no completed file
+keeps the catalogue and omits `properties`.
+
+| Status | Meaning |
+|---|---|
+| `evaluated` | Evaluation completed for every admitted file. |
+| `partial` | Evaluation started, but at least one file was missing or incomplete. The reason is `source_budget` for source, line or statement limits and `finding_budget` for a finding limit. |
+| `not_evaluated` | Language rules exist, but evaluation reached no admitted file. |
+| `unsupported` | No security rule targets the language (`no_language_rules`). Only generic rules could inspect the `files_unsupported` files. |
+
+Every status other than `evaluated` also prints a source warning naming the language.
+The SAST engine outcome still describes the walk as a whole. These rows do not change `--require-complete`.
+
 ### Paths the scan cannot read
 
 A directory or file below the target that the scanning user cannot read does not stop the scan.

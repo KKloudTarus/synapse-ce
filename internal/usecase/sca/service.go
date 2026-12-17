@@ -1305,6 +1305,10 @@ type ScanResult struct {
 	// ResultAccounting says, per bounded engine, how much input was evaluated and how many results were
 	// retained or omitted, so a capped result is never read as the whole answer.
 	ResultAccounting []ResultAccounting `json:"result_accounting,omitempty"`
+	// SASTLanguageCoverage separates file admission from property evaluation per source language. A
+	// language whose files were admitted but that no language-specific security rule evaluated reads as
+	// unsupported, so a zero-finding result there is never mistaken for a completed evaluation.
+	SASTLanguageCoverage []ports.SASTLanguageCoverage `json:"sast_language_coverage,omitempty"`
 	// SuppressedFindings marks findings accepted by the repo's .synapseignore policy. The findings REMAIN in
 	// Findings (reported, persisted, evidence-sealed – never hidden); this is only an accepted-risk
 	// annotation a CI --fail-on gate consults to exempt them. Acceptance suppresses the GATE, not visibility.
@@ -4992,6 +4996,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, true))
 				}
 				sastRaws = report.Findings
+				result.SASTLanguageCoverage = report.Languages
+				result.SourceWarnings = append(result.SourceWarnings, sastLanguageWarnings(report.Languages)...)
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
 				}
@@ -5886,6 +5892,18 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		current.Findings = mergeFindingsByKind(previous.Findings, current.Findings, true)
 		current.AnalysisCoverage = cloneAnalysisCoverage(previous.AnalysisCoverage)
 		preservedVulnerabilities = len(previous.Vulnerabilities) > 0 || hasFindingKind(previous.Findings, false)
+		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
+			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
+		}
+		// Without findings, carry only stored warnings that match a coverage row.
+		// The broader annotation merge would also restore unrelated warnings.
+		if !preservedVulnerabilities {
+			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
+		}
 		preserved = preservedVulnerabilities
 	}
 	if !opts.scansLicenses() {
@@ -6365,6 +6383,18 @@ func cloneAnalysisCoverage(items []ports.AnalysisCoverage) []ports.AnalysisCover
 	out := append([]ports.AnalysisCoverage(nil), items...)
 	for i := range out {
 		out[i].Gaps = append([]ports.AnalysisCoverageGap(nil), out[i].Gaps...)
+	}
+	return out
+}
+
+func cloneSASTLanguageCoverage(rows []ports.SASTLanguageCoverage) []ports.SASTLanguageCoverage {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := append([]ports.SASTLanguageCoverage(nil), rows...)
+	for i := range out {
+		out[i].AvailableProperties = append([]string(nil), out[i].AvailableProperties...)
+		out[i].Properties = append([]string(nil), out[i].Properties...)
 	}
 	return out
 }

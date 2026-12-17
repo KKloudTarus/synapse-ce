@@ -87,6 +87,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
+  Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
+  same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
+  few weaknesses. `--json` and server scan results now carry `sast_language_coverage`: per admitted source
+  language, the files admitted, evaluated, unsupported and missing, the language-specific and
+  language-agnostic security rule counts, the CWE identifiers the catalogue's language rules can
+  evaluate (`available_properties`) and those confirmed on completed files (`properties`).
+  A file that stopped early counts in both `files_evaluated` and `files_partial`. When no file
+  completed evaluation, the row omits `properties`. Languages with no rule of their own read
+  `unsupported`. Missing or incomplete files yield `partial` or `not_evaluated` for supported
+  languages. Each of these states prints a source warning. A fully evaluated language with no
+  findings reads `evaluated` with no warning. A licenses-only refresh that keeps the
+  earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
+  a record stored before the rows existed gains none.
+
 - **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
   safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
   evidence as a separate write. When the receipt write failed, the approval stayed consumed without a
