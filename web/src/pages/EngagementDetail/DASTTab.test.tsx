@@ -92,7 +92,21 @@ describe('DASTTab', () => {
     expect(screen.getByText('verdict runtime_confirmed')).toBeInTheDocument()
     expect(screen.getByText('HTTP 200')).toBeInTheDocument()
     expect(screen.getByText('evidence sealed-fixture')).toBeInTheDocument()
+    expect(screen.queryByText(/^Outcome /)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Run probe/ })).toBeDisabled()
+  })
+
+  it.each([
+    ['unresolved', 'consumed_without_result', 'Outcome unresolved (consumed_without_result)'],
+    ['failed', '', 'Outcome failed'],
+  ])('shows the saved %s outcome alongside the recorded status and error', async (state, reason, label) => {
+    vi.mocked(api.getDastRun).mockResolvedValue({
+      id: 'run-fixture', status: 'failed', errorCode: 'interrupted', outcome: { state, reason },
+    } as never)
+    await launchQueuedProbe()
+    expect(await screen.findByText('failed')).toBeInTheDocument()
+    expect(screen.getByText('interrupted')).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
   })
 
   it('discards an old probe response when navigating to another engagement', async () => {
