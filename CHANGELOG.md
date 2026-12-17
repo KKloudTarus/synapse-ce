@@ -87,6 +87,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A `bun.lock` package keeps the integrity digest its lockfile declares (#2127).** The owned SBOM read
+  every package from a `bun.lock` but dropped its integrity value, so a Bun inventory carried no checksum
+  where the same dependencies from `pnpm-lock.yaml`, `package-lock.json` and `yarn.lock` did. A package
+  now carries the digest of its entry, as `SHA512` and in the CycloneDX `hashes`, the same way the other
+  npm readers do. Only a value that is base64 of a recognized algorithm's exact size counts, so a short,
+  malformed, hex or non-string value gives no checksum and the package stays in the inventory. A version
+  that sits in several slots (hoisted, nested under a workspace, or installed under an alias) carries one
+  digest when every slot that declares one agrees; a slot with no digest does not count against it. When
+  two slots declare different digests for the same algorithm the package carries none, and which slot the
+  walk meets first does not decide it. The digest is what the lockfile declares and was not checked
+  against the package contents. The owned producer is now `ownsbom/0.22.0`, so an SBOM cached under
+  0.21.0, which has no checksum on any Bun package, is regenerated.
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
   component details and license verdicts. It preserves finding statuses, assignees and newer
