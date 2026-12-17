@@ -426,11 +426,12 @@ WHERE e.first_asset <> e.last_asset OR e.first_asset <> l.asset_id OR e.first_as
        SELECT unnest(e.stored) INTERSECT SELECT unnest(l.dropped_idx || x.expired_idx)
    ))`
 
-// warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut) and,
-// in the same statement, keeps one Sampled loss per thinned batch: the span of the dropped events, the
-// dropped count, and the batch's survivors in the window. A hunt windows the loss by its span, so a window
-// that held only dropped events is reported sampled even though no survivor matches it. Every CTE reads the
-// statement's snapshot, so the entering rows are seen before the UPDATE that marks them warm.
+// warmDownsampleSQL deletes the odd-idx hot rows that entered the warm window ($1 hotCut, $2 warmCut),
+// skipping the never-shed classes in $6 (telemetry.MustNotShedClasses). In the same statement it keeps
+// one Sampled loss per thinned batch: the span of the dropped events, the dropped count, and the batch's
+// survivors in the window. A hunt windows the loss by its span, so a window that held only dropped events
+// is reported sampled even though no survivor matches it. Every CTE reads the statement's snapshot, so
+// the entering rows are seen before the UPDATE that marks them warm.
 //
 // The counts follow each event once. A batch that straddles hotCut is thinned over several sweeps, and a
 // survivor can turn warm in a sweep that drops nothing from its batch. In recorded, a batch with drops in
@@ -456,6 +457,7 @@ const warmDownsampleSQL = `
 WITH dropped AS (
     DELETE FROM telemetry_events
     WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier = 'hot' AND (idx % 2) = 1
+      AND NOT (class = ANY($6::text[]))
       AND ($5::jsonb IS NULL OR NOT $5 ? ROW(host_id, class, seq)::text)
     RETURNING host_id, asset_id, class, seq, idx, observed_at
 ),
@@ -469,7 +471,8 @@ thinned AS (
 entering AS (
     SELECT host_id, class, seq, count(*) AS kept_count
     FROM telemetry_events
-    WHERE tenant_id = $3 AND observed_at <= $1 AND tier = 'hot' AND (idx % 2) = 0
+    WHERE tenant_id = $3 AND observed_at <= $1 AND tier = 'hot'
+      AND ((idx % 2) = 0 OR class = ANY($6::text[]))
       AND ($5::jsonb IS NULL OR NOT $5 ? ROW(host_id, class, seq)::text)
     GROUP BY host_id, class, seq
 ),
@@ -547,6 +550,7 @@ SELECT count(*) FROM dropped`
 // of the new events records the first loss with it. Expired indexes prevent replay even after the first
 // loss. When a remaining row or the loss already holds the count, the record carries zero.
 // Older writers kept some odd indexes warm. Only direct expiry from hot uses parity.
+// Protected classes ($5) keep expired indexes for replay but need no carry.
 // $1 = warmCut, $2 = tenant, $3 = the sweep time.
 const telemetryCarrySQL = `
 WITH expiring AS (
@@ -560,9 +564,10 @@ WITH expiring AS (
 ),
 pending AS (
     SELECT x.host_id, x.class, x.seq, x.asset_id, x.expired_idx,
-           CASE WHEN EXISTS (SELECT 1 FROM telemetry_losses l
-                             WHERE l.tenant_id = $2 AND l.disposition = 'sampled'
-                               AND l.host_id = x.host_id AND l.class = x.class AND l.seq = x.seq)
+           CASE WHEN x.class = ANY($5::text[]) OR EXISTS (
+                    SELECT 1 FROM telemetry_losses l
+                    WHERE l.tenant_id = $2 AND l.disposition = 'sampled'
+                      AND l.host_id = x.host_id AND l.class = x.class AND l.seq = x.seq)
                 THEN 0 ELSE x.kept_count END AS kept_count
     FROM expiring x
 ),
@@ -614,22 +619,21 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		}
 		// Down-sample the warm window: drop odd-idx hot rows entering warm (reduced resolution), and record
 		// each thinned batch as a Sampled loss spanning its dropped events. This runs before the expiry, so
-		// a batch's first loss still counts the warm survivors that expire in this sweep...
-		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason, conflicts).Scan(&rep.WarmDownsampled); err != nil {
+		// a batch's first loss still counts the warm survivors that expire in this sweep.
+		protected := mustNotShedClassNames()
+		if err := tx.QueryRow(ctx, warmDownsampleSQL, hotCut, warmCut, tenant.String(), telemetry.WarmDownsampleReason, conflicts, protected).Scan(&rep.WarmDownsampled); err != nil {
 			return fmt.Errorf("downsample telemetry: %w", err)
 		}
-		// ...and mark the survivors warm. A warm row stands for itself and the dropped row next to it, so
-		// its sample rate doubles (capped at the INT range): a hunt over the warm window then reports
-		// Sampled and never presents the reduced-resolution window as complete. Only rows still 'hot' are
-		// touched, so a rerun never compounds the factor.
+		// Protected rows keep their rate. Other survivors double it once on promotion to warm.
 		if _, err := tx.Exec(ctx, `UPDATE telemetry_events
-			SET tier='warm', sample_rate = LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int
+			SET tier='warm', sample_rate = CASE WHEN class = ANY($5::text[]) THEN sample_rate
+				ELSE LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)::int END
 			WHERE tenant_id = $3 AND observed_at <= $1 AND observed_at > $2 AND tier='hot'
-			  AND ($4::jsonb IS NULL OR NOT $4 ? ROW(host_id, class, seq)::text)`, hotCut, warmCut, tenant.String(), conflicts); err != nil {
+			  AND ($4::jsonb IS NULL OR NOT $4 ? ROW(host_id, class, seq)::text)`, hotCut, warmCut, tenant.String(), conflicts, protected); err != nil {
 			return fmt.Errorf("mark warm: %w", err)
 		}
 		// Record expired indexes for replay, carrying counts only until the first Sampled loss.
-		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String(), guardAt, conflicts); err != nil {
+		if _, err := tx.Exec(ctx, telemetryCarrySQL, warmCut, tenant.String(), guardAt, conflicts, protected); err != nil {
 			return fmt.Errorf("carry expiring survivors: %w", err)
 		}
 		// Expire past-warm rows last. The statements above touch only rows newer than warmCut, apart from
@@ -640,15 +644,15 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 			return fmt.Errorf("expire telemetry: %w", err)
 		}
 		rep.Expired = ct.RowsAffected()
-		// While an unsampled batch has live events, a survivor count on either a live
-		// row or the expiry record still needs its replay guard until the first loss.
+		// Protected classes cannot incur a first sampled loss, so legacy counts cannot extend their guard.
 		if _, err := tx.Exec(ctx, `WITH pruned AS (
 			DELETE FROM telemetry_expired_survivors x
 			WHERE x.tenant_id = $1 AND x.recorded_at <= $2
 			  AND ($3::jsonb IS NULL OR NOT $3 ? ROW(x.host_id, x.class, x.seq)::text)
-			  AND (EXISTS (SELECT 1 FROM telemetry_losses l
-			               WHERE l.tenant_id = $1 AND l.host_id = x.host_id AND l.class = x.class
-			                 AND l.seq = x.seq AND l.disposition = 'sampled')
+			  AND (x.class = ANY($4::text[])
+			       OR EXISTS (SELECT 1 FROM telemetry_losses l
+			                  WHERE l.tenant_id = $1 AND l.host_id = x.host_id AND l.class = x.class
+			                    AND l.seq = x.seq AND l.disposition = 'sampled')
 			       OR NOT EXISTS (SELECT 1 FROM telemetry_events e
 			                      WHERE e.tenant_id = $1 AND e.host_id = x.host_id AND e.class = x.class
 			                        AND e.seq = x.seq AND (e.carried_kept > 0 OR x.carried_kept > 0)))
@@ -658,7 +662,7 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		SET expired_through = GREATEST(l.expired_through, (SELECT max(idx) FROM unnest(p.expired_idx) AS idx))
 		FROM pruned p
 		WHERE l.tenant_id = $1 AND l.disposition = 'sampled'
-		  AND l.host_id = p.host_id AND l.class = p.class AND l.seq = p.seq`, tenant.String(), warmCut, conflicts); err != nil {
+		  AND l.host_id = p.host_id AND l.class = p.class AND l.seq = p.seq`, tenant.String(), warmCut, conflicts, protected); err != nil {
 			return fmt.Errorf("prune expired telemetry batches: %w", err)
 		}
 		return nil
@@ -667,6 +671,16 @@ func (r *TelemetryRepository) RetentionSweep(ctx context.Context, now time.Time)
 		return ports.SweepReport{}, err
 	}
 	return rep, nil
+}
+
+// mustNotShedClassNames is the never-shed class list as a text[] query parameter.
+func mustNotShedClassNames() []string {
+	classes := telemetry.MustNotShedClasses()
+	out := make([]string, len(classes))
+	for i, c := range classes {
+		out[i] = string(c)
+	}
+	return out
 }
 
 // Footprint reports the GLOBAL store size: an operator spend metric across all tenants, not a

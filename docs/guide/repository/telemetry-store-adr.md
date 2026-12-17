@@ -124,33 +124,44 @@ the entire batch and its expiry record intact for operator reconciliation. A liv
 an index at or below `expired_through`, so that boundary alone cannot prove replay. The sweep
 processes other batches in five steps within the tenant's transaction.
 
-1. **Down-sample.** Delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
+1. **Down-sample.** Delete rows of non-exempt classes with `warmCut < observed_at <= hotCut`,
+   `tier = 'hot'` and an odd `idx`.
    The count is reported as `warm_downsampled`. The same statement writes one `telemetry_losses` row with
    disposition `sampled` per batch it thinned (below).
-2. **Mark.** Set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`.
-   This count is not reported.
+2. **Mark.** Set `tier = 'warm'` on the remaining rows in that window and double `sample_rate` only
+   for non-exempt classes. This count is not reported.
 3. **Carry and record expiry.** For each batch with expiring events, the sweep adds their indexes to
    `telemetry_expired_survivors.expired_idx`, even if the batch already has a `sampled` loss or only odd
    indexes expire. Ingest skips these indexes. Both stores round the expiry sweep time up to a whole
    microsecond and keep the latest value in `recorded_at`. Rounding delays eligibility for pruning by
-   at most 999 ns, and an out-of-order sweep cannot shorten replay protection. Before the first loss,
-   the sweep carries the count of expiring even indexes and any earlier count to `carried_kept` on the
-   oldest remaining event, or to the expiry record if no event remains.
+   at most 999 ns, and an out-of-order sweep cannot shorten replay protection. Before the first loss of
+   a non-exempt batch, the sweep counts all expiring warm rows, including odd indexes kept by older
+   writers, and even indexes expiring directly from hot. It adds that count and any earlier count to
+   `carried_kept` on the oldest remaining event, or to the expiry record if no event remains.
 4. **Expire.** Delete rows with `observed_at <= warmCut` and report the count as `expired`.
 5. **Prune.** An expiry record becomes eligible after one warm period (`recorded_at <= warmCut`).
-   Keep it longer if the batch still has a live event and either a live event or the expiry record
-   holds a count awaiting the first `sampled` loss. With no live event and no sampled loss, pruning
+   Keep it longer if a non-exempt batch still has a live event and either a live event or the expiry
+   record holds a count awaiting the first `sampled` loss. With no live event and no sampled loss, pruning
    discards the record and its count, ending replay protection for expired indexes. If a sampled loss
    exists, pruning advances its `expired_through` to the highest expired index seen so far. Each
    delivery admits a prefix, so ingest can skip through that index and still accept new events in a
    longer prefix.
 
+**Exempt classes.** The `privilege` and `file` classes move to warm at full fidelity. The in-memory
+store checks `telemetry.MustNotShed` and Postgres receives the same set from
+`telemetry.MustNotShedClasses()` as a `text[]` parameter. Exempt events keep their sample rate and
+expire at `warmCut`. The sweep records their expired indexes without adding to `carried_kept` or
+creating a `sampled` loss. If a batch already had a loss before the exemption took effect, every new
+event entering warm or expiring directly from hot counts as observed and kept, including odd indexes.
+The earlier drop count and time span stay unchanged. A count from an older writer can remain on a
+live event or expiry record without extending the replay window.
+
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
-positions 0, 2, 4 and so on of each batch. A batch of one event keeps that event; it is not a 1-in-2 sample
-of a host's events overall. Running the sweep again with the same `now` changes nothing.
+positions 0, 2, 4 and so on of each non-exempt batch. A batch of one event keeps that event.
+Running the sweep again with the same `now` changes nothing.
 
-A probe with `hot = 7d`, `warm = 30d` and seven batches of four events gave these results:
+A probe with `hot = 7d`, `warm = 30d` and seven non-exempt batches of four events gave these results:
 
 | Batch observed at | Before | After one sweep |
 |---|---|---|
@@ -169,9 +180,9 @@ sweep in that one tenant. They do not count rows marked warm, rows retained, or 
 sweep ran.
 
 **Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity). The mark step
-doubles it on every row that moves from hot to warm, so an agent-sampled 1-in-10 row becomes 1-in-20. The
-doubled value is `LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)` in Postgres and the same
-arithmetic in the in-memory store: a rate of 1073741823 becomes 2147483646 in both, and only a larger
+doubles it on each non-exempt row moving from hot to warm, so an agent-sampled 1-in-10 row becomes
+1-in-20. The doubled value is `LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)` in Postgres and
+the same arithmetic in the in-memory store: a rate of 1073741823 becomes 2147483646 in both, and only a larger
 rate saturates at 2147483647. Only rows still `tier = 'hot'` are touched, so a second sweep does not
 compound the factor.
 
@@ -182,7 +193,7 @@ disposition `sampled`, reason `retention warm down-sample keeps one event in two
 span of the deleted events, and the dropped and kept counts. Each sweep adds the odd indexes it thins
 to `dropped_idx` and widens the span as needed. Ingest skips those indexes on replay.
 
-The loss counts each even index as kept once, whether it enters the warm tier or expires directly
+For non-exempt classes the loss counts each even index as kept once, whether it enters warm or expires
 from hot. The first loss includes earlier warm survivors and any carried counts. Later sweeps add new
 kept events even when they thin nothing. An odd index that expires directly contributes only to
 `expired`. Expiry alone never creates a `sampled` loss.
@@ -202,6 +213,9 @@ expiry table. It leaves older warm rows at their recorded rate, including rate 1
 reconstruct past deletions, so the migration creates no historical losses. A hunt over previously
 thinned data can still report a complete window.
 
+Recreate disposable test databases that used a different, unpublished layout of 0292. Goose skips
+migration versions it has already applied.
+
 Before applying or reverting 0292, stop and drain historical telemetry queries, retained-store writes
 and sweeps. Historical queries read `telemetry_events` before `telemetry_losses`. The migration locks
 those tables in reverse order, so concurrent queries can deadlock with it.
@@ -212,9 +226,13 @@ restarting sweeps, upgrade historical readers or keep older readers drained. Old
 the tenant lock, so a hunt can combine events read before a sweep with sample rates and losses
 read after it.
 
-Drain writes and sweeps again before rolling back binaries. Reverting 0292 deletes every tenant's
-`sampled` losses, drops the three columns and the expiry table, and restores the original disposition
-check. Reapplying 0292 cannot recover that history.
+Drain writes and sweeps again before rolling back binaries. After the first sweep that honors the
+exemptions, keep sweepers that ignore them drained until you deploy a forward fix or reconcile the
+affected batches. Even with 0292 in place, an older sweeper can undercount kept and observed events
+when it first thins a batch whose exempt events expired without adding carry.
+
+Reverting 0292 deletes every tenant's `sampled` losses, drops the three columns and the expiry table,
+and restores the original disposition check. Reapplying 0292 cannot recover that history.
 
 A hunt reports a window as sampled when any matched row has `sample_rate > 1` or any overlapping loss
 has disposition `sampled`; the second case raises the reported rate to at least 2. That 2 is a lower

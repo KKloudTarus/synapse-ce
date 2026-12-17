@@ -176,16 +176,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
   acknowledges the delivery together.
 
+- **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
+  protected by `telemetry.MustNotShed` enter the warm tier, they keep their stored sample rate.
+  They still expire at the warm cutoff. The sweep records no new sampling loss for these classes.
+  An earlier loss can still make a query window incomplete. A carried count from an older writer
+  does not extend replay protection for these classes. Without an earlier `sampled` loss, replay can
+  restore expired events once the sweep prunes their expiry record. (#2079)
+
 - **The retained event store reports warm sampling in hunt results (#2051).** This applies to
   `telemetry_events`. The shipped retro-hunt API reads `endpoint_timeline`, and the worker manages
-  `telemetry_batch_events` separately. The sweep doubles each survivor's sample rate once, capped at
-  the integer limit. Both stores double 1073741823 to 2147483646. A 1-in-10 sample becomes 1-in-20.
+  `telemetry_batch_events` separately. For classes other than privilege and file, the sweep doubles
+  each survivor's sample rate once, capped at the integer limit. Both stores double 1073741823 to
+  2147483646. A 1-in-10 sample becomes 1-in-20.
   A window containing only thinned events now reports `sampled=true`, `complete=false` and a minimum
   rate of 2 because the batch's `sampled` loss records the dropped span without the agent's rate.
   The loss counts each even index once, including direct expiry from hot. Replays skip thinned indexes.
   The sweep protects expired indexes for one warm period after the latest expiry. It extends that
-  protection while the batch has a live event and a count awaiting its first sampled loss, whether
-  an event or the expiry record holds the count. On pruning, a sampled loss retains the highest
+  protection for non-exempt batches with a live event and a count awaiting the first sampled loss,
+  whether an event or the expiry record holds the count. On pruning, a sampled loss retains the highest
   expired index so a longer prefix can still add new events.
   Ingest rejects asset changes while an event, sampled loss or expiry record identifies the batch.
   If assets disagree or a live index appears in the list of dropped or expired indexes, the sweep

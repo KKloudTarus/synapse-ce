@@ -358,10 +358,11 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 				alreadyWarm[key]++
 			}
 			observed := r.retentionTime()
+			protected := telemetry.MustNotShed(r.class)
 			switch {
 			case !observed.After(warmCut):
-				// Older writers kept some odd indexes warm. Only direct expiry from hot uses parity.
-				if r.warm || r.idx%2 == 0 {
+				// Older writers kept some odd indexes warm. Count those survivors even when they expire early.
+				if r.warm || protected || r.idx%2 == 0 {
 					expiringKept[key]++
 					if !r.warm {
 						newlyKept[key]++
@@ -374,7 +375,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 			case !observed.After(hotCut):
 				// Entered the warm window: reduce resolution by dropping every other event (deterministic
 				// by index), and mark the survivors warm.
-				if !r.warm && r.idx%2 == 1 {
+				if !r.warm && !protected && r.idx%2 == 1 {
 					rep.WarmDownsampled++
 					recordThinnedEvent(thinned, key, r)
 					if sampled[key] == nil {
@@ -385,10 +386,12 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 				}
 				if !r.warm {
 					newlyKept[key]++
-					// A warm row stands for itself and the dropped row next to it: record the reduced
+					// A sampled row stands for itself and the dropped row next to it: record the reduced
 					// resolution WITH the data so a hunt reports the window as sampled. Only the hot->warm
 					// transition doubles it, so a rerun never compounds the factor.
-					r.sampleRate = warmSampleRate(r.sampleRate)
+					if !protected {
+						r.sampleRate = warmSampleRate(r.sampleRate)
+					}
 					r.warm = true
 				}
 			}
@@ -446,7 +449,7 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int) {
 	pending := map[telemetryBatchKey]int{}
 	for key, n := range expiringKept {
-		if n > 0 && s.sampled[tenant][key] == nil {
+		if n > 0 && !telemetry.MustNotShed(key.class) && s.sampled[tenant][key] == nil {
 			pending[key] = n
 		}
 	}
@@ -516,8 +519,7 @@ func (s *TelemetryStore) expiredIndex(tenant shared.ID, key telemetryBatchKey, i
 	return ok
 }
 
-// While a row remains live, its batch can still consume a count held by the row or the expiry
-// record. Keep the replay guard until that first sampled loss or the last row expires.
+// Only a batch that can still incur its first sampled loss needs a carry beyond the replay window.
 func (s *TelemetryStore) pruneExpiredBatches(tenant shared.ID, warmCut time.Time, carrying, ambiguous map[telemetryBatchKey]bool) {
 	for key, e := range s.expired[tenant] {
 		if e.at.After(warmCut) || ambiguous[key] || s.assetConflict(tenant, key, e.asset) {
@@ -528,7 +530,7 @@ func (s *TelemetryStore) pruneExpiredBatches(tenant shared.ID, warmCut time.Time
 			for i := range e.idx {
 				sampled.expiredThrough = max(sampled.expiredThrough, i)
 			}
-		} else if carrying[key] {
+		} else if carrying[key] && !telemetry.MustNotShed(key.class) {
 			continue
 		}
 		delete(s.expired[tenant], key)
