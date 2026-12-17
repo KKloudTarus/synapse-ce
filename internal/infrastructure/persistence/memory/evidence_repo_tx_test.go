@@ -62,7 +62,7 @@ func TestEvidenceAppendRollsBackWithTenantTransaction(t *testing.T) {
 	if head, err := store.Head(ctx, "eng-1"); err != nil || head != first.Hash {
 		t.Fatalf("eng-1 head after rollback = %q, %v", head, err)
 	}
-	// The rolled-back append established eng-2's ownership; releasing it lets another tenant use the id.
+	// A rolled-back append never claims eng-2 for the transaction's tenant.
 	foreign := shared.WithTenant(context.Background(), "tenant-b")
 	if err := ledger.Append(foreign, []evidence.Evidence{sealedEvidence("foreign", "eng-2", "")}); err != nil {
 		t.Fatalf("rolled-back ownership still held: %v", err)
@@ -559,4 +559,261 @@ func TestApprovalDecideHonoursCancellationOnAFreeRecord(t *testing.T) {
 	if _, decision, err := approvals.Get(ctx, "action-f"); err != nil || decision.State != agent.ApprovalPending {
 		t.Fatalf("record after the transaction = %s, %v; want pending", decision.State, err)
 	}
+}
+
+func TestApprovalValuesSurviveCallerMutationAndRollback(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	store := NewApprovalStore()
+	action := agent.ProposedAction{ID: "action", EngagementID: "eng", Argv: []string{"arg"}, EgressPreview: []string{"preview"}}
+	if err := store.Enqueue(ctx, action); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		got, decision, err := store.Get(ctx, action.ID)
+		if err != nil || decision.State != agent.ApprovalPending || got.Argv[0] != "arg" || got.EgressPreview[0] != "preview" {
+			t.Errorf("stored action changed: %+v, %s, %v", got, decision.State, err)
+		}
+	}
+	action.Argv[0], action.EgressPreview[0] = "changed", "changed"
+	check()
+	abort := errors.New("abort")
+	err := NewTenantTransactionRunner().Run(ctx, "tenant", func(tx context.Context) error {
+		pending, err := store.Pending(tx, "eng")
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("pending = %v, %v", pending, err)
+		}
+		pending[0].Argv[0], pending[0].EgressPreview[0] = "pending", "pending"
+		check()
+		if err := store.Decide(tx, agent.ApprovalDecision{ActionID: action.ID, State: agent.ApprovalApproved}); err != nil {
+			return err
+		}
+		got, _, err := store.Get(tx, action.ID)
+		if err != nil {
+			return err
+		}
+		got.Argv[0], got.EgressPreview[0] = "get", "get"
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestEvidenceContentSurvivesCallerMutationAndRollback(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	store := NewEvidenceStore()
+	first := sealedEvidence("first", "eng", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		items, err := store.ListByEngagement(ctx, "eng")
+		if err != nil || len(items) != 1 || string(items[0].Content) != "{}" {
+			t.Errorf("stored content changed: %v, %v", items, err)
+		}
+	}
+	first.Content[0] = 'a'
+	check()
+	abort := errors.New("abort")
+	err := NewTenantTransactionRunner().Run(ctx, "tenant", func(tx context.Context) error {
+		items, err := store.ListByEngagement(tx, "eng")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("list = %v, %v", items, err)
+		}
+		items[0].Content[0] = 'b'
+		check()
+		got, ok, err := store.LookupSealedForFinding(tx, "eng", first.FindingID, first.Kind)
+		if err != nil || !ok {
+			t.Fatalf("lookup = %v, %v", ok, err)
+		}
+		got.Content[0] = 'c'
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestEvidenceRollbackPreservesMatchingCommittedLink(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	store := NewEvidenceStore()
+	first := sealedEvidence("first", "eng", "")
+	if err := store.Append(ctx, []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	abort := errors.New("abort")
+	err := NewTenantTransactionRunner().Run(ctx, "tenant", func(tx context.Context) error {
+		second := sealedEvidence("second", "eng", first.Hash)
+		if err := store.Append(tx, []evidence.Evidence{second}); err != nil {
+			return err
+		}
+		// The store checks parent uniqueness, so a malformed link can repeat both ID and hash.
+		duplicate := first
+		duplicate.PreviousHash = second.Hash
+		if err := store.Append(tx, []evidence.Evidence{duplicate}); err != nil {
+			return err
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	assertChain(t, ctx, store, "eng", "first")
+}
+
+func TestEvidenceOwnershipPublishesWithFirstScopedAppend(t *testing.T) {
+	store := NewEvidenceStore()
+	first := sealedEvidence("legacy", "eng", "")
+	if err := store.Append(t.Context(), []evidence.Evidence{first}); err != nil {
+		t.Fatal(err)
+	}
+	a := shared.WithTenant(t.Context(), "a")
+	b := shared.WithTenant(t.Context(), "b")
+	next := sealedEvidence("next", "eng", first.Hash)
+	runner := NewTenantTransactionRunner()
+	abort := errors.New("abort")
+	err := runner.Run(a, "a", func(tx context.Context) error {
+		if err := store.Append(tx, []evidence.Evidence{next}); err != nil {
+			return err
+		}
+		assertChain(t, tx, store, "eng", "legacy", "next")
+		rebound := shared.WithTenant(tx, "b")
+		if _, err := store.Head(rebound, "eng"); !errors.Is(err, shared.ErrNotFound) {
+			t.Errorf("rebound transaction head error = %v", err)
+		}
+		if err := store.Append(rebound, []evidence.Evidence{sealedEvidence("other", "other", "")}); !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("rebound transaction append error = %v", err)
+		}
+		if head, err := store.Head(b, "eng"); err != nil || head != first.Hash {
+			t.Errorf("outside head during transaction = %q, %v", head, err)
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	if head, err := store.Head(b, "eng"); err != nil || head != first.Hash {
+		t.Errorf("outside head after rollback = %q, %v", head, err)
+	}
+	if err := runner.Run(b, "b", func(tx context.Context) error {
+		return store.Append(tx, []evidence.Evidence{next})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertChain(t, b, store, "eng", "legacy", "next")
+	if _, err := store.Head(a, "eng"); !errors.Is(err, shared.ErrNotFound) {
+		t.Errorf("committed ownership not enforced: %v", err)
+	}
+}
+
+func TestEvidenceReadsRespectTenantOwnership(t *testing.T) {
+	store := NewEvidenceStore()
+	a := shared.WithTenant(t.Context(), "a")
+	b := shared.WithTenant(t.Context(), "b")
+	next := sealedEvidence("next", "eng", "")
+	if err := store.Append(b, []evidence.Evidence{next}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ListByEngagement(a, "eng"); !errors.Is(err, shared.ErrNotFound) {
+		t.Errorf("foreign list error = %v", err)
+	}
+	if _, err := store.Head(a, "eng"); !errors.Is(err, shared.ErrNotFound) {
+		t.Errorf("foreign head error = %v", err)
+	}
+	if e, ok, err := store.LookupSealedForFinding(a, "eng", next.FindingID, next.Kind); !errors.Is(err, shared.ErrNotFound) || ok || e.Content != nil {
+		t.Errorf("foreign lookup = %v, %v, %v", e, ok, err)
+	}
+}
+
+func TestApprovalRejectsReboundTransaction(t *testing.T) {
+	store := NewApprovalStore()
+	b := shared.WithTenant(t.Context(), "b")
+	enqueueApproval(t, b, store, "pending")
+	enqueueApproval(t, b, store, "approved")
+	if err := store.Decide(b, agent.ApprovalDecision{ActionID: "approved", State: agent.ApprovalApproved}); err != nil {
+		t.Fatal(err)
+	}
+	err := NewTenantTransactionRunner().Run(t.Context(), "a", func(tx context.Context) error {
+		rebound := shared.WithTenant(tx, "b")
+		if action, _, err := store.Get(rebound, "pending"); !errors.Is(err, shared.ErrNotFound) || !action.ID.IsZero() {
+			t.Errorf("rebound get = %v, %v", action, err)
+		}
+		if pending, err := store.Pending(rebound, "eng-1"); !errors.Is(err, shared.ErrNotFound) || len(pending) != 0 {
+			t.Errorf("rebound pending = %v, %v", pending, err)
+		}
+		if err := store.Enqueue(rebound, agent.ProposedAction{ID: "new", EngagementID: "eng-1"}); !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("rebound enqueue error = %v", err)
+		}
+		if err := store.Decide(rebound, agent.ApprovalDecision{ActionID: "pending", State: agent.ApprovalDenied}); !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("rebound decide error = %v", err)
+		}
+		if err := store.Consume(rebound, "approved"); !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("rebound consume error = %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := store.Pending(b, "eng-1"); err != nil || len(pending) != 1 || pending[0].ID != "pending" {
+		t.Errorf("pending after commit = %v, %v", pending, err)
+	}
+	if _, decision, err := store.Get(b, "approved"); err != nil || decision.State != agent.ApprovalApproved {
+		t.Errorf("approval after commit = %v, %v", decision, err)
+	}
+}
+
+func TestTenantTransactionConcurrentStoreHooks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), "tenant"), 5*time.Second)
+	defer cancel()
+	approvals := []*ApprovalStore{NewApprovalStore(), NewApprovalStore()}
+	store := NewEvidenceStore()
+	link := sealedEvidence("first", "eng", "")
+	abort := errors.New("abort")
+	for _, outcome := range []error{abort, nil} {
+		err := NewTenantTransactionRunner().Run(ctx, "tenant", func(tx context.Context) error {
+			start := make(chan struct{})
+			done := make(chan error, len(approvals)+1)
+			for _, s := range approvals {
+				go func() {
+					<-start
+					done <- s.Enqueue(tx, agent.ProposedAction{ID: "action"})
+				}()
+			}
+			go func() {
+				<-start
+				done <- store.Append(tx, []evidence.Evidence{link})
+			}()
+			close(start)
+			for range cap(done) {
+				if err := <-done; err != nil {
+					t.Errorf("concurrent store write: %v", err)
+				}
+			}
+			return outcome
+		})
+		if !errors.Is(err, outcome) {
+			t.Fatalf("transaction error = %v, want %v", err, outcome)
+		}
+		if outcome == abort {
+			for _, s := range approvals {
+				if _, _, err := s.Get(ctx, "action"); !errors.Is(err, shared.ErrNotFound) {
+					t.Errorf("approval after rollback error = %v", err)
+				}
+			}
+			if items, err := store.ListByEngagement(ctx, "eng"); err != nil || len(items) != 0 {
+				t.Errorf("evidence after rollback = %v, %v", items, err)
+			}
+		}
+	}
+	for _, s := range approvals {
+		if _, state, err := s.Get(ctx, "action"); err != nil || state.State != agent.ApprovalPending {
+			t.Errorf("approval after retry = %v, %v", state, err)
+		}
+	}
+	assertChain(t, ctx, store, "eng", "first")
 }

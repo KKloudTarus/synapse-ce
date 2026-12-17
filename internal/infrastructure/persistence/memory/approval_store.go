@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 
@@ -61,8 +62,17 @@ func NewApprovalStore() *ApprovalStore {
 
 var _ ports.ApprovalStore = (*ApprovalStore)(nil)
 
+func cloneProposedAction(a agent.ProposedAction) agent.ProposedAction {
+	a.Argv = slices.Clone(a.Argv)
+	a.EgressPreview = slices.Clone(a.EgressPreview)
+	return a
+}
+
 func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) error {
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return err
+	}
 	stop := context.AfterFunc(ctx, s.wake)
 	defer stop()
 	s.mu.Lock()
@@ -78,7 +88,7 @@ func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) err
 	}
 	tenantID, scoped := shared.TenantFrom(ctx)
 	s.put(ctx, transaction, a.ID, approvalRecord{
-		action:      a,
+		action:      cloneProposedAction(a),
 		decision:    agent.ApprovalDecision{ActionID: a.ID, State: agent.ApprovalPending},
 		tenant:      tenantID,
 		tenantKnown: scoped,
@@ -87,7 +97,10 @@ func (s *ApprovalStore) Enqueue(ctx context.Context, a agent.ProposedAction) err
 }
 
 func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]agent.ProposedAction, error) {
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("approval engagement %s: %w", engagementID, shared.ErrNotFound)
+	}
 	defer readCommitted(transaction)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -96,7 +109,7 @@ func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]
 	for _, id := range s.visibleIDs(transaction) {
 		record, _ := s.visible(transaction, id)
 		if (!scoped || record.tenant == tenantID) && record.action.EngagementID == engagementID && record.decision.State == agent.ApprovalPending {
-			out = append(out, record.action)
+			out = append(out, cloneProposedAction(record.action))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ProposedAt.Before(out[j].ProposedAt) })
@@ -132,7 +145,10 @@ func (s *ApprovalStore) EngagementsWithPending(ctx context.Context) ([]ports.App
 }
 
 func (s *ApprovalStore) Get(ctx context.Context, actionID shared.ID) (agent.ProposedAction, agent.ApprovalDecision, error) {
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return agent.ProposedAction{}, agent.ApprovalDecision{}, fmt.Errorf("approval %s: %w", actionID, shared.ErrNotFound)
+	}
 	defer readCommitted(transaction)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,11 +159,14 @@ func (s *ApprovalStore) Get(ctx context.Context, actionID shared.ID) (agent.Prop
 	if !ok {
 		return agent.ProposedAction{}, agent.ApprovalDecision{}, fmt.Errorf("approval %s: %w", actionID, shared.ErrNotFound)
 	}
-	return record.action, record.decision, nil
+	return cloneProposedAction(record.action), record.decision, nil
 }
 
 func (s *ApprovalStore) Decide(ctx context.Context, d agent.ApprovalDecision) error {
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return err
+	}
 	stop := context.AfterFunc(ctx, s.wake)
 	defer stop()
 	s.mu.Lock()
@@ -171,7 +190,10 @@ func (s *ApprovalStore) Decide(ctx context.Context, d agent.ApprovalDecision) er
 }
 
 func (s *ApprovalStore) Consume(ctx context.Context, actionID shared.ID) error {
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return err
+	}
 	stop := context.AfterFunc(ctx, s.wake)
 	defer stop()
 	s.mu.Lock()

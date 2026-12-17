@@ -23,7 +23,7 @@ type EvidenceStore struct {
 	mu          sync.RWMutex
 	released    *sync.Cond                        // signalled on s.mu when uncommitted links commit or roll back
 	items       map[shared.ID][]evidence.Evidence // by engagement, in append order
-	engagements map[shared.ID]shared.ID           // engagement -> tenant; first append establishes ownership
+	engagements map[shared.ID]shared.ID           // engagement -> tenant; first committed scoped append establishes ownership
 	pending     map[shared.ID]*pendingEvidence    // engagement -> uncommitted tail of its chain
 }
 
@@ -45,12 +45,19 @@ func NewEvidenceStore() *EvidenceStore {
 	return s
 }
 
-// sameEvidence compares the complete sealed record, including chain metadata.
 var _ ports.EvidenceStore = (*EvidenceStore)(nil)
+
+func cloneEvidence(e evidence.Evidence) evidence.Evidence {
+	e.Content = slices.Clone(e.Content)
+	return e
+}
 
 func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) error {
 	tenantID, scoped := shared.TenantFrom(ctx)
-	transaction := currentTenantTransaction(ctx)
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return err
+	}
 	stop := context.AfterFunc(ctx, s.wake)
 	defer stop()
 	s.mu.Lock()
@@ -95,29 +102,26 @@ func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 			}
 		}
 	}
-	newOwners := map[shared.ID]bool{}
+	if transaction != nil && len(items) > 0 {
+		registerTenantCheckpoint(ctx, s, func(shared.ID) func() {
+			registerTenantCommit(ctx, func() { s.release(transaction, true) })
+			return func() { s.release(transaction, false) }
+		})
+	}
 	for _, e := range items {
-		s.items[e.EngagementID] = append(s.items[e.EngagementID], e)
-		if scoped {
-			if _, owned := s.engagements[e.EngagementID]; !owned {
-				newOwners[e.EngagementID] = true
+		id := e.EngagementID
+		s.items[id] = append(s.items[id], cloneEvidence(e))
+		if transaction == nil {
+			if scoped {
+				s.engagements[id] = tenantID
 			}
-			s.engagements[e.EngagementID] = tenantID
+			continue
 		}
-	}
-	appended := slices.Clone(items)
-	if !registerTenantRollback(ctx, func() { s.removeAppended(transaction, appended, newOwners) }) {
-		return nil
-	}
-	for _, e := range items {
-		entry := s.pending[e.EngagementID]
-		if entry == nil {
-			entry = &pendingEvidence{owner: transaction}
-			s.pending[e.EngagementID] = entry
+		if s.pending[id] == nil {
+			s.pending[id] = &pendingEvidence{owner: transaction}
 		}
-		entry.count++
+		s.pending[id].count++
 	}
-	registerTenantCommit(ctx, func() { s.commitPending(transaction) })
 	return nil
 }
 
@@ -146,81 +150,68 @@ func (s *EvidenceStore) blockedByPending(transaction *tenantTransaction, items [
 	return blocked, nil
 }
 
-// commitPending publishes the transaction's uncommitted links and wakes waiting writers.
-func (s *EvidenceStore) commitPending(transaction *tenantTransaction) {
+// release publishes ownership with the links or drops only this transaction's tail.
+// Other writers wait for release, so the pending count identifies the exact suffix.
+func (s *EvidenceStore) release(transaction *tenantTransaction, commit bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for engagementID, entry := range s.pending {
-		if entry.owner == transaction {
-			delete(s.pending, engagementID)
+	for id, entry := range s.pending {
+		if entry.owner != transaction {
+			continue
 		}
-	}
-	s.released.Broadcast()
-}
-
-// visibleChain returns the engagement chain as ctx sees it: uncommitted links are visible only to
-// the transaction that appended them. Callers hold s.mu.
-func (s *EvidenceStore) visibleChain(ctx context.Context, engagementID shared.ID) []evidence.Evidence {
-	chain := s.items[engagementID]
-	if entry := s.pending[engagementID]; entry != nil && entry.owner != currentTenantTransaction(ctx) {
-		chain = chain[:max(0, len(chain)-entry.count)]
-	}
-	return chain
-}
-
-// removeAppended undoes one Append when its enclosing in-memory tenant transaction rolls back, as
-// the Postgres store's transaction would. It removes exactly the records that Append added (matched
-// by id and hash) and releases engagement ownership that the Append established once the engagement
-// holds no records again. Other writers waited for this transaction, so no surviving link chains
-// onto a removed one.
-func (s *EvidenceStore) removeAppended(transaction *tenantTransaction, items []evidence.Evidence, newOwners map[shared.ID]bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, e := range items {
-		before := len(s.items[e.EngagementID])
-		s.items[e.EngagementID] = slices.DeleteFunc(slices.Clone(s.items[e.EngagementID]), func(existing evidence.Evidence) bool {
-			return existing.ID == e.ID && existing.Hash == e.Hash
-		})
-		removed := before - len(s.items[e.EngagementID])
-		if entry := s.pending[e.EngagementID]; entry != nil && entry.owner == transaction {
-			entry.count -= removed
-			if entry.count <= 0 {
-				delete(s.pending, e.EngagementID)
+		if commit {
+			s.engagements[id] = transaction.tenantID
+		} else {
+			chain := s.items[id]
+			if len(chain) == entry.count {
+				delete(s.items, id)
+			} else {
+				s.items[id] = slices.Delete(chain, len(chain)-entry.count, len(chain))
 			}
 		}
-	}
-	for engagementID := range newOwners {
-		if len(s.items[engagementID]) == 0 {
-			delete(s.items, engagementID)
-			delete(s.engagements, engagementID)
-		}
+		delete(s.pending, id)
 	}
 	s.released.Broadcast()
+}
+
+// visibleChain snapshots the immutable prefix before copying content outside the publication lock.
+// Rollback clears only its owner's private tail, after that transaction's callers have returned.
+func (s *EvidenceStore) visibleChain(ctx context.Context, engagementID shared.ID) ([]evidence.Evidence, error) {
+	transaction, err := scopedTenantTransaction(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("evidence engagement %s: %w", engagementID, shared.ErrNotFound)
+	}
+	defer readCommitted(transaction)()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tenantID, scoped := shared.TenantFrom(ctx)
+	if owner, owned := s.engagements[engagementID]; scoped && owned && owner != tenantID {
+		return nil, fmt.Errorf("evidence engagement %s: %w", engagementID, shared.ErrNotFound)
+	}
+	chain := s.items[engagementID]
+	if entry := s.pending[engagementID]; entry != nil && entry.owner != transaction {
+		chain = chain[:len(chain)-entry.count]
+	}
+	return chain[:len(chain):len(chain)], nil
 }
 
 func (s *EvidenceStore) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]evidence.Evidence, error) {
-	tenantID, scoped := shared.TenantFrom(ctx)
-	defer readCommitted(currentTenantTransaction(ctx))()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if owner, exists := s.engagements[engagementID]; exists && scoped && owner != tenantID {
-		return nil, fmt.Errorf("evidence engagement %s: %w", engagementID, shared.ErrNotFound)
+	src, err := s.visibleChain(ctx, engagementID)
+	if err != nil {
+		return nil, err
 	}
-	src := s.visibleChain(ctx, engagementID)
 	out := make([]evidence.Evidence, len(src))
-	copy(out, src)
+	for i, e := range src {
+		out[i] = cloneEvidence(e)
+	}
 	return out, nil
 }
 
 func (s *EvidenceStore) Head(ctx context.Context, engagementID shared.ID) (string, error) {
-	tenantID, scoped := shared.TenantFrom(ctx)
-	defer readCommitted(currentTenantTransaction(ctx))()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if owner, exists := s.engagements[engagementID]; exists && scoped && owner != tenantID {
-		return "", fmt.Errorf("evidence engagement %s: %w", engagementID, shared.ErrNotFound)
+	chain, err := s.visibleChain(ctx, engagementID)
+	if err != nil {
+		return "", err
 	}
-	chain := s.visibleChain(ctx, engagementID)
 	if len(chain) == 0 {
 		return "", nil
 	}
@@ -231,16 +222,15 @@ func (s *EvidenceStore) Head(ctx context.Context, engagementID shared.ID) (strin
 // given kind for the specified finding, or (zero, false, nil) if none exists.
 // Used for crash-recoverable evidence reservation in the promotion recorder.
 func (s *EvidenceStore) LookupSealedForFinding(ctx context.Context, engagementID, findingID shared.ID, kind string) (evidence.Evidence, bool, error) {
-	defer readCommitted(currentTenantTransaction(ctx))()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	chain := s.visibleChain(ctx, engagementID)
+	chain, err := s.visibleChain(ctx, engagementID)
+	if err != nil {
+		return evidence.Evidence{}, false, err
+	}
 	// Scan backward to find the most recent matching link.
 	for i := len(chain) - 1; i >= 0; i-- {
 		e := chain[i]
 		if e.FindingID == findingID && e.Kind == kind {
-			out := e // defensive copy
-			return out, true, nil
+			return cloneEvidence(e), true, nil
 		}
 	}
 	return evidence.Evidence{}, false, nil

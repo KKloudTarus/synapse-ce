@@ -29,7 +29,9 @@ type tenantTransaction struct {
 	tenantID shared.ID
 	// parent is the enclosing transaction of an independent one. Like a separate Postgres
 	// connection, the independent transaction does not see the parent's uncommitted writes.
-	parent      *tenantTransaction
+	parent *tenantTransaction
+	// Stores register hooks concurrently. The caller joins their work before executing callbacks.
+	mu          sync.Mutex
 	rollbacks   []func()
 	checkpoints map[any]bool
 	afterCommit []func()
@@ -128,6 +130,17 @@ func currentTenantTransaction(ctx context.Context) *tenantTransaction {
 	return transaction
 }
 
+// scopedTenantTransaction rejects a context rebound to a different tenant inside a transaction.
+func scopedTenantTransaction(ctx context.Context) (*tenantTransaction, error) {
+	transaction := currentTenantTransaction(ctx)
+	if transaction != nil {
+		if id, ok := shared.TenantFrom(ctx); !ok || id != transaction.tenantID {
+			return nil, fmt.Errorf("%w: transaction tenant mismatch", shared.ErrValidation)
+		}
+	}
+	return transaction, nil
+}
+
 // encloses reports whether t is an ancestor of other: other is an independent transaction
 // started, directly or through further independent transactions, inside t.
 func (t *tenantTransaction) encloses(other *tenantTransaction) bool {
@@ -149,6 +162,8 @@ func registerTenantCommit(ctx context.Context, publish func()) bool {
 	if !ok {
 		return false
 	}
+	transaction.mu.Lock()
+	defer transaction.mu.Unlock()
 	transaction.afterCommit = append(transaction.afterCommit, publish)
 	return true
 }
@@ -158,11 +173,18 @@ func registerTenantCommit(ctx context.Context, publish func()) bool {
 // Callers hold their repository mutex while capturing and lock it on rollback.
 func registerTenantCheckpoint(ctx context.Context, repository any, capture func(shared.ID) func()) {
 	transaction, ok := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
-	if !ok || transaction.checkpoints[repository] {
+	if !ok {
+		return
+	}
+	transaction.mu.Lock()
+	if transaction.checkpoints[repository] {
+		transaction.mu.Unlock()
 		return
 	}
 	transaction.checkpoints[repository] = true
-	transaction.rollbacks = append(transaction.rollbacks, capture(transaction.tenantID))
+	transaction.mu.Unlock()
+	// Capture may itself register commit hooks.
+	registerTenantRollback(ctx, capture(transaction.tenantID))
 }
 
 func cloneMapValues[K comparable, V any](source map[K]V, clone func(V) V) map[K]V {
@@ -202,6 +224,8 @@ func registerTenantRollback(ctx context.Context, rollback func()) bool {
 	if !ok || rollback == nil {
 		return false
 	}
+	transaction.mu.Lock()
+	defer transaction.mu.Unlock()
 	transaction.rollbacks = append(transaction.rollbacks, rollback)
 	return true
 }
