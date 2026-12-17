@@ -123,7 +123,7 @@ func (s *Service) GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (
 		if err != nil {
 			return ddast.Run{}, ddast.Outcome{}, err
 		}
-		custody, err := s.readCustody(ctx, tenantID, before)
+		custody, err := s.readStatusCustody(ctx, tenantID, before)
 		if err != nil {
 			return ddast.Run{}, ddast.Outcome{}, err
 		}
@@ -149,18 +149,10 @@ func sameRunState(a, b ddast.Run) bool {
 	return a.FinishedAt == nil || a.FinishedAt.Equal(*b.FinishedAt)
 }
 
-// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids. It reads
-// the stored consumption state of the run's approval only when that state can decide the outcome, so a
-// run whose record or ledger already decides it never depends on the approval row. A link found under a
-// reserved id that does not bind this run is reported as inconsistent rather than trusted.
-func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
-	if s.custody == nil {
-		return ddast.Custody{Unread: true}, nil
-	}
-	var c ddast.Custody
+func (s *Service) readReceipt(ctx context.Context, tenantID shared.ID, run ddast.Run, c *ddast.Custody) error {
 	receipt, ok, err := s.custody.LookupSealedByID(ctx, run.EngagementID, ports.DASTConsumptionEvidenceID(run.ID))
 	if err != nil {
-		return ddast.Custody{}, fmt.Errorf("read DAST consumption receipt: %w", err)
+		return fmt.Errorf("read DAST consumption receipt: %w", err)
 	}
 	if ok {
 		var consumed ports.DASTApprovalConsumption
@@ -173,6 +165,18 @@ func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast
 			c.ReceiptID = receipt.ID
 		}
 	}
+	return nil
+}
+
+// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids.
+func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
+	if s.custody == nil {
+		return ddast.Custody{Unread: true}, nil
+	}
+	var c ddast.Custody
+	if err := s.readReceipt(ctx, tenantID, run, &c); err != nil {
+		return ddast.Custody{}, err
+	}
 	result, ok, err := s.custody.LookupSealedByID(ctx, run.EngagementID, ports.DASTResultEvidenceID(run.ID))
 	if err != nil {
 		return ddast.Custody{}, fmt.Errorf("read DAST verdict: %w", err)
@@ -184,20 +188,33 @@ func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast
 			c.ResultID = result.ID
 		}
 	}
-	if s.approvals == nil || !ddast.ApprovalDecides(run, c) {
-		return c, nil
+	return c, nil
+}
+
+// readStatusCustody consults ownership only when the ledger and record leave consumption uncertain.
+func (s *Service) readStatusCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
+	c, err := s.readCustody(ctx, tenantID, run)
+	if err != nil || c.Unread || c.Inconsistent || !c.ReceiptID.IsZero() {
+		return c, err
 	}
-	owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
-	if errors.Is(err, shared.ErrNotFound) {
-		// A run may be submitted for an approval that does not exist, and the approval row may be gone.
-		// Without it a missing receipt proves nothing, so the approval stays unread and the outcome
-		// unresolved.
-		return c, nil
+	if s.approvals != nil && ddast.ApprovalDecides(run, c) {
+		owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
+		if errors.Is(err, shared.ErrNotFound) {
+			// A missing approval row cannot establish that the approval was never consumed.
+			return c, nil
+		}
+		if err != nil {
+			return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
+		}
+		c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
 	}
-	if err != nil {
-		return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
+	// The receipt can commit between lookups while the run stays running. Confirm its absence
+	// after observing a verdict or ownership that requires it.
+	if !c.ResultID.IsZero() || c.Approval.Consumed && c.Approval.ConsumedBy == run.ID {
+		if err := s.readReceipt(ctx, tenantID, run, &c); err != nil {
+			return ddast.Custody{}, err
+		}
 	}
-	c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
 	return c, nil
 }
 

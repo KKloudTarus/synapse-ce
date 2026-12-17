@@ -47,7 +47,11 @@ func TestResolveOutcome(t *testing.T) {
 		{"dead-lettered with legacy unbound consumption", run(RunFailed, "dead_lettered", ""), legacy, OutcomeUnresolved, ReasonLegacyCustody, ""},
 		{"running with verdict sealed", run(RunRunning, "", ""), sealed, OutcomeCommitted, ReasonResultSealed, "r1-verifier-result"},
 		{"running after consumption", run(RunRunning, "", ""), receipt, OutcomeUnresolved, ReasonConsumedNoResult, ""},
-		{"running before consumption stays unresolved", run(RunRunning, "", ""), Custody{}, OutcomeUnresolved, ReasonAwaitingConsume, ""},
+		{"running before consumption stays unresolved", run(RunRunning, "", ""), unconsumed, OutcomeUnresolved, ReasonAwaitingConsume, ""},
+		{"running with the approval consumed by another run", run(RunRunning, "", ""), otherRun, OutcomeUnresolved, ReasonAwaitingConsume, ""},
+		{"running with legacy unbound consumption", run(RunRunning, "", ""), legacy, OutcomeUnresolved, ReasonLegacyCustody, ""},
+		{"running with bound consumption but no receipt", run(RunRunning, "", ""), boundNoReceipt, OutcomeUnresolved, ReasonInconsistent, ""},
+		{"running with the approval state unread", run(RunRunning, "", ""), Custody{}, OutcomeUnresolved, ReasonApprovalUnread, ""},
 		{"verdict without receipt", run(RunFailed, "interrupted", ""), Custody{ResultID: "r1-verifier-result"}, OutcomeUnresolved, ReasonInconsistent, "r1-verifier-result"},
 		{"foreign link under a reserved id", run(RunFailed, "interrupted", ""), Custody{Inconsistent: true}, OutcomeUnresolved, ReasonInconsistent, ""},
 		{"foreign link overrides a recorded success", run(RunSucceeded, "", "ev-1"), Custody{Inconsistent: true}, OutcomeUnresolved, ReasonInconsistent, ""},
@@ -125,7 +129,7 @@ func TestApprovalDecidesMatchesResolveOutcome(t *testing.T) {
 			}
 		}
 	}
-	if decidingRecords != 3 {
-		t.Fatalf("approval decides %d record and ledger pairs; want 3 (interrupted, dead-lettered and blank-code failures with an empty ledger)", decidingRecords)
+	if decidingRecords != 4 {
+		t.Fatalf("approval decides %d record and ledger pairs; want 4 (running, interrupted, dead-lettered and blank-code records with an empty ledger)", decidingRecords)
 	}
 }

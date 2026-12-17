@@ -98,16 +98,13 @@ func recordedCauseUnknown(code string) bool {
 	}
 }
 
-// ApprovalDecides reports whether the approval's stored state can change the outcome ResolveOutcome
-// returns for this record and ledger custody. The record and the ledger decide every other case: a
-// queued run, a recorded success, a failure that names its cause, an unread ledger, a run still
-// running, and any run with a receipt, a verdict or an inconsistent link. Callers read the approval
-// only when this returns true, so a run whose approval row is gone still reads from its record.
+// ApprovalDecides reports whether the approval's stored state can change the outcome. An empty
+// ledger can hide legacy consumption, even when the record still says running.
 func ApprovalDecides(r Run, c Custody) bool {
 	switch {
 	case c.Inconsistent, c.Unread:
 		return false
-	case r.Status == RunQueued, r.Status == RunSucceeded, r.Status == RunRunning:
+	case r.Status == RunQueued, r.Status == RunSucceeded:
 		return false
 	case r.Status == RunFailed && !recordedCauseUnknown(r.ErrorCode):
 		return false
@@ -124,9 +121,9 @@ func ApprovalDecides(r Run, c Custody) bool {
 // names the cause. When it did not (the run is still running, failed as interrupted or dead-lettered, or
 // failed with an absent or blank code), the custody evidence decides. A sealed verdict means the probe
 // finished and its result is durable. A receipt without a verdict means the approval was consumed but
-// the probe's end is unknown, so the state is unresolved. No receipt on an interrupted run means the approval was never consumed for it only when
-// the stored approval says so: still unconsumed, or consumed by another run. A consumption bound to no run
-// is legacy custody whose receipt carries a generated id, so the outcome stays unresolved.
+// the probe's end is unknown, so the state is unresolved. Without a receipt, only the stored approval
+// can show that this run has not consumed it. Legacy consumption has a generated receipt id and no
+// bound run, so the outcome stays unresolved even when the record still says running.
 func ResolveOutcome(r Run, c Custody) Outcome {
 	out := Outcome{ReceiptID: c.ReceiptID, ResultID: c.ResultID}
 	switch {
@@ -151,8 +148,6 @@ func ResolveOutcome(r Run, c Custody) Outcome {
 		out.State, out.Reason = OutcomeCommitted, ReasonResultSealed
 	case !c.ReceiptID.IsZero():
 		out.State, out.Reason = OutcomeUnresolved, ReasonConsumedNoResult
-	case r.Status == RunRunning:
-		out.State, out.Reason = OutcomeUnresolved, ReasonAwaitingConsume
 	case !c.Approval.Read:
 		out.State, out.Reason = OutcomeUnresolved, ReasonApprovalUnread
 	case c.Approval.Consumed && c.Approval.ConsumedBy == r.ID:
@@ -161,6 +156,8 @@ func ResolveOutcome(r Run, c Custody) Outcome {
 		out.State, out.Reason = OutcomeUnresolved, ReasonInconsistent
 	case c.Approval.Consumed && c.Approval.ConsumedBy.IsZero():
 		out.State, out.Reason = OutcomeUnresolved, ReasonLegacyCustody
+	case r.Status == RunRunning:
+		out.State, out.Reason = OutcomeUnresolved, ReasonAwaitingConsume
 	default:
 		out.State, out.Reason = OutcomeFailed, ReasonNotConsumed
 	}

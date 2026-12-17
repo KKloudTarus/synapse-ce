@@ -290,6 +290,9 @@ func TestGetRunStatusKeepsLegacyCustodyUnresolved(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.approvals.owner = ports.DASTApprovalOwnership{Consumed: true}
+	if _, got, err := w.svc.GetRunStatus(tenantCtx(), "t1", run.ID); err != nil || got != (ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonLegacyCustody}) {
+		t.Errorf("running with generated receipt: %+v, %v", got, err)
+	}
 	w.redeliver(t, run)
 	_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID)
 	if err != nil {
@@ -348,6 +351,64 @@ func TestGetRunStatusApprovalReadErrorNeverGuesses(t *testing.T) {
 	w.approvals.err = errors.New("approvals down")
 	if _, _, err := w.svc.GetRunStatus(context.Background(), "t1", run.ID); err == nil {
 		t.Fatal("status read guessed an outcome with an unreadable approval")
+	}
+}
+
+// The first receipt lookup sees the ledger before the commit. Subsequent reads see the stored links.
+type racingReceipt struct {
+	ports.EvidenceLookup
+	receiptID shared.ID
+	missed    bool
+	err       error
+}
+
+func (r *racingReceipt) LookupSealedByID(ctx context.Context, engagementID, id shared.ID) (evdom.Evidence, bool, error) {
+	if id == r.receiptID && !r.missed {
+		r.missed = true
+		return evdom.Evidence{}, false, nil
+	}
+	if id == r.receiptID && r.err != nil {
+		return evdom.Evidence{}, false, r.err
+	}
+	return r.EvidenceLookup.LookupSealedByID(ctx, engagementID, id)
+}
+
+func TestGetRunStatusConfirmsMissingReceipt(t *testing.T) {
+	run := ddast.Run{ID: "run-a", TenantID: "t1", EngagementID: "eng-1", ActionID: "act-1", Actor: "alice", Status: ddast.RunRunning, StartedAt: t0}
+	receipt, result := ports.DASTConsumptionEvidenceID(run.ID), ports.DASTResultEvidenceID(run.ID)
+	for _, tc := range []struct {
+		name    string
+		tenant  shared.ID
+		verdict bool
+		err     error
+		want    ddast.Outcome
+	}{
+		{"receipt and result commit", "t1", true, nil, ddast.Outcome{State: ddast.OutcomeCommitted, Reason: ddast.ReasonResultSealed, ReceiptID: receipt, ResultID: result}},
+		{"receipt and ownership commit", "t1", false, nil, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonConsumedNoResult, ReceiptID: receipt}},
+		{"foreign receipt", "t2", true, nil, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonInconsistent, ResultID: result}},
+		{"result without receipt", "", true, nil, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonInconsistent, ResultID: result}},
+		{"ownership without receipt", "", false, nil, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonInconsistent}},
+		{"confirmation fails", "t1", true, errors.New("receipt unavailable"), ddast.Outcome{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCustodyWorld(t)
+			if err := w.runs.SaveDASTRun(tenantCtx(), run); err != nil {
+				t.Fatal(err)
+			}
+			if tc.tenant != "" {
+				w.sealReceipt(t, run, tc.tenant)
+			} else {
+				w.approvals.owner = ports.DASTApprovalOwnership{Consumed: true, ConsumedBy: run.ID}
+			}
+			if tc.verdict {
+				w.sealVerdict(t, run, ports.DASTResultEvidenceKind)
+			}
+			w.svc.SetCustodyReader(&racingReceipt{EvidenceLookup: w.evidence, receiptID: receipt, err: tc.err})
+			stored, got, err := w.svc.GetRunStatus(tenantCtx(), "t1", run.ID)
+			if !errors.Is(err, tc.err) || (err == nil && stored != run) || got != tc.want {
+				t.Fatalf("run = %+v, status = %+v, %v, want %+v", stored, got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -465,6 +526,9 @@ func TestGetRunStatusReadsRecordedFailureWithoutApproval(t *testing.T) {
 	}
 
 	interrupted := w.startRun(t)
+	if _, got, err := w.svc.GetRunStatus(tenantCtx(), "t1", interrupted.ID); err != nil || got != (ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonApprovalUnread}) {
+		t.Fatalf("running without an approval row: %+v, %v", got, err)
+	}
 	w.redeliver(t, interrupted)
 	_, outcome, err := w.svc.GetRunStatus(context.Background(), "t1", interrupted.ID)
 	if err != nil {
