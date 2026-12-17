@@ -25,6 +25,41 @@ func TestLicensesOnlyMergeKeepsSASTLanguageCoverage(t *testing.T) {
 		t.Fatalf("fixture warnings = %v, want one Swift warning", swiftWarnings)
 	}
 
+	t.Run("coverage without findings", func(t *testing.T) {
+		other := swift
+		other.Language = "kotlin"
+		previous := ScanResult{
+			ScanMode:             ScanModeVulnerabilities,
+			SASTLanguageCoverage: []ports.SASTLanguageCoverage{swift, other},
+			SourceWarnings:       []string{"unrelated warning", "static analysis admitted 2 swift files (legacy)", swiftWarnings[0]},
+		}
+		current := &ScanResult{
+			ScanMode:       ScanModeLicenses,
+			ExecutionMode:  ScanModeLicenses,
+			SourceWarnings: []string{"current warning"},
+		}
+
+		mergeCachedScanResult(current, previous, ScanOptions{Mode: ScanModeLicenses})
+
+		encoded, err := json.Marshal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved ScanResult
+		if err := json.Unmarshal(encoded, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(saved.SASTLanguageCoverage, previous.SASTLanguageCoverage) {
+			t.Errorf("saved coverage = %+v, want %+v", saved.SASTLanguageCoverage, previous.SASTLanguageCoverage)
+		}
+		if want := []string{"current warning", swiftWarnings[0]}; !slices.Equal(saved.SourceWarnings, want) {
+			t.Errorf("saved warnings = %v, want %v", saved.SourceWarnings, want)
+		}
+		if saved.ScanMode != ScanModeLicenses || saved.ExecutionMode != ScanModeLicenses || saved.IncludesPreviousResults {
+			t.Errorf("changed scan mode %q, execution mode %q or includes_previous_results %t", saved.ScanMode, saved.ExecutionMode, saved.IncludesPreviousResults)
+		}
+	})
+
 	for _, tc := range []struct {
 		name         string
 		rows         []ports.SASTLanguageCoverage

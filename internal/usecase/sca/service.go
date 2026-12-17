@@ -5392,11 +5392,17 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		current.Findings = mergeFindingsByKind(previous.Findings, current.Findings, true)
 		current.AnalysisCoverage = cloneAnalysisCoverage(previous.AnalysisCoverage)
 		preservedVulnerabilities = len(previous.Vulnerabilities) > 0 || hasFindingKind(previous.Findings, false)
-		// SAST runs only in the vulnerability pass. Its per-language rows are the denominator behind
-		// the language warnings that mergeCachedAnnotations carries over under the same condition, so
-		// a row travels with its warning. A legacy record without rows stays without them.
-		if preservedVulnerabilities {
+		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
 			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
+		}
+		// Without findings, carry only stored warnings that match a coverage row.
+		// The broader annotation merge would also restore unrelated warnings.
+		if !preservedVulnerabilities {
+			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
 		}
 		preserved = preservedVulnerabilities
 	}
