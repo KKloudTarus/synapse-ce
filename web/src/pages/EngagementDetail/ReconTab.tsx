@@ -364,15 +364,13 @@ export function ReconCertificatePill({ cert }: { cert: ReconCertificateAssessmen
     failed: 'bg-critical/10 text-critical ring-critical/25',
     unchecked: 'bg-secondary text-tertiary ring-secondary',
   }
-  const explanation = certificateExplanation(cert)
   return (
-    <span
-      className={cn('inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset', cls[cert.trust])}
-      title={explanation}
-    >
-      {cert.trust}
-      <span className="sr-only">: {explanation}</span>
-    </span>
+    <>
+      <span className={cn('inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset', cls[cert.trust])}>
+        {cert.trust}
+      </span>
+      <span className="mt-1 block wrap-anywhere text-xs text-secondary">{certificateExplanation(cert)}</span>
+    </>
   )
 }
 

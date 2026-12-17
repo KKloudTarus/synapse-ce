@@ -40,11 +40,13 @@ describe('ReconResults', () => {
 
     const unchecked = within(row('https://www.example.com'))
     expect(unchecked.getByText('200')).toBeInTheDocument()
-    expect(unchecked.getByText('unchecked')).toHaveAttribute('title', 'The record holds no certificate data')
+    expect(unchecked.getByText('unchecked')).toBeVisible()
+    expect(unchecked.getByText('The record holds no certificate data')).toBeVisible()
 
     const failed = within(row('https://old.example.com'))
     expect(failed.getByText('200')).toBeInTheDocument()
-    expect(failed.getByText('failed')).toHaveAttribute('title', 'The record states a certificate failure: expired, self-signed')
+    expect(failed.getByText('failed')).toBeVisible()
+    expect(failed.getByText('The record states a certificate failure: expired, self-signed')).toBeVisible()
 
     expect(within(row('https://ok.example.com')).getByText('verified')).toBeInTheDocument()
 
@@ -68,6 +70,14 @@ describe('ReconResults', () => {
       expect(cells.getByText('unchecked')).toBeInTheDocument()
       expect(cells.queryByText('verified')).not.toBeInTheDocument()
     }
+    for (const [value, reason] of [
+      ['https://www.example.com', 'The record holds no certificate data'],
+      ['https://shop.example.com', 'Certificate data was recorded without a verification outcome'],
+    ]) {
+      const explanation = within(row(value)).getByText(reason, { exact: false })
+      expect(explanation).toBeVisible()
+      expect(explanation.closest('.sr-only')).toBeNull()
+    }
   })
 
   // An https row whose certificate assessment is missing has missing evidence, so it reads
@@ -88,12 +98,14 @@ describe('ReconResults', () => {
 
     const https = within(row('https://example.invalid'))
     expect(https.getByText('200')).toBeInTheDocument()
-    expect(https.getByText('unchecked')).toHaveAttribute('title', 'The record holds no certificate data')
+    expect(https.getByText('unchecked')).toBeVisible()
+    expect(https.getByText('The record holds no certificate data')).toBeVisible()
     expect(https.queryByText('not applicable')).not.toBeInTheDocument()
 
     const plain = within(row('http://plain.example.invalid'))
     expect(plain.getByText('301')).toBeInTheDocument()
-    expect(plain.getByText('unchecked')).toHaveAttribute('title', 'Plain HTTP: no TLS session to judge')
+    expect(plain.getByText('unchecked')).toBeVisible()
+    expect(plain.getByText('Plain HTTP: no TLS session to judge')).toBeVisible()
     expect(plain.queryByText('not applicable')).not.toBeInTheDocument()
 
     expect(within(row('host.example.invalid')).getByText('not applicable')).toBeInTheDocument()
