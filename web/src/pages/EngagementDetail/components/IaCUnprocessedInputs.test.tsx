@@ -70,6 +70,20 @@ describe('IaCUnprocessedInputs', () => {
     expect(screen.queryByText(/Only the first/)).not.toBeInTheDocument()
   })
 
+  it('shows the recorded kind even when it matches an inherited object key', () => {
+    render(<IaCUnprocessedInputs inputs={[{ ...overlay, kind: 'constructor' }]} />)
+    expect(screen.getByRole('listitem')).toHaveTextContent('constructor')
+  })
+
+  it('names only the first 200 inputs when a stored result exceeds the cap', () => {
+    const inputs = Array.from({ length: IAC_UNPROCESSED_INPUT_CAP }, (_, i) => ({ ...overlay, path: `apps/a${i}` }))
+    render(<IaCUnprocessedInputs inputs={[...inputs, chart]} />)
+    expect(screen.getByText('200+ rendered infrastructure-as-code inputs not processed')).toBeInTheDocument()
+    expect(screen.getByText(/Only the first 200 inputs are named/)).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(IAC_UNPROCESSED_INPUT_CAP)
+    expect(screen.queryByText(chart.path)).not.toBeInTheDocument()
+  })
+
   it('says the list is capped and points at the exact counts when they are shown', () => {
     const inputs = Array.from({ length: IAC_UNPROCESSED_INPUT_CAP }, (_, i) => ({ ...overlay, path: `apps/a${i}` }))
     render(<IaCUnprocessedInputs inputs={inputs} exactCountsShown />)
