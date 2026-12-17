@@ -630,13 +630,14 @@ of the latest revision is not delivered again. The writer may skip a delivery th
 data and continue, so the current revision of an id is the last one the writer accepted. When revision A
 was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
 the advisory records delivered, the distinct advisory ids among them, and the records the writer
-persisted and skipped as conflicting, so a revised advisory does not read as two stored records. A second
-line counts the ids whose last delivered revision was skipped.
+persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
+writer skipped the last delivered revision of at least one id, a second line counts those ids.
 
 A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
 bindings it read but could not associate, with the reason and the number of distinct bindings. The
-warning keeps at most 256 platform entries and 1024 bindings per entry; past either limit the total
-reads "at least N" and a final line says further entries were not itemised. Red Hat
+warning lists up to 256 platform entries and counts up to 1024 bindings per entry. The total reads
+"at least N" if either limit is exceeded. The warning adds a final line about omitted entries
+only if it leaves out platform entries. Red Hat
 release streams (EUS, AUS, TUS, E4S) are keyed to their exact minor release, so a stream whose platform
 does not name one minor release is reported rather than widened to the whole major.
 
