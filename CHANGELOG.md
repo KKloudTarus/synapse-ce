@@ -49,7 +49,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   merge now retires the GHSA canonical with a withdrawn revision that names its successor and keeps its own
   history, and the CVE canonical holds both source range sets. Reconciliation handles the retirement first,
   so occurrences leave the retired id before the successor raises them. A lookup of a stored advisory
-  revision now reads that id's own history before following an alias. The withdrawn revision is linked to
+  revision follows an alias only when the requested ID has no history of its own and returns no result
+  if that history exists but lacks the revision. The withdrawn revision is linked to
   the sync run that delivered the re-keying record, so the run lists it next to the successor's revision,
   and it stores an empty alias list that the catalog search reads like any other. A record that names two
   CVEs is still rejected. `sync-advisories` now prints a disposition line for each rejected record with its
