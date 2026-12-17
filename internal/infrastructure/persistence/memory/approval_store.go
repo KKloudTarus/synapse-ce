@@ -20,8 +20,8 @@ import (
 // Postgres row, the uncommitted record is visible only to that transaction. Readers outside it see
 // the committed record, and a writer from outside waits for the transaction to finish before it
 // changes the same record. A rollback drops the uncommitted record without touching a decision
-// another transaction committed. Readers outside any transaction read inside the commit publication
-// boundary, so they never see an approval published without the evidence committed with it.
+// another transaction committed. Readers wait for the whole commit before observing an approval
+// published with its evidence.
 type ApprovalStore struct {
 	mu        sync.Mutex
 	released  *sync.Cond // signalled on mu when uncommitted records commit or roll back
@@ -101,7 +101,7 @@ func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]
 	if err != nil {
 		return nil, fmt.Errorf("approval engagement %s: %w", engagementID, shared.ErrNotFound)
 	}
-	defer readCommitted(transaction)()
+	defer readCommitted()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []agent.ProposedAction
@@ -118,7 +118,7 @@ func (s *ApprovalStore) Pending(ctx context.Context, engagementID shared.ID) ([]
 
 func (s *ApprovalStore) EngagementsWithPending(ctx context.Context) ([]ports.ApprovalSweepScope, error) {
 	transaction := currentTenantTransaction(ctx)
-	defer readCommitted(transaction)()
+	defer readCommitted()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[ports.ApprovalSweepScope]bool{}
@@ -149,7 +149,7 @@ func (s *ApprovalStore) Get(ctx context.Context, actionID shared.ID) (agent.Prop
 	if err != nil {
 		return agent.ProposedAction{}, agent.ApprovalDecision{}, fmt.Errorf("approval %s: %w", actionID, shared.ErrNotFound)
 	}
-	defer readCommitted(transaction)()
+	defer readCommitted()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.visible(transaction, actionID)

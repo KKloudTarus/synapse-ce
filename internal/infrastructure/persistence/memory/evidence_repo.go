@@ -17,8 +17,7 @@ import (
 // Postgres rows, they are invisible to readers outside that transaction, and a writer from outside
 // waits for the transaction to finish before it appends to the same engagement. A rollback can
 // then remove the uncommitted links without orphaning a link another writer chained onto them.
-// Readers outside any transaction read inside the commit publication boundary, so a commit that
-// also publishes approvals or jobs appears to them as one step.
+// Readers wait for all the commit callbacks, including those publishing approvals or jobs.
 type EvidenceStore struct {
 	mu          sync.RWMutex
 	released    *sync.Cond                        // signalled on s.mu when uncommitted links commit or roll back
@@ -181,7 +180,7 @@ func (s *EvidenceStore) visibleChain(ctx context.Context, engagementID shared.ID
 	if err != nil {
 		return nil, fmt.Errorf("evidence engagement %s: %w", engagementID, shared.ErrNotFound)
 	}
-	defer readCommitted(transaction)()
+	defer readCommitted()()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	tenantID, scoped := shared.TenantFrom(ctx)

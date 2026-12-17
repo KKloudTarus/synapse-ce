@@ -459,12 +459,28 @@ func TestEvidenceCancelledWaitingWriterPublishesNothing(t *testing.T) {
 	assertChain(t, ctx, store, "eng-1", "A")
 }
 
-// A reader outside the transaction never sees one store's commit without the other's. The test
-// pauses the commit between the approval and evidence callbacks. A Get and Head started during the
-// pause wait for the whole commit and then report the consumed approval with its receipt.
+// Pause publication between the approval and its receipt. Both outside readers and
+// the parent of an independent transaction must wait for the entire commit.
 func TestCommitPublishesApprovalAndReceiptAsOneStep(t *testing.T) {
 	tenant := shared.ID("tenant-a")
-	ctx := shared.WithTenant(context.Background(), tenant)
+	t.Run("outside", func(t *testing.T) {
+		assertCommitPublication(t, shared.WithTenant(t.Context(), tenant))
+	})
+	t.Run("parent", func(t *testing.T) {
+		err := NewTenantTransactionRunner().Run(t.Context(), tenant, func(parent context.Context) error {
+			assertCommitPublication(t, parent)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func assertCommitPublication(t *testing.T, reader context.Context) {
+	t.Helper()
+	tenant, _ := shared.TenantFrom(reader)
+	ctx := shared.WithTenant(t.Context(), tenant)
 	approvals := NewApprovalStore()
 	enqueueApproval(t, ctx, approvals, "action-e")
 	if err := approvals.Decide(ctx, agent.ApprovalDecision{ActionID: "action-e", State: agent.ApprovalApproved, DecidedBy: "reviewer"}); err != nil {
@@ -476,7 +492,7 @@ func TestCommitPublishesApprovalAndReceiptAsOneStep(t *testing.T) {
 	release := make(chan struct{})
 	committed := make(chan error, 1)
 	go func() {
-		committed <- NewTenantTransactionRunner().Run(ctx, tenant, func(txCtx context.Context) error {
+		committed <- NewTenantTransactionRunner().RunIndependent(reader, tenant, func(txCtx context.Context) error {
 			if err := approvals.Consume(txCtx, "action-e"); err != nil {
 				return err
 			}
@@ -487,45 +503,73 @@ func TestCommitPublishesApprovalAndReceiptAsOneStep(t *testing.T) {
 			return store.Append(txCtx, []evidence.Evidence{receipt})
 		})
 	}()
+	// Always release and join the publisher, including on startup failures.
+	finishCommit := func() {
+		close(release)
+		select {
+		case err := <-committed:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("commit still blocked after release")
+		}
+	}
 	select {
 	case <-reached:
 	case err := <-committed:
 		t.Fatalf("transaction finished before the barrier: %v", err)
 	case <-time.After(5 * time.Second):
+		finishCommit()
 		t.Fatal("commit never reached the barrier")
 	}
-	type observation struct {
-		state agent.ApprovalState
-		head  string
-		err   error
-	}
-	observed := make(chan observation, 1)
+
+	// Each read must block on its own, even if the other store already waits for publication.
+	started := make(chan struct{}, 2)
+	approvalDone, receiptDone := make(chan struct{}), make(chan struct{})
+	var decision agent.ApprovalDecision
+	var head string
+	var approvalErr, receiptErr error
 	go func() {
-		_, decision, err := approvals.Get(ctx, "action-e")
-		if err != nil {
-			observed <- observation{err: err}
-			return
-		}
-		head, err := store.Head(ctx, "eng-1")
-		observed <- observation{state: decision.State, head: head, err: err}
+		defer close(approvalDone)
+		started <- struct{}{}
+		_, decision, approvalErr = approvals.Get(reader, "action-e")
 	}()
+	go func() {
+		defer close(receiptDone)
+		started <- struct{}{}
+		head, receiptErr = store.Head(reader, "eng-1")
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Error("reader did not start")
+		}
+	}
 	select {
-	case got := <-observed:
-		close(release)
-		t.Fatalf("reader finished between the commit callbacks: %+v", got)
+	case <-approvalDone:
+		t.Error("approval read finished between the commit callbacks")
+	case <-receiptDone:
+		t.Error("receipt read finished between the commit callbacks")
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(release)
-	if err := <-committed; err != nil {
-		t.Fatalf("transaction error = %v", err)
-	}
+	finishCommit()
 	select {
-	case got := <-observed:
-		if got.err != nil || got.state != agent.ApprovalConsumed || got.head != receipt.Hash {
-			t.Fatalf("reader after the commit = %+v; want consumed with head %s", got, receipt.Hash)
+	case <-approvalDone:
+		if approvalErr != nil || decision.State != agent.ApprovalConsumed {
+			t.Errorf("approval after commit = %s, %v", decision.State, approvalErr)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("reader still blocked after the commit")
+		t.Error("approval reader still blocked after commit")
+	}
+	select {
+	case <-receiptDone:
+		if receiptErr != nil || head != receipt.Hash {
+			t.Errorf("receipt after commit = %q, %v", head, receiptErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("receipt reader still blocked after commit")
 	}
 }
 
