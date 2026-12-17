@@ -256,7 +256,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
-| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. |
+| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). |
 | `--sarif` | Print a SARIF 2.1.0 report to stdout, ready to upload to GitHub code scanning. Covers every finding kind; SAST, secret and misconfig findings carry a file and line so the platform annotates the exact source line, and a dependency finding points at the manifest that declares it, by a path relative to the scanned directory (a manifest outside it gets no location rather than an absolute path). Every result carries `partialFingerprints["synapseFindingKey/v1"]`, the SHA-256 of the finding's dedup key: the same finding gets the same value in every run and on every runner, so an importer can de-duplicate across runs. Two results that would share a value get none. Findings exempted from the CI gate by verified AI consensus remain present and carry an external suppression with the policy version and reason. `--fail-on` still sets the exit code. |
 | `--sarif-out <file>` | Write the same SARIF report to `<file>` and keep the human report on stdout. Prefer this in a pipeline: `--sarif` owns stdout, so redirecting it to a file leaves the job log with nothing but the exit code. |
 | `--sbom` | Print the generated CycloneDX SBOM to stdout instead of a findings report. |
@@ -286,12 +286,47 @@ Point `SYNAPSE_KEV_URL` at a mirror the pipeline can reach. The outage does not 
 scan with no CVE-identified vulnerability reports nothing either, because there was nothing for the
 catalogue to flag.
 
+### Capped results
+
+Static analysis keeps at most 500 findings per scan. Each file also has a share per finding class: at most
+50 security findings and 50 quality findings, so one large file cannot flood the report. A share refuses a
+match once it already holds 50. A quality share that refuses a match drops it and the rules keep evaluating
+the file; a security share that refuses a match stops the file. A file whose share holds exactly 50 and
+refused nothing has lost nothing and is not counted below. A scan that reaches a cap still finishes, and
+the JSON document says what the cap left out in `result_accounting`:
+
+| Field | Meaning |
+| --- | --- |
+| `inputs_retained` | Source files held for the rules. |
+| `inputs_evaluated` | Retained files the rules ran over. |
+| `inputs_not_evaluated` | Retained files the rules never reached because the 500-finding limit was already full. |
+| `inputs_at_input_limit` | Evaluated files where a per-file class share refused at least one match. A file holding exactly 50 in a class with nothing refused is not counted. |
+| `inputs_stopped_early` | Those of them whose security share refused a match, which stops the file. The others kept being evaluated with their refused quality matches counted in `results_omitted`. |
+| `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full. |
+| `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
+| `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
+| `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. |
+| `complete` | A fully evaluated tree with exactly 500 findings is complete. If a file's share refused a match, the result is incomplete even if only 12 of the 50 retained findings meet the severity floor. Filtering the main findings list leaves `results_retained` unchanged. |
+
+An incomplete result adds one warning with the same counts to the human report and to the `--json`
+stderr summary, and the `sast` engine outcome carries `files_seen` (retained) and `files_parsed`
+(evaluated). `--require-complete` fails such a scan. A complete result that reached the 500-finding limit
+is not a warning: the human report prints the same counts as a `note:` line labelled `complete`, with the
+limit marked `reached` and `0 omitted`, and the `--json` stderr summary prints it as `synapse-cli: note:`.
+It does not fail `--require-complete`. Both lines separate files that stopped early from files whose share
+refused a match and that kept being evaluated, for example `1 refused a match at a per-file class share (0
+stopped early, 1 kept evaluating)` for one file with 57 quality matches: 50 retained, 7 omitted. Ten files
+holding exactly 50 security findings each give the complete 500 case and `0 refused a match at a per-file
+class share`, because no share refused anything.
+
 ### Suppressing findings with `.synapseignore`
 
-Drop known/accepted findings by committing a `.synapseignore` file at the scan root. Every suppression
-**must** carry a `reason` and an `expires` date (`YYYY-MM-DD`), after the expiry the suppression stops
-applying and the finding reappears (with a warning), so suppressions are periodically re-justified instead
-of rotting. Each entry matches by `rule` (a rule key or advisory id), by `path` (a file glob), or both:
+Commit a `.synapseignore` file at the scan root to mark findings as accepted risk. Matching findings
+are exempt from `--fail-on` and may be absent from the main findings list. When the CLI receives
+accepted-risk annotations, it lists them separately in the human report. Each entry **must** include
+a `reason` and an `expires` date (`YYYY-MM-DD`). When an entry expires, the CLI warns that the
+exemption has ended.
+Each entry matches by `rule` (a rule key or advisory id), by `path` (a file glob), or both:
 
 ```yaml
 suppress:

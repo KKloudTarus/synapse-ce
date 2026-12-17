@@ -2468,6 +2468,28 @@ type SASTSourceReport struct {
 	// Unreadable names the directories and files below the root the analyzer would have scanned but could
 	// not read. Findings there are missing, so a non-zero total makes the report a lower bound.
 	Unreadable UnreadablePaths
+	// Result accounting. Findings is the retained output, bounded by FindingLimit; these fields say how
+	// much input the rules actually evaluated and how many matches were dropped, so a reader can tell an
+	// evaluated-and-clean file from one the rules never reached. Truncated stays the completeness verdict:
+	// a report can hold fewer findings than the limit and still be incomplete.
+	//
+	// RetainedFiles is the number of source units held for the rules. EvaluatedFiles is how many of them
+	// the rules ran over; NotEvaluatedFiles were retained but skipped once the whole-report limit was full.
+	// The per-file share is per finding class: a file keeps at most a fixed number of security findings and
+	// as many quality findings. FileLimitFiles counts evaluated files where either share refused at least
+	// one match; a file whose share holds exactly the limit and refused nothing is not counted. A quality
+	// share that refuses a match drops it and the file keeps being evaluated; StoppedEarlyFiles counts the
+	// files whose security share refused a match, which abandons the file.
+	// OmittedFindings counts matches the analyzer found and dropped. It is exact only when OmissionsExact is
+	// true; otherwise rules stopped early somewhere and further matches were never counted.
+	RetainedFiles     int
+	EvaluatedFiles    int
+	NotEvaluatedFiles int
+	FileLimitFiles    int
+	StoppedEarlyFiles int
+	FindingLimit      int
+	OmittedFindings   int
+	OmissionsExact    bool
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the
