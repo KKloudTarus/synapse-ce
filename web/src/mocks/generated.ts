@@ -3,6 +3,44 @@
 // this map only answers requests they do not cover, so the playground has no unmocked route.
 
 export const GENERATED_FIXTURES: Record<string, unknown> = {
+  "DELETE /api/v1/document-links/{id}": {
+    "intent": {
+      "access_profile": "destination_managed_snapshot_v1",
+      "action": "create",
+      "attempts": 2,
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "created_at": "2026-10-03T09:00:00Z",
+      "error_code": "demo",
+      "id": "id-001",
+      "link_id": "link-001",
+      "remote_id": "remote-001",
+      "remote_url": "https://synapse.example/demo",
+      "state": "pending",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1
+    },
+    "link": {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-001",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    "skipped": true
+  },
   "DELETE /api/v1/fleet/engagements/{id}/detection-data": {
     "purged": 2
   },
@@ -12,6 +50,26 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "issuer": "demo",
     "subject": "demo",
     "userId": "demo.operator"
+  },
+  "GET /api/auth/enterprise/context": {
+    "bootstrap_eligible": true,
+    "connections": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "enabled": true,
+    "requirement": "optional",
+    "tenant_id": "demo-tenant"
   },
   "GET /api/v1/agents/{id}/keys": {
     "agent_id": "agent-001",
@@ -2463,6 +2521,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "error": "demo",
         "finished_at": "2026-10-03T09:00:00Z",
         "job_id": "job-001",
+        "queue_state": "queued",
         "stage": "demo",
         "started_at": "2026-10-03T09:00:00Z",
         "status": "succeeded"
@@ -2497,6 +2556,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "error": "demo",
         "finished_at": "2026-10-03T09:00:00Z",
         "job_id": "job-002",
+        "queue_state": "queued",
         "stage": "demo",
         "started_at": "2026-10-03T09:00:00Z",
         "status": "succeeded"
@@ -2531,6 +2591,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "error": "demo",
         "finished_at": "2026-10-03T09:00:00Z",
         "job_id": "job-003",
+        "queue_state": "queued",
         "stage": "demo",
         "started_at": "2026-10-03T09:00:00Z",
         "status": "succeeded"
@@ -2770,6 +2831,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "error": "demo",
       "finished_at": "2026-10-03T09:00:00Z",
       "job_id": "job-001",
+      "queue_state": "queued",
       "stage": "demo",
       "started_at": "2026-10-03T09:00:00Z",
       "status": "succeeded"
@@ -3017,33 +3079,101 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   "GET /api/v1/blueteam/response": {
     "responses": [
       {
+        "approval_state": "pending",
         "approver": "demo",
         "evidence_id": "evidence-001",
+        "fingerprint": {
+          "file_device": 2,
+          "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+          "file_inode": 2,
+          "file_path": "src/service/handler.go",
+          "host_id": "host-001",
+          "kind": "process",
+          "netpol_generation": 1,
+          "process_asset_id": "process-asset-001",
+          "process_entity_id": "process-entity-001"
+        },
         "id": "id-001",
         "kind": "demo",
+        "reversal_requested_by": "demo",
         "state": "pending",
+        "submitted_by": "demo",
         "target": "demo",
+        "target_kind": "demo",
         "verification": "succeeded"
       },
       {
+        "approval_state": "pending",
         "approver": "demo",
         "evidence_id": "evidence-002",
+        "fingerprint": {
+          "file_device": 2,
+          "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+          "file_inode": 2,
+          "file_path": "src/service/handler.go",
+          "host_id": "host-002",
+          "kind": "process",
+          "netpol_generation": 1,
+          "process_asset_id": "process-asset-002",
+          "process_entity_id": "process-entity-002"
+        },
         "id": "id-002",
         "kind": "demo",
+        "reversal_requested_by": "demo",
         "state": "pending",
+        "submitted_by": "demo",
         "target": "demo",
+        "target_kind": "demo",
         "verification": "succeeded"
       },
       {
+        "approval_state": "pending",
         "approver": "demo",
         "evidence_id": "evidence-003",
+        "fingerprint": {
+          "file_device": 2,
+          "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+          "file_inode": 2,
+          "file_path": "src/service/handler.go",
+          "host_id": "host-003",
+          "kind": "process",
+          "netpol_generation": 1,
+          "process_asset_id": "process-asset-003",
+          "process_entity_id": "process-entity-003"
+        },
         "id": "id-003",
         "kind": "demo",
+        "reversal_requested_by": "demo",
         "state": "pending",
+        "submitted_by": "demo",
         "target": "demo",
+        "target_kind": "demo",
         "verification": "succeeded"
       }
     ]
+  },
+  "GET /api/v1/blueteam/response/halt": {
+    "dispatch_halt": "confirmed",
+    "error": "demo",
+    "generation": 1,
+    "pending_verification": [
+      {
+        "action_id": "action-001",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-002",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-003",
+        "reversal": true,
+        "state": "active"
+      }
+    ],
+    "verification_known": true
   },
   "GET /api/v1/capabilities": {
     "capabilities": [
@@ -3051,58 +3181,58 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "enabled": true,
         "key": "fleet",
         "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord"
-        ]
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Wired in this API process at startup.",
+          "source": "this_process",
+          "state": "available"
+        },
+        "switch": "SYNAPSE_FLEET_ENABLED"
+      },
+      {
+        "enabled": false,
+        "key": "sla",
+        "name": "SLA governance",
+        "readiness": {
+          "reason": "Switched off by configuration.",
+          "source": "configuration",
+          "state": "unavailable"
+        },
+        "switch": "SYNAPSE_SLA_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord"
-        ]
+        "key": "notifications",
+        "name": "Tenant notifications",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_NOTIFICATIONS_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord"
-        ]
+        "key": "ticketing",
+        "name": "Ticketing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_TICKETING_ENABLED"
+      },
+      {
+        "enabled": true,
+        "key": "docpublish",
+        "name": "Documentation publishing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": ""
       }
     ]
   },
@@ -3205,6 +3335,185 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "generated_at": "2026-10-03T09:00:00Z",
     "range_days": 7
   },
+  "GET /api/v1/document-links/{id}/snapshots": [
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "action": "create",
+      "attempts": 2,
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "created_at": "2026-10-03T09:00:00Z",
+      "error_code": "demo",
+      "id": "id-001",
+      "link_id": "link-001",
+      "remote_id": "remote-001",
+      "remote_url": "https://synapse.example/demo",
+      "state": "pending",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "action": "create",
+      "attempts": 2,
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "created_at": "2026-10-03T09:00:00Z",
+      "error_code": "demo",
+      "id": "id-002",
+      "link_id": "link-002",
+      "remote_id": "remote-002",
+      "remote_url": "https://synapse.example/demo",
+      "state": "pending",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "action": "create",
+      "attempts": 2,
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "created_at": "2026-10-03T09:00:00Z",
+      "error_code": "demo",
+      "id": "id-003",
+      "link_id": "link-003",
+      "remote_id": "remote-003",
+      "remote_url": "https://synapse.example/demo",
+      "state": "pending",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1
+    }
+  ],
+  "GET /api/v1/document-publications/{id}": {
+    "access_profile": "destination_managed_snapshot_v1",
+    "action": "create",
+    "attempts": 2,
+    "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "id": "id-001",
+    "link_id": "link-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "updated_at": "2026-10-03T09:00:00Z",
+    "version": 1
+  },
+  "GET /api/v1/document-schedules": [
+    {
+      "day": 2,
+      "destination": "confluence",
+      "email_channel_id": "email-channel-001",
+      "enabled": true,
+      "frequency": "weekly",
+      "hour": 2,
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "minute": 2,
+      "next_due_at": "2026-10-03T09:00:00Z",
+      "scope": "engagement",
+      "scope_id": "scope-001",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "timezone": "demo",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1,
+      "weekday": 2
+    },
+    {
+      "day": 2,
+      "destination": "confluence",
+      "email_channel_id": "email-channel-002",
+      "enabled": true,
+      "frequency": "weekly",
+      "hour": 2,
+      "id": "id-002",
+      "integration_id": "integration-002",
+      "minute": 2,
+      "next_due_at": "2026-10-03T09:00:00Z",
+      "scope": "engagement",
+      "scope_id": "scope-002",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "timezone": "demo",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1,
+      "weekday": 2
+    },
+    {
+      "day": 2,
+      "destination": "confluence",
+      "email_channel_id": "email-channel-003",
+      "enabled": true,
+      "frequency": "weekly",
+      "hour": 2,
+      "id": "id-003",
+      "integration_id": "integration-003",
+      "minute": 2,
+      "next_due_at": "2026-10-03T09:00:00Z",
+      "scope": "engagement",
+      "scope_id": "scope-003",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "timezone": "demo",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1,
+      "weekday": 2
+    }
+  ],
+  "GET /api/v1/document-schedules/email-destinations": [
+    {
+      "id": "id-001",
+      "name": "Platform Security",
+      "recipient_count": 3
+    },
+    {
+      "id": "id-002",
+      "name": "Payments Core",
+      "recipient_count": 3
+    },
+    {
+      "id": "id-003",
+      "name": "Edge Delivery",
+      "recipient_count": 3
+    }
+  ],
+  "GET /api/v1/document-schedules/{id}/runs": [
+    {
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "delivered_count": 3,
+      "due_at": "2026-10-03T09:00:00Z",
+      "failed_count": 3,
+      "id": "id-001",
+      "remote_page_id": "remote-page-001",
+      "remote_version": 1,
+      "state": "pending",
+      "uncertain_count": 3,
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "delivered_count": 3,
+      "due_at": "2026-10-03T09:00:00Z",
+      "failed_count": 3,
+      "id": "id-002",
+      "remote_page_id": "remote-page-002",
+      "remote_version": 1,
+      "state": "pending",
+      "uncertain_count": 3,
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "delivered_count": 3,
+      "due_at": "2026-10-03T09:00:00Z",
+      "failed_count": 3,
+      "id": "id-003",
+      "remote_page_id": "remote-page-003",
+      "remote_version": 1,
+      "state": "pending",
+      "uncertain_count": 3,
+      "updated_at": "2026-10-03T09:00:00Z"
+    }
+  ],
   "GET /api/v1/engagements": [
     {
       "assessment_project_id": "assessment-project-001",
@@ -3808,6 +4117,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/engagements/{id}/documents": [
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-001",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-002",
+      "integration_id": "integration-002",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-002",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-003",
+      "integration_id": "integration-003",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-003",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    }
+  ],
   "GET /api/v1/engagements/{id}/export/csaf": {},
   "GET /api/v1/engagements/{id}/export/openvex": {},
   "GET /api/v1/engagements/{id}/export/sarif": null,
@@ -4035,6 +4406,47 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     }
   ],
+  "GET /api/v1/engagements/{id}/findings/{fid}/comments": [
+    {
+      "Author": "demo.operator",
+      "Body": "demo",
+      "CreatedAt": "2026-10-03T09:00:00Z",
+      "EngagementID": "demo",
+      "FindingID": "demo",
+      "ID": "ID-001",
+      "mention_user_ids": [
+        "demo.operator",
+        "demo.operator",
+        "demo.operator"
+      ]
+    },
+    {
+      "Author": "demo.operator",
+      "Body": "demo",
+      "CreatedAt": "2026-10-03T09:00:00Z",
+      "EngagementID": "demo",
+      "FindingID": "demo",
+      "ID": "ID-002",
+      "mention_user_ids": [
+        "demo.operator",
+        "demo.operator",
+        "demo.operator"
+      ]
+    },
+    {
+      "Author": "demo.operator",
+      "Body": "demo",
+      "CreatedAt": "2026-10-03T09:00:00Z",
+      "EngagementID": "demo",
+      "FindingID": "demo",
+      "ID": "ID-003",
+      "mention_user_ids": [
+        "demo.operator",
+        "demo.operator",
+        "demo.operator"
+      ]
+    }
+  ],
   "GET /api/v1/engagements/{id}/findings/{fid}/ownership": {
     "assignment": {
       "assignee_id": "demo.operator",
@@ -4196,6 +4608,248 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     ],
     "next": "demo"
   },
+  "GET /api/v1/engagements/{id}/findings/{fid}/ticket-observations": {
+    "comments": [
+      {
+        "body": "demo",
+        "created_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "origin": "external",
+        "remote_id": "remote-001"
+      },
+      {
+        "body": "demo",
+        "created_at": "2026-10-03T09:00:00Z",
+        "id": "id-002",
+        "origin": "external",
+        "remote_id": "remote-002"
+      },
+      {
+        "body": "demo",
+        "created_at": "2026-10-03T09:00:00Z",
+        "id": "id-003",
+        "origin": "external",
+        "remote_id": "remote-003"
+      }
+    ],
+    "observations": [
+      {
+        "checked_at": "2026-10-03T09:00:00Z",
+        "deleted_or_unreadable": false,
+        "provider_updated_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-001",
+        "status_category": "new"
+      },
+      {
+        "checked_at": "2026-10-03T09:00:00Z",
+        "deleted_or_unreadable": false,
+        "provider_updated_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-002",
+        "status_category": "new"
+      },
+      {
+        "checked_at": "2026-10-03T09:00:00Z",
+        "deleted_or_unreadable": false,
+        "provider_updated_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-003",
+        "status_category": "new"
+      }
+    ],
+    "proposals": [
+      {
+        "id": "id-001",
+        "observed_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-001",
+        "resolution_context": "demo",
+        "state": "pending"
+      },
+      {
+        "id": "id-002",
+        "observed_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-002",
+        "resolution_context": "demo",
+        "state": "pending"
+      },
+      {
+        "id": "id-003",
+        "observed_at": "2026-10-03T09:00:00Z",
+        "remote_id": "remote-003",
+        "resolution_context": "demo",
+        "state": "pending"
+      }
+    ]
+  },
+  "GET /api/v1/engagements/{id}/findings/{fid}/tickets": {
+    "intents": [
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-001",
+        "id": "id-001",
+        "mapping_id": "mapping-001",
+        "remote_id": "remote-001",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      },
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-002",
+        "id": "id-002",
+        "mapping_id": "mapping-002",
+        "remote_id": "remote-002",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      },
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-003",
+        "id": "id-003",
+        "mapping_id": "mapping-003",
+        "remote_id": "remote-003",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      }
+    ],
+    "links": [
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-001",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-001",
+        "integration_id": "integration-001"
+      },
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-002",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-002",
+        "integration_id": "integration-002"
+      },
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-003",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-003",
+        "integration_id": "integration-003"
+      }
+    ],
+    "mappings": [
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-001",
+        "integration_id": "integration-001",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-001",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-001",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      },
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-002",
+        "integration_id": "integration-002",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-002",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-002",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      },
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-003",
+        "integration_id": "integration-003",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-003",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-003",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      }
+    ]
+  },
+  "GET /api/v1/engagements/{id}/observation-bindings": null,
   "GET /api/v1/engagements/{id}/report.pdf": null,
   "GET /api/v1/engagements/{id}/scan-runs": [
     {
@@ -5256,7 +5910,52 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     ]
   },
   "GET /api/v1/identity/authenticators": null,
-  "GET /api/v1/identity/connections": null,
+  "GET /api/v1/identity/connections": {
+    "connections": [
+      {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      {
+        "auth0_organization_id": "auth0-organization-002",
+        "client_id": "client-002",
+        "display_name": "Payments Core",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-002",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      {
+        "auth0_organization_id": "auth0-organization-003",
+        "client_id": "client-003",
+        "display_name": "Edge Delivery",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-003",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      }
+    ]
+  },
   "GET /api/v1/identity/invitations": null,
   "GET /api/v1/identity/link-connections": null,
   "GET /api/v1/identity/memberships": null,
@@ -5266,6 +5965,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   "GET /api/v1/integration-operations/{operationID}": {
     "actor": "demo.operator",
     "checkpoint": "demo",
+    "connection_revision": 1,
     "counts": {
       "errors": 2,
       "linked": 2,
@@ -5274,6 +5974,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "unlinked": 2
     },
     "created_at": "2026-10-03T09:00:00Z",
+    "credential_revision": 1,
     "errors": [
       "demo",
       "demo",
@@ -5656,6 +6357,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     {
       "actor": "demo.operator",
       "checkpoint": "demo",
+      "connection_revision": 1,
       "counts": {
         "errors": 2,
         "linked": 2,
@@ -5664,6 +6366,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "unlinked": 2
       },
       "created_at": "2026-10-03T09:00:00Z",
+      "credential_revision": 1,
       "errors": [
         "demo",
         "demo",
@@ -5703,6 +6406,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     {
       "actor": "demo.operator",
       "checkpoint": "demo",
+      "connection_revision": 1,
       "counts": {
         "errors": 2,
         "linked": 2,
@@ -5711,6 +6415,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "unlinked": 2
       },
       "created_at": "2026-10-03T09:00:00Z",
+      "credential_revision": 1,
       "errors": [
         "demo",
         "demo",
@@ -5750,6 +6455,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     {
       "actor": "demo.operator",
       "checkpoint": "demo",
+      "connection_revision": 1,
       "counts": {
         "errors": 2,
         "linked": 2,
@@ -5758,6 +6464,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "unlinked": 2
       },
       "created_at": "2026-10-03T09:00:00Z",
+      "credential_revision": 1,
       "errors": [
         "demo",
         "demo",
@@ -5795,6 +6502,276 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "updated_at": "2026-10-03T09:00:00Z"
     }
   ],
+  "GET /api/v1/integrations/{integrationID}/jira-metadata": {
+    "components": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "fields": [
+      {
+        "has_default": true,
+        "id": "id-001",
+        "item_type": "demo",
+        "name": "Platform Security",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      },
+      {
+        "has_default": true,
+        "id": "id-002",
+        "item_type": "demo",
+        "name": "Payments Core",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      },
+      {
+        "has_default": true,
+        "id": "id-003",
+        "item_type": "demo",
+        "name": "Edge Delivery",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      }
+    ],
+    "issue_types": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "priorities": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "projects": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "resolved_reporter": "demo",
+    "security_levels": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "security_policy": "private_repository",
+    "supports_grouping": true,
+    "supports_status_sync": true,
+    "supports_status_transitions": true,
+    "transitions": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ]
+  },
+  "GET /api/v1/integrations/{integrationID}/ticket-metadata": {
+    "components": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "fields": [
+      {
+        "has_default": true,
+        "id": "id-001",
+        "item_type": "demo",
+        "name": "Platform Security",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      },
+      {
+        "has_default": true,
+        "id": "id-002",
+        "item_type": "demo",
+        "name": "Payments Core",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      },
+      {
+        "has_default": true,
+        "id": "id-003",
+        "item_type": "demo",
+        "name": "Edge Delivery",
+        "required": true,
+        "type": "demo",
+        "values": [
+          {
+            "id": "id-001",
+            "name": "Platform Security"
+          }
+        ]
+      }
+    ],
+    "issue_types": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "priorities": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "projects": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "resolved_reporter": "demo",
+    "security_levels": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "security_policy": "private_repository",
+    "supports_grouping": true,
+    "supports_status_sync": true,
+    "supports_status_transitions": true,
+    "transitions": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ]
+  },
   "GET /api/v1/me/contacts": [
     {
       "created_at": "2026-10-03T09:00:00Z",
@@ -5802,7 +6779,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "kind": "email",
       "source": "manual",
       "updated_at": "2026-10-03T09:00:00Z",
-      "value": "demo@synapse.example",
+      "value": "demo",
       "verified_at": "2026-10-03T09:00:00Z",
       "version": 1
     },
@@ -5812,7 +6789,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "kind": "email",
       "source": "manual",
       "updated_at": "2026-10-03T09:00:00Z",
-      "value": "demo@synapse.example",
+      "value": "demo",
       "verified_at": "2026-10-03T09:00:00Z",
       "version": 1
     },
@@ -5822,7 +6799,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "kind": "email",
       "source": "manual",
       "updated_at": "2026-10-03T09:00:00Z",
-      "value": "demo@synapse.example",
+      "value": "demo",
       "verified_at": "2026-10-03T09:00:00Z",
       "version": 1
     }
@@ -5869,7 +6846,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "items": [
       {
         "available": true,
-        "channel": "demo",
+        "channel": "in_app",
+        "default": true,
         "event_type": "demo",
         "mandatory": true,
         "reason": "Seeded playground record, not a real result.",
@@ -5878,7 +6856,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       {
         "available": true,
-        "channel": "demo",
+        "channel": "in_app",
+        "default": true,
         "event_type": "demo",
         "mandatory": true,
         "reason": "Seeded playground record, not a real result.",
@@ -5887,7 +6866,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       {
         "available": true,
-        "channel": "demo",
+        "channel": "in_app",
+        "default": true,
         "event_type": "demo",
         "mandatory": true,
         "reason": "Seeded playground record, not a real result.",
@@ -5895,6 +6875,28 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "state": "enabled"
       }
     ]
+  },
+  "GET /api/v1/me/personal-channels": {
+    "slack": {
+      "available": true,
+      "workspaces": [
+        {
+          "team_id": "team-001",
+          "team_name": "Platform Security"
+        },
+        {
+          "team_id": "team-002",
+          "team_name": "Payments Core"
+        },
+        {
+          "team_id": "team-003",
+          "team_name": "Edge Delivery"
+        }
+      ]
+    },
+    "teams": {
+      "available": true
+    }
   },
   "GET /api/v1/notifications/channels": {
     "items": [
@@ -5915,6 +6917,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "id": "id-001",
         "locale": "en",
         "name": "Platform Security",
+        "raw_event": true,
         "recipients": [
           "demo@synapse.example"
         ],
@@ -5941,6 +6944,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "id": "id-002",
         "locale": "en",
         "name": "Payments Core",
+        "raw_event": true,
         "recipients": [
           "demo@synapse.example"
         ],
@@ -5967,6 +6971,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "id": "id-003",
         "locale": "en",
         "name": "Edge Delivery",
+        "raw_event": true,
         "recipients": [
           "demo@synapse.example"
         ],
@@ -5995,6 +7000,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "locale": "en",
     "name": "Platform Security",
+    "raw_event": true,
     "recipients": [
       "demo@synapse.example",
       "demo@synapse.example",
@@ -6090,7 +7096,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "next_attempt_at": "2026-10-03T09:00:00Z",
         "recipient": "demo",
         "redrive_fence": 2,
+        "remote_ref": "main",
         "state": "pending",
+        "template_ref": "main",
         "updated_at": "2026-10-03T09:00:00Z"
       },
       {
@@ -6108,7 +7116,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "next_attempt_at": "2026-10-03T09:00:00Z",
         "recipient": "demo",
         "redrive_fence": 2,
+        "remote_ref": "main",
         "state": "pending",
+        "template_ref": "main",
         "updated_at": "2026-10-03T09:00:00Z"
       },
       {
@@ -6126,7 +7136,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "next_attempt_at": "2026-10-03T09:00:00Z",
         "recipient": "demo",
         "redrive_fence": 2,
+        "remote_ref": "main",
         "state": "pending",
+        "template_ref": "main",
         "updated_at": "2026-10-03T09:00:00Z"
       }
     ],
@@ -6149,7 +7161,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "next_attempt_at": "2026-10-03T09:00:00Z",
     "recipient": "demo",
     "redrive_fence": 2,
+    "remote_ref": "main",
     "state": "pending",
+    "template_ref": "main",
     "updated_at": "2026-10-03T09:00:00Z"
   },
   "GET /api/v1/notifications/deliveries/{nid}/attempts": {
@@ -6162,7 +7176,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "number": 2,
         "outcome": "started",
         "response_code": 2,
-        "started_at": "2026-10-03T09:00:00Z"
+        "started_at": "2026-10-03T09:00:00Z",
+        "template_ref": "main"
       },
       {
         "delivery_id": "delivery-002",
@@ -6172,7 +7187,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "number": 2,
         "outcome": "started",
         "response_code": 2,
-        "started_at": "2026-10-03T09:00:00Z"
+        "started_at": "2026-10-03T09:00:00Z",
+        "template_ref": "main"
       },
       {
         "delivery_id": "delivery-003",
@@ -6182,13 +7198,29 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "number": 2,
         "outcome": "started",
         "response_code": 2,
-        "started_at": "2026-10-03T09:00:00Z"
+        "started_at": "2026-10-03T09:00:00Z",
+        "template_ref": "main"
       }
     ]
+  },
+  "GET /api/v1/notifications/email-settings": {
+    "auth_mode": "password",
+    "dns_txt_value": "demo",
+    "domains": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "relay_configured": true,
+    "relay_from": "demo@synapse.example",
+    "relay_host": "demo",
+    "relay_port": 465,
+    "revision": 1
   },
   "GET /api/v1/notifications/engagements/{nid}/settings": {
     "engagement_id": "engagement-001",
     "external_notifications": "inherit",
+    "lead_user_id": "demo.operator",
     "revision": 1,
     "updated_at": "2026-10-03T09:00:00Z",
     "updated_by": "demo"
@@ -6214,6 +7246,10 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           {
             "class": "signal",
             "description": "Seeded playground record, not a real result.",
+            "format": "time",
+            "item_fields": [
+              "demo"
+            ],
             "list_cap": 2,
             "name": "Platform Security"
           }
@@ -6238,6 +7274,10 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           {
             "class": "signal",
             "description": "Seeded playground record, not a real result.",
+            "format": "time",
+            "item_fields": [
+              "demo"
+            ],
             "list_cap": 2,
             "name": "Platform Security"
           }
@@ -6262,10 +7302,39 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           {
             "class": "signal",
             "description": "Seeded playground record, not a real result.",
+            "format": "time",
+            "item_fields": [
+              "demo"
+            ],
             "list_cap": 2,
             "name": "Platform Security"
           }
         ]
+      }
+    ]
+  },
+  "GET /api/v1/notifications/personal-defaults": {
+    "items": [
+      {
+        "builtin": true,
+        "channel": "email",
+        "enabled": true,
+        "event_type": "demo",
+        "revision": 1
+      },
+      {
+        "builtin": true,
+        "channel": "email",
+        "enabled": true,
+        "event_type": "demo",
+        "revision": 1
+      },
+      {
+        "builtin": true,
+        "channel": "email",
+        "enabled": true,
+        "event_type": "demo",
+        "revision": 1
       }
     ]
   },
@@ -6305,6 +7374,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "demo"
         ],
         "all_teams": false,
+        "cadence": "immediate",
         "channel_ids": [
           "demo"
         ],
@@ -6314,13 +7384,46 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "engagement_ids": [
           "demo"
         ],
-        "event_type": "vulnerability_action.created",
+        "event_type": {},
+        "event_types": [
+          "vulnerability_action.created"
+        ],
+        "finding_kinds": [
+          "demo"
+        ],
+        "from_statuses": [
+          "demo"
+        ],
         "id": "id-001",
+        "kinds": [
+          "agent"
+        ],
         "lead_time_seconds": 2,
         "min_severity": "high",
         "name": "Platform Security",
+        "outcomes": [
+          "demo"
+        ],
+        "providers": [
+          "demo"
+        ],
+        "recipient_roles": [
+          "assignee"
+        ],
+        "recipient_user_ids": [
+          "demo.operator"
+        ],
+        "retest_results": [
+          "demo"
+        ],
         "revision": 1,
+        "scan_kinds": [
+          "demo"
+        ],
         "team_ids": [
+          "demo"
+        ],
+        "to_statuses": [
           "demo"
         ],
         "updated_at": "2026-10-03T09:00:00Z"
@@ -6330,6 +7433,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "demo"
         ],
         "all_teams": false,
+        "cadence": "immediate",
         "channel_ids": [
           "demo"
         ],
@@ -6339,13 +7443,46 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "engagement_ids": [
           "demo"
         ],
-        "event_type": "vulnerability_action.created",
+        "event_type": {},
+        "event_types": [
+          "vulnerability_action.created"
+        ],
+        "finding_kinds": [
+          "demo"
+        ],
+        "from_statuses": [
+          "demo"
+        ],
         "id": "id-001",
+        "kinds": [
+          "agent"
+        ],
         "lead_time_seconds": 2,
         "min_severity": "high",
         "name": "Platform Security",
+        "outcomes": [
+          "demo"
+        ],
+        "providers": [
+          "demo"
+        ],
+        "recipient_roles": [
+          "assignee"
+        ],
+        "recipient_user_ids": [
+          "demo.operator"
+        ],
+        "retest_results": [
+          "demo"
+        ],
         "revision": 1,
+        "scan_kinds": [
+          "demo"
+        ],
         "team_ids": [
+          "demo"
+        ],
+        "to_statuses": [
           "demo"
         ],
         "updated_at": "2026-10-03T09:00:00Z"
@@ -6355,6 +7492,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "demo"
         ],
         "all_teams": false,
+        "cadence": "immediate",
         "channel_ids": [
           "demo"
         ],
@@ -6364,18 +7502,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "engagement_ids": [
           "demo"
         ],
-        "event_type": "vulnerability_action.created",
+        "event_type": {},
+        "event_types": [
+          "vulnerability_action.created"
+        ],
+        "finding_kinds": [
+          "demo"
+        ],
+        "from_statuses": [
+          "demo"
+        ],
         "id": "id-001",
+        "kinds": [
+          "agent"
+        ],
         "lead_time_seconds": 2,
         "min_severity": "high",
         "name": "Platform Security",
+        "outcomes": [
+          "demo"
+        ],
+        "providers": [
+          "demo"
+        ],
+        "recipient_roles": [
+          "assignee"
+        ],
+        "recipient_user_ids": [
+          "demo.operator"
+        ],
+        "retest_results": [
+          "demo"
+        ],
         "revision": 1,
+        "scan_kinds": [
+          "demo"
+        ],
         "team_ids": [
+          "demo"
+        ],
+        "to_statuses": [
           "demo"
         ],
         "updated_at": "2026-10-03T09:00:00Z"
       }
     ]
+  },
+  "GET /api/v1/notifications/rules/user-options": {
+    "items": [
+      {
+        "id": "id-001",
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "name": "Edge Delivery"
+      }
+    ],
+    "next": "demo"
   },
   "GET /api/v1/notifications/rules/{nid}": {
     "action_types": [
@@ -6384,6 +7572,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo"
     ],
     "all_teams": false,
+    "cadence": "immediate",
     "channel_ids": [
       "demo",
       "demo",
@@ -6397,13 +7586,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo",
       "demo"
     ],
-    "event_type": "vulnerability_action.created",
+    "event_type": {},
+    "event_types": [
+      "vulnerability_action.created",
+      "vulnerability_action.created",
+      "vulnerability_action.created"
+    ],
+    "finding_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "from_statuses": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "id": "id-001",
+    "kinds": [
+      "agent",
+      "agent",
+      "agent"
+    ],
     "lead_time_seconds": 2,
     "min_severity": "high",
     "name": "Platform Security",
+    "outcomes": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "providers": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "recipient_roles": [
+      "assignee",
+      "assignee",
+      "assignee"
+    ],
+    "recipient_user_ids": [
+      "demo.operator",
+      "demo.operator",
+      "demo.operator"
+    ],
+    "retest_results": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "revision": 1,
+    "scan_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "team_ids": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "to_statuses": [
       "demo",
       "demo",
       "demo"
@@ -6459,6 +7703,34 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "tenant_id": "demo-tenant",
         "updated_at": "2026-10-03T09:00:00Z",
         "updated_by": "demo"
+      }
+    ]
+  },
+  "GET /api/v1/notifications/templates/builtins": {
+    "items": [
+      {
+        "event_type": "demo",
+        "family": "chat",
+        "fields": {
+          "demo": "demo"
+        },
+        "locale": "en"
+      },
+      {
+        "event_type": "demo",
+        "family": "chat",
+        "fields": {
+          "demo": "demo"
+        },
+        "locale": "en"
+      },
+      {
+        "event_type": "demo",
+        "family": "chat",
+        "fields": {
+          "demo": "demo"
+        },
+        "locale": "en"
       }
     ]
   },
@@ -7486,6 +8758,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     }
   },
   "GET /api/v1/projects/{key}/dependency-graph/export": null,
+  "GET /api/v1/projects/{key}/documents": [
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-001",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-002",
+      "integration_id": "integration-002",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-002",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-003",
+      "integration_id": "integration-003",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-003",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    }
+  ],
   "GET /api/v1/projects/{key}/hotspots": {
     "facets": {
       "rule_keys": {
@@ -8485,6 +9819,252 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "state": "not_analyzed"
   },
+  "GET /api/v1/projects/{key}/source-findings": {
+    "items": [
+      {
+        "AdvisoryID": "demo",
+        "Confidence": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "ID": "ID-001",
+        "Severity": "high",
+        "Sources": [
+          "demo"
+        ],
+        "Status": "active",
+        "Title": "Platform Security",
+        "Version": 1
+      },
+      {
+        "AdvisoryID": "demo",
+        "Confidence": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "ID": "ID-002",
+        "Severity": "high",
+        "Sources": [
+          "demo"
+        ],
+        "Status": "active",
+        "Title": "Payments Core",
+        "Version": 1
+      },
+      {
+        "AdvisoryID": "demo",
+        "Confidence": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "ID": "ID-003",
+        "Severity": "high",
+        "Sources": [
+          "demo"
+        ],
+        "Status": "active",
+        "Title": "Edge Delivery",
+        "Version": 1
+      }
+    ],
+    "next_cursor": "demo"
+  },
+  "GET /api/v1/projects/{key}/source-findings/{fid}": {
+    "AdvisoryID": "demo",
+    "Confidence": "demo",
+    "Description": "Seeded playground record, not a real result.",
+    "ID": "ID-001",
+    "Severity": "high",
+    "Sources": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "Status": "active",
+    "Title": "Platform Security",
+    "Version": 1
+  },
+  "GET /api/v1/projects/{key}/source-findings/{fid}/ticket-observations": null,
+  "GET /api/v1/projects/{key}/source-findings/{fid}/tickets": {
+    "intents": [
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-001",
+        "id": "id-001",
+        "mapping_id": "mapping-001",
+        "remote_id": "remote-001",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      },
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-002",
+        "id": "id-002",
+        "mapping_id": "mapping-002",
+        "remote_id": "remote-002",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      },
+      {
+        "attempts": 2,
+        "created_at": "2026-10-03T09:00:00Z",
+        "error_code": "demo",
+        "finding_id": "finding-003",
+        "id": "id-003",
+        "mapping_id": "mapping-003",
+        "remote_id": "remote-003",
+        "remote_url": "https://synapse.example/demo",
+        "state": "pending",
+        "version": 1
+      }
+    ],
+    "links": [
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-001",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-001",
+        "integration_id": "integration-001"
+      },
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-002",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-002",
+        "integration_id": "integration-002"
+      },
+      {
+        "created_at": "2026-10-03T09:00:00Z",
+        "external_id": "external-003",
+        "external_url": "https://synapse.example/demo",
+        "id": "id-003",
+        "integration_id": "integration-003"
+      }
+    ],
+    "mappings": [
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-001",
+        "integration_id": "integration-001",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-001",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-001",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      },
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-002",
+        "integration_id": "integration-002",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-002",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-002",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      },
+      {
+        "auto_push_enabled": false,
+        "auto_push_min_severity": "high",
+        "component": "pkg:npm/demo-package@1.4.2",
+        "data_class": "signal",
+        "description_template": "demo",
+        "field_values": {
+          "demo": "demo"
+        },
+        "grouping_mode": "finding",
+        "id": "id-003",
+        "integration_id": "integration-003",
+        "issue_type": "demo",
+        "labels": [
+          "demo"
+        ],
+        "locale": "en",
+        "priority_map": {
+          "demo": "demo"
+        },
+        "project_key": "demo-key",
+        "scope": "project",
+        "scope_id": "scope-003",
+        "security_level": "demo",
+        "status_transitions": {
+          "accepted": "demo",
+          "false_positive": "demo",
+          "remediated": "demo",
+          "reopen": "demo"
+        },
+        "summary_template": "demo",
+        "transition_id": "transition-003",
+        "version": 1,
+        "waiver_reason": "Seeded playground record, not a real result."
+      }
+    ]
+  },
+  "GET /api/v1/projects/{key}/source-scans/{jobID}": {
+    "debug_events": [
+      {},
+      {},
+      {}
+    ],
+    "error": "demo",
+    "finished_at": "2026-10-03T09:00:00Z",
+    "id": "id-001",
+    "kind": "demo",
+    "progress": 2,
+    "stage": "demo",
+    "started_at": "2026-10-03T09:00:00Z",
+    "status": "active",
+    "target": "demo"
+  },
   "GET /api/v1/redteam/policy": {
     "legal_review": {
       "counsel_date": "demo",
@@ -9097,6 +10677,119 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "time_zone": "Asia/Ho_Chi_Minh",
     "updated_at": "2026-10-03T09:00:00Z"
   },
+  "GET /api/v1/ticket-mappings": [
+    {
+      "auto_push_enabled": false,
+      "auto_push_min_severity": "high",
+      "component": "pkg:npm/demo-package@1.4.2",
+      "data_class": "signal",
+      "description_template": "demo",
+      "field_values": {
+        "demo": "demo"
+      },
+      "grouping_mode": "finding",
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "issue_type": "demo",
+      "labels": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "locale": "en",
+      "priority_map": {
+        "demo": "demo"
+      },
+      "project_key": "demo-key",
+      "scope": "project",
+      "scope_id": "scope-001",
+      "security_level": "demo",
+      "status_transitions": {
+        "accepted": "demo",
+        "false_positive": "demo",
+        "remediated": "demo",
+        "reopen": "demo"
+      },
+      "summary_template": "demo",
+      "transition_id": "transition-001",
+      "version": 1,
+      "waiver_reason": "Seeded playground record, not a real result."
+    },
+    {
+      "auto_push_enabled": false,
+      "auto_push_min_severity": "high",
+      "component": "pkg:npm/demo-package@1.4.2",
+      "data_class": "signal",
+      "description_template": "demo",
+      "field_values": {
+        "demo": "demo"
+      },
+      "grouping_mode": "finding",
+      "id": "id-002",
+      "integration_id": "integration-002",
+      "issue_type": "demo",
+      "labels": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "locale": "en",
+      "priority_map": {
+        "demo": "demo"
+      },
+      "project_key": "demo-key",
+      "scope": "project",
+      "scope_id": "scope-002",
+      "security_level": "demo",
+      "status_transitions": {
+        "accepted": "demo",
+        "false_positive": "demo",
+        "remediated": "demo",
+        "reopen": "demo"
+      },
+      "summary_template": "demo",
+      "transition_id": "transition-002",
+      "version": 1,
+      "waiver_reason": "Seeded playground record, not a real result."
+    },
+    {
+      "auto_push_enabled": false,
+      "auto_push_min_severity": "high",
+      "component": "pkg:npm/demo-package@1.4.2",
+      "data_class": "signal",
+      "description_template": "demo",
+      "field_values": {
+        "demo": "demo"
+      },
+      "grouping_mode": "finding",
+      "id": "id-003",
+      "integration_id": "integration-003",
+      "issue_type": "demo",
+      "labels": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "locale": "en",
+      "priority_map": {
+        "demo": "demo"
+      },
+      "project_key": "demo-key",
+      "scope": "project",
+      "scope_id": "scope-003",
+      "security_level": "demo",
+      "status_transitions": {
+        "accepted": "demo",
+        "false_positive": "demo",
+        "remediated": "demo",
+        "reopen": "demo"
+      },
+      "summary_template": "demo",
+      "transition_id": "transition-003",
+      "version": 1,
+      "waiver_reason": "Seeded playground record, not a real result."
+    }
+  ],
   "GET /api/v1/users": [
     {
       "createdAt": "2026-10-03T09:00:00Z",
@@ -10079,6 +11772,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "locale": "en",
     "name": "Platform Security",
+    "raw_event": true,
     "recipients": [
       "demo@synapse.example",
       "demo@synapse.example",
@@ -10097,6 +11791,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo"
     ],
     "all_teams": false,
+    "cadence": "immediate",
     "channel_ids": [
       "demo",
       "demo",
@@ -10110,13 +11805,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo",
       "demo"
     ],
-    "event_type": "vulnerability_action.created",
+    "event_type": {},
+    "event_types": [
+      "vulnerability_action.created",
+      "vulnerability_action.created",
+      "vulnerability_action.created"
+    ],
+    "finding_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "from_statuses": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "id": "id-001",
+    "kinds": [
+      "agent",
+      "agent",
+      "agent"
+    ],
     "lead_time_seconds": 2,
     "min_severity": "high",
     "name": "Platform Security",
+    "outcomes": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "providers": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "recipient_roles": [
+      "assignee",
+      "assignee",
+      "assignee"
+    ],
+    "recipient_user_ids": [
+      "demo.operator",
+      "demo.operator",
+      "demo.operator"
+    ],
+    "retest_results": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "revision": 1,
+    "scan_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "team_ids": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "to_statuses": [
       "demo",
       "demo",
       "demo"
@@ -10171,6 +11921,21 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "slug": "demo-key",
     "updated_at": "2026-10-03T09:00:00Z"
   },
+  "PATCH /api/v1/projects/{key}/source-findings/{fid}": {
+    "AdvisoryID": "demo",
+    "Confidence": "demo",
+    "Description": "Seeded playground record, not a real result.",
+    "ID": "ID-001",
+    "Severity": "high",
+    "Sources": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "Status": "active",
+    "Title": "Platform Security",
+    "Version": 1
+  },
   "PATCH /api/v1/siem/sinks/{id}": {
     "ack_mode": "hec_acceptance",
     "blocked_reason": "Seeded playground record, not a real result.",
@@ -10197,6 +11962,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "name": "Platform Security",
     "role": "admin"
+  },
+  "POST /api/auth/enterprise/begin": {
+    "authorization_url": "https://synapse.example/demo"
   },
   "POST /api/v1/agents/{id}/keys/{keyID}/revoke": {
     "agent_id": "agent-001",
@@ -11160,12 +12928,27 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   },
   "POST /api/v1/aup/accept": null,
   "POST /api/v1/blueteam/engagements/{id}/response/apply": {
+    "approval_state": "pending",
     "approver": "demo",
     "evidence_id": "evidence-001",
+    "fingerprint": {
+      "file_device": 2,
+      "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "file_inode": 2,
+      "file_path": "src/service/handler.go",
+      "host_id": "host-001",
+      "kind": "process",
+      "netpol_generation": 1,
+      "process_asset_id": "process-asset-001",
+      "process_entity_id": "process-entity-001"
+    },
     "id": "id-001",
     "kind": "demo",
+    "reversal_requested_by": "demo",
     "state": "pending",
+    "submitted_by": "demo",
     "target": "demo",
+    "target_kind": "demo",
     "verification": "succeeded"
   },
   "POST /api/v1/blueteam/engagements/{id}/response/plan": {
@@ -11196,21 +12979,51 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "target": "demo"
   },
   "POST /api/v1/blueteam/response/{id}/decide": {
+    "approval_state": "pending",
     "approver": "demo",
     "evidence_id": "evidence-001",
+    "fingerprint": {
+      "file_device": 2,
+      "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "file_inode": 2,
+      "file_path": "src/service/handler.go",
+      "host_id": "host-001",
+      "kind": "process",
+      "netpol_generation": 1,
+      "process_asset_id": "process-asset-001",
+      "process_entity_id": "process-entity-001"
+    },
     "id": "id-001",
     "kind": "demo",
+    "reversal_requested_by": "demo",
     "state": "pending",
+    "submitted_by": "demo",
     "target": "demo",
+    "target_kind": "demo",
     "verification": "succeeded"
   },
   "POST /api/v1/blueteam/response/{id}/revert": {
+    "approval_state": "pending",
     "approver": "demo",
     "evidence_id": "evidence-001",
+    "fingerprint": {
+      "file_device": 2,
+      "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "file_inode": 2,
+      "file_path": "src/service/handler.go",
+      "host_id": "host-001",
+      "kind": "process",
+      "netpol_generation": 1,
+      "process_asset_id": "process-asset-001",
+      "process_entity_id": "process-entity-001"
+    },
     "id": "id-001",
     "kind": "demo",
+    "reversal_requested_by": "demo",
     "state": "pending",
+    "submitted_by": "demo",
     "target": "demo",
+    "target_kind": "demo",
     "verification": "succeeded"
   },
   "POST /api/v1/connectors": {
@@ -11223,6 +13036,79 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "provider": "github",
     "updated_at": "2026-10-03T09:00:00Z",
     "username": "demo.operator"
+  },
+  "POST /api/v1/document-publications": {
+    "intent": {
+      "access_profile": "destination_managed_snapshot_v1",
+      "action": "create",
+      "attempts": 2,
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "created_at": "2026-10-03T09:00:00Z",
+      "error_code": "demo",
+      "id": "id-001",
+      "link_id": "link-001",
+      "remote_id": "remote-001",
+      "remote_url": "https://synapse.example/demo",
+      "state": "pending",
+      "updated_at": "2026-10-03T09:00:00Z",
+      "version": 1
+    },
+    "link": {
+      "access_profile": "destination_managed_snapshot_v1",
+      "container": "demo",
+      "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "id": "id-001",
+      "integration_id": "integration-001",
+      "remote_revision_kind": "numeric",
+      "remote_url": "https://synapse.example/demo",
+      "remote_version": 1,
+      "removal_kind": "purge",
+      "restriction_checked_at": "2026-10-03T09:00:00Z",
+      "restriction_status": "unchecked",
+      "retired_at": "2026-10-03T09:00:00Z",
+      "revision": 1,
+      "scope": "engagement",
+      "scope_id": "scope-001",
+      "source_kind": "engagement_report",
+      "source_ref": "main",
+      "updated_at": "2026-10-03T09:00:00Z"
+    },
+    "skipped": true
+  },
+  "POST /api/v1/document-publications/{id}/resume": {
+    "access_profile": "destination_managed_snapshot_v1",
+    "action": "create",
+    "attempts": 2,
+    "content_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "id": "id-001",
+    "link_id": "link-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "updated_at": "2026-10-03T09:00:00Z",
+    "version": 1
+  },
+  "POST /api/v1/document-schedules": {
+    "day": 2,
+    "destination": "confluence",
+    "email_channel_id": "email-channel-001",
+    "enabled": true,
+    "frequency": "weekly",
+    "hour": 2,
+    "id": "id-001",
+    "integration_id": "integration-001",
+    "minute": 2,
+    "next_due_at": "2026-10-03T09:00:00Z",
+    "scope": "engagement",
+    "scope_id": "scope-001",
+    "source_kind": "engagement_report",
+    "source_ref": "main",
+    "timezone": "demo",
+    "updated_at": "2026-10-03T09:00:00Z",
+    "version": 1,
+    "weekday": 2
   },
   "POST /api/v1/engagements": {
     "assessment_project_id": "assessment-project-001",
@@ -11595,6 +13481,21 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "coverage": {},
     "run": {}
   },
+  "POST /api/v1/engagements/{id}/evidence": {
+    "Content": "ZGVtbw==",
+    "CreatedAt": "2026-10-03T09:00:00Z",
+    "CreatedBy": "demo",
+    "EngagementID": "demo",
+    "FindingID": "demo",
+    "Hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "HashScheme": 2,
+    "ID": "ID-001",
+    "Imported": true,
+    "Kind": "demo",
+    "PreviousHash": "demo",
+    "SealedFindingID": "demo",
+    "StorageRef": "demo"
+  },
   "POST /api/v1/engagements/{id}/exploitation/rehearsals": {
     "chain_id": "chain-001",
     "simulated": true,
@@ -11677,6 +13578,19 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "tier": "tier-0"
     }
   },
+  "POST /api/v1/engagements/{id}/findings/{fid}/comments": {
+    "Author": "demo.operator",
+    "Body": "demo",
+    "CreatedAt": "2026-10-03T09:00:00Z",
+    "EngagementID": "demo",
+    "FindingID": "demo",
+    "ID": "ID-001",
+    "mention_user_ids": [
+      "demo.operator",
+      "demo.operator",
+      "demo.operator"
+    ]
+  },
   "POST /api/v1/engagements/{id}/findings/{fid}/ownership": {
     "actor": "demo.operator",
     "after": {
@@ -11744,6 +13658,54 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "transition_key": "demo-key"
   },
+  "POST /api/v1/engagements/{id}/findings/{fid}/ticket-preview": {
+    "data_class": "signal",
+    "description": "Seeded playground record, not a real result.",
+    "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "endpoint": "https://synapse.example/demo",
+    "fields": {},
+    "links": [
+      {
+        "label": "Platform Security",
+        "url": "https://synapse.example/demo"
+      },
+      {
+        "label": "Payments Core",
+        "url": "https://synapse.example/demo"
+      },
+      {
+        "label": "Edge Delivery",
+        "url": "https://synapse.example/demo"
+      }
+    ],
+    "mapping_version": 1,
+    "marker_format": "demo",
+    "marker_required": true,
+    "provider": "demo",
+    "security_waived": true,
+    "summary": "Seeded playground record, not a real result.",
+    "wire": {}
+  },
+  "POST /api/v1/engagements/{id}/findings/{fid}/ticket-submit": {
+    "attempts": 2,
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "finding_id": "finding-001",
+    "id": "id-001",
+    "mapping_id": "mapping-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "version": 1
+  },
+  "POST /api/v1/engagements/{id}/findings/{fid}/tickets": {
+    "created_at": "2026-10-03T09:00:00Z",
+    "external_id": "external-001",
+    "external_url": "https://synapse.example/demo",
+    "id": "id-001",
+    "integration_id": "integration-001"
+  },
+  "POST /api/v1/engagements/{id}/imported-findings/{observationId}/binding": null,
   "POST /api/v1/engagements/{id}/sarif": null,
   "POST /api/v1/engagements/{id}/slas/{fid}/transition": {
     "acceptance_expired": true,
@@ -11809,6 +13771,11 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "overdue": true
   },
+  "POST /api/v1/engagements/{id}/tickets/bulk": [
+    {},
+    {},
+    {}
+  ],
   "POST /api/v1/fleet/assets/{id}/behavior-baseline/rebaseline": {
     "asset_id": "asset-001",
     "rebaselined": true
@@ -11822,12 +13789,26 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "To": "2026-10-03T09:00:00Z",
     "Truncated": false
   },
+  "POST /api/v1/fleet/certificate/activate": {
+    "fingerprint": "76f3584205982f913372cb8180e7881b61c39f8a28ad37e3119d334c0c30d81a"
+  },
+  "POST /api/v1/fleet/certificate/prepare": {
+    "certificate_pem": "demo"
+  },
   "POST /api/v1/fleet/detections": {
+    "confirmed_ids": [
+      "detection-001",
+      "detection-002"
+    ],
+    "correlation_scheduled": true,
     "engagement_id": "engagement-001",
-    "missing": 2,
-    "replay": true,
+    "manifest_sha256": "63f19da9b64462514557adbb95c54525db6004a7ca7a81950cf134ba47f0b791",
+    "missing": 0,
+    "pending_ids": [],
+    "replay": false,
     "sealed": 2,
-    "skipped": 2
+    "skipped": 0,
+    "unresolved_ids": []
   },
   "POST /api/v1/fleet/engagements/{id}/correlate": {
     "evicted": 2,
@@ -11837,12 +13818,27 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "reassessed": 2
   },
   "POST /api/v1/fleet/incidents/{id}/response/apply": {
+    "approval_state": "pending",
     "approver": "demo",
     "evidence_id": "evidence-001",
+    "fingerprint": {
+      "file_device": 2,
+      "file_hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "file_inode": 2,
+      "file_path": "src/service/handler.go",
+      "host_id": "host-001",
+      "kind": "process",
+      "netpol_generation": 1,
+      "process_asset_id": "process-asset-001",
+      "process_entity_id": "process-entity-001"
+    },
     "id": "id-001",
     "kind": "demo",
+    "reversal_requested_by": "demo",
     "state": "pending",
+    "submitted_by": "demo",
     "target": "demo",
+    "target_kind": "demo",
     "verification": "succeeded"
   },
   "POST /api/v1/fleet/incidents/{id}/risk/reassess": {
@@ -11951,16 +13947,190 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   "POST /api/v1/identity/bootstrap": null,
   "POST /api/v1/identity/connections/activate": null,
   "POST /api/v1/identity/connections/disable": null,
-  "POST /api/v1/identity/connections/draft": null,
+  "POST /api/v1/identity/connections/draft": {
+    "auth0_organization_id": "auth0-organization-001",
+    "client_id": "client-001",
+    "display_name": "Platform Security",
+    "draft_entra_discovery_mode": "common",
+    "draft_revision": 1,
+    "enabled": true,
+    "entra_discovery_mode": "common",
+    "id": "id-001",
+    "issuer": "https://synapse.example/demo",
+    "revision": 1,
+    "test_passed": true,
+    "version": 1
+  },
   "POST /api/v1/identity/connections/test": null,
   "POST /api/v1/identity/invitations": null,
   "POST /api/v1/identity/memberships/change": null,
   "POST /api/v1/identity/policy/recovery-code": null,
   "POST /api/v1/identity/policy/rehearse": null,
   "POST /api/v1/identity/policy/test-alert": null,
+  "POST /api/v1/identity/provisioning/activate": {
+    "provisioning": {
+      "connection": {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      "id": "id-001",
+      "invitation": {
+        "expires_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "recipient": "demo@synapse.example",
+        "role": "demo",
+        "state": "active",
+        "version": 1
+      },
+      "recipient": "demo@synapse.example",
+      "state": "active",
+      "tenant_id": "demo-tenant",
+      "version": 1
+    }
+  },
+  "POST /api/v1/identity/provisioning/begin": {
+    "capability": "demo",
+    "provisioning": {
+      "connection": {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      "id": "id-001",
+      "invitation": {
+        "expires_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "recipient": "demo@synapse.example",
+        "role": "demo",
+        "state": "active",
+        "version": 1
+      },
+      "recipient": "demo@synapse.example",
+      "state": "active",
+      "tenant_id": "demo-tenant",
+      "version": 1
+    }
+  },
+  "POST /api/v1/identity/provisioning/draft": {
+    "provisioning": {
+      "connection": {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      "id": "id-001",
+      "invitation": {
+        "expires_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "recipient": "demo@synapse.example",
+        "role": "demo",
+        "state": "active",
+        "version": 1
+      },
+      "recipient": "demo@synapse.example",
+      "state": "active",
+      "tenant_id": "demo-tenant",
+      "version": 1
+    }
+  },
+  "POST /api/v1/identity/provisioning/invitation": {
+    "code": "demo",
+    "provisioning": {
+      "connection": {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      "id": "id-001",
+      "invitation": {
+        "expires_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "recipient": "demo@synapse.example",
+        "role": "demo",
+        "state": "active",
+        "version": 1
+      },
+      "recipient": "demo@synapse.example",
+      "state": "active",
+      "tenant_id": "demo-tenant",
+      "version": 1
+    }
+  },
+  "POST /api/v1/identity/provisioning/status": {
+    "provisioning": {
+      "connection": {
+        "auth0_organization_id": "auth0-organization-001",
+        "client_id": "client-001",
+        "display_name": "Platform Security",
+        "draft_entra_discovery_mode": "common",
+        "draft_revision": 1,
+        "enabled": true,
+        "entra_discovery_mode": "common",
+        "id": "id-001",
+        "issuer": "https://synapse.example/demo",
+        "revision": 1,
+        "test_passed": true,
+        "version": 1
+      },
+      "id": "id-001",
+      "invitation": {
+        "expires_at": "2026-10-03T09:00:00Z",
+        "id": "id-001",
+        "recipient": "demo@synapse.example",
+        "role": "demo",
+        "state": "active",
+        "version": 1
+      },
+      "recipient": "demo@synapse.example",
+      "state": "active",
+      "tenant_id": "demo-tenant",
+      "version": 1
+    }
+  },
+  "POST /api/v1/identity/provisioning/test": {
+    "authorization_url": "https://synapse.example/demo"
+  },
   "POST /api/v1/integration-operations/{operationID}/cancel": {
     "actor": "demo.operator",
     "checkpoint": "demo",
+    "connection_revision": 1,
     "counts": {
       "errors": 2,
       "linked": 2,
@@ -11969,6 +14139,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "unlinked": 2
     },
     "created_at": "2026-10-03T09:00:00Z",
+    "credential_revision": 1,
     "errors": [
       "demo",
       "demo",
@@ -12082,6 +14253,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   "POST /api/v1/integrations/{id}/operations": {
     "actor": "demo.operator",
     "checkpoint": "demo",
+    "connection_revision": 1,
     "counts": {
       "errors": 2,
       "linked": 2,
@@ -12090,6 +14262,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "unlinked": 2
     },
     "created_at": "2026-10-03T09:00:00Z",
+    "credential_revision": 1,
     "errors": [
       "demo",
       "demo",
@@ -12126,13 +14299,29 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "type": "test",
     "updated_at": "2026-10-03T09:00:00Z"
   },
+  "POST /api/v1/integrations/{integrationID}/jira/inbound-webhook": {
+    "path": "src/service/handler.go",
+    "previous_secret_expires_at": "2026-10-03T09:00:00Z",
+    "rotated": true,
+    "version": 1
+  },
   "POST /api/v1/me/contacts": {
     "created_at": "2026-10-03T09:00:00Z",
     "id": "id-001",
     "kind": "email",
     "source": "manual",
     "updated_at": "2026-10-03T09:00:00Z",
-    "value": "demo@synapse.example",
+    "value": "demo",
+    "verified_at": "2026-10-03T09:00:00Z",
+    "version": 1
+  },
+  "POST /api/v1/me/contacts/teams": {
+    "created_at": "2026-10-03T09:00:00Z",
+    "id": "id-001",
+    "kind": "email",
+    "source": "manual",
+    "updated_at": "2026-10-03T09:00:00Z",
+    "value": "demo",
     "verified_at": "2026-10-03T09:00:00Z",
     "version": 1
   },
@@ -12145,7 +14334,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "kind": "email",
     "source": "manual",
     "updated_at": "2026-10-03T09:00:00Z",
-    "value": "demo@synapse.example",
+    "value": "demo",
     "verified_at": "2026-10-03T09:00:00Z",
     "version": 1
   },
@@ -12166,6 +14355,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "locale": "en",
     "name": "Platform Security",
+    "raw_event": true,
     "recipients": [
       "demo@synapse.example",
       "demo@synapse.example",
@@ -12194,6 +14384,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "locale": "en",
     "name": "Platform Security",
+    "raw_event": true,
     "recipients": [
       "demo@synapse.example",
       "demo@synapse.example",
@@ -12226,7 +14417,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "next_attempt_at": "2026-10-03T09:00:00Z",
     "recipient": "demo",
     "redrive_fence": 2,
+    "remote_ref": "main",
     "state": "pending",
+    "template_ref": "main",
     "updated_at": "2026-10-03T09:00:00Z"
   },
   "POST /api/v1/notifications/rules": {
@@ -12236,6 +14429,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo"
     ],
     "all_teams": false,
+    "cadence": "immediate",
     "channel_ids": [
       "demo",
       "demo",
@@ -12249,18 +14443,104 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "demo",
       "demo"
     ],
-    "event_type": "vulnerability_action.created",
+    "event_type": {},
+    "event_types": [
+      "vulnerability_action.created",
+      "vulnerability_action.created",
+      "vulnerability_action.created"
+    ],
+    "finding_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "from_statuses": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "id": "id-001",
+    "kinds": [
+      "agent",
+      "agent",
+      "agent"
+    ],
     "lead_time_seconds": 2,
     "min_severity": "high",
     "name": "Platform Security",
+    "outcomes": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "providers": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "recipient_roles": [
+      "assignee",
+      "assignee",
+      "assignee"
+    ],
+    "recipient_user_ids": [
+      "demo.operator",
+      "demo.operator",
+      "demo.operator"
+    ],
+    "retest_results": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "revision": 1,
+    "scan_kinds": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "team_ids": [
       "demo",
       "demo",
       "demo"
     ],
+    "to_statuses": [
+      "demo",
+      "demo",
+      "demo"
+    ],
     "updated_at": "2026-10-03T09:00:00Z"
+  },
+  "POST /api/v1/notifications/slack/conversations": {
+    "items": [
+      {
+        "id": "id-001",
+        "is_archived": false,
+        "is_member": true,
+        "is_private": true,
+        "is_shared": true,
+        "name": "Platform Security"
+      },
+      {
+        "id": "id-002",
+        "is_archived": false,
+        "is_member": true,
+        "is_private": true,
+        "is_shared": true,
+        "name": "Payments Core"
+      },
+      {
+        "id": "id-003",
+        "is_archived": false,
+        "is_member": true,
+        "is_private": true,
+        "is_shared": true,
+        "name": "Edge Delivery"
+      }
+    ],
+    "team_id": "team-001",
+    "team_name": "Platform Security",
+    "truncated": false
   },
   "POST /api/v1/notifications/templates": {
     "active": {
@@ -12308,10 +14588,39 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "name": "Platform Security",
       "type": "demo"
     },
+    "class": "signal",
     "draft": {
       "template_id": "template-001",
       "unsaved": true,
       "version": 1
+    },
+    "fallback": true,
+    "formatted": {
+      "body": "demo",
+      "content_type": "demo",
+      "html_body": "demo",
+      "subject": "demo"
+    },
+    "message": {
+      "fields": {
+        "demo": "demo"
+      },
+      "links": [
+        {
+          "label": "Platform Security",
+          "url": "https://synapse.example/demo"
+        },
+        {
+          "label": "Payments Core",
+          "url": "https://synapse.example/demo"
+        },
+        {
+          "label": "Edge Delivery",
+          "url": "https://synapse.example/demo"
+        }
+      ],
+      "severity": "high",
+      "template_ref": "main"
     },
     "rendered": true,
     "resolution": {
@@ -12349,7 +14658,17 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "severity": "high",
       "source": "fixture",
       "subject_kind": "demo"
+    },
+    "suppressed": true,
+    "webhook": {
+      "body": "demo",
+      "content_type": "demo",
+      "custom": true
     }
+  },
+  "POST /api/v1/notifications/templates/preview/send-test": {
+    "delivery_id": "delivery-001",
+    "state": "pending"
   },
   "POST /api/v1/notifications/templates/{nid}/activate": {
     "active": {
@@ -12871,6 +15190,69 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "version": 1
     }
   },
+  "POST /api/v1/projects/{key}/source-findings/{fid}/ticket-preview": {
+    "data_class": "signal",
+    "description": "Seeded playground record, not a real result.",
+    "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "endpoint": "https://synapse.example/demo",
+    "fields": {},
+    "links": [
+      {
+        "label": "Platform Security",
+        "url": "https://synapse.example/demo"
+      },
+      {
+        "label": "Payments Core",
+        "url": "https://synapse.example/demo"
+      },
+      {
+        "label": "Edge Delivery",
+        "url": "https://synapse.example/demo"
+      }
+    ],
+    "mapping_version": 1,
+    "marker_format": "demo",
+    "marker_required": true,
+    "provider": "demo",
+    "security_waived": true,
+    "summary": "Seeded playground record, not a real result.",
+    "wire": {}
+  },
+  "POST /api/v1/projects/{key}/source-findings/{fid}/ticket-submit": {
+    "attempts": 2,
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "finding_id": "finding-001",
+    "id": "id-001",
+    "mapping_id": "mapping-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "version": 1
+  },
+  "POST /api/v1/projects/{key}/source-findings/{fid}/tickets": {
+    "created_at": "2026-10-03T09:00:00Z",
+    "external_id": "external-001",
+    "external_url": "https://synapse.example/demo",
+    "id": "id-001",
+    "integration_id": "integration-001"
+  },
+  "POST /api/v1/projects/{key}/source-scans": {
+    "debug_events": [
+      {},
+      {},
+      {}
+    ],
+    "error": "demo",
+    "finished_at": "2026-10-03T09:00:00Z",
+    "id": "id-001",
+    "kind": "demo",
+    "progress": 2,
+    "stage": "demo",
+    "started_at": "2026-10-03T09:00:00Z",
+    "status": "active",
+    "target": "demo"
+  },
   "POST /api/v1/redteam/halt": {
     "audit_recorded": true,
     "cancelled": [
@@ -12886,6 +15268,30 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "halted": true,
     "requested_at": "2026-10-03T09:00:00Z",
+    "response_halt": {
+      "dispatch_halt": "confirmed",
+      "failures": 2,
+      "generation": 1,
+      "halted": 2,
+      "pending_verification": [
+        {
+          "action_id": "action-001",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-002",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-003",
+          "reversal": true,
+          "state": "active"
+        }
+      ],
+      "verification_known": true
+    },
     "stated_bound_ms": 2,
     "within_bound": true
   },
@@ -13253,6 +15659,68 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "tenant_id": "demo-tenant"
     }
   },
+  "POST /api/v1/teams/messages": null,
+  "POST /api/v1/ticket-intents/{intentID}/reconcile": {
+    "attempts": 2,
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "finding_id": "finding-001",
+    "id": "id-001",
+    "mapping_id": "mapping-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "version": 1
+  },
+  "POST /api/v1/ticket-intents/{intentID}/retry": {
+    "attempts": 2,
+    "created_at": "2026-10-03T09:00:00Z",
+    "error_code": "demo",
+    "finding_id": "finding-001",
+    "id": "id-001",
+    "mapping_id": "mapping-001",
+    "remote_id": "remote-001",
+    "remote_url": "https://synapse.example/demo",
+    "state": "pending",
+    "version": 1
+  },
+  "POST /api/v1/ticket-mappings": {
+    "auto_push_enabled": false,
+    "auto_push_min_severity": "high",
+    "component": "pkg:npm/demo-package@1.4.2",
+    "data_class": "signal",
+    "description_template": "demo",
+    "field_values": {
+      "demo": "demo"
+    },
+    "grouping_mode": "finding",
+    "id": "id-001",
+    "integration_id": "integration-001",
+    "issue_type": "demo",
+    "labels": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "locale": "en",
+    "priority_map": {
+      "demo": "demo"
+    },
+    "project_key": "demo-key",
+    "scope": "project",
+    "scope_id": "scope-001",
+    "security_level": "demo",
+    "status_transitions": {
+      "accepted": "demo",
+      "false_positive": "demo",
+      "remediated": "demo",
+      "reopen": "demo"
+    },
+    "summary_template": "demo",
+    "transition_id": "transition-001",
+    "version": 1,
+    "waiver_reason": "Seeded playground record, not a real result."
+  },
   "POST /api/v1/users": {
     "apiKey": "syn_0123456789abcdef",
     "user": {
@@ -13539,19 +16007,42 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
   },
   "PUT /api/v1/me/notification-preferences": {
     "available": true,
-    "channel": "demo",
+    "channel": "in_app",
+    "default": true,
     "event_type": "demo",
     "mandatory": true,
     "reason": "Seeded playground record, not a real result.",
     "revision": 1,
     "state": "enabled"
   },
+  "PUT /api/v1/notifications/email-settings": {
+    "auth_mode": "password",
+    "dns_txt_value": "demo",
+    "domains": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "relay_configured": true,
+    "relay_from": "demo@synapse.example",
+    "relay_host": "demo",
+    "relay_port": 465,
+    "revision": 1
+  },
   "PUT /api/v1/notifications/engagements/{nid}/settings": {
     "engagement_id": "engagement-001",
     "external_notifications": "inherit",
+    "lead_user_id": "demo.operator",
     "revision": 1,
     "updated_at": "2026-10-03T09:00:00Z",
     "updated_by": "demo"
+  },
+  "PUT /api/v1/notifications/personal-defaults": {
+    "builtin": true,
+    "channel": "email",
+    "enabled": true,
+    "event_type": "demo",
+    "revision": 1
   },
   "PUT /api/v1/projects/{key}/decoration": {
     "decorate_pull_requests": true,
@@ -13567,6 +16058,43 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "revision": 1,
     "time_zone": "Asia/Ho_Chi_Minh",
     "updated_at": "2026-10-03T09:00:00Z"
+  },
+  "PUT /api/v1/ticket-mappings/{mappingID}": {
+    "auto_push_enabled": false,
+    "auto_push_min_severity": "high",
+    "component": "pkg:npm/demo-package@1.4.2",
+    "data_class": "signal",
+    "description_template": "demo",
+    "field_values": {
+      "demo": "demo"
+    },
+    "grouping_mode": "finding",
+    "id": "id-001",
+    "integration_id": "integration-001",
+    "issue_type": "demo",
+    "labels": [
+      "demo",
+      "demo",
+      "demo"
+    ],
+    "locale": "en",
+    "priority_map": {
+      "demo": "demo"
+    },
+    "project_key": "demo-key",
+    "scope": "project",
+    "scope_id": "scope-001",
+    "security_level": "demo",
+    "status_transitions": {
+      "accepted": "demo",
+      "false_positive": "demo",
+      "remediated": "demo",
+      "reopen": "demo"
+    },
+    "summary_template": "demo",
+    "transition_id": "transition-001",
+    "version": 1,
+    "waiver_reason": "Seeded playground record, not a real result."
   }
 }
 

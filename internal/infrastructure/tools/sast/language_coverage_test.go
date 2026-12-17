@@ -163,7 +163,7 @@ func TestLanguageTallyReport(t *testing.T) {
 	tally := newLanguageTally()
 	tally.admit(".py", "/w/n.ipynb", true)
 	tally.admit(".py", "/w/n.ipynb", true)
-	tally.evaluate(".py", "/w/n.ipynb")
+	tally.evaluate(".py", "/w/n.ipynb", scanStatus{})
 	tally.admit(".go", "/w/a.go", true)
 	tally.admit(".txt", "/w/notes.txt", true)
 	rows := tally.report(a)
@@ -201,5 +201,52 @@ func TestLanguageTallyReport(t *testing.T) {
 	}
 	if newLanguageTally().report(a) != nil {
 		t.Fatal("an empty walk reports no language rows")
+	}
+}
+
+func TestLanguageTallyPartialFiles(t *testing.T) {
+	a := &Analyzer{rules: []rule{{exts: map[string]bool{".go": true, ".py": true}, cwe: "stored"}}}
+	for _, tc := range []struct {
+		name   string
+		status scanStatus
+		reason ports.SASTLanguageReason
+		mixed  bool
+	}{
+		{"stopped early", scanStatus{stoppedEarly: true}, ports.SASTLanguageReasonFindingBudget, false},
+		{"stopped and complete", scanStatus{stoppedEarly: true}, ports.SASTLanguageReasonFindingBudget, true},
+		{"line limit", scanStatus{lineLimitReached: true}, ports.SASTLanguageReasonSourceBudget, false},
+		{"statement limit", scanStatus{statementLimitReached: true}, ports.SASTLanguageReasonSourceBudget, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tally := newLanguageTally()
+			tally.admit(".go", "first", true)
+			tally.evaluate(".go", "first", tc.status)
+			// A later cell cannot erase the partial count for this path.
+			tally.evaluate(".go", "first", scanStatus{})
+			want := 1
+			if tc.mixed {
+				tally.admit(".go", "second", true)
+				tally.evaluate(".go", "second", scanStatus{})
+				want++
+			}
+			tally.admit(".py", "other", true)
+			tally.evaluate(".py", "other", scanStatus{findingsTruncated: true, droppedQuality: 1})
+			rows := tally.report(a)
+			row := languageRow(t, rows, "go")
+			if row.Status != ports.SASTLanguagePartial || row.Reason != tc.reason || row.FilesEvaluated != want || row.FilesAdmitted != want || row.FilesPartial != 1 || row.FilesMissing != 0 {
+				t.Fatalf("partial file reported as complete or missing: %+v", row)
+			}
+			var properties []string
+			if tc.mixed {
+				properties = []string{"stored"}
+			}
+			if !slices.Equal(row.AvailableProperties, []string{"stored"}) || !slices.Equal(row.Properties, properties) {
+				t.Fatalf("catalogue and completed evaluation disagree: %+v", row)
+			}
+			other := languageRow(t, rows, "python")
+			if other.Status != ports.SASTLanguageEvaluated || other.FilesPartial != 0 || !slices.Equal(other.Properties, []string{"stored"}) {
+				t.Fatalf("another language's completed file changed: %+v", other)
+			}
+		})
 	}
 }

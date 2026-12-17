@@ -68,12 +68,17 @@ func TestUnsupportedLanguageWarningReflectsEvaluatedCounts(t *testing.T) {
 		return ports.SASTLanguageCoverage{Language: "swift", Status: ports.SASTLanguageUnsupported, Reason: ports.SASTLanguageReasonNoRules,
 			FilesAdmitted: admitted, FilesEvaluated: evaluated, FilesMissing: admitted - evaluated, FilesUnsupported: evaluated, GenericRules: 37}
 	}
+	partial := row(1, 1)
+	partial.FilesPartial = 1
 	tests := []struct {
 		name    string
 		row     ports.SASTLanguageCoverage
 		want    []string
 		notWant []string
 	}{
+		{name: "generic evaluation stopped", row: partial,
+			want:    []string{"no swift-specific security rule", "completed 0, 1 partial, 0 missing"},
+			notWant: []string{"evaluated all"}},
 		{name: "none evaluated", row: row(2, 0),
 			want:    []string{"admitted 2 swift file(s) but evaluated none of them (2 missing)", "no rule inspected swift"},
 			notWant: []string{"language-agnostic rules evaluated", "rules ran"}},

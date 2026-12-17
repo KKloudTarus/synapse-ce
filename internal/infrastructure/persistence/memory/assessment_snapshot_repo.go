@@ -18,6 +18,17 @@ type AssessmentSnapshotRepository struct {
 	requests map[shared.ID]map[shared.ID]map[string]shared.ID
 	defaults map[shared.ID]map[shared.ID]ports.AssessmentSnapshotDefault
 	counters map[shared.ID]map[shared.ID]int
+	baseline map[shared.ID]map[shared.ID]shared.ID
+	pending  map[shared.ID]snapshotCheckpoint
+}
+
+// The existing rollback copy remains the committed view for every other reader.
+type snapshotCheckpoint struct {
+	owner    *tenantTransaction
+	byID     map[shared.ID]*assessmentsnapshot.Snapshot
+	requests map[shared.ID]map[string]shared.ID
+	defaults map[shared.ID]ports.AssessmentSnapshotDefault
+	baseline map[shared.ID]shared.ID
 }
 
 func NewAssessmentSnapshotRepository() *AssessmentSnapshotRepository {
@@ -26,12 +37,40 @@ func NewAssessmentSnapshotRepository() *AssessmentSnapshotRepository {
 		requests: map[shared.ID]map[shared.ID]map[string]shared.ID{},
 		defaults: map[shared.ID]map[shared.ID]ports.AssessmentSnapshotDefault{},
 		counters: map[shared.ID]map[shared.ID]int{},
+		baseline: map[shared.ID]map[shared.ID]shared.ID{},
+		pending:  map[shared.ID]snapshotCheckpoint{},
 	}
 }
 
 var _ ports.AssessmentSnapshotRepository = (*AssessmentSnapshotRepository)(nil)
 
+// Callers hold mu. Only the transaction that owns a checkpoint sees pending writes.
+func (repository *AssessmentSnapshotRepository) view(ctx context.Context, tenantID shared.ID) snapshotCheckpoint {
+	if saved, ok := repository.pending[tenantID]; ok && saved.owner != ctx.Value(tenantTransactionKey{}) {
+		return saved
+	}
+	return snapshotCheckpoint{
+		byID: repository.byID[tenantID], requests: repository.requests[tenantID],
+		defaults: repository.defaults[tenantID], baseline: repository.baseline[tenantID],
+	}
+}
+
+func (repository *AssessmentSnapshotRepository) checkWriter(ctx context.Context, tenantID shared.ID) error {
+	tx, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	if tx != nil && tx.tenantID != tenantID {
+		return fmt.Errorf("%w: snapshot transaction tenant mismatch", shared.ErrValidation)
+	}
+	if saved, ok := repository.pending[tenantID]; ok && saved.owner != tx {
+		return fmt.Errorf("%w: snapshot transaction in progress", shared.ErrConflict)
+	}
+	return nil
+}
+
 func (repository *AssessmentSnapshotRepository) CreateFinalizedCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64) (*assessmentsnapshot.Snapshot, bool, error) {
+	return repository.CreateMemberSnapshotCAS(ctx, snapshot, expectedDefaultVersion, "")
+}
+
+func (repository *AssessmentSnapshotRepository) CreateMemberSnapshotCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64, predecessorID shared.ID) (*assessmentsnapshot.Snapshot, bool, error) {
 	if snapshot == nil {
 		return nil, false, fmt.Errorf("%w: assessment snapshot is required", shared.ErrValidation)
 	}
@@ -41,6 +80,9 @@ func (repository *AssessmentSnapshotRepository) CreateFinalizedCAS(ctx context.C
 	tenantID := shared.TenantOrDefault(snapshot.TenantID)
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if err := repository.checkWriter(ctx, tenantID); err != nil {
+		return nil, false, err
+	}
 
 	if tenantRequests := repository.requests[tenantID]; tenantRequests != nil {
 		if assessmentRequests := tenantRequests[snapshot.AssessmentID]; assessmentRequests != nil {
@@ -95,6 +137,7 @@ func (repository *AssessmentSnapshotRepository) CreateFinalizedCAS(ctx context.C
 	repository.requests[tenantID][stored.AssessmentID][stored.RequestKey] = stored.ID
 	if repository.defaults[tenantID] == nil {
 		repository.defaults[tenantID] = map[shared.ID]ports.AssessmentSnapshotDefault{}
+		repository.baseline[tenantID] = map[shared.ID]shared.ID{}
 	}
 	pointer := ports.AssessmentSnapshotDefault{
 		TenantID: tenantID, AssessmentID: stored.AssessmentID, SnapshotID: stored.ID,
@@ -102,6 +145,7 @@ func (repository *AssessmentSnapshotRepository) CreateFinalizedCAS(ctx context.C
 	}
 	stored.DefaultVersion = pointer.Version
 	repository.defaults[tenantID][stored.AssessmentID] = pointer
+	repository.baseline[tenantID][stored.ID] = repository.defaults[tenantID][predecessorID].SnapshotID
 	return cloneAssessmentSnapshot(stored), true, nil
 }
 
@@ -115,6 +159,9 @@ func (repository *AssessmentSnapshotRepository) CreateLegacyProjection(ctx conte
 	tenantID := shared.TenantOrDefault(snapshot.TenantID)
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if err := repository.checkWriter(ctx, tenantID); err != nil {
+		return nil, false, err
+	}
 
 	if tenantRequests := repository.requests[tenantID]; tenantRequests != nil {
 		if assessmentRequests := tenantRequests[snapshot.AssessmentID]; assessmentRequests != nil {
@@ -154,57 +201,90 @@ func (repository *AssessmentSnapshotRepository) CreateLegacyProjection(ctx conte
 	return cloneAssessmentSnapshot(stored), true, nil
 }
 
-func (repository *AssessmentSnapshotRepository) Get(_ context.Context, tenantID, snapshotID shared.ID) (*assessmentsnapshot.Snapshot, error) {
+func (repository *AssessmentSnapshotRepository) Get(ctx context.Context, tenantID, snapshotID shared.ID) (*assessmentsnapshot.Snapshot, error) {
 	tenantID = shared.TenantOrDefault(tenantID)
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
-	snapshot := repository.byID[tenantID][snapshotID]
+	view := repository.view(ctx, tenantID)
+	snapshot := view.byID[snapshotID]
 	if snapshot == nil {
 		return nil, fmt.Errorf("assessment snapshot %s: %w", snapshotID, shared.ErrNotFound)
 	}
 	return cloneAssessmentSnapshot(snapshot), nil
 }
 
-func (repository *AssessmentSnapshotRepository) GetByRequestKey(_ context.Context, tenantID, assessmentID shared.ID, requestKey string) (*assessmentsnapshot.Snapshot, error) {
+func (repository *AssessmentSnapshotRepository) GetByRequestKey(ctx context.Context, tenantID, assessmentID shared.ID, requestKey string) (*assessmentsnapshot.Snapshot, error) {
 	tenantID = shared.TenantOrDefault(tenantID)
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
-	id, ok := repository.requests[tenantID][assessmentID][strings.TrimSpace(requestKey)]
+	view := repository.view(ctx, tenantID)
+	id, ok := view.requests[assessmentID][strings.TrimSpace(requestKey)]
 	if !ok {
 		return nil, shared.ErrNotFound
 	}
-	return cloneAssessmentSnapshot(repository.byID[tenantID][id]), nil
+	return cloneAssessmentSnapshot(view.byID[id]), nil
 }
 
-func (repository *AssessmentSnapshotRepository) GetDefault(_ context.Context, tenantID, assessmentID shared.ID) (*assessmentsnapshot.Snapshot, ports.AssessmentSnapshotDefault, error) {
+func (repository *AssessmentSnapshotRepository) GetDefaultBeforeSnapshot(ctx context.Context, tenantID, _, snapshotID shared.ID) (shared.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	tenantID = shared.TenantOrDefault(tenantID)
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
-	pointer, ok := repository.defaults[tenantID][assessmentID]
+	view := repository.view(ctx, tenantID)
+	baseline, ok := view.baseline[snapshotID]
+	if !ok {
+		return "", shared.ErrNotFound
+	}
+	return baseline, nil
+}
+
+func (repository *AssessmentSnapshotRepository) GetPredecessorSnapshotID(ctx context.Context, tenantID, assessmentID shared.ID, beforeNumber int, defaultVersion int64) (shared.ID, error) {
+	tenantID = shared.TenantOrDefault(tenantID)
+	repository.mu.RLock()
+	defer repository.mu.RUnlock()
+	view := repository.view(ctx, tenantID)
+	for _, id := range view.requests[assessmentID] {
+		snapshot := view.byID[id]
+		if snapshot.SnapshotNumber < beforeNumber && snapshot.DefaultVersion > 0 && snapshot.DefaultVersion == defaultVersion {
+			return id, nil
+		}
+	}
+	return "", shared.ErrNotFound
+}
+
+func (repository *AssessmentSnapshotRepository) GetDefault(ctx context.Context, tenantID, assessmentID shared.ID) (*assessmentsnapshot.Snapshot, ports.AssessmentSnapshotDefault, error) {
+	tenantID = shared.TenantOrDefault(tenantID)
+	repository.mu.RLock()
+	defer repository.mu.RUnlock()
+	view := repository.view(ctx, tenantID)
+	pointer, ok := view.defaults[assessmentID]
 	if !ok {
 		return nil, ports.AssessmentSnapshotDefault{}, shared.ErrNotFound
 	}
-	snapshot := repository.byID[tenantID][pointer.SnapshotID]
+	snapshot := view.byID[pointer.SnapshotID]
 	if snapshot == nil {
 		return nil, ports.AssessmentSnapshotDefault{}, fmt.Errorf("default assessment snapshot: %w", shared.ErrNotFound)
 	}
 	return cloneAssessmentSnapshot(snapshot), pointer, nil
 }
 
-func (repository *AssessmentSnapshotRepository) ListByAssessment(_ context.Context, tenantID, assessmentID shared.ID) ([]assessmentsnapshot.Snapshot, error) {
-	page, err := repository.ListAssessmentSnapshots(context.Background(), ports.AssessmentSnapshotListQuery{TenantID: tenantID, AssessmentID: assessmentID, Limit: 100})
+func (repository *AssessmentSnapshotRepository) ListByAssessment(ctx context.Context, tenantID, assessmentID shared.ID) ([]assessmentsnapshot.Snapshot, error) {
+	page, err := repository.ListAssessmentSnapshots(ctx, ports.AssessmentSnapshotListQuery{TenantID: tenantID, AssessmentID: assessmentID, Limit: 100})
 	return page.Items, err
 }
 
-func (repository *AssessmentSnapshotRepository) ListAssessmentSnapshots(_ context.Context, query ports.AssessmentSnapshotListQuery) (ports.AssessmentSnapshotPage, error) {
+func (repository *AssessmentSnapshotRepository) ListAssessmentSnapshots(ctx context.Context, query ports.AssessmentSnapshotListQuery) (ports.AssessmentSnapshotPage, error) {
 	if query.Limit < 1 || query.Limit > 100 || query.AfterSnapshotNumber < 0 {
 		return ports.AssessmentSnapshotPage{}, fmt.Errorf("%w: assessment snapshot page is invalid", shared.ErrValidation)
 	}
 	tenantID, assessmentID := shared.TenantOrDefault(query.TenantID), query.AssessmentID
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
+	view := repository.view(ctx, tenantID)
 	var out []assessmentsnapshot.Snapshot
-	for _, snapshot := range repository.byID[tenantID] {
+	for _, snapshot := range view.byID {
 		if snapshot.AssessmentID == assessmentID && snapshot.SnapshotNumber > query.AfterSnapshotNumber {
 			out = append(out, *cloneAssessmentSnapshot(snapshot))
 		}
@@ -259,10 +339,20 @@ func (repository *AssessmentSnapshotRepository) registerRollback(ctx context.Con
 			return cloneMapValues(items, func(id shared.ID) shared.ID { return id })
 		})
 		defaults := cloneMapValues(repository.defaults[tenantID], func(pointer ports.AssessmentSnapshotDefault) ports.AssessmentSnapshotDefault { return pointer })
+		baseline := cloneMapValues(repository.baseline[tenantID], func(id shared.ID) shared.ID { return id })
 		counters := cloneMapValues(repository.counters[tenantID], func(count int) int { return count })
+		tx, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+		repository.pending[tenantID] = snapshotCheckpoint{owner: tx, byID: snapshots, requests: requests, defaults: defaults, baseline: baseline}
+		registerTenantCommit(ctx, func() {
+			repository.mu.Lock()
+			defer repository.mu.Unlock()
+			delete(repository.pending, tenantID)
+		})
 		return func() {
 			repository.mu.Lock()
 			defer repository.mu.Unlock()
+			delete(repository.pending, tenantID)
+			repository.baseline[tenantID] = baseline
 			repository.byID[tenantID], repository.requests[tenantID], repository.defaults[tenantID], repository.counters[tenantID] = snapshots, requests, defaults, counters
 		}
 	})

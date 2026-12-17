@@ -2,6 +2,7 @@ package export
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -206,6 +207,19 @@ func TestSARIFNoLogicalOnlyLocation(t *testing.T) {
 		if r.RuleID == "CVE-2020-7471" && len(r.Locations) != 0 {
 			t.Errorf("SCA finding with no known manifest should have no location, got %+v", r.Locations)
 		}
+	}
+}
+
+func TestSARIFRunPropertiesPreserveResults(t *testing.T) {
+	findings := firstPartyFindings()
+	before := buildSARIF(findings, "v9", SARIFOptions{}).Runs[0]
+	after := buildSARIF(findings, "v9", SARIFOptions{RunProperties: map[string]any{"synapse.astCoverage": []string{"completed"}}}).Runs[0]
+	if before.Properties != nil || after.Properties["synapse.astCoverage"] == nil {
+		t.Fatal("run properties must be opt-in")
+	}
+	after.Properties = nil
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("run properties changed rules, findings, locations or fingerprints")
 	}
 }
 

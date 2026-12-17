@@ -549,6 +549,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	quality := make([]ports.SASTRawFinding, 0, maxFindings)
 	seen := make(map[string]bool, maxFindings)
 	droppedQuality := false
+	// Result accounting: how much of the retained input the rules evaluated, and how many matches were
+	// dropped. omitted is exact until a file is abandoned early or a line or statement limit is hit.
+	evaluated, fileLimitFiles, stoppedFiles, omitted := 0, 0, 0, 0
+	omissionsExact := true
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return ports.SASTSourceReport{}, err
@@ -566,7 +570,21 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		if scanErr != nil {
 			return ports.SASTSourceReport{}, scanErr
 		}
-		languages.evaluate(file.Ext, file.Path)
+		languages.evaluate(file.Ext, file.Path, status)
+		evaluated++
+		if status.findingsTruncated {
+			fileLimitFiles++
+		}
+		if status.stoppedEarly {
+			stoppedFiles++
+			omitted++ // Count the refused match that stopped the file.
+		}
+		omitted += status.droppedQuality
+		// The VB contextual pass stops at the file's share without saying so, so a full VB file makes the
+		// omission count a lower bound.
+		if status.stoppedEarly || status.lineLimitReached || status.statementLimitReached || vbExts[file.Ext] && len(hits) >= limit {
+			omissionsExact = false
+		}
 		for _, hit := range hits {
 			if isSecurityFinding(hit) {
 				security = append(security, hit)
@@ -576,9 +594,13 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				quality = append(quality, hit)
 			} else {
 				droppedQuality = true
+				omitted++
 			}
 		}
 		truncated = truncated || status.findingsTruncated || status.lineLimitReached || status.statementLimitReached
+	}
+	if evaluated < len(files) {
+		omissionsExact = false
 	}
 	if err := ctx.Err(); err != nil {
 		return ports.SASTSourceReport{}, err
@@ -587,22 +609,32 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	if room := maxFindings - len(out); room > 0 {
 		if room < len(quality) {
 			droppedQuality = true
+			omitted += len(quality) - room
 			quality = quality[:room]
 		}
 		out = append(out, quality...)
 	} else if len(quality) > 0 {
 		droppedQuality = true
+		omitted += len(quality)
 	}
 	return ports.SASTSourceReport{
-		Findings:        dedupeFindings(out),
-		Truncated:       truncated || droppedQuality,
-		SkippedFiles:    skippedFiles,
-		UnscannedFiles:  unscannedFiles,
-		SourceBudget:    maxBytes,
-		EntryCapReached: entryCapReached,
-		EntryCap:        maxEntries,
-		Unreadable:      unreadable,
-		Languages:       languages.report(a),
+		Findings:          dedupeFindings(out),
+		Truncated:         truncated || droppedQuality,
+		SkippedFiles:      skippedFiles,
+		UnscannedFiles:    unscannedFiles,
+		SourceBudget:      maxBytes,
+		EntryCapReached:   entryCapReached,
+		EntryCap:          maxEntries,
+		Unreadable:        unreadable,
+		RetainedFiles:     len(files),
+		EvaluatedFiles:    evaluated,
+		NotEvaluatedFiles: len(files) - evaluated,
+		FileLimitFiles:    fileLimitFiles,
+		StoppedEarlyFiles: stoppedFiles,
+		FindingLimit:      maxFindings,
+		OmittedFindings:   omitted,
+		OmissionsExact:    omissionsExact,
+		Languages:         languages.report(a),
 	}, nil
 }
 
@@ -671,6 +703,12 @@ type scanStatus struct {
 	findingsTruncated     bool
 	lineLimitReached      bool
 	statementLimitReached bool
+	// droppedQuality counts quality matches the per-file share refused. The file keeps being scanned, so
+	// the count is exact.
+	droppedQuality int
+	// stoppedEarly is set when the per-file security share filled and the file was abandoned, so matches
+	// after that point were never counted.
+	stoppedEarly bool
 }
 
 // scanLines applies rules to an already-read source file. The shared seen set makes the
@@ -695,6 +733,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		if !isSecurityFinding(h) {
 			if qualityHits >= limit {
 				status.findingsTruncated = true
+				status.droppedQuality++
 				return true
 			}
 			qualityHits++
@@ -840,6 +879,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				enrichAppSecContext(&h, phpTextLines, line, rel, project)
 				if !add(h) {
 					status.findingsTruncated = true
+					status.stoppedEarly = true
 					return hits, status, nil
 				}
 			}
@@ -875,6 +915,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				enrichAppSecContext(&h, phpTextLines, line, rel, project)
 				if !add(h) {
 					status.findingsTruncated = true
+					status.stoppedEarly = true
 					return hits, status, nil
 				}
 			}
@@ -887,6 +928,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	for _, h := range contextual {
 		if !add(h) {
 			status.findingsTruncated = true
+			status.stoppedEarly = true
 			return hits, status, nil
 		}
 	}

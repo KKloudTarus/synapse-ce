@@ -134,3 +134,49 @@ func TestLicensesOnlyMergeKeepsSASTLanguageCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestSavedPartialLanguageCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		completed int
+		want      string
+	}{
+		{"only stopped file", 0, "completed 0 of 1 admitted go file(s), 1 partial, 0 missing"},
+		{"stopped and complete", 1, "completed 1 of 2 admitted go file(s), 1 partial, 0 missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 1 + tc.completed
+			row := ports.SASTLanguageCoverage{
+				Language: "go", Status: ports.SASTLanguagePartial, Reason: ports.SASTLanguageReasonFindingBudget,
+				FilesAdmitted: count, FilesEvaluated: count, FilesPartial: 1, LanguageRules: 1, AvailableProperties: []string{"stored"},
+			}
+			if tc.completed > 0 {
+				row.Properties = []string{"stored"}
+			}
+			report := ports.SASTSourceReport{
+				Languages: []ports.SASTLanguageCoverage{row}, RetainedFiles: count, EvaluatedFiles: count, FindingLimit: 500,
+				FileLimitFiles: 1, StoppedEarlyFiles: 1, OmittedFindings: 1, Truncated: true, Findings: make([]ports.SASTRawFinding, 50),
+			}
+			result := ScanResult{SASTLanguageCoverage: report.Languages, SourceWarnings: sastLanguageWarnings(report.Languages),
+				ResultAccounting: []ResultAccounting{sastResultAccounting(report, false)}}
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved ScanResult
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(saved.SASTLanguageCoverage, report.Languages) || len(saved.ResultAccounting) != 1 ||
+				saved.ResultAccounting[0].InputsStoppedEarly != 1 || saved.ResultAccounting[0].InputsEvaluated != count ||
+				!strings.Contains(string(raw), `"files_partial":1`) || strings.Contains(string(raw), `"properties":`) != (tc.completed > 0) {
+				t.Fatalf("stored counts disagree: %s", raw)
+			}
+			current := ScanResult{ScanMode: ScanModeLicenses, ExecutionMode: ScanModeLicenses}
+			mergeCachedScanResult(&current, saved, ScanOptions{Mode: ScanModeLicenses})
+			if !reflect.DeepEqual(current.SASTLanguageCoverage, report.Languages) || len(current.SourceWarnings) != 1 || !strings.Contains(current.SourceWarnings[0], tc.want) {
+				t.Fatalf("cached rows or warnings changed: %+v %v", current.SASTLanguageCoverage, current.SourceWarnings)
+			}
+		})
+	}
+}

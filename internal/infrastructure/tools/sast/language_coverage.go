@@ -94,11 +94,15 @@ func (a *Analyzer) ruleCoverageFor(lang string) languageRuleCoverage {
 type languageTally struct {
 	admitted     map[string]map[string]bool
 	evaluated    map[string]map[string]bool
+	partial      map[string]map[string]bool
 	budgetMissed map[string]bool
 }
 
 func newLanguageTally() *languageTally {
-	return &languageTally{admitted: map[string]map[string]bool{}, evaluated: map[string]map[string]bool{}, budgetMissed: map[string]bool{}}
+	return &languageTally{
+		admitted: map[string]map[string]bool{}, evaluated: map[string]map[string]bool{},
+		partial: map[string]map[string]bool{}, budgetMissed: map[string]bool{},
+	}
 }
 
 func (t *languageTally) mark(set map[string]map[string]bool, ext, path string) (string, bool) {
@@ -121,7 +125,20 @@ func (t *languageTally) admit(ext, path string, retained bool) {
 	}
 }
 
-func (t *languageTally) evaluate(ext, path string) { t.mark(t.evaluated, ext, path) }
+func (t *languageTally) evaluate(ext, path string, status scanStatus) {
+	lang, ok := t.mark(t.evaluated, ext, path)
+	if !ok {
+		return
+	}
+	sourceLimit := status.lineLimitReached || status.statementLimitReached
+	if sourceLimit {
+		t.budgetMissed[lang] = true
+	}
+	// A later notebook cell cannot complete an earlier cell that stopped.
+	if sourceLimit || status.stoppedEarly {
+		t.mark(t.partial, ext, path)
+	}
+}
 
 // report builds the per-language rows in language order.
 func (t *languageTally) report(a *Analyzer) []ports.SASTLanguageCoverage {
@@ -137,20 +154,21 @@ func (t *languageTally) report(a *Analyzer) []ports.SASTLanguageCoverage {
 	for _, lang := range langs {
 		rules := a.ruleCoverageFor(lang)
 		admitted := len(t.admitted[lang])
-		evaluated := 0
+		evaluated, partial := 0, 0
 		for path := range t.evaluated[lang] {
 			if t.admitted[lang][path] {
 				evaluated++
+				if t.partial[lang][path] {
+					partial++
+				}
 			}
 		}
 		row := ports.SASTLanguageCoverage{
-			Language: lang, FilesAdmitted: admitted, FilesEvaluated: evaluated, FilesMissing: admitted - evaluated,
+			Language: lang, FilesAdmitted: admitted, FilesEvaluated: evaluated, FilesPartial: partial, FilesMissing: admitted - evaluated,
 			LanguageRules: rules.languageRules, GenericRules: rules.genericRules, AvailableProperties: rules.properties,
 		}
-		// The catalogue says which properties the language rules could evaluate. Only a language
-		// whose rules ran over at least one admitted file evaluated them, so a not_evaluated or
-		// unsupported row lists no evaluated property.
-		if rules.languageRules > 0 && evaluated > 0 {
+		// A partial file alone cannot confirm the catalogue's properties.
+		if rules.languageRules > 0 && evaluated > partial {
 			row.Properties = append([]string(nil), rules.properties...)
 		}
 		missingReason := ports.SASTLanguageReasonFindingBudget
@@ -163,7 +181,7 @@ func (t *languageTally) report(a *Analyzer) []ports.SASTLanguageCoverage {
 			row.FilesUnsupported = evaluated
 		case evaluated == 0:
 			row.Status, row.Reason = ports.SASTLanguageNotEvaluated, missingReason
-		case row.FilesMissing > 0:
+		case row.FilesMissing > 0 || partial > 0:
 			row.Status, row.Reason = ports.SASTLanguagePartial, missingReason
 		default:
 			row.Status = ports.SASTLanguageEvaluated
