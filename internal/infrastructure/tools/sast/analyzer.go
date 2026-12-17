@@ -571,6 +571,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		}
 		if status.stoppedEarly {
 			stoppedFiles++
+			omitted++ // Count the refused match that stopped the file.
 		}
 		omitted += status.droppedQuality
 		// The VB contextual pass stops at the file's share without saying so, so a full VB file makes the
