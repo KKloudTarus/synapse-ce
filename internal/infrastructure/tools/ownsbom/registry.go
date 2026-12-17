@@ -39,7 +39,9 @@ const (
 	// 0.13.0: retain Go requirement provenance and the root module graph status.
 	// 0.21.0: pnpm resolves v5 aliases and plain peer-suffixed values to their peer-context rows. A graph
 	// cached under 0.20.0 can lack those direct children and edges.
-	ownsbomVersion = "ownsbom/0.21.0"
+	// 0.22.0: a hosted Dart package carries the sha256 its pubspec.lock description declares (#2134). An SBOM
+	// cached under 0.21.0 has no checksum on any Dart package.
+	ownsbomVersion = "ownsbom/0.22.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

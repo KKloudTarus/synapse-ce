@@ -87,6 +87,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A hosted Dart package keeps the SHA-256 its `pubspec.lock` declares (#2134).** The owned SBOM read each
+  hosted package's name, version and registry from `pubspec.lock` but dropped the `sha256` in its
+  description, so a Dart inventory carried no checksum where the Cargo, npm and pnpm inventories did. A
+  hosted package now carries that digest as a `SHA256` checksum, in the native document and in the CycloneDX
+  `hashes`, whether the lockfile quotes the value or not. Only 64 hexadecimal characters count, and the value
+  is stored in lowercase. A missing, short, long, non-hex or base64 value gives no checksum and the package
+  stays in the inventory. A Git, path or SDK record never gets one even if a `sha256` line appears in it, and
+  a value is not carried over from one record to the next. The digest is what the lockfile declares and was
+  not checked against the package archive. Registry, version, scope, Git revision and the root-to-direct
+  links are unchanged. The owned producer is now `ownsbom/0.22.0`, so an SBOM cached under 0.21.0, which has
+  no checksum on any Dart package, is regenerated.
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
   component details and license verdicts. It preserves finding statuses, assignees and newer
