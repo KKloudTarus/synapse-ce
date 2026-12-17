@@ -263,6 +263,16 @@ func TestActiveProofsFromBudgetLimitedCrawlArePromoted(t *testing.T) {
 	if !result.Incomplete || result.Active == nil || len(result.Active.Findings) != 1 || !result.Active.Findings[0].Confirmed || result.Active.Rejected != 0 {
 		t.Fatalf("result=%+v active=%+v", result, result.Active)
 	}
+	// The passive phase of the same scan stopped with the crawl: it is recorded beside the active
+	// outcome, so a report lists both phases.
+	items, err := h.ev.List(context.Background(), "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	phases, _ := ReportPhases(items)
+	if len(phases) != 2 || phases[0].Phase != "passive" || phases[0].State != "incomplete" || phases[0].Reason != "page_or_request_limit" || phases[1].Phase != "active" {
+		t.Fatalf("report phases=%+v", phases)
+	}
 }
 
 func TestMalformedProofNamesAreRejectedBeforeSealing(t *testing.T) {

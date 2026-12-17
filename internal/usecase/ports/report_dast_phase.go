@@ -30,10 +30,15 @@ type ReportDASTPhase struct {
 	State      string
 	// Reason is empty for a complete phase.
 	Reason string
-	// HasRequestCounts is true when the record stores request counts (the active phase).
-	HasRequestCounts bool
-	Requests         int
-	InsertionPoints  int
-	Skipped          int
-	Proofs           int
+	// Each Has flag is true when the record stores that count. A report prints a count whose flag
+	// is false as unknown, never as a measured zero. HasRequestCounts covers Requests and Skipped,
+	// which both the active record and the stopped passive crawl store. Only the active record
+	// stores InsertionPoints. The active record and the complete passive proof set store Proofs.
+	HasRequestCounts   bool
+	HasInsertionPoints bool
+	HasProofs          bool
+	Requests           int
+	InsertionPoints    int
+	Skipped            int
+	Proofs             int
 }

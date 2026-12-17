@@ -2468,6 +2468,79 @@ type SASTSourceReport struct {
 	// Unreadable names the directories and files below the root the analyzer would have scanned but could
 	// not read. Findings there are missing, so a non-zero total makes the report a lower bound.
 	Unreadable UnreadablePaths
+	// Result accounting. Findings is the retained output, bounded by FindingLimit; these fields say how
+	// much input the rules actually evaluated and how many matches were dropped, so a reader can tell an
+	// evaluated-and-clean file from one the rules never reached. Truncated stays the completeness verdict:
+	// a report can hold fewer findings than the limit and still be incomplete.
+	//
+	// RetainedFiles is the number of source units held for the rules. EvaluatedFiles is how many of them
+	// the rules ran over; NotEvaluatedFiles were retained but skipped once the whole-report limit was full.
+	// The per-file share is per finding class: a file keeps at most a fixed number of security findings and
+	// as many quality findings. FileLimitFiles counts evaluated files where either share refused at least
+	// one match; a file whose share holds exactly the limit and refused nothing is not counted. A quality
+	// share that refuses a match drops it and the file keeps being evaluated; StoppedEarlyFiles counts the
+	// files whose security share refused a match, which abandons the file.
+	// OmittedFindings counts matches the analyzer found and dropped. It is exact only when OmissionsExact is
+	// true; otherwise rules stopped early somewhere and further matches were never counted.
+	RetainedFiles     int
+	EvaluatedFiles    int
+	NotEvaluatedFiles int
+	FileLimitFiles    int
+	StoppedEarlyFiles int
+	FindingLimit      int
+	OmittedFindings   int
+	OmissionsExact    bool
+	// Languages records, per admitted source language, how many files the walk admitted and whether
+	// any language-specific security rule evaluated them. Admission alone never establishes property
+	// coverage: a language with admitted files and no language rules reports SASTLanguageUnsupported.
+	Languages []SASTLanguageCoverage
+}
+
+// SASTLanguageStatus is the closed evaluation state of one admitted source language.
+type SASTLanguageStatus string
+
+const (
+	// SASTLanguageEvaluated: language-specific security rules ran over every admitted file. An empty
+	// result for that language is a completed evaluation with zero output.
+	SASTLanguageEvaluated SASTLanguageStatus = "evaluated"
+	// SASTLanguagePartial: evaluation started, but at least one file was missing or incomplete.
+	SASTLanguagePartial SASTLanguageStatus = "partial"
+	// SASTLanguageNotEvaluated: language rules exist, but no admitted file of the language was evaluated.
+	SASTLanguageNotEvaluated SASTLanguageStatus = "not_evaluated"
+	// SASTLanguageUnsupported: the analyzer has no security rule specific to the language. Only
+	// language-agnostic rules ran, so an empty result there is not evidence of absence.
+	SASTLanguageUnsupported SASTLanguageStatus = "unsupported"
+)
+
+// SASTLanguageReason is a closed, non-sensitive explanation for a status other than evaluated.
+type SASTLanguageReason string
+
+const (
+	SASTLanguageReasonNone          SASTLanguageReason = ""
+	SASTLanguageReasonNoRules       SASTLanguageReason = "no_language_rules"
+	SASTLanguageReasonSourceBudget  SASTLanguageReason = "source_budget"
+	SASTLanguageReasonFindingBudget SASTLanguageReason = "finding_budget"
+)
+
+// SASTLanguageCoverage separates file admission from property evaluation for one source language.
+// FilesAdmitted = FilesEvaluated + FilesMissing. FilesPartial counts the subset of FilesEvaluated
+// that started but did not finish. FilesUnsupported counts files reached only by generic rules.
+// AvailableProperties describes the catalogue. Properties reports its CWE identifiers only when
+// at least one file completed evaluation, and makes no claim for the partial files.
+// Every field is closed catalogue metadata or a count: no path, source text or tool output.
+type SASTLanguageCoverage struct {
+	Language            string             `json:"language"`
+	Status              SASTLanguageStatus `json:"status"`
+	Reason              SASTLanguageReason `json:"reason,omitempty"`
+	FilesAdmitted       int                `json:"files_admitted"`
+	FilesEvaluated      int                `json:"files_evaluated"`
+	FilesPartial        int                `json:"files_partial,omitempty"`
+	FilesUnsupported    int                `json:"files_unsupported"`
+	FilesMissing        int                `json:"files_missing"`
+	LanguageRules       int                `json:"language_rules"`
+	GenericRules        int                `json:"generic_rules"`
+	AvailableProperties []string           `json:"available_properties,omitempty"`
+	Properties          []string           `json:"properties,omitempty"`
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the
