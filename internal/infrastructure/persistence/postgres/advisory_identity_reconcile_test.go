@@ -452,10 +452,9 @@ func (f beforeHistoryPage) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (beforeHistoryPage) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
+func seedAdvisoryHistory(t *testing.T, ctx context.Context) (*pgxpool.Pool, string, string) {
+	t.Helper()
 	dsn := testDSN(t)
-	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), shared.DefaultTenant), 20*time.Second)
-	defer cancel()
 	if err := MigrateLocked(ctx, dsn); err != nil {
 		t.Fatal(err)
 	}
@@ -477,6 +476,24 @@ func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
 		SELECT id,1,'original',data FROM advisories WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
+	return pool, id, alias
+}
+
+func retireAdvisoryAlias(t *testing.T, ctx context.Context, pool *pgxpool.Pool, alias string) bool {
+	t.Helper()
+	tag, err := pool.Exec(ctx, `WITH removed AS (DELETE FROM advisory_aliases WHERE alias_id=$1 RETURNING canonical_id)
+		INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+		SELECT id,2,'retired',data FROM removed JOIN advisories ON id=canonical_id`, alias)
+	if err != nil {
+		t.Errorf("retire alias: %v", err)
+	}
+	return tag.RowsAffected() == 1
+}
+
+func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), shared.DefaultTenant), 20*time.Second)
+	defer cancel()
+	pool, id, alias := seedAdvisoryHistory(t, ctx)
 	reader := NewAdvisoryMaterializer(pool)
 	query := vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: alias, BeforeRevision: 1, Limit: 1}
 	if page, err := reader.ListVulnerabilityAdvisoryRevisions(ctx, query); err != nil || len(page.Items) != 0 || page.Next != 0 {
@@ -493,13 +510,7 @@ func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
 	config := pool.Config()
 	var retired bool
 	config.ConnConfig.Tracer = beforeHistoryPage(func(ctx context.Context) {
-		tag, err := pool.Exec(ctx, `WITH removed AS (DELETE FROM advisory_aliases WHERE alias_id=$1 RETURNING canonical_id)
-			INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
-			SELECT id,2,'retired',data FROM removed JOIN advisories ON id=canonical_id`, alias)
-		if err != nil {
-			t.Errorf("retire alias: %v", err)
-		}
-		retired = tag.RowsAffected() == 1
+		retired = retireAdvisoryAlias(t, ctx, pool, alias)
 	})
 	racingPool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -518,11 +529,12 @@ func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
 }
 
 type afterAdvisoryRead struct {
+	table  string
 	change func(context.Context)
 }
 
 func (f *afterAdvisoryRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if f.change != nil && strings.Contains(data.SQL, "advisory_revisions") {
+	if f.change != nil && strings.Contains(data.SQL, f.table) {
 		return context.WithValue(ctx, f, true)
 	}
 	return ctx
@@ -533,6 +545,44 @@ func (f *afterAdvisoryRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pg
 		change := f.change
 		f.change = nil
 		change(ctx)
+	}
+}
+
+func TestAdvisoryRevisionUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
+	for _, method := range []string{"GetCanonicalAtRevision", "AdvisoryRevisionAt"} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			pool, id, alias := seedAdvisoryHistory(t, ctx)
+
+			// The alias only ever points to revision 1. Publish revision 2 and remove the
+			// alias together on a second connection as soon as the reader resolves it.
+			var retired bool
+			config := pool.Config()
+			config.ConnConfig.Tracer = &afterAdvisoryRead{table: "advisory_aliases", change: func(ctx context.Context) {
+				retired = retireAdvisoryAlias(t, ctx, pool, alias)
+			}}
+			reader, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			store := NewAdvisoryMaterializer(reader)
+			input := " " + strings.ToLower(alias) + " "
+			if method == "GetCanonicalAtRevision" {
+				if got, err := store.GetCanonicalAtRevision(ctx, input, 2); !errors.Is(err, shared.ErrNotFound) {
+					t.Errorf("alias revision 2 returned %q, %v, want not found", got.Advisory.ID, err)
+				}
+			} else {
+				got, err := store.AdvisoryRevisionAt(ctx, input, time.Now().UTC().Add(time.Hour))
+				if err != nil || got.ID != id || got.Revision != 1 {
+					t.Errorf("alias at snapshot = %+v, %v, want %s revision 1", got, err, id)
+				}
+			}
+			if !retired {
+				t.Fatal("alias retirement did not commit")
+			}
+		})
 	}
 }
 
@@ -566,7 +616,7 @@ func TestAdvisoryDetailUsesOneSnapshot(t *testing.T) {
 	}
 
 	// Commit on another connection as soon as the reader has its first saved revision.
-	tracer := &afterAdvisoryRead{}
+	tracer := &afterAdvisoryRead{table: "advisory_revisions"}
 	config := pool.Config()
 	config.ConnConfig.Tracer = tracer
 	reader, err := pgxpool.NewWithConfig(ctx, config)
