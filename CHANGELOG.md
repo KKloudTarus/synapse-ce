@@ -9,6 +9,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI-triage evaluation scores evidence citations against a frozen rubric.** A golden
+  dataset case can carry `required_evidence` and `relevant_evidence`, the evidence IDs a reviewer fixes
+  before scoring. Each scored result gets a `citation` record that sorts every cited ID into invalid,
+  duplicate, relevant, or incidental, and marks the case complete when every required ID is cited. A
+  strict pass needs a valid verdict, every required fact, and no invalid, duplicate, or incidental
+  citation, so a missing response or an empty citation set never passes. The report-level `citations`
+  block keeps every rubric case in the denominator, reports a null rate when its denominator is zero,
+  and carries `rubric_sha256` over the case IDs, labels, and rubrics. Reply tokens that are not a
+  supplied evidence ID are kept only as counts, so rejected reply text never enters the report. Report
+  validation re-scores each record and checks a covered reply against its parsed critique: the kept IDs
+  must be distinct parsed IDs, and the kept and rejected tokens together must account for every parsed
+  ID. Every parsed ID must also be a supplied ID, and a critique may hold at most the 8 IDs the parser
+  accepts. A stored reply, padded or not, cannot be rewritten into credit its critique never gave. The
+  scores are measurements only: the gate policy and the promotion boundary do not read
+  them, and a dataset without a rubric produces the same report and `run_id` as before.
 - **JavaScript imports are matched to a version from `bun.lock`.** When a repository installs two versions of
   a package, the resolver takes the one an importer gets from its lockfile. It read `pnpm-lock.yaml`,
   `package-lock.json`, `npm-shrinkwrap.json` and a Yarn Berry `yarn.lock`, but not `bun.lock`, so in a Bun
@@ -20,8 +35,37 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   does not record the linker, and with the hoisted linker Node loads the outer copy. A `bun.lock` beside
   another lockfile is read only when the root `package.json` `packageManager` names Bun; otherwise the scan
   reports it as not interpretable, and a root that names Bun ignores the other lockfiles.
+- **Manual evidence capture is safe to retry (#2077).** `POST /api/v1/engagements/{id}/evidence` accepts an
+  optional `Idempotency-Key` header, scoped to the engagement and the submitter. A retry with the same key and
+  the same kind, filename, note and bytes returns the original evidence link with status 200 and
+  `Idempotency-Replayed: true`, keeps the first capture time, and adds no second chain link or
+  `evidence.captured` audit event. Reusing the key for different data returns 409 and stores nothing. The key
+  is reserved before any bytes are stored, with a row lease that borrows a database connection only to claim,
+  renew and release, so a reservation never holds a connection the capture itself needs. Success is reported
+  only after the audit event is recorded; a
+  concurrent request on the same key or a lost audit write returns 503 with `Retry-After`, and a retry with the
+  same key completes it. The console's capture form keeps one key while a failed capture is retried unchanged, and starts a new one when
+  the file, kind, note or engagement changes or the capture succeeds. Requests without the header still record
+  one observation each. The server strips only space and tab around the key; any other character outside
+  visible ASCII, such as a leading U+00A0, is a 400 before any bytes are stored. A replay answers only once
+  the stored artifact can be read: an object lost by the blob store, for example after a restart on
+  development storage, is restored from the retried bytes; a read or restore failure returns 503; an object
+  whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
+  (#2042).** Every binary used to ignore such a value and run on the default, with nothing in the log:
+  `SYNAPSE_FLEET_CERT_TTL=2d` is not Go duration syntax, so the API silently issued 720h certificates.
+  `synapse-api`, `synapse-worker`, `synapse-mcp`, `synapse-migrate`, the backfill and integrity tools
+  and `synapse-fptriage-eval` now exit 1 at startup, and `synapse-cli scan` and `sync-advisories` exit
+  2, with one error that names every malformed variable and the syntax it accepts. The error never
+  repeats the value. Unset, empty and blank values still mean the default, surrounding whitespace is
+  ignored, and range checks are unchanged. Settings an agent reads outside the shared configuration
+  loader, such as `SYNAPSE_CLUSTER_RESYNC` in `synapse-cluster-agent`, keep their old fallback. Upgrade
+  step: before deploying, check that every boolean,
+  duration and integer `SYNAPSE_*` variable parses; a deployment that started before with a typo now
+  refuses to start until the value is fixed or removed. See
+  [Configuration](docs/guide/configuration.md).
 - **BREAKING CHANGE: a failing staging worker refresh rolls back by itself, and `terraform apply` no
   longer starts it (#1816).** In an AWS drill a refresh to a template whose launch gate failed sat at 0
   percent for 16 minutes with auto rollback on. AWS fails such a refresh only after one hour, and the
@@ -43,45 +87,232 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **Warm retention keeps privilege and file events.** The sweep used to drop every other event even
-  in the two classes protected by `telemetry.MustNotShed`. The retained `telemetry_events` store now
-  moves `privilege` and `file` events to the warm tier at their original sample rates without recording
-  a new `sampled` loss. Earlier losses or sequence gaps can still leave a hunt window incomplete. Both
-  classes expire at the warm cutoff. The sweep keeps no record of their expired indexes, so a replay
-  can restore those events. (#2079)
+- **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
+  The worker verifies the sealed run against the original job, SBOM, inventory generation,
+  component details and license verdicts. It preserves finding statuses, assignees and newer
+  cached results. It queues a missed comparison if the original baseline is still eligible.
+  Older evidence remains readable. Start a new license scan if an interrupted job lacks its
+  inventory admission generation or the evidence cannot verify the original components and verdicts.
+  The recovery window starts at job admission. During that window, temporary errors reading
+  required inputs or confirming a successful scan's final write leave the job queued without
+  consuming an attempt. The worker can also requeue a late first delivery once without
+  consuming an attempt. Further read or write failures after the window closes count
+  toward the retry limit.
+  Once the worker holds the lease, missing or corrupt job records count toward the retry
+  limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
+  acknowledges the delivery together.
 
-- **Hunts in the retained telemetry store now flag down-sampled warm windows.** The shipped retro-hunt
-  API reads `endpoint_timeline`, and the transport writes to `telemetry_batch_events`. The retention
-  sweep applies only to `telemetry_events`. As `process` and `network` events move from hot to warm,
-  the sweep drops events with odd batch indexes. It used to leave the survivors at their original
-  sample rate, so a hunt could return half the events and still report `complete=true`.
-  Each survivor in these classes now records the 1-in-2 reduction in its sample rate (an
-  agent-sampled 1-in-10 event becomes 1-in-20, capped at the column's integer range), so the hunt reports
-  the window as sampled, gives the worst rate, and never calls it complete. Only the hot-to-warm move
-  doubles the rate, so a repeated sweep does not compound it. The sweep also records each thinned batch as
-  a `sampled` loss spanning the events it deleted, so a narrow hunt window that held only deleted events
-  reports `sampled=true` and `complete=false` instead of an empty complete result. Such a window reports a
-  rate of 2, a lower bound: the loss does not carry the agent's rate, so the dropped event of a 1-in-10
-  batch reads as 2 there and as 20 in a window that also holds a survivor. When a batch straddles
-  the hot cutoff, the sweep updates the same loss record. A per-tenant lock that ingest takes in shared
-  mode prevents overlapping sweeps and redeliveries from counting a dropped index twice. A warm
-  survivor still counts if it expires in the sweep that first thins the batch. If it expires earlier,
-  the sweep carries its count on the oldest remaining event or, when none remain, in a per-batch
-  record that a later, longer delivery can use. Sweep timing can change the totals. An event that
-  expires directly from the hot tier contributes to neither the kept nor the dropped count.
-  On redelivery, the store skips indexes it still records as dropped or expired and accepts new
-  events in a longer prefix of the batch.
-  Migration 0292 admits the `sampled` disposition in `telemetry_losses`, adds
-  `dropped_idx`, the batch indexes each sweep deleted, adds `telemetry_events.carried_kept`, the carried
-  survivor count, and adds `telemetry_expired_survivors` for per-batch counts and expired indexes.
-  The sweep prunes expiry records whose `recorded_at` is at or before the warm cutoff. Rolling back
-  the migration deletes the `sampled` rows, both columns and the table. The Postgres and in-memory
-  stores compute the same rates, including 1073741823, which doubles to 2147483646 in both (#2051).
+- **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
+  protected by `telemetry.MustNotShed` enter the warm tier, they keep their stored sample rate.
+  They still expire at the warm cutoff. The sweep records no new sampling loss for these classes.
+  An earlier loss can still make a query window incomplete. A carried count from an older writer
+  does not extend replay protection for these classes. Without an earlier `sampled` loss, replay can
+  restore expired events once the sweep prunes their expiry record. (#2079)
 
+- **The retained event store reports warm sampling in hunt results (#2051).** This applies to
+  `telemetry_events`. The shipped retro-hunt API reads `endpoint_timeline`, and the worker manages
+  `telemetry_batch_events` separately. For classes other than privilege and file, the sweep doubles
+  each survivor's sample rate once, capped at the integer limit. Both stores double 1073741823 to
+  2147483646. A 1-in-10 sample becomes 1-in-20.
+  A window containing only thinned events now reports `sampled=true`, `complete=false` and a minimum
+  rate of 2 because the batch's `sampled` loss records the dropped span without the agent's rate.
+  The loss counts each even index once, including direct expiry from hot. Replays skip thinned indexes.
+  The sweep protects expired indexes for one warm period after the latest expiry. It extends that
+  protection for non-exempt batches with a live event and a count awaiting the first sampled loss,
+  whether an event or the expiry record holds the count. On pruning, a sampled loss retains the highest
+  expired index so a longer prefix can still add new events.
+  Ingest rejects asset changes while an event, sampled loss or expiry record identifies the batch.
+  If assets disagree or a live index appears in the list of dropped or expired indexes, the sweep
+  leaves that batch intact for reconciliation and processes the others. Postgres serializes ingest per
+  batch. Ingest and store queries share a tenant lock that sweeps take exclusively. Ingest and sweeps
+  require `READ COMMITTED`. Drain retained-store writers and sweepers before enabling the new sweep
+  and before rolling back binaries. Older binaries lack replay checks.
+  Migration 0292 adds the `sampled` disposition, `dropped_idx` and `expired_through` to `telemetry_losses`,
+  `telemetry_events.carried_kept` and the `telemetry_expired_survivors` table. It leaves older warm rates
+  unchanged and creates no historical losses. Rollback removes the sampled losses, three columns and
+  expiry table.
+
+- **`GET /api/v1/capabilities` no longer presents a switched-on subsystem as ready (#2014).** The
+  catalog reported configuration only, so with `SYNAPSE_SANDBOX_ENABLED=true` and judgments on, `dast`
+  answered `enabled: true` while the API had logged `DAST execution workflows DISABLED` and served none
+  of its routes. Every entry now carries `readiness`: `state` (`available`, `unavailable` or
+  `unknown`), `source`, a fixed one-line `reason`, and `observed_at` with `observed_age_seconds` when an
+  observation exists. `dast` reports `unavailable` when its routes were not wired, and `js_reachability`
+  when startup skipped it because judgments are off. `sandbox`, `dast` and
+  `cspm` report `unknown` when their work runs on `synapse-worker`, and `agent`, `ai_triage` and `taint`
+  report `unknown` because this server records no model-provider or helper readiness. `available`
+  means this API process wired the subsystem. The console gates navigation on `unavailable`, and its new
+  `capabilityActionable` helper offers an action only for `available`. Readiness outside the published
+  contract (an unsupported pairing, a missing `reason`, a partial date, a calendar date that does not
+  exist such as 2026-02-29, a fractional age, a blank or multiline `reason`) reads as `unknown`. The
+  notification channel Test button on the Alerting page and on the Messaging card of the
+  Integrations page uses the action check, so it is disabled while `notifications` readiness is not
+  `available`, or when a reported catalog does not list `notifications`; the channel list stays open.
+  A server without the field keeps the old behaviour.
+
+- **Accepted raw telemetry now expires (#2052).** The agent ingest path stores every accepted event in
+  `telemetry_batch_events`, and nothing ever deleted those rows, so the table grew for the life of the
+  deployment. The worker now deletes events older than `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default
+  `720h`, `0` turns it off) every 15 minutes, 1,000 events per step and at most one minute per tenant per
+  run. Each deleting step commits its `telemetry.batch_retention` audit obligation with the deletion, so a
+  failed audit write or a worker stop never loses the counts; the next run delivers it. Each committed batch
+  gets its own obligation, keyed by the rows it deleted as well as its start and end positions, so an exact
+  replay that deletes other events records them separately and the audit counts equal the events deleted,
+  even when a retained row ends both steps. The setting is read like every typed setting:
+  surrounding whitespace is trimmed and a blank value keeps `720h`. A value that is not a Go duration, such
+  as `365d`, stops the worker at startup instead of falling back to `720h`. An event
+  that a detection provenance transition references is never deleted; the delete statement carries that
+  guard, and reference resolution takes a shared lock against it. The guard reads the tenant's
+  referencing transitions once per step instead of once per examined event, and 0290 no longer builds a
+  GIN index on `telemetry_refs`, which RLS kept it from using. Retention counts from the server's receipt time (migration 0290 adds `received_at`), not
+  from the time the agent reports. Events stored before the upgrade count from the upgrade. The store
+  footprint counts this table and `telemetry_events` once each. The one-minute tenant budget covers the
+  tenant's audit deliveries as well as its steps, so a blocked audit sink delays only that tenant; a step
+  the budget cuts off is reported as an unknown outcome and its intent, if it committed, stays pending.
+
+- **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
+  static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
+  per-file or whole-report finding budget, the source budget or the walk limit), the gate evaluated its
+  conditions and rating graded security over a partial finding set. A Go file whose 60 weak-hash calls filled
+  the per-file share hid a hardcoded AWS key id below them: the gate passed `new_critical <= 0` and rating
+  graded security C, while the same key alone fails the gate and grades E. Both commands now say the analysis
+  was capped. **Behaviour change:** a gate condition the missed findings could still flip (a passed `<=`, for
+  example) no longer passes. The gate exits `3` with no verdict, renders and decorates as failed, and names the
+  open conditions. A failure the missed findings cannot undo still exits `1`, and conditions static analysis
+  cannot raise keep their verdict. Under a cap, `rating` prints the security grade as `<grade> or worse`, adds
+  `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
+  on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
+  passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
+  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
+  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
+  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+
+- **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
+  scan result only for a scan run in the same session, so an operator returning to an engagement
+  could not see that the last active phase stopped incomplete, or why. It now reads the newest
+  server-sealed DAST record from the engagement's evidence ledger on entry and shows its phase,
+  complete or incomplete state, bounded reason and counts. Records that arrived in an imported
+  bundle are not shown as this instance's outcome. An active record that omits its proof list or a
+  count, or stores one as null, reads as unreadable with its evidence id and an unknown status, the
+  same verdict the report gives, instead of a complete card or a zero. A proof list holding anything
+  other than proofs with a check id and a hash reads as unreadable, and an empty list reads as zero
+  proofs. A count above the largest safe integer, such as `1e20`, reads as unreadable too. The
+  history shows a record only when the server reports the chain with an explicit `intact: true`;
+  a missing, null or non-boolean verdict reads as unverified, and the Evidence tab shows it as not
+  verified rather than intact or tampered. The DAST card withholds the record with a neutral "not
+  verified" message and the stated reason, so a missing verdict is never described as a failed
+  check. The panel needs only view access, does not depend on whether a new scan can be started,
+  and starts no work. A chain that fails verification, an unreadable record, an empty history and
+  a failed read each show their own state, and a pending read from the previous engagement is
+  discarded on switch.
+
+- **A pnpm project owns its direct dependencies (#1965).** The pnpm reader used importer declarations
+  only for scope, so a scanned application had no project links: the frontend lockfile at 8182c72e
+  produced 908 package pairs and zero of its 46 declared external dependencies as direct. The reader
+  now links the project, named by the `package.json` beside the lock, to each external package its
+  own `.` importer declares, resolved through aliases and peer contexts, with development and optional
+  markers kept. Other workspace importers, local links and declarations without a collected package
+  add no project link. An unnamed project keeps the previous rootless graph. A pnpm 7 package ID with
+  a peer suffix, such as `/plugin/1.0.0_react@18.2.0`, now reads as `plugin@1.0.0` instead of a
+  package named `plugin/1.0.0_react`. A plain pnpm 7 direct dependency in a peer context, such as
+  `plugin: 1.0.0_react@18.2.0`, now resolves to that package row instead of being dropped; with no
+  matching row it still adds no link. A lock without importers also needs that peer-qualified row:
+  the base `plugin@1.0.0` row alone no longer stands in for it. This applies only to such pnpm 7
+  peer values; a pnpm 8 or 9 peer group (`bytes: 3.1.2(supports-color@8.1.1)`) still links to its
+  base row. The owned producer is now `ownsbom/0.21.0`, so an SBOM cached
+  under 0.20.0 without these links is regenerated.
+- **An approval blocked by a response halt answers 409 instead of 500 (#1919).** After the kill switch
+  latched a tenant's response dispatch, approving a pending response action cancelled it with no
+  execution attempt but answered HTTP 500, so the operator could not tell a halt from a server fault.
+  The apply, decide and revert routes now answer 409 with code `conflict` that names the halt, only
+  after the cancellation is stored. A storage failure while recording it, or a stored state other than
+  cancelled, still answers 500. A reversal blocked the same way, on the revert route or approved
+  through decide, journals no rollback attempt and leaves the action's state unchanged. The halt
+  refusal only shows that the blocked request started nothing, so the server reads the attempt journal
+  before saying more: when an overlapping request already journaled an attempt for the same action or
+  reversal, the 409 names that attempt's state, and neither the attempt nor the stored action is
+  rewritten. The response console keeps the server's explanation on screen and reloads the
+  action into its stored state. A 409 from Apply reloads the actions ledger too, so a cancelled
+  record shows up even when the page had no outstanding row and was not polling. After a decision, a reversal or a conflict, the row offers no control
+  until a read that started after the change completes; a pending or failed read keeps it inactive.
+
+- **A judgment acceptance commits with its audit obligation (#1911).** Accepting an ungated
+  judgment changed its state and then wrote a plain audit entry. If that write failed, the judgment
+  stayed confirmed with no audit record and nothing left to retry it. The state change and an
+  immutable pending audit entry, keyed by the committed version, now commit in one transaction in
+  the Postgres and in-memory stores. The governance reconciler delivers a pending acceptance exactly
+  once through the idempotent audit log, and a retry by the same reviewer completes delivery
+  without a second transition. A different reviewer gets a conflict. The pending entry and the
+  delivered `judgment.accepted` event carry `evidence_id`, the sealed acceptance link of the
+  attempt that committed, so a seal from a rolled-back attempt is never named. No migration: acceptances
+  reuse the judgment transition outbox from migration 0087 under the `judgment.accepted` action.
+  Promotion recovery scope discovery now reads the tenant list and releases its connection before
+  opening per-tenant transactions, so recovery reaches pending acceptances with a one-connection
+  Postgres pool instead of stalling.
+- **Reports show the stored outcome of each DAST phase (#2012).** A sealed active phase that stopped
+  at its request budget, wall clock or a refused request kept `incomplete` and its reason in
+  evidence, but no report format printed them. PDF, HTML and DOCX reports now list each recorded
+  phase with its evidence id, state, reason and request counts. An undecodable record reads as
+  `unreadable`, never as complete. Reports without DAST records are unchanged.
+
+- **Go build metadata resolves dependency coverage on its own (#1977).** An image holding only a
+  Go executable reported `dependency_resolution` partial with "Only 29 of 29 components have pinned
+  versions; some dependencies are unresolved", and failed `--require-complete`. Adding one unrelated
+  installed Debian package made the same Go modules complete, citing only `os-package-db`. The build
+  metadata embedded in a Go executable lists every linked module at its exact version, so it is now
+  the resolving source for those modules (`go-build-metadata` in `completeness.lockfiles`) with or
+  without OS packages. Because it records no requirement edges, the result notes that dependency
+  paths for those modules are not reported. It vouches only for the modules it lists: a pinned
+  component of another ecosystem still needs a lockfile, also when the image has installed OS
+  packages, and a missing OS package inventory still
+  fails the gate. When every version is pinned but no source records how application components
+  were resolved, the warning now says that instead of calling the versions unresolved.
+
+- **Go reachability results say whether a path starts in a program or in an exported library symbol.** The
+  owned Go call-graph builder treats every exported first-party symbol as a root, so a library's public surface
+  is never reported unreachable. That also made a symbol reached only by an export nothing calls look the same
+  as one the program runs, and a path to a called symbol could start at the export instead of at `main`. Each
+  root now carries a kind: `program_main`, `program_init` (an initializer of package `main`), `package_init`,
+  `route_handler` or `exported_api`. A reachability result keeps its existing path and verdict, adds the kind
+  of root that path starts at, and adds an executable path when `main` or a program initializer reaches the
+  symbol. A route handler is executable when the function that registers it is. A module without package
+  `main`, whose roots are all classified, reports its executable view as unavailable. A call graph with no
+  known executable root and any root left without a usable kind (a builder that records no kinds, such as
+  govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
+  unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
+
+- **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
+  The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
+  embedded copy of a third-party utility, tied the package to an unrelated namespace and made it look
+  reachable whenever source used that namespace. A namespace now counts only when a public top-level
+  type, or a public or protected nested type whose whole enclosing chain is visible, declares it. An
+  assembly that references or defines `System.Runtime.CompilerServices.InternalsVisibleToAttribute`
+  by exact name keeps its nonpublic namespaces, because the scanned project may be a friend assembly. Missing or inconsistent nesting metadata makes the reading
+  incomplete, so the package is never concluded unreachable from it.
+- **OSV fix suggestions honor `limit` events (#2037).** When the OSV source checked a fixed-version
+  candidate, it rebuilt the advisory ranges without their `limit` events. A range capped by a limit
+  then read as open, so a real fix at or past the cap counted as still affected and was rejected, and
+  the finding lost its remediation version. The candidate check now keeps the cap. Detection is
+  unchanged, and a limit is never offered as a fix.
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
   matcher uses to cap a range. A capped range therefore matched every version at or beyond its limit.
   Merge now trims and keeps `limit` events, so the capped range stays capped in the stored advisory.
+
+- **A response halt reports durable dispatch apart from pending verification (#1918).** A halt that stored
+  the response dispatch fence and cancelled every pending action still answered 500 with `halted: false`
+  when an earlier command awaited independent verification, and the body said nothing about the response
+  layer. The body now carries `response_halt`: `dispatch_halt` (`confirmed`, `absent` or `unknown`), the
+  commands awaiting verification, and outright failures. The aggregate `halted` flag and status code are
+  unchanged. `GET /api/v1/blueteam/response/halt` reads the stored state back after a restart, and a read
+  that fails answers 503 with `unknown` rather than claiming a halt or its absence. The Response
+  operations page shows the stored halt and the pending commands. A newer read that leaves the halt
+  state incomplete keeps the last confirmed generation on screen and marks it as no longer current. A
+  failed read that started before the newest returned read is ignored, whichever settles first. An
+  unresolved command from before the halt that the halt did not touch is listed in `response_halt` and the
+  readback but leaves the aggregate as it was, so a halt with only such a command still answers 200. A
+  halt journal write that fails keeps its record uncertain in both places: an interrupted dispatch is
+  listed as pending, and an issued attempt reports `verification_known: false`.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
@@ -137,7 +368,44 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Those rows add the OWASP tag only; their PCI DSS and ISO 27001 tags are unchanged. The memberships
   are checked against the OWASP/Top10 repository at a pinned revision, exposed as
   `compliance.OWASPReference`.
+- **Rule OWASP Top 10 2021 tags follow the published CWE lists (#2040).** 206 of
+  3384 catalog rules carried an OWASP 2021 category that the "List of Mapped CWEs"
+  on the OWASP pages contradicts for the rule's CWE, for example SSRF rules under
+  A01 instead of A10, log-injection taint rules under A03 instead of A09, and
+  hard-coded private keys (CWE-321) under A07 instead of A02. The rule API, rule
+  search and SARIF `properties.tags` exposed the wrong category. The metadata
+  audit also copied any rule's explicit tag onto every untagged rule with the same
+  CWE, so one wrong tag spread across the catalog. The audit now fills untagged
+  rules from the published lists (OWASP/Top10 revision `3a31f353`, pinned in
+  `rulecatalog/testdata`) and falls back to the reviewed table only for CWEs OWASP
+  does not list. A catalog-wide test fails when a tagged rule with a listed CWE
+  disagrees with the published categories. Rule IDs and severities are unchanged.
+  Tags on CWEs that OWASP does not list stay as review decisions.
 
+- **`synapse-mcp` reads the configured engagement under its recorded owner (#1938).** With PostgreSQL
+  configured, the server bound no tenant to a tool call, so every row-level-security read failed and
+  `list_findings` and `list_evidence` returned an error instead of the stored records. At startup the server
+  now looks up the tenant recorded on `SYNAPSE_MCP_ENGAGEMENT_ID` and binds it to every tool call; an
+  engagement no tenant owns stops startup. A read the store cannot complete returns a fixed "temporarily
+  unavailable" tool error with no driver, host or SQL detail, and an engagement with no records still returns
+  a successful empty list. A proposal whose commit status is uncertain returns a fixed "outcome is unknown"
+  error instead of retry advice, so a client does not record it twice. This includes a proposal saved before
+  its audit delivery failed, even when that failure wraps a conflict or validation error. Startup refuses a pool with fewer than
+  two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
+  still only reads and proposes.
+
+- **Queued agent detections keep the identity of the telemetry they came from (#1914).** The agent's
+  detection queue stored a detection without any reference to the raw observations behind it, so a
+  queued detection could not be traced to its source events. Two distinct observations with identical
+  content at the same instant also produced the same queue id and collapsed into one record. The
+  durable sensor now hands the detection engine the id and digest of the telemetry record each event was
+  persisted as, and the queue record keeps that source beside every evidence event across restarts and
+  retries. An event the telemetry spool refused is recorded as `telemetry_not_durable` instead of naming
+  a source. Records queued by earlier releases still ship unchanged and are classified as `legacy`. The
+  transported detection and its content hash do not change. A source entry is either an event id with
+  the 64-character lowercase hex SHA-256 digest of that record, or a gap reason with no id or digest. A
+  queued record with any entry outside those shapes, a source list of the wrong JSON type, or one event
+  id bound to two digests is classified `inconsistent` and still ships with its detection.
 - **BREAKING CHANGE: the forward upgrade wrapper grants the halt writer (#1816).**
   `deploy/operations/recovery/forward-upgrade.sh` ran `synapse-migrate` without
   `SYNAPSE_DB_HALT_WRITER_DSN`. Since #1807 the migrator grants the halt-writer role only when it
@@ -249,6 +517,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
+  tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no
+  tenant predicate. The HTTP routes checked the engagement first, but any other caller of the store,
+  in any tenant or none, could read another tenant's run history. Migration 0289 adds `tenant_id`,
+  backfills it from the owning engagement, fills and checks it by trigger on every write, and adds a
+  composite `(tenant_id, engagement_id)` key to `engagements`. The store now reads and writes inside
+  the caller's tenant, answers a foreign run as not found, refuses an unbound read, and refuses a run
+  id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
+  security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
+  bound tenant.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

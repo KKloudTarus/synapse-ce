@@ -21,6 +21,11 @@ ALTER TABLE telemetry_losses
     CHECK (disposition IN ('truncated', 'dropped', 'sampled'));
 ALTER TABLE telemetry_losses ADD COLUMN IF NOT EXISTS dropped_idx integer[] NOT NULL DEFAULT '{}';
 
+-- Each admitted batch is a prefix. When temporary expiry records are pruned, a sampled loss remembers
+-- the highest expired index to prevent double counting while allowing a longer prefix. Existing losses
+-- and pre-upgrade warm events provide no historical index information, so nothing is backfilled.
+ALTER TABLE telemetry_losses ADD COLUMN IF NOT EXISTS expired_through integer NOT NULL DEFAULT -1;
+
 -- carried_kept counts warm survivors of a batch that expired before the batch had a Sampled loss. The
 -- sweep moves the count onto the batch's oldest remaining row, and the batch's first loss adds it to its
 -- kept count, so the totals do not depend on whether a survivor expires before or after the sweep that
@@ -32,12 +37,13 @@ ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS carried_kept integer NOT N
 -- row of the batch expired before its first Sampled loss. A later delivery can extend the accepted prefix
 -- of the batch, and the sweep that drops one of the new events then records the first loss with this
 -- count. expired_idx lists the indexes that expired, so ingest refuses a redelivered copy of an expired
--- event the way it refuses a thinned one. The sweep deletes a row one warm period after it last wrote it
--- (recorded_at), so the table holds at most one row per batch expired within the last warm period. A new
--- table is invisible to binaries that predate this change.
+-- event the way it refuses a thinned one. asset_id binds the count to the original asset even when no
+-- event remains. Guards age out after one warm period unless a live batch still needs its carry or
+-- requires reconciliation. Drain older writers and sweepers before enabling the new retention path.
 CREATE TABLE IF NOT EXISTS telemetry_expired_survivors (
     tenant_id    TEXT NOT NULL REFERENCES tenants(id),
     host_id      TEXT NOT NULL,
+    asset_id     TEXT NOT NULL,
     class        TEXT NOT NULL,
     seq          BIGINT NOT NULL,
     carried_kept INT NOT NULL DEFAULT 0 CHECK (carried_kept >= 0),
@@ -60,6 +66,7 @@ DELETE FROM telemetry_losses WHERE disposition = 'sampled';
 ALTER TABLE telemetry_losses FORCE ROW LEVEL SECURITY;
 DROP TABLE IF EXISTS telemetry_expired_survivors;
 ALTER TABLE telemetry_events DROP COLUMN IF EXISTS carried_kept;
+ALTER TABLE telemetry_losses DROP COLUMN IF EXISTS expired_through;
 ALTER TABLE telemetry_losses DROP COLUMN IF EXISTS dropped_idx;
 ALTER TABLE telemetry_losses DROP CONSTRAINT IF EXISTS telemetry_losses_disposition_check;
 ALTER TABLE telemetry_losses

@@ -900,6 +900,47 @@ The distinction is intentional: an API with a stale schema stays running but rep
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`
 have no equivalent HTTP readiness endpoint, so they refuse startup until migrations are ready.
 
+### Raw telemetry retention (0290)
+
+Rehearse the upgrade on a restored copy. If the index build on `telemetry_batch_events`
+could exceed the two-minute deadline shared by all migrations and grants, stage it
+before rollout. Keep retention workers stopped and run only one migration or build
+at a time. Use the migration owner and the Up statements in
+`migrations/0290_telemetry_batch_retention.sql`.
+
+1. Run the `ALTER TABLE` with a bounded lock timeout. It briefly needs an exclusive
+   table lock. Existing events start aging when `received_at` is added. Older writers
+   can keep inserting with the server default.
+2. Run `CREATE INDEX CONCURRENTLY` in autocommit with enough time for the scan and
+   waits for old transactions. Check the index before and after any retry.
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid = to_regclass('telemetry_batch_events_retention_idx');
+```
+
+Require `indisvalid = true` and a definition matching the migration. Stop on a
+conflicting definition because `IF NOT EXISTS` checks only the name. Migration
+`0290` runs outside a transaction, so a timeout can leave a partial upgrade.
+Once the build has stopped, repeat it if the index is missing. For an invalid
+index left by that build, run the migration's `DO` block to drop it under a
+brief exclusive table lock, then rebuild and recheck.
+
+Run or retry `synapse-migrate` normally. It reuses the valid index and installs
+`telemetry_reference_retention_lock` on `detection_provenance_transitions`.
+Verify that `0290` is applied and the trigger is enabled (`pg_trigger.tgenabled = 'O'`),
+then roll out new writers. The trigger coordinates both old and new reference
+writers with expiry through a per-tenant lock. Start retention last, after
+checking the [retention window](fleet-blue-team.md#where-delivered-telemetry-is-stored).
+A long staging period can make existing events eligible immediately.
+
+Before rolling back binaries, stop retention and leave the schema in place.
+Set `SYNAPSE_TELEMETRY_BATCH_RETENTION=0` on any `control` or `all` workers
+that support expiry before restarting them. A rollback cannot restore deleted
+events. Recover them from a [pre-deletion backup](backup-restore-upgrade.md)
+on an isolated target.
+
 ## Metrics and access logging
 
 `SYNAPSE_METRICS_ENABLED` (default `false`) exposes Prometheus metrics, HTTP RED

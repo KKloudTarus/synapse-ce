@@ -30,6 +30,11 @@ func NewAssessmentSnapshotRepository(pool *pgxpool.Pool) *AssessmentSnapshotRepo
 
 var _ ports.AssessmentSnapshotRepository = (*AssessmentSnapshotRepository)(nil)
 
+// The finalization audit records the locked member's parent in the same transaction.
+func (repository *AssessmentSnapshotRepository) CreateMemberSnapshotCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64, _ shared.ID) (*assessmentsnapshot.Snapshot, bool, error) {
+	return repository.CreateFinalizedCAS(ctx, snapshot, expectedDefaultVersion)
+}
+
 func (repository *AssessmentSnapshotRepository) CreateFinalizedCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64) (*assessmentsnapshot.Snapshot, bool, error) {
 	if snapshot == nil {
 		return nil, false, fmt.Errorf("%w: assessment snapshot is required", shared.ErrValidation)
@@ -240,6 +245,71 @@ func (repository *AssessmentSnapshotRepository) GetByRequestKey(ctx context.Cont
 		return err
 	})
 	return snapshot, err
+}
+
+func (repository *AssessmentSnapshotRepository) GetDefaultBeforeSnapshot(ctx context.Context, tenantID, assessmentID, snapshotID shared.ID) (shared.ID, error) {
+	tenantID = shared.TenantOrDefault(tenantID)
+	var id string
+	err := WithTenant(ctx, repository.pool, tenantID.String(), func(tx pgx.Tx) error {
+		// Finalization holds the cycle lock through audit append and commit. The
+		// timestamp locates each audit in the tenant/time index, never orders it.
+		// Global-chain rows have an empty tenant column but bind it in metadata.
+		var complete bool
+		err := tx.QueryRow(ctx, `WITH finalized AS NOT MATERIALIZED (
+			SELECT s.id, s.assessment_id, s.cycle_id, s.snapshot_number, event.event_id, event.parent_id
+			FROM assessment_snapshots s
+			CROSS JOIN LATERAL (
+				SELECT CASE WHEN count(*)=1 THEN max(a.id) END AS event_id,
+					max(a.metadata->>'predecessor_assessment_id') AS parent_id
+				FROM audit_log a
+				WHERE a.tenant_id IN ($1, '') AND a.created_at=s.finalized_at
+				  AND a.action='assessment_snapshot.finalized' AND a.target=s.id AND a.hash IS NOT NULL
+				  AND a.metadata->>'tenant_id'=s.tenant_id AND a.metadata->>'cycle_id'=s.cycle_id
+				  AND a.metadata->>'assessment_id'=s.assessment_id AND a.metadata->>'content_hash'=s.content_hash
+			) event
+			WHERE s.tenant_id=$1 AND s.default_version>0
+		)
+		SELECT current.event_id IS NOT NULL AND (current.parent_id IS NOT NULL OR member.relationship_version=1)
+			AND (prior.id IS NULL OR prior.event_id IS NOT NULL), COALESCE(prior.id,'')
+		FROM finalized current
+		JOIN assessment_cycle_members member ON member.tenant_id=$1 AND member.cycle_id=current.cycle_id AND member.assessment_id=current.assessment_id
+		LEFT JOIN LATERAL (
+			SELECT p.id, p.event_id FROM finalized p
+			WHERE p.assessment_id=COALESCE(current.parent_id,$2) AND p.cycle_id=current.cycle_id
+			  AND (p.event_id IS NULL OR p.event_id<current.event_id)
+			ORDER BY p.snapshot_number DESC LIMIT 1
+		) prior ON true
+		WHERE current.id=$3`, tenantID.String(), assessmentID.String(), snapshotID.String()).Scan(&complete, &id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load historical default assessment snapshot: %w", err)
+		}
+		if !complete {
+			return fmt.Errorf("%w: missing or ambiguous snapshot finalization order", shared.ErrConflict)
+		}
+		return nil
+	})
+	return shared.ID(id), err
+}
+
+func (repository *AssessmentSnapshotRepository) GetPredecessorSnapshotID(ctx context.Context, tenantID, assessmentID shared.ID, beforeNumber int, defaultVersion int64) (shared.ID, error) {
+	tenantID = shared.TenantOrDefault(tenantID)
+	var id string
+	err := WithTenant(ctx, repository.pool, tenantID.String(), func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT id FROM assessment_snapshots
+			WHERE tenant_id=$1 AND assessment_id=$2 AND snapshot_number<$3 AND default_version=$4 AND default_version>0
+			ORDER BY snapshot_number DESC LIMIT 1`, tenantID.String(), assessmentID.String(), beforeNumber, defaultVersion).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load predecessor assessment snapshot: %w", err)
+		}
+		return nil
+	})
+	return shared.ID(id), err
 }
 
 func (repository *AssessmentSnapshotRepository) GetDefault(ctx context.Context, tenantID, assessmentID shared.ID) (*assessmentsnapshot.Snapshot, ports.AssessmentSnapshotDefault, error) {

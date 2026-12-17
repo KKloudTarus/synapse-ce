@@ -19,11 +19,32 @@ type ScanJobStore struct {
 	byID   map[string]ports.ScanJob
 	owners map[string]shared.ID // job id -> immutable admission tenant
 	latest map[shared.ID]string // engagement -> latest job id
+	// pending holds each open tenant transaction's uncommitted writes. Only that
+	// transaction reads them. Every other context reads the committed maps above,
+	// as it would read committed PostgreSQL rows.
+	pending map[*tenantTransaction]*scanJobWrites
+	// locks names the transaction holding an uncommitted write to a job.
+	// PostgreSQL keeps that row locked until commit or rollback. The memory store
+	// rejects a conflicting write from any other context with ErrConflict.
+	locks map[string]*tenantTransaction
+}
+
+// scanJobWrites is one transaction's private view of the rows it has written.
+type scanJobWrites struct {
+	jobs   map[string]ports.ScanJob
+	owners map[string]shared.ID
+	latest map[shared.ID]string
 }
 
 // NewScanJobStore returns an empty in-memory scan-job store.
 func NewScanJobStore() *ScanJobStore {
-	return &ScanJobStore{byID: map[string]ports.ScanJob{}, owners: map[string]shared.ID{}, latest: map[shared.ID]string{}}
+	return &ScanJobStore{
+		byID:    map[string]ports.ScanJob{},
+		owners:  map[string]shared.ID{},
+		latest:  map[shared.ID]string{},
+		pending: map[*tenantTransaction]*scanJobWrites{},
+		locks:   map[string]*tenantTransaction{},
+	}
 }
 
 var _ ports.ScanJobStore = (*ScanJobStore)(nil)
@@ -40,16 +61,14 @@ func (s *ScanJobStore) CreateRunning(ctx context.Context, j ports.ScanJob) error
 	j.NotificationSnapshot = notification.ScanSummary{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, current := range s.byID {
-		// CI imports are already complete in the pipeline. Their short-lived running
-		// state must not reserve the engagement's asynchronous scan slot.
-		if j.Kind != "ci-import" && current.Kind != "ci-import" && current.EngagementID == j.EngagementID && current.Status == ports.ScanRunning {
-			return shared.ErrConflict
-		}
+	transaction := scanJobTransaction(ctx)
+	if s.lockedByAnother(transaction, j.ID) {
+		return shared.ErrConflict
 	}
-	s.byID[j.ID] = cloneScanJobSource(j)
-	s.owners[j.ID] = scanJobOwnerTenant(ctx, j)
-	s.latest[shared.ID(j.EngagementID)] = j.ID
+	if j.Kind != "ci-import" && s.runningSlotTaken(transaction, j.EngagementID) {
+		return shared.ErrConflict
+	}
+	s.put(ctx, transaction, cloneScanJobSource(j), scanJobOwnerTenant(ctx, j), true)
 	return nil
 }
 
@@ -63,8 +82,12 @@ func (s *ScanJobStore) Save(ctx context.Context, j ports.ScanJob) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	transaction := scanJobTransaction(ctx)
+	if s.lockedByAnother(transaction, j.ID) {
+		return shared.ErrConflict
+	}
 	frozenTerminal := false
-	stored, existed := s.byID[j.ID]
+	stored, existed := s.lookup(transaction, j.ID)
 	if existed {
 		// A first terminal snapshot has to belong to the engagement admitted at
 		// CreateRunning. Preserve ordinary status-only corrections, but reject a
@@ -96,14 +119,208 @@ func (s *ScanJobStore) Save(ctx context.Context, j ports.ScanJob) error {
 		if err := validateMemoryScanSnapshotAdmission(j); err != nil {
 			return err
 		}
-		j = withMemoryScanBaseline(s.byID, j)
+		j = withMemoryScanBaseline(s.jobsFor(transaction), j)
 	}
-	if !existed {
-		s.owners[j.ID] = scanJobOwnerTenant(ctx, j)
-		s.latest[shared.ID(j.EngagementID)] = j.ID
-	}
-	s.byID[j.ID] = cloneScanJobSource(j)
+	s.put(ctx, transaction, cloneScanJobSource(j), scanJobOwnerTenant(ctx, j), !existed)
 	return nil
+}
+
+// scanJobTransaction returns the tenant transaction a context writes in, or nil.
+func scanJobTransaction(ctx context.Context) *tenantTransaction {
+	transaction, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	return transaction
+}
+
+// lookup returns a job as the transaction sees it: its own uncommitted write
+// first, then the committed row. The caller holds s.mu.
+func (s *ScanJobStore) lookup(transaction *tenantTransaction, id string) (ports.ScanJob, bool) {
+	if writes := s.pending[transaction]; writes != nil {
+		if job, ok := writes.jobs[id]; ok {
+			return job, true
+		}
+	}
+	job, ok := s.byID[id]
+	return job, ok
+}
+
+// latestID returns the engagement's latest job id as the transaction sees it.
+// The transaction's own admission is latest only when the committed latest did
+// not start after it, so a newer job committed by another context stays latest.
+// The caller holds s.mu.
+func (s *ScanJobStore) latestID(transaction *tenantTransaction, engagement shared.ID) (string, bool) {
+	if writes := s.pending[transaction]; writes != nil {
+		if id, ok := writes.latest[engagement]; ok && s.supersedesCommittedLatest(engagement, writes.jobs[id]) {
+			return id, true
+		}
+	}
+	id, ok := s.latest[engagement]
+	return id, ok
+}
+
+// supersedesCommittedLatest reports whether an admitted job may replace the
+// engagement's committed latest pointer. The PostgreSQL latest-job queries order
+// by started_at descending, so a job loses only to a committed latest that
+// started strictly after it. On equal start times the later admission wins, as
+// before. The caller holds s.mu.
+func (s *ScanJobStore) supersedesCommittedLatest(engagement shared.ID, job ports.ScanJob) bool {
+	id, ok := s.latest[engagement]
+	if !ok || id == job.ID {
+		return true
+	}
+	current, ok := s.byID[id]
+	if !ok {
+		return true
+	}
+	return !current.StartedAt.After(job.StartedAt)
+}
+
+// ownerOf returns a job's admission tenant as the transaction sees it. The
+// caller holds s.mu.
+func (s *ScanJobStore) ownerOf(transaction *tenantTransaction, id string) shared.ID {
+	if writes := s.pending[transaction]; writes != nil {
+		if owner, ok := writes.owners[id]; ok {
+			return owner
+		}
+	}
+	return s.owners[id]
+}
+
+// jobsFor returns every job as the transaction sees it. With no pending write
+// it returns the committed map itself, which callers only read. The caller
+// holds s.mu.
+func (s *ScanJobStore) jobsFor(transaction *tenantTransaction) map[string]ports.ScanJob {
+	writes := s.pending[transaction]
+	if writes == nil || len(writes.jobs) == 0 {
+		return s.byID
+	}
+	merged := make(map[string]ports.ScanJob, len(s.byID)+len(writes.jobs))
+	for id, job := range s.byID {
+		merged[id] = job
+	}
+	for id, job := range writes.jobs {
+		merged[id] = job
+	}
+	return merged
+}
+
+// lockedByAnother reports whether a transaction other than the caller's holds
+// an uncommitted write to the job. A context outside any transaction never
+// holds one. The caller holds s.mu.
+func (s *ScanJobStore) lockedByAnother(transaction *tenantTransaction, id string) bool {
+	holder, ok := s.locks[id]
+	return ok && holder != transaction
+}
+
+// runningSlotTaken reports whether the engagement already has a running job.
+// The caller's own view decides first. A running row committed by others stays
+// taken until a move out of running commits, and another transaction's pending
+// admission takes the slot too, as the PostgreSQL unique index would until that
+// transaction ends. The caller holds s.mu.
+func (s *ScanJobStore) runningSlotTaken(transaction *tenantTransaction, engagement string) bool {
+	occupies := func(job ports.ScanJob) bool {
+		return job.Kind != "ci-import" && job.EngagementID == engagement && job.Status == ports.ScanRunning
+	}
+	for _, job := range s.jobsFor(transaction) {
+		if occupies(job) {
+			return true
+		}
+	}
+	for holder, writes := range s.pending {
+		if holder == transaction {
+			continue
+		}
+		for id, job := range writes.jobs {
+			if occupies(job) {
+				return true
+			}
+			// Another transaction moving a running row out of running has not
+			// committed, so that row still holds the slot for everyone else.
+			if committed, ok := s.byID[id]; ok && occupies(committed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// put stores a write. Inside a tenant transaction the write stays private to
+// that transaction and locks the job until commit or rollback. Outside one it
+// is final at once. admitted marks a newly-seen job, which records its owner
+// and becomes the engagement's latest. The caller holds s.mu.
+func (s *ScanJobStore) put(ctx context.Context, transaction *tenantTransaction, job ports.ScanJob, owner shared.ID, admitted bool) {
+	engagement := shared.ID(job.EngagementID)
+	if transaction == nil {
+		s.byID[job.ID] = job
+		if admitted {
+			s.owners[job.ID] = owner
+			if s.supersedesCommittedLatest(engagement, job) {
+				s.latest[engagement] = job.ID
+			}
+		}
+		return
+	}
+	writes := s.pending[transaction]
+	if writes == nil {
+		writes = &scanJobWrites{jobs: map[string]ports.ScanJob{}, owners: map[string]shared.ID{}, latest: map[shared.ID]string{}}
+		s.pending[transaction] = writes
+		registerTenantCommit(ctx, func() { s.commit(transaction) })
+		registerTenantRollback(ctx, func() { s.discard(transaction) })
+	}
+	writes.jobs[job.ID] = job
+	if admitted {
+		writes.owners[job.ID] = owner
+		// Among this transaction's own admissions, keep the one that started last.
+		if pendingID, ok := writes.latest[engagement]; !ok || !writes.jobs[pendingID].StartedAt.After(job.StartedAt) {
+			writes.latest[engagement] = job.ID
+		}
+	}
+	s.locks[job.ID] = transaction
+}
+
+// commit publishes a transaction's writes to every context and releases its
+// locks. It runs after the transaction's work has returned and unlocked s.mu.
+func (s *ScanJobStore) commit(transaction *tenantTransaction) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	writes := s.pending[transaction]
+	delete(s.pending, transaction)
+	if writes == nil {
+		return
+	}
+	for id, job := range writes.jobs {
+		s.byID[id] = job
+		if s.locks[id] == transaction {
+			delete(s.locks, id)
+		}
+	}
+	for id, owner := range writes.owners {
+		s.owners[id] = owner
+	}
+	// A pending admission replaces the committed pointer only when no job that
+	// started after it was committed meanwhile.
+	for engagement, id := range writes.latest {
+		if s.supersedesCommittedLatest(engagement, writes.jobs[id]) {
+			s.latest[engagement] = id
+		}
+	}
+}
+
+// discard drops a rolled-back transaction's writes and releases its locks. The
+// committed rows were never touched, so a write another context made and saw
+// succeed stays in place.
+func (s *ScanJobStore) discard(transaction *tenantTransaction) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	writes := s.pending[transaction]
+	delete(s.pending, transaction)
+	if writes == nil {
+		return
+	}
+	for id := range writes.jobs {
+		if s.locks[id] == transaction {
+			delete(s.locks, id)
+		}
+	}
 }
 
 // validateMemoryScanSnapshotAdmission makes the in-memory adapter enforce the
@@ -157,13 +374,14 @@ func withMemoryScanBaseline(jobs map[string]ports.ScanJob, current ports.ScanJob
 // ListStaleRunning returns jobs still 'running' that started before olderThan (≤ limit),
 // oldest first. Owners are frozen at admission because the in-memory store has
 // no engagement table to join during global daemon recovery.
-func (s *ScanJobStore) ListStaleRunning(_ context.Context, olderThan time.Time, limit int) ([]ports.StaleScanJob, error) {
+func (s *ScanJobStore) ListStaleRunning(ctx context.Context, olderThan time.Time, limit int) ([]ports.StaleScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	transaction := scanJobTransaction(ctx)
 	out := []ports.StaleScanJob{}
-	for _, j := range s.byID {
+	for _, j := range s.jobsFor(transaction) {
 		if j.Status == ports.ScanRunning && j.StartedAt.Before(olderThan) {
-			out = append(out, ports.StaleScanJob{TenantID: s.owners[j.ID], Job: cloneScanJobSource(j)})
+			out = append(out, ports.StaleScanJob{TenantID: s.ownerOf(transaction, j.ID), Job: cloneScanJobSource(j)})
 		}
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Job.StartedAt.Before(out[k].Job.StartedAt) })
@@ -184,10 +402,10 @@ func scanJobOwnerTenant(ctx context.Context, job ports.ScanJob) shared.ID {
 }
 
 // GetJob returns a job by its own id, or ErrNotFound.
-func (s *ScanJobStore) GetJob(_ context.Context, id string) (ports.ScanJob, error) {
+func (s *ScanJobStore) GetJob(ctx context.Context, id string) (ports.ScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	j, ok := s.byID[id]
+	j, ok := s.lookup(scanJobTransaction(ctx), id)
 	if !ok {
 		return ports.ScanJob{}, fmt.Errorf("scan job %s: %w", id, shared.ErrNotFound)
 	}
@@ -195,44 +413,49 @@ func (s *ScanJobStore) GetJob(_ context.Context, id string) (ports.ScanJob, erro
 }
 
 // LatestForEngagement returns the engagement's most recent job, or ErrNotFound.
-func (s *ScanJobStore) LatestForEngagement(_ context.Context, engagementID shared.ID) (ports.ScanJob, error) {
+func (s *ScanJobStore) LatestForEngagement(ctx context.Context, engagementID shared.ID) (ports.ScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	id, ok := s.latest[engagementID]
+	transaction := scanJobTransaction(ctx)
+	id, ok := s.latestID(transaction, engagementID)
 	if !ok {
 		return ports.ScanJob{}, fmt.Errorf("scan job for %s: %w", engagementID, shared.ErrNotFound)
 	}
-	return cloneScanJobSource(s.byID[id]), nil
+	job, _ := s.lookup(transaction, id)
+	return cloneScanJobSource(job), nil
 }
 
-func (s *ScanJobStore) LatestForEngagements(_ context.Context, engagementIDs []shared.ID) (map[shared.ID]ports.ScanJob, error) {
+func (s *ScanJobStore) LatestForEngagements(ctx context.Context, engagementIDs []shared.ID) (map[shared.ID]ports.ScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	transaction := scanJobTransaction(ctx)
 	out := map[shared.ID]ports.ScanJob{}
 	for _, engagementID := range engagementIDs {
-		if id, ok := s.latest[engagementID]; ok {
-			out[engagementID] = cloneScanJobSource(s.byID[id])
+		if id, ok := s.latestID(transaction, engagementID); ok {
+			job, _ := s.lookup(transaction, id)
+			out[engagementID] = cloneScanJobSource(job)
 		}
 	}
 	return out, nil
 }
 
-func (s *ScanJobStore) LatestProjectAnalysisForEngagement(_ context.Context, engagementID shared.ID) (ports.ScanJob, error) {
+func (s *ScanJobStore) LatestProjectAnalysisForEngagement(ctx context.Context, engagementID shared.ID) (ports.ScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	job, found := latestProjectAnalysisJob(s.byID, engagementID)
+	job, found := latestProjectAnalysisJob(s.jobsFor(scanJobTransaction(ctx)), engagementID)
 	if !found {
 		return ports.ScanJob{}, fmt.Errorf("project analysis scan job: %w", shared.ErrNotFound)
 	}
 	return cloneScanJobSource(job), nil
 }
 
-func (s *ScanJobStore) LatestProjectAnalysisForEngagements(_ context.Context, engagementIDs []shared.ID) (map[shared.ID]ports.ScanJob, error) {
+func (s *ScanJobStore) LatestProjectAnalysisForEngagements(ctx context.Context, engagementIDs []shared.ID) (map[shared.ID]ports.ScanJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	jobs := s.jobsFor(scanJobTransaction(ctx))
 	out := make(map[shared.ID]ports.ScanJob, len(engagementIDs))
 	for _, engagementID := range engagementIDs {
-		if job, found := latestProjectAnalysisJob(s.byID, engagementID); found {
+		if job, found := latestProjectAnalysisJob(jobs, engagementID); found {
 			out[engagementID] = cloneScanJobSource(job)
 		}
 	}

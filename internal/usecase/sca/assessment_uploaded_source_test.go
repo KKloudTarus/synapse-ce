@@ -18,11 +18,16 @@ import (
 
 type uploadedCycleReader struct {
 	ports.AssessmentCycleRepository
+	assessmentID shared.ID
+	err          error
 }
 
-func (uploadedCycleReader) GetCycleByAssessment(_ context.Context, tenantID, assessmentID shared.ID) (*cycledom.AssessmentCycle, error) {
-	if tenantID != "tenant" || assessmentID != "retest" {
+func (r uploadedCycleReader) GetCycleByAssessment(_ context.Context, tenantID, assessmentID shared.ID) (*cycledom.AssessmentCycle, error) {
+	if tenantID != "tenant" || assessmentID != r.assessmentID {
 		return nil, shared.ErrNotFound
+	}
+	if r.err != nil {
+		return nil, r.err
 	}
 	return &cycledom.AssessmentCycle{ID: "cycle", TenantID: tenantID, RootAssessmentID: "root"}, nil
 }
@@ -56,8 +61,8 @@ func TestUploadedRetestNamespaceUsesImmutableRootSnapshotNotNewRevision(t *testi
 	}
 	original := lane
 	baseline := &snapshotdom.Snapshot{CycleID: "cycle", Provenance: snapshotdom.ProvenanceNative, Dimensions: []snapshotdom.Dimension{{Target: snapshotdom.Target{Kind: scanrun.TargetRepository, SchemaVersion: 1, Canonical: "managed-repository://sha256/" + strings.Repeat("e", 64)}, IncludedScope: []string{"repo:" + rootTarget}}}}
-	service := &Service{assessmentCycles: uploadedCycleReader{}, assessmentSnapshots: uploadedSnapshotReader{snapshot: baseline}}
-	if err := service.bindUploadedAssessmentSource(context.Background(), item, request, &lane); err != nil {
+	service := &Service{assessmentCycles: uploadedCycleReader{assessmentID: item.ID}, assessmentSnapshots: uploadedSnapshotReader{snapshot: baseline}}
+	if err := service.bindUploadedAssessmentSource(context.Background(), item, request, result, &lane); err != nil {
 		t.Fatal(err)
 	}
 	if lane.Target.TargetIdentityCanonical != baseline.Dimensions[0].Target.Canonical || lane.Target.EvaluatedRevision != original.Target.EvaluatedRevision || lane.Target.EvaluatedRevision != strings.Repeat("d", 64) || lane.IncludedScope[0] != "repo:"+rootTarget {
@@ -67,12 +72,18 @@ func TestUploadedRetestNamespaceUsesImmutableRootSnapshotNotNewRevision(t *testi
 	unrelated := original
 	unrelated.IncludedScope = []string{"repo:" + newTarget}
 	baseline.Dimensions[0].IncludedScope = []string{"repo:https://example.com/unrelated.git"}
-	if err := service.bindUploadedAssessmentSource(context.Background(), item, request, &unrelated); err != nil || unrelated.Target.TargetIdentityCanonical != original.Target.TargetIdentityCanonical {
+	if err := service.bindUploadedAssessmentSource(context.Background(), item, request, result, &unrelated); err != nil || unrelated.Target.TargetIdentityCanonical != original.Target.TargetIdentityCanonical {
 		t.Fatalf("unrelated target remapped: %+v err=%v", unrelated.Target, err)
 	}
-	service.assessmentSnapshots = uploadedSnapshotReader{err: errors.New("unavailable")}
-	if err := service.bindUploadedAssessmentSource(context.Background(), item, request, &lane); err == nil {
-		t.Fatal("source lookup failure ignored")
+	unavailable := errors.New("unavailable")
+	service.assessmentSnapshots = uploadedSnapshotReader{err: unavailable}
+	ctx, _ := ports.WithQueueClaim(t.Context(), "queue-job", 1)
+	if err := service.bindUploadedAssessmentSource(ctx, item, request, result, &lane); !errors.Is(err, unavailable) || errors.Is(err, ports.ErrRetryable) {
+		t.Fatalf("ordinary upload lookup failure = %v", err)
+	}
+	result.licenseFactsSHA256 = strings.Repeat("f", 64)
+	if err := service.bindUploadedAssessmentSource(t.Context(), item, request, result, &lane); !errors.Is(err, unavailable) || errors.Is(err, ports.ErrRetryable) {
+		t.Fatalf("inline license lookup failure = %v", err)
 	}
 }
 
@@ -187,5 +198,80 @@ func TestAssessmentFreshOutcomePlanRejectsOmission(t *testing.T) {
 	result := &ScanResult{ExecutionMode: ScanModeFull, EngineOutcomes: actual, plannedEngines: planned}
 	if _, err := assessmentFreshEngineOutcomes(result); err == nil {
 		t.Fatal("fresh result missing a server-planned engine was accepted")
+	}
+}
+
+func TestImportedLicenseUploadedSourceReads(t *testing.T) {
+	temporary := errors.New("source lookup unavailable")
+	for _, tc := range []struct {
+		name             string
+		cycle            error
+		snapshot         error
+		replay           bool
+		deadlineAttempts int
+		want             ports.ScanStatus
+	}{
+		{name: "cycle before seal", cycle: temporary, want: ports.ScanRunning},
+		{name: "default before seal", snapshot: temporary, want: ports.ScanRunning},
+		{name: "late first claim", cycle: temporary, deadlineAttempts: 1, want: ports.ScanRunning},
+		{name: "cycle on replay", cycle: temporary, replay: true, want: ports.ScanRunning},
+		{name: "default on replay", snapshot: temporary, replay: true, want: ports.ScanRunning},
+		{name: "missing cycle", cycle: shared.ErrNotFound, want: ports.ScanSucceeded},
+		{name: "missing default", snapshot: shared.ErrNotFound, want: ports.ScanSucceeded},
+		{name: "denied cycle", cycle: shared.ErrForbidden, want: ports.ScanFailed},
+		{name: "invalid default", snapshot: shared.ErrValidation, replay: true, want: ports.ScanFailed},
+		{name: "cycle deadline with retry left", cycle: temporary, replay: true, deadlineAttempts: 2, want: ports.ScanRunning},
+		{name: "default deadline with retry left", snapshot: temporary, replay: true, deadlineAttempts: 2, want: ports.ScanRunning},
+		{name: "cycle deadline at attempt limit", cycle: temporary, replay: true, deadlineAttempts: 1, want: ports.ScanRunning},
+		{name: "default deadline at attempt limit", snapshot: temporary, replay: true, deadlineAttempts: 1, want: ports.ScanRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportedLicenseFixture(t)
+			target := sourcepackage.TargetPrefix + strings.Repeat("a", 64)
+			data := strings.Replace(string(importedLicenseCatalog), "catalog", target, 1)
+			if _, err := f.svc.ImportSBOMFile(f.ctx, "operator", f.eng.TenantID, f.eng.ID, "sample.cdx.json", []byte(data)); err != nil {
+				t.Fatal(err)
+			}
+			baseline := f.scanEvidenceLinks()
+			f.maxAttempts = 1
+			job := f.start(t)
+			cycle := uploadedCycleReader{assessmentID: f.eng.ID}
+			missing := uploadedSnapshotReader{err: shared.ErrNotFound}
+			if tc.replay {
+				f.svc.SetAssessmentCycleMembership(cycle, missing)
+				f.deliver(t, job.ID, delivery{interrupt: true})
+				f.sealedRun(t, job.ID)
+			}
+			if tc.deadlineAttempts > 0 {
+				f.maxAttempts = tc.deadlineAttempts
+				f.svc.clock = fakeClock{t: f.svc.licenseRecoveryDeadline(job.StartedAt)}
+			}
+			f.svc.SetAssessmentCycleMembership(uploadedCycleReader{assessmentID: f.eng.ID, err: tc.cycle}, uploadedSnapshotReader{err: tc.snapshot})
+			got := f.deliver(t, job.ID, delivery{})
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil || got.Status != tc.want || f.scanEvidenceLinks() != baseline+1 {
+				t.Fatalf("source read: job=%s (%q), want %s, queue=%+v, evidence=%d, err=%v", got.Status, got.Error, tc.want, stats, f.scanEvidenceLinks(), err)
+			}
+			if tc.replay && tc.deadlineAttempts == 1 {
+				if stats.Failed != 1 || stats.Queued != 0 || stats.Done != 0 {
+					t.Fatalf("expired source read did not spend the last attempt: %+v", stats)
+				}
+				return
+			}
+			if tc.want != ports.ScanRunning {
+				if stats.Done != 1 || stats.Queued != 0 {
+					t.Fatalf("terminal delivery: queue=%+v", stats)
+				}
+				return
+			}
+			if stats.Queued != 1 || stats.Failed != 0 || stats.Done != 0 {
+				t.Fatalf("temporary failure spent the last attempt: queue=%+v", stats)
+			}
+			f.svc.SetAssessmentCycleMembership(cycle, missing)
+			if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded || f.scanEvidenceLinks() != baseline+1 {
+				t.Fatalf("source recovery: job=%s (%q), evidence=%d", done.Status, done.Error, f.scanEvidenceLinks())
+			}
+			f.sealedRun(t, job.ID)
+		})
 	}
 }

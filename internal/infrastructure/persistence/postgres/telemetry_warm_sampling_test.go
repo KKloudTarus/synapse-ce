@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -9,6 +11,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/telemetry"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/telemetryschema"
+	telemetryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/telemetry"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -185,6 +189,7 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 		bg := context.Background()
 		_, _ = pool.Exec(bg, `DELETE FROM telemetry_events WHERE tenant_id = $1`, tenant.String())
 		_, _ = pool.Exec(bg, `DELETE FROM telemetry_losses WHERE tenant_id = $1`, tenant.String())
+		_, _ = pool.Exec(bg, `DELETE FROM telemetry_expired_survivors WHERE tenant_id = $1`, tenant.String())
 		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id = $1`, tenant.String())
 	})
 
@@ -234,6 +239,27 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 			t.Errorf("%s: losses = %+v, want one sampled loss %d/%d/%d", label, res.Losses, observed, kept, dropped)
 		}
 	}
+
+	// A historical writer kept both indexes 0 and 1 warm. Expiring them before the
+	// first drop must count the same survivors as expiring them alongside it.
+	seedLegacy := func(host shared.ID) {
+		t.Helper()
+		b := batchAt(host, now.Add(-121*time.Minute), 4)
+		b.Events[1].At = b.Events[0].At
+		b.Events[2].At, b.Events[3].At = now.Add(-time.Hour), now.Add(-time.Hour)
+		ingest(b)
+		if _, err := pool.Exec(ctx, `UPDATE telemetry_events SET tier='warm'
+			WHERE tenant_id=$1 AND host_id=$2 AND idx<2`, tenant.String(), host.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLegacy("host-early")
+	sweep(now.Add(-time.Minute))
+	wantLoss("legacy survivors expired", "host-early", 2, 0, 0, 0)
+	seedLegacy("host-together")
+	sweep(now)
+	wantLoss("expiry with first drop", "host-together", 1, 4, 3, 1)
+	wantLoss("expiry before first drop", "host-early", 1, 4, 3, 1)
 
 	// A batch straddling hotCut: event 0 sits exactly on the cutoff of the first sweep, and each later
 	// event enters one second later.
@@ -285,6 +311,69 @@ func TestTelemetryWarmDownsampleCountsEachEventOnce(t *testing.T) {
 		t.Fatalf("sweep after the longer prefix downsampled %d rows, want 1", rep.WarmDownsampled)
 	}
 	wantLoss("sweep after the longer prefix", "host-prefix", 2, 4, 2, 2)
+
+	// A longer prefix cannot change the asset, even after only the sampled loss remains.
+	assetBatch := batchAt("host-asset", prefixAt, 4)
+	prefix := assetBatch
+	prefix.Events = assetBatch.Events[:2]
+	ingest(prefix)
+	changed := assetBatch
+	changed.AssetID = "asset-2"
+	if err := repo.Ingest(tctx, changed); !errors.Is(err, shared.ErrConflict) {
+		t.Errorf("asset change with stored events = %v, want conflict", err)
+	}
+	wantLoss("rejected asset change", prefix.HostID, 2, 0, 0, 0)
+
+	// A delayed sweep can have an earlier cutoff than the sweep that promoted index 0.
+	late := batchAt("host-delayed", now.Add(-time.Hour), 2)
+	late.Events[1].At = now.Add(-105 * time.Minute)
+	first := late
+	first.Events = late.Events[:1]
+	ingest(first)
+	sweep(now)
+	ingest(late)
+	sweep(now.Add(-30 * time.Minute))
+	wantLoss("delayed sweep", late.HostID, 1, 2, 1, 1)
+
+	// An odd index can expire directly without contributing to any survivor count.
+	odd := batchAt("host-odd", now.Add(-time.Hour), 2)
+	odd.Events[1].At = now.Add(-2 * time.Hour)
+	ingest(odd)
+	sweep(now)
+	ingest(odd)
+	wantLoss("replay of expired odd index", odd.HostID, 1, 0, 0, 0)
+
+	// The second expiry arrives out of order. Its older timestamp must not shorten replay protection.
+	delayed := batchAt("host-expiry", now.Add(-2*time.Hour), 2)
+	delayed.Events[1].At = now.Add(-150 * time.Minute)
+	first = delayed
+	first.Events = delayed.Events[:1]
+	ingest(first)
+	sweep(now)
+	ingest(delayed)
+	sweep(now.Add(-30 * time.Minute))
+	sweep(now.Add(90 * time.Minute))
+	ingest(delayed)
+	wantLoss("replay after delayed expiry", delayed.HostID, 0, 0, 0, 0)
+	sweep(now.Add(2 * time.Hour))
+	ingest(delayed)
+	wantLoss("unsampled batch after pruning", delayed.HostID, 2, 0, 0, 0)
+
+	if err := repo.Ingest(tctx, changed); !errors.Is(err, shared.ErrConflict) {
+		t.Errorf("asset change with only a sampled loss = %v, want conflict", err)
+	}
+	wantLoss("asset after expiry", prefix.HostID, 0, 2, 1, 1)
+	ingest(assetBatch)
+	wantLoss("same asset after expiry", prefix.HostID, 2, 2, 1, 1)
+
+	// The sampled four-event prefix expired at +90m. Pruning still permits indexes 4 and 5.
+	sweep(now.Add(210 * time.Minute))
+	ingest(whole)
+	wantLoss("sampled prefix after pruning", whole.HostID, 0, 4, 2, 2)
+	extended := batchAt(whole.HostID, prefixAt, 6)
+	copy(extended.Events, whole.Events)
+	ingest(extended)
+	wantLoss("longer prefix after pruning", whole.HostID, 2, 4, 2, 2)
 }
 
 // TestTelemetryWarmDownsampleSerializesConcurrentWriters runs the two interleavings that overcounted with
@@ -459,6 +548,163 @@ func TestTelemetryWarmDownsampleSerializesConcurrentWriters(t *testing.T) {
 	wantLoss("overlapping sweeps after later sweeps", "host-overlap", 1, 2, 1, 1)
 }
 
+func TestTelemetryWarmDownsampleExpiryRetainsAsset(t *testing.T) {
+	f, ctx := newTelemetryRetentionFixture(t)
+	repo := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	batch := ports.TelemetryBatch{
+		TenantID: rls817TenantA, AgentID: "agent", AssetID: "asset-a", HostID: "host",
+		Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
+		Events: []detection.Event{{At: at, Host: "host", Class: detection.ClassProcess},
+			{At: at.Add(61 * time.Minute), Host: "host", Class: detection.ClassProcess}},
+	}
+	prefix := batch
+	prefix.Events = batch.Events[:1]
+	if err := repo.Ingest(ctx, prefix); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := repo.RetentionSweep(ctx, at.Add(2*time.Hour)); err != nil || rep.Expired != 1 {
+		t.Fatalf("expire prefix: %+v, %v", rep, err)
+	}
+	for _, wrong := range []ports.TelemetryBatch{prefix, batch} {
+		wrong.AssetID = "asset-b"
+		if err := repo.Ingest(ctx, wrong); !errors.Is(err, shared.ErrConflict) {
+			t.Errorf("different asset with %d events = %v, want conflict", len(wrong.Events), err)
+		}
+	}
+	if err := repo.Ingest(ctx, batch); err != nil {
+		t.Fatalf("extend original asset: %v", err)
+	}
+	if _, err := repo.RetentionSweep(ctx, at.Add(121*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Query(ctx, ports.HuntQuery{AssetID: batch.AssetID})
+	if err != nil || len(got.Events) != 0 || len(got.Losses) != 1 || got.Losses[0].ObservedCount != 2 ||
+		got.Losses[0].KeptCount != 1 || got.Losses[0].DroppedCount != 1 {
+		t.Fatalf("loss for original asset = %+v, %v", got, err)
+	}
+}
+
+func TestTelemetryWarmDownsamplePreservesAmbiguousBatches(t *testing.T) {
+	f, ctx := newTelemetryRetentionFixture(t)
+	repo := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	// A prior writer could append B's longer prefix to A's batch, or restore an index
+	// that a newer sweep had already thinned. Neither permits a trustworthy second count.
+	insert := func(seq, idx int, asset string) {
+		t.Helper()
+		if _, err := f.owner.Exec(ctx, `INSERT INTO telemetry_events
+			(tenant_id, host_id, asset_id, agent_id, class, seq, idx, event, observed_at)
+			VALUES ($1, 'host', $2, 'agent', 'process', $3, $4, '{}', $5)`,
+			rls817TenantA.String(), asset, seq, idx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, 0, "a")
+	insert(1, 1, "a")
+	insert(1, 2, "b")
+	insert(1, 3, "b")
+	insert(2, 0, "a")
+	insert(2, 1, "a")
+	sweep := func(offset time.Duration, dropped, expired int64) {
+		t.Helper()
+		got, err := repo.RetentionSweep(ctx, at.Add(offset))
+		if err != nil || got.WarmDownsampled != dropped || got.Expired != expired {
+			t.Fatalf("sweep at %s: %+v, %v, want %d dropped and %d expired", offset, got, err, dropped, expired)
+		}
+	}
+	sweep(time.Hour, 1, 0)
+	insert(2, 1, "a")
+	insert(3, 0, "a")
+	insert(3, 1, "a")
+	sweep(time.Hour, 1, 0)
+	sweep(2*time.Hour, 0, 1)
+
+	var mixed, restored int
+	if err := f.owner.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE seq=1 AND tier='hot' AND sample_rate=1),
+		count(*) FILTER (WHERE seq=2)
+		FROM telemetry_events WHERE tenant_id=$1`, rls817TenantA.String()).Scan(&mixed, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if mixed != 4 || restored != 2 {
+		t.Errorf("remaining mixed rows=%d restored rows=%d, want 4 and 2", mixed, restored)
+	}
+	got, err := repo.Query(ctx, ports.HuntQuery{HostID: "host"})
+	if err != nil || len(got.Losses) != 2 {
+		t.Fatalf("losses after legacy replay = %+v, %v", got.Losses, err)
+	}
+	for _, loss := range got.Losses {
+		if loss.Sequence == 1 || loss.ObservedCount != 2 || loss.KeptCount != 1 || loss.DroppedCount != 1 {
+			t.Errorf("ambiguous or double-counted loss = %+v", loss)
+		}
+	}
+}
+
+func TestTelemetryWarmDownsampleRejectsConcurrentAssetChange(t *testing.T) {
+	for _, budget := range []int{2, 3} {
+		t.Run(fmt.Sprintf("budget_%d", budget), func(t *testing.T) {
+			testTelemetryConcurrentAssetChange(t, budget)
+		})
+	}
+}
+
+func testTelemetryConcurrentAssetChange(t *testing.T, budget int) {
+	t.Helper()
+	f, ctx := newTelemetryRetentionFixture(t)
+	repo := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	first := ports.TelemetryBatch{
+		TenantID: rls817TenantA, AgentID: "agent", AssetID: "asset-a", HostID: "host",
+		Class: detection.ClassProcess, Sequence: 2, SampleRate: 1,
+		Events: []detection.Event{{At: at, Host: "host", Class: detection.ClassProcess}},
+	}
+	second := first
+	second.AssetID = "asset-b"
+	second.SchemaVersion = telemetryschema.Current
+	second.Events = append(second.Events,
+		detection.Event{At: at.Add(time.Second), Host: "host", Class: detection.ClassProcess},
+		detection.Event{At: at.Add(2 * time.Second), Host: "host", Class: detection.ClassProcess})
+
+	audit := NewAuditLog(f.runtime)
+	svc, err := telemetryuc.NewService(repo, audit, aupTestClock{now: at}, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stale last sequence also suggests a gap. Neither audit belongs to a rejected delivery.
+	done := make(chan error, 1)
+	err = NewTenantTransactionRunner(f.runtime).Run(ctx, first.TenantID, func(txCtx context.Context) error {
+		if err := repo.Ingest(txCtx, first); err != nil {
+			return err
+		}
+		tx, _, err := contextTenantTx(txCtx, first.TenantID)
+		if err != nil {
+			return err
+		}
+		go func() {
+			report, err := svc.Ingest(ctx, second)
+			if report.Accepted != 0 {
+				t.Errorf("conflicting delivery claimed %d accepted events", report.Accepted)
+			}
+			done <- err
+		}()
+		waitForTelemetryBlock(t, ctx, f, int(tx.Conn().PgConn().PID()), done)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("concurrent asset change = %v, want conflict", err)
+	}
+	if got, err := repo.Query(ctx, ports.HuntQuery{HostID: first.HostID}); err != nil || len(got.Events) != 1 || len(got.Losses) != 0 {
+		t.Fatalf("telemetry after conflicting delivery = %+v, %v", got, err)
+	}
+	if entries, err := audit.List(ctx, 2); err != nil || len(entries) != 0 {
+		t.Fatalf("audit after conflicting delivery: %+v, %v", entries, err)
+	}
+}
+
 // TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence pins the Postgres tier to the memory twin: with 1h hot
 // and 2h warm retention, a two-event batch at t and t+1s ends with the same Sampled loss whether the sweeps
 // run at t+1h and t+2h, or also at t+1h+1s. Event 0 turns warm at t+1h and expires at t+2h; in the first
@@ -497,6 +743,8 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 		// first ingest holds only event 0.
 		replay bool
 	}{
+		{"direct expiry and first loss", time.Second, []time.Duration{120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 0, true},
+		{"direct expiry before a longer prefix", 61 * time.Minute, []time.Duration{120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1, false},
 		{"promotion and expiry sweeps", time.Second, []time.Duration{time.Hour, 2 * time.Hour}, 0, 0, false},
 		{"with an intermediate sweep", time.Second, []time.Duration{time.Hour, time.Hour + time.Second, 2 * time.Hour}, 0, 0, false},
 		// The survivor turns warm at t+90m. Its neighbour at t+61m turns warm, and is dropped, at t+121m.
@@ -513,6 +761,11 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 		// The survivor expires at t+120m and event 1 holds its count. The replayed event 0 is refused, so
 		// only event 1 is stored.
 		{"full batch replayed after the survivor expires", 61 * time.Minute, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 1, true},
+		{"replay after sampling then expiry", time.Second, []time.Duration{90 * time.Minute, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 0, true},
+		{"longer prefix while the expiry record carries a survivor", 181 * time.Minute, []time.Duration{120 * time.Minute, 240 * time.Minute, 241 * time.Minute}, 240 * time.Minute, 1, false},
+		{"replay while a later event carries an expired survivor", 181 * time.Minute, []time.Duration{120 * time.Minute, 240 * time.Minute, 241 * time.Minute}, 241 * time.Minute, 1, true},
+		{"replay after pruning expired indexes", time.Second, []time.Duration{90 * time.Minute, 120 * time.Minute, 240 * time.Minute, 241 * time.Minute}, 241 * time.Minute, 0, true},
+		{"replay after sampling and expiry in one sweep", time.Second, []time.Duration{time.Hour, 120 * time.Minute, 121 * time.Minute}, 121 * time.Minute, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dropped := t0.Add(tc.second)
@@ -549,7 +802,7 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 						t.Fatalf("ingest the full batch: %v", err)
 					}
 					stored, err := repo.Query(tctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess,
-						Since: t0.Add(-time.Hour), Until: t0.Add(3 * time.Hour)})
+						Since: t0.Add(-time.Hour), Until: t0.Add(4 * time.Hour)})
 					if err != nil {
 						t.Fatalf("query after the full batch: %v", err)
 					}
@@ -562,7 +815,7 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 				}
 			}
 			res, err := repo.Query(tctx, ports.HuntQuery{HostID: host, Class: detection.ClassProcess,
-				Since: t0.Add(-time.Hour), Until: t0.Add(3 * time.Hour)})
+				Since: t0.Add(-time.Hour), Until: t0.Add(4 * time.Hour)})
 			if err != nil {
 				t.Fatalf("query: %v", err)
 			}
@@ -572,12 +825,239 @@ func TestTelemetryWarmDownsampleTotalsIgnoreSweepCadence(t *testing.T) {
 			if len(res.Losses) != 1 {
 				t.Fatalf("losses = %+v, want one sampled loss", res.Losses)
 			}
+			if last, err := repo.LastSequence(tctx, host, batch.Class); err != nil || last != batch.Sequence {
+				t.Errorf("remembered sampled sequence = %d, %v, want %d", last, err, batch.Sequence)
+			}
 			l := res.Losses[0]
 			if l.Disposition != telemetry.Sampled || l.ObservedCount != 2 || l.KeptCount != 1 || l.DroppedCount != 1 {
 				t.Errorf("loss = %+v, want sampled 2/1/1", l)
 			}
 			if !l.FromAt.Equal(dropped) || !l.ToAt.Equal(dropped) {
 				t.Errorf("loss span = %s..%s, want the dropped event at %s", l.FromAt, l.ToAt, dropped)
+			}
+		})
+	}
+}
+
+func TestTelemetryUnsignedSequenceHistory(t *testing.T) {
+	const high uint64 = 1 << 63
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	f, ctx := newTelemetryRetentionFixture(t)
+	tenant := rls817TenantA
+	store := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+	svc, err := telemetryuc.NewService(store, NewAuditLog(f.runtime), aupTestClock{now: at}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := ports.TelemetryBatch{
+		TenantID: tenant, HostID: "host", AgentID: "agent", AssetID: "asset",
+		Class: detection.ClassProcess, SchemaVersion: telemetryschema.Current, Sequence: high, SampleRate: 1,
+		Events: []detection.Event{{Host: "host", Class: detection.ClassProcess, At: at}, {Host: "host", Class: detection.ClassProcess, At: at}},
+	}
+	checkLast := func(want uint64) {
+		t.Helper()
+		if got, err := store.LastSequence(ctx, batch.HostID, batch.Class); err != nil || got != want {
+			t.Errorf("last sequence = %d, %v, want %d", got, err, want)
+		}
+	}
+	if err := store.Ingest(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	checkLast(high)
+	batch.Sequence++
+	if report, err := svc.Ingest(ctx, batch); err != nil || report.Gap != nil {
+		t.Errorf("consecutive delivery above signed maximum: gap=%+v, err=%v", report.Gap, err)
+	}
+
+	// A lower positive sequence stays live as the upper half moves through both retention guards.
+	batch.Events = batch.Events[:1]
+	batch.Sequence = high + 2
+	if err := store.Ingest(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.Sequence = high - 1
+	batch.Events[0].At = at.Add(4 * time.Hour)
+	if err := store.Ingest(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	checkLast(high + 2)
+	for _, d := range []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour} {
+		if _, err := store.RetentionSweep(ctx, at.Add(d)); err != nil {
+			t.Fatal(err)
+		}
+		if d == 4*time.Hour {
+			checkLast(high + 1) // Only sampled losses remember these high sequences after pruning.
+		} else {
+			checkLast(high + 2)
+		}
+	}
+}
+
+func TestTelemetryUnsignedLossRetry(t *testing.T) {
+	f, ctx := newTelemetryRetentionFixture(t)
+	store := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	loss := ports.TelemetryLoss{HostID: "host", AssetID: "asset", Class: detection.ClassProcess, Sequence: ^uint64(0),
+		Disposition: telemetry.Truncated, ObservedCount: 3, KeptCount: 2, DroppedCount: 1, Reason: "ingest budget exceeded", FromAt: at, ToAt: at}
+	for range 2 {
+		if err := store.RecordLoss(ctx, loss); err != nil {
+			t.Fatalf("identical loss: %v", err)
+		}
+	}
+	loss.Reason = "different"
+	if err := store.RecordLoss(ctx, loss); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("changed immutable loss: %v, want conflict", err)
+	}
+	if last, err := store.LastSequence(ctx, loss.HostID, loss.Class); err != nil || last != 0 {
+		t.Fatalf("standalone loss advanced the last sequence to %d, %v", last, err)
+	}
+}
+
+func TestTelemetryRetentionDurationOrder(t *testing.T) {
+	f, ctx := newTelemetryRetentionFixture(t)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	tenant := rls817TenantA.String()
+	if _, err := f.owner.Exec(ctx, `INSERT INTO telemetry_events
+		(tenant_id, host_id, asset_id, agent_id, class, seq, idx, event, observed_at) VALUES
+		($1,'mixed','a','agent','process',1,0,'{}',$2), ($1,'mixed','b','agent','process',1,1,'{}',$3)`,
+		tenant, now.Add(-90*time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+	audit := NewAuditLog(f.runtime)
+	for _, limits := range []struct{ hot, warm time.Duration }{
+		{2 * time.Hour, time.Hour}, {0, 0}, {0, time.Hour}, {time.Hour, 0},
+		{-time.Hour, time.Hour}, {-2 * time.Hour, -time.Hour}, {-1 << 63, time.Hour}, {-1 << 63, -1 << 63},
+		{time.Nanosecond, time.Hour}, {time.Microsecond - 1, time.Microsecond - 1},
+	} {
+		store := NewTelemetryRepository(f.runtime, limits.hot, limits.warm)
+		svc, err := telemetryuc.NewService(store, audit, aupTestClock{now: now}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report, err := svc.Sweep(ctx); !errors.Is(err, shared.ErrValidation) || report != (ports.SweepReport{}) {
+			t.Errorf("hot=%s warm=%s: %+v, %v, want validation error", limits.hot, limits.warm, report, err)
+		}
+	}
+	var rows, losses, guards int
+	if err := f.owner.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM telemetry_events WHERE tenant_id=$1 AND tier='hot' AND sample_rate=1 AND carried_kept=0
+		   AND ((idx=0 AND asset_id='a' AND observed_at=$2) OR (idx=1 AND asset_id='b' AND observed_at=$3))),
+		(SELECT count(*) FROM telemetry_losses WHERE tenant_id=$1),
+		(SELECT count(*) FROM telemetry_expired_survivors WHERE tenant_id=$1)`, tenant, now.Add(-90*time.Minute), now).Scan(&rows, &losses, &guards); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := audit.List(ctx, 1); err != nil || rows != 2 || losses != 0 || guards != 0 || len(entries) != 0 {
+		t.Fatalf("invalid sweep: unchanged rows=%d, losses=%d, guards=%d, audit=%+v, err=%v", rows, losses, guards, entries, err)
+	}
+
+	if _, err := f.owner.Exec(ctx, `INSERT INTO telemetry_events
+		(tenant_id, host_id, asset_id, agent_id, class, seq, idx, event, observed_at)
+		VALUES ($1,'single','a','agent','process',1,0,'{}',$2)`, tenant, now.Add(-time.Microsecond)); err != nil {
+		t.Fatal(err)
+	}
+	equal := NewTelemetryRepository(f.runtime, time.Microsecond, time.Microsecond)
+	if report, err := equal.RetentionSweep(ctx, now); err != nil || report.Expired != 1 || report.WarmDownsampled != 0 {
+		t.Fatalf("equal limits should expire directly: %+v, %v", report, err)
+	}
+}
+
+func TestTelemetryWarmDownsampleExpiryGuardPrecision(t *testing.T) {
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                      string
+		hot, warm, first, guarded time.Duration
+	}{
+		{"minimum", time.Microsecond, time.Microsecond, 999 * time.Nanosecond, time.Microsecond},
+		{"aligned", time.Hour, 2 * time.Hour, 0, 0},
+		{"ordinary", time.Hour, 2 * time.Hour, time.Nanosecond, time.Microsecond},
+		{"fractional duration", time.Hour, 2*time.Hour + 123*time.Nanosecond, 500 * time.Nanosecond, time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ctx := newTelemetryRetentionFixture(t)
+			tenant := rls817TenantA
+			store := NewTelemetryRepository(f.runtime, tc.hot, tc.warm)
+			batch := ports.TelemetryBatch{TenantID: tenant, HostID: "host", AgentID: "agent", AssetID: "asset",
+				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
+				Events: []detection.Event{{Host: "host", Class: detection.ClassProcess, At: base.Add(-2 * tc.warm)}}}
+			if err := store.Ingest(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			first := base.Add(tc.first)
+			if report, err := store.RetentionSweep(ctx, first); err != nil || report.Expired != 1 || !report.At.Equal(first) {
+				t.Fatalf("initial expiry: %+v, %v", report, err)
+			}
+			checkReplay := func(at time.Time, want int) {
+				t.Helper()
+				if _, err := store.RetentionSweep(ctx, at); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Ingest(ctx, batch); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := store.Query(ctx, ports.HuntQuery{HostID: batch.HostID}); err != nil || len(got.Events) != want {
+					t.Fatalf("replay at %s: events=%d, %v, want %d", at, len(got.Events), err, want)
+				}
+			}
+			if tc.first != 0 {
+				checkReplay(base.Add(tc.warm), 0)
+			}
+			deadline := base.Add(tc.guarded + tc.warm)
+			checkReplay(deadline.Add(-time.Nanosecond), 0)
+			checkReplay(deadline, 1)
+		})
+	}
+}
+
+func TestTelemetryWarmDownsampleEventPrecision(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name             string
+		age, offset      time.Duration
+		expired, dropped int64
+		kept, replayed   int
+	}{
+		{"warm boundary", 2 * time.Hour, 500 * time.Nanosecond, 2, 0, 0, 2},
+		{"after warm", 2 * time.Hour, time.Microsecond, 1, 1, 0, 0},
+		{"hot boundary", time.Hour, 500 * time.Nanosecond, 1, 1, 0, 0},
+		{"after hot", time.Hour, time.Microsecond, 1, 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ctx := newTelemetryRetentionFixture(t)
+			tenant := rls817TenantA
+			store := NewTelemetryRepository(f.runtime, time.Hour, 2*time.Hour)
+			at := now.Add(-tc.age + tc.offset)
+			batch := ports.TelemetryBatch{TenantID: tenant, HostID: "host", AgentID: "agent", AssetID: "asset",
+				Class: detection.ClassProcess, Sequence: 1, SampleRate: 1,
+				Events: []detection.Event{{Host: "host", Class: detection.ClassProcess, At: now.Add(-3 * time.Hour)},
+					{Host: "host", Class: detection.ClassProcess, At: at}}}
+			if err := store.Ingest(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			window := ports.HuntQuery{HostID: batch.HostID, Since: at, Until: at}
+			if got, err := store.Query(ctx, window); err != nil || len(got.Events) != 1 || !got.Events[0].At.Equal(at) {
+				t.Fatalf("original event timestamp: %+v, %v", got, err)
+			}
+			if report, err := store.RetentionSweep(ctx, now); err != nil || report.Expired != tc.expired || report.WarmDownsampled != tc.dropped {
+				t.Errorf("first sweep: %+v, %v", report, err)
+			}
+			got, err := store.Query(ctx, window)
+			if err != nil || len(got.Events) != tc.kept || len(got.Losses) != int(tc.dropped) {
+				t.Errorf("window after sweep: %+v, %v", got, err)
+			}
+			if len(got.Losses) == 1 {
+				want := at.Truncate(time.Microsecond)
+				if got.Complete || !got.Sampled || !got.Losses[0].FromAt.Equal(want) || !got.Losses[0].ToAt.Equal(want) {
+					t.Errorf("sampled window: %+v, want loss at %s", got, want)
+				}
+			}
+			if _, err := store.RetentionSweep(ctx, now.Add(2*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Ingest(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := store.Query(ctx, ports.HuntQuery{HostID: batch.HostID}); err != nil || len(got.Events) != tc.replayed {
+				t.Fatalf("replayed %d events, %v, want %d", len(got.Events), err, tc.replayed)
 			}
 		})
 	}
