@@ -29,6 +29,21 @@ Submission checks the preview digest and persists the final provider payload bef
 any outbound create. The correlation label is generated from the durable intent ID.
 The worker uses that snapshot, not a later version of the finding or mapping.
 
+Check `ticketing` in `GET /api/v1/capabilities` before relying on the runner. With PostgreSQL,
+`synapse-worker` processes durable intents. Without a worker observation, enabled ticketing
+reports `unknown` with source `none` and omits the observation time and age. Disabled ticketing
+reports `unavailable` with source `configuration`. In development with in-memory storage, the
+API can start an inline ticket runner and report `available` with source `this_process`,
+`observed_at` and `observed_age_seconds`. The observation covers the runner. Check the intent
+for the result of a particular Jira request.
+
+With ticketing enabled, a human with triage permission can submit a reviewed preview even
+when worker readiness is `unknown`. A `202` response to `POST /api/v1/engagements/{id}/findings/{fid}/ticket-submit`
+confirms that the API accepted the intent. It can remain `pending` until a worker claims it.
+Read `GET /api/v1/engagements/{id}/findings/{fid}/tickets` to follow the returned intent ID
+and check the resulting link. Existing links and intent history remain readable with view
+permission while worker readiness is unknown. Avoid submitting a second request to check progress.
+
 The durable intent is the work source. A compare-and-swap lease permits one local
 claim. The outbound request deadline is shorter than the lease. A valid provider
 acknowledgment creates the link and completes the intent atomically. A timeout,

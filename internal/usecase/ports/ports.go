@@ -189,8 +189,9 @@ type FleetAgentStore interface {
 	CreateAgent(ctx context.Context, a *fleetagent.Agent) error
 	GetAgent(ctx context.Context, tenantID, id shared.ID) (*fleetagent.Agent, error)
 	Heartbeat(ctx context.Context, tenantID, id shared.ID, platform, osVersion, agentVersion string, capabilities []string, now time.Time) error
-	// SetFingerprint records the SHA-256 of the client certificate issued to the agent from a CSR.
-	SetFingerprint(ctx context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error
+	// ReplaceFingerprint atomically audits and replaces the current certificate. A missing agent
+	// returns ErrNotFound. A terminal state or changed fingerprint returns ErrConflict.
+	ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry AuditEntry) error
 	// Revoke marks the agent revoked with operator attribution and a reason.
 	Revoke(ctx context.Context, tenantID, id, by shared.ID, reason string, now time.Time) error
 	// Decommission marks the agent cleanly decommissioned on its own report (#412). It must NOT
@@ -488,7 +489,9 @@ type HostEngagementLister interface {
 
 // GovernanceReconciler repairs durable governance side effects for one engagement.
 type GovernanceReconciler interface {
-	Reconcile(ctx context.Context, engagementID shared.ID) error
+	// Promotions require every proposal and verdict audit in this sweep to be delivered.
+	// An unrelated acceptance can still need a retry when promotions are ready.
+	Reconcile(ctx context.Context, engagementID shared.ID) (promotionsReady bool, err error)
 }
 
 // JudgmentAuditKind identifies the immutable lifecycle transition whose audit record
@@ -496,13 +499,19 @@ type GovernanceReconciler interface {
 type JudgmentAuditKind string
 
 const (
-	JudgmentProposalAudit JudgmentAuditKind = "proposal"
-	JudgmentVerdictAudit  JudgmentAuditKind = "verdict"
+	JudgmentProposalAudit   JudgmentAuditKind = "proposal"
+	JudgmentVerdictAudit    JudgmentAuditKind = "verdict"
+	JudgmentAcceptanceAudit JudgmentAuditKind = "acceptance"
 )
 
+// JudgmentAcceptedAction is the audit action of a human acceptance. Stores use it to
+// tell an acceptance transition apart from a verdict transition in the shared
+// transition outbox.
+const JudgmentAcceptedAction = "judgment.accepted"
+
 // PendingJudgmentAudit is an immutable audit payload committed with its judgment
-// mutation. Version identifies a verdict transition; proposals use the inserted
-// judgment version.
+// mutation. Version identifies a verdict or acceptance transition; proposals use
+// the inserted judgment version.
 type PendingJudgmentAudit struct {
 	Kind         JudgmentAuditKind
 	JudgmentID   shared.ID
@@ -516,6 +525,13 @@ type PendingJudgmentAudit struct {
 type JudgmentAuditStore interface {
 	SaveWithProposalAudit(ctx context.Context, j judgment.Judgment, entry AuditEntry) error
 	SetVerdictStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, verifiedBy, rationale string, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
+	// SetAcceptedStateWithAudit commits a human acceptance (score and state under
+	// optimistic concurrency, no verdict provenance) together with its immutable
+	// pending audit entry, keyed by the committed judgment version. Either both
+	// persist or neither does.
+	SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
+	// AcceptanceAudit loads the original entry even after delivery. A missing decision returns ErrNotFound.
+	AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (entry AuditEntry, pending bool, err error)
 	ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]PendingJudgmentAudit, error)
 	AcknowledgeJudgmentAudit(ctx context.Context, kind JudgmentAuditKind, judgmentID shared.ID, version int) error
 }
@@ -796,6 +812,12 @@ type SealScanRunCommand struct {
 	ManifestSchemaVersion int
 	ManifestHash          string
 	SealedAt              time.Time
+}
+
+// NativeScanRunSealReader reads the original seal without loading lanes. It returns
+// shared.ErrNotFound unless the context tenant and engagement own a sealed native run.
+type NativeScanRunSealReader interface {
+	NativeScanRunSealedAt(ctx context.Context, engagementID shared.ID, runID string) (time.Time, error)
 }
 
 // ScanRunProvenanceStore persists tenant-scoped, sealed provenance (Issue #708).
@@ -1094,6 +1116,17 @@ type ScanJobStore interface {
 type ScanResultStore interface {
 	SaveResult(ctx context.Context, engagementID shared.ID, result []byte) error
 	LatestResult(ctx context.Context, engagementID shared.ID) ([]byte, error)
+}
+
+// ConditionalScanResultStore publishes an imported result only while the same
+// tenant-owned artifact is active and the cache still holds the observed result.
+// Both conditions must hold through the write, including an initially empty cache.
+type ConditionalScanResultStore interface {
+	ScanResultStore
+	// SaveResultIfUnchanged writes result when the engagement's cached result still
+	// equals expected, or is still absent when expectedPresent is false. It reports
+	// whether the write happened; a changed cache is not an error.
+	SaveResultIfUnchanged(ctx context.Context, admitted importedsbom.Metadata, expected []byte, expectedPresent bool, result []byte) (bool, error)
 }
 
 // AITriageReviewFilter is the tenant-scoped review-queue query.
@@ -1485,6 +1518,10 @@ type ReportInsight struct {
 	// path stays LLM-free. Empty unless judgments were accepted.
 	RiskRationales   []RiskRationale
 	CorrelationNotes []CorrelationNote
+	// DASTPhases lists recorded DAST scan phases from the verified chain, oldest first.
+	// DASTPhasesOmitted counts older records left out to bound the report.
+	DASTPhases        []ReportDASTPhase
+	DASTPhasesOmitted int
 }
 
 // RiskRationale is a rendered projection of an ACCEPTED risk-narrative judgment: the closed driver tokens
@@ -1510,6 +1547,13 @@ type CorrelationNote struct {
 type ReportRenderer interface {
 	Render(ctx context.Context, eng *engagement.Engagement, findings []finding.Finding, insight ReportInsight, generatedAt time.Time, version string) ([]byte, error)
 }
+
+// EvidenceBlocksPublication reports whether the stored evidence verdict forbids publishing
+// a document built from this insight. Only an explicit intact verdict passes, at any record
+// count: an intact empty ledger is publishable, while a failed verdict, or an insight whose
+// provider never verified the chain, blocks even with zero records. Every report and document
+// publication path calls this one predicate so they cannot disagree.
+func (i ReportInsight) EvidenceBlocksPublication() bool { return !i.EvidenceIntact }
 
 // ReportInsightProvider supplies the scan-level report context for an engagement
 // (implemented by the SCA service, which owns the scan result + evidence chain).
@@ -2446,6 +2490,57 @@ type SASTSourceReport struct {
 	FindingLimit      int
 	OmittedFindings   int
 	OmissionsExact    bool
+	// Languages records, per admitted source language, how many files the walk admitted and whether
+	// any language-specific security rule evaluated them. Admission alone never establishes property
+	// coverage: a language with admitted files and no language rules reports SASTLanguageUnsupported.
+	Languages []SASTLanguageCoverage
+}
+
+// SASTLanguageStatus is the closed evaluation state of one admitted source language.
+type SASTLanguageStatus string
+
+const (
+	// SASTLanguageEvaluated: language-specific security rules ran over every admitted file. An empty
+	// result for that language is a completed evaluation with zero output.
+	SASTLanguageEvaluated SASTLanguageStatus = "evaluated"
+	// SASTLanguagePartial: evaluation started, but at least one file was missing or incomplete.
+	SASTLanguagePartial SASTLanguageStatus = "partial"
+	// SASTLanguageNotEvaluated: language rules exist, but no admitted file of the language was evaluated.
+	SASTLanguageNotEvaluated SASTLanguageStatus = "not_evaluated"
+	// SASTLanguageUnsupported: the analyzer has no security rule specific to the language. Only
+	// language-agnostic rules ran, so an empty result there is not evidence of absence.
+	SASTLanguageUnsupported SASTLanguageStatus = "unsupported"
+)
+
+// SASTLanguageReason is a closed, non-sensitive explanation for a status other than evaluated.
+type SASTLanguageReason string
+
+const (
+	SASTLanguageReasonNone          SASTLanguageReason = ""
+	SASTLanguageReasonNoRules       SASTLanguageReason = "no_language_rules"
+	SASTLanguageReasonSourceBudget  SASTLanguageReason = "source_budget"
+	SASTLanguageReasonFindingBudget SASTLanguageReason = "finding_budget"
+)
+
+// SASTLanguageCoverage separates file admission from property evaluation for one source language.
+// FilesAdmitted = FilesEvaluated + FilesMissing. FilesPartial counts the subset of FilesEvaluated
+// that started but did not finish. FilesUnsupported counts files reached only by generic rules.
+// AvailableProperties describes the catalogue. Properties reports its CWE identifiers only when
+// at least one file completed evaluation, and makes no claim for the partial files.
+// Every field is closed catalogue metadata or a count: no path, source text or tool output.
+type SASTLanguageCoverage struct {
+	Language            string             `json:"language"`
+	Status              SASTLanguageStatus `json:"status"`
+	Reason              SASTLanguageReason `json:"reason,omitempty"`
+	FilesAdmitted       int                `json:"files_admitted"`
+	FilesEvaluated      int                `json:"files_evaluated"`
+	FilesPartial        int                `json:"files_partial,omitempty"`
+	FilesUnsupported    int                `json:"files_unsupported"`
+	FilesMissing        int                `json:"files_missing"`
+	LanguageRules       int                `json:"language_rules"`
+	GenericRules        int                `json:"generic_rules"`
+	AvailableProperties []string           `json:"available_properties,omitempty"`
+	Properties          []string           `json:"properties,omitempty"`
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the

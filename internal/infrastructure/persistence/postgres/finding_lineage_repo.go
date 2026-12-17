@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -252,36 +253,36 @@ func (repository *FindingLineageRepository) ListOpenCandidatesBySnapshot(ctx con
 	tenantID = shared.TenantOrDefault(tenantID)
 	candidates := make([]findinglineage.MatchCandidate, 0)
 	err := WithTenant(ctx, repository.pool, tenantID.String(), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id FROM finding_match_candidates
+		rows, err := tx.Query(ctx, `SELECT `+findingCandidateColumns+` FROM finding_match_candidates
 			WHERE tenant_id=$1 AND cycle_id=$2 AND snapshot_id=$3 AND status='open' ORDER BY id`,
 			tenantID.String(), cycleID.String(), snapshotID.String())
 		if err != nil {
 			return fmt.Errorf("list open finding candidates: %w", err)
 		}
-		var ids []shared.ID
+		defer rows.Close()
 		for rows.Next() {
-			var id shared.ID
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		for _, id := range ids {
-			candidate, err := loadFindingCandidate(ctx, tx, tenantID, cycleID, id, false)
+			candidate, err := scanFindingCandidate(rows)
 			if err != nil {
-				return err
+				return fmt.Errorf("scan open finding candidate: %w", err)
 			}
 			candidates = append(candidates, candidate)
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// Each candidate has at most 64 references. Bound the lookup while retaining
+		// full validation, including candidates with no persisted references.
+		for batch := range slices.Chunk(candidates, 256) {
+			if err := loadFindingCandidateRefBatch(ctx, tx, tenantID, cycleID, batch); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
-	return candidates, err
+	if err != nil {
+		return nil, err
+	}
+	return candidates, nil
 }
 
 func (repository *FindingLineageRepository) ListActiveOverridesBySnapshot(ctx context.Context, tenantID, cycleID, snapshotID shared.ID) ([]findinglineage.OverrideEvent, error) {
@@ -835,36 +836,56 @@ func scanFindingCandidate(row rowScanner) (findinglineage.MatchCandidate, error)
 }
 
 func loadFindingCandidateRefs(ctx context.Context, tx pgx.Tx, candidate findinglineage.MatchCandidate) (findinglineage.MatchCandidate, error) {
-	rows, err := tx.Query(ctx, `SELECT position,role,COALESCE(identity_id,''),COALESCE(observation_id,''),
+	batch := []findinglineage.MatchCandidate{candidate}
+	if err := loadFindingCandidateRefBatch(ctx, tx, candidate.TenantID, candidate.CycleID, batch); err != nil {
+		return findinglineage.MatchCandidate{}, err
+	}
+	return batch[0], nil
+}
+
+func loadFindingCandidateRefBatch(ctx context.Context, tx pgx.Tx, tenantID, cycleID shared.ID, batch []findinglineage.MatchCandidate) error {
+	ids := make([]string, len(batch))
+	byID := make(map[string]*findinglineage.MatchCandidate, len(batch))
+	for i := range batch {
+		ids[i] = batch[i].ID.String()
+		byID[ids[i]] = &batch[i]
+	}
+	rows, err := tx.Query(ctx, `SELECT candidate_id,position,role,COALESCE(identity_id,''),COALESCE(observation_id,''),
 		COALESCE(external_reference_hash,''),match_method,score_milli,confidence,reason_payload
-		FROM finding_match_candidate_refs WHERE tenant_id=$1 AND cycle_id=$2 AND candidate_id=$3 ORDER BY position`,
-		candidate.TenantID.String(), candidate.CycleID.String(), candidate.ID.String())
+		FROM finding_match_candidate_refs WHERE tenant_id=$1 AND cycle_id=$2 AND candidate_id=ANY($3::text[])
+		ORDER BY candidate_id,position`, tenantID.String(), cycleID.String(), ids)
 	if err != nil {
-		return findinglineage.MatchCandidate{}, fmt.Errorf("load finding candidate refs: %w", err)
+		return fmt.Errorf("load finding candidate refs: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var reference findinglineage.CandidateRef
-		var role, identityID, observationID, method, confidence string
+		var candidateID, role, identityID, observationID, method, confidence string
 		var payload []byte
-		if err := rows.Scan(&reference.Position, &role, &identityID, &observationID, &reference.ExternalReferenceHash,
+		if err := rows.Scan(&candidateID, &reference.Position, &role, &identityID, &observationID, &reference.ExternalReferenceHash,
 			&method, &reference.ScoreMilli, &confidence, &payload); err != nil {
-			return findinglineage.MatchCandidate{}, fmt.Errorf("scan finding candidate ref: %w", err)
+			return fmt.Errorf("scan finding candidate ref: %w", err)
+		}
+		candidate := byID[candidateID]
+		if candidate == nil {
+			return fmt.Errorf("%w: unexpected finding candidate reference", shared.ErrValidation)
 		}
 		reference.Role, reference.IdentityID, reference.ObservationID = findinglineage.ReferenceRole(role), shared.ID(identityID), shared.ID(observationID)
 		reference.Method, reference.Confidence = findinglineage.MatchMethod(method), findinglineage.Confidence(confidence)
 		if err := json.Unmarshal(payload, &reference.ReasonPayload); err != nil {
-			return findinglineage.MatchCandidate{}, fmt.Errorf("decode finding candidate ref payload: %w", err)
+			return fmt.Errorf("decode finding candidate ref payload: %w", err)
 		}
 		candidate.Refs = append(candidate.Refs, reference)
 	}
 	if err := rows.Err(); err != nil {
-		return findinglineage.MatchCandidate{}, err
+		return err
 	}
-	if err := candidate.Validate(); err != nil {
-		return findinglineage.MatchCandidate{}, fmt.Errorf("validate persisted finding candidate: %w", err)
+	for i := range batch {
+		if err := batch[i].Validate(); err != nil {
+			return fmt.Errorf("validate persisted finding candidate: %w", err)
+		}
 	}
-	return candidate, nil
+	return nil
 }
 
 func latestFindingResolutionID(ctx context.Context, tx pgx.Tx, tenantID, cycleID, candidateID shared.ID) (shared.ID, error) {

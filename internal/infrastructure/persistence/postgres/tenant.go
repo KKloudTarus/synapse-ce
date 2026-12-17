@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -84,7 +83,7 @@ func WithTenant(ctx context.Context, pool *pgxpool.Pool, tenantID string, fn fun
 		// context so an already-canceled request context cannot skip releasing the connection.
 		// Keying on a committed flag rather than on err also rolls back when fn panics, which
 		// would otherwise leak the connection back to the pool with an open transaction.
-		rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rbCtx, cancel := context.WithTimeout(context.Background(), ports.TenantRollbackTimeout)
 		defer cancel()
 		_ = tx.Rollback(rbCtx)
 	}()

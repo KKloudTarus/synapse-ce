@@ -31,9 +31,9 @@ var errAtomicCompletionUnavailable = errors.New("scan completion: the job was cl
 // When the recorder fails, the transaction rolls back and a second one commits the scan as failed with
 // the same acknowledgement. When the claim is no longer held it writes nothing and returns an error
 // wrapping ports.ErrStaleLease, so the worker abandons the delivery instead of acknowledging it. When the
-// outcome is unknown, the scan job is read back: a terminal record means the transaction committed;
-// otherwise it returns nil without marking the claim, the worker acknowledges the job as it did before
-// this change, and SweepStaleScans finalizes the scan.
+// outcome is unknown, the scan job is read back: a terminal record means the transaction committed.
+// An imported license job with durable replay can retry an unconfirmed write. Other jobs
+// retain their original acknowledgement and rely on the sweeper to finalize stranded records.
 //
 // It reports whether this delivery recorded a terminal outcome.
 func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID, job ports.ScanJob, fin time.Time, result *ScanResult, runErr error, opts ScanOptions, claim ports.QueueClaim) (bool, error) {
@@ -101,10 +101,46 @@ func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID
 	// Unknown outcome: read the scan job back to learn whether the transaction committed.
 	readCtx, readCancel := context.WithTimeout(detached, s.projectAnalysisCompletionTimeout)
 	defer readCancel()
-	if stored, readErr := s.jobs.GetJob(readCtx, job.ID); readErr == nil && (stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed) {
+	stored, readErr := s.jobs.GetJob(readCtx, job.ID)
+	if readErr == nil && (stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed) {
 		claim.MarkCompleted()
 		return true, nil
 	}
-	s.logger().Error("atomic scan completion failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", err, "scan_err", runErr)
-	return false, nil
+	_, admitted := inventoryAdmissionFrom(ctx)
+	if job.Kind != importedSBOMKind || opts.Mode != ScanModeLicenses || opts.ImportedSBOMSHA256 == "" ||
+		runErr != nil || result == nil || s.runs == nil || s.runProvenance == nil || (s.scans != nil && !admitted) {
+		s.logger().Error("atomic scan completion failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", err, "scan_err", runErr)
+		return false, nil
+	}
+	// A permanent rejection must consume an attempt so it reaches dead-letter handling.
+	if errors.Is(err, shared.ErrValidation) || errors.Is(err, shared.ErrForbidden) {
+		return false, fmt.Errorf("scan %s terminal write rejected: %w", job.ID, err)
+	}
+	// A delayed first claim still gets a retry. Redelivery must not restart the recovery window.
+	if claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(job.StartedAt)) {
+		return false, fmt.Errorf("scan %s terminal write recovery window expired: %w", job.ID, err)
+	}
+	if readErr != nil {
+		s.logger().Error("atomic scan completion failed and its read-back failed; releasing the delivery for retry", "job_id", job.ID, "err", err, "read_err", readErr, "scan_err", runErr)
+		return false, fmt.Errorf("scan %s completion outcome unknown: %w; read back: %w: %w", job.ID, err, readErr, ports.ErrRetryable)
+	}
+	s.logger().Error("atomic scan completion failed; releasing the delivery for retry", "job_id", job.ID, "status", stored.Status, "err", err, "scan_err", runErr)
+	return false, fmt.Errorf("scan %s completion did not commit (job %s): %w: %w", job.ID, stored.Status, err, ports.ErrRetryable)
+}
+
+func (s *Service) licenseRecoveryDeadline(startedAt time.Time) time.Time {
+	return startedAt.Add(s.timeout).Add(s.projectAnalysisCompletionTimeout)
+}
+
+func (s *Service) licenseSweepDeadline(startedAt, sealedAt time.Time) time.Time {
+	deadline := s.licenseRecoveryDeadline(startedAt)
+	// A late first claim can exhaust publication, the terminal write, its
+	// independent rollback and the readback before requesting a retry.
+	first := sealedAt.Add(scanPublicationTimeout).Add(s.projectAnalysisCompletionTimeout)
+	first = first.Add(ports.TenantRollbackTimeout).Add(s.projectAnalysisCompletionTimeout)
+	if first.After(deadline) {
+		deadline = first
+	}
+	// RunScanJob releases its lock before the worker starts the retry backoff.
+	return deadline.Add(ports.RunLockReleaseTimeout + ports.DefaultJobBackoff + ports.DefaultJobPoll)
 }

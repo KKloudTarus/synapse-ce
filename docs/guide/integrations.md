@@ -41,6 +41,39 @@ trail, and PostgreSQL row-level security as the other integration groups. See
 [Governed document publishing](document-publishing.md) for release and
 unpublish APIs.
 
+PostgreSQL enables `docpublish`. In `GET /api/v1/capabilities`, an enabled entry with
+`readiness.state: unknown` and `source: none` means the API has no observation of the publishing
+worker. You can inspect connections, but the console keeps document connection tests disabled
+until `docpublish` reports `available`. The API can still queue a test on a disabled
+connection. A successful test in the history applies to the revisions it tested and
+does not change the worker readiness in the catalog.
+
+### Set up a new document connection through the API
+
+Use an authenticated account in the destination tenant. An `admin` creates the connection
+and saves its credentials. An `admin` or `integration_admin` can queue the test and enable
+the connection. The API and worker need the same PostgreSQL database and stable vault key.
+A worker that handles integration jobs (`all`, `integrations` or `control` profile) must
+process the test before you can enable the connection.
+
+1. In `GET /api/v1/integration-providers`, choose a provider with both `documents` and
+   `test_connection`. Follow its `config_fields` and `secret_fields` descriptors.
+2. Use `POST /api/v1/integrations` with `provider`, `name`, the HTTPS `endpoint`, `config`,
+   `allow_private_network` and `poll_interval_seconds`. Keep secrets out of these fields.
+   The `201` response includes the disabled connection's `id`, `version` and `connection_revision`.
+3. Use `PUT /api/v1/integrations/{id}/credentials` with the current `version`,
+   `connection_revision` and write-only `secrets` object. A successful request returns `204`.
+4. Send `{"type":"test"}` to `POST /api/v1/integrations/{id}/operations`. The `202`
+   response gives the operation `id`. Check `GET /api/v1/integration-operations/{operationID}`
+   for `state: succeeded`. If the operation stays queued, check the worker. Inspect existing
+   operations at `GET /api/v1/integrations/{id}/operations` before starting another test.
+5. Read `GET /api/v1/integrations/{id}`. Compare its `connection_revision` and
+   `credential_revision` with the successful test. If either changed, test the current
+   revisions again. Otherwise send the current `version` in the JSON body of
+   `POST /api/v1/integrations/{id}/enable`. Check for `enabled: true` in the `200` response.
+
+### Document provider requirements
+
 - `google-drive` accepts only `https://www.googleapis.com` and a dedicated
   service-owned My Drive parent folder. The configured group permission and owner
   are proved before sensitive writes; shared drives are refused.
@@ -86,6 +119,12 @@ Tenant administrators and integration administrators can inspect ticket connecti
 tenant administrators create or change destination mappings. The mapping form discovers
 metadata through `GET /api/v1/integrations/{integrationID}/ticket-metadata` and only
 offers the provider's returned destinations, issue type, and visibility policy.
+
+A listed connection tells you which provider is configured. Check the `ticketing` entry in
+`GET /api/v1/capabilities` for worker readiness. With PostgreSQL and no worker observation,
+enabled ticketing reports `unknown` with source `none`. The API can still record a reviewed
+[ticket intent](jira-ticketing.md) for later processing. Check its state and the finding's
+ticket links for the outcome.
 
 Add the outbound providers from **Manage connections and credentials**:
 

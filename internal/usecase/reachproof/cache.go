@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/callgraph"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachability"
 )
 
@@ -138,9 +139,12 @@ func cloneAnalysis(a reachability.Analysis) reachability.Analysis {
 	if a.Results != nil {
 		out.Results = make([]reachability.Result, len(a.Results))
 		for i, r := range a.Results {
-			cp := reachability.Result{Symbol: r.Symbol, Reachable: r.Reachable}
+			cp := reachability.Result{Symbol: r.Symbol, Reachable: r.Reachable, RootKind: r.RootKind}
 			if r.Path != nil {
 				cp.Path = append([]string(nil), r.Path...)
+			}
+			if r.ExecutablePath != nil {
+				cp.ExecutablePath = append([]string(nil), r.ExecutablePath...)
 			}
 			if r.Provenance != nil {
 				provenance := *r.Provenance
@@ -157,6 +161,13 @@ func cloneAnalysis(a reachability.Analysis) reachability.Analysis {
 	}
 	if a.BlindConstructs != nil {
 		out.BlindConstructs = append([]string(nil), a.BlindConstructs...)
+	}
+	out.ExecutableView = a.ExecutableView
+	if a.RootKinds != nil {
+		out.RootKinds = make(map[string]callgraph.RootKind, len(a.RootKinds))
+		for k, v := range a.RootKinds {
+			out.RootKinds[k] = v
+		}
 	}
 	return out
 }

@@ -46,7 +46,7 @@ func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 		{name: "over the whole-report limit", files: maxFindings/maxFindingsPerFile + 1, security: maxFindingsPerFile,
 			want: want{findings: maxFindings, retained: 11, evaluated: 10, notEvaluated: 1, truncated: true}},
 		{name: "over the per-file security share", files: 1, security: maxFindingsPerFile + 10,
-			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, stopped: 1, truncated: true}},
+			want: want{findings: maxFindingsPerFile, retained: 1, evaluated: 1, fileLimit: 1, stopped: 1, omitted: 1, truncated: true}},
 		// A share holding exactly its limit refused nothing, so the file is not counted at the per-file
 		// share and the result is complete.
 		{name: "quality share at exactly its limit", files: 1, quality: maxFindingsPerFile,
@@ -68,7 +68,7 @@ func TestAnalyzeSourceReportResultAccounting(t *testing.T) {
 				findings: len(first.Findings), retained: first.RetainedFiles, evaluated: first.EvaluatedFiles,
 				notEvaluated: first.NotEvaluatedFiles, fileLimit: first.FileLimitFiles, stopped: first.StoppedEarlyFiles,
 				omitted: first.OmittedFindings,
-				exact: first.OmissionsExact, truncated: first.Truncated,
+				exact:   first.OmissionsExact, truncated: first.Truncated,
 			}
 			if got != tc.want {
 				t.Fatalf("accounting = %+v, want %+v", got, tc.want)

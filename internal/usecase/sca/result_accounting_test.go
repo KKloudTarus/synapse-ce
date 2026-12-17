@@ -65,11 +65,11 @@ func TestScanResultAccountingForBoundedSAST(t *testing.T) {
 			// A file whose security share refused a match is abandoned, so its omissions are a lower bound.
 			name: "under the limit with a file stopped early",
 			report: ports.SASTSourceReport{Findings: sastFindings(50), Truncated: true, RetainedFiles: 1, EvaluatedFiles: 1,
-				FileLimitFiles: 1, StoppedEarlyFiles: 1, FindingLimit: 500},
+				FileLimitFiles: 1, StoppedEarlyFiles: 1, FindingLimit: 500, OmittedFindings: 1},
 			want: ResultAccounting{Engine: "sast", InputsRetained: 1, InputsEvaluated: 1, InputsAtInputLimit: 1,
-				InputsStoppedEarly: 1, ResultsRetained: 50, ResultLimit: 500},
+				InputsStoppedEarly: 1, ResultsRetained: 50, ResultLimit: 500, ResultsOmitted: 1},
 			wantCoverage: scanrun.CoveragePartial,
-			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), at least 0 omitted; " +
+			wantSummary: "static analysis results incomplete: 50 retained (limit 500, within), at least 1 omitted; " +
 				"rules evaluated 1 of 1 retained file(s), 0 not evaluated, 1 refused a match at a per-file class share (1 stopped early, 0 kept evaluating), 0 not retained",
 		},
 		{

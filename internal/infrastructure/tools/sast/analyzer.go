@@ -389,8 +389,12 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	// unreadable names what the walk would have scanned and could not read: a directory it could not list, or
 	// a file it could not stat or open. Every rule reports nothing there, so the report has to say where.
 	var unreadable ports.UnreadablePaths
+	// languages records admission and evaluation separately per source language, so an admitted file
+	// that no language rule inspected is reported as such instead of reading as covered.
+	languages := newLanguageTally()
 	appendFile := func(file sourceFile, bytes int64) bool {
 		if len(files) >= maxFiles || bytes > maxBytes-retainedBytes {
+			languages.admit(file.Ext, file.Path, false)
 			// The tree outgrew the retained-source budget. Saying only "lower bound" leaves the reader
 			// unable to judge how much was missed: a 2.1 GB monorepo holds 163 MiB of source against a
 			// 64 MiB budget, so roughly 60% of it went unscanned and every rule reported nothing there.
@@ -401,6 +405,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		}
 		files = append(files, file)
 		retainedBytes += bytes
+		languages.admit(file.Ext, file.Path, true)
 		return true
 	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -565,12 +570,14 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		if scanErr != nil {
 			return ports.SASTSourceReport{}, scanErr
 		}
+		languages.evaluate(file.Ext, file.Path, status)
 		evaluated++
 		if status.findingsTruncated {
 			fileLimitFiles++
 		}
 		if status.stoppedEarly {
 			stoppedFiles++
+			omitted++ // Count the refused match that stopped the file.
 		}
 		omitted += status.droppedQuality
 		if status.stoppedEarly || status.lineLimitReached || status.statementLimitReached {
@@ -625,6 +632,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		FindingLimit:      maxFindings,
 		OmittedFindings:   omitted,
 		OmissionsExact:    omissionsExact,
+		Languages:         languages.report(a),
 	}, nil
 }
 

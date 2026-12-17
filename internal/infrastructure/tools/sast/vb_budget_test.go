@@ -62,7 +62,7 @@ func TestVBContextualPassHonoursTheFileShare(t *testing.T) {
 		{name: "file already past the share before the pass", sql: maxFindingsPerFile - 1, gc: 2, catches: maxFindingsPerFile + 10,
 			want: want{security: maxFindingsPerFile - 1, quality: maxFindingsPerFile, contextual: maxFindingsPerFile - 2, omitted: 12, fileLimit: 1, truncated: true, exact: true}},
 		{name: "security share refuses a match and stops the file", sql: maxFindingsPerFile + 3, catches: 5,
-			want: want{security: maxFindingsPerFile, fileLimit: 1, stopped: 1, truncated: true}},
+			want: want{security: maxFindingsPerFile, omitted: 1, fileLimit: 1, stopped: 1, truncated: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

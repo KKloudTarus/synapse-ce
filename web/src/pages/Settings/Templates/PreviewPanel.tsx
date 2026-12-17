@@ -4,6 +4,8 @@ import { Markdown } from '../../../components/synapse/Markdown'
 import { SeverityBadge } from '../../../components/synapse/SeverityBadge'
 import { Button, Card, EmptyState, ErrorState, Field, Select, Spinner } from '../../../components/ui'
 import { api, ApiError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplatePreview, type NotificationTemplatePreviewEvent } from '../../../lib/api'
+import { useFetch } from '../../../hooks'
+import { capabilityActionBlocked, disabledChannelTypeReason, loadCapabilities, notificationChannelTypes, resetCapabilityCache } from '../../../lib/capabilities'
 import { errorMessage, eventLabel, isForbidden } from './shared'
 
 const PREVIEW_DEBOUNCE_MS = 350
@@ -62,9 +64,14 @@ export function PreviewPanel({
   fields: Record<string, string>
   catalog: NotificationEventSpec[]
 }) {
-  const [channels, setChannels] = useState<NotificationChannel[] | undefined>()
-  const [channelsError, setChannelsError] = useState<string | null>(null)
-  const [channelID, setChannelID] = useState('')
+  const { data: channels, error: channelsError, loading: checkingChannels, refetch: refreshChannels } = useFetch(async () => {
+    try {
+      return await api.listNotificationChannels()
+    } catch (error) {
+      throw new Error(errorCopy(error))
+    }
+  })
+  const [selection, setSelection] = useState<NotificationChannel>()
   const [sampleEventType, setSampleEventType] = useState(() => templateEventType === '*' ? catalog[0]?.type ?? '' : templateEventType)
   const [events, setEvents] = useState<NotificationTemplatePreviewEvent[] | undefined>()
   const [eventsError, setEventsError] = useState<string | null>(null)
@@ -74,8 +81,8 @@ export function PreviewPanel({
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [sendingTest, setSendingTest] = useState(false)
   const [testNotice, setTestNotice] = useState<string | null>(null)
-  const [refreshEpoch, setRefreshEpoch] = useState(0)
   const requestGeneration = useRef(0)
+  const { data: capabilities, loading: checking, refetch } = useFetch(loadCapabilities)
 
   const channelsForFamily = useMemo(
     () => (channels ?? []).filter((channel) => channel.enabled && CHANNEL_FAMILY[channel.type] === family),
@@ -86,29 +93,13 @@ export function PreviewPanel({
     [catalog, templateEventType],
   )
 
+  // Only default a new family. Refresh must never redirect a test to a different recipient.
+  const selected = selection && CHANNEL_FAMILY[selection.type] === family ? selection : channelsForFamily[0]
+  const channel = channelsForFamily.find((item) => item.id === selected?.id)
+  const channelID = channel?.id ?? ''
   useEffect(() => {
-    let live = true
-    setChannels(undefined)
-    setChannelsError(null)
-    api.listNotificationChannels().then(
-      (items) => {
-        if (!live) return
-        setChannels(items)
-      },
-      (error) => {
-        if (!live) return
-        setChannels([])
-        setChannelsError(errorCopy(error))
-      },
-    )
-    return () => {
-      live = false
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!channelsForFamily.some((channel) => channel.id === channelID)) setChannelID(channelsForFamily[0]?.id ?? '')
-  }, [channelID, channelsForFamily])
+    if (channel) setSelection(channel)
+  }, [channel])
 
   useEffect(() => {
     if (!previewEventTypes.some((item) => item.type === sampleEventType)) setSampleEventType(previewEventTypes[0]?.type ?? '')
@@ -144,7 +135,7 @@ export function PreviewPanel({
     const requestID = ++requestGeneration.current
     setPreview(null)
     setPreviewError(null)
-    if (!channelID || !sampleEventType) {
+    if (checkingChannels || !channelID || !sampleEventType) {
       setLoadingPreview(false)
       return
     }
@@ -175,14 +166,34 @@ export function PreviewPanel({
     return () => {
       window.clearTimeout(timeout)
     }
-  }, [channelID, eventID, fields, refreshEpoch, sampleEventType, templateId])
+  }, [channelID, checkingChannels, eventID, fields, sampleEventType, templateId])
 
   const channelOptions = channelsForFamily.map((channel) => ({ value: channel.id, label: `${channel.name} (${channel.type})` }))
   const sampleOptions = previewEventTypes.map((event) => ({ value: event.type, label: eventLabel(catalog, event.type) }))
   const storedEventOptions = [{ value: FIXTURE_VALUE, label: 'Published fixture (safe sample)' }, ...(events ?? []).map((event) => ({ value: event.id, label: eventOption(event) }))]
 
+  if (selected && !channel) channelOptions.unshift({ value: selected.id, label: `${selected.name} (unavailable)` })
+  const channelCheck = checkingChannels ? 'Checking notification channels…'
+    : channelsError !== null ? `Could not load channels: ${channelsError}. Refresh to try again.`
+    : !channel ? 'This channel is unavailable. Refresh or select another channel before sending a test.' : null
+  const testBlocked = channelCheck ?? (channel && disabledChannelTypeReason(channel.type, notificationChannelTypes(capabilities)))
+    ?? (channel?.health?.state === 'paused' ? 'Resume the channel before sending a test.'
+      : checking ? 'Checking notification readiness…' : capabilityActionBlocked(capabilities, 'notifications'))
+  const canSend = !!channel && !!sampleEventType && !loadingPreview && !sendingTest && !testBlocked
+
+  function chooseChannel(id: string) {
+    const next = channelsForFamily.find((item) => item.id === id)
+    if (next) setSelection(next)
+  }
+
+  function refreshPreview() {
+    resetCapabilityCache()
+    refetch()
+    refreshChannels()
+  }
+
   async function sendFixtureTest() {
-    if (!channelID || !sampleEventType || sendingTest) return
+    if (!canSend) return
     setSendingTest(true)
     setTestNotice(null)
     try {
@@ -206,28 +217,28 @@ export function PreviewPanel({
     <Card
       title={<span className="inline-flex items-center gap-2"><Eye className="size-4" /> Live preview</span>}
       actions={
-        channelID && sampleEventType ? (
-          <Button type="button" variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => setRefreshEpoch((value) => value + 1)} aria-label="Refresh preview">
+        channelsError !== null || channels !== null ? (
+          <Button type="button" variant="ghost" className="px-2 py-1.5 text-xs" onClick={refreshPreview} aria-label="Refresh preview">
             <RefreshCw01 className="size-4" /> Refresh
           </Button>
         ) : undefined
       }
     >
-      {channels === undefined ? (
-        <Spinner label="Loading channels…" className="py-4" />
-      ) : channelsError ? (
+      {!selected && channelsError !== null ? (
         <ErrorState message={`Could not load channels: ${channelsError}`} />
-      ) : channelOptions.length === 0 ? (
+      ) : !selected && checkingChannels ? (
+        <div role="status"><Spinner label="Loading channels…" className="py-4" /></div>
+      ) : !selected ? (
         <EmptyState icon={Eye} title="No enabled channel for this template" hint="Create or enable a channel in this family to preview the current draft." />
       ) : previewEventTypes.length === 0 ? (
         <EmptyState icon={Eye} title="No event sample is available" hint="The event catalog is loading or does not include an event this template can render." />
-      ) : !channelID || !sampleEventType ? (
+      ) : !sampleEventType ? (
         <Spinner label="Preparing preview controls…" className="py-4" />
       ) : (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Channel" htmlFor="template-preview-channel">
-              <Select id="template-preview-channel" ariaLabel="Preview channel" className="w-full min-w-0 [&>span:first-child]:truncate" value={channelID} onValueChange={setChannelID} options={channelOptions} />
+              <Select id="template-preview-channel" ariaLabel="Preview channel" className="w-full min-w-0 [&>span:first-child]:truncate" value={selected.id} onValueChange={chooseChannel} options={channelOptions} disabled={channelsForFamily.length === 0} />
             </Field>
             <Field label="Event" htmlFor="template-preview-event">
               <Select id="template-preview-event" ariaLabel="Preview event" value={sampleEventType} onValueChange={setSampleEventType} options={sampleOptions} />
@@ -243,10 +254,10 @@ export function PreviewPanel({
           {preview && !preview.suppressed && preview.fallback && <PreviewNotice title="Provider fallback would be used" detail="The rendered template has no sendable content for this channel, so delivery would use the provider fallback message." />}
           {preview && !preview.suppressed && <RenderedPreview preview={preview} />}
           <div className="flex flex-wrap items-center gap-3 border-t border-secondary pt-4">
-            <Button type="button" variant="secondary" loading={sendingTest} disabled={loadingPreview} onClick={() => void sendFixtureTest()}>
+            <Button type="button" variant="secondary" loading={sendingTest} disabled={!canSend} aria-describedby="fixture-test-hint" onClick={() => void sendFixtureTest()}>
               Send fixture test
             </Button>
-            <p className="text-xs text-tertiary">Test sends always use the published fixture, even when this preview uses a recent event.</p>
+            <p id="fixture-test-hint" aria-live="polite" className="break-words text-xs text-tertiary">{testBlocked ?? 'Test sends always use the published fixture, even when this preview uses a recent event.'}</p>
           </div>
           {testNotice && <p role="status" className={testNotice.startsWith('Could not') || testNotice.startsWith('Test sends are') ? 'text-sm text-error-primary' : 'text-sm text-success-primary'}>{testNotice}</p>}
         </div>

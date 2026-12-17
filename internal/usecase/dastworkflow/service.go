@@ -53,7 +53,8 @@ func NewService(gate *safety.Gate, approvals *approval.Service, store ports.Appr
 	return &Service{gate: gate, approvals: approvals, store: store, runner: runner, evidence: ev, clock: clock, ids: ids}, nil
 }
 
-// SetTransactionRunner enables atomic custody for durable verifier runs.
+// SetTransactionRunner enables atomic custody: durable verifier runs, and the consumption receipt of
+// synchronous probes and scans, commit with the approval they consume.
 func (s *Service) SetTransactionRunner(tx ports.TenantTransactionRunner) error {
 	independent, ok := tx.(ports.IndependentTenantTransactionRunner)
 	if !ok || independent == nil {
@@ -179,7 +180,29 @@ func (s *Service) Run(ctx context.Context, actor string, engagementID, actionID 
 	return s.runner.Execute(ctx, adm, probe)
 }
 
+// consume marks the approval used and seals its consumption receipt as one tenant-bound unit.
+//
+// The two writes must commit together. A consumed approval without its receipt cannot be retried
+// (Consume answers "already consumed") yet has no custody record; a receipt without the consumption
+// claims a use that never happened. With a transaction runner and a tenant, the consumption, the
+// receipt and the evidence head commit in one independent tenant transaction: a failed receipt write
+// rolls the decision back to approved, and a racing consumer either loses the guarded update after
+// the winner commits or proceeds after the winner rolls back. Timestamp anchoring waits for that
+// commit. Without a runner (a bare store in tests or minimal wiring) the writes run in order with no
+// rollback.
 func (s *Service) consume(ctx context.Context, engagementID, actionID shared.ID, actor string) error {
+	tenant, hasTenant := shared.TenantFrom(ctx)
+	if s.tx == nil || !hasTenant || tenant.IsZero() {
+		return s.consumeAndSeal(ctx, engagementID, actionID, actor)
+	}
+	return evidence.AnchorAfterCommit(ctx, func(anchorctx context.Context) error {
+		return s.tx.RunIndependent(anchorctx, tenant, func(txctx context.Context) error {
+			return s.consumeAndSeal(txctx, engagementID, actionID, actor)
+		})
+	})
+}
+
+func (s *Service) consumeAndSeal(ctx context.Context, engagementID, actionID shared.ID, actor string) error {
 	if err := s.store.Consume(ctx, actionID); err != nil {
 		if errors.Is(err, shared.ErrConflict) {
 			return fmt.Errorf("%w: DAST approval was already consumed", shared.ErrForbidden)
