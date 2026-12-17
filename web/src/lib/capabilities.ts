@@ -150,8 +150,11 @@ const OPERATION_REASONS: Record<string, string> = {
 /** One sentence explaining why an operation is not offered, for a note next to the disabled action. */
 export function operationHint(operation: CapabilityOperation | null, label: string): string {
   if (!operation || operation.state === 'available') return ''
-  const why = OPERATION_REASONS[operation.reason] ?? 'the server reported it as unavailable'
-  return `${label} is not available here: ${why}.`
+  const why = Object.hasOwn(OPERATION_REASONS, operation.reason) ? OPERATION_REASONS[operation.reason] : undefined
+  if (!why && operation.state === 'unknown') {
+    return `The server did not confirm whether ${label.charAt(0).toLowerCase()}${label.slice(1)} is available here.`
+  }
+  return `${label} is not available here: ${why ?? 'the server reported it as unavailable'}.`
 }
 
 /**

@@ -71,7 +71,13 @@ describe('capability operations', () => {
     expect(operationHint(dispatch, 'Starting a DAST scan')).toBe('Starting a DAST scan is not available here: this API only dispatches work and never runs the scanner.')
     expect(operationHint({ key: 'execution', state: 'available', reason: '' }, 'x')).toBe('')
     expect(operationHint(null, 'x')).toBe('')
-    expect(operationHint({ key: 'execution', state: 'unknown', reason: 'something new' }, 'X')).toBe('X is not available here: the server reported it as unavailable.')
+    expect(operationHint({ key: 'execution', state: 'unavailable', reason: '' }, 'X')).toBe('X is not available here: the server reported it as unavailable.')
+  })
+
+  it.each(['', 'something new', 'toString'])('keeps availability unknown without a recognised reason (%j)', (reason) => {
+    expect(operationHint({ key: 'verification', state: 'unknown', reason }, 'Runtime verification')).toBe(
+      'The server did not confirm whether runtime verification is available here.',
+    )
   })
 
   it('offers nothing while the catalog read is pending, and falls back only once it settles', () => {
