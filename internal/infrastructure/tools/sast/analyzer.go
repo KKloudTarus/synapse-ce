@@ -580,9 +580,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			omitted++ // Count the refused match that stopped the file.
 		}
 		omitted += status.droppedQuality
-		// The VB contextual pass stops at the file's share without saying so, so a full VB file makes the
-		// omission count a lower bound.
-		if status.stoppedEarly || status.lineLimitReached || status.statementLimitReached || vbExts[file.Ext] && len(hits) >= limit {
+		if status.stoppedEarly || status.lineLimitReached || status.statementLimitReached {
 			omissionsExact = false
 		}
 		for _, hit := range hits {
@@ -932,8 +930,13 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			return hits, status, nil
 		}
 	}
-	if err := a.vbContextualFindings(ctx, rel, ext, lines, project, &hits, limit); err != nil {
+	more, err := a.vbContextualFindings(ctx, rel, ext, lines, project, add)
+	if err != nil {
 		return hits, status, err
+	}
+	if !more {
+		status.findingsTruncated = true
+		status.stoppedEarly = true
 	}
 	return hits, status, nil
 }
