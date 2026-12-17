@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerabilityintel"
@@ -407,6 +410,12 @@ func TestRekeyLinksRetirementRevisionToItsSyncRun(t *testing.T) {
 		}
 	}
 
+	foreignPage, err := reopened.ListVulnerabilityAdvisoryRevisions(shared.WithTenant(ctx, shared.DefaultTenant),
+		vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: ghsaA, Limit: 1})
+	if err != nil || len(foreignPage.Items) != 1 || foreignPage.Items[0].Revision != 2 || len(foreignPage.Items[0].SyncRunIDs) != 0 {
+		t.Fatalf("another tenant's history = %+v, %v; want retirement without sync run IDs", foreignPage, err)
+	}
+
 	links, err := reopened.ListVulnerabilitySyncRunRevisions(tenantCtx, []shared.ID{runID}, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -424,5 +433,81 @@ func TestRekeyLinksRetirementRevisionToItsSyncRun(t *testing.T) {
 	}
 	if len(other[runID].Items) != 0 {
 		t.Fatalf("another tenant sees the run's revisions: %+v", other[runID].Items)
+	}
+}
+
+type beforeHistoryPage func(context.Context)
+
+func (f beforeHistoryPage) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "advisory_revision_sync_runs") {
+		f(ctx)
+	}
+	return ctx
+}
+
+func (beforeHistoryPage) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAdvisoryHistoryUsesOneSnapshotDuringAliasRetirement(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), shared.DefaultTenant), 20*time.Second)
+	defer cancel()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	id := "HISTORY-" + strings.ToUpper(randHex(t))
+	alias := id + "-ALIAS"
+	if _, err := pool.Exec(ctx, `INSERT INTO advisories(id,data) VALUES($1,jsonb_build_object('ID',$1::text))`, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=$1`, id) })
+	if _, err := pool.Exec(ctx, `INSERT INTO advisory_aliases(alias_id,canonical_id) VALUES($1,$2)`, alias, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+		SELECT id,1,'original',data FROM advisories WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewAdvisoryMaterializer(pool)
+	query := vulnerabilityintel.AdvisoryRevisionQuery{AdvisoryID: alias, BeforeRevision: 1, Limit: 1}
+	if page, err := reader.ListVulnerabilityAdvisoryRevisions(ctx, query); err != nil || len(page.Items) != 0 || page.Next != 0 {
+		t.Fatalf("exhausted history = %+v, %v", page, err)
+	}
+
+	query.BeforeRevision = 3
+	page, err := reader.ListVulnerabilityAdvisoryRevisions(ctx, query)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Revision != 1 || page.Items[0].Canonical.Advisory.ID != id {
+		t.Fatalf("original alias history = %+v, %v", page, err)
+	}
+
+	// Commit the retirement on a second connection just before the history page is read.
+	config := pool.Config()
+	var retired bool
+	config.ConnConfig.Tracer = beforeHistoryPage(func(ctx context.Context) {
+		tag, err := pool.Exec(ctx, `WITH removed AS (DELETE FROM advisory_aliases WHERE alias_id=$1 RETURNING canonical_id)
+			INSERT INTO advisory_revisions(advisory_id,revision,content_hash,data)
+			SELECT id,2,'retired',data FROM removed JOIN advisories ON id=canonical_id`, alias)
+		if err != nil {
+			t.Errorf("retire alias: %v", err)
+		}
+		retired = tag.RowsAffected() == 1
+	})
+	racingPool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer racingPool.Close()
+	page, err = NewAdvisoryMaterializer(racingPool).ListVulnerabilityAdvisoryRevisions(ctx, query)
+	if !retired || !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("retired = %t, alias history = %+v, %v, want not found", retired, page, err)
+	}
+	query.AdvisoryID = id
+	page, err = reader.ListVulnerabilityAdvisoryRevisions(ctx, query)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Revision != 2 || page.Next != 2 {
+		t.Fatalf("canonical history after retirement = %+v, %v", page, err)
 	}
 }

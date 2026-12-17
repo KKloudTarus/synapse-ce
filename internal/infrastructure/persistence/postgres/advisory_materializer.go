@@ -1876,33 +1876,28 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	if query.AdvisoryID == "" || query.BeforeRevision < 0 {
 		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("%w: advisory revision query is invalid", shared.ErrValidation)
 	}
-	// An id with history of its own lists that history, including a canonical later retired into a
-	// successor that now owns the id as an alias. Only an id with no history resolves through the
-	// alias table, so a retired id never lists its successor's revisions.
-	var ownHistory bool
-	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM advisory_revisions WHERE advisory_id=$1)`, query.AdvisoryID).Scan(&ownHistory); err != nil {
-		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("check advisory history: %w", err)
-	}
-	canonicalID := query.AdvisoryID
-	if !ownHistory {
-		if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, query.AdvisoryID).Scan(&canonicalID); err != nil {
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("resolve advisory alias: %w", err)
-			}
-			canonicalID = query.AdvisoryID
-		}
-	}
+	// Resolve the owner and read its page in one snapshot. An ID with any history stays
+	// pinned to it, even when the cursor excludes all its revisions.
 	page := vulnerabilityintel.AdvisoryRevisionPage{}
+	var found bool
 	err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at,
+		rows, err := tx.Query(ctx, `SELECT COALESCE(revisions.revision,0),COALESCE(revisions.data,owner.data),
+			revisions.changed_fields,COALESCE(revisions.created_at,owner.created_at),
 			COALESCE(array_agg(links.sync_run_id ORDER BY links.sync_run_id) FILTER (WHERE jobs.id IS NOT NULL),'{}')
-			FROM advisory_revisions revisions
-			LEFT JOIN advisory_revision_sync_runs links ON links.advisory_id=revisions.advisory_id AND links.revision=revisions.revision
+			FROM advisories owner
+			LEFT JOIN LATERAL (
+				SELECT revision,data,changed_fields,created_at FROM advisory_revisions
+				WHERE advisory_id=owner.id AND ($2::bigint=0 OR revision<$2)
+				ORDER BY revision DESC LIMIT $3
+			) revisions ON true
+			LEFT JOIN advisory_revision_sync_runs links ON links.advisory_id=owner.id AND links.revision=revisions.revision
 			LEFT JOIN vulnerability_sync_runs runs ON runs.id=links.sync_run_id
 			LEFT JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$4
-			WHERE revisions.advisory_id=$1 AND ($2=0 OR revisions.revision<$2)
-			GROUP BY revisions.advisory_id,revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at
-			ORDER BY revisions.revision DESC LIMIT $3`, canonicalID, query.BeforeRevision, query.Limit+1, tenantID.String())
+			WHERE owner.id=COALESCE(
+				(SELECT advisory_id FROM advisory_revisions WHERE advisory_id=$1 LIMIT 1),
+				(SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1),$1)
+			GROUP BY owner.id,revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at
+			ORDER BY revisions.revision DESC`, query.AdvisoryID, query.BeforeRevision, query.Limit+1, tenantID.String())
 		if err != nil {
 			return fmt.Errorf("list advisory revisions: %w", err)
 		}
@@ -1922,6 +1917,10 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 			if err != nil {
 				return err
 			}
+			found = true
+			if item.Revision == 0 { // The owner exists but there are no revisions on this page.
+				continue
+			}
 			if err := json.Unmarshal(fields, &item.ChangedFields); err != nil {
 				return fmt.Errorf("decode advisory revision changes: %w", err)
 			}
@@ -1933,10 +1932,8 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	if err != nil {
 		return vulnerabilityintel.AdvisoryRevisionPage{}, err
 	}
-	if len(page.Items) == 0 {
-		if _, err := r.GetCanonical(ctx, canonicalID); err != nil {
-			return vulnerabilityintel.AdvisoryRevisionPage{}, err
-		}
+	if !found {
+		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("advisory %s: %w", query.AdvisoryID, shared.ErrNotFound)
 	}
 	if len(page.Items) > query.Limit {
 		page.Items = page.Items[:query.Limit]
