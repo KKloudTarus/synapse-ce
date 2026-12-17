@@ -608,7 +608,7 @@ function Editor({ id }: { id: string | undefined }) {
               <VariablePicker key={eventType} eventType={eventType} variables={variables} target={FIELD_LABEL[insertionField] ?? insertionField} disabled={busy !== null} onInsert={insertVariable} />
             </Card>
           )}
-          <PreviewPanel templateId={detail?.id} templateEventType={eventType} family={family} fields={fields} catalog={catalog ?? []} />
+          <PreviewPanel templateId={detail?.id} templateEventType={eventType} family={family} locale={locale} fields={fields} catalog={catalog ?? []} />
         </div>
       </div>
 

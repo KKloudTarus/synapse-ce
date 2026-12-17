@@ -1,15 +1,17 @@
-import { Eye, RefreshCw01 } from '@untitledui/icons'
+import { ArrowUpRight, Eye, RefreshCw01 } from '@untitledui/icons'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import logo from '../../../assets/logo.png'
 import { Markdown } from '../../../components/synapse/Markdown'
 import { SeverityBadge } from '../../../components/synapse/SeverityBadge'
 import { Button, Card, ErrorState, Field, Select, Spinner } from '../../../components/ui'
-import { api, ApiError, templateValidationError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplatePreview, type NotificationTemplatePreviewEvent } from '../../../lib/api'
+import { api, ApiError, templateValidationError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplateLocale, type NotificationTemplatePreview, type NotificationTemplatePreviewEvent } from '../../../lib/api'
 import { useFetch } from '../../../hooks'
 import { capabilityActionBlocked, disabledChannelTypeReason, loadCapabilities, notificationChannelTypes, resetCapabilityCache } from '../../../lib/capabilities'
 import { FAMILY_LABEL, FIELD_LABEL, SELECT_WIDTH, errorMessage, eventLabel, isForbidden } from './shared'
 
 const PREVIEW_DEBOUNCE_MS = 350
+const VI_SEVERITY_LABELS = { critical: 'Nghiêm trọng', high: 'Cao', medium: 'Trung bình', low: 'Thấp', info: 'Thông tin' }
 const FIXTURE_VALUE = '__fixture__'
 const RAW_WEBHOOK_HINT = 'Raw event webhooks bypass templates. Enable a webhook with raw event mode off, then refresh to preview or send a fixture test.'
 
@@ -59,12 +61,14 @@ export function PreviewPanel({
   templateId,
   templateEventType,
   family,
+  locale,
   fields,
   catalog,
 }: {
   templateId?: string
   templateEventType: string
   family: NotificationTemplateFamily
+  locale?: NotificationTemplateLocale
   fields: Record<string, string>
   catalog: NotificationEventSpec[]
 }) {
@@ -104,6 +108,7 @@ export function PreviewPanel({
   const channel = channelsForFamily.find((item) => item.id === selected?.id)
   const selectedIsRaw = !channel && enabledChannels.some((item) => item.id === selected?.id && item.raw_event)
   const channelID = channel?.id ?? ''
+  const draftLocale = templateId ? undefined : locale
   useEffect(() => {
     if (channel) setSelection(channel)
   }, [channel])
@@ -155,6 +160,7 @@ export function PreviewPanel({
           event_type: sampleEventType,
           event_id: eventID === FIXTURE_VALUE ? undefined : eventID,
           template_id: templateId,
+          ...(draftLocale && { locale: draftLocale }),
           fields,
         })
         .then(
@@ -174,7 +180,7 @@ export function PreviewPanel({
     return () => {
       window.clearTimeout(timeout)
     }
-  }, [channelID, checkingChannels, eventID, fields, sampleEventType, templateId])
+  }, [channelID, checkingChannels, draftLocale, eventID, fields, sampleEventType, templateId])
 
   const channelOptions = channelsForFamily.map((channel) => ({ value: channel.id, label: `${channel.name} (${channel.type})` }))
   const sampleOptions = previewEventTypes.map((event) => ({ value: event.type, label: eventLabel(catalog, event.type) }))
@@ -212,6 +218,7 @@ export function PreviewPanel({
         channel_id: channelID,
         event_type: sampleEventType,
         template_id: templateId,
+        ...(draftLocale && { locale: draftLocale }),
         fields,
       })
       if (requestID === requestGeneration.current) setTestNotice(`Fixture test queued (${result.delivery_id}).`)
@@ -274,6 +281,7 @@ export function PreviewPanel({
           {previewError && <ErrorState message={`Could not render preview: ${previewError}`} />}
           {preview?.suppressed && <PreviewNotice title="Delivery is suppressed" detail="Current notification policy or source state prevents this event from sending to the selected channel." />}
           {preview && !preview.suppressed && preview.fallback && <PreviewNotice title="Provider fallback would be used" detail="The rendered template has no sendable content for this channel, so delivery would use the provider fallback message." />}
+          {preview?.formatted?.truncated && !preview.suppressed && <PreviewNotice title="The channel will shorten this message" detail="This preview shows the full text. Shorten the draft to fit the channel’s limit." />}
           {preview && !preview.suppressed && <RenderedPreview preview={preview} />}
           <div className="flex flex-wrap items-center gap-3 border-t border-secondary pt-4">
             <Button type="button" variant="secondary" loading={sendingTest} disabled={!canSend} aria-describedby="fixture-test-hint" onClick={() => void sendFixtureTest()}>
@@ -337,15 +345,28 @@ function RenderedPreview({ preview }: { preview: NotificationTemplatePreview }) 
   const severity = message?.severity
   const knownSeverity = severity === 'critical' || severity === 'high' || severity === 'medium' || severity === 'low' || severity === 'info' ? severity : undefined
   const chat = preview.channel.family === 'chat'
+  const viSeverity = knownSeverity && message?.locale === 'vi' ? VI_SEVERITY_LABELS[knownSeverity] : undefined
   return (
     <div className="space-y-3 rounded-lg border border-secondary bg-secondary p-4 wrap-anywhere [&_pre]:whitespace-pre-wrap" aria-label="Rendered message preview">
       {chat ? (
         <>
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            {message?.fields.title && <div role="heading" aria-level={3} className="min-w-0"><Markdown className="font-semibold text-primary">{message.fields.title}</Markdown></div>}
-            {knownSeverity && <span aria-label={`Severity: ${knownSeverity}`}><SeverityBadge severity={knownSeverity} size="sm" /></span>}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-secondary pb-3">
+            <span className="inline-flex items-center gap-2 text-sm font-bold tracking-tight text-primary">
+              <img src={logo} alt="" width={32} height={32} className="size-8 shrink-0 rounded-lg bg-white object-contain ring-1 ring-secondary" />
+              Synapse
+            </span>
+            {knownSeverity && (
+              <span role="img" lang={viSeverity ? 'vi' : 'en'} aria-label={viSeverity ? `Mức độ: ${viSeverity}` : `Severity: ${knownSeverity}`}>
+                <SeverityBadge severity={knownSeverity} label={viSeverity} size="sm" />
+              </span>
+            )}
           </div>
-          {message?.fields.body && <Markdown className="text-sm text-primary">{message.fields.body}</Markdown>}
+          {message?.fields.title && (
+            <div role="heading" aria-level={3}>
+              <Markdown className="text-base font-semibold tracking-tight text-primary">{message.fields.title}</Markdown>
+            </div>
+          )}
+          {message?.fields.body && <Markdown className="text-sm [&_p]:text-secondary [&_strong]:text-primary">{message.fields.body}</Markdown>}
         </>
       ) : fields.map(([name, value]) => (
         <div key={name}>
@@ -355,7 +376,18 @@ function RenderedPreview({ preview }: { preview: NotificationTemplatePreview }) 
       ))}
       {severity && (!chat || !knownSeverity) && <p className="text-xs text-secondary">Severity: {severity}</p>}
       {(preview.message?.links ?? []).map((link, index) => safeConsoleLink(link.url) ? (
-        <a key={`${index}:${link.url}`} href={link.url} target="_blank" rel="noopener noreferrer" className="block break-words text-sm text-brand-primary underline">{link.label}</a>
+        <a
+          key={`${index}:${link.url}`}
+          href={link.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={chat
+            ? 'flex min-h-8 w-fit max-w-full items-center gap-1 rounded text-sm font-semibold text-brand-secondary underline underline-offset-4 hover:text-brand-secondary_hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand'
+            : 'block break-words text-sm text-brand-primary underline'}
+        >
+          {link.label}
+          {chat && <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />}
+        </a>
       ) : null)}
       {preview.class && <p className="text-xs text-tertiary">Effective data class: {preview.class}</p>}
     </div>

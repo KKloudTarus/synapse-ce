@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import logo from '../../../assets/logo.png'
 import { api, ApiError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplatePreview } from '../../../lib/api'
 import { resetCapabilityCache } from '../../../lib/capabilities'
 import type { Capability } from '../../../lib/types'
@@ -42,7 +43,7 @@ function preview(overrides: Partial<NotificationTemplatePreview> = {}): Notifica
 }
 
 async function renderPreview(fields: Record<string, string> = { subject: 'Incident', body: 'Preview body' }) {
-  const result = render(<PreviewPanel templateId="template-1" templateEventType="incident.created" family="email" fields={fields} catalog={CATALOG} />)
+  const result = render(<PreviewPanel templateId="template-1" templateEventType="incident.created" family="email" locale="en" fields={fields} catalog={CATALOG} />)
   await act(async () => { await Promise.resolve() })
   await act(async () => { await Promise.resolve() })
   screen.getByRole('combobox', { name: 'Preview channel' })
@@ -130,6 +131,36 @@ describe('PreviewPanel', () => {
     expect(screen.getByText('Preview body')).toBeInTheDocument()
   })
 
+  it('refreshes an unsaved draft when only its language changes and sends the selected language', async () => {
+    const props = { templateEventType: 'incident.created', family: 'email' as const, fields: { body: 'Draft' }, catalog: CATALOG }
+    const { rerender } = render(<PreviewPanel {...props} locale="*" />)
+    await settlePreview()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledWith(expect.objectContaining({ locale: '*' }))
+    rerender(<PreviewPanel {...props} locale="vi" />)
+    await settlePreview()
+    const draft = { channel_id: CHANNEL.id, event_type: 'incident.created', fields: props.fields, locale: 'vi' }
+    expect(api.previewNotificationTemplate).toHaveBeenLastCalledWith(expect.objectContaining(draft))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send fixture test' })) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledWith(expect.objectContaining(draft))
+  })
+
+  it('announces shortened delivery in English and shows the full Vietnamese message and severity', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'chat-1', type: 'slack' }])
+    const fields = { title: 'Cảnh báo', body: 'Toàn bộ nội dung' }
+    vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
+      channel: { id: 'chat-1', name: 'SOC chat', type: 'slack', family: 'chat' },
+      message: { template_ref: 'draft:example', fields, locale: 'vi', severity: 'critical' },
+      formatted: { content_type: 'application/json', body: '{}', truncated: true },
+    }))
+    render(<PreviewPanel templateEventType="incident.created" family="chat" fields={fields} catalog={CATALOG} />)
+    await settlePreview()
+    expect(screen.getByRole('status')).toHaveTextContent(/channel will shorten.*preview shows the full text/i)
+    expect(screen.getByText(fields.body)).toBeVisible()
+    const badge = screen.getByRole('img', { name: 'Mức độ: Nghiêm trọng' })
+    expect(badge).toHaveAttribute('lang', 'vi')
+    expect(badge).toHaveTextContent('Nghiêm trọng')
+  })
+
   it('preserves long multilingual chat, line breaks and data-class context', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'chat-1', type: 'slack' }])
     const long = 'Cảnh báo 🚨\nReview ' + 'a'.repeat(500)
@@ -146,6 +177,7 @@ describe('PreviewPanel', () => {
     expect(message).toHaveTextContent('a'.repeat(500))
     expect(message.querySelector('br')).toBeInTheDocument()
     expect(message).toHaveTextContent('Effective data class: signal')
+    expect(screen.queryByText(/channel will shorten/i)).not.toBeInTheDocument()
   })
 
   it('does not inject hostile rendered text into the page', async () => {
@@ -187,11 +219,12 @@ describe('PreviewPanel', () => {
     expect(srcDoc).toContain('<main><p>Mail</p></main>')
   })
 
-  it('shows chat severity and safe console links sent by the formatter', async () => {
+  it('keeps chat labels bold, escaped values literal and only console links interactive', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'chat-1', type: 'slack' }])
+    const body = '**Status:** In progress\n**Project:** api\\_v2 \\*east\\*\n\n\\[Details\\]\\(https://example.test\\)'
     vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
       channel: { id: 'chat-1', name: 'SOC chat', type: 'slack', family: 'chat' },
-      message: { template_ref: 'draft:example', fields: { title: '**Incident** a\\_b', body: 'Review the incident' }, severity: 'high', links: [
+      message: { template_ref: 'draft:example', fields: { title: '**Incident** a\\_b', body }, severity: 'high', links: [
         { label: 'Open incident', url: 'https://console.example/fleet/incidents/example' },
         { label: 'Unsafe link', url: 'javascript:alert(1)' },
         { label: 'Credential link', url: 'https://user:secret@console.example/' },
@@ -204,12 +237,20 @@ describe('PreviewPanel', () => {
     expect(screen.getByLabelText('Severity: high')).toBeInTheDocument()
     expect(screen.getByText('Incident', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.getByText(/a_b/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open incident' })).toHaveAttribute('href', 'https://console.example/fleet/incidents/example')
+    const message = screen.getByLabelText('Rendered message preview')
+    expect(within(message).getByText('Status:', { selector: 'strong' })).toBeVisible()
+    expect(within(message).getByText('Project:', { selector: 'strong' })).toBeVisible()
+    expect(message).toHaveTextContent('api_v2 *east*')
+    expect(within(message).getByText('[Details](https://example.test)', { selector: 'p' })).toBeVisible()
+    const link = within(message).getByRole('link')
+    expect(link).toHaveAccessibleName('Open incident')
+    expect(link).toHaveAttribute('href', 'https://console.example/fleet/incidents/example')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.queryByRole('link', { name: 'Unsafe link' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Credential link' })).not.toBeInTheDocument()
   })
 
-  it('presents the chat title before its body regardless of JSON field order', async () => {
+  it('presents the Synapse sender, chat title and body in order regardless of JSON field order', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([{ ...CHANNEL, id: 'chat-1', type: 'slack' }])
     vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview({
       channel: { id: 'chat-1', name: 'SOC chat', type: 'slack', family: 'chat' },
@@ -220,8 +261,11 @@ describe('PreviewPanel', () => {
     await act(async () => { await Promise.resolve() })
     await settlePreview()
     const message = screen.getByLabelText('Rendered message preview')
-    const title = within(message).getByText('Incident opened')
+    const sender = within(message).getByText('Synapse')
+    expect(within(message).getByAltText('')).toHaveAttribute('src', logo)
+    const title = within(message).getByRole('heading', { level: 3, name: 'Incident opened' })
     const body = within(message).getByText('Review the incident')
+    expect(sender.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(title.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(message).queryByText('title', { exact: true })).not.toBeInTheDocument()
     expect(within(message).queryByText('body', { exact: true })).not.toBeInTheDocument()

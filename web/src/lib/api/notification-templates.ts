@@ -97,6 +97,8 @@ export interface NotificationTemplatePreviewInput {
   event_id?: string
   /** A saved template whose unsaved fields are being previewed. */
   template_id?: string
+  /** The selected language for a draft that has not been saved yet. */
+  locale?: NotificationTemplateLocale
   fields?: Record<string, string>
 }
 
@@ -105,6 +107,7 @@ export interface NotificationTemplatePreviewMessage {
   links?: Array<{ label: string; url: string }>
   template_ref: string
   severity?: string
+  locale?: Exclude<NotificationTemplateLocale, '*'>
 }
 
 export interface NotificationTemplateFormattedPreview {
@@ -112,6 +115,7 @@ export interface NotificationTemplateFormattedPreview {
   body: string
   html_body?: string
   subject?: string
+  truncated?: boolean
 }
 
 export interface NotificationTemplateWebhookPreview {
