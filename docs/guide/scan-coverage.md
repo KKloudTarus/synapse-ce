@@ -112,20 +112,22 @@ reported as `unrendered_charts`; a Kustomize overlay that was not rendered is re
 what to enable, and the raw manifests behind them are still scanned, so the findings that
 were available remain. Execution completing never implies that every input was assessed.
 
-The stored result names each unprocessed chart and overlay in `iac_unprocessed_inputs`: its
-directory relative to the scan root, its kind (`helm_chart` or `kustomization`), the reason
-recorded when the scan ran, and `scope: image_filesystem` for an input found inside a
-container image. The list holds at most 200 entries; the engine counts stay the exact totals.
-The scan panel in the console and the CLI's human report show the same list; when the list
-reaches its cap, both label the count as a lower bound. They call the engine counts exact
-totals only when every kind on the list has its own counter (`unrendered_charts` for charts,
-`files_unscanned` for overlays) at least as large as the number of that kind named; the CLI
-then prints those totals, plus any other positive input counter, so a kind that falls entirely
-beyond the cap still appears in the totals. The console shows the names beside a
-scan job only when the stored result carries that job's `scan_id`, so a cached result from an
-older run is never paired with a newer job's counts. Installing or removing a renderer later
-does not rewrite a stored result, so reopening it shows the coverage of the run that produced
-it. Run a new scan to evaluate those inputs as rendered.
+The stored result lists up to 200 unprocessed charts and overlays in `iac_unprocessed_inputs`.
+Each entry gives the directory relative to the scan root, the kind (`helm_chart` or
+`kustomization`), the reason recorded during the scan, and `scope: image_filesystem` for
+inputs inside a container image.
+
+At the cap, the console and CLI show `200+`. The `unrendered_charts` count can include
+charts beyond the first 200 names. The `files_unscanned` count covers both unprocessed
+overlays and other inputs, such as skipped Terraform files. For example, 200 named
+overlays and 230 unscanned files establish a lower bound of 200 overlays. The displays
+call the totals exact only when a single `iac` outcome accounts for every named chart
+and the named overlays account for every unscanned file.
+
+The console shows the names beside a scan job only when the stored result carries that
+job's `scan_id`, so a cached result from an older run is never paired with a newer job's
+counts. Installing or removing a renderer later leaves the stored result unchanged. Run
+a new scan to evaluate those inputs as rendered.
 
 Workspace and materialized image-rootfs coverage are merged conservatively: a successful
 pass cannot erase the other's gap. Indexed Kustomizations unreachable from every render

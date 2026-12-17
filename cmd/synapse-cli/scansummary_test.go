@@ -424,13 +424,11 @@ func TestWriteIaCUnprocessedInputs(t *testing.T) {
 	for i := range overlays {
 		overlays[i] = overlay
 	}
-	// The shape from review: 199 named charts and one overlay.
 	mixed := make([]ports.MisconfigUnprocessedInput, 0, ports.MaxMisconfigUnprocessedInputs)
 	for range ports.MaxMisconfigUnprocessedInputs - 1 {
 		mixed = append(mixed, chart)
 	}
 	mixed = append(mixed, overlay)
-	// The shape from the later review: the first 200 names are all charts, so the overlays sit beyond the cap.
 	charts := make([]ports.MisconfigUnprocessedInput, ports.MaxMisconfigUnprocessedInputs)
 	for i := range charts {
 		charts[i] = chart
@@ -445,37 +443,50 @@ func TestWriteIaCUnprocessedInputs(t *testing.T) {
 		{name: "no engine outcomes", inputs: overlays, want: lowerBound},
 		{name: "charts named without a chart counter", inputs: mixed, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 1}), want: lowerBound},
 		{name: "named overlays exceed the counter", inputs: overlays, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 150}), want: lowerBound},
+		{name: "chart counter exceeds the measurement limit", inputs: charts, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 1 << 53}), want: lowerBound},
 		{name: "only a findings count", inputs: overlays, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: 0}), want: lowerBound},
 		{
 			name:   "two iac outcomes",
 			inputs: overlays,
-			outcomes: append(iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 230}),
-				iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 230})...),
+			outcomes: append(iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200}),
+				iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200})...),
 			want: lowerBound,
 		},
 		{
-			name:     "overlay counter covers the named overlays",
+			name:     "unscanned files can include skipped Terraform records",
 			inputs:   overlays,
 			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: 0, scanrun.MeasureFilesUnscanned: 230}),
-			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 230 unevaluated input(s))",
+			want:     lowerBound,
 		},
 		{
-			name:     "every named kind has a counter",
+			name:     "all unscanned files accounted for by named overlays",
+			inputs:   overlays,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 200 unevaluated input(s))",
+		},
+		{
+			name:     "mixed list with unaccounted files",
+			inputs:   mixed,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 2}),
+			want:     lowerBound,
+		},
+		{
+			name:     "mixed list accounts for every unscanned file",
 			inputs:   mixed,
 			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 1}),
 			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s), 1 unevaluated input(s))",
 		},
 		{
-			name:     "overlays entirely beyond the cap are still totalled",
+			name:     "unscanned files beyond the cap may be unrelated to overlays",
 			inputs:   charts,
 			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 30}),
-			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s), 30 unevaluated input(s))",
+			want:     lowerBound,
 		},
 		{
 			name:     "charts entirely beyond the cap are still totalled",
 			inputs:   overlays,
-			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 12, scanrun.MeasureFilesUnscanned: 230}),
-			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 12 unrendered Helm chart(s), 230 unevaluated input(s))",
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 12, scanrun.MeasureFilesUnscanned: 200}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 12 unrendered Helm chart(s), 200 unevaluated input(s))",
 		},
 		{
 			name:     "a zero counter for an unnamed kind adds nothing",

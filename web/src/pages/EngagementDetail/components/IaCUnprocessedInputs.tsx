@@ -25,40 +25,20 @@ export function iacUnprocessedInputsForDisplay(job: ScanJob | null, summary: Sca
   return summary.iacUnprocessedInputs ?? []
 }
 
-// The iac engine count that totals each kind of unprocessed input: Helm charts that did not render, and inputs
-// (such as Kustomize overlays) the owning capability did not evaluate. Other iac counts, such as findings, say
-// nothing about how many inputs went unprocessed.
-const IAC_KIND_TOTAL = new Map<string, string>([
-  ['helm_chart', 'unrendered_charts'],
-  ['kustomization', 'files_unscanned'],
-])
-
-/**
- * Reports whether the iac engine counts on screen are the exact totals behind the named inputs. That holds only
- * when the result has one iac outcome and every kind on the list has its own positive whole-number counter that
- * is at least the number of inputs of that kind the list names. A kind with no counter, an unknown kind, or a
- * counter smaller than its named inputs keeps the lower bound. A reported counter for a kind the list does not
- * name must also be a non-negative whole number: a malformed counter means the totals on screen cannot be
- * exact, the same rule the CLI applies.
- */
+// Unscanned files include skipped Terraform records. Only claim exact totals when the named
+// overlays account for every unscanned file. Helm charts have their own counter.
 export function iacExactCountsShown(outcomes: EngineOutcome[], inputs: IaCUnprocessedInput[]): boolean {
   const iac = outcomes.filter((outcome) => outcome.engine === 'iac')
   if (iac.length !== 1 || inputs.length === 0) return false
-  const named = new Map<string, number>()
-  for (const input of inputs) named.set(input.kind, (named.get(input.kind) ?? 0) + 1)
-  for (const [kind, count] of named) {
-    const measure = IAC_KIND_TOTAL.get(kind)
-    if (!measure) return false
-    const total = iac[0].counts?.[measure]
-    if (typeof total !== 'number' || !Number.isInteger(total) || total <= 0 || total < count) return false
+  let namedCharts = 0
+  let overlays = 0
+  for (const input of inputs) {
+    if (input.kind === 'helm_chart') namedCharts++
+    else if (input.kind === 'kustomization') overlays++
+    else return false
   }
-  for (const [kind, measure] of IAC_KIND_TOTAL) {
-    if (named.has(kind)) continue
-    const total = iac[0].counts?.[measure]
-    if (total === undefined) continue
-    if (typeof total !== 'number' || !Number.isInteger(total) || total < 0) return false
-  }
-  return true
+  const { unrendered_charts: charts = 0, files_unscanned: files = 0 } = iac[0].counts ?? {}
+  return Number.isSafeInteger(charts) && charts >= namedCharts && files === overlays
 }
 
 export function IaCUnprocessedInputs({ inputs, exactCountsShown = false }: { inputs: IaCUnprocessedInput[]; exactCountsShown?: boolean }) {
