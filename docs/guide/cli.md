@@ -306,7 +306,7 @@ the JSON document says what the cap left out in `result_accounting`:
 | `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
 | `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
 | `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. |
-| `complete` | A fully evaluated tree with exactly 500 findings is complete. If a file's share refused a match, the result is incomplete even if only 12 of the 50 retained findings meet the severity floor. Findings marked as accepted risk by `.synapseignore` remain visible in the report. |
+| `complete` | A fully evaluated tree with exactly 500 findings is complete. If a file's share refused a match, the result is incomplete even if only 12 of the 50 retained findings meet the severity floor. Filtering the main findings list leaves `results_retained` unchanged. |
 
 An incomplete result adds one warning with the same counts to the human report and to the `--json`
 stderr summary, and the `sast` engine outcome carries `files_seen` (retained) and `files_parsed`
@@ -322,8 +322,10 @@ class share`, because no share refused anything.
 ### Suppressing findings with `.synapseignore`
 
 Commit a `.synapseignore` file at the scan root to mark findings as accepted risk. Matching findings
-stay visible in the report and are exempt from `--fail-on`. Each entry **must** include a `reason` and
-an `expires` date (`YYYY-MM-DD`). When an entry expires, the CLI warns that the exemption has ended.
+are exempt from `--fail-on` and may be absent from the main findings list. When the CLI receives
+accepted-risk annotations, it lists them separately in the human report. Each entry **must** include
+a `reason` and an `expires` date (`YYYY-MM-DD`). When an entry expires, the CLI warns that the
+exemption has ended.
 Each entry matches by `rule` (a rule key or advisory id), by `path` (a file glob), or both:
 
 ```yaml
