@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -158,5 +159,123 @@ func TestApprovalConsumptionAndReceiptCommitTogetherPostgres(t *testing.T) {
 		return NewApprovalStore(f.runtime).Consume(txCtx, action)
 	}); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("foreign tenant consume = %v, want not found", err)
+	}
+}
+
+// Both independent transactions must read the same head before either can append.
+type racingReceiptStore struct {
+	ports.EvidenceStore
+	arrivals atomic.Int32
+	ready    chan struct{}
+}
+
+func (s *racingReceiptStore) Append(ctx context.Context, items []evdom.Evidence) error {
+	if s.arrivals.Add(1) == 2 {
+		close(s.ready)
+	}
+	select {
+	case <-s.ready:
+		return s.EvidenceStore.Append(ctx, items)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestDistinctApprovalReceiptsRechainPostgres(t *testing.T) {
+	f := newRLS817Fixture(t)
+	suffix := randHex(t)
+	tenant := shared.ID("receipt-tenant-" + suffix)
+	engagementID := shared.ID("receipt-engagement-" + suffix)
+	ctx, cancel := context.WithTimeout(shared.WithTenant(t.Context(), tenant), 10*time.Second)
+	defer cancel()
+	if _, err := f.owner.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(ctx, `INSERT INTO engagements(id,tenant_id,name) VALUES($1,$2,'Receipts')`, engagementID, tenant); err != nil {
+		t.Fatal(err)
+	}
+
+	approvals := NewApprovalStore(f.runtime)
+	actions := []shared.ID{shared.ID("first-" + suffix), shared.ID("second-" + suffix)}
+	for _, action := range actions {
+		if err := approvals.Enqueue(ctx, agent.ProposedAction{
+			ID: action, EngagementID: engagementID, SessionID: "session",
+			Tool: "test", Action: "test", Risk: "read", ProposedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := approvals.Decide(ctx, agent.ApprovalDecision{
+			ActionID: action, State: agent.ApprovalApproved, DecidedBy: "reviewer", DecidedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runner := NewTenantTransactionRunner(f.runtime)
+	ids := &receiptIDs{prefix: "receipt-" + suffix}
+	race := func(seal func(context.Context, *evidence.Service, shared.ID) error, want int) []evdom.Evidence {
+		t.Helper()
+		store := &racingReceiptStore{EvidenceStore: NewEvidenceStore(f.runtime), ready: make(chan struct{})}
+		ev, err := evidence.NewService(store, nil, receiptAudit{}, receiptClock{}, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan error, len(actions))
+		for _, action := range actions {
+			go func() {
+				results <- runner.RunIndependent(ctx, tenant, func(txCtx context.Context) error {
+					return seal(txCtx, ev, action)
+				})
+			}()
+		}
+		for range actions {
+			if err := <-results; err != nil {
+				t.Errorf("seal receipt: %v", err)
+			}
+		}
+		report, err := ev.Verify(ctx, engagementID)
+		if err != nil || !report.Intact || report.Verified != want {
+			t.Fatalf("verify receipts: intact=%v count=%d want=%d err=%v", report.Intact, report.Verified, want, err)
+		}
+		return report.Items
+	}
+	items := race(func(txCtx context.Context, ev *evidence.Service, action shared.ID) error {
+		if err := approvals.Consume(txCtx, action); err != nil {
+			return err
+		}
+		_, err := ev.Seal(txCtx, engagementID, "agent_approval_consumed", []byte(action), "operator")
+		return err
+	}, len(actions))
+
+	for _, action := range actions {
+		_, decision, err := approvals.Get(ctx, action)
+		if err != nil || decision.State != agent.ApprovalConsumed {
+			t.Errorf("approval %s: state=%s err=%v", action, decision.State, err)
+		}
+		if !slices.ContainsFunc(items, func(e evdom.Evidence) bool {
+			return e.Kind == "agent_approval_consumed" && string(e.Content) == action.String()
+		}) {
+			t.Errorf("missing receipt for %s", action)
+		}
+	}
+
+	// A reserved identity racing itself resolves to the original link.
+	race(func(txCtx context.Context, ev *evidence.Service, _ shared.ID) error {
+		_, err := ev.SealWithID(txCtx, shared.ID("reserved-"+suffix+"-1"), engagementID, "receipt", []byte("same"), "operator")
+		return err
+	}, len(actions)+1)
+
+	// A generated ID collision must fail without appending a different receipt.
+	duplicate := &receiptIDs{prefix: "reserved-" + suffix}
+	ev, err := evidence.NewService(NewEvidenceStore(f.runtime), nil, receiptAudit{}, receiptClock{}, duplicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runner.RunIndependent(ctx, tenant, func(txCtx context.Context) error {
+		_, err := ev.Seal(txCtx, engagementID, "receipt", []byte("other"), "operator")
+		return err
+	})
+	if !errors.Is(err, shared.ErrConflict) || duplicate.n.Load() != 1 {
+		t.Fatalf("duplicate receipt ID: err=%v attempts=%d", err, duplicate.n.Load())
 	}
 }
