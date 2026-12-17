@@ -2549,6 +2549,10 @@ func TestStrandedScanReasonFromStoredRun(t *testing.T) {
 	required := []scanrun.EngineOutcome{{Engine: "sca", Required: true}}
 	mixed := sca
 	mixed.EngineOutcomes = required
+	withOutcome := license
+	withOutcome.EngineOutcomes = []scanrun.EngineOutcome{{Engine: "license", Required: true}}
+	conflictingLicense := license
+	conflictingLicense.EngineOutcomes = required
 	record := func(lanes ...scanrun.Lane) scanrun.ScanRun {
 		return scanrun.ScanRun{
 			ID: "job", TenantID: "tenant", EngagementID: "engagement", SealedAt: &sealed,
@@ -2572,11 +2576,13 @@ func TestStrandedScanReasonFromStoredRun(t *testing.T) {
 		want string
 	}{
 		{"license", imported, record(license), strandedScanReasonSealedRun},
+		{"license with outcome", imported, record(withOutcome), strandedScanReasonSealedRun},
 		{"license with inventory", imported, record(inventory, license), strandedScanReasonSealedRun},
 		{"sca", imported, record(sca), strandedScanReasonSealedScanRun},
 		{"mixed", imported, record(license, mixed), strandedScanReasonSealedScanRun},
 		{"unknown sca outcomes", imported, record(sca, license), strandedScanReasonSealedScanRun},
 		{"required sca plan", full, record(license), strandedScanReasonSealedScanRun},
+		{"required sca in license lane", imported, record(conflictingLicense), strandedScanReasonSealedScanRun},
 		{"missing lanes", imported, record(), strandedScanReasonSealedScanRun},
 		{"inventory only", imported, record(inventory), strandedScanReasonSealedScanRun},
 		{"duplicate license", imported, record(license, license), strandedScanReasonSealedScanRun},

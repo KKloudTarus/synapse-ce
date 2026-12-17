@@ -2791,9 +2791,10 @@ func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, jo
 }
 
 func isLicenseOnlyImport(job ports.ScanJob, lanes []scanrun.Lane) bool {
-	if job.Kind != importedSBOMKind || slices.ContainsFunc(job.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+	requiredSCA := func(o scanrun.EngineOutcome) bool {
 		return o.Engine == "sca" && o.Required
-	}) {
+	}
+	if job.Kind != importedSBOMKind || slices.ContainsFunc(job.EngineOutcomes, requiredSCA) {
 		return false
 	}
 	var license, inventory bool
@@ -2803,7 +2804,7 @@ func isLicenseOnlyImport(job ports.ScanJob, lanes []scanrun.Lane) bool {
 		}
 		switch lane.Producer {
 		case "license":
-			if license {
+			if license || slices.ContainsFunc(lane.EngineOutcomes, requiredSCA) {
 				return false
 			}
 			license = true
