@@ -130,11 +130,14 @@ applies to it, `points_already_confirmed` had only checks already confirmed on t
 and `points_not_reached` had a pending check that sent nothing because the phase stopped or a budget
 ran out. A point that cost only its baseline is never counted as checked.
 
-`active.activity` is the projection a reader should use. Its `status` is `recorded` when the
-accounting adds up to `requests` and `insertion_points`, and `unknown` otherwise, with `reason`
-`not_recorded` for a run sealed before accounting existed and `inconsistent` for one whose counts do
-not reconcile. An unknown record keeps its request count and carries no accounting, so it earns no
-check credit. The sealed `dast_active_proofs` evidence holds the same fields.
+`active.activity` retains both stored totals, `requests` and `insertion_points`. Its `status` is
+`recorded` only when all six accounting counters are present, non-null and nonnegative. The two
+request counters and four point counters must add up to their respective totals. `check_requests`
+must be at least `points_checked`, and if either is zero, both must be zero.
+Otherwise, `status` is `unknown`. The `reason` is `not_recorded` if `accounting` is absent or `null`,
+and `inconsistent` if the object is incomplete or its counts conflict. An unknown record omits
+the breakdown and earns no check credit. The same rules apply to the sealed `dast_active_proofs`
+evidence.
 
 ## Governance
 
