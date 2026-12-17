@@ -11,18 +11,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
   chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
-  it was. The stored result now carries `iac_unprocessed_inputs`, each with its directory, kind, the reason
-  recorded at scan time, and an `image_filesystem` scope for inputs inside a container image (at most 200
-  entries; the engine counts stay exact). The scan panel lists them and shows each engine's counts, so an
-  incomplete scan with no findings reads differently from a complete one. The CLI human report prints the
-  same list, and both label a list at its cap as a lower bound. Both claim exact totals only when the result
-  has one `iac` outcome and every kind on the list has its own counter (`unrendered_charts` for charts,
-  `files_unscanned` for overlays) at least as large as the number of that kind named. A missing counter, a
-  counter smaller than its named inputs, a negative or fractional counter for a kind the list does not name,
-  or a findings count alone keeps the lower bound. The CLI prints the
-  totals it relies on, since its human report shows no engine counts elsewhere, and it adds every other
-  positive input counter, so a kind left entirely beyond the cap is never dropped from totals it calls exact. The result also carries `scan_id`, its sealed
-  evidence link, and the panel shows the names beside a job only when that job produced the stored result. A
+  it was. The stored result now lists up to 200 inputs in `iac_unprocessed_inputs`. Each entry gives the
+  directory, kind, reason recorded at scan time, and an `image_filesystem` scope for inputs inside a container
+  image. The scan panel shows the list and each engine's counts, so an incomplete scan with no findings
+  reads differently from a complete one. The CLI prints up to 20 names and includes the full stored list
+  in `--json`. At 200 stored names, the panel and CLI show `200+`. The `unrendered_charts` count can
+  include Helm charts beyond the list. The `files_unscanned` count combines unrendered overlays with other
+  inputs, such as skipped Terraform files. Both displays report exact totals only when a single `iac`
+  outcome accounts for every named chart and `files_unscanned` equals the number of named overlays.
+  Otherwise they show a lower bound. For example, 200 named overlays and 230 unscanned files mean at
+  least 200 overlays went unrendered. The result also carries `scan_id`, its sealed evidence link, and the
+  panel shows the names beside a job only when that job produced the stored result. A
   stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
   A Helm refusal the scanner does not recognise is stored as a fixed sentence, so helm's own text, which can
   name the checkout path, never reaches the reason. A chart or overlay at the scan root is named `.`.
