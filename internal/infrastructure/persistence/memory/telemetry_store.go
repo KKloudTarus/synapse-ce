@@ -9,6 +9,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/telemetry"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -22,6 +23,27 @@ type TelemetryStore struct {
 	losses map[shared.ID][]ports.TelemetryLoss // tenant -> first-class loss records (A0.6)
 	hot    time.Duration
 	warm   time.Duration
+
+	// sampled records the replay guard on each sampled loss, like dropped_idx and expired_through in Postgres.
+	sampled map[shared.ID]map[telemetryBatchKey]*sampledBatch
+
+	// expired tracks expired indexes for one warm period, like telemetry_expired_survivors in Postgres.
+	expired map[shared.ID]map[telemetryBatchKey]*expiredBatch
+}
+
+type sampledBatch struct {
+	lossIndex      int // stable offset in the append-only tenant loss slice
+	dropped        map[int]struct{}
+	expiredThrough int
+}
+
+// expiredBatch prevents replay of expired indexes. Only survivors that neither a loss nor a remaining
+// row has counted contribute to carried. The latest sweep time sets at even when sweeps arrive out of order.
+type expiredBatch struct {
+	asset   shared.ID
+	carried int
+	idx     map[int]struct{}
+	at      time.Time
 }
 
 type telemetryRow struct {
@@ -32,13 +54,28 @@ type telemetryRow struct {
 	sampleRate         int
 	event              detection.Event
 	warm               bool
+
+	// carried counts warm survivors of this row's batch that expired before the batch had a Sampled
+	// loss. The batch's first loss adds them to its kept count. The Postgres twin keeps the same count
+	// in telemetry_events.carried_kept.
+	carried int
+}
+
+// Match PostgreSQL observed_at for retention only. Hunts and sampled spans keep the raw event time.
+func (r *telemetryRow) retentionTime() time.Time {
+	return r.event.At.Truncate(time.Microsecond)
 }
 
 var _ ports.TelemetryStore = (*TelemetryStore)(nil)
 
 // NewTelemetryStore constructs the store with the hot/warm tier boundaries (the config in ADR 0001).
 func NewTelemetryStore(hot, warm time.Duration) *TelemetryStore {
-	return &TelemetryStore{rows: map[shared.ID][]telemetryRow{}, losses: map[shared.ID][]ports.TelemetryLoss{}, hot: hot, warm: warm}
+	return &TelemetryStore{
+		rows: map[shared.ID][]telemetryRow{}, losses: map[shared.ID][]ports.TelemetryLoss{},
+		sampled: map[shared.ID]map[telemetryBatchKey]*sampledBatch{},
+		expired: map[shared.ID]map[telemetryBatchKey]*expiredBatch{},
+		hot:     hot, warm: warm,
+	}
 }
 
 // RecordLoss persists a Truncated/Dropped loss record for the ctx tenant, idempotent on
@@ -73,37 +110,96 @@ func (s *TelemetryStore) RecordLoss(ctx context.Context, loss ports.TelemetryLos
 	if err != nil {
 		return err
 	}
-	loss = normalizeTelemetryLoss(loss)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.recordLossLocked(ctx, tenant, loss, nil)
+}
+
+func (s *TelemetryStore) recordLossLocked(ctx context.Context, tenant shared.ID, loss ports.TelemetryLoss, audit func(context.Context) error) error {
+	loss = normalizeTelemetryLoss(loss)
+	duplicate := false
 	for _, existing := range s.losses[tenant] {
 		if existing.HostID != loss.HostID || existing.Class != loss.Class || existing.Sequence != loss.Sequence || existing.Disposition != loss.Disposition {
 			continue
 		}
-		if sameTelemetryLoss(existing, loss) {
-			return nil
+		if !sameTelemetryLoss(existing, loss) {
+			return fmt.Errorf("%w: telemetry loss identity is already committed to different immutable facts", shared.ErrConflict)
 		}
-		return fmt.Errorf("%w: telemetry loss identity is already committed to different immutable facts", shared.ErrConflict)
+		duplicate = true
+		break
 	}
-	s.losses[tenant] = append(s.losses[tenant], loss)
+	if audit != nil {
+		if err := audit(ctx); err != nil {
+			return err
+		}
+	}
+	if !duplicate {
+		s.losses[tenant] = append(s.losses[tenant], loss)
+	}
 	return nil
 }
 
 // Ingest appends the batch's events, idempotent on (host, class, seq, event index). The bucket is the
 // AUTHENTICATED ctx tenant (fail-closed), never the wire batch's self-declared tenant.
 func (s *TelemetryStore) Ingest(ctx context.Context, batch ports.TelemetryBatch) error {
+	return s.ingest(ctx, batch, nil)
+}
+
+func (s *TelemetryStore) IngestAudited(ctx context.Context, batch ports.TelemetryBatch, coverage ports.TelemetryCoverage) error {
+	if err := coverage.Validate(batch); err != nil {
+		return err
+	}
+	return s.ingest(ctx, batch, &coverage)
+}
+
+func (s *TelemetryStore) ingest(ctx context.Context, batch ports.TelemetryBatch, coverage *ports.TelemetryCoverage) error {
 	tenant, err := requireTelemetryTenant(ctx)
 	if err != nil {
 		return err
 	}
+	if coverage != nil && batch.TenantID != tenant {
+		return fmt.Errorf("%w: telemetry batch tenant mismatch", shared.ErrForbidden)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing := make(map[string]struct{}, len(s.rows[tenant]))
+	if len(batch.Events) == 0 && coverage == nil {
+		return nil
+	}
+	key := telemetryBatchKey{host: batch.HostID, class: batch.Class, seq: batch.Sequence}
+	sampled := s.sampledBatches(tenant)[key]
+	if s.assetConflict(tenant, key, batch.AssetID) {
+		return fmt.Errorf("%w: telemetry batch belongs to another asset", shared.ErrConflict)
+	}
+	existing := make(map[int]struct{}, len(batch.Events))
 	for _, r := range s.rows[tenant] {
-		existing[rowKey(r.host, r.class, r.seq, r.idx)] = struct{}{}
+		if r.host != key.host || r.class != key.class || r.seq != key.seq {
+			continue
+		}
+		if r.asset != batch.AssetID {
+			return fmt.Errorf("%w: telemetry batch belongs to another asset", shared.ErrConflict)
+		}
+		existing[r.idx] = struct{}{}
+	}
+	// No fallible writes remain after the audit succeeds. Readers see both appends under the same lock.
+	if coverage != nil {
+		if coverage.Loss != nil {
+			if err := s.recordLossLocked(ctx, tenant, *coverage.Loss, coverage.Audit); err != nil {
+				return err
+			}
+		} else if err := coverage.Audit(ctx); err != nil {
+			return err
+		}
 	}
 	for i, ev := range batch.Events {
-		if _, dup := existing[rowKey(batch.HostID, batch.Class, batch.Sequence, i)]; dup {
+		if _, dup := existing[i]; dup {
+			continue
+		}
+		if sampled != nil {
+			if _, dropped := sampled.dropped[i]; dropped || i <= sampled.expiredThrough {
+				continue
+			}
+		}
+		if s.expiredIndex(tenant, key, i) {
 			continue
 		}
 		s.rows[tenant] = append(s.rows[tenant], telemetryRow{
@@ -114,7 +210,7 @@ func (s *TelemetryStore) Ingest(ctx context.Context, batch ports.TelemetryBatch)
 	return nil
 }
 
-// LastSequence returns the highest sequence stored for a (host, class) in the ctx tenant.
+// LastSequence includes batches whose only remaining records prevent replay.
 func (s *TelemetryStore) LastSequence(ctx context.Context, hostID shared.ID, class detection.Class) (uint64, error) {
 	tenant, err := requireTelemetryTenant(ctx)
 	if err != nil {
@@ -126,6 +222,16 @@ func (s *TelemetryStore) LastSequence(ctx context.Context, hostID shared.ID, cla
 	for _, r := range s.rows[tenant] {
 		if r.host == hostID && r.class == class && r.seq > last {
 			last = r.seq
+		}
+	}
+	for key := range s.expired[tenant] {
+		if key.host == hostID && key.class == class {
+			last = max(last, key.seq)
+		}
+	}
+	for key := range s.sampledBatches(tenant) {
+		if key.host == hostID && key.class == class {
+			last = max(last, key.seq)
 		}
 	}
 	return last, nil
@@ -169,6 +275,7 @@ func (s *TelemetryStore) Query(ctx context.Context, q ports.HuntQuery) (ports.Hu
 		}
 	}
 	sort.Slice(res.Losses, func(i, j int) bool { return res.Losses[i].FromAt.Before(res.Losses[j].FromAt) })
+	markThinnedWindowSampled(&res)
 	res.Complete = !res.Sampled && len(res.SequenceGaps) == 0 && len(res.Losses) == 0
 	res.RowsScanned = len(res.Events) // rows matched/returned, consistent with the Postgres twin
 	sort.Slice(res.Events, func(i, j int) bool { return res.Events[i].At.Before(res.Events[j].At) })
@@ -178,9 +285,44 @@ func (s *TelemetryStore) Query(ctx context.Context, q ports.HuntQuery) (ports.Hu
 	return res, nil
 }
 
+func (s *TelemetryStore) assetConflict(tenant shared.ID, key telemetryBatchKey, asset shared.ID) bool {
+	if e := s.expired[tenant][key]; e != nil && e.asset != asset {
+		return true
+	}
+	b := s.sampled[tenant][key]
+	return b != nil && s.losses[tenant][b.lossIndex].AssetID != asset
+}
+
+// Older writers could split a batch across assets or restore a deleted index. Leave every row of an
+// ambiguous batch untouched. Only exact indexes prove a replay, since expiredThrough can span live rows.
+func (s *TelemetryStore) ambiguousBatches(tenant shared.ID) map[telemetryBatchKey]bool {
+	assets := map[telemetryBatchKey]shared.ID{}
+	ambiguous := map[telemetryBatchKey]bool{}
+	for _, r := range s.rows[tenant] {
+		key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+		if asset, ok := assets[key]; ok && asset != r.asset {
+			ambiguous[key] = true
+		}
+		assets[key] = r.asset
+		if s.assetConflict(tenant, key, r.asset) || s.expiredIndex(tenant, key, r.idx) {
+			ambiguous[key] = true
+		}
+		if b := s.sampled[tenant][key]; b != nil {
+			if _, dropped := b.dropped[r.idx]; dropped {
+				ambiguous[key] = true
+			}
+		}
+	}
+	return ambiguous
+}
+
 // RetentionSweep down-samples the warm window (reduced resolution) and expires past-warm rows for the
 // ctx tenant (tenant-scoped, matching the RLS-scoped Postgres tier).
 func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (ports.SweepReport, error) {
+	// Keep the minimum interval consistent with PostgreSQL timestamp precision.
+	if s.hot < time.Microsecond || s.hot > s.warm {
+		return ports.SweepReport{}, fmt.Errorf("%w: telemetry retention requires 1 microsecond <= hot <= warm", shared.ErrValidation)
+	}
 	tenant, err := requireTelemetryTenant(ctx)
 	if err != nil {
 		return ports.SweepReport{}, err
@@ -189,29 +331,297 @@ func (s *TelemetryStore) RetentionSweep(ctx context.Context, now time.Time) (por
 	defer s.mu.Unlock()
 	hotCut := now.Add(-s.hot)
 	warmCut := now.Add(-s.warm)
+	// Round guard creation up to PostgreSQL precision so pruning never shortens replay protection.
+	guardAt := now.UTC().Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
 	rep := ports.SweepReport{At: now}
+	sampled := s.sampledBatches(tenant)
+	ambiguous := s.ambiguousBatches(tenant)
+	thinned := map[telemetryBatchKey]*ports.TelemetryLoss{}
+	carrying := map[telemetryBatchKey]bool{}
+	newlyKept := map[telemetryBatchKey]int{}
+	alreadyWarm := map[telemetryBatchKey]int{}
+	expiringKept := map[telemetryBatchKey]int{}
 	{
 		rows := s.rows[tenant]
 		kept := rows[:0]
 		for _, r := range rows {
-			switch {
-			case !r.event.At.After(warmCut):
-				rep.Expired++ // past the warm window -> expired
+			key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+			if ambiguous[key] {
+				kept = append(kept, r)
 				continue
-			case !r.event.At.After(hotCut):
+			}
+			// Survivors carried by any row of the batch, the rows dropped or expired below included, count
+			// toward the batch's first loss.
+			alreadyWarm[key] += r.carried
+			// A delayed sweep can have an earlier cutoff than the sweep that promoted this row.
+			if r.warm {
+				alreadyWarm[key]++
+			}
+			observed := r.retentionTime()
+			switch {
+			case !observed.After(warmCut):
+				// Older writers kept some odd indexes warm. Only direct expiry from hot uses parity.
+				if r.warm || r.idx%2 == 0 {
+					expiringKept[key]++
+					if !r.warm {
+						newlyKept[key]++
+					}
+				}
+				expiringKept[key] += r.carried
+				s.recordExpiredIndex(tenant, key, r, guardAt)
+				rep.Expired++
+				continue
+			case !observed.After(hotCut):
 				// Entered the warm window: reduce resolution by dropping every other event (deterministic
 				// by index), and mark the survivors warm.
 				if !r.warm && r.idx%2 == 1 {
 					rep.WarmDownsampled++
+					recordThinnedEvent(thinned, key, r)
+					if sampled[key] == nil {
+						sampled[key] = newSampledBatch(-1)
+					}
+					sampled[key].dropped[r.idx] = struct{}{}
 					continue
 				}
-				r.warm = true
+				if !r.warm {
+					newlyKept[key]++
+					// A warm row stands for itself and the dropped row next to it: record the reduced
+					// resolution WITH the data so a hunt reports the window as sampled. Only the hot->warm
+					// transition doubles it, so a rerun never compounds the factor.
+					r.sampleRate = warmSampleRate(r.sampleRate)
+					r.warm = true
+				}
+			}
+			if expired := s.expired[tenant][key]; expired != nil && (r.carried > 0 || expired.carried > 0) {
+				carrying[key] = true
 			}
 			kept = append(kept, r)
 		}
 		s.rows[tenant] = kept
 	}
+	// Each thinned batch gets a Sampled loss spanning its dropped events, so a hunt over that span is
+	// reported sampled even when no survivor falls inside the hunt window. A batch thinned again by a
+	// later sweep extends its one record. The counts follow each event once, as the Postgres twin's do: a
+	// batch that straddles hotCut can turn a survivor warm in a sweep that drops nothing from it. The first
+	// loss of a batch also counts the survivors that turned warm before it, including those that expire in
+	// this sweep and those that expired in an earlier sweep (carried by a remaining row or by the batch's
+	// expiredBatch record), and a batch that already has a loss adds survivors that turn warm in a sweep
+	// without drops.
+	for key, loss := range thinned {
+		batch := sampled[key]
+		loss.KeptCount = newlyKept[key]
+		if batch.lossIndex < 0 {
+			loss.KeptCount += alreadyWarm[key] + s.takeExpiredCarry(tenant, key)
+		}
+		loss.ObservedCount = loss.KeptCount + loss.DroppedCount
+		if batch.lossIndex < 0 {
+			batch.lossIndex = len(s.losses[tenant])
+			s.losses[tenant] = append(s.losses[tenant], *loss)
+		} else {
+			mergeThinnedLoss(&s.losses[tenant][batch.lossIndex], *loss)
+		}
+	}
+	for key, kept := range newlyKept {
+		if thinned[key] != nil || sampled[key] == nil {
+			continue
+		}
+		loss := &s.losses[tenant][sampled[key].lossIndex]
+		loss.KeptCount += kept
+		loss.ObservedCount += kept
+	}
+	s.carryExpiredSurvivors(tenant, expiringKept)
+	s.pruneExpiredBatches(tenant, warmCut, carrying, ambiguous)
 	return rep, nil
+}
+
+// carryExpiredSurvivors keeps the count of warm survivors that expired before their batch had a Sampled
+// loss. A batch's events can sit on both sides of the warm window: one survivor can expire before the
+// sweep that drops its neighbour records the batch's first loss. The count moves to the batch's oldest
+// remaining row, which passes it on again if it expires first, so the first loss counts every survivor
+// whatever the sweep schedule. A batch with no remaining row keeps the count in an expiredBatch: a later
+// delivery can extend the accepted prefix, and the sweep that drops one of the new events then records the
+// batch's first loss. Either way the expiredBatch lists the indexes that expired, so neither a longer
+// prefix nor a replay of the whole batch stores an expired event again. One pass over the tenant's rows:
+// O(rows).
+func (s *TelemetryStore) carryExpiredSurvivors(tenant shared.ID, expiringKept map[telemetryBatchKey]int) {
+	pending := map[telemetryBatchKey]int{}
+	for key, n := range expiringKept {
+		if n > 0 && s.sampled[tenant][key] == nil {
+			pending[key] = n
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	rows := s.rows[tenant]
+	heir := map[telemetryBatchKey]int{}
+	for i, r := range rows {
+		key := telemetryBatchKey{host: r.host, class: r.class, seq: r.seq}
+		if _, ok := pending[key]; !ok {
+			continue
+		}
+		j, ok := heir[key]
+		if !ok {
+			heir[key] = i
+			continue
+		}
+		order := r.retentionTime().Compare(rows[j].retentionTime())
+		if order < 0 || (order == 0 && r.idx < rows[j].idx) {
+			heir[key] = i
+		}
+	}
+	for key, n := range pending {
+		if i, ok := heir[key]; ok {
+			rows[i].carried += n
+		} else {
+			s.expired[tenant][key].carried += n
+		}
+	}
+}
+
+func (s *TelemetryStore) recordExpiredIndex(tenant shared.ID, key telemetryBatchKey, r telemetryRow, now time.Time) {
+	if s.expired[tenant] == nil {
+		s.expired[tenant] = map[telemetryBatchKey]*expiredBatch{}
+	}
+	e := s.expired[tenant][key]
+	if e == nil {
+		e = &expiredBatch{asset: r.asset, idx: map[int]struct{}{}, at: now}
+		s.expired[tenant][key] = e
+	}
+	e.idx[r.idx] = struct{}{}
+	if now.After(e.at) {
+		e.at = now
+	}
+}
+
+// takeExpiredCarry returns the survivors a batch's expiredBatch still owes its first loss, and clears
+// them. The expired indexes stay, so a redelivery cannot bring an expired event back.
+func (s *TelemetryStore) takeExpiredCarry(tenant shared.ID, key telemetryBatchKey) int {
+	e := s.expired[tenant][key]
+	if e == nil {
+		return 0
+	}
+	n := e.carried
+	e.carried = 0
+	return n
+}
+
+// expiredIndex reports whether idx of the batch is listed as expired in the batch's expiredBatch.
+func (s *TelemetryStore) expiredIndex(tenant shared.ID, key telemetryBatchKey, idx int) bool {
+	e := s.expired[tenant][key]
+	if e == nil {
+		return false
+	}
+	_, ok := e.idx[idx]
+	return ok
+}
+
+// While a row remains live, its batch can still consume a count held by the row or the expiry
+// record. Keep the replay guard until that first sampled loss or the last row expires.
+func (s *TelemetryStore) pruneExpiredBatches(tenant shared.ID, warmCut time.Time, carrying, ambiguous map[telemetryBatchKey]bool) {
+	for key, e := range s.expired[tenant] {
+		if e.at.After(warmCut) || ambiguous[key] || s.assetConflict(tenant, key, e.asset) {
+			continue
+		}
+		// Every admission is a prefix. Its highest expired index covers all lower indexes too.
+		if sampled := s.sampled[tenant][key]; sampled != nil {
+			for i := range e.idx {
+				sampled.expiredThrough = max(sampled.expiredThrough, i)
+			}
+		} else if carrying[key] {
+			continue
+		}
+		delete(s.expired[tenant], key)
+	}
+}
+
+// Index any preloaded sampled losses once. Slice offsets survive subsequent appends.
+func (s *TelemetryStore) sampledBatches(tenant shared.ID) map[telemetryBatchKey]*sampledBatch {
+	if s.sampled[tenant] == nil {
+		s.sampled[tenant] = make(map[telemetryBatchKey]*sampledBatch)
+		for i, loss := range s.losses[tenant] {
+			if loss.Disposition == telemetry.Sampled {
+				key := telemetryBatchKey{host: loss.HostID, class: loss.Class, seq: loss.Sequence}
+				s.sampled[tenant][key] = newSampledBatch(i)
+			}
+		}
+	}
+	return s.sampled[tenant]
+}
+
+func newSampledBatch(lossIndex int) *sampledBatch {
+	return &sampledBatch{lossIndex: lossIndex, dropped: map[int]struct{}{}, expiredThrough: -1}
+}
+
+type telemetryBatchKey struct {
+	host  shared.ID
+	class detection.Class
+	seq   uint64
+}
+
+// recordThinnedEvent widens the batch's sampled loss to cover one dropped event. The span keeps the
+// event's own precision: this store keeps event times and hunt boundaries at full nanosecond precision,
+// so a span cut to microseconds could end before a boundary that still admits the dropped event, and a
+// hunt over that window would read as complete. The Postgres twin stores events, boundaries and the
+// span at the same microsecond precision, so both twins compare like with like.
+func recordThinnedEvent(thinned map[telemetryBatchKey]*ports.TelemetryLoss, key telemetryBatchKey, r telemetryRow) {
+	at := r.event.At.UTC()
+	loss, ok := thinned[key]
+	if !ok {
+		thinned[key] = &ports.TelemetryLoss{
+			HostID: r.host, AssetID: r.asset, Class: r.class, Sequence: r.seq, Disposition: telemetry.Sampled,
+			DroppedCount: 1, Reason: telemetry.WarmDownsampleReason, FromAt: at, ToAt: at,
+		}
+		return
+	}
+	loss.DroppedCount++
+	if at.Before(loss.FromAt) {
+		loss.FromAt = at
+	}
+	if at.After(loss.ToAt) {
+		loss.ToAt = at
+	}
+}
+
+func mergeThinnedLoss(existing *ports.TelemetryLoss, loss ports.TelemetryLoss) {
+	existing.ObservedCount += loss.ObservedCount
+	existing.KeptCount += loss.KeptCount
+	existing.DroppedCount += loss.DroppedCount
+	if loss.FromAt.Before(existing.FromAt) {
+		existing.FromAt = loss.FromAt
+	}
+	if loss.ToAt.After(existing.ToAt) {
+		existing.ToAt = loss.ToAt
+	}
+}
+
+// markThinnedWindowSampled reports a window that overlaps a retention-thinned span as sampled at no less
+// than the warm 1-in-2 rate, even when no surviving row inside the window carries the doubled rate.
+func markThinnedWindowSampled(res *ports.HuntResult) {
+	for _, l := range res.Losses {
+		if l.Disposition != telemetry.Sampled {
+			continue
+		}
+		res.Sampled = true
+		if res.MaxSampleRate < 2 {
+			res.MaxSampleRate = 2
+		}
+		return
+	}
+}
+
+// warmSampleRate doubles a row's sample rate for the 1-in-2 warm down-sample, capped at the Postgres INT
+// range. It computes exactly what the Postgres twin's LEAST(GREATEST(rate, 1)::bigint * 2, 2147483647)
+// does, so both twins agree on every agent-reported rate, including the boundary 1073741823 -> 2147483646.
+func warmSampleRate(rate int) int {
+	const maxRate = 2147483647
+	if rate < 1 {
+		rate = 1
+	}
+	if rate > maxRate/2 {
+		return maxRate
+	}
+	return rate * 2
 }
 
 // Footprint reports the GLOBAL store size (all tenants) — an operator spend metric, not a per-tenant
@@ -291,10 +701,6 @@ func detectSeqGaps(seqsByHostClass map[string]map[uint64]struct{}) []ports.Telem
 	return gaps
 }
 
-func rowKey(host shared.ID, class detection.Class, seq uint64, idx int) string {
-	return host.String() + "\x00" + string(class) + "\x00" + fmtUint(seq) + "\x00" + fmtInt(idx)
-}
-
 func splitHostClass(k string) (shared.ID, detection.Class) {
 	for i := 0; i < len(k); i++ {
 		if k[i] == 0 {
@@ -311,24 +717,4 @@ func requireTelemetryTenant(ctx context.Context) (shared.ID, error) {
 		return t, nil
 	}
 	return "", fmt.Errorf("%w: telemetry operation requires a tenant in context", shared.ErrValidation)
-}
-
-func fmtUint(u uint64) string { return fmtInt(int(u)) }
-func fmtInt(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	if neg {
-		b = append([]byte{'-'}, b...)
-	}
-	return string(b)
 }

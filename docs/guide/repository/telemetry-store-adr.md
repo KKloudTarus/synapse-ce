@@ -33,7 +33,9 @@ SECURITY`).
 | Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | btree `(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)` for retention (0290), beside btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
 | Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | the worker's batch retention deletes unreferenced rows received before the retention cutoff ([Batch event retention](#batch-event-retention)); triggers still reject `UPDATE` and `TRUNCATE` |
 
-Rows in `telemetry_losses` (migration 0106) are never touched by either retention path.
+Batch event retention leaves `telemetry_losses` (migration 0106) alone. The `telemetry_events`
+retention sweep adds or updates one `sampled` loss per batch it down-samples. Loss records remain
+in `telemetry_losses` even after every event in the batch expires.
 
 The retro-hunt API (`POST /api/v1/fleet/assets/{id}/retro-hunt`) reads neither table. It reads
 `endpoint_timeline` (migration 0111), an append-only projection of endpoint transitions.
@@ -51,8 +53,9 @@ service; only tests do. In a shipped deployment, therefore:
   `internal/platform/config`. The hot and warm boundaries are constructor arguments
   (`NewTelemetryRepository(pool, hot, warm)`) that only tests pass;
 - the store footprint (`TelemetryRepository.Footprint`) counts `telemetry_events` and
-  `telemetry_batch_events`, each once, and reports the batch table's share separately. No binary
-  constructs the telemetry service that exposes it.
+  `telemetry_batch_events`, each once, and reports the batch table's share separately. It excludes
+  `telemetry_losses` and `telemetry_expired_survivors`. No binary constructs the telemetry service
+  that exposes it.
 
 To size the storage a deployment uses today, read the `table_rows` and `table_bytes` fields of the
 worker's `telemetry batch retention run completed` log line, or measure the table directly, for example
@@ -107,15 +110,40 @@ deletes nothing commits no intent.
 
 ### Retention sweep semantics
 
-These semantics describe the code path the tests exercise. They apply to `telemetry_events` only.
+The tests exercise this sweep on the retained event store (`telemetry_events`). The shipped retro-hunt
+API reads `endpoint_timeline`, and the worker runs [batch event retention](#batch-event-retention) on
+`telemetry_batch_events`. Neither uses this sweep.
 
-`RetentionSweep(now)` computes `hotCut = now - hot` and `warmCut = now - warm`, then runs three
-statements in one transaction scoped to the caller's tenant:
+Before changing any data, `RetentionSweep(now)` checks that `1 microsecond <= hot <= warm`.
+When the durations are equal, events expire directly from hot and skip the warm tier.
 
-1. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`.
-2. **Down-sample:** delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
-   The count is reported as `warm_downsampled`.
-3. **Mark:** set `tier = 'warm'` on the remaining rows in that window. This count is not reported.
+The sweep computes `hotCut = now - hot` and `warmCut = now - warm`. Before changing a
+batch, it checks all its events, including newer ones, against its `sampled` loss and expiry record.
+If the asset IDs disagree or a live index appears in `dropped_idx` or `expired_idx`, the sweep leaves
+the entire batch and its expiry record intact for operator reconciliation. A live event may have
+an index at or below `expired_through`, so that boundary alone cannot prove replay. The sweep
+processes other batches in five steps within the tenant's transaction.
+
+1. **Down-sample.** Delete rows with `warmCut < observed_at <= hotCut`, `tier = 'hot'` and an odd `idx`.
+   The count is reported as `warm_downsampled`. The same statement writes one `telemetry_losses` row with
+   disposition `sampled` per batch it thinned (below).
+2. **Mark.** Set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`.
+   This count is not reported.
+3. **Carry and record expiry.** For each batch with expiring events, the sweep adds their indexes to
+   `telemetry_expired_survivors.expired_idx`, even if the batch already has a `sampled` loss or only odd
+   indexes expire. Ingest skips these indexes. Both stores round the expiry sweep time up to a whole
+   microsecond and keep the latest value in `recorded_at`. Rounding delays eligibility for pruning by
+   at most 999 ns, and an out-of-order sweep cannot shorten replay protection. Before the first loss,
+   the sweep carries the count of expiring even indexes and any earlier count to `carried_kept` on the
+   oldest remaining event, or to the expiry record if no event remains.
+4. **Expire.** Delete rows with `observed_at <= warmCut` and report the count as `expired`.
+5. **Prune.** An expiry record becomes eligible after one warm period (`recorded_at <= warmCut`).
+   Keep it longer if the batch still has a live event and either a live event or the expiry record
+   holds a count awaiting the first `sampled` loss. With no live event and no sampled loss, pruning
+   discards the record and its count, ending replay protection for expired indexes. If a sampled loss
+   exists, pruning advances its `expired_through` to the highest expired index seen so far. Each
+   delivery admits a prefix, so ingest can skip through that index and still accept new events in a
+   longer prefix.
 
 Both cutoffs are inclusive: a row observed exactly at `hotCut` enters the warm tier, and a row observed
 exactly at `warmCut` expires. `idx` is the event's position inside its ingest batch, so down-sampling keeps
@@ -140,19 +168,68 @@ The audit entry `Service.Sweep` writes carries exactly those two counts. They ar
 sweep in that one tenant. They do not count rows marked warm, rows retained, or rows committed while the
 sweep ran.
 
-**Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity) and a hunt reports
-a window as sampled when any row has `sample_rate > 1`. Down-sampling does not change `sample_rate`, so a
-hunt over a down-sampled warm window reports `sampled=false` and `complete=true` while returning half the
-rows. In the probe, a hunt over `now - 20d` to `now - 10d` returned 2 of the 4 stored events with
-`complete=true`. This contradicts the consequence below that a sampled window is never presented as
-complete. It is a defect, not intended behavior; until it is fixed, treat any hunt that overlaps the warm
-window as incomplete.
+**Sampling counts.** `sample_rate` is recorded per ingest batch (1 means full fidelity). The mark step
+doubles it on every row that moves from hot to warm, so an agent-sampled 1-in-10 row becomes 1-in-20. The
+doubled value is `LEAST(GREATEST(sample_rate, 1)::bigint * 2, 2147483647)` in Postgres and the same
+arithmetic in the in-memory store: a rate of 1073741823 becomes 2147483646 in both, and only a larger
+rate saturates at 2147483647. Only rows still `tier = 'hot'` are touched, so a second sweep does not
+compound the factor.
+
+A survivor's rate covers only the windows that contain the survivor. A hunt window that held only
+deleted events, for example `[t + 1s, t + 2s]` over a two-event batch at `t` and `t + 1s`, returns no rows.
+The down-sample statement therefore records each thinned batch as a `telemetry_losses` row with
+disposition `sampled`, reason `retention warm down-sample keeps one event in two`, the observed-time
+span of the deleted events, and the dropped and kept counts. Each sweep adds the odd indexes it thins
+to `dropped_idx` and widens the span as needed. Ingest skips those indexes on replay.
+
+The loss counts each even index as kept once, whether it enters the warm tier or expires directly
+from hot. The first loss includes earlier warm survivors and any carried counts. Later sweeps add new
+kept events even when they thin nothing. An odd index that expires directly contributes only to
+`expired`. Expiry alone never creates a `sampled` loss.
+
+**Batch identity and concurrency.** Ingest rejects a different asset for the same tenant, host, class
+and sequence while any event, `sampled` loss or expiry record identifies the original asset. Even
+when only the expiry record remains, it binds the batch to that asset until pruning.
+
+In Postgres, ingest and `Query` share a tenant advisory lock. The sweep takes it exclusively, so it cannot run
+between a hunt's reads of events and losses. After taking the tenant lock, ingest locks the batch
+exclusively, even on first delivery. Different batches can ingest concurrently. Ingest and sweeps require
+`READ COMMITTED` so the statement after a lock wait sees the preceding writer's commit.
+
+**Upgrade and rollback.** Migration 0292 adds the `sampled` disposition, `dropped_idx` and
+`expired_through` (initially `-1`) to `telemetry_losses`, `carried_kept` to `telemetry_events` and the
+expiry table. It leaves older warm rows at their recorded rate, including rate 1. The store cannot
+reconstruct past deletions, so the migration creates no historical losses. A hunt over previously
+thinned data can still report a complete window.
+
+Before applying or reverting 0292, stop and drain historical telemetry queries, retained-store writes
+and sweeps. Historical queries read `telemetry_events` before `telemetry_losses`. The migration locks
+those tables in reverse order, so concurrent queries can deadlock with it.
+
+After applying 0292, replace all older writers and sweepers before resuming writes or sweeps.
+Older binaries ignore the batch locks and replay checks and can restore deleted events. Before
+restarting sweeps, upgrade historical readers or keep older readers drained. Older readers skip
+the tenant lock, so a hunt can combine events read before a sweep with sample rates and losses
+read after it.
+
+Drain writes and sweeps again before rolling back binaries. Reverting 0292 deletes every tenant's
+`sampled` losses, drops the three columns and the expiry table, and restores the original disposition
+check. Reapplying 0292 cannot recover that history.
+
+A hunt reports a window as sampled when any matched row has `sample_rate > 1` or any overlapping loss
+has disposition `sampled`; the second case raises the reported rate to at least 2. That 2 is a lower
+bound, because the loss row does not carry the agent's rate: for a 1-in-10 batch a window over only the
+deleted event reports 2, and a window that also holds a survivor reports 20. A sampled window is
+never complete. The narrow window above reports zero events with `sampled=true`, `max_sample_rate=2` and
+`complete=false`. Both stores pin this in `TestTelemetryWarmDownsampleReportsSampled`.
 
 ### Sizing and measurements
 
 The [candidate estimates](#candidates-compared) came from the original spike. The measurements
-below cover only the current indexed `telemetry_events` table. No binary schedules this service.
-Use [the raw relation](#relations) to size a running transport deployment.
+below cover the indexed `telemetry_events` table before migration 0292. They exclude the cost of
+maintaining loss and expiry records and the time ingest and historical queries can spend waiting
+for the sweep's tenant lock. No binary schedules this service. Use [the raw relation](#relations)
+to size a running transport deployment.
 
 #### Reproducing the workload
 

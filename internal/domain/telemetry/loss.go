@@ -30,6 +30,11 @@ const (
 	Dropped LossDisposition = "dropped"
 )
 
+// WarmDownsampleReason is the reason a retention sweep records on the Sampled loss it writes for each batch
+// whose warm-window events it thinned. The loss carries the observed-time span of the dropped events, so a
+// hunt over that span reports reduced resolution even when no surviving event falls inside its window.
+const WarmDownsampleReason = "retention warm down-sample keeps one event in two"
+
 // Valid reports whether d is a known disposition.
 func (d LossDisposition) Valid() bool {
 	switch d {
