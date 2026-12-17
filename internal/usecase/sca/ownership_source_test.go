@@ -125,3 +125,99 @@ func TestOwnershipImportedSBOMNeverUsesReportedPaths(t *testing.T) {
 		t.Fatalf("untrusted SBOM path used: %+v", evidence)
 	}
 }
+
+func TestOwnershipImportedSourceIdentity(t *testing.T) {
+	store := &ownershipCaptureStore{t: t, acq: &fakeAcquirer{}}
+	svc := &Service{ids: &sequenceIDs{}, clock: fakeClock{t: time.Unix(200, 0).UTC()}, ownershipSources: store}
+	job := &ports.ScanJob{ID: "license-job", StartedAt: time.Unix(100, 0).UTC()}
+	capture := func(mode string, job *ports.ScanJob) *ports.OwnershipSourceRecord {
+		t.Helper()
+		source, err := svc.captureImportedOwnershipSource(t.Context(), "operator", "eng", "", mode, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	first := capture(ScanModeLicenses, job)
+	if first.ID.String() != job.ID || !first.CreatedAt.Equal(job.StartedAt) || !reflect.DeepEqual(first, capture(ScanModeLicenses, job)) {
+		t.Fatalf("license delivery did not reuse the admitted job: %+v", first)
+	}
+	for _, source := range []*ports.OwnershipSourceRecord{capture(ScanModeLicenses, &ports.ScanJob{}), capture(ScanModeFull, job)} {
+		if source.ID.IsZero() || source.ID == first.ID || !source.CreatedAt.Equal(svc.clock.Now()) || source.Repository != "imported-sbom" {
+			t.Errorf("expected an independent capture: %+v", source)
+		}
+	}
+}
+
+type replayOwnershipStore struct {
+	ownershipCaptureStore
+	readErr error
+}
+
+func (s *replayOwnershipStore) SaveOwnershipSource(ctx context.Context, source ports.OwnershipSourceRecord) error {
+	if len(s.sources) == 0 {
+		return s.ownershipCaptureStore.SaveOwnershipSource(ctx, source)
+	}
+	if !reflect.DeepEqual(s.sources[0], source) {
+		return shared.ErrConflict
+	}
+	err := s.readErr
+	s.readErr = nil
+	return err
+}
+
+func TestImportedLicenseOwnershipSourceReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		mismatch         bool
+		deadlineAttempts int
+	}{
+		{name: "temporary lookup failure"},
+		{name: "changed source", mismatch: true},
+		{name: "deadline with retry left", deadlineAttempts: 2},
+		{name: "deadline at attempt limit", deadlineAttempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportedLicenseFixture(t)
+			store := &replayOwnershipStore{ownershipCaptureStore: ownershipCaptureStore{t: t, acq: &fakeAcquirer{}}}
+			f.svc.ownershipSources = store
+			baseline := f.scanEvidenceLinks()
+			job := f.start(t)
+			f.deliver(t, job.ID, delivery{interrupt: true})
+			f.sealedRun(t, job.ID)
+			store.ready = false // Observe only the next delivery.
+			f.maxAttempts = 1
+			store.readErr = errors.New("ownership lookup unavailable")
+			if tc.mismatch {
+				store.sources[0].Repository = "other"
+			}
+			if tc.deadlineAttempts > 0 {
+				f.maxAttempts = tc.deadlineAttempts
+				f.svc.clock = fakeClock{t: f.svc.licenseRecoveryDeadline(job.StartedAt)}
+			}
+			got := f.deliver(t, job.ID, delivery{})
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil || store.ready || len(f.observer.projected()) != 1 {
+				t.Fatalf("ownership read published a result: ready=%t, projections=%v, err=%v", store.ready, f.observer.projected(), err)
+			}
+			if tc.deadlineAttempts == 1 {
+				if stats.Failed != 1 || stats.Queued != 0 || stats.Done != 0 {
+					t.Fatalf("expired ownership read did not spend the last attempt: %+v", stats)
+				}
+				return
+			}
+			if tc.mismatch {
+				if got.Status != ports.ScanFailed || stats.Done != 1 || stats.Queued != 0 {
+					t.Fatalf("terminal ownership failure: job=%s, queue=%+v", got.Status, stats)
+				}
+				return
+			}
+			if got.Status != ports.ScanRunning || stats.Queued != 1 || stats.Failed != 0 || stats.Done != 0 {
+				t.Fatalf("temporary ownership failure: job=%s (%q), queue=%+v", got.Status, got.Error, stats)
+			}
+			if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded || !store.ready || f.scanEvidenceLinks() != baseline+1 {
+				t.Fatalf("ownership recovery: job=%s (%q), ready=%t, evidence=%d", done.Status, done.Error, store.ready, f.scanEvidenceLinks())
+			}
+		})
+	}
+}

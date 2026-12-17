@@ -814,6 +814,12 @@ type SealScanRunCommand struct {
 	SealedAt              time.Time
 }
 
+// NativeScanRunSealReader reads the original seal without loading lanes. It returns
+// shared.ErrNotFound unless the context tenant and engagement own a sealed native run.
+type NativeScanRunSealReader interface {
+	NativeScanRunSealedAt(ctx context.Context, engagementID shared.ID, runID string) (time.Time, error)
+}
+
 // ScanRunProvenanceStore persists tenant-scoped, sealed provenance (Issue #708).
 type ScanRunProvenanceStore interface {
 	SaveScanRun(ctx context.Context, run scanrun.ScanRun) error
@@ -1110,6 +1116,17 @@ type ScanJobStore interface {
 type ScanResultStore interface {
 	SaveResult(ctx context.Context, engagementID shared.ID, result []byte) error
 	LatestResult(ctx context.Context, engagementID shared.ID) ([]byte, error)
+}
+
+// ConditionalScanResultStore publishes an imported result only while the same
+// tenant-owned artifact is active and the cache still holds the observed result.
+// Both conditions must hold through the write, including an initially empty cache.
+type ConditionalScanResultStore interface {
+	ScanResultStore
+	// SaveResultIfUnchanged writes result when the engagement's cached result still
+	// equals expected, or is still absent when expectedPresent is false. It reports
+	// whether the write happened; a changed cache is not an error.
+	SaveResultIfUnchanged(ctx context.Context, admitted importedsbom.Metadata, expected []byte, expectedPresent bool, result []byte) (bool, error)
 }
 
 // AITriageReviewFilter is the tenant-scoped review-queue query.
