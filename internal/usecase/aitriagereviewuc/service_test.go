@@ -52,6 +52,25 @@ func (f *findingDecisionFake) ApplyAITriageReview(_ context.Context, _ string, _
 	return nil
 }
 
+func TestRecordScanSkipsEngagementLookupOnlyForEmptyCritiques(t *testing.T) {
+	ctx := t.Context()
+	svc, err := NewService(memory.NewAITriageReviewStore(), memory.NewEngagementRepository(), &findingDecisionFake{}, &auditFake{}, fixedClock{}, &seqIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, critiques := range [][]ports.AICritique{nil, {}} {
+		if err := svc.RecordScan(ctx, "missing", "sealed", nil, critiques); err != nil {
+			t.Errorf("empty critiques: %v", err)
+		}
+	}
+	for _, required := range []bool{false, true} {
+		critiques := []ports.AICritique{{ReviewRequired: required}}
+		if err := svc.RecordScan(ctx, "missing", "sealed", nil, critiques); !errors.Is(err, shared.ErrNotFound) {
+			t.Errorf("review required %t: got %v, want missing engagement", required, err)
+		}
+	}
+}
+
 func TestAcceptNeverExemptsBeforeDecisionIsDurable(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(100, 0).UTC()

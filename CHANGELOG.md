@@ -87,6 +87,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
+  The worker verifies the sealed run against the original job, SBOM, inventory generation,
+  component details and license verdicts. It preserves finding statuses, assignees and newer
+  cached results. It queues a missed comparison if the original baseline is still eligible.
+  Older evidence remains readable. Start a new license scan if an interrupted job lacks its
+  inventory admission generation or the evidence cannot verify the original components and verdicts.
+  The recovery window starts at job admission. During that window, temporary errors reading
+  required inputs or confirming a successful scan's final write leave the job queued without
+  consuming an attempt. The worker can also requeue a late first delivery once without
+  consuming an attempt. Further read or write failures after the window closes count
+  toward the retry limit.
+  Once the worker holds the lease, missing or corrupt job records count toward the retry
+  limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
+  acknowledges the delivery together.
+
 - **`GET /api/v1/capabilities` no longer presents a switched-on subsystem as ready (#2014).** The
   catalog reported configuration only, so with `SYNAPSE_SANDBOX_ENABLED=true` and judgments on, `dast`
   answered `enabled: true` while the API had logged `DAST execution workflows DISABLED` and served none

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,99 @@ import (
 	lineageuc "github.com/KKloudTarus/synapse-ce/internal/usecase/findinglineage"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
+
+func TestPostgresOpenCandidatesBatchAndValidateReferences(t *testing.T) {
+	ctx, pool := setupTestDB(t)
+	tenant := shared.ID("review-tenant")
+	cycle, snapshot := createFindingLineageSnapshot(t, ctx, pool, tenant, "open-reviews")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	candidate := func(i int) findinglineage.MatchCandidate {
+		t.Helper()
+		value, err := findinglineage.NewMatchCandidate(findinglineage.MatchCandidate{
+			TenantID: tenant, CycleID: cycle, SnapshotID: snapshot, ID: shared.ID(fmt.Sprintf("review-%03d", i)),
+			ProducerKind: "manual", FindingKind: "review", Reason: findinglineage.ReasonInsufficientAnchor, CreatedAt: now,
+			Refs: []findinglineage.CandidateRef{
+				{Position: 0, Role: findinglineage.RoleSource, ExternalReferenceHash: fmt.Sprintf("%064x", i), Method: findinglineage.MethodManual, Confidence: findinglineage.ConfidenceHigh, ReasonPayload: map[string]string{"label": fmt.Sprint(i)}},
+				{Position: 1, Role: findinglineage.RoleExcluded, ExternalReferenceHash: fmt.Sprintf("%064x", i+500), Method: findinglineage.MethodManual, Confidence: findinglineage.ConfidenceLow},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+
+	const count = 257
+	if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
+		for i := count; i >= 0; i-- {
+			value := candidate(i)
+			if i == 0 {
+				value.Status, value.ResolvedAt = findinglineage.CandidateResolved, &now
+			}
+			if err := insertFindingCandidate(ctx, tx, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	counter := &snapshotQueryCounter{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = counter
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	repository := NewFindingLineageRepository(traced)
+	err = NewTenantTransactionRunner(traced).Run(ctx, tenant, func(txCtx context.Context) error {
+		before := counter.queries.Load()
+		got, err := repository.ListOpenCandidatesBySnapshot(txCtx, tenant, cycle, snapshot)
+		if err != nil {
+			return err
+		}
+		if queries := counter.queries.Load() - before; queries > 3 {
+			t.Errorf("got %d queries for %d open candidates, want at most one header and two reference queries", queries, count)
+		}
+		if len(got) != count {
+			t.Fatalf("got %d open candidates, want %d", len(got), count)
+		}
+		for i, item := range got {
+			want := candidate(i + 1)
+			if item.ID != want.ID || item.Status != findinglineage.CandidateOpen || !reflect.DeepEqual(item.Refs, want.Refs) {
+				t.Fatalf("open candidate %d = %+v, want %+v", i, item, want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := repository.ListOpenCandidatesBySnapshot(ctx, "other", cycle, snapshot); err != nil || len(other) != 0 {
+		t.Fatalf("cross-tenant candidates=%v err=%v", other, err)
+	}
+	// A malformed final batch must fail the whole read, including headers without references.
+	for _, missing := range []bool{false, true} {
+		bad := candidate(count + 1)
+		bad.Refs[1].Position = 2
+		if missing {
+			bad.Refs = nil
+		}
+		err := NewTenantTransactionRunner(pool).Run(ctx, tenant, func(txCtx context.Context) error {
+			if err := WithTenant(txCtx, pool, tenant.String(), func(tx pgx.Tx) error {
+				return insertFindingCandidate(txCtx, tx, bad)
+			}); err != nil {
+				return err
+			}
+			_, err := repository.ListOpenCandidatesBySnapshot(txCtx, tenant, cycle, snapshot)
+			return err
+		})
+		if !errors.Is(err, shared.ErrValidation) {
+			t.Fatalf("missing references=%v, want validation error, got %v", missing, err)
+		}
+	}
+}
 
 func TestPostgresFindingLineageRepositoryRLSCollisionCASAndImmutability(t *testing.T) {
 	ctx, pool := setupTestDB(t)

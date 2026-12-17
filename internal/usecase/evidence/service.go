@@ -137,6 +137,11 @@ func (s *Service) Seal(ctx context.Context, engagementID shared.ID, kind string,
 	return s.sealRef(ctx, engagementID, kind, content, "", createdBy)
 }
 
+// ReservedLookupError identifies a failed read before an append was attempted.
+type ReservedLookupError struct{ error }
+
+func (e ReservedLookupError) Unwrap() error { return e.error }
+
 // SealWithID appends a general evidence link with a caller-reserved identity, making
 // commit-ambiguous queue retries idempotent without weakening the engagement's linear chain.
 //
@@ -208,7 +213,7 @@ func reservedEvidenceMatches(existing, requested evdom.Evidence, exactContent bo
 
 func (s *Service) appendReserved(ctx context.Context, link evdom.Evidence, matches func(evdom.Evidence) bool) (evdom.Evidence, bool, error) {
 	if existing, found, err := s.LookupSealedByID(ctx, link.EngagementID, link.ID); err != nil {
-		return evdom.Evidence{}, false, err
+		return evdom.Evidence{}, false, ReservedLookupError{err}
 	} else if found {
 		if matches(existing) {
 			return existing, false, nil
@@ -285,7 +290,7 @@ func (s *Service) sealReserved(ctx context.Context, evidenceID, engagementID, fi
 			return evdom.Evidence{}, false, err
 		}
 		if existing, found, err := s.LookupSealedByID(ctx, engagementID, evidenceID); err != nil {
-			return evdom.Evidence{}, false, err
+			return evdom.Evidence{}, false, ReservedLookupError{err}
 		} else if found {
 			if matches(existing) {
 				return existing, false, nil
@@ -294,14 +299,15 @@ func (s *Service) sealReserved(ctx context.Context, evidenceID, engagementID, fi
 		}
 		prev, err := s.store.Head(ctx, engagementID)
 		if err != nil {
-			return evdom.Evidence{}, false, fmt.Errorf("evidence head: %w", err)
+			return evdom.Evidence{}, false, ReservedLookupError{fmt.Errorf("evidence head: %w", err)}
 		}
 		link := evdom.Evidence{ID: evidenceID, EngagementID: engagementID, FindingID: findingID, Kind: kind, Content: content, StorageRef: storageRef, PreviousHash: prev, CreatedBy: createdBy, CreatedAt: s.clock.Now()}.Seal()
 		ev, created, err := s.appendReserved(ctx, link, matches)
 		if err == nil {
 			return ev, created, nil
 		}
-		if !errors.Is(err, shared.ErrConflict) {
+		var lookup ReservedLookupError
+		if !errors.Is(err, shared.ErrConflict) || errors.As(err, &lookup) {
 			return evdom.Evidence{}, false, err
 		}
 		select {

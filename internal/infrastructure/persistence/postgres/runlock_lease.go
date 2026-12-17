@@ -42,7 +42,7 @@ func NewLeaseRunLock(pool *pgxpool.Pool, owner string, lease time.Duration) *Lea
 
 // leaseReleaseTimeout bounds the DELETE a release issues. A release that misses it leaves the row
 // to expire at claimed_until, which is the same outcome as a crashed owner.
-const leaseReleaseTimeout = 5 * time.Second
+const leaseReleaseTimeout = ports.RunLockReleaseTimeout
 
 var (
 	_ ports.RunLocker      = (*LeaseRunLock)(nil)

@@ -904,9 +904,10 @@ func main() {
 		memoryInventory := memory.NewComponentInventoryStore()
 		scanRepo = memory.NewScanRepository(memoryInventory)
 		vulnerabilityInventory = memoryInventory
-		scanResultStore = memory.NewScanResultStore()
+		memoryImports := memory.NewImportedSBOMStore()
+		importedSBOMStore = memoryImports
+		scanResultStore = memory.NewScanResultStoreWithImports(memoryImports)
 		aiTriageReviewStore = memory.NewAITriageReviewStore()
-		importedSBOMStore = memory.NewImportedSBOMStore()
 		importedFindingStore = memory.NewImportedFindingStore()
 		vexStatementStore = memory.NewVEXStatementStore()
 		memoryDetectionRecords := memory.NewDetectionRecordStore()
@@ -1256,6 +1257,7 @@ func main() {
 		log.Error("scan-run provenance dependencies are not configured")
 		os.Exit(1)
 	}
+	scaService.SetScanAdmissionTransactions(scanRunTransactions)
 	if cfg.AssessmentSnapshotEnabled {
 		scaService.SetScanRunProvenance(provenanceStore, assessmentCycleTransactions)
 		scaService.SetAssessmentCycleMembership(assessmentCycleStore, assessmentSnapshotStore)
