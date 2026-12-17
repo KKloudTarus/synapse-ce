@@ -221,9 +221,9 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 			t.Fatalf("%s: AdvisoryRevisionAt(%s) = %+v, %v; want %s revision %d", tc.name, ghsaA, got, err, ghsaA, tc.wantRev)
 		}
 	}
-	aliased, err := materializer.AdvisoryRevisionAt(ctx, ghsaB, afterRekey.Add(time.Second))
-	if err != nil || aliased.ID != cve {
-		t.Fatalf("alias without history = %+v, %v; want the successor %s", aliased, err, cve)
+	aliased, err := materializer.AdvisoryRevisionAt(ctx, ghsaB, afterRekey)
+	if err != nil || aliased.ID != cve || aliased.Revision != 1 || !aliased.CreatedAt.Equal(afterRekey) {
+		t.Fatalf("alias without history = %+v, %v; want %s revision 1 at %v", aliased, err, cve, afterRekey)
 	}
 
 	// The public history of the retired id stays its own after the successor reaches revision 3.

@@ -258,11 +258,14 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 	fixtures := identityFixtures()
 	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	clock := base
-	m := NewAdvisoryMaterializer().WithClock(func() time.Time { return clock })
+	m := NewAdvisoryMaterializer().WithClock(func() time.Time {
+		at := clock
+		clock = clock.Add(time.Minute)
+		return at
+	})
 	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{fixtures[0].record}); err != nil {
 		t.Fatal(err)
 	}
-	clock = base.Add(time.Minute)
 	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{fixtures[1].record}); err != nil {
 		t.Fatalf("re-key: %v", err)
 	}
@@ -275,8 +278,8 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 		notFound bool
 	}{
 		{name: "retired id before the re-key", id: "GHSA-AAAA-AAAA-AAAA", at: base.Add(30 * time.Second), wantID: "GHSA-AAAA-AAAA-AAAA", wantRev: 1},
-		{name: "retired id after the re-key", id: "GHSA-AAAA-AAAA-AAAA", at: base.Add(2 * time.Minute), wantID: "GHSA-AAAA-AAAA-AAAA", wantRev: 2},
-		{name: "alias without history after the re-key", id: "GHSA-BBBB-BBBB-BBBB", at: base.Add(2 * time.Minute), wantID: "CVE-2099-0001", wantRev: 1},
+		{name: "retired id at the re-key", id: "GHSA-AAAA-AAAA-AAAA", at: base.Add(time.Minute), wantID: "GHSA-AAAA-AAAA-AAAA", wantRev: 2},
+		{name: "alias without history at the re-key", id: "GHSA-BBBB-BBBB-BBBB", at: base.Add(time.Minute), wantID: "CVE-2099-0001", wantRev: 1},
 		{name: "alias without history before the successor existed", id: "GHSA-BBBB-BBBB-BBBB", at: base.Add(30 * time.Second), notFound: true},
 	}
 	for _, tc := range cases {
