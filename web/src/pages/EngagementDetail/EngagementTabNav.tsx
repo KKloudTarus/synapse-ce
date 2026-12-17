@@ -1,6 +1,7 @@
 import { useRef } from 'react'
+import { ViewSelect } from '../../components/synapse/ViewSelect'
 import { cn } from '../../components/ui'
-import { TAB_GROUPS, type Tab, type TabGroupDefinition } from './tabs'
+import { isTab, TAB_GROUPS, type Tab, type TabGroupDefinition } from './tabs'
 
 export type TabCounts = Record<'findings' | 'components' | 'vulns' | 'licenses', number | undefined>
 
@@ -56,14 +57,24 @@ export function EngagementTabNav({
 
   // Sticky so a tab switch does not leave the reader hunting for the content below a tall hero.
   return (
-    <div id="engagement-views" className="sticky top-0 z-20 -mx-4 space-y-2.5 bg-secondary px-4 pt-2 sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+    <div id="engagement-views" className="sticky top-0 z-20 @container -mx-4 space-y-2.5 bg-secondary px-4 py-2 sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+    <ViewSelect label="Engagement view" value={tab} onChange={(value) => { if (isTab(value)) onSelectTab(value) }}>
+      {TAB_GROUPS.map((group) => group.sub ? (
+        <optgroup key={group.id} label={group.label}>
+          {group.sub.map((sub) => {
+            const count = sub.countKey ? counts[sub.countKey] : undefined
+            return <option key={sub.id} value={sub.id}>{sub.label}{count ? ` (${count})` : ''}</option>
+          })}
+        </optgroup>
+      ) : <option key={group.id} value={group.id}>{group.label}</option>)}
+    </ViewSelect>
     {/* Level 1: Main Tabs */}
     <div
       ref={tablistRef}
       role="tablist"
       aria-label="Engagement Views"
       onKeyDown={onTablistKeyDown}
-      className="flex gap-2 overflow-x-auto border-b border-secondary"
+      className="hidden flex-wrap gap-x-1 border-b border-secondary @5xl:flex"
     >
       {TAB_GROUPS.map((group) => {
         const isGroupActive = activeGroup.id === group.id
@@ -91,7 +102,7 @@ export function EngagementTabNav({
             tabIndex={isGroupActive ? 0 : -1}
             onClick={() => selectGroup(group)}
             className={cn(
-              '-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-solid',
+              '-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-2.5 py-2.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-solid',
               isGroupActive
                 ? 'border-brand-solid text-brand-secondary'
                 : 'border-transparent text-tertiary hover:border-secondary hover:text-primary',
@@ -116,13 +127,14 @@ export function EngagementTabNav({
 
     {/* Level 2: Sub-Navigation Pills (fixed height container to prevent layout shifts) */}
     {activeGroup.sub && activeGroup.sub.length > 0 && (
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-secondary pb-2.5 pt-0.5">
+      <div className="hidden flex-wrap items-center gap-1.5 border-b border-secondary pb-2.5 pt-0.5 @5xl:flex">
         {activeGroup.sub.map((sub) => {
           const isSubActive = tab === sub.id
           const count = sub.countKey ? counts[sub.countKey] : undefined
           return (
             <button
               key={sub.id}
+              aria-pressed={isSubActive}
               onClick={() => onSelectTab(sub.id)}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-solid',

@@ -179,10 +179,12 @@ func ValidateTemplateActor(actor string) error {
 // field of the family. Rows are append-only; a rollback activates an earlier version rather than
 // rewriting one.
 type TemplateVersion struct {
-	TenantID   shared.ID         `json:"tenant_id"`
-	TemplateID shared.ID         `json:"template_id"`
-	Version    int               `json:"version"`
-	Fields     map[string]string `json:"fields"`
+	// RenderLocale freezes the preview language on a fixture test snapshot only.
+	RenderLocale tenancy.Locale    `json:"render_locale,omitempty"`
+	TenantID     shared.ID         `json:"tenant_id"`
+	TemplateID   shared.ID         `json:"template_id"`
+	Version      int               `json:"version"`
+	Fields       map[string]string `json:"fields"`
 	// Checksum is TemplateChecksum(Fields), computed by the store, so a delivery's pinned
 	// (template, version) can be checked against the text that rendered it.
 	Checksum  string    `json:"checksum"`

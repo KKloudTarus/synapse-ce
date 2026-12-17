@@ -3,6 +3,7 @@ package ports
 import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/tenancy"
 )
 
 // RenderedMessage is the channel-neutral content of one notification after its template has been
@@ -19,9 +20,13 @@ type RenderedMessage struct {
 	// TemplateRef identifies the template that produced Fields, recorded on the attempt, for
 	// example "builtin:scan.completed:chat:en@<build>".
 	TemplateRef string
+	// Builtin marks shipped copy, including a snapshot queued by the preview.
+	Builtin bool
 	// Severity is the event's immutable normalized severity when its EventSpec declares one.
 	// Formatters may use it for presentation metadata; it never comes from rendered text.
 	Severity shared.Severity
+	// Locale is the language of the resolved message, including a built-in pinned on a retry.
+	Locale tenancy.Locale
 }
 
 // RenderedLink is one typed link of a RenderedMessage.
@@ -32,6 +37,8 @@ type RenderedLink struct {
 
 // FormattedMessage is a channel's wire payload.
 type FormattedMessage struct {
+	// Truncated indicates that a channel limit shortened the displayed content.
+	Truncated   bool
 	ContentType string
 	Body        []byte
 	// HTMLBody is the optional HTML alternative of an email message. It is produced from the same

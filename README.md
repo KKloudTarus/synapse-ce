@@ -347,6 +347,13 @@ Full documentation lives in [`docs/guide/`](docs/guide/README.md): introduction,
 quickstart, features, configuration, CLI, architecture, deployment, and the security model.
 See [`CHANGELOG.md`](CHANGELOG.md) for what has changed.
 
+To [connect services](docs/guide/integrations.md), start with the provider guide for
+[Bitbucket Cloud](docs/guide/ci-integrations.md#bitbucket-cloud-push-and-pull-request-webhooks),
+[Jira](docs/guide/jira-ticketing.md), [Linear](docs/guide/ticket-providers.md#linear) or
+[Notion](docs/guide/document-publishing.md#configure-notion-destination-managed-snapshots)
+(manual PDF snapshots only). The [notifications guide](docs/guide/notifications.md)
+covers personal preferences, channel setup and delivery recovery.
+
 ## Roadmap
 
 Synapse is under active development. The current roadmap extends the shipped platform rather than

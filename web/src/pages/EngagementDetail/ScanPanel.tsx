@@ -207,7 +207,7 @@ export function ScanPanel({
 
       {/* Hero Header: Left (Title + Metadata) & Right (2 Big Action Buttons, vertically centered) */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 space-y-2">
+        <div className="min-w-0 space-y-2 wrap-anywhere">
           {/* Row 1: Title, Status Pill, Evidence Badge */}
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-primary">{eng.name}</h1>
@@ -249,8 +249,7 @@ export function ScanPanel({
           </div>
         </div>
 
-        {/* 2 Big Action Buttons vertically centered on the right */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
           <Button
             type="button"
             variant="secondary"

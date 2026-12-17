@@ -26,7 +26,7 @@ export function TicketObservations({ findingId, ...scope }: TicketFindingScope &
     return () => { live = false }
   }, [scopeKey, findingId, refresh])
   return <div className="space-y-2 border-t border-secondary pt-3" aria-label="ticket observations">
-    <div className="flex items-center justify-between"><p className="text-xs font-medium text-secondary">ticket observations</p><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setRefresh((value) => value + 1)}>Refresh observations</Button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-medium text-primary">Ticket observations</h4><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setRefresh((value) => value + 1)}>Refresh observations</Button></div>
     {error ? <ErrorState message={error} /> : !view ? <Spinner label="Loading ticket observations…" /> : <>
       {view.observations.length === 0 && view.proposals.length === 0 && view.comments.length === 0 && <p className="text-xs text-tertiary">No ticket observations yet.</p>}
       {view.observations.map((item, index) => <p key={`${item.remoteId}:${index}`} className="text-xs text-secondary">{item.remoteId} · {item.deletedOrUnreadable ? 'Deleted or no longer readable in the provider' : item.category}</p>)}

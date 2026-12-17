@@ -16,6 +16,14 @@ export const PAGE_SIZE_OPTIONS = [25, 50, 100] as const
 export type FindingSortKey = 'priority' | 'severity' | 'title' | 'scope' | 'status'
 export type SortDirection = 'asc' | 'desc'
 
+const columns = [
+  ['priority', 'Priority'],
+  ['severity', 'Severity'],
+  ['title', 'Finding & Details'],
+  ['scope', 'Scope'],
+  ['status', 'Status'],
+] as const
+
 /** Ascending comparators; the direction flag reverses them. */
 const COMPARATORS: Record<FindingSortKey, (a: Finding, b: Finding) => number> = {
   priority: (a, b) => a.priority - b.priority,
@@ -117,7 +125,7 @@ export function TablePagination({
         <span className="font-semibold text-primary">{end}</span> of{' '}
         <span className="font-semibold text-primary">{total}</span> findings
       </span>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {onPageSizeChange && (
           <Select
             value={String(pageSize)}
@@ -193,36 +201,53 @@ export function FindingsTable({
   ticketSelected?: Set<string>
   onToggleTicket?: (id: string) => void
 }) {
-  const header = (label: string, key: FindingSortKey, className: string) =>
-    onSort ? (
-      <SortableHeader
-        label={label}
-        sortKey={key}
-        activeKey={sortKey}
-        direction={sortDirection}
-        onSort={onSort}
-        className={className}
-      />
-    ) : (
-      <th scope="col" className={className}>
-        {label}
-      </th>
-    )
+  const SortIcon = sortDirection === 'asc' ? ArrowUp : ArrowDown
 
   return (
     <div className="@container w-full overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <thead>
+      {onSort && (
+        <div className="flex items-center gap-2 border-b border-secondary bg-secondary px-3 py-2 @3xl:hidden">
+          <label className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-secondary">
+            Sort
+            <select
+              aria-label="Sort findings by"
+              value={sortKey ?? ''}
+              onChange={(event) => {
+                const field = event.target.value
+                if (isFindingSortKey(field)) onSort(field)
+              }}
+              className="h-10 min-w-0 flex-1 rounded-lg border border-secondary bg-primary px-2 text-sm text-primary focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <option value="" disabled>Default order</option>
+              {columns.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+          {sortKey && (
+            <button
+              type="button"
+              aria-label={sortDirection === 'asc' ? 'Sort descending' : 'Sort ascending'}
+              onClick={() => onSort(sortKey)}
+              className="inline-flex size-10 items-center justify-center rounded-lg border border-secondary bg-primary text-secondary hover:text-primary focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <SortIcon className="size-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+      <table role="table" className="block w-full text-left text-sm @3xl:table">
+        <thead className="hidden @3xl:table-header-group">
           <tr className="border-b border-secondary bg-secondary text-[11px] font-bold uppercase tracking-wider text-secondary">
             <th className="w-8 pl-3 py-2.5" />
-            {header('Pri', 'priority', 'px-2 py-2.5')}
-            {header('Severity', 'severity', 'px-2 py-2.5')}
-            {header('Finding & Details', 'title', 'px-4 py-2.5')}
-            {header('Scope', 'scope', 'px-4 py-2.5')}
-            {header('Status', 'status', 'px-4 py-2.5')}
+            {columns.map(([key, label]) => {
+              const className = key === 'priority' || key === 'severity' ? 'px-2 py-2.5' : 'px-4 py-2.5'
+              return onSort ? (
+                <SortableHeader key={key} label={key === 'priority' ? 'Pri' : label} sortKey={key}
+                  activeKey={sortKey} direction={sortDirection} onSort={onSort} className={className} />
+              ) : <th key={key} scope="col" className={className}>{label}</th>
+            })}
           </tr>
         </thead>
-        <tbody className="divide-y divide-secondary">
+        <tbody className="block divide-y divide-secondary @3xl:table-row-group">
           {rows.slice((page - 1) * pageSize, page * pageSize).map((f) => {
             const v = vulnByKey.get(f.dedupKey)
             const triage = triageByKey.get(f.id) ?? triageByKey.get(f.dedupKey)
@@ -233,35 +258,44 @@ export function FindingsTable({
                   id={findingAnchor(f.id)}
                   onClick={() => onToggle(f.id)}
                   className={cn(
-                    'cursor-pointer transition-colors hover:bg-secondary',
+                    'flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 p-3 transition-colors hover:bg-secondary @3xl:table-row',
                     isOpen && 'bg-secondary',
                     focusedFindingId === f.id && 'bg-brand-primary ring-1 ring-inset ring-brand-solid',
                   )}
                 >
-                  <td className="pl-3 py-3 align-top">
-                    {onToggleTicket && <input type="checkbox" aria-label={`Select ${f.title} for ticket`} checked={ticketSelected?.has(f.id) ?? false} onClick={(event) => event.stopPropagation()} onChange={() => onToggleTicket(f.id)} className="mr-1.5 rounded border-secondary" />}
-                    <button
-                      type="button"
-                      aria-expanded={isOpen}
-                      aria-label={`Toggle details for ${f.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onToggle(f.id)
-                      }}
-                      className="rounded p-1 text-quaternary transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-solid"
-                    >
-                      <ChevronRight className={cn('size-4 transition-transform', isOpen && 'rotate-90')} />
-                    </button>
+                  <td className="mr-auto align-top @3xl:py-1 @3xl:pl-1" onClick={(event) => event.stopPropagation()}>
+                    <div className="flex w-max items-center gap-1">
+                      {onToggleTicket && (
+                        <label className="inline-flex size-10 cursor-pointer items-center justify-center rounded-md hover:bg-primary">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${f.title} for ticket`}
+                            checked={ticketSelected?.has(f.id) ?? false}
+                            onChange={() => onToggleTicket(f.id)}
+                            className="size-6 cursor-pointer rounded border-secondary accent-brand focus-visible:ring-2 focus-visible:ring-brand-solid"
+                          />
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        aria-label={`Toggle details for ${f.title}`}
+                        onClick={() => onToggle(f.id)}
+                        className="inline-flex size-10 items-center justify-center rounded-md text-tertiary transition-colors hover:bg-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-solid"
+                      >
+                        <ChevronRight className={cn('size-4 transition-transform', isOpen && 'rotate-90')} />
+                      </button>
+                    </div>
                   </td>
-                  <td className="px-2 py-3 align-top">
+                  <td className="align-top @3xl:px-2 @3xl:py-3">
                     <PriorityBadge priority={f.priority} />
                   </td>
-                  <td className="px-2 py-3 align-top">
+                  <td className="align-top @3xl:px-2 @3xl:py-3">
                     <SevBadge sev={f.severity} />
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="min-w-0 basis-full py-1 align-top wrap-anywhere @3xl:px-4 @3xl:py-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-primary">{f.title}</span>
+                      <span className="font-semibold text-primary wrap-anywhere">{f.title}</span>
                       {f.advisoryId && <VulnerabilityIntelligenceBadge compact />}
                       {f.kev && <KevBadge />}
                       {f.kind && f.kind !== 'sca' && <KindBadge kind={f.kind} />}
@@ -284,10 +318,10 @@ export function FindingsTable({
                       <div className="mt-1 line-clamp-1 text-xs text-tertiary">{f.description}</div>
                     )}
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="mr-auto min-w-0 align-top wrap-anywhere @3xl:px-4 @3xl:py-3">
                     <ScopeBadge scope={f.scope} />
                   </td>
-                  <td className="px-4 py-3 align-top" onClick={(e) => e.stopPropagation()}>
+                  <td className="align-top @3xl:px-4 @3xl:py-3" onClick={(e) => e.stopPropagation()}>
                     <FindingStatusControl
                       finding={f}
                       engagementId={engagementId}
@@ -299,9 +333,9 @@ export function FindingsTable({
                   </td>
                 </tr>
                 {isOpen && (
-                  <tr className="bg-secondary border-t border-secondary">
-                    <td colSpan={6} className="p-0">
-                      <div className="sticky left-0 w-[100cqw] p-3 sm:p-4">
+                  <tr className="block border-t border-secondary bg-secondary @3xl:table-row">
+                    <td colSpan={6} className="block p-0 @3xl:table-cell">
+                      <div className="w-full p-2 wrap-anywhere @sm:p-4 @3xl:sticky @3xl:left-0 @3xl:w-[100cqw]">
                         <FindingDetail
                           finding={f}
                           vuln={v}

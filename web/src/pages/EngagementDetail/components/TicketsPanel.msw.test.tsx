@@ -8,7 +8,7 @@ const mapping = { id: 'mapping-1', integration_id: 'jira-1', scope: 'engagement'
 let linked = false
 
 const server = setupServer(
-  http.get('/api/v1/integrations', () => HttpResponse.json([{ id: 'jira-1', provider: 'jira-cloud', name: 'Security Jira', endpoint: 'https://team.atlassian.net' }])),
+  http.get('/api/v1/integrations', () => HttpResponse.json([{ id: 'jira-1', provider: 'jira-cloud', name: 'Security Jira', enabled: true, endpoint: 'https://team.atlassian.net' }])),
   http.get('/api/v1/integration-providers', () => HttpResponse.json([{ provider: 'jira-cloud', name: 'Jira Cloud' }])),
   http.get('/api/v1/me', () => HttpResponse.json({ id: 'operator-1', role: 'admin' })),
   http.get('/api/v1/engagements/:engagementId/findings/:findingId/ticket-observations', () => HttpResponse.json({ observations: [], proposals: [], comments: [] })),
@@ -33,7 +33,9 @@ describe('TicketsPanel with the real ticketing client', () => {
     expect(await screen.findByText('SEC: SQL injection')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open finding' })).toHaveAttribute('href', 'https://console.example/findings/finding-1')
     expect(screen.getByText(/recorded administrator waiver/)).toBeInTheDocument()
-    expect(screen.getByText('security')).toBeInTheDocument()
+    expect(screen.getByText('security', { selector: 'dt' })).toBeInTheDocument()
+    expect(screen.getByText('security-1')).toBeInTheDocument()
+    expect(screen.getByText('security', { selector: 'dd' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Submit ticket' }))
     expect(await screen.findByText(/Ticket request recorded/)).toBeInTheDocument()
 

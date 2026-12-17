@@ -2,48 +2,70 @@ package messageformat
 
 import (
 	"strings"
-	"unicode/utf8"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/msgmarkdown"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/tenancy"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// severityTitle prefixes a channel title with a stable, non-textual severity marker. The marker
-// is selected only from the typed event metadata; template text never controls presentation.
-// limit is a provider's visible title limit. A non-positive limit means the provider has none.
-func severityTitle(severity shared.Severity, title string, limit int) string {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return ""
+// Keep the source and typed severity separate from the template's title and its length limit.
+func chatContext(message ports.RenderedMessage) string {
+	if severity := chatSeverity(message); severity != "" {
+		return "Synapse · " + severity
 	}
-	if limit > 0 {
-		title = truncateRunes(title, limit)
-	}
-	badge, ok := severityBadge(severity)
-	if !ok {
-		return title
-	}
-	prefix := badge + " "
-	if limit <= 0 {
-		return prefix + title
-	}
-	return prefix + truncateRunes(title, max(limit-utf8.RuneCountInString(prefix), 0))
+	return "Synapse"
 }
 
-// severityBadge carries the urgency palette consistently across chat clients: red, orange,
-// yellow, blue, then neutral. Unknown and absent values deliberately make no risk claim.
-func severityBadge(severity shared.Severity) (string, bool) {
+func chatSeverity(message ports.RenderedMessage) string {
+	label := severityLabel(message.Severity, message.Locale)
+	if label == "" {
+		return ""
+	}
+	if message.Locale == tenancy.LocaleVietnamese {
+		if message.Severity == shared.SeverityInfo {
+			return label
+		}
+		return "Mức độ " + strings.ToLower(label)
+	}
+	if message.Severity == shared.SeverityInfo {
+		return "Informational"
+	}
+	return label + " severity"
+}
+
+func chatTitle(message ports.RenderedMessage) string {
+	return headerText(msgmarkdown.Parse(msgtemplate.Sanitize(message.Fields["title"])))
+}
+
+func severityLabel(severity shared.Severity, locale tenancy.Locale) string {
+	if locale == tenancy.LocaleVietnamese {
+		switch severity {
+		case shared.SeverityCritical:
+			return "Nghiêm trọng"
+		case shared.SeverityHigh:
+			return "Cao"
+		case shared.SeverityMedium:
+			return "Trung bình"
+		case shared.SeverityLow:
+			return "Thấp"
+		case shared.SeverityInfo:
+			return "Thông tin"
+		}
+	}
 	switch severity {
 	case shared.SeverityCritical:
-		return "🔴", true
+		return "Critical"
 	case shared.SeverityHigh:
-		return "🟠", true
+		return "High"
 	case shared.SeverityMedium:
-		return "🟡", true
+		return "Medium"
 	case shared.SeverityLow:
-		return "🔵", true
+		return "Low"
 	case shared.SeverityInfo:
-		return "⚪", true
+		return "Info"
 	default:
-		return "", false
+		return ""
 	}
 }
