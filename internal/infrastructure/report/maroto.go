@@ -246,17 +246,21 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 					text.NewCol(3, string(outcome.Reason), props.Text{Size: 8, Color: gray()}))
 			}
 		}
+	}
 
-		// Evidence integrity – the chain-of-custody attestation.
+	if insight.HasScan || insight.EvidenceCount > 0 {
 		section(m, "Evidence integrity")
 		m.AddRow(5, text.NewCol(12, evidenceStatus(insight), props.Text{Size: 9, Style: fontstyle.Bold}))
+		m.AddRow(5, text.NewCol(12, fmt.Sprintf("Evidence entries: %d", insight.EvidenceCount), props.Text{Size: 8, Color: gray()}))
 		if insight.EvidenceHead != "" {
 			m.AddRow(5, text.NewCol(12, "Chain head (sha256): "+insight.EvidenceHead, props.Text{Size: 8, Color: gray()}))
 		}
 		if insight.EvidenceAttested {
 			m.AddRow(5, text.NewCol(12, "Origin attested (ed25519) by key "+insight.EvidenceKeyID+" – proves origin, not just integrity.", props.Text{Size: 8, Color: gray()}))
 		}
+	}
 
+	if insight.HasScan {
 		// Reproducibility.
 		if inputs := narrative.Reproducibility(insight); len(inputs) > 0 {
 			section(m, "Reproducibility")

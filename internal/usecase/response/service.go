@@ -897,11 +897,8 @@ func (s *Service) Apply(ctx context.Context, engagementID shared.ID, action rdom
 	}
 	attempt, _, err = s.store.StartAttempt(ctx, attempt)
 	if err != nil {
-		if errors.Is(err, responsesaga.ErrStaleHaltGeneration) || errors.Is(err, responsesaga.ErrHaltLatched) {
-			cancelled := pending
-			cancelled.State = StateCancelled
-			cancelled.UpdatedAt = s.clock.Now().UTC()
-			_, _ = s.store.Transition(ctx, cancelled, StatePending)
+		if haltFencedDispatch(err) {
+			return s.cancelHaltFencedApply(ctx, pending, err)
 		}
 		return Record{}, fmt.Errorf("journal response %s before execution: %w", action.ID, err)
 	}

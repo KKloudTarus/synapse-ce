@@ -112,6 +112,7 @@ type Router struct {
 	offensivePolicy          *offensivepolicy.Register  // optional; nil ⇒ the policy register route is not registered
 	responses                responseService            // optional; nil ⇒ governed defensive-response routes are not registered (#425)
 	responseIDs              ports.IDGenerator          // set with responses; mints the server-authoritative action id
+	responseHaltStatus       responseHaltStatusReader   // set with responses when the service can read its halt state back
 	connectors               connectorService           // optional; nil ⇒ source-control connector routes are not registered
 	cspm                     *cspm.Service              // optional; nil ⇒ CSPM routes are not registered
 	businessAssets           businessAssetService       // optional; nil ⇒ business-level Asset routes are not registered
@@ -938,6 +939,11 @@ func (rt *Router) routes() *http.ServeMux {
 		mux.HandleFunc("POST /api/v1/blueteam/response/{id}/decide", rt.authz(userdom.PermReview, rt.decideResponse))
 		mux.HandleFunc("POST /api/v1/blueteam/response/{id}/revert", rt.authz(userdom.PermOperate, rt.revertResponse))
 		mux.HandleFunc("GET /api/v1/blueteam/response", rt.authz(userdom.PermView, rt.listResponses))
+		if rt.responseHaltStatus != nil {
+			// Read-only halt readback: the durable dispatch fence and the commands still awaiting
+			// verification, visible after a restart without issuing another halt.
+			mux.HandleFunc("GET /api/v1/blueteam/response/halt", rt.authz(userdom.PermView, rt.getResponseHaltStatus))
+		}
 	}
 	if rt.connectors != nil {
 		// Source-control connectors: tenant-scoped git-host + PAT bindings that let a server-initiated

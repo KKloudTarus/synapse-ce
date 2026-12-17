@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type NotificationChannel, type NotificationEventSpec, type NotificationTemplatePreview } from '../../../lib/api'
+import { resetCapabilityCache } from '../../../lib/capabilities'
+import type { Capability } from '../../../lib/types'
 import { PREVIEW_DEBOUNCE_MS, PreviewPanel } from './PreviewPanel'
 
 vi.mock('../../../lib/api', async (original) => ({
   ...(await original<typeof import('../../../lib/api')>()),
   api: {
+    listCapabilities: vi.fn(),
     listNotificationChannels: vi.fn(),
     listNotificationTemplatePreviewEvents: vi.fn(),
     previewNotificationTemplate: vi.fn(),
@@ -18,6 +21,13 @@ const CHANNEL: NotificationChannel = {
   created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
 }
 const CATALOG = [{ type: 'incident.created', label: 'Incident created', variables: [] }] as unknown as NotificationEventSpec[]
+
+function notifications(state?: 'unknown' | 'unavailable' | 'available'): Capability {
+  return {
+    key: 'notifications', name: 'Notifications', enabled: true, switch: '', planned: false, requires: [], values: [],
+    readiness: state && { state, source: 'this_process', reason: 'Worker observation.', observedAt: '2026-12-15T12:02:48Z', observedAgeSeconds: 8 },
+  }
+}
 
 function preview(overrides: Partial<NotificationTemplatePreview> = {}): NotificationTemplatePreview {
   return {
@@ -38,6 +48,8 @@ async function renderPreview(fields: Record<string, string> = { subject: 'Incide
 }
 
 async function settlePreview() {
+  // Channel refresh resolves before the preview debounce starts.
+  await act(async () => { await Promise.resolve() })
   await act(async () => {
     await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
   })
@@ -45,6 +57,8 @@ async function settlePreview() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  resetCapabilityCache()
+  vi.mocked(api.listCapabilities).mockResolvedValue(null)
   vi.mocked(api.listNotificationChannels).mockResolvedValue([CHANNEL])
   vi.mocked(api.listNotificationTemplatePreviewEvents).mockResolvedValue([])
   vi.mocked(api.previewNotificationTemplate).mockResolvedValue(preview())
@@ -199,6 +213,193 @@ describe('PreviewPanel', () => {
     await renderPreview()
     await settlePreview()
     expect(screen.getByText(/temporarily rate limited/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['unknown readiness', [notifications('unknown')], /readiness is unconfirmed/],
+    ['unavailable worker', [notifications('unavailable')], /not available/],
+    ['missing notifications', [], /does not list notifications/],
+    ['disabled channel type', [notifications('available'), { ...notifications(), key: 'notifications.channel_types', values: ['slack'] }], /operator disabled email/i],
+  ] satisfies [string, Capability[], RegExp][])('keeps previews usable but blocks fixture tests for %s', async (_, catalog, reason) => {
+    vi.mocked(api.listCapabilities).mockResolvedValue(catalog)
+    await renderPreview()
+    await settlePreview()
+    expect(screen.getByText('Preview body')).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Preview sample' })).toBeEnabled()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(reason)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+  })
+
+  it('allows preview on a paused channel but only sends after switching to an active channel', async () => {
+    vi.mocked(api.listCapabilities).mockResolvedValue([notifications('available')])
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([
+      { ...CHANNEL, health: { state: 'paused', consecutive_failures: 3 } },
+      { ...CHANNEL, id: 'email-2', name: 'Backup mail' },
+    ])
+    await renderPreview()
+    await settlePreview()
+    expect(screen.getByText('Preview body')).toBeVisible()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(/resume the channel/i)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Preview channel' }))
+    fireEvent.click(screen.getByRole('option', { name: /Backup mail/ }))
+    await settlePreview()
+    expect(send).toBeEnabled()
+    await act(async () => { fireEvent.click(send) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledWith(expect.objectContaining({ channel_id: 'email-2' }))
+  })
+
+  it.each(['paused', 'active'] as const)('refreshes the selected channel when it becomes %s', async (state) => {
+    const paused = { ...CHANNEL, health: { state: 'paused' as const, consecutive_failures: 3 } }
+    const backup = { ...CHANNEL, id: 'email-2', name: 'Backup mail' }
+    vi.mocked(api.listNotificationChannels)
+      .mockResolvedValueOnce([state === 'paused' ? CHANNEL : paused, backup])
+      .mockResolvedValue([backup, state === 'paused' ? paused : CHANNEL])
+    await renderPreview()
+    await settlePreview()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toHaveProperty('disabled', state === 'active')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    expect(screen.getByRole('combobox', { name: 'Preview channel' })).toHaveTextContent('Security mail')
+    expect(send).toHaveProperty('disabled', state === 'paused')
+    await act(async () => { fireEvent.click(send) })
+    if (state === 'paused') {
+      expect(send).toHaveAccessibleDescription(/resume the channel/i)
+      expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+    } else {
+      expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledWith(expect.objectContaining({ channel_id: CHANNEL.id }))
+    }
+  })
+
+  it.each(['removed', 'disabled'])('requires an explicit replacement when the selected channel is %s', async (change) => {
+    const backup = { ...CHANNEL, id: 'email-2', name: 'Backup mail' }
+    vi.mocked(api.listNotificationChannels)
+      .mockResolvedValueOnce([CHANNEL, backup])
+      .mockResolvedValue(change === 'removed' ? [backup] : [{ ...CHANNEL, enabled: false }, backup])
+    const fields = { subject: 'Unsaved', body: 'Current draft' }
+    await renderPreview(fields)
+    await settlePreview()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    const picker = screen.getByRole('combobox', { name: 'Preview channel' })
+    expect(picker).toHaveTextContent(/Security mail.*unavailable/i)
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(/unavailable/i)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledOnce()
+
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('option', { name: /Backup mail/ }))
+    await settlePreview()
+    expect(send).toBeEnabled()
+    await act(async () => { fireEvent.click(send) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledWith(expect.objectContaining({ channel_id: backup.id, fields }))
+  })
+
+  it('retains the draft and restores the selected channel when it returns after an empty refresh', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([CHANNEL]).mockResolvedValueOnce([])
+    const fields = { subject: 'Unsaved', body: 'Current draft' }
+    await renderPreview(fields)
+    await settlePreview()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    const refresh = screen.getByRole('button', { name: 'Refresh preview' })
+    expect(screen.getByRole('combobox', { name: 'Preview channel' })).toHaveTextContent(/Security mail.*unavailable/i)
+    expect(screen.getByRole('button', { name: 'Send fixture test' })).toBeDisabled()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledOnce()
+    fireEvent.click(refresh)
+    await settlePreview()
+    expect(api.previewNotificationTemplate).toHaveBeenCalledTimes(2)
+    expect(api.previewNotificationTemplate).toHaveBeenLastCalledWith(expect.objectContaining({ channel_id: CHANNEL.id, fields }))
+    expect(screen.getByRole('button', { name: 'Send fixture test' })).toBeEnabled()
+  })
+
+  it('announces a failed refresh of an empty channel list and progress while retrying', async () => {
+    let resolve!: (items: NotificationChannel[]) => void
+    vi.mocked(api.listNotificationChannels)
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+    render(<PreviewPanel templateEventType="incident.created" family="email" fields={{ body: 'Draft' }} catalog={CATALOG} />)
+    await settlePreview()
+    expect(screen.getByText('No enabled channel for this template')).toBeVisible()
+    const refresh = screen.getByRole('button', { name: 'Refresh preview' })
+    fireEvent.click(refresh)
+    await settlePreview()
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load channels: offline')
+    expect(screen.queryByText('No enabled channel for this template')).not.toBeInTheDocument()
+    fireEvent.click(refresh)
+    expect(screen.getByRole('status')).toHaveTextContent(/loading channels/i)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await act(async () => { resolve([CHANNEL]) })
+    await settlePreview()
+    expect(screen.getByRole('combobox', { name: 'Preview channel' })).toHaveTextContent('Security mail')
+    expect(screen.getByRole('button', { name: 'Send fixture test' })).toBeEnabled()
+  })
+
+  it('blocks sends while channel status is pending or failed, then accepts only the latest refresh', async () => {
+    await renderPreview()
+    await settlePreview()
+    let resolve!: (items: NotificationChannel[]) => void
+    vi.mocked(api.listNotificationChannels)
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+      .mockRejectedValueOnce(new Error('offline'))
+    const refresh = screen.getByRole('button', { name: 'Refresh preview' })
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    fireEvent.click(refresh)
+    await settlePreview()
+    expect(send).toBeDisabled()
+    fireEvent.click(send)
+    fireEvent.click(refresh)
+    await settlePreview()
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(/could not load channels/i)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+    fireEvent.click(refresh)
+    await settlePreview()
+    expect(send).toBeEnabled()
+    await act(async () => { resolve([{ ...CHANNEL, health: { state: 'paused', consecutive_failures: 3 } }]) })
+    expect(send).toBeEnabled()
+  })
+
+  it('blocks fixture tests during a failed catalog read and recovers on refresh', async () => {
+    vi.mocked(api.listCapabilities).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([notifications('available')])
+    await renderPreview()
+    await settlePreview()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(/catalog is unavailable/i)
+    fireEvent.click(send)
+    expect(api.sendNotificationTemplatePreviewTest).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await settlePreview()
+    expect(send).toBeEnabled()
+    await act(async () => { fireEvent.click(send) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the catalog before accepting an enabled legacy notification capability', async () => {
+    let resolve!: (items: Capability[]) => void
+    vi.mocked(api.listCapabilities).mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+    await renderPreview()
+    await settlePreview()
+    const send = screen.getByRole('button', { name: 'Send fixture test' })
+    expect(send).toBeDisabled()
+    await act(async () => { resolve([notifications()]) })
+    expect(send).toBeEnabled()
+    await act(async () => { fireEvent.click(send) })
+    expect(api.sendNotificationTemplatePreviewTest).toHaveBeenCalledOnce()
   })
 
   it('sends a fixture test even when an operator has picked a recent-event preview', async () => {
