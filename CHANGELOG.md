@@ -87,6 +87,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A durable DAST run's outcome stays readable after a lost reply or a restart (#2010).** A worker
+  that died after consuming the approval left the run `running`, and the redelivery recorded it as
+  `failed`/`interrupted` whether the approval had been consumed, the probe had finished, or neither.
+  The verdict was sealed under a random id, so nothing linked it back to the run. A durable run now
+  seals its verdict under a stable run-bound id, and `GET /api/v1/engagements/{id}/dast/runs/{rid}`
+  adds an `outcome` resolved from the run's custody: `committed` when the verdict is sealed,
+  `unresolved` when the approval consumption receipt exists without a verdict, and `failed` only when
+  the stored approval is unconsumed or consumed by another run. A run whose approval was consumed
+  without a bound run (a receipt sealed under a generated id by an earlier release) stays
+  `unresolved` with reason `legacy_custody`. The record is read again after its custody, so a queued
+  record is never returned beside a receipt that committed in between. The response carries the
+  receipt id. The read has no side effects, and a redelivery still never re-executes the probe. The
+  interrupted record now links the sealed verdict. The approval is read only when its state can decide
+  the outcome, so a recorded failure stays readable when its approval row is absent, and an interrupted
+  run without a receipt or an approval row stays `unresolved` with reason `approval_unavailable`.
+  A failed record with an absent or blank error code names no cause, so custody decides it as for an
+  interrupted run: a receipt without a verdict stays `unresolved` with reason
+  `consumed_without_result` instead of reading as `recorded_failure`.
+
 - **A capped static-analysis result says what it left out (#1994).** SAST keeps at most 500 findings, and a
   scan that reached the limit only said its findings were "a lower bound". On a 15-file fixture the scan
   kept 500 findings, ran its rules over 10 of the 15 files and dropped 250 further matches without saying

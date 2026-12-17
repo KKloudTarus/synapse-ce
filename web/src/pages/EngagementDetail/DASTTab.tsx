@@ -267,6 +267,12 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagement
                   {outcome.run.verdict && <span className="text-tertiary">verdict {outcome.run.verdict}</span>}
                   {outcome.run.httpStatus > 0 && <span className="text-tertiary">HTTP {outcome.run.httpStatus}</span>}
                   {outcome.run.errorCode && <span className="text-error-primary">{outcome.run.errorCode}</span>}
+                  {outcome.run.outcome && (
+                    <span className="wrap-anywhere text-secondary">
+                      Outcome {outcome.run.outcome.state}
+                      {outcome.run.outcome.reason?.trim() && ` (${outcome.run.outcome.reason})`}
+                    </span>
+                  )}
                   {outcome.run.evidenceId && <span className="font-mono text-[11px] text-quaternary">evidence {outcome.run.evidenceId}</span>}
                   <span className="ml-auto font-mono text-[11px] text-quaternary">run {outcome.run.id}</span>
                 </>
