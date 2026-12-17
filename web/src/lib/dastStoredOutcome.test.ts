@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest'
+import type { EvidenceItem, EvidenceLedger } from './types'
+import { DAST_ACTIVE_KIND, DAST_PASSIVE_KIND, MAX_REASON_CHARS, latestStoredDastOutcome } from './dastStoredOutcome'
+
+function b64(value: unknown): string {
+  return btoa(typeof value === 'string' ? value : JSON.stringify(value))
+}
+
+function item(id: string, kind: string, content: unknown, storageRef = ''): EvidenceItem {
+  return { id, kind, contentBase64: b64(content), hash: `hash-${id}`, previousHash: '', storageRef, createdBy: 'reviewer-fixture', createdAt: '2026-12-01T10:00:00Z' }
+}
+
+function ledger(items: EvidenceItem[], intact = true, error = ''): EvidenceLedger {
+  return { items, intact, head: '', verified: items.length, error }
+}
+
+const PROOF = { check_id: 'xss.reflected', version: '1', normalized_endpoint: 'GET /q', hash: 'deadbeef' }
+const OTHER_PROOF = { ...PROOF, check_id: 'header.hsts', hash: 'cafef00d' }
+// Valid counts for a complete active phase, so a malformed proof case fails on its proofs alone.
+const COMPLETE_COUNTS = { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 }
+
+const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [PROOF], findings: [{ confirmed: true }, { confirmed: false }], rejected: 0 }
+
+describe('latestStoredDastOutcome', () => {
+  it('projects a stored incomplete active phase with its reason and counts', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)]))
+    expect(view).toEqual({
+      state: 'record',
+      outcome: { phase: 'active', incomplete: true, reason: 'request budget exhausted', requests: 40, insertionPoints: 12, skipped: 3, proofs: 1, confirmed: 1, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
+    })
+  })
+
+  it('projects a completed passive proof set as complete', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF])]))
+    expect(view).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 2, requests: null, confirmed: null } })
+  })
+
+  it('takes the last DAST record in chain order and ignores unrelated kinds', () => {
+    const view = latestStoredDastOutcome(ledger([
+      item('ev-old', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE),
+      item('ev-new', DAST_PASSIVE_KIND, []),
+      item('ev-other', 'scan_summary', { ok: true }),
+    ]))
+    expect(view).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-new', incomplete: false } })
+  })
+
+  it('ignores an operator-captured artifact filed under a DAST kind', () => {
+    const view = latestStoredDastOutcome(ledger([
+      item('ev-sealed', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE),
+      item('ev-upload', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false }, 'blob-sha'),
+    ]))
+    expect(view).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-sealed', incomplete: true } })
+  })
+
+  it('reports an empty ledger as empty', () => {
+    expect(latestStoredDastOutcome(ledger([]))).toEqual({ state: 'empty' })
+  })
+
+  it('shows nothing from a chain that failed verification', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)], false, 'link 3 hash mismatch'))
+    expect(view).toEqual({ state: 'unverified', reason: 'link 3 hash mismatch' })
+  })
+
+  it.each([
+    ['undecodable content', { ...item('ev-bad', DAST_ACTIVE_KIND, {}), contentBase64: '%%%' }],
+    ['non-JSON content', item('ev-bad', DAST_ACTIVE_KIND, 'not json')],
+    ['an active summary without an incomplete flag', item('ev-bad', DAST_ACTIVE_KIND, { requests: 4 })],
+    ['a passive record that is not a proof list', item('ev-bad', DAST_PASSIVE_KIND, { proofs: [] })],
+    ['a passive proof list holding null', item('ev-bad', DAST_PASSIVE_KIND, [null])],
+    ['a passive proof list holding a number', item('ev-bad', DAST_PASSIVE_KIND, [42])],
+    ['a passive proof without a check id', item('ev-bad', DAST_PASSIVE_KIND, [{ hash: 'deadbeef' }])],
+    ['a passive proof with an empty hash', item('ev-bad', DAST_PASSIVE_KIND, [PROOF, { ...PROOF, hash: '' }])],
+    ['an active proof list holding null', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [null] })],
+    ['an active proof list holding an empty record', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{}] })],
+    ['an active proof collection that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: 3 })],
+    ['a passive proof with a whitespace-only check id', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: '   ' }])],
+    ['a passive proof with a whitespace-only hash', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, hash: '\t\n' }])],
+    ['an active proof with a whitespace-only check id', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{ ...PROOF, check_id: ' ' }] })],
+    ['an active proof with a whitespace-only hash', item('ev-bad', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [{ ...PROOF, hash: '  ' }] })],
+    ['a proof whose check id is not text', item('ev-bad', DAST_PASSIVE_KIND, [{ ...PROOF, check_id: 7 }])],
+    ['a complete active phase that records a stop reason', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: 'request_budget' })],
+    ['a complete active phase with a negative request count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason: '', requests: -1 })],
+    ['an incomplete active phase with a negative skipped count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, skipped: -3 })],
+    ['a fractional insertion point count', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, insertion_points: 1.5 })],
+    ['a request count stored as text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, requests: '40' })],
+    ['a reason that is not text', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, reason: 42 })],
+    ['a findings value that is not a list', item('ev-bad', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, findings: 'none' })],
+    ['a complete active phase that omits its proof list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 })],
+    ['a complete active phase with a null proof list', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0, proofs: null })],
+    ['a complete active phase that omits its insertion point count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, skipped: 0, proofs: [] })],
+    ['a complete active phase with a null request count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: false, requests: null, insertion_points: 1, skipped: 0, proofs: [] })],
+    ['an incomplete active phase that omits every count', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall clock reached' })],
+    ['an incomplete active phase with null counts', item('ev-bad', DAST_ACTIVE_KIND, { incomplete: true, reason: 'wall_clock', requests: null, insertion_points: null, skipped: null, proofs: [], findings: null })],
+  ])('reports %s as unreadable instead of guessing', (_name, record) => {
+    expect(latestStoredDastOutcome(ledger([record]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
+  })
+
+  it('bounds a long stored reason', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, reason: 'x'.repeat(1000) })]))
+    expect(view.state).toBe('record')
+    if (view.state === 'record') expect(view.outcome.reason).toHaveLength(MAX_REASON_CHARS)
+  })
+
+  it('reads a complete active phase with no reason, or a null one, as complete', () => {
+    for (const reason of [undefined, null, '']) {
+      const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...INCOMPLETE_ACTIVE, incomplete: false, reason })]))
+      expect(view).toMatchObject({ state: 'record', outcome: { incomplete: false, reason: '', requests: 40 } })
+    }
+  })
+
+  it('shows zero proofs only for an explicit empty collection', () => {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0, proofs: [] })]))
+    expect(view).toEqual({
+      state: 'record',
+      outcome: { phase: 'active', incomplete: false, reason: '', requests: 4, insertionPoints: 1, skipped: 0, proofs: 0, confirmed: null, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
+    })
+    const passive = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [])]))
+    expect(passive).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 0 } })
+  })
+
+  it('accepts only a safe non-negative integer as a stored count', () => {
+    const counts = { incomplete: false, insertion_points: 1, skipped: 0, proofs: [] }
+    for (const requests of [0, Number.MAX_SAFE_INTEGER]) {
+      const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { ...counts, requests })]))
+      expect(view).toMatchObject({ state: 'record', outcome: { requests } })
+    }
+    for (const requests of [1e20, Number.MAX_SAFE_INTEGER + 1]) {
+      const view = latestStoredDastOutcome(ledger([item('ev-bad', DAST_ACTIVE_KIND, { ...counts, requests })]))
+      expect(view).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
+    }
+  })
+
+  it('treats a truthy verdict that is not true as unverified', () => {
+    const records = [item('ev-1', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)]
+    for (const intact of [1, 'true', {}]) {
+      const view = latestStoredDastOutcome({ ...ledger(records), intact: intact as unknown as boolean })
+      expect(view).toEqual({ state: 'unverified', reason: 'The evidence chain failed verification.' })
+    }
+  })
+
+  it('skips an imported summary and keeps the latest one sealed here', () => {
+    const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
+    const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF]), imported: true }
+    expect(latestStoredDastOutcome(ledger([local, imported]))).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
+    expect(latestStoredDastOutcome(ledger([imported]))).toEqual({ state: 'empty' })
+  })
+})

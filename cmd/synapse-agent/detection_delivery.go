@@ -53,6 +53,8 @@ func (r *runner) startDetectionDelivery(ctx context.Context, durable *spool.Spoo
 	agentID := shared.ID(strings.TrimSpace(cred.AgentID))
 	shipper, err := detectionship.NewService(durable, transport, agentstate.NewDetectionStore(r.cfg.stateDir), detectionship.Config{
 		AgentID:      agentID,
+		AssetID:      shared.ID(cred.AssetID),
+		Receipts:     newTelemetryBatchJournalStore(r.cfg.stateDir),
 		EngagementID: engagement,
 		Token:        cred.Token,
 		IdleInterval: detectionShipInterval,

@@ -46,6 +46,9 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 	}
 	item, err := s.engagements.GetByID(ctx, engagementID)
 	if err != nil {
+		if _, claimed := ports.QueueClaimFrom(ctx); claimed && result.licenseFactsSHA256 != "" {
+			err = importedLicenseReadError(err)
+		}
 		return "", fmt.Errorf("load scan-run engagement: %w", err)
 	}
 	tenantID := shared.TenantOrDefault(item.TenantID)
@@ -81,7 +84,7 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 	if err != nil {
 		return "", err
 	}
-	if err := s.bindUploadedAssessmentSource(ctx, item, request, &lane); err != nil {
+	if err := s.bindUploadedAssessmentSource(ctx, item, request, result, &lane); err != nil {
 		return "", err
 	}
 	evidence, err := buildAssessmentEvidence(result, lane.Target.TargetIdentityCanonical)
@@ -183,33 +186,62 @@ func (s *Service) persistAssessmentScanRun(ctx context.Context, engagementID, pr
 // with this reason; the operator starts a new license scan.
 var errSealedRunResumeRefused = errors.New("sealed imported license run does not match this delivery; start a new license scan")
 
-// resumeSealedAssessmentScanRun lets an imported-SBOM redelivery reuse the native run
+// Keep the queue retry signal out of the operator-visible failure message.
+type temporaryLicenseRead struct{ error }
+
+func (e temporaryLicenseRead) Unwrap() []error { return []error{e.error, ports.ErrRetryable} }
+
+// The worker refunds an attempt only for a temporary failure reading a required record.
+func importedLicenseReadError(err error) error {
+	if errors.Is(err, shared.ErrNotFound) || errors.Is(err, shared.ErrForbidden) ||
+		errors.Is(err, shared.ErrConflict) || errors.Is(err, ports.ErrInvalidScanJobRecord) || invalidLicenseRecord(err) {
+		return err
+	}
+	return temporaryLicenseRead{err}
+}
+
+func invalidLicenseRecord(err error) bool {
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	return errors.Is(err, shared.ErrValidation) || errors.As(err, &syntax) || errors.As(err, &mismatch)
+}
+
+// resumeSealedAssessmentScanRun lets an imported license redelivery reuse the native run
 // an interrupted earlier delivery sealed under the same job ID. It returns
-// false with no error when no run exists, so the caller persists one. A run that
+// false with no error for other modes or a missing run, so the caller persists one. A run that
 // exists is reused only when its tenant, assessment, lane identity, admitted digest
 // and stored hashes all agree with this delivery. Any disagreement fails closed:
 // the existing row alone never proves the earlier delivery published this result.
 func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
-	if s.runs == nil || s.runProvenance == nil || result == nil || runID.IsZero() {
+	if result == nil || result.ScanMode != ScanModeLicenses || s.runs == nil || s.runProvenance == nil || runID.IsZero() {
 		return false, nil
 	}
 	item, err := s.engagements.GetByID(ctx, engagementID)
 	if err != nil {
-		return false, fmt.Errorf("load scan-run engagement: %w", err)
+		return false, fmt.Errorf("load scan-run engagement: %w", importedLicenseReadError(err))
 	}
 	tenantID := shared.TenantOrDefault(item.TenantID)
 	if bound, ok := shared.TenantFrom(ctx); ok && shared.TenantOrDefault(bound) != tenantID {
 		return false, fmt.Errorf("%w: scan-run tenant context mismatch", shared.ErrValidation)
+	}
+	refuse := func(reason string) (bool, error) {
+		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, errSealedRunResumeRefused)
+	}
+	// A storage outage must leave the delivery queued. Invalid stored data
+	// cannot recover through repeated reads of the same sealed record.
+	readFailure := func(record string, err error) (bool, error) {
+		if invalidLicenseRecord(err) {
+			_, refusal := refuse("the stored " + record + " failed validation")
+			return false, fmt.Errorf("%w: %w", refusal, err)
+		}
+		return false, fmt.Errorf("load sealed %s for resume: %w", record, importedLicenseReadError(err))
 	}
 	existing, err := s.runProvenance.GetScanRun(shared.WithTenant(ctx, tenantID), tenantID, runID.String())
 	if errors.Is(err, shared.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("load sealed scan run for resume: %w", err)
-	}
-	refuse := func(reason string) (bool, error) {
-		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, errSealedRunResumeRefused)
+		return readFailure("scan run", err)
 	}
 	if strings.TrimSpace(sourceDigest) == "" {
 		return refuse("the delivery has no admitted SBOM digest")
@@ -245,7 +277,8 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		if lane.ManifestSchemaVersion != existing.ManifestSchemaVersion {
 			return refuse("a lane manifest schema version differs from the run")
 		}
-		if hash, hashErr := scanrun.ComputeManifestHash(lane); hashErr != nil || hash != lane.ManifestHash {
+		// ComputeRunManifestHash verifies each nonblank hash after trimming it.
+		if lane.ManifestHash == "" || lane.ManifestHash != strings.TrimSpace(lane.ManifestHash) {
 			return refuse("a lane manifest hash does not verify")
 		}
 	}
@@ -258,7 +291,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		if errors.Is(err, shared.ErrNotFound) {
 			return refuse("the run has no stored evidence")
 		}
-		return false, fmt.Errorf("load sealed scan-run evidence for resume: %w", err)
+		return readFailure("evidence", err)
 	}
 	if stored.TenantID != tenantID || stored.RunID != existing.ID {
 		return refuse("the stored evidence belongs to another run")
@@ -275,7 +308,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if err != nil {
 		return false, err
 	}
-	if err := s.bindUploadedAssessmentSource(ctx, item, request, &expected); err != nil {
+	if err := s.bindUploadedAssessmentSource(ctx, item, request, result, &expected); err != nil {
 		return false, err
 	}
 	evidence, err := buildAssessmentEvidence(result, expected.Target.TargetIdentityCanonical)
@@ -290,12 +323,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if hex.EncodeToString(digest[:]) != stored.ContentHash {
 		return refuse("the stored evidence differs from this delivery's result")
 	}
-	producer := "sca"
-	primaryStatus := expectedStatus
-	if result.ScanMode == ScanModeLicenses {
-		producer = "license"
-		primaryStatus = scanrun.StatusPartial
-	}
+	const producer = "license"
 	primary := false
 	for _, lane := range existing.Lanes {
 		if lane.LaneKey == producer && lane.Producer == producer {
@@ -308,7 +336,8 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	// Every stored lane status is checked against the status this delivery would
 	// seal, never against the other stored statuses: a failed primary lane under a
 	// partial header must not read as the expected partial outcome.
-	expectedLanes := expectedAssessmentLaneStatuses(producer, primaryStatus, result, evidence)
+	outcomes := assessmentProducerOutcomes(result.EngineOutcomes)
+	expectedLanes := expectedAssessmentLaneStatuses(producer, scanrun.StatusPartial, outcomes, evidence)
 	if len(existing.Lanes) != len(expectedLanes) {
 		return refuse("the run lanes differ from this delivery's result")
 	}
@@ -326,8 +355,18 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 		if !ok || lane.Producer != lane.LaneKey {
 			return refuse("a lane is not part of this delivery's result")
 		}
+		kind, ok := assessmentProducerFindingKind(lane.Producer)
+		if !ok || len(lane.AuthoritativeFindingKinds) != 1 || lane.AuthoritativeFindingKinds[0] != kind {
+			return refuse("a lane's authoritative finding kinds differ from this delivery")
+		}
 		if lane.TerminalStatus != want {
 			return refuse("a lane terminal status differs from this delivery's outcome")
+		}
+		// Rehash the verified lane with only the delivery's engine facts substituted.
+		// This uses the same canonical ordering and count encoding as the original seal.
+		lane.EngineOutcomes = outcomes[lane.LaneKey]
+		if hash, hashErr := scanrun.ComputeManifestHash(lane); hashErr != nil || hash != lane.ManifestHash {
+			return refuse("a lane's engine outcomes differ from this delivery")
 		}
 		// persistAssessmentScanRun seals the run as partial when any lane is not
 		// succeeded; the same rule gives the outcome this delivery expects.
@@ -345,9 +384,9 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 // seals for one result: the primary producer lane, a lane for each other
 // producer with engine outcomes, and a partial lane for each producer that only
 // has evidence records. It returns each lane's terminal status by lane key.
-func expectedAssessmentLaneStatuses(producer string, primary scanrun.TerminalStatus, result *ScanResult, evidence lineageuc.NativeEvidence) map[string]scanrun.TerminalStatus {
+func expectedAssessmentLaneStatuses(producer string, primary scanrun.TerminalStatus, outcomes map[string][]scanrun.EngineOutcome, evidence lineageuc.NativeEvidence) map[string]scanrun.TerminalStatus {
 	statuses := map[string]scanrun.TerminalStatus{producer: primary}
-	for other, outcomeSet := range assessmentProducerOutcomes(result.EngineOutcomes) {
+	for other, outcomeSet := range outcomes {
 		if other == producer {
 			continue
 		}
@@ -369,9 +408,15 @@ func expectedAssessmentLaneStatuses(producer string, primary scanrun.TerminalSta
 // Use the Cycle's immutable root source as its namespace anchor, while keeping
 // the evaluated content digest on each run. Only explicit same-Cycle uploads are
 // eligible; arbitrary local paths or unrelated repositories never share this key.
-func (s *Service) bindUploadedAssessmentSource(ctx context.Context, item *engagement.Engagement, request ports.AcquireRequest, lane *scanrun.Lane) error {
+func (s *Service) bindUploadedAssessmentSource(ctx context.Context, item *engagement.Engagement, request ports.AcquireRequest, result *ScanResult, lane *scanrun.Lane) error {
 	if s.assessmentCycles == nil || s.assessmentSnapshots == nil || request.Kind != ports.TargetUpload || sourcepackage.DigestFromTarget(request.Value) == "" {
 		return nil
+	}
+	readError := func(err error) error {
+		if _, claimed := ports.QueueClaimFrom(ctx); claimed && result.licenseFactsSHA256 != "" {
+			return importedLicenseReadError(err)
+		}
+		return err
 	}
 	tenantID := shared.TenantOrDefault(item.TenantID)
 	cycle, err := s.assessmentCycles.GetCycleByAssessment(ctx, tenantID, item.ID)
@@ -379,14 +424,14 @@ func (s *Service) bindUploadedAssessmentSource(ctx context.Context, item *engage
 		return nil // Legacy/unmigrated uploads retain revision-isolated identity.
 	}
 	if err != nil {
-		return err
+		return readError(err)
 	}
 	baseline, _, err := s.assessmentSnapshots.GetDefault(ctx, tenantID, cycle.RootAssessmentID)
 	if errors.Is(err, shared.ErrNotFound) {
-		return nil
-	} // The initial run establishes the namespace.
+		return nil // The initial run establishes the namespace.
+	}
 	if err != nil {
-		return err
+		return readError(err)
 	}
 	if baseline.CycleID != cycle.ID || baseline.Provenance != assessmentsnapshot.ProvenanceNative {
 		return nil
@@ -751,7 +796,11 @@ func (s *Service) notifyAssessmentScanRun(ctx context.Context, engagementID, run
 }
 
 func buildAssessmentEvidence(result *ScanResult, target string) (lineageuc.NativeEvidence, error) {
-	evidence := lineageuc.NativeEvidence{Version: lineageuc.NativeEvidenceVersion, Records: make([]lineageuc.CorrelateInput, 0, len(result.Findings))}
+	evidence := lineageuc.NativeEvidence{
+		Version:            lineageuc.NativeEvidenceVersion,
+		Records:            make([]lineageuc.CorrelateInput, 0, len(result.Findings)),
+		LicenseFactsSHA256: result.licenseFactsSHA256,
+	}
 	if len(result.Findings) > lineageuc.MaxNativeObservations {
 		return evidence, fmt.Errorf("%w: native scan exceeds observation limit", shared.ErrValidation)
 	}

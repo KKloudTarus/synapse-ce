@@ -84,6 +84,23 @@ func (repository *AssessmentComparisonRepository) GetMetadata(ctx context.Contex
 	return comparison, err
 }
 
+func (repository *AssessmentComparisonRepository) HasLifecycleComparison(ctx context.Context, tenantID, cycleID, baselineID, currentID shared.ID, fingerprintVersion, riskModelVersion int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	tenantID = shared.TenantOrDefault(tenantID)
+	repository.mu.RLock()
+	defer repository.mu.RUnlock()
+	for key, comparison := range repository.comparisons {
+		if key.tenantID == tenantID && key.cycleID == cycleID && comparison.Mode == assessmentcomparison.ModeLifecycle &&
+			comparison.BaselineSnapshotID == baselineID && comparison.CurrentSnapshotID == currentID &&
+			comparison.FingerprintVersion == fingerprintVersion && comparison.RiskModelVersion == riskModelVersion {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (repository *AssessmentComparisonRepository) GetByInputHash(ctx context.Context, tenantID shared.ID, inputHash string) (assessmentcomparison.Comparison, error) {
 	if err := ctx.Err(); err != nil {
 		return assessmentcomparison.Comparison{}, err

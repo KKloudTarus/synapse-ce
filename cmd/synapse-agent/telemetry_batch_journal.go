@@ -22,6 +22,7 @@ type telemetryBatchLaneState struct {
 	Priority      fleetagent.DeliveryPriority `json:"priority"`
 	Epoch         uint64                      `json:"epoch"`
 	LastCommitted uint64                      `json:"last_committed"`
+	ReceiptCount  uint64                      `json:"receipt_count,omitempty"`
 	Pending       *telemetryPendingBatch      `json:"pending,omitempty"`
 }
 
@@ -39,7 +40,8 @@ type telemetryPendingBatch struct {
 }
 
 type telemetryBatchJournalStore struct {
-	dir string
+	dir      string
+	receipts telemetryReceiptCache
 }
 
 func newTelemetryBatchJournalStore(stateDir string) *telemetryBatchJournalStore {

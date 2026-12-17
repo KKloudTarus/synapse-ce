@@ -10,7 +10,8 @@ size. The implementation PR references this ADR.
 
 The 2026-12-15 amendment adds [Current state](#current-state-verified-2026-12-15), which records the
 layout that actually ships. Where the decision below describes time partitioning or `SYNAPSE_TELEMETRY_*`
-settings, it describes a proposed design, not shipped behavior.
+settings, it describes a proposed design, not shipped behavior. [Batch event retention](#batch-event-retention)
+describes the retention the worker runs on `telemetry_batch_events`, which migration 0290 added.
 
 ## Current state (verified 2026-12-15)
 
@@ -26,14 +27,13 @@ SECURITY`).
 | | `telemetry_events` | `telemetry_batch_events` |
 |---|---|---|
 | Role | Retained event store behind `ports.TelemetryStore` | Raw signed delivery records of the A3 transport |
-| Created by | migration 0075 | migrations 0109 and 0122 |
+| Created by | migration 0075 | migrations 0109 and 0122; 0290 adds `received_at` and the retention index |
 | Written by | `TelemetryRepository.Ingest`, which no binary constructs (see below) | `POST /api/v1/fleet/telemetry` through `TelemetryTransportRepository`, when `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED=true` |
 | Primary key | `(tenant_id, host_id, class, seq, idx)` | `(tenant_id, agent_id, stream_id, epoch, sequence, event_id)` |
-| Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | none; the only other index is btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
-| Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | none: triggers reject `UPDATE` and `TRUNCATE`, and no code path deletes rows, so the table grows without bound |
+| Time index | BRIN on `observed_at`, and btree `(tenant_id, asset_id, observed_at)` | btree `(tenant_id, received_at, agent_id, stream_id, epoch, sequence, event_id)` for retention (0290), beside btree `(tenant_id, agent_id, stream_id, epoch, sequence)` |
+| Lifecycle | `RetentionSweep` expires, down-samples and marks rows (below) | the worker's batch retention deletes unreferenced rows received before the retention cutoff ([Batch event retention](#batch-event-retention)); triggers still reject `UPDATE` and `TRUNCATE` |
 
-Migration 0109's comment calls the transport rows expirable. No code implements that expiry. Rows in
-`telemetry_losses` (migration 0106) are also never touched by the retention sweep.
+Rows in `telemetry_losses` (migration 0106) are never touched by either retention path.
 
 The retro-hunt API (`POST /api/v1/fleet/assets/{id}/retro-hunt`) reads neither table. It reads
 `endpoint_timeline` (migration 0111), an append-only projection of endpoint transitions.
@@ -44,16 +44,66 @@ No binary under `cmd/` constructs `postgres.TelemetryRepository` or the `usecase
 service; only tests do. In a shipped deployment, therefore:
 
 - `telemetry_events` receives no writes, and the transport does not copy delivered events into it;
-- no retention sweep is scheduled, and no `telemetry.retention_sweep` audit entry is written;
+- no `telemetry_events` retention sweep is scheduled, and no `telemetry.retention_sweep` audit entry is
+  written (the batch event retention below is a separate path with its own audit action);
 - the `SYNAPSE_TELEMETRY_ENABLED`, `SYNAPSE_TELEMETRY_HOT`, `SYNAPSE_TELEMETRY_WARM` and
   `SYNAPSE_TELEMETRY_SAMPLE` settings in [Config](#config-proposed-not-implemented) do not exist in
   `internal/platform/config`. The hot and warm boundaries are constructor arguments
   (`NewTelemetryRepository(pool, hot, warm)`) that only tests pass;
-- the store footprint (`TelemetryRepository.Footprint`) measures only `telemetry_events`, so it does not
-  report the relation that actually grows, `telemetry_batch_events`.
+- the store footprint (`TelemetryRepository.Footprint`) counts `telemetry_events` and
+  `telemetry_batch_events`, each once, and reports the batch table's share separately. No binary
+  constructs the telemetry service that exposes it.
 
-To size the storage a deployment uses today, measure `telemetry_batch_events` directly, for example with
-`pg_total_relation_size('telemetry_batch_events')`.
+To size the storage a deployment uses today, read the `table_rows` and `table_bytes` fields of the
+worker's `telemetry batch retention run completed` log line, or measure the table directly, for example
+with `pg_total_relation_size('telemetry_batch_events')`.
+
+### Batch event retention
+
+The control worker expires `telemetry_batch_events` rows when `SYNAPSE_TELEMETRY_BATCH_RETENTION` is
+positive (default `720h`; `0` turns retention off). A value that is not a Go duration, a negative value
+and a positive value below `24h` stop the worker at startup; the error never repeats the value. Go
+durations have no day unit, so a year is `8760h`.
+
+Every 15 minutes the runner walks each tenant in received order, 1,000 rows per step and at most one
+minute per tenant per run. The budget covers the tenant's whole pass: pending audit deliveries, the
+steps and the delivery of each step's intent, so a blocked audit sink holds up that tenant only. A
+tenant whose budget ends keeps its cursor for the next run, and an intent the budget cut off stays
+pending. A step the budget cuts off is reported with its error as an unknown outcome, because a lost
+commit acknowledgement looks the same as a rollback; the cursor does not move past it. One step:
+
+1. selects up to 1,000 rows with `received_at` strictly before `now - retention`, after the cursor;
+2. deletes the selected rows that no `detection_provenance_transitions` row of the tenant cites in
+   `telemetry_refs`, whatever the detection's status or agent; cited rows are counted as retained and
+   kept;
+3. when it deleted any row, inserts a `telemetry.batch_retention` audit intent into
+   `fleet_audit_intents` in the same transaction, carrying the cutoff and the `examined`, `deleted` and
+   `retained` counts of that step.
+
+Retention counts from `received_at`, the server's insert time, never from `observed_at`, which the agent
+asserts. Rows stored before migration 0290 count from the upgrade. The step takes a per-tenant advisory
+lock exclusively, and reference resolution takes it shared, so a resolution never reports a row durable
+while a step deletes it.
+
+A step reads the tenant's referencing provenance transitions once and matches its window against them
+in one semi-join, so it costs O(R + window) for R stored references. No index on `telemetry_refs`
+serves a lookup per examined row: jsonb containment is not leakproof, so under RLS the planner applies
+the tenant policy first, and each probe rescanned the tenant's transitions under the exclusive lock.
+
+The runner then delivers each intent to the audit chain with `RecordOnce` and acknowledges it. If the
+audit write fails or the worker stops first, the intent stays pending with its counts. The runner
+delivers pending retention intents at the start of the tenant's next sweep, and the fleet audit
+reconciler drains the same table, so a deletion is never left without its audit entry. The audit
+entry counts one step, not one run: a large backlog produces one entry per deleting step.
+
+The intent identity hashes the tenant, the cutoff, the step's starting cursor, its last examined
+position, and its first and last deleted rows in received order. The metadata records those positions as
+`through`, `deleted_from` and `deleted_through`. A row is deleted at most once, so no two committed steps
+share a first deleted row, and each committed step commits its own intent with its own counts. The last
+examined position alone cannot separate them: a retained, referenced row can end two different deleting
+steps, for example an exact replay that runs after a row committed late behind the first step's window and
+deletes only that row. The durable counts therefore sum to the rows actually deleted, and a replay that
+deletes nothing commits no intent.
 
 ### Retention sweep semantics
 
@@ -100,21 +150,129 @@ window as incomplete.
 
 ### Sizing and measurements
 
-No sizing statement in this ADR has been measured on this repository. The figures in
-[Candidates compared](#candidates-compared) are estimates from the original spike, not benchmarks.
-No reviewed measurement of the sweep's cost under concurrent writes exists yet; #1907 tracks that
-measurement, and this ADR will cite it only after review.
+The [candidate estimates](#candidates-compared) came from the original spike. The measurements
+below cover only the current indexed `telemetry_events` table. No binary schedules this service.
+Use [the raw relation](#relations) to size a running transport deployment.
 
-Keep two quantities apart. The transport ingest rate measures writes to `telemetry_batch_events`. The
-sweep cost measures deletes and updates on `telemetry_events`. A figure for one says nothing about the
-other, and neither establishes a production service level.
+#### Reproducing the workload
+
+Use a disposable PostgreSQL cluster. Set `SYNAPSE_TEST_DB_DSN` privately to a superuser URL
+whose path names a dedicated test database distinct from the maintenance database `postgres`.
+Omit `dbname` and `database` query parameters because they can override that path. The boundary
+test migrates the named database. Each measurement creates a fresh database and restricted runtime
+role, migrates from empty, runs a cluster-wide checkpoint and drops its database and roles.
+
+```sh
+SYNAPSE_MEASURE_RETENTION=1 go test -count=1 -v -timeout 15m \
+  -run '^TestTelemetryRetention(Boundaries|Measurement)$' ./internal/infrastructure/persistence/postgres
+```
+
+Both studies used PostgreSQL 16.16 with a 3 CPU quota, 1 GiB memory and memory-plus-swap limit,
+128 MiB shared memory, 128 PID limit, 64 MiB shared buffers, 4 MiB work memory and 8 KiB blocks.
+Autovacuum was off. `fsync`, full-page writes, synchronous commit and I/O timing were on. The service
+ran on a shared four-core Linux ARM64 host with Go 1.27, `GOMAXPROCS=3` and a 6 GiB Go memory
+target. Its pgx clients used the private container network.
+The SQL study used local psql on x86-64 with extracted DDL. The service used the full migrations
+through 0288. Both enforced tenant RLS.
+
+At 00:00 UTC on 1 November 2026 the hot and warm limits were one and two hours. For each seed
+size, 10% expired, 10% were already warm, 10% were odd hot positions to delete, 10% were even
+hot positions to mark warm, and 60% were recent. Each ten-event group used one sequence number.
+The 32 sources rotated by group. Both exact cutoffs landed at position 9. The boundary test also
+checked both parities and adjacent microseconds, a repeat sweep, another tenant and raw transport.
+
+Each run added 16 warm-up batches of eight rows before vacuum, analyze, checkpoint and readback.
+Starting counts were 24,128 and 240,128. A separate writer committed 640 sequential transactions,
+each with eight individual prepared inserts. The target sweep start was 3 ms after the writer.
+Only actual intervals determine overlap.
+
+#### Instrumented SQL
+
+The SQL baseline at `8182c72e` contained six writer controls and 24 sweeps, three repeats of each
+combination below. Elapsed milliseconds include transaction setup, client exchanges, plan reporting,
+row-count queries and commit. The clock starts after connection and preparation. No audit ran.
+
+| Seed | Plan | Median alone (range) | Median with writer (range) |
+|---:|---|---:|---:|
+| 24,000 | First custom | 48.445 (43.667–53.611) | 50.958 (43.019–52.004) |
+| 24,000 | Forced generic | 48.735 (39.928–60.675) | 46.484 (45.111–48.625) |
+| 240,000 | First custom | 380.461 (371.769–901.256) | 353.137 (321.226–401.191) |
+| 240,000 | Forced generic | 370.603 (350.123–370.764) | 407.830 (361.140–573.204) |
+
+Of 72 plans, 36 used a custom plan on first execution under `auto` and 36 used
+`force_generic_plan`. Each used a bitmap heap scan over `idx_telemetry_observed`. For
+`q = seed / 10`, the direct child of each ModifyTable node saw q rows. Cumulative transaction
+counts (deletes, updates) were (q, 0), (2q, 0) and (2q, q). The table sums shared block counters
+once per statement root, across all 24 sweeps. Execution time excludes the rest of the transaction.
+
+| Operation | Rows | Hits | Reads | Dirtied | Written | Execution ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Expire | 316,800 | 333,318 | 6 | 6,948 | 0 | 321.212 |
+| Down-sample | 316,800 | 354,876 | 0 | 13,884 | 0 | 563.099 |
+| Mark warm | 316,800 | 4,120,889 | 9,563 | 22,196 | 7,375 | 4,502.124 |
+
+All 11,520 writer transactions committed. Of those, 588 overlapped a sweep and 564 ran entirely
+inside one. The original preflight pilot was outside the 30-trial series.
+
+#### Ordinary service
+
+The measurement on the service from `5ca24e5b` called `Service.Sweep` with the real repository and audit log.
+Each `retention_trial=` JSON line records nanosecond intervals from a common monotonic origin.
+The transaction spans repository entry through commit and return. Audit spans the subsequent
+`Record` call. The service includes both and the intervening work. Setup, plan collection,
+diagnostic counts and independent readback are outside these intervals. No plans were collected
+during service calls. Each row below gives one pair. Times are in milliseconds.
+
+| Seed | Repeat | Service | Transaction | Audit | Overlapping batches | Fully inside |
+|---:|---:|---:|---:|---:|---:|---:|
+| 24,000 | 1 | 52.740 | 47.800 | 4.737 | 14 | 12 |
+| 24,000 | 2 | 51.720 | 47.387 | 4.326 | 12 | 10 |
+| 24,000 | 3 | 52.765 | 48.102 | 4.657 | 15 | 13 |
+| 240,000 | 1 | 486.841 | 482.319 | 4.514 | 119 | 117 |
+| 240,000 | 2 | 713.616 | 708.429 | 5.177 | 31 | 29 |
+| 240,000 | 3 | 479.009 | 474.249 | 4.749 | 122 | 120 |
+
+The writer columns show **control / concurrent**. Throughput divides 5,120 rows by the interval
+from the first transaction start to the last return from commit. Median and nearest-rank p95
+cover all 640 batches per run, including tenant setup. For the last two columns, select the
+concurrent batches that overlapped the service and the same ordinals in the control. Calculate
+each run's median and nearest-rank p95 separately, then subtract each control statistic from
+its concurrent counterpart. A batch overlaps if it starts before the service returns and ends
+after the service starts. A fully
+contained batch starts and ends within the call, including either boundary.
+
+| Seed | Repeat | Rows/s | Median ms | p95 ms | Paired median Δ ms | Paired p95 Δ ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 24,000 | 1 | 2581 / 2748 | 3.031 / 2.835 | 3.560 / 3.438 | +0.702 | +3.831 |
+| 24,000 | 2 | 2384 / 2773 | 2.718 / 2.856 | 3.503 / 3.326 | +1.940 | +2.773 |
+| 24,000 | 3 | 2886 / 2856 | 2.749 / 2.700 | 3.069 / 3.579 | +0.670 | +1.930 |
+| 240,000 | 1 | 2829 / 2669 | 2.808 / 2.766 | 3.347 / 3.953 | +0.909 | +2.929 |
+| 240,000 | 2 | 2883 / 1695 | 2.797 / 2.900 | 3.130 / 22.045 | +20.375 | +26.784 |
+| 240,000 | 3 | 2757 / 2653 | 2.905 / 2.815 | 3.309 / 3.832 | +0.850 | +3.605 |
+
+The control ran first in repeats 1 and 3. Repeat 2 reversed the order. All six pairs are included.
+A separate 24,000-row setup pilot checked the harness and was excluded before the series.
+Readback verified every key, tier and timestamp, including all 5,120 fresh rows per run. Controls
+ended at 29,248 and 245,248 rows with no audit. Sweeps left 24,448 and 197,248 rows with one
+audit each. Each sweep expired q rows, down-sampled q and marked q warm. Only the first two
+counts appeared in the audit.
+
+Service calls took 51.720–52.765 ms at 24,000 and 479.009–713.616 ms at 240,000. The overlapping
+samples depend on both sessions. In the second large pair, only 31 batches overlapped and
+full-run writer p95 rose from 3.130 to 22.045 ms. These samples are too small to establish
+a tail-latency threshold.
+The studies used different clients, machines and timing boundaries. They establish no service
+speedup, sustained capacity, production limit or partitioning benefit.
+
+#### When to evaluate a migration
 
 Evaluating a storage migration, such as time partitioning, needs observed evidence first:
 
 - the sweep's elapsed time or lock waits exceed a stated budget, or delay concurrent ingest, at a declared
   seed size, with generic and custom plans and buffer counts recorded;
 - table or index bloat after repeated sweeps that autovacuum does not recover;
-- growth of `telemetry_batch_events`, which has no lifecycle, beyond a deployment's storage budget.
+- growth of `telemetry_batch_events` beyond a deployment's storage budget at the configured retention,
+  or retention steps whose lock waits delay ingest or detection admission.
 
 Any migration must keep tenant row-level security, the primary-key uniqueness of each relation, and the
 exact sweep counts the audit reports. It must also be compared against the current layout under the same
@@ -234,3 +392,13 @@ grep -rnE 'SYNAPSE_TELEMETRY_(ENABLED|HOT|WARM|SAMPLE)' internal/platform/config
 
 The sweep table came from a throwaway test that called `TelemetryRepository.Ingest`, `RetentionSweep`
 (twice) and `Query` against that database with a fixed `now`.
+
+[Batch event retention](#batch-event-retention) is read from the code that ships it: migration 0290,
+`TelemetryTransportRepository.ExpireBatchEvents`, the `telemetryretention` runner and
+`Config.ValidateTelemetryBatchRetention`. Its behavior is pinned by the store, runner and config tests,
+not by the database run above.
+
+```sh
+grep -rn 'SYNAPSE_TELEMETRY_BATCH_RETENTION' internal/platform/config cmd/synapse-worker
+grep -rn 'TelemetryBatchRetentionAuditAction' --include=*.go internal | grep -v _test.go
+```
