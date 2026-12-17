@@ -87,6 +87,80 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
+  Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
+  same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
+  few weaknesses. `--json` and server scan results now carry `sast_language_coverage`: per admitted source
+  language, the files admitted, evaluated, unsupported and missing, the language-specific and
+  language-agnostic security rule counts, the CWE identifiers the catalogue's language rules can
+  evaluate (`available_properties`) and those confirmed on completed files (`properties`).
+  A file that stopped early counts in both `files_evaluated` and `files_partial`. When no file
+  completed evaluation, the row omits `properties`. Languages with no rule of their own read
+  `unsupported`. Missing or incomplete files yield `partial` or `not_evaluated` for supported
+  languages. Each of these states prints a source warning. A fully evaluated language with no
+  findings reads `evaluated` with no warning. A licenses-only refresh that keeps the
+  earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
+  a record stored before the rows existed gains none.
+
+- **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
+  safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
+  evidence as a separate write. When the receipt write failed, the approval stayed consumed without a
+  receipt, and the operator's retry was refused as "already consumed". Both writes now commit in one
+  tenant transaction: a failed receipt leaves the approval approved and no receipt, racing consumers
+  commit one consumption and one receipt, and the probe runs only after that commit. The in-memory
+  evidence store now rolls back with its tenant transaction like the Postgres one, and the API wires
+  the in-memory transaction runner for the DAST workflow when it runs without Postgres.
+- **A durable DAST run's outcome stays readable after a lost reply or a restart (#2010).** A worker
+  that died after consuming the approval left the run `running`, and the redelivery recorded it as
+  `failed`/`interrupted` whether the approval had been consumed, the probe had finished, or neither.
+  The verdict was sealed under a random id, so nothing linked it back to the run. A durable run now
+  seals its verdict under a stable run-bound id, and `GET /api/v1/engagements/{id}/dast/runs/{rid}`
+  adds an `outcome` resolved from the run's custody: `committed` when the verdict is sealed,
+  `unresolved` when the approval consumption receipt exists without a verdict, and `failed` only when
+  the stored approval is unconsumed or consumed by another run. A run whose approval was consumed
+  without a bound run (a receipt sealed under a generated id by an earlier release) stays
+  `unresolved` with reason `legacy_custody`. The record is read again after its custody, so a queued
+  record is never returned beside a receipt that committed in between. The response carries the
+  receipt id. The read has no side effects, and a redelivery still never re-executes the probe. The
+  interrupted record now links the sealed verdict. The approval is read only when its state can decide
+  the outcome, so a recorded failure stays readable when its approval row is absent, and an interrupted
+  run without a receipt or an approval row stays `unresolved` with reason `approval_unavailable`.
+  A failed record with an absent or blank error code names no cause, so custody decides it as for an
+  interrupted run: a receipt without a verdict stays `unresolved` with reason
+  `consumed_without_result` instead of reading as `recorded_failure`.
+
+- **The VB.NET contextual rules respect the per-file finding share (#2092).** `vb:empty-catch` and
+  `vb:idisposable-not-disposed` bypassed the per-class budget: the pass stopped when the file's combined
+  findings equalled the share and ran without limit once they were already past it. One file could keep 62
+  quality findings against a share of 50, and dropped matches were neither counted nor marked truncated.
+  The pass now goes through the same budget and dedupe as the line rules. A contextual match the quality
+  share refuses is dropped and counted exactly, and the file keeps being evaluated: a file with 49 security
+  findings, 2 line-rule quality findings and 60 empty catches keeps 99 results (49 security, 50 quality),
+  counts 12 exact omissions and is not reported as stopped. Only a security share that refuses a match
+  stops the file.
+
+- **A capped static-analysis result says what it left out (#1994).** SAST keeps at most 500 findings, and a
+  scan that reached the limit only said its findings were "a lower bound". On a 15-file fixture the scan
+  kept 500 findings, ran its rules over 10 of the 15 files and dropped 250 further matches without saying
+  so. The scan result now has a `result_accounting` entry for SAST with the files retained, evaluated and
+  not evaluated, the files where a per-file class share refused at least one match (a share holding exactly
+  its limit is not counted) and how many of them stopped early, the findings retained, the limit, the
+  findings omitted (with `omissions_exact` false when the count is a lower bound) and the completeness
+  verdict. The `sast` engine outcome also carries `files_seen` and
+  `files_parsed`. An incomplete result adds one warning line with the same counts to the report and to the
+  `--json` stderr summary. A complete result that reached the limit prints the same counts as a note, so
+  the reached limit and the zero omissions show without marking the scan incomplete. Completeness is
+  reported apart from the number shown: exactly 500 findings over a fully evaluated tree is complete.
+
+- **A passive DAST crawl that stops early is recorded (#2089).** When a crawl stopped at its page or
+  request limit, the wall clock, a lost session or a refused request, the passive phase rightly made
+  no claim, but it also sealed nothing. A report could not tell that scan from one that never ran.
+  The approver now seals a `dast_passive_incomplete` record with the stop reason from a closed set and
+  the request and skipped counts, with no response content and no judgment. Reports show it as an
+  incomplete passive phase, with `-` for the insertion-point and proof counts it does not store. A
+  crawl stopped by a cancelled request still records its partial outcome: that one write runs on a
+  context detached from the cancellation and bounded to 10 seconds. Complete crawls are unchanged.
+
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
   component details and license verdicts. It preserves finding statuses, assignees and newer

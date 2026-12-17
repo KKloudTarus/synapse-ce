@@ -15,37 +15,35 @@ var (
 	vbMemberStartRE           = regexp.MustCompile(`(?i)^(?:Public|Private|Friend|Protected|Shared|Overridable|Overrides|Partial|Default|ReadOnly|WriteOnly|Static|Async|Iterator|\s)*(?:Sub|Function|Property)\b`)
 )
 
-func (a *Analyzer) vbContextualFindings(ctx context.Context, rel, ext string, lines []string, project projectContext, out *[]ports.SASTRawFinding, limit int) error {
+// vbContextualFindings runs the VB rules that need surrounding lines. Every finding goes through add, the
+// same per-class budget and dedupe the line rules use, so a full share drops and counts a finding instead of
+// ending the pass silently or letting it run past the share. It reports false when add asked the file to
+// stop (the security share is full).
+func (a *Analyzer) vbContextualFindings(ctx context.Context, rel, ext string, lines []string, project projectContext, add func(ports.SASTRawFinding) bool) (bool, error) {
 	if !vbExts[ext] {
-		return nil
+		return true, nil
 	}
 	for i, raw := range lines {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if len(*out) == limit {
-			return nil
+			return true, err
 		}
 		if len(raw) > maxLineBytes {
 			continue
 		}
 		code := vbCodeOnly(raw)
 		if a.vbRuleLineMatches("vb:empty-catch", code) && !vbCatchContainsNestedTry(lines, i) && vbCatchBodyEmpty(lines, i) {
-			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:empty-catch", lines, project); ok {
-				*out = append(*out, h)
+			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:empty-catch", lines, project); ok && !add(h) {
+				return false, nil
 			}
-		}
-		if len(*out) == limit {
-			return nil
 		}
 		match := vbDisposableAcquisitionRE.FindStringSubmatch(code)
 		if len(match) == 2 && !vbDisposedOnLine(code, match[1]) && !vbLocalDisposed(lines, i, match[1]) {
-			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:idisposable-not-disposed", lines, project); ok {
-				*out = append(*out, h)
+			if h, ok := a.findingFromRule(rel, ext, i+1, "vb:idisposable-not-disposed", lines, project); ok && !add(h) {
+				return false, nil
 			}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (a *Analyzer) vbRuleLineMatches(id, code string) bool {
