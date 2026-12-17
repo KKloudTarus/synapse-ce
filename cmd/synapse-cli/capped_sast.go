@@ -74,8 +74,8 @@ var wholeTreeMetrics = map[string]bool{
 // conditionOpen reports whether a condition's result could still change with findings the analysis did
 // not read: any SAST-raised condition when the analysis was capped, and a whole-codebase one when it was
 // scoped to the changed lines.
-func conditionOpen(cr qualitygate.ConditionResult, capped, scoped bool) bool {
-	if !capped && (!scoped || !wholeTreeMetrics[cr.Condition.Metric]) {
+func (v cappedGateVerdict) conditionOpen(cr qualitygate.ConditionResult) bool {
+	if !v.capped && (!v.scoped || !wholeTreeMetrics[cr.Condition.Metric]) {
 		return false
 	}
 	return !conditionSettledUnderCap(cr)
@@ -99,7 +99,7 @@ func assessGate(result qualitygate.Result, capped, scoped bool) cappedGateVerdic
 	v := cappedGateVerdict{capped: capped, scoped: scoped}
 	for _, cr := range result.Results {
 		switch {
-		case conditionOpen(cr, capped, scoped):
+		case v.conditionOpen(cr):
 			v.unsettled = append(v.unsettled, cr)
 		case !cr.Passed:
 			v.settledFailures++
@@ -123,6 +123,23 @@ func hasWholeTreeCondition(g qualitygate.Gate) bool {
 // could still change with the findings the capped analysis did not report.
 func (v cappedGateVerdict) noVerdict() bool {
 	return v.settledFailures == 0 && len(v.unsettled) > 0
+}
+
+func (v cappedGateVerdict) conditionMark(cr qualitygate.ConditionResult) string {
+	if v.conditionOpen(cr) {
+		return "UNRESOLVED"
+	}
+	if !cr.Passed {
+		return "FAIL"
+	}
+	return "PASS"
+}
+
+func (v cappedGateVerdict) failure() error {
+	if v.noVerdict() {
+		return cappedGateNoVerdict(v)
+	}
+	return gateFailed("quality gate FAILED: %d condition(s) not met", v.settledFailures)
 }
 
 func (v cappedGateVerdict) unsettledConditions() string {

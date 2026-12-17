@@ -991,12 +991,9 @@ func runGate(args []string) error {
 	// failure that more findings cannot undo still stands, but a pass they could undo is unearned: the gate
 	// then has no verdict, and it is rendered and decorated as failed so no summary or PR check reads green.
 	scopedTotal := newCodeOnly && hasWholeTreeCondition(gate)
-	var capped cappedGateVerdict
-	if sastReport.Truncated || scopedTotal {
-		capped = assessGate(result, sastReport.Truncated, newCodeOnly)
-		if capped.noVerdict() {
-			result.Passed = false
-		}
+	verdict := assessGate(result, sastReport.Truncated, newCodeOnly)
+	if verdict.noVerdict() {
+		result.Passed = false
 	}
 
 	scopeLabel := "whole codebase"
@@ -1007,7 +1004,7 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdown(scopeLabel, rep, dupRep.Density(), covLabel, result)
+	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, dupRep.Density(), covLabel, result, verdict.conditionOpen)
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
 	}
@@ -1026,14 +1023,7 @@ func runGate(args []string) error {
 		}
 		fmt.Printf("  ratings: security %s · reliability %s · maintainability %s · duplication %.1f%% · coverage %s\n", rep.Security, rep.Reliability, rep.Maintainability, dupRep.Density(), covLabel)
 		for _, cr := range result.Results {
-			mark := "PASS"
-			switch {
-			case !cr.Passed:
-				mark = "FAIL"
-			case conditionOpen(cr, sastReport.Truncated, newCodeOnly):
-				mark = "PASS, best case"
-			}
-			fmt.Printf("  [%s] %s (%s)\n", mark, cr.Condition, conditionActual(cr))
+			fmt.Printf("  [%s] %s (%s)\n", verdict.conditionMark(cr), cr.Condition, conditionActual(cr))
 		}
 	}
 	decorator, decErr := buildGateDecorator(os.Getenv, decorate, dryRun)
@@ -1042,11 +1032,8 @@ func runGate(args []string) error {
 		fmt.Fprintf(os.Stderr, "warning: PR decoration is not configured; the quality gate result is unchanged: %v\n", decErr)
 	}
 	triggerGateDecorationFromEnv(ctx, decorator, result, summary, scoped)
-	if capped.noVerdict() {
-		return cappedGateNoVerdict(capped)
-	}
 	if !result.Passed {
-		return gateFailed("quality gate FAILED: %d condition(s) not met", len(result.Failures()))
+		return verdict.failure()
 	}
 	if !markdown {
 		fmt.Println("  quality gate PASSED")

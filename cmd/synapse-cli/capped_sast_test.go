@@ -367,3 +367,38 @@ func TestCappedScopedNoVerdictNamesBothActions(t *testing.T) {
 		})
 	}
 }
+
+func TestGateReportUnresolvedConditions(t *testing.T) {
+	openFail := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricTotalCritical, Op: qualitygate.OpGE, Threshold: 1}}
+	openPass := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricTotalCritical, Op: qualitygate.OpLE}, Passed: true}
+	settled := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricNewCritical, Op: qualitygate.OpLE}, Actual: 1}
+	for _, tc := range []struct {
+		name         string
+		rows         []qualitygate.ConditionResult
+		wantFailures int
+	}{
+		{"provisional failure", []qualitygate.ConditionResult{openFail}, 0},
+		{"provisional pass", []qualitygate.ConditionResult{openPass}, 0},
+		{"one conclusive failure", []qualitygate.ConditionResult{openFail, settled}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := qualitygate.Result{Results: tc.rows}
+			v := assessGate(result, false, true)
+			if got := v.conditionMark(tc.rows[0]); got != "UNRESOLVED" {
+				t.Errorf("condition mark = %q, want UNRESOLVED", got)
+			}
+			md := qualitygate.RenderMarkdownWithUnresolved("changed lines", rating.Report{}, 0, "n/a", result, v.conditionOpen)
+			if got := strings.Count(md, "| ❌ |"); got != tc.wantFailures || !strings.Contains(md, "| `"+tc.rows[0].Condition.String()+"` | actual 0 | UNRESOLVED |") {
+				t.Errorf("want the open condition unresolved and %d failed rows, got %s", tc.wantFailures, md)
+			}
+			err := v.failure()
+			if tc.wantFailures == 0 {
+				if exitCodeFor(err) != exitRuntime || !strings.Contains(err.Error(), "no verdict") {
+					t.Errorf("want no verdict with exit 3, got %v", err)
+				}
+			} else if exitCodeFor(err) != exitGate || err.Error() != "quality gate FAILED: 1 condition(s) not met" {
+				t.Errorf("want one failure with exit 1, got %v", err)
+			}
+		})
+	}
+}
