@@ -66,21 +66,21 @@ statements in one transaction scoped to the caller's tenant:
    writes one `telemetry_losses` row with disposition `sampled` per batch it thinned (below).
 2. **Mark:** set `tier = 'warm'` on the remaining rows in that window and double their `sample_rate`,
    except on rows of an exempt class, which keep theirs. This count is not reported.
-3. **Carry:** for each batch with rows about to expire and no `sampled` loss yet, add the expiring warm
+3. **Carry:** for each non-exempt batch with no `sampled` loss yet, add the count of expiring warm
    survivors, and any count those rows already carry, to `carried_kept` on the batch's oldest remaining
    row. A batch with no remaining row keeps the count in `telemetry_expired_survivors`. Either way that
-   record lists the indexes that expire, with a zero count when a remaining row holds it. Ingest refuses
-   those indexes, so neither a replay of the whole batch nor a later delivery that extends the accepted
-   prefix stores an expired event again; a longer prefix stores only the events the store never held. The
-   batch's first `sampled` loss adds the carried counts to its kept count. Without it, a survivor that
-   expires before the sweep that drops its neighbour would be missing from the totals.
-4. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`. Expiry runs
-   last so that a batch's first `sampled` loss still counts the warm survivors that expire in the same
-   sweep. With the carry step, the loss totals do not depend on the sweep schedule.
-5. **Prune:** delete `telemetry_expired_survivors` rows last written at or before `warmCut`. A record
-   lives one warm period, so a batch whose events span less than the warm window keeps its count until a
-   later delivery's events are thinned, and the table holds at most one row per batch that expired within
-   the last warm period.
+   record lists the indexes that expire, with a zero count when a remaining row holds it. While the
+   record exists, ingest skips those indexes on replay and accepts new events if a later delivery
+   extends the accepted prefix. The batch's first `sampled` loss adds the carried counts to its kept
+   count. Without it, a survivor that expires before the sweep that drops its neighbour would be
+   missing from the totals.
+4. **Expire:** delete rows with `observed_at <= warmCut`. The count is reported as `expired`. Expiry
+   follows down-sampling, so a batch's first `sampled` loss includes warm survivors that expire in the
+   same sweep. Loss totals can depend on the sweep schedule. A row that expires directly from the hot
+   tier contributes to neither the kept nor the dropped count.
+5. **Prune:** delete `telemetry_expired_survivors` rows with `recorded_at <= warmCut`. The carry step
+   sets `recorded_at` to the sweep time when it records expired indexes. Using a carried count clears
+   it without changing that timestamp. The table holds at most one row per batch.
 
 **Exempt classes.** The `privilege` and `file` classes are never down-sampled. They are the classes
 `telemetry.MustNotShed` protects, the same set the ingest path refuses to sample or truncate. Both

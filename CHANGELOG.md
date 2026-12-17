@@ -43,35 +43,40 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **The warm telemetry down-sample keeps privilege and file events.** The retention sweep dropped every
-  other event of every class when a window moved from the hot to the warm tier, including the privilege
-  and sensitive-file classes the ingest path refuses to shed. Those classes now move to the warm tier at
-  full fidelity with their sample rate unchanged, so a hunt over them still reports complete; they expire
-  at the warm cutoff as before. The class list comes from `telemetry.MustNotShed`. (#2079)
+- **Warm retention keeps privilege and file events.** The sweep used to drop every other event even
+  in the two classes protected by `telemetry.MustNotShed`. The retained `telemetry_events` store now
+  moves `privilege` and `file` events to the warm tier at their original sample rates without recording
+  a new `sampled` loss. Earlier losses or sequence gaps can still leave a hunt window incomplete. Both
+  classes expire at the warm cutoff. The sweep keeps no record of their expired indexes, so a replay
+  can restore those events. (#2079)
 
-- **A retro-hunt over a down-sampled warm window now reports it as sampled.** The telemetry retention sweep
-  drops every other event when a window moves from the hot to the warm tier, but it left the survivors at
-  their original sample rate. A hunt over that window then returned half of the events and still reported
-  `complete=true`. Each surviving warm event now records the 1-in-2 reduction in its sample rate (an
+- **Hunts in the retained telemetry store now flag down-sampled warm windows.** The shipped retro-hunt
+  API reads `endpoint_timeline`, and the transport writes to `telemetry_batch_events`. The retention
+  sweep applies only to `telemetry_events`. As `process` and `network` events move from hot to warm,
+  the sweep drops events with odd batch indexes. It used to leave the survivors at their original
+  sample rate, so a hunt could return half the events and still report `complete=true`.
+  Each survivor in these classes now records the 1-in-2 reduction in its sample rate (an
   agent-sampled 1-in-10 event becomes 1-in-20, capped at the column's integer range), so the hunt reports
   the window as sampled, gives the worst rate, and never calls it complete. Only the hot-to-warm move
   doubles the rate, so a repeated sweep does not compound it. The sweep also records each thinned batch as
   a `sampled` loss spanning the events it deleted, so a narrow hunt window that held only deleted events
   reports `sampled=true` and `complete=false` instead of an empty complete result. Such a window reports a
   rate of 2, a lower bound: the loss does not carry the agent's rate, so the dropped event of a 1-in-10
-  batch reads as 2 there and as 20 in a window that also holds a survivor. The loss counts each event once
-  when a batch straddles the hot cutoff across sweeps, when two sweeps of a tenant overlap, and when a
-  batch is redelivered during a sweep: the sweep holds a per-tenant lock that ingest takes shared. A
-  survivor that expires in the sweep that first thins its batch, or in an earlier sweep, is still counted
-  as kept: an earlier expiry moves its count onto the batch's oldest remaining event, or, when no event of
-  the batch is left, into a per-batch record that a later, longer delivery of the batch picks up. The
-  totals therefore do not depend on the sweep schedule. A redelivered batch does not bring back an event
-  the sweep already deleted or expired, and a longer accepted prefix of a batch still stores the events
-  the store never held. Migration 0292 admits the `sampled` disposition in `telemetry_losses`, adds
+  batch reads as 2 there and as 20 in a window that also holds a survivor. When a batch straddles
+  the hot cutoff, the sweep updates the same loss record. A per-tenant lock that ingest takes in shared
+  mode prevents overlapping sweeps and redeliveries from counting a dropped index twice. A warm
+  survivor still counts if it expires in the sweep that first thins the batch. If it expires earlier,
+  the sweep carries its count on the oldest remaining event or, when none remain, in a per-batch
+  record that a later, longer delivery can use. Sweep timing can change the totals. An event that
+  expires directly from the hot tier contributes to neither the kept nor the dropped count.
+  On redelivery, the store skips indexes it still records as dropped or expired and accepts new
+  events in a longer prefix of the batch.
+  Migration 0292 admits the `sampled` disposition in `telemetry_losses`, adds
   `dropped_idx`, the batch indexes each sweep deleted, adds `telemetry_events.carried_kept`, the carried
-  survivor count, and adds `telemetry_expired_survivors`, the per-batch record, which the sweep deletes
-  one warm period after writing it. Rolling it back deletes those rows, both columns and the table. The Postgres and in-memory stores compute the same
-  rates, including 1073741823, which doubles to 2147483646 in both (#2051).
+  survivor count, and adds `telemetry_expired_survivors` for per-batch counts and expired indexes.
+  The sweep prunes expiry records whose `recorded_at` is at or before the warm cutoff. Rolling back
+  the migration deletes the `sampled` rows, both columns and the table. The Postgres and in-memory
+  stores compute the same rates, including 1073741823, which doubles to 2147483646 in both (#2051).
 
 - **Advisory merge keeps OSV `limit` events (#2035).** Merging advisory observations kept only
   `introduced`, `fixed` and `last_affected` events and dropped `limit`, the exclusive upper bound the
