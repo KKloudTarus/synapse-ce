@@ -70,6 +70,20 @@ describe('IaCUnprocessedInputs', () => {
     expect(screen.queryByText(/Only the first/)).not.toBeInTheDocument()
   })
 
+  it('drops stale reasons when repeated paths are reordered and removed', () => {
+    const other = { ...chart, reason: 'missing chart values' }
+    const { rerender } = render(<IaCUnprocessedInputs inputs={[chart, other, overlay]} />)
+    expect(screen.getByText(chart.reason)).toBeInTheDocument()
+    expect(screen.getByText(other.reason)).toBeInTheDocument()
+
+    rerender(<IaCUnprocessedInputs inputs={[overlay, other]} />)
+    const items = screen.getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent(overlay.reason)
+    expect(items[1]).toHaveTextContent(other.reason)
+    expect(screen.queryByText(chart.reason)).not.toBeInTheDocument()
+  })
+
   it('shows the recorded kind even when it matches an inherited object key', () => {
     render(<IaCUnprocessedInputs inputs={[{ ...overlay, kind: 'constructor' }]} />)
     expect(screen.getByRole('listitem')).toHaveTextContent('constructor')

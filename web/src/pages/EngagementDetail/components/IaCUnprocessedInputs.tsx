@@ -75,8 +75,8 @@ export function IaCUnprocessedInputs({ inputs, exactCountsShown = false }: { inp
         Recorded when this scan ran. Installing or removing a renderer later does not change this result; run a new scan to evaluate these inputs as rendered.
       </p>
       <ul className="mt-2 space-y-1.5 text-primary" aria-label="Unprocessed rendered inputs">
-        {displayed.map((input) => (
-          <li key={`${input.scope}:${input.kind}:${input.path}`} className="break-words">
+        {displayed.map((input, index) => (
+          <li key={index} className="break-words">
             <span className="font-mono font-semibold">{input.path}</span>
             <span className="text-tertiary">
               {' · '}{KIND_LABEL.get(input.kind) ?? input.kind}
