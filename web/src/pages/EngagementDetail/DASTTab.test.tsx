@@ -1,12 +1,19 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../../components/synapse/Toast'
-import { api } from '../../lib/api'
+import { ApiError, api } from '../../lib/api'
 import { DASTTab } from './DASTTab'
 
 vi.mock('../../lib/api', () => ({
-  ApiError: class ApiError extends Error {},
+  ApiError: class ApiError extends Error {
+    status: number
+    constructor(status: number, message: string) {
+      super(message)
+      this.status = status
+    }
+  },
   api: {
+    evidenceLedger: vi.fn(),
     me: vi.fn(),
     judgments: vi.fn(),
     proposeDastScan: vi.fn(),
@@ -20,6 +27,18 @@ vi.mock('../../lib/api', () => ({
 
 const PROPOSAL_PENDING = { actionId: 'act-1', tool: 'zap', action: 'scan', targetKind: 'url', targetValue: 'https://t', egressPreview: 'GET https://t', risk: 'medium', rationale: 'crawl and probe', proposedAt: '', decisionState: 'pending', decidedBy: '', decisionReason: '' }
 
+const EMPTY_LEDGER = { items: [], intact: true, head: '', verified: 0, error: '' }
+
+function sealed(id: string, kind: string, content: unknown, storageRef = '') {
+  return { id, kind, contentBase64: btoa(JSON.stringify(content)), hash: `hash-${id}`, previousHash: '', storageRef, createdBy: 'reviewer-fixture', createdAt: '2026-12-01T10:00:00Z' }
+}
+
+const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [], findings: [], rejected: 0 }
+
+function ledgerWith(...items: ReturnType<typeof sealed>[]) {
+  return { items, intact: true, head: '', verified: items.length, error: '' }
+}
+
 function renderTab() {
   return render(<ToastProvider><DASTTab engagementId="eng-1" /></ToastProvider>)
 }
@@ -28,6 +47,7 @@ describe('DASTTab', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.mocked(api.judgments).mockResolvedValue([] as never)
+    vi.mocked(api.evidenceLedger).mockResolvedValue(EMPTY_LEDGER as never)
   })
 
   it('proposes, approves and runs a scan as an admin', async () => {
@@ -119,5 +139,111 @@ describe('DASTTab', () => {
     await act(async () => { complete({ id: 'run-fixture', status: 'succeeded', verdict: 'runtime_confirmed', httpStatus: 200 } as never) })
     expect(screen.queryByText('verdict runtime_confirmed')).not.toBeInTheDocument()
     expect(screen.queryByText('run run-fixture')).not.toBeInTheDocument()
+  })
+
+  describe('latest stored scan', () => {
+    it('shows a stored incomplete outcome on entry for a role that cannot start work', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u2', name: 'Ro', role: 'readonly' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never)
+      renderTab()
+      const outcome = await screen.findByTestId('stored-scan-outcome')
+      expect(outcome).toHaveTextContent('Active checks')
+      expect(outcome).toHaveTextContent('incomplete')
+      expect(outcome).toHaveTextContent('request budget exhausted')
+      expect(outcome).toHaveTextContent('40')
+      expect(outcome).toHaveTextContent('evidence ev-active')
+      expect(api.evidenceLedger).toHaveBeenCalledWith('eng-1')
+      expect(api.proposeDastScan).not.toHaveBeenCalled()
+      expect(api.runDastScan).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    })
+
+    it('shows the loading state while the stored record is read', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockImplementation(() => new Promise(() => {}))
+      renderTab()
+      expect(await screen.findByText('Loading the stored scan outcome…')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['an empty ledger', () => vi.mocked(api.evidenceLedger).mockResolvedValue(EMPTY_LEDGER as never)],
+      ['no ledger yet (404)', () => vi.mocked(api.evidenceLedger).mockRejectedValue(new ApiError(404, 'not found'))],
+    ])('shows the empty state for %s', async (_name, arrange) => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      arrange()
+      renderTab()
+      expect(await screen.findByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+    })
+
+    it('reports a failed read as an error, not as an empty history', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockRejectedValue(new ApiError(500, 'internal error'))
+      renderTab()
+      expect(await screen.findByText('Could not read the stored scan outcome: internal error')).toBeInTheDocument()
+      expect(screen.queryByText('No scan outcome is stored for this engagement')).not.toBeInTheDocument()
+    })
+
+    it('withholds the record when the evidence chain failed verification', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue({ ...ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)), intact: false, error: 'link 2 hash mismatch' } as never)
+      renderTab()
+      expect(await screen.findByText('The stored scan outcome is not shown because the evidence chain is not verified: link 2 hash mismatch')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
+    })
+
+    it('withholds the record without claiming a failed check when the server reported no verdict', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue({ ...ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)), intact: false, intactReported: false, error: '' } as never)
+      renderTab()
+      expect(
+        await screen.findByText('The stored scan outcome is not shown because the evidence chain is not verified: The server did not report whether the evidence chain verified.'),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/failed verification/)).not.toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
+    })
+
+    it('reports an undecodable record as unreadable', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith({ ...sealed('ev-bad', 'dast_active_proofs', {}), contentBase64: '%%%' }) as never)
+      renderTab()
+      expect(await screen.findByText('The latest stored scan record (ev-bad) could not be read, so its status is unknown.')).toBeInTheDocument()
+    })
+
+    it('shows a complete record without its proof list as unknown, not complete', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-gap', 'dast_active_proofs', { incomplete: false, requests: 4, insertion_points: 1, skipped: 0 })) as never)
+      renderTab()
+      expect(await screen.findByText('The latest stored scan record (ev-gap) could not be read, so its status is unknown.')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
+    })
+
+    it('never shows the previous engagement record after switching during a pending read', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      let finishOld!: (value: never) => void
+      vi.mocked(api.evidenceLedger).mockImplementation((id: string) =>
+        id === 'eng-1' ? new Promise((resolve) => { finishOld = resolve }) : Promise.resolve(EMPTY_LEDGER as never),
+      )
+      const view = renderTab()
+      await waitFor(() => expect(finishOld).toBeTypeOf('function'))
+      view.rerender(<ToastProvider><DASTTab engagementId="eng-other" /></ToastProvider>)
+      expect(await screen.findByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+      await act(async () => { finishOld(ledgerWith(sealed('ev-old', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never) })
+      expect(screen.queryByText(/request budget exhausted/)).not.toBeInTheDocument()
+      expect(screen.queryByText('evidence ev-old')).not.toBeInTheDocument()
+      expect(screen.getByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+    })
+
+    it('rereads the stored record after a scan runs', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.proposeDastScan).mockResolvedValue({ ...PROPOSAL_PENDING, decisionState: 'approved' } as never)
+      vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'abc', incomplete: false, reason: '', requestCount: 1, coverageCount: 1, proofs: [] } as never)
+      renderTab()
+      fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
+      fireEvent.click(screen.getByRole('button', { name: /Propose scan/ }))
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-fresh', 'dast_scan_proofs', [])) as never)
+      fireEvent.click(await screen.findByRole('button', { name: /Run scan/ }))
+      expect(await screen.findByText('evidence ev-fresh')).toBeInTheDocument()
+      expect(api.evidenceLedger).toHaveBeenCalledTimes(2)
+    })
   })
 })

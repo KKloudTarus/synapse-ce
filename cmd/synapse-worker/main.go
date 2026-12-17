@@ -133,6 +133,10 @@ import (
 func main() {
 	cfg := config.Load()
 	log := logging.New(cfg.LogLevel)
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		log.Error("invalid setting", "err", err)
+		os.Exit(1)
+	}
 	if err := cfg.ValidateRemovedSettings(); err != nil {
 		log.Error("removed setting is still configured", "err", err)
 		os.Exit(1)
@@ -173,6 +177,10 @@ func main() {
 	}
 	if err := cfg.ValidateVulnerabilityMaintenance(); err != nil {
 		log.Error("vulnerability maintenance configuration invalid", "err", err)
+		os.Exit(1)
+	}
+	if err := cfg.ValidateTelemetryBatchRetention(); err != nil {
+		log.Error("telemetry batch retention configuration invalid", "err", err)
 		os.Exit(1)
 	}
 	if err := cfg.ValidateNotificationProvidersDisabled(); err != nil {
@@ -1003,6 +1011,19 @@ func main() {
 		log.Info("vulnerability maintenance ENABLED", "interval", cfg.VulnerabilityMaintenanceInterval, "delete_enabled", cfg.VulnerabilityMaintenanceDeleteEnabled, "batch_size", cfg.VulnerabilityMaintenanceBatchSize)
 	}
 
+	var telemetryRetention []func(context.Context)
+	if ownsControlWork {
+		task, retentionErr := telemetryBatchRetentionTask(cfg, pool, repo, auditLog, clock, log)
+		if retentionErr != nil {
+			log.Error("telemetry batch retention init failed", "err", retentionErr)
+			os.Exit(1)
+		}
+		if task != nil {
+			// topology: id=loop:telemetry-batch-retention
+			telemetryRetention = append(telemetryRetention, task)
+		}
+	}
+
 	if cfg.WorkerProfile == config.WorkerProfileControl {
 		// The control role (#1559): every data-only kind, and the control singletons under one lease.
 		// It composes what the integrations, lifecycle and notifications profiles compose, plus the
@@ -1018,6 +1039,8 @@ func main() {
 		maintenance = append(maintenance, scheduleRuntime.maintenance...)
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenance = append(maintenance, vulnerabilityMaintenance...)
+		// topology: exempt=aggregates tasks that carry their own markers where they are built
+		maintenance = append(maintenance, telemetryRetention...)
 		if ownershipWorker != nil {
 			handlers[ownershipuc.RouteJobKind] = ownershipWorker
 			// topology: id=loop:ownership-dispatcher
@@ -1242,6 +1265,8 @@ func main() {
 		}
 		// topology: exempt=aggregates tasks that carry their own markers where they are built
 		maintenanceTasks = append(maintenanceTasks, vulnerabilityMaintenance...)
+		// topology: exempt=aggregates tasks that carry their own markers where they are built
+		maintenanceTasks = append(maintenanceTasks, telemetryRetention...)
 	}
 
 	// #823 durable DAST verification. A governed, approved probe used to execute on the API request

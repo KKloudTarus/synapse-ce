@@ -86,6 +86,41 @@ func setupJobQueue(t *testing.T) (*JobQueue, context.Context) {
 	return NewJobQueue(runtimePool, idgen.RandomID{}), shared.WithTenant(ctx, shared.DefaultTenant)
 }
 
+func TestPostgresJobQueueImportedLicenseStatus(t *testing.T) {
+	q, ctx := setupJobQueue(t)
+	const scanID = "license-import"
+	id, err := q.EnqueueImportedLicense(ctx, scanID, []byte("opaque"))
+	if err != nil || id != ports.ImportedLicenseQueueID(scanID) {
+		t.Fatalf("enqueue = %q, %v", id, err)
+	}
+	if _, err := q.JobStatus(shared.WithTenant(ctx, "other"), id); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-tenant status: %v", err)
+	}
+	claimed, err := q.Claim(ctx, time.Minute, "sca")
+	if err != nil || claimed == nil || claimed.ID != id || string(claimed.Payload) != "opaque" {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	if _, err := q.EnqueueImportedLicense(ctx, scanID, nil); err == nil {
+		t.Fatal("duplicate replaced a live claim")
+	}
+	if err := q.Retry(ctx, id, claimed.Fence, 0); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := q.JobStatus(ctx, id); err != nil || !status.Active || status.Attempts != 0 {
+		t.Fatalf("refunded delivery = %+v, %v", status, err)
+	}
+	claimed, err = q.Claim(ctx, time.Minute, "sca")
+	if err != nil || claimed == nil {
+		t.Fatalf("reclaim = %+v, %v", claimed, err)
+	}
+	if err := q.Deadletter(ctx, id, claimed.Fence); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := q.JobStatus(ctx, id); err != nil || status.Active || !status.DeadLettered {
+		t.Fatalf("dead letter = %+v, %v", status, err)
+	}
+}
+
 func TestPostgresJobQueueConcurrentClaimSkipLocked(t *testing.T) {
 	q, ctx := setupJobQueue(t)
 	a, _ := q.Enqueue(ctx, "recon", []byte("1"))

@@ -8,14 +8,19 @@ import {
   Send01,
   ShieldTick,
 } from '@untitledui/icons'
-import { useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { useFetch } from '../../hooks'
 import { Badge } from '../../components/base/badges/badges'
 import { Button, ErrorState, InfoNote, Pill, Spinner, cn } from '../../components/ui'
 import { api, ApiError, type Connector, type NotificationChannel, type NotificationDelivery } from '../../lib/api'
-import { capabilityHint, disabledCapability, loadCapabilities, type CapabilityIndex } from '../../lib/capabilities'
+import {
+  capabilityActionBlocked, capabilityHint, disabledCapability, disabledChannelTypeReason,
+  loadCapabilities, notificationChannelTypes, resetCapabilityCache, type CapabilityIndex,
+} from '../../lib/capabilities'
 import type { Capability, Integration, IntegrationOperation, IntegrationProviderDescriptor } from '../../lib/types'
 import { canManageIntegrations } from '../../lib/roles'
+import { hasCurrentSuccessfulTest, testHistoryIncomplete } from './integrationHealth'
 
 export type HealthTone = 'good' | 'warning' | 'danger' | 'neutral'
 export interface Health {
@@ -60,19 +65,16 @@ async function loadProviderInventory(): Promise<ProviderInventory> {
 }
 
 export function IntegrationsHub() {
-  const [capabilities, setCapabilities] = useState<CapabilityIndex | undefined>(undefined)
+  const { data: capabilities, loading: checking, refetch } = useFetch(loadCapabilities)
   const [role, setRole] = useState<string | undefined>(undefined)
   const [meError, setMeError] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState<{ generation: number; inventory: ProviderInventory }>()
-  const ready = !meError && capabilities !== undefined && role !== undefined
+  const permissionsLoaded = !meError && role !== undefined
   const inventory = loaded?.generation === generation ? loaded.inventory : undefined
 
   useEffect(() => {
     let live = true
-    loadCapabilities().then((index) => {
-      if (live) setCapabilities(index)
-    })
     api
       .me()
       .then((me) => {
@@ -87,31 +89,24 @@ export function IntegrationsHub() {
   }, [])
 
   useEffect(() => {
-    if (!ready) return
+    if (!permissionsLoaded) return
     let live = true
     void loadProviderInventory().then((inventory) => {
       if (live) setLoaded({ generation, inventory })
     })
     return () => { live = false }
-  }, [ready, generation])
+  }, [permissionsLoaded, generation])
 
   if (meError) return <ErrorState message={`Could not load your permissions: ${meError}`} />
-  if (capabilities === undefined || role === undefined) return <Spinner label="Loading integrations…" />
+  if (role === undefined || (checking && generation === 0)) return <Spinner label="Loading integrations…" />
 
   const canAdmin = canManageIntegrations(role)
   const documentation = capabilities?.get('docpublish')
   const documentationOff = documentation && !documentation.enabled && !documentation.planned
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-3xl text-sm text-secondary">
-          Manage connections by category. Cards show health and history when the provider reports them.
-        </p>
-        <Button variant="secondary" onClick={() => setGeneration((value) => value + 1)}>
-          <RefreshCw01 className="size-4" /> Refresh
-        </Button>
-      </div>
+  const content = checking ? <Spinner label="Loading integrations…" /> : (
+    <>
+      {capabilities === undefined && <ErrorState message="The capability catalog is unavailable. Refresh to check readiness." />}
       {!canAdmin && (
         <p className="rounded-lg border border-secondary bg-secondary/40 px-4 py-3 text-sm text-tertiary">
           You can view external integrations. Source control, messaging, SIEM and test actions need a tenant administrator or an integration administrator.
@@ -120,26 +115,52 @@ export function IntegrationsHub() {
       <ProviderIntegrationGroup key={`ci-${generation}`} category="ci" canAdmin={canAdmin} inventory={inventory} />
       <SourceControlGroup key={`scm-${generation}`} canAdmin={canAdmin} />
       <MessagingGroup key={`msg-${generation}`} canAdmin={canAdmin} capabilities={capabilities} />
-      <TicketingGroup key={`tickets-${generation}`} canAdmin={canAdmin} capability={capabilities?.get('ticketing') ?? null} inventory={inventory} />
-      {documentation?.enabled ? (
-        <ProviderIntegrationGroup key={`documentation-${generation}`} category="documentation" canAdmin={canAdmin} inventory={inventory} />
+      <TicketingGroup key={`tickets-${generation}`} canAdmin={canAdmin} capabilities={capabilities} inventory={inventory} />
+      {documentation?.enabled || capabilities === undefined ? (
+        <ProviderIntegrationGroup
+          key={`documentation-${generation}`}
+          category="documentation"
+          canAdmin={canAdmin}
+          inventory={inventory}
+          testBlocked={capabilityActionBlocked(capabilities, 'docpublish')}
+          capability={documentation}
+        />
       ) : (
         <Group title="Documentation" icon={BookOpen01} info={PROVIDER_GROUP.documentation.info} status={documentationOff ? 'off' : 'planned'}>
           {documentationOff ? (
-            <GroupMessage title="Documentation is off" hint={documentation.switch ? capabilityHint(documentation) : 'This deployment needs durable PostgreSQL persistence before documentation publishing is available.'} />
+            <GroupMessage title="Documentation is off" hint={capabilityHint(documentation)} />
           ) : (
             <GroupMessage title="Documentation is not available in this build yet" />
           )}
         </Group>
       )}
       <SIEMGroup key={`siem-${generation}`} canAdmin={canAdmin} />
+    </>
+  )
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-3xl text-sm text-secondary">
+          Manage connections by category. Cards show health and history when the provider reports them.
+        </p>
+        <Button variant="secondary" aria-disabled={checking} onClick={() => {
+          if (checking) return
+          resetCapabilityCache()
+          refetch()
+          setGeneration((value) => value + 1)
+        }}>
+          <RefreshCw01 className="size-4" /> Refresh
+        </Button>
+      </div>
+      {content}
     </div>
   )
 }
 
 // ---- Group shell ----
 
-type GroupStatus = 'on' | 'off' | 'planned' | 'restricted' | 'unknown' | 'available'
+type GroupStatus = 'on' | 'off' | 'planned' | 'restricted' | 'unknown' | 'available' | 'unavailable'
 
 const GROUP_STATUS: Record<GroupStatus, string> = {
   on: 'On',
@@ -148,6 +169,7 @@ const GROUP_STATUS: Record<GroupStatus, string> = {
   restricted: 'Admin only',
   unknown: 'Unknown',
   available: 'Available',
+  unavailable: 'Unavailable',
 }
 
 function Group({
@@ -269,7 +291,7 @@ function Unavailable() {
 
 function FactValue({ fact, error }: { fact: Fact; error?: boolean }) {
   if (fact === 'unavailable') return <Unavailable />
-  if (!fact.at) return <span className="text-tertiary">{error ? 'None' : 'Never'}</span>
+  if (!fact.at) return <span className="text-tertiary">{fact.detail ?? (error ? 'None' : 'Never')}</span>
   return (
     <span className="block min-w-0">
       <span>{formatDate(fact.at)}</span>
@@ -294,12 +316,14 @@ function TestButton({
   onTest: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
+  const reasonId = useId()
   const reason = !canAdmin ? 'Only tenant administrators and integration administrators can run a test.' : disabledReason
   return (
     <div className="space-y-1">
       <Button
         variant="secondary"
         aria-label={`Test ${name}`}
+        aria-describedby={reason ? reasonId : undefined}
         disabled={!!reason}
         loading={busy}
         onClick={async () => {
@@ -313,7 +337,7 @@ function TestButton({
       >
         <Send01 className="size-4" /> Test
       </Button>
-      {reason && <p className="text-xs text-tertiary">{reason}</p>}
+      {reason && <p id={reasonId} className="break-words text-xs text-tertiary">{reason}</p>}
     </div>
   )
 }
@@ -323,13 +347,16 @@ function TestButton({
 const TERMINAL = new Set(['succeeded', 'partial', 'failed', 'cancelled'])
 
 /** Mirrors the health the CI/CD detail page shows for the same integration. */
-export function ciHealth(integration: Integration, operations: IntegrationOperation[], now = Date.now(), supportsPoll = true): Health {
+export function ciHealth(integration: Integration, operations: IntegrationOperation[], now = Date.now(), supportsPoll = true, documentation = false): Health {
   const latest = operations[0]
   const active = operations.find((operation) => !TERMINAL.has(operation.state))
   if (active) return { label: 'Running', tone: 'neutral' }
   if (latest?.state === 'failed') return { label: 'Error', tone: 'danger' }
   if (latest?.state === 'partial') return { label: 'Partial', tone: 'warning' }
   if (!integration.enabled) return { label: 'Disabled', tone: 'neutral' }
+  if (documentation && !hasCurrentSuccessfulTest(integration, operations)) {
+    return { label: testHistoryIncomplete(operations) ? 'Test unconfirmed' : 'Untested', tone: 'neutral' }
+  }
   if (!supportsPoll) return { label: 'Healthy', tone: 'good' }
   const poll = operations.find((operation) => operation.type === 'poll' && operation.state === 'succeeded')
   const staleAfter = Math.max(integration.pollIntervalSeconds * 2, 600) * 1000
@@ -337,8 +364,9 @@ export function ciHealth(integration: Integration, operations: IntegrationOperat
   return { label: 'Healthy', tone: 'good' }
 }
 
-function ciLastSuccess(operations: IntegrationOperation[]): CardFact {
+function ciLastSuccess(operations: IntegrationOperation[], documentation: boolean): CardFact {
   const operation = operations.find((item) => item.state === 'succeeded')
+  if (!operation && documentation && testHistoryIncomplete(operations)) return { at: null, detail: 'None in recent history' }
   return operation ? { at: operation.finishedAt ?? operation.updatedAt, detail: operationLabel(operation.type) } : { at: null }
 }
 
@@ -389,7 +417,13 @@ function loadOperations(integrationId: string) {
   )
 }
 
-function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category: Exclude<ProviderCategory, 'tickets'>; canAdmin: boolean; inventory?: ProviderInventory }) {
+function ProviderIntegrationGroup({ category, canAdmin, inventory, testBlocked, capability }: {
+  category: Exclude<ProviderCategory, 'tickets'>
+  canAdmin: boolean
+  inventory?: ProviderInventory
+  testBlocked?: string | null
+  capability?: Capability
+}) {
   const copy = PROVIDER_GROUP[category]
   const [items, setItems] = useState<ProviderItem[] | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
@@ -425,9 +459,11 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
       title={copy.title}
       icon={copy.icon}
       info={copy.info}
-      status={inventory?.state === 'off' ? 'off' : inventory?.state === 'ready' ? 'on' : 'unknown'}
+      status={inventory?.state === 'off' ? 'off' : capability?.readiness?.state === 'unavailable'
+        ? 'unavailable' : inventory?.state === 'ready' && !testBlocked ? 'on' : 'unknown'}
       manage={inventory?.state === 'off' ? undefined : { to: '/settings/integrations/ci', label: copy.manageLabel }}
     >
+      {capability?.readiness && (!testBlocked || !items?.length) && <Notice>{capabilityHint(capability)}</Notice>}
       {notice && <Notice tone="success">{notice}</Notice>}
       {error && <ErrorState message={error} />}
       {inventory?.state === 'off' ? (
@@ -451,8 +487,8 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
                 name={item.integration.name}
                 kind={item.provider?.name || item.integration.provider}
                 detail={item.integration.endpoint}
-                health={history ? ciHealth(item.integration, history, Date.now(), supportsPoll) : 'unavailable'}
-                lastSuccess={history ? ciLastSuccess(history) : 'unavailable'}
+                health={history ? ciHealth(item.integration, history, Date.now(), supportsPoll, category === 'documentation') : 'unavailable'}
+                lastSuccess={history ? ciLastSuccess(history, category === 'documentation') : 'unavailable'}
                 lastError={history ? ciLastError(history) : 'unavailable'}
                 test={
                   <TestButton
@@ -461,7 +497,7 @@ function ProviderIntegrationGroup({ category, canAdmin, inventory }: { category:
                     disabledReason={
                       !supportsTest ? 'This provider has no connection test.'
                         : !item.integration.credentialConfigured ? 'Add credentials before testing.'
-                          : running ? 'An operation is already running.' : undefined
+                          : running ? 'An operation is already running.' : testBlocked ?? undefined
                     }
                     onTest={() => test(item)}
                   />
@@ -537,11 +573,14 @@ function SourceControlGroup({ canAdmin }: { canAdmin: boolean }) {
   )
 }
 
-function TicketingGroup({ canAdmin, capability, inventory }: { canAdmin: boolean; capability: Capability | null; inventory?: ProviderInventory }) {
+function TicketingGroup({ canAdmin, capabilities, inventory }: { canAdmin: boolean; capabilities: CapabilityIndex; inventory?: ProviderInventory }) {
+  const capability = capabilities?.get('ticketing')
   const available = capability?.enabled === true
   const off = inventory?.state === 'off'
-  const status: GroupStatus = !available ? (capability?.planned || !capability ? 'planned' : 'off')
-    : !canAdmin ? 'restricted' : off ? 'off' : inventory?.state === 'ready' ? 'on' : 'unknown'
+  const readiness = capability?.readiness?.state
+  const status: GroupStatus = capabilities === undefined ? 'unknown' : !available ? (capability?.planned || !capability ? 'planned' : 'off')
+    : !canAdmin ? 'restricted' : off ? 'off' : inventory?.state !== 'ready' ? 'unknown'
+      : readiness === 'unknown' || readiness === 'unavailable' ? readiness : 'on'
 
   return (
     <Group
@@ -551,7 +590,8 @@ function TicketingGroup({ canAdmin, capability, inventory }: { canAdmin: boolean
       status={status}
       manage={available && canAdmin && !off ? { to: '/settings/integrations/tickets', label: 'Manage tickets' } : undefined}
     >
-      {!available ? (
+      {canAdmin && available && capability?.readiness && !off && <Notice>{capabilityHint(capability)}</Notice>}
+      {capabilities !== undefined && !available ? (
         <GroupMessage title={capability?.switch ? 'Ticketing is off' : 'Ticketing is not available in this build yet'} hint={capability?.switch ? capabilityHint(capability) : undefined} />
       ) : !canAdmin ? (
         <GroupMessage title="Administrator access required" hint="Only tenant administrators and integration administrators can view ticket connections." />
@@ -625,7 +665,11 @@ interface ChannelItem {
 
 function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabilities: CapabilityIndex }) {
   const off = disabledCapability(capabilities, 'notifications')
-  const channelTypes = capabilities?.get('notifications.channel_types')?.values ?? []
+  // Navigation stays open while readiness is unconfirmed, but a test send makes the framework do
+  // work. The Alerting page reads the same decision.
+  const notifications = capabilities?.get('notifications')
+  const testBlocked = capabilityActionBlocked(capabilities, 'notifications')
+  const channelTypes = notificationChannelTypes(capabilities)
   const [items, setItems] = useState<ChannelItem[] | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -667,16 +711,18 @@ function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabil
     }
   }
 
-  const status: GroupStatus = off ? 'off' : !canAdmin ? 'restricted' : 'on'
+  const status: GroupStatus = off ? 'off' : !canAdmin ? 'restricted'
+    : notifications?.readiness?.state === 'unavailable' ? 'unavailable' : testBlocked ? 'unknown' : 'on'
   return (
     <Group
       title="Messaging"
       icon={BellRinging01}
-      info={`Notification channels that deliver alerts to people.${channelTypes.length > 0 ? ` This build delivers to: ${channelTypes.join(', ')}.` : ''}`}
+      info={`Notification channels that deliver alerts to people.${channelTypes?.length ? ` Supported channel types include ${channelTypes.join(', ')}.` : ''}`}
       status={status}
-      manage={status === 'on' ? { to: '/settings/alerting', label: 'Manage channels' } : undefined}
-      links={status === 'on' ? [{ to: '/settings/templates', label: 'Message templates' }] : undefined}
+      manage={canAdmin && !off ? { to: '/settings/alerting', label: 'Manage channels' } : undefined}
+      links={canAdmin && !off ? [{ to: '/settings/templates', label: 'Message templates' }] : undefined}
     >
+      {notifications?.enabled && notifications.readiness && (!testBlocked || !items?.length) && <Notice>{capabilityHint(notifications)}</Notice>}
       {notice && <Notice tone="success">{notice}</Notice>}
       {off ? (
         <GroupMessage title="Notifications are off" hint={capabilityHint(off)} />
@@ -691,26 +737,33 @@ function MessagingGroup({ canAdmin, capabilities }: { canAdmin: boolean; capabil
             <GroupMessage title="No notification channels yet" hint="Add one from Manage channels." />
           ) : (
             <CardGrid>
-              {items.map((item) => (
-                <IntegrationCard
-                  key={item.channel.id}
-                  name={item.channel.name}
-                  kind={item.channel.type}
-                  detail={item.channel.destination}
-                  health={item.deliveries ? channelHealth(item.channel, item.deliveries) : 'unavailable'}
-                  lastSuccess={item.deliveries ? channelLastSuccess(item.deliveries) : 'unavailable'}
-                  lastError={item.deliveries ? channelLastError(item.channel, item.deliveries) : 'unavailable'}
-                  test={
-                    <TestButton
-                      name={item.channel.name}
-                      canAdmin={canAdmin}
-                      // The API refuses a test on a paused channel (409), as the Alerting page shows.
-                      disabledReason={item.channel.health?.state === 'paused' ? 'Resume the channel on the Alerting page before sending a test.' : undefined}
-                      onTest={() => test(item)}
-                    />
-                  }
-                />
-              ))}
+              {items.map((item) => {
+                const offByOperator = disabledChannelTypeReason(item.channel.type, channelTypes)
+                const health = item.deliveries && channelHealth(item.channel, item.deliveries)
+                return (
+                  <IntegrationCard
+                    key={item.channel.id}
+                    name={item.channel.name}
+                    kind={item.channel.type}
+                    detail={item.channel.destination}
+                    health={offByOperator ? { label: 'Disabled by operator', tone: 'warning' }
+                      : capabilities === undefined && health?.tone === 'good' ? { label: 'Unconfirmed', tone: 'neutral' }
+                        : health ?? 'unavailable'}
+                    lastSuccess={item.deliveries ? channelLastSuccess(item.deliveries) : 'unavailable'}
+                    lastError={item.deliveries ? channelLastError(item.channel, item.deliveries) : 'unavailable'}
+                    test={
+                      <TestButton
+                        name={item.channel.name}
+                        canAdmin={canAdmin}
+                        disabledReason={offByOperator ??
+                          (!item.channel.enabled ? 'Enable the channel on the Alerting page before sending a test.'
+                            : item.channel.health?.state === 'paused' ? 'Resume the channel on the Alerting page before sending a test.' : testBlocked ?? undefined)}
+                        onTest={() => test(item)}
+                      />
+                    }
+                  />
+                )
+              })}
             </CardGrid>
           )}
         </>
