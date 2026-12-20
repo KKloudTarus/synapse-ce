@@ -87,6 +87,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Hosts search hint stays readable on narrow screens (#2181).** On a 390 px viewport, the single
+  long placeholder on the Hosts search input clipped mid-word and hid OS and cloud instance search.
+  The input now keeps the `"Search hosts"` accessible name with a short `"Search hosts"` placeholder
+  and wraps its supported-field guidance (`host, machine ID, agent, OS, and cloud instance`) in
+  visible help text associated via `aria-describedby`, without changing search matching.
+
 - **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
   Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
   same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
