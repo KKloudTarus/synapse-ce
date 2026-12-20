@@ -87,6 +87,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Fleet correlation docs explain how timeline references count toward the incident limit (#2138).**
+  The configuration reference and the Go configuration comment described
+  `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` as a detection count, but the correlator shares one
+  limit across the initial signal, detection signals and distinct detection–timeline event pairs.
+  The guide now shows how two detections linked to one timeline event make four candidate signals,
+  how a small detection count can reach the default cap of 100, and how suppressed assignments are
+  recorded in the ledger and summarized per incident and page. It also keeps the separate
+  per-detection and per-page timeline reference limits distinct from that cap.
+
 - **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
   Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
   same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
