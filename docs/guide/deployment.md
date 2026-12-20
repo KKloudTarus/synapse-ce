@@ -352,39 +352,10 @@ the new package can recover the previous choices. For the first upgrade from an 
 plan downtime and run the following command as root from the new checkout. Supply the verified
 local DEB or RPM file.
 
-```sh
-sh packaging/scripts/upgrade-worker-package.sh /path/to/verified/synapse-worker.deb
-```
-
-The command records which units are enabled before invoking the package manager, restores lost
-enablement, and exits with the package manager's status, or 1 when restoring enablement fails. It
-passes no conffile flags to `dpkg` and leaves configuration choices to dpkg and the operator, so
-check both its exit status and the installed package status before starting any service:
-
-```sh
-sh packaging/scripts/upgrade-worker-package.sh /path/to/verified/synapse-worker.deb
-upgrade_status=$?
-dpkg-query -W -f='${Status}\n' synapse-worker
-```
-
-`install ok installed` means the package is unpacked and configured, including its configuration
-file choices. `install ok unpacked` means dpkg unpacked the files but did not finish configuring
-them; the transaction is incomplete and services must not be started. Complete Debian configuration
-under your approved procedure, for example in an interactive root shell:
-
-```sh
-dpkg --configure synapse-worker
-```
-
-Answer any prompts, then repeat the `dpkg-query` check until it reports `install ok installed`.
-`dpkg --configure -a` resumes all packages left pending configuration. The script restores unit
-enablement even when the package manager fails (the outgoing removal hook may already have run),
-so recovered enablement does not prove configuration finished. Use the normal package manager for
-clean installs and later upgrades.
-
-Both `/etc/synapse-worker/bootstrap.env` and `/etc/synapse-worker/worker.env` are packaged as
-`config|noreplace` conffiles. On Debian, dpkg prompts for each one whose local file was edited and
-whose packaged default also changed; `bootstrap.env` comes first. Observed results:
+Before running it, plan for configuration prompts. Both `/etc/synapse-worker/bootstrap.env` and
+`/etc/synapse-worker/worker.env` are packaged as `config|noreplace` conffiles. On Debian, dpkg can
+prompt for either or both when the local file was edited and the packaged default also changed; in
+the observed transition `bootstrap.env` prompted first. Observed results:
 
 | Local configuration and stdin | Result |
 | --- | --- |
@@ -398,32 +369,61 @@ not rely on closed stdin or EOF, and do not silently overwrite local edits. The 
 no conffile option: a policy that keeps local files unattended (such as Debian's `--force-confold`)
 must be arranged and tested separately. Keep-local leaves the incoming defaults in `.dpkg-dist` for
 merging; accepting the packaged version replaces the local file, so copy any needed local settings
-first. The prompt and package-status details above are Debian's; on RPM, check the script's exit
-status and inspect `/etc/synapse-worker` before starting services.
+first.
+
+Then invoke the transition once and record its exit status:
+
+```sh
+sh packaging/scripts/upgrade-worker-package.sh /path/to/verified/synapse-worker.deb
+upgrade_status=$?
+printf 'upgrade-worker-package exit status: %s\n' "$upgrade_status"
+```
+
+The command records which units are enabled before invoking the package manager, restores lost
+enablement, and exits with the package manager's status, or 1 when restoring enablement fails. It
+passes no conffile flags to `dpkg` and leaves configuration choices to dpkg and the operator.
+Inspect the printed exit status. If it is nonzero, investigate and resolve the failure before
+starting services, even if the package appears installed (for example, restoring enablement failed
+or the old version is still installed).
+
+On Debian, check the installed package status as well:
+
+```sh
+dpkg-query -W -f='${Status}\n' synapse-worker
+```
+
+For a Debian package, `install ok installed` means the package is unpacked and configured,
+including its configuration file choices. `install ok unpacked` means dpkg unpacked the files but
+did not finish configuring them; the transaction is incomplete and services must not be started.
+Complete Debian configuration under your approved procedure, then repeat the `dpkg-query` check
+until it reports `install ok installed`. The script restores unit enablement even when the package
+manager fails (the outgoing removal hook may already have run), so recovered enablement does not
+prove configuration finished. Use the normal package manager for clean installs and later upgrades.
+The prompt and package-status details above are Debian's; on RPM, check the script exit status and
+inspect `/etc/synapse-worker` before starting services.
 
 Before starting services, review retained settings against the incoming defaults. List
 `/etc/synapse-worker` and diff each retained file against its `.dpkg-dist` (kept local) or
 `.dpkg-new` (unfinished unpack) copy, and against the incoming checkout's
-`packaging/worker-bootstrap.env.example` and `packaging/worker.env.example`. Check
-`SYNAPSE_WORKER_PROFILE`, `SYNAPSE_SINGLETON_OWNER`, and `SYNAPSE_PROJECT_SOURCE_STORE` in the
-retained `worker.env`, and any `bootstrap.env` override of the profile or source store; the runtime
-renderer writes the role and its matching owner, and the source store, from `bootstrap.env` into
-`/etc/synapse-worker/runtime.env`, which is read after `worker.env` and wins at boot. Empty values
-in `bootstrap.env` leave those settings to `worker.env`, and the worker secret refuses those keys.
+`packaging/worker-bootstrap.env.example` and `packaging/worker.env.example`. The native package
+is the execution artifact: its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
+`SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. An upgrade from a
+release that shipped `all` can keep `all` (edited file) or move to `execution` (unedited file).
+Make the role explicit before the upgrade instead of relying on either:
 
-The native package is the execution artifact. Its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
-`SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. The file is
-`config|noreplace`: rpm and dpkg keep a `worker.env` the operator edited (dpkg prompts first when the packaged default also changed) and replace one that was never edited.
-A host upgraded from a release that shipped `all` therefore either keeps `all` (edited file) or moves to
-`execution` (unedited file). Make the role explicit before the upgrade instead of relying on either:
-
-- Set the role in `bootstrap.env` (`worker_profile` in the staging Terraform). It overrides `worker.env` on
-  every boot, so the package default and the kept file stop mattering.
-- `all` is the legacy single-tier role for a staging stack that runs no control worker. The staging variable
-  accepts it and nothing else besides `execution`.
-- Set `SYNAPSE_PROJECT_SOURCE_STORE` the same way: `bootstrap.env` (`worker_project_source_store` in the
-  staging Terraform) accepts `object` or the legacy `local`, and the renderer writes it into `runtime.env`.
-  Empty, the default, leaves it to `worker.env`. The worker secret refuses the key.
+- Set `SYNAPSE_WORKER_PROFILE` in `bootstrap.env` (`worker_profile` in the staging Terraform).
+  The runtime renderer writes the role and its matching owner into
+  `/etc/synapse-worker/runtime.env`, which is read after `worker.env` and wins at boot, so the
+  package default and the kept file stop mattering. `all` is the legacy single-tier role for a
+  staging stack that runs no control worker; the staging variable accepts it and nothing else
+  besides `execution`.
+- Set `SYNAPSE_PROJECT_SOURCE_STORE` in `bootstrap.env` too (`worker_project_source_store` in the
+  staging Terraform). The renderer accepts `object` or the legacy `local` and writes it into
+  `runtime.env`; empty leaves it to `worker.env`. The worker secret refuses the role, owner, and
+  source store keys.
+- Review `SYNAPSE_WORKER_PROFILE`, `SYNAPSE_SINGLETON_OWNER`, and `SYNAPSE_PROJECT_SOURCE_STORE`
+  in the retained `worker.env` and in any `bootstrap.env` override. Empty values in
+  `bootstrap.env` leave those settings to `worker.env`.
 - When an upgrade keeps an edited `worker.env`, merge the role lines from the new `worker.env.example` with the
   launch gate lines listed under [worker launch gate](#worker-launch-gate), or leave the role to `bootstrap.env`. Never run a control worker beside `all` workers with different
 owners; [background ownership](background-ownership.md) has the lease rules.
@@ -436,8 +436,9 @@ systemctl is-enabled synapse-worker.service synapse-egress-broker.service synaps
 systemctl is-active synapse-worker.service synapse-egress-broker.service synapse-asg-lifecycle.service
 ```
 
-Start the services you need only after the package reports `install ok installed` and the
-configuration review is complete.
+For a Debian package, start the services you need only after `dpkg-query` reports
+`install ok installed` and the configuration review is complete. On RPM, start them only after the
+script exited 0 and you have inspected the package and `/etc/synapse-worker`.
 
 The chart refuses the render when `singletonOwner=control` has no control worker or a mode other than
 `externalNative` (one release renders one worker, so `inClusterBroker` would lose either the control worker
