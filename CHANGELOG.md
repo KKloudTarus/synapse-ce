@@ -87,6 +87,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
+  singular label when one row is displayed, both alone and in the filtered-total form, which reads
+  “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
 - **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
   Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
   same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
