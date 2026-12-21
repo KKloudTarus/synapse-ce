@@ -171,3 +171,30 @@ func TestComplianceMappingAgreesAcrossFormats(t *testing.T) {
 		})
 	}
 }
+
+// A first-party historical finding is reported in its own section, so the PDF
+// mapping counts only the current findings, as HTML and DOCX do.
+func TestPDFComplianceMappingLeavesOutHistoricalFindings(t *testing.T) {
+	historical := mappingFinding("f-old", "CWE-22")
+	historical.Class = finding.ClassFirstPartyHistoric
+	findings := []finding.Finding{mappingFinding("f-a", "CWE-89"), historical}
+	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), findings, ports.ReportInsight{EvidenceIntact: true}, time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC), "test")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	runs := pdfPlacedRuns(t, pdf)
+	shown := make([]string, len(runs))
+	for i, r := range runs {
+		shown[i] = r.text
+	}
+	text := squash(strings.Join(shown, " "))
+	if !strings.Contains(text, "1 observed (A03:2021)") {
+		t.Fatal("PDF mapping does not report the current finding's category alone")
+	}
+	if strings.Contains(text, "A01:2021") {
+		t.Fatal("PDF mapping counts the historical finding")
+	}
+	if got := pdfRunLine(runs, "OWASP-2021"); got != "OWASP-2021 1 10 1" {
+		t.Fatalf("OWASP row reads %q, want %q", got, "OWASP-2021 1 10 1")
+	}
+}
