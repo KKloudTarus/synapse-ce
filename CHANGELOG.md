@@ -938,7 +938,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   building, sorting and joining a full record list, cutting lookup allocations. Workspace walk or
   metadata errors and cancellation after the walk now abort the key instead of risking a partial
   fingerprint, a cache hit is rechecked against cancellation, and entries written by the previous
-  digest format miss once and are rewritten. The cache still keys on workspace metadata plus
+  digest format miss until a fresh result is stored under the new key. The cache still keys on workspace metadata plus
   producer version, not file contents, and still skips an empty tree or one over 300,000 files.
 
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**

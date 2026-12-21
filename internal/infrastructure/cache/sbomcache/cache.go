@@ -10,7 +10,7 @@
 // producer version bump always invalidates. The digest streams SHA-256 over the deterministic WalkDir
 // traversal order with one reusable buffer (no per-call sort, join or copy of the whole record set); a
 // readable prefix that fails mid-walk aborts the key, and a legacy-format entry from before this format
-// simply misses once and is rewritten. The cache is opt-in.
+// misses until a fresh result is stored under the new key. The cache is opt-in.
 package sbomcache
 
 import (
@@ -134,7 +134,9 @@ func (c *Cache) key(ctx context.Context, dir, producerVersion string) string {
 // workspaceMetaDigest is a cheap fingerprint of the tree: it streams SHA-256 over one length-delimited
 // record per regular file in filepath.WalkDir's deterministic lexical traversal order — relative path,
 // NUL, decimal size, NUL, decimal UnixNano mtime, NUL — skipping .git, symlinks and other nonregular
-// entries. The walk and metadata errors abort the digest (no silent partial fingerprint); so do context
+// entries. Records accumulate in one reusable buffer flushed to the hash in large writes (batching many
+// small records per sha256 call; the record order is the walk order, so batching cannot change the
+// digest). The walk and metadata errors abort the digest (no silent partial fingerprint); so do context
 // cancellation (rechecked again after the walk), zero files, and more than maxDigestFiles files.
 // Returns "" when the digest cannot be computed (then the scan just runs uncached). This digest is a
 // metadata cache key, never proof of immutability: a same-path edit restoring both size and mtime stays
@@ -144,7 +146,8 @@ func workspaceMetaDigest(ctx context.Context, dir string) string {
 	// Fixed format tag: a digest of this stream must never equal one of a different stream layout.
 	sum.Write([]byte("synapse-sbomcache-meta-v1\x00"))
 	count := 0
-	var buf []byte // one reusable record buffer, reset per file
+	const flushAt = 32 << 10 // flush the record batch once it reaches this size
+	var buf []byte           // one reusable record buffer
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err // walk or stat failure: no silent partial fingerprint
@@ -169,21 +172,22 @@ func workspaceMetaDigest(ctx context.Context, dir string) string {
 			return e // the metadata this digest keys on is unreadable: abort
 		}
 		rel := strings.TrimPrefix(strings.TrimPrefix(path, dir), string(os.PathSeparator))
-		buf = buf[:0]
 		buf = append(buf, rel...)
 		buf = append(buf, 0)
 		buf = strconv.AppendInt(buf, info.Size(), 10)
 		buf = append(buf, 0)
 		buf = strconv.AppendInt(buf, info.ModTime().UnixNano(), 10)
 		buf = append(buf, 0)
-		if _, e := sum.Write(buf); e != nil { // sha256 never returns an error; checked for form
-			return e
+		if len(buf) >= flushAt {
+			sum.Write(buf) // hash.Hash never returns an error
+			buf = buf[:0]
 		}
 		return nil
 	})
 	if err != nil {
 		return "" // too large, cancelled, or a walk/metadata error → skip caching
 	}
+	sum.Write(buf) // final partial batch; hash.Hash never returns an error
 	if ctx.Err() != nil {
 		return "" // cancelled while walking: never key on a half-seen tree
 	}

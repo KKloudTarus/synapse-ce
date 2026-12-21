@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -38,11 +39,24 @@ func benchTree(b testing.TB, n int) string {
 // Skipped fingerprint reuse, recorded alongside the control: reusing an existing fingerprint of the same
 // input (infrastructure/reachcache/fingerprint.go hashes paths, modes and bytes; usecase/sca/reprodigest.go
 // fingerprints producer outputs) was rejected because neither attests the materialized workspace tree this
-// cache keys on — reachcache hashes different inputs and never the scanned dir, and a reprodigest covers a
+// cache keys on — reachcache could hash the same directory later, but it reads every byte and omits
+// modification times, so it would wrongly reuse an entry after an mtime-only change; a reprodigest covers a
 // producer's output, not its input tree. A directory name, Git HEAD, image manifest or root mtime likewise
-// cannot attest the tree (decision 1 of notes/2156-answers.md), so no verified-immutable bypass exists and
-// the control below is only an upper bound on savings, not a production fast path. The mtime-only-miss case
-// is the reason a content-only shortcut stays invalid: identical bytes with a bumped mtime must miss.
+// cannot attest the tree, so no verified-immutable bypass exists and the control below is only an upper
+// bound on savings, not a production fast path. The mtime-only-miss case is the reason a content-only
+// shortcut stays invalid: identical bytes with a bumped mtime must miss.
+// BenchRUsage reports cumulative user+system CPU (getrusage) of this process in seconds. Benchmarks
+// call it around a loop and divide by the operation count, so CPU per operation is recorded next to
+// wall time.
+func BenchRUsage() (cpuSeconds float64) {
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		return 0
+	}
+	return (time.Duration(ru.Utime.Sec)*time.Second + time.Duration(ru.Utime.Usec)*time.Microsecond +
+		time.Duration(ru.Stime.Sec)*time.Second + time.Duration(ru.Stime.Usec)*time.Microsecond).Seconds()
+}
+
 func BenchmarkWorkspaceDigest(b *testing.B) {
 	for _, n := range []int{128, 4096} {
 		b.Run(fmt.Sprintf("files-%d", n), func(b *testing.B) {

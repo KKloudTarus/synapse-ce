@@ -37,11 +37,15 @@ func writeAt(t *testing.T, dir, name, body string, mt time.Time) {
 	}
 }
 
-// mustStore seeds one entry for (ws, version) and fails the test on a Store error.
+// mustStore seeds one entry for (ws, version), fails the test on a Store error, and verifies the entry
+// hits, so a broken key or entry write fails here rather than in every later Load assertion.
 func mustStore(t *testing.T, c *Cache, ws, version string, doc *sbom.SBOM) {
 	t.Helper()
 	if err := c.Store(context.Background(), ws, version, doc); err != nil {
 		t.Fatalf("Store: %v", err)
+	}
+	if _, ok, err := c.Load(context.Background(), ws, version); err != nil || !ok {
+		t.Fatalf("Load right after Store must hit: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -281,7 +285,6 @@ func TestWalkOrderIsTheKeyNoGlobalSort(t *testing.T) {
 	if kb1 != ka1 {
 		t.Fatalf("same content in different roots must share a key: %q vs %q", ka1, kb1)
 	}
-	_ = b2
 	// And a populated cache must hit across roots.
 	c := New(t.TempDir())
 	mustStore(t, c, a1, "v", sampleSBOM())
@@ -302,14 +305,53 @@ func TestPopulatedCacheCancellationMisses(t *testing.T) {
 	}
 }
 
+// cancelAfterContext cancels from the Nth Err poll, so the check after the entry read and decode is
+// reached deterministically (the walk and key checks all see a live context). Same pattern as
+// infrastructure/tools/codeanalysis/text_test.go's cancelAfterContext.
+type cancelAfterContext struct {
+	context.Context
+	checks int
+	after  int
+}
+
+func (c *cancelAfterContext) Err() error {
+	c.checks++
+	if c.checks > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestLoadCancellationAfterDecodeDeterministic proves Load's post-decode cancellation recheck: with the
+// key computation and the read/decode both finishing under a live context, the recheck after decode must
+// still refuse the hit.
+func TestLoadCancellationAfterDecodeDeterministic(t *testing.T) {
+	ws := t.TempDir()
+	writeAt(t, ws, "a.go", "package x\n", fixedTime)
+	c := New(t.TempDir())
+	mustStore(t, c, ws, "v1", sampleSBOM())
+	// Load polls Err in key() (walk + post-walk), then once after decode; allow exactly those.
+	ctx := &cancelAfterContext{Context: context.Background(), after: 3}
+	got, ok, err := c.Load(ctx, ws, "v1")
+	if ok || err != nil || got != nil {
+		t.Fatalf("cancellation after decode must miss cleanly, ok=%v err=%v got=%v", ok, err, got)
+	}
+	if ctx.checks <= 3 {
+		t.Fatalf("post-decode recheck not reached: %d Err polls", ctx.checks)
+	}
+}
+
 func TestWhitespaceProducerNeverCaches(t *testing.T) {
 	ws := t.TempDir()
 	writeAt(t, ws, "a.go", "package x\n", fixedTime)
 	c := New(t.TempDir())
-	if err := c.Store(context.Background(), ws, "   \t ", sampleSBOM()); err != nil {
+	// The same whitespace version on both sides: any trimming mismatch between Store and Load would
+	// split one logical entry into two keys, and this must fail loudly either way.
+	const wsVersion = "   \t "
+	if err := c.Store(context.Background(), ws, wsVersion, sampleSBOM()); err != nil {
 		t.Fatalf("Store with a whitespace-only producer must be a no-op, got %v", err)
 	}
-	if _, ok, _ := c.Load(context.Background(), ws, " \t\n "); ok {
+	if _, ok, _ := c.Load(context.Background(), ws, wsVersion); ok {
 		t.Error("a whitespace-only producer must never serve an entry")
 	}
 }
