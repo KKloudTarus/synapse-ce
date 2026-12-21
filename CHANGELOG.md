@@ -452,6 +452,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
   unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
 
+- **A read-only Terraform validation of the staging stack works on Linux (#2177).** The staging
+  dependency lockfile recorded only Windows hashes for its pinned AWS and TLS providers, so a Linux
+  host running `terraform init -backend=false -input=false -lockfile=readonly` rejected the cached
+  packages. The lockfile now carries the signed `linux_amd64` and `linux_arm64` hashes Terraform
+  computed from the registry, and every previously recorded hash, version and constraint is intact.
+  Init, validate and the mock-plan tests pass with the lockfile untouched.
+
 - **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
   The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
   embedded copy of a third-party utility, tied the package to an unrelated namespace and made it look
