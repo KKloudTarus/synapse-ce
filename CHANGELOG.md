@@ -100,6 +100,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
