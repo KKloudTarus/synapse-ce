@@ -124,6 +124,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Red Hat EUS, AUS, TUS and E4S advisories bind to their release (#1989).** The CSAF importer
+  accepted only `enterprise_linux` platform CPEs, so a RHEL 9.4 EUS document
+  (`cpe:/o:redhat:rhel_eus:9.4::baseos`) produced no package binding at all. Release-stream platforms
+  now key to their exact minor release (`Red Hat:9.4`) and never to the major-wide `Red Hat:9` key, so
+  a neighbouring stream or the main 9.x line does not inherit an EUS fix. `sync-advisories --csaf`
+  prints a warning for every Red Hat package binding it read but could not associate (a stream without
+  one minor release, an unsupported platform family, a modular package, a release that contradicts its
+  platform), counted once per binding however often documents repeat it. When the warning hits its
+  bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
+  in any document order. An advisory identical to the latest delivery of its id is ingested once, so
+  identical copies across documents add no count. Revisions of one id that differ (a changed title, for
+  example) are each delivered in lexical path order, and the last revision the writer accepts is the
+  current one; a later revision the writer skips as conflicting leaves the earlier one current. The
+  import prints the delivery count, the distinct advisory ids, and the records persisted and skipped
+  separately, and counts the ids whose last delivered revision was skipped.
+
 - **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
   verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
   a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a

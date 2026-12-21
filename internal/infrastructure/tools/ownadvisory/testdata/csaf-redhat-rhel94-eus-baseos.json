@@ -1,0 +1,131 @@
+{
+  "document": {"title": "Sanitized fixture: Red Hat Enterprise Linux 9.4 EUS BaseOS security update"},
+  "product_tree": {
+    "branches": [
+      {
+        "category": "vendor", "name": "Red Hat",
+        "branches": [
+          {
+            "category": "product_family", "name": "Red Hat Enterprise Linux",
+            "branches": [
+              {
+                "category": "product_name", "name": "Red Hat Enterprise Linux BaseOS EUS (v.9.4)",
+                "product": {
+                  "name": "Red Hat Enterprise Linux BaseOS EUS (v.9.4)",
+                  "product_id": "BaseOS-9.4.0.Z.EUS",
+                  "product_identification_helper": {"cpe": "cpe:/o:redhat:rhel_eus:9.4::baseos"}
+                }
+              },
+              {
+                "category": "product_name", "name": "Red Hat Enterprise Linux BaseOS EUS (v.9.2)",
+                "product": {
+                  "name": "Red Hat Enterprise Linux BaseOS EUS (v.9.2)",
+                  "product_id": "BaseOS-9.2.0.Z.EUS",
+                  "product_identification_helper": {"cpe": "cpe:/o:redhat:rhel_eus:9.2::baseos"}
+                }
+              },
+              {
+                "category": "product_name", "name": "Red Hat Enterprise Linux BaseOS EUS",
+                "product": {
+                  "name": "Red Hat Enterprise Linux BaseOS EUS",
+                  "product_id": "BaseOS-EUS",
+                  "product_identification_helper": {"cpe": "cpe:/o:redhat:rhel_eus:9::baseos"}
+                }
+              }
+            ]
+          },
+          {
+            "category": "architecture", "name": "x86_64",
+            "branches": [
+              {
+                "category": "product_version", "name": "openssl-1:3.0.7-28.el9_4.x86_64",
+                "product": {
+                  "name": "openssl-1:3.0.7-28.el9_4.x86_64",
+                  "product_id": "openssl-1:3.0.7-28.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/openssl@3.0.7-28.el9_4?arch=x86_64&epoch=1"}
+                }
+              },
+              {
+                "category": "product_version", "name": "openssl-libs-1:3.0.7-28.el9_4.x86_64",
+                "product": {
+                  "name": "openssl-libs-1:3.0.7-28.el9_4.x86_64",
+                  "product_id": "openssl-libs-1:3.0.7-28.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/openssl-libs@3.0.7-28.el9_4?arch=x86_64&epoch=1"}
+                }
+              },
+              {
+                "category": "product_version", "name": "kernel-0:5.14.0-427.50.1.el9_4.x86_64",
+                "product": {
+                  "name": "kernel-0:5.14.0-427.50.1.el9_4.x86_64",
+                  "product_id": "kernel-0:5.14.0-427.50.1.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/kernel@5.14.0-427.50.1.el9_4?arch=x86_64"}
+                }
+              },
+              {
+                "category": "product_version", "name": "openssl-1:3.0.7-20.el9_2.x86_64",
+                "product": {
+                  "name": "openssl-1:3.0.7-20.el9_2.x86_64",
+                  "product_id": "openssl-1:3.0.7-20.el9_2.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/openssl@3.0.7-20.el9_2?arch=x86_64&epoch=1"}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "relationships": [
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "openssl as a component of RHEL BaseOS EUS 9.4", "product_id": "BaseOS-9.4.0.Z.EUS:openssl-1:3.0.7-28.el9_4.x86_64"},
+        "product_reference": "openssl-1:3.0.7-28.el9_4.x86_64",
+        "relates_to_product_reference": "BaseOS-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "openssl-libs as a component of RHEL BaseOS EUS 9.4", "product_id": "BaseOS-9.4.0.Z.EUS:openssl-libs-1:3.0.7-28.el9_4.x86_64"},
+        "product_reference": "openssl-libs-1:3.0.7-28.el9_4.x86_64",
+        "relates_to_product_reference": "BaseOS-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "kernel as a component of RHEL BaseOS EUS 9.4", "product_id": "BaseOS-9.4.0.Z.EUS:kernel-0:5.14.0-427.50.1.el9_4.x86_64"},
+        "product_reference": "kernel-0:5.14.0-427.50.1.el9_4.x86_64",
+        "relates_to_product_reference": "BaseOS-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "openssl as a component of RHEL BaseOS EUS 9.2", "product_id": "BaseOS-9.2.0.Z.EUS:openssl-1:3.0.7-20.el9_2.x86_64"},
+        "product_reference": "openssl-1:3.0.7-20.el9_2.x86_64",
+        "relates_to_product_reference": "BaseOS-9.2.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "openssl as a component of RHEL BaseOS EUS", "product_id": "BaseOS-EUS:openssl-1:3.0.7-28.el9_4.x86_64"},
+        "product_reference": "openssl-1:3.0.7-28.el9_4.x86_64",
+        "relates_to_product_reference": "BaseOS-EUS"
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2099-10001",
+      "title": "openssl: sanitized fixture flaw",
+      "product_status": {
+        "fixed": [
+          "BaseOS-9.4.0.Z.EUS:openssl-1:3.0.7-28.el9_4.x86_64",
+          "BaseOS-9.4.0.Z.EUS:openssl-libs-1:3.0.7-28.el9_4.x86_64",
+          "BaseOS-9.2.0.Z.EUS:openssl-1:3.0.7-20.el9_2.x86_64",
+          "BaseOS-EUS:openssl-1:3.0.7-28.el9_4.x86_64"
+        ]
+      }
+    },
+    {
+      "cve": "CVE-2099-10002",
+      "title": "kernel: sanitized fixture flaw",
+      "product_status": {
+        "fixed": ["BaseOS-9.4.0.Z.EUS:kernel-0:5.14.0-427.50.1.el9_4.x86_64"]
+      }
+    }
+  ]
+}
