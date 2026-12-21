@@ -3,8 +3,10 @@ package ast
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeanalysis"
@@ -68,8 +70,59 @@ func TestAnalyzeUnavailableWhenBinaryMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing binary must not error, got %v", err)
 	}
-	if len(report.Findings) != 0 || report.Truncated {
-		t.Errorf("missing binary must return an empty complete report, got %+v", report)
+	if len(report.Findings) != 0 || report.Truncated || !report.Unavailable {
+		t.Errorf("missing binary must report unavailable, got %+v", report)
+	}
+}
+
+func TestQualityBackendOutcome(t *testing.T) {
+	failure := errors.New("runner failed")
+	for _, tc := range []struct {
+		name        string
+		runner      fakeRunner
+		unavailable bool
+		failed      bool
+	}{
+		{"backend absent", fakeRunner{result: ports.ToolResult{ExitCode: 3}}, true, false},
+		{"binary missing", fakeRunner{err: os.ErrNotExist}, true, false},
+		{"runner error", fakeRunner{err: failure}, false, true},
+		{"timeout", fakeRunner{result: ports.ToolResult{TimedOut: true}, stdout: []byte(`{"findings":[]}`)}, false, true},
+		{"abnormal exit", fakeRunner{result: ports.ToolResult{ExitCode: 2}}, false, true},
+		{"completed empty", fakeRunner{stdout: []byte(`{"findings":[]}`)}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New("synapse-ast").WithRunner(tc.runner)
+			got, err := p.Analyze(t.Context(), t.TempDir())
+			if got.Unavailable != tc.unavailable || (err != nil) != tc.failed {
+				t.Fatalf("analysis = %+v, error = %v", got, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := New(os.Args[0]).Analyze(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("direct cancellation = %v", err)
+	}
+}
+
+func TestQualityRejectsWrongDocument(t *testing.T) {
+	for _, wire := range []string{"null", "{}", `{"findings":null,"functions":null,"bugs":null}`, `{"findings":[{"kind":"quality","rule":"python-star-import","file":"app.py","line":1}]}`} {
+		p := New("synapse-ast").WithRunner(fakeRunner{stdout: []byte(wire)})
+		svc := codequality.New(codeanalysis.New(), codequality.WithStructuralAnalyzer(p), codequality.WithComplexity(p, 15), codequality.WithBugs(p))
+		rep, err := svc.BuildReport(t.Context(), t.TempDir())
+		if err == nil || len(rep.ASTCoverage) != 3 {
+			t.Fatalf("invalid response %s: outcomes=%v err=%v", wire, rep.ASTCoverage, err)
+		}
+		validStructural := strings.Contains(wire, "python-star-import")
+		for _, outcome := range rep.ASTCoverage {
+			if outcome.Dimension == "structural" && validStructural {
+				if outcome.Status != "completed" || len(rep.Findings) != 1 || rep.Findings[0].RuleKey != "python-star-import" {
+					t.Fatalf("lost valid structural result: %+v", rep)
+				}
+			} else if outcome.Status != "failed" || outcome.Reason != "analysis_failed" {
+				t.Fatalf("invalid response %s: %+v", wire, outcome)
+			}
+		}
 	}
 }
 

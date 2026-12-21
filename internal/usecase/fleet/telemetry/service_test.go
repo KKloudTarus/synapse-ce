@@ -101,6 +101,67 @@ func TestIngestBudgetOverflowIsTruncatedNotSampled(t *testing.T) {
 	}
 }
 
+func TestTelemetryTruncatedRetryPreservesExpiredOwner(t *testing.T) {
+	svc, store, audit := newSvc(t, 2, time.Hour, 2*time.Hour)
+	ctx := tctx()
+	at := time.Unix(1_000_000, 0)
+	full := batch(1, 1, procEventAt("old", at.Add(-2*time.Hour)), procEventAt("kept", at), procEventAt("tail", at.Add(time.Second)))
+	first := full
+	first.Events = full.Events[:1]
+	for _, seq := range []uint64{1, 2} {
+		first.Sequence = seq
+		if _, err := svc.Ingest(ctx, first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rep, err := store.RetentionSweep(ctx, at); err != nil || rep.Expired != 2 {
+		t.Fatalf("expire prefix: %+v, %v", rep, err)
+	}
+
+	// Suppressing the expired rows must not make an ordered replay look like a gap.
+	for _, seq := range []uint64{1, 2, 1, 2} {
+		first.Sequence = seq
+		if report, err := svc.Ingest(ctx, first); err != nil || report.Gap != nil {
+			t.Errorf("replay sequence %d: gap=%+v, err=%v", seq, report.Gap, err)
+		}
+	}
+
+	wrong := full
+	wrong.AssetID = "asset-2"
+	ordinary := wrong
+	ordinary.Events = full.Events[:2]
+	gap := ordinary
+	gap.Sequence = 2
+	for _, retry := range []ports.TelemetryBatch{ordinary, gap, wrong} {
+		if report, err := svc.Ingest(ctx, retry); !errors.Is(err, shared.ErrConflict) || report.Accepted != 0 {
+			t.Errorf("other asset sequence %d: %+v, %v, want conflict with no acceptance", retry.Sequence, report, err)
+		}
+	}
+	if got, err := svc.Hunt(ctx, ports.HuntQuery{}); err != nil || len(got.Events) != 0 || len(got.Losses) != 0 || len(audit.actions) != 0 {
+		t.Errorf("rejected prefix left events=%d losses=%+v audits=%v err=%v", len(got.Events), got.Losses, audit.actions, err)
+	}
+	if _, err := svc.Ingest(ctx, full); err != nil {
+		t.Fatalf("original asset retry: %v", err)
+	}
+	got, err := svc.Hunt(ctx, ports.HuntQuery{AssetID: full.AssetID})
+	if err != nil || len(got.Events) != 1 || !got.Events[0].At.Equal(at) || len(got.Losses) != 1 ||
+		got.Losses[0].Disposition != telemetry.Truncated || len(audit.actions) != 1 || !audit.has("telemetry.overflow") {
+		t.Fatalf("original asset retry: %+v, audits=%v, err=%v", got, audit.actions, err)
+	}
+	// A standalone truncation record is not proof that a prefix was admitted.
+	standalone := got.Losses[0]
+	standalone.Sequence = 3
+	if err := store.RecordLoss(ctx, standalone); err != nil {
+		t.Fatal(err)
+	}
+	next := full
+	next.Sequence = 4
+	next.Events = full.Events[1:2]
+	if report, err := svc.Ingest(ctx, next); err != nil || report.Gap == nil || report.Gap.LastSeen != 2 || report.Gap.Missing != 1 {
+		t.Fatalf("missing sequence 3: gap=%+v, err=%v", report.Gap, err)
+	}
+}
+
 func TestTelemetryLossRetryRequiresExactImmutableFacts(t *testing.T) {
 	svc, _, _ := newSvc(t, 2, 7*24*time.Hour, 30*24*time.Hour)
 	at := time.Unix(1_000_000, 123_456_789)
@@ -138,7 +199,7 @@ func TestIngestNeverShedClassRefusesOverflow(t *testing.T) {
 			Process: &detection.ProcessEvent{PID: 1, Comm: comm, Path: "/usr/bin/" + comm}}
 	}
 	batch := ports.TelemetryBatch{TenantID: "t1", HostID: "host-1", AssetID: "asset-1", AgentID: "agent:1",
-		SchemaVersion: telemetryschema.Current, Class: detection.ClassPrivilege, Sequence: 1, SampleRate: 1,
+		SchemaVersion: telemetryschema.Current, Class: detection.ClassPrivilege, Sequence: 2, SampleRate: 1,
 		Events: []detection.Event{priv("su"), priv("sudo"), priv("setuid")}}
 
 	constrained, _, audit := newSvc(t, 2, 7*24*time.Hour, 30*24*time.Hour)
@@ -149,7 +210,7 @@ func TestIngestNeverShedClassRefusesOverflow(t *testing.T) {
 	if report.Disposition != telemetry.Complete || report.Accepted != 0 || report.Dropped != 0 {
 		t.Fatalf("backpressured protected batch falsely claimed a disposition: %+v", report)
 	}
-	if audit.has("telemetry.drop") || audit.has("telemetry.overflow") {
+	if audit.has("telemetry.drop") || audit.has("telemetry.overflow") || audit.has("telemetry.sequence_gap") {
 		t.Fatal("backpressure was falsely audited as observed data loss")
 	}
 	result, err := constrained.Hunt(tctx(), ports.HuntQuery{HostID: "host-1", Class: detection.ClassPrivilege})
@@ -209,6 +270,15 @@ func TestIngestFailsWhenGapAuditFails(t *testing.T) {
 	b := batch(1, 1, procEventAt("ps", at), procEventAt("top", at), procEventAt("ls", at))
 	if _, err := svc.Ingest(tctx(), b); !errors.Is(err, shared.ErrSaturated) {
 		t.Fatalf("an unauditable overflow must fail the ingest, got %v", err)
+	}
+	audit.failAction = "telemetry.sequence_gap"
+	b.Sequence = 2
+	b.Events = b.Events[:2]
+	if report, err := svc.Ingest(tctx(), b); !errors.Is(err, shared.ErrSaturated) || report.Accepted != 0 {
+		t.Fatalf("failed gap audit: %+v, %v", report, err)
+	}
+	if got, err := svc.Hunt(tctx(), ports.HuntQuery{}); err != nil || len(got.Events) != 0 || len(got.Losses) != 0 {
+		t.Fatalf("failed audit left durable telemetry: %+v, %v", got, err)
 	}
 }
 
@@ -382,5 +452,17 @@ func TestIngestValidatesSchemaVersion(t *testing.T) {
 		if _, err := svc.Ingest(tctx(), b); !errors.Is(err, shared.ErrValidation) {
 			t.Errorf("schema version %d must be rejected with ErrValidation, got %v", v, err)
 		}
+	}
+}
+
+func TestTelemetryUnsignedMaximumReplay(t *testing.T) {
+	svc, store, audit := newSvc(t, 2, time.Hour, 2*time.Hour)
+	ctx := tctx()
+	b := batch(^uint64(0), 1, procEventAt("ps", time.Unix(1_000_000, 0)))
+	if err := store.Ingest(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := svc.Ingest(ctx, b); err != nil || report.Gap != nil || audit.has("telemetry.sequence_gap") {
+		t.Fatalf("maximum sequence replay: gap=%+v, err=%v", report.Gap, err)
 	}
 }

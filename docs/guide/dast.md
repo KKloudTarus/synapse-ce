@@ -120,6 +120,24 @@ keeps the proofs it already has. A crawl that stops at its page, request, or wal
 still probed, over the requests it reached. A crawl that lost its session or was refused is not, and
 the phase reports `crawl_incomplete`.
 
+Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
+the sealed record id, the phase, `complete` or `incomplete`, the reason, and the active phase's
+request, insertion-point, skipped and proof counts. A complete passive phase appears with its proof
+count. A passive crawl that stops early makes no claim, but the approver seals a
+`dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
+`context_cancelled`, `authentication_failed`, `request_not_authorized`, `request_failed`,
+`session_lost`), the number of requests the crawl issued, and the number of discovered requests it
+did not issue. The record is written even when the scan request was cancelled after the partial
+result existed: that single write runs detached from the cancellation and is bounded to 10 seconds.
+The report shows that phase as `incomplete` with those counts, so a stopped scan reads
+differently from one that never ran. The record stores no insertion-point or proof count, so those
+two cells print `-`. A report never prints a count the record does not store as `0`. A record that
+cannot be decoded shows as `unreadable` and never as `complete`. That covers an active record whose proof list is missing or
+null, and any proof whose check id or hash is blank. An explicit empty list is a measured zero. An
+active-phase reason outside the active list above, `context_cancelled` and `active_phase_missing`
+prints as `unrecognized`, and so does a passive reason outside the passive list. A report lists the
+newest 50 records and counts the older ones.
+
 ## Running a scan
 
 ```http
@@ -152,6 +170,24 @@ different configuration digest and is refused. Credentials are vault references;
 
 The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
 proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
+
+`active.requests` is every request the phase sent. `active.accounting` splits it:
+`preparation_requests` are the unmodified baselines, one per request shape, sent before the helper
+knows whether any selected check applies; `check_requests` are the checks' own exchanges, including
+the repeated baseline of `sqli-boolean`. Every discovered insertion point lands in one class:
+`points_checked` received a check exchange, `points_not_applicable` had no selected check that
+applies to it, `points_already_confirmed` had only checks already confirmed on that request shape,
+and `points_not_reached` had a pending check that sent nothing because the phase stopped, a budget
+ran out, or its baseline failed. A point that cost only its baseline is never counted as checked.
+
+`active.activity` retains both stored totals, `requests` and `insertion_points`. Its `status` is
+`recorded` only when all six accounting counters are present, non-null and nonnegative. The two
+request counters and four point counters must add up to their respective totals. `check_requests`
+must be at least `points_checked`, and if either is zero, both must be zero.
+Otherwise, `status` is `unknown`. The `reason` is `not_recorded` if `accounting` is absent or `null`,
+and `inconsistent` if the object is incomplete or its counts conflict. An unknown record omits
+the breakdown and earns no check credit. The same rules apply to the sealed `dast_active_proofs`
+evidence.
 
 ## Governance
 

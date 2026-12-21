@@ -180,6 +180,10 @@ func (r *runner) shipTelemetryPriority(
 		return false, 0, &telemetryProtocolError{message: err.Error()}
 	}
 	if state.Pending != nil {
+		m := state.Pending.Request.Manifest
+		if m.AgentID != shared.ID(cred.AgentID) || m.AssetID != shared.ID(cred.AssetID) {
+			return false, 0, &telemetryProtocolError{message: "pending telemetry belongs to another enrollment"}
+		}
 		if state.Pending.Acked {
 			if err := finalizeTelemetryPendingBatch(ctx, durable, journal, &state); err != nil {
 				return false, 0, err
@@ -263,6 +267,9 @@ func sendTelemetryPendingBatch(
 			"server telemetry ACK %d does not match pending batch sequence %d", resp.ACK, pending.Sequence,
 		)}
 	}
+	if resp.Accepted == resp.Duplicate {
+		return false, 0, &telemetryProtocolError{message: "server telemetry ACK has no unambiguous acceptance or replay disposition"}
+	}
 	pending.Acked = true
 	if err := journal.Save(*state); err != nil {
 		return false, 0, err
@@ -278,6 +285,10 @@ func finalizeTelemetryPendingBatch(ctx context.Context, durable *spool.Spool, jo
 	if pending == nil || !pending.Acked {
 		return &telemetryProtocolError{message: "telemetry pending batch is not durably acknowledged"}
 	}
+	// Both fresh and recovered ACKs replace the same slot until the lane commit advances it.
+	if err := journal.saveTelemetryReceipt(*state); err != nil {
+		return fmt.Errorf("persist telemetry receipt: %w", err)
+	}
 	if _, err := durable.Ack(ctx, ports.SpoolACK{
 		Priority: state.Priority,
 		Epoch:    pending.Epoch,
@@ -289,6 +300,7 @@ func finalizeTelemetryPendingBatch(ctx context.Context, durable *spool.Spool, jo
 	// crash between these two operations replays the local ACK on restart and is
 	// therefore safe, while the opposite order could lose the only WAL mapping.
 	state.LastCommitted = pending.Sequence
+	state.ReceiptCount++
 	state.Pending = nil
 	return journal.Save(*state)
 }

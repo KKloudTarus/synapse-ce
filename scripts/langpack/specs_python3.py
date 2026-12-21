@@ -6,7 +6,7 @@ r = run_path(str(Path(__file__).with_name("python_rule_defaults.py")))["security
 
 # Python security pack, third batch: process execution, weak crypto, TLS, Django/Flask sinks.
 RULES = [
-    r(id="python-flask-bind-all", type="hotspot", qual="sec", sev="low", cwe="CWE-668", owasp="A05:2021",
+    r(id="python-flask-bind-all", type="hotspot", qual="sec", sev="low", cwe="CWE-668", owasp="A01:2021",
       title="Flask bound to all interfaces", desc='host="0.0.0.0" exposes the dev server on every network interface.',
       rationale="Binding to 0.0.0.0 makes the app reachable beyond localhost, often unintentionally.",
       remediation="Bind to 127.0.0.1 for local use, or front the app with a hardened server.",

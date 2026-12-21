@@ -139,6 +139,21 @@ export async function req(path: string, init?: RequestInit): Promise<any> {
   return res.json()
 }
 
+export async function getWithTimeout(path: string, label: string): Promise<any> {
+  const controller = new AbortController()
+  const { signal } = controller
+  const timer = setTimeout(() => controller.abort(new Error(`${label} timed out`)), 30_000)
+  try {
+    // Release callers even if the transport ignores cancellation.
+    const timeout = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    return await Promise.race([req(path, { signal }), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Fetch a file with current authentication and download it; 204 has no file. */
 export async function blobDownload(path: string, fallbackName: string): Promise<void> {
   const auth = snapshotAuth()

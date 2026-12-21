@@ -2,10 +2,17 @@ package messageformat
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/msgmarkdown"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+const (
+	teamsTitleRunes   = 256
+	teamsMessageBytes = 28 << 10
 )
 
 // Teams formats the chat fields as a message carrying one Adaptive Card, the body a Teams
@@ -16,19 +23,33 @@ import (
 // literally and carries bold, italic and monospace as properties, so no value can become
 // formatting, a link or a mention. List items are runs prefixed with a bullet, because a
 // RichTextBlock has no list element. Links are Action.OpenUrl buttons.
-//
-// A Teams message is limited to about 28 KB; the body is cut to teamsBodyRunes of visible text,
-// which keeps the card well inside that.
 func Teams(message ports.RenderedMessage) (ports.FormattedMessage, error) {
-	links, err := checkLinks(message.Links)
-	if err != nil {
-		return ports.FormattedMessage{}, err
+	return formatCard(message, teamsTitleRunes, teamsMessageBytes, teamsCard)
+}
+
+func teamsCard(message ports.RenderedMessage, title string, doc msgmarkdown.Document, links []link) any {
+	var header []any
+	if title != "" {
+		header = append(header, teamsRichText([]map[string]any{{"type": "TextRun", "text": title, "weight": "Bolder", "size": "Large"}}))
 	}
-	var body []any
-	if title := severityTitle(message.Severity, msgtemplate.Sanitize(message.Fields["title"]), teamsTitleRunes); title != "" {
-		body = append(body, teamsRichText([]map[string]any{{"type": "TextRun", "text": title, "weight": "Bolder", "size": "Medium"}}))
+	context := []map[string]any{{"type": "TextRun", "text": "Synapse", "size": "Small", "color": "Accent", "weight": "Bolder"}}
+	if label := chatSeverity(message); label != "" {
+		color := "Default"
+		switch message.Severity {
+		case shared.SeverityCritical:
+			color = "Attention"
+		case shared.SeverityHigh, shared.SeverityMedium:
+			color = "Warning"
+		case shared.SeverityLow:
+			color = "Accent"
+		}
+		context = append(context, map[string]any{"type": "TextRun", "text": " · " + label, "size": "Small", "weight": "Bolder", "color": color})
 	}
-	for _, block := range truncateDocument(msgmarkdown.Parse(message.Fields["body"]), teamsBodyRunes).Blocks {
+	metadata := teamsRichText(context)
+	metadata["spacing"] = "Small"
+	header = append(header, metadata)
+	body := []any{map[string]any{"type": "Container", "items": header}}
+	for _, block := range doc.Blocks {
 		switch v := block.(type) {
 		case msgmarkdown.Paragraph:
 			if runs := teamsRuns(v.Inlines, teamsStyle{}); len(runs) > 0 {
@@ -49,27 +70,62 @@ func Teams(message ports.RenderedMessage) (ports.FormattedMessage, error) {
 	if len(links) > 0 {
 		actions := make([]any, len(links))
 		for i, l := range links {
-			actions[i] = map[string]any{"type": "Action.OpenUrl", "title": l.label, "url": l.url}
+			action := map[string]any{"type": "Action.OpenUrl", "title": l.label, "url": l.url}
+			if len(links) == 1 {
+				action["style"] = "positive"
+			}
+			actions[i] = action
 		}
 		card["actions"] = actions
 	}
-	payload, err := json.Marshal(map[string]any{
+	return map[string]any{
 		"type": "message",
 		"attachments": []any{map[string]any{
 			"contentType": "application/vnd.microsoft.card.adaptive",
 			"content":     card,
 		}},
-	})
+	}
+}
+
+// Teams and Google Chat cap the encoded message, including escaping, markup and buttons.
+// Try the usual body once, then bisect the visible text budget only if the card is too large.
+func formatCard(message ports.RenderedMessage, titleRunes, maxBytes int,
+	build func(ports.RenderedMessage, string, msgmarkdown.Document, []link) any,
+) (ports.FormattedMessage, error) {
+	links, err := checkLinks(message.Links)
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	return ports.FormattedMessage{ContentType: "application/json", Body: payload}, nil
+	fullTitle := chatTitle(message)
+	title := truncateRunes(fullTitle, titleRunes)
+	doc := msgmarkdown.Parse(message.Fields["body"])
+	bodyRunes := visibleRunes(doc)
+	var best []byte
+	var truncated bool
+	low, high := 0, min(8000, bodyRunes)
+	for budget := high; low <= high; budget = (low + high) / 2 {
+		part := truncateDocument(doc, budget)
+		// At an inline boundary truncateDocument has no partial text to mark.
+		if budget > 0 && budget < bodyRunes && !strings.HasSuffix(headerText(part), ellipsis) {
+			part.Blocks = append(part.Blocks, msgmarkdown.Paragraph{Inlines: []msgmarkdown.Inline{msgmarkdown.Text{Value: ellipsis}}})
+		}
+		payload, err := json.Marshal(build(message, title, part, links))
+		if err != nil {
+			return ports.FormattedMessage{}, err
+		}
+		if len(payload) > maxBytes {
+			high = min(budget-1, visibleRunes(part))
+			continue
+		}
+		best = payload
+		truncated = budget < bodyRunes
+		low = budget + 1
+	}
+	if best == nil {
+		return ports.FormattedMessage{}, errors.New("messageformat: card exceeds byte limit without body")
+	}
+	return ports.FormattedMessage{ContentType: "application/json", Body: best, Truncated: truncated || title != fullTitle}, nil
 }
-
-const (
-	teamsTitleRunes = 256
-	teamsBodyRunes  = 8000
-)
 
 type teamsStyle struct{ bold, italic, code bool }
 

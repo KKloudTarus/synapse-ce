@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +14,8 @@ import (
 	eventschemas "github.com/KKloudTarus/synapse-ce/docs/guide/schemas/events"
 	domain "github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/messageformat"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationbrand"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 )
@@ -50,7 +54,12 @@ func (r previewEventReader) GetNotificationEvent(_ context.Context, tenant, id s
 
 func previewRouter(t *testing.T) *Router {
 	t.Helper()
-	repo := &channelPatchRepo{channel: domain.Channel{TenantID: "tenant", ID: "c1", Name: "ops", Type: domain.ChannelSlack, DataClass: domain.DataClassSummary, Enabled: true,
+	return previewRouterForChannel(t, domain.ChannelSlack)
+}
+
+func previewRouterForChannel(t *testing.T, typ domain.ChannelType) *Router {
+	t.Helper()
+	repo := &channelPatchRepo{channel: domain.Channel{TenantID: "tenant", ID: "c1", Name: "ops", Type: typ, DataClass: domain.DataClassSummary, Enabled: true,
 		Destination: "https://hooks.slack.com/services/…", Revision: 1, SecretVersion: 1}}
 	svc, err := notificationuc.NewService(repo, handlerProtector{}, nil, &templateHandlerAudit{}, handlerClock{}, &templateHandlerIDs{})
 	if err != nil {
@@ -87,6 +96,7 @@ type previewResponse struct {
 		TemplateRef string            `json:"template_ref"`
 		Fields      map[string]string `json:"fields"`
 	} `json:"message"`
+	Formatted *notificationuc.PreviewFormatted `json:"formatted"`
 }
 
 func decodePreview(t *testing.T, response interface {
@@ -126,6 +136,24 @@ func TestPreviewTemplateRoute(t *testing.T) {
 		if strings.Contains(response.Body.String(), leak) {
 			t.Fatalf("response leaks %q: %s", leak, response.Body.String())
 		}
+	}
+}
+
+func TestPreviewTemplateRouteInlinesOnlyEmailLogo(t *testing.T) {
+	rt := previewRouterForChannel(t, domain.ChannelEmail)
+	rt.notifications.SetFormatters(messageformat.Formatters())
+	response := templateCall(rt, "integration_admin", "tenant", http.MethodPost, "/api/v1/notifications/templates/preview",
+		`{"channel_id":"c1","event_type":"incident.created","fields":{"subject":"cid:synapse-logo@synapse.invalid","body":"<img src=\"cid:synapse-logo@synapse.invalid\">"}}`)
+	preview := decodePreview(t, response, response.Body.String(), http.StatusOK)
+	const literal = `<img src="cid:synapse-logo@synapse.invalid">`
+	formatted := preview.Formatted
+	if formatted == nil || formatted.Subject != "cid:"+notificationbrand.LogoCID || !strings.Contains(formatted.Body, literal) {
+		t.Fatal("preview changed the subject or plain text")
+	}
+	want := `src="data:image/png;base64,` + base64.StdEncoding.EncodeToString(notificationbrand.LogoPNG()) + `"`
+	if strings.Count(formatted.HTMLBody, want) != 1 || strings.Count(formatted.HTMLBody, "<img") != 1 ||
+		!strings.Contains(formatted.HTMLBody, html.EscapeString(literal)) {
+		t.Fatal("expected one embedded logo and escaped template text")
 	}
 }
 

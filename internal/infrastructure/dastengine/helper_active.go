@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastcrawl"
@@ -21,7 +22,8 @@ import (
 // does not, and the phase does not start.
 func runActive(ctx context.Context, r *helperRunner, plan ports.DASTActivePlan, crawl dastcrawl.Result) (ports.DASTActiveOutcome, error) {
 	if crawl.Incomplete && crawl.Reason != "page_or_request_limit" && crawl.Reason != "wall_clock" {
-		return ports.DASTActiveOutcome{Proofs: []ports.DASTActiveProof{}, Incomplete: true, Reason: "crawl_incomplete"}, nil
+		// No point was discovered and nothing was sent, so the empty accounting is exact.
+		return ports.DASTActiveOutcome{Proofs: []ports.DASTActiveProof{}, Incomplete: true, Reason: "crawl_incomplete", Accounting: &dastcheck.ActiveAccounting{}}, nil
 	}
 	discovery := dastactive.Discover(r.base, crawl.Surface.Requests, crawl.Observations, plan.SubmitPostForms, r.session.DeniesPath)
 	return dastactive.Run(ctx, plan, discovery, r.activeSender(plan.MaxResponseBytes), dastactive.Options{Base: r.base, Redact: redactSecrets})

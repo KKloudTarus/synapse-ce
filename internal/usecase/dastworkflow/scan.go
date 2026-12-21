@@ -30,7 +30,7 @@ import (
 const (
 	ToolAuthenticatedScan   = "run_authenticated_dast"
 	ActionAuthenticatedScan = "dast.authenticated_scan"
-	evidenceKindScanProofs  = "dast_scan_proofs"
+	evidenceKindScanProofs  = EvidenceKindScanProofs
 	evidenceKindScanProof   = "dast_scan_proof"
 	// evidenceKindPolicyStatus holds what the sanitized observations can support about response
 	// policy (HSTS, cookie attributes). It carries states and counts only, never header values.
@@ -284,6 +284,11 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	}
 	if result.Incomplete {
 		out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Incomplete: true, Reason: result.Reason}
+		// The passive phase makes no claim from a partial crawl, but the chain still records that it
+		// ran and stopped, so a report can tell a stopped scan from one that never ran.
+		if err := s.sealPassiveIncomplete(ctx, engagementID, result, admitted.DecidedBy()); err != nil {
+			return ScanResult{}, err
+		}
 		if config.Active != nil {
 			// Active proofs from a budget-limited crawl are still confirmations on approved,
 			// authorized requests. Passive checks keep their rule: no claim from a partial crawl.
