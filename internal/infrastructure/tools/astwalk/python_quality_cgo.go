@@ -482,7 +482,7 @@ func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
 		if key == nil {
 			continue
 		}
-		canonical, ok := canonicalLiteralKey(strings.TrimSpace(key.Content(src)))
+		canonical, ok := canonicalLiteralKeyNode(key, src)
 		if !ok {
 			continue
 		}
@@ -511,6 +511,260 @@ func canonicalLiteralKey(s string) (string, bool) {
 		return "number:" + v, true
 	}
 	return "", false
+}
+
+// canonicalLiteralKeyNode evaluates a parsed dictionary key node: it unwraps grouping and nested unary
+// numeric signs, and decodes supported text literals. Unsupported or malformed expressions stay
+// unclassified so their values are never guessed.
+func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
+	return pythonKeyNode(n, src, false)
+}
+
+func pythonKeyNode(n *sitter.Node, src []byte, neg bool) (string, bool) {
+	if n == nil || n.HasError() {
+		return "", false
+	}
+	switch n.Type() {
+	case "parenthesized_expression":
+		if n.NamedChildCount() != 1 {
+			return "", false
+		}
+		return pythonKeyNode(n.NamedChild(0), src, neg)
+	case "unary_operator":
+		if n.NamedChildCount() != 1 || n.ChildCount() < 2 {
+			return "", false
+		}
+		op := n.Child(0)
+		if op == nil {
+			return "", false
+		}
+		switch op.Type() {
+		case "+":
+			return pythonKeyNode(n.NamedChild(0), src, neg)
+		case "-":
+			return pythonKeyNode(n.NamedChild(0), src, !neg)
+		default:
+			return "", false
+		}
+	case "string":
+		if neg {
+			return "", false
+		}
+		return canonicalPythonStringKey(n, src)
+	case "integer", "float":
+		text := strings.TrimSpace(n.Content(src))
+		if neg {
+			text = "-" + text
+		}
+		v, ok := pythonNumberKey(text)
+		if !ok {
+			return "", false
+		}
+		return "number:" + v, true
+	case "true", "false", "none":
+		canonical, ok := canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
+		if !ok {
+			return "", false
+		}
+		if !neg {
+			return canonical, true
+		}
+		if canonical == "none" {
+			return "", false
+		}
+		v, ok := pythonNumberKey("-" + strings.TrimPrefix(canonical, "number:"))
+		if !ok {
+			return "", false
+		}
+		return "number:" + v, true
+	}
+	return "", false
+}
+
+// canonicalPythonStringKey decodes a supported text literal key: no prefix or one of r/R/u/U, with
+// matching single or double quotes. Bytes, f-strings, interpolation, adjacent literals and triple
+// quotes stay unclassified. Unlike decodeSimplePyString in python_facts_cgo.go (deliberately
+// conservative for field sensitivity), this decoder evaluates dictionary keys and must not be
+// unified with it.
+func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
+	var start, end *sitter.Node
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		ch := n.NamedChild(i)
+		switch ch.Type() {
+		case "string_start":
+			start = ch
+		case "string_end":
+			end = ch
+		}
+	}
+	if start == nil || end == nil {
+		return "", false
+	}
+	startText := start.Content(src)
+	if len(startText) < 1 {
+		return "", false
+	}
+	quote := startText[len(startText)-1]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	if len(startText) >= 3 && startText[len(startText)-2] == quote && startText[len(startText)-3] == quote {
+		return "", false // triple-quoted
+	}
+	if end.Content(src) != string(quote) {
+		return "", false
+	}
+	prefix := startText[:len(startText)-1]
+	raw := false
+	switch prefix {
+	case "":
+	case "r", "R":
+		raw = true
+	case "u", "U":
+	default:
+		return "", false
+	}
+	var b strings.Builder
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		ch := n.NamedChild(i)
+		switch ch.Type() {
+		case "string_start", "string_end":
+			continue
+		case "string_content", "escape_sequence":
+			if raw {
+				b.WriteString(ch.Content(src))
+				continue
+			}
+			decoded, ok := decodePythonStringEscapes(ch.Content(src))
+			if !ok {
+				return "", false
+			}
+			b.WriteString(decoded)
+		default:
+			return "", false // interpolation, format specifier or composite content
+		}
+	}
+	return "string:" + b.String(), true
+}
+
+// decodePythonStringEscapes decodes the common Python string escapes in one non-raw string content.
+// Unknown escapes keep their backslash verbatim, while named escapes, incomplete escapes and
+// out-of-range code points are rejected so no replacement character or guessed value is produced.
+func decodePythonStringEscapes(s string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		e := s[i+1]
+		switch e {
+		case '\\':
+			b.WriteByte('\\')
+			i += 2
+		case '\'':
+			b.WriteByte('\'')
+			i += 2
+		case '"':
+			b.WriteByte('"')
+			i += 2
+		case 'a':
+			b.WriteByte('\a')
+			i += 2
+		case 'b':
+			b.WriteByte('\b')
+			i += 2
+		case 'f':
+			b.WriteByte('\f')
+			i += 2
+		case 'n':
+			b.WriteByte('\n')
+			i += 2
+		case 'r':
+			b.WriteByte('\r')
+			i += 2
+		case 't':
+			b.WriteByte('\t')
+			i += 2
+		case 'v':
+			b.WriteByte('\v')
+			i += 2
+		case '\n':
+			i += 2
+		case '\r':
+			if i+2 < len(s) && s[i+2] == '\n' {
+				i += 3
+			} else {
+				i += 2
+			}
+		case 'x', 'u', 'U':
+			width := 2
+			if e == 'u' {
+				width = 4
+			} else if e == 'U' {
+				width = 8
+			}
+			if i+2+width > len(s) {
+				return "", false
+			}
+			v, ok := parsePythonHex(s[i+2 : i+2+width])
+			if !ok {
+				return "", false
+			}
+			if e != 'x' && (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 2 + width
+		case 'N':
+			return "", false
+		default:
+			if e >= '0' && e <= '7' {
+				j := i + 1
+				end := j + 3
+				if end > len(s) {
+					end = len(s)
+				}
+				for j < end && s[j] >= '0' && s[j] <= '7' {
+					j++
+				}
+				var v rune
+				for _, d := range []byte(s[i+1 : j]) {
+					v = v*8 + rune(d-'0')
+				}
+				b.WriteRune(v)
+				i = j
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(e)
+				i += 2
+			}
+		}
+	}
+	return b.String(), true
+}
+
+func parsePythonHex(s string) (uint32, bool) {
+	var v uint32
+	for i := 0; i < len(s); i++ {
+		var d uint32
+		switch c := s[i]; {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, false
+		}
+		v = v<<4 | d
+	}
+	return v, true
 }
 
 var (
