@@ -465,8 +465,8 @@ func TestSweptRepositoryScanStaysFailedOnRedelivery(t *testing.T) {
 	}
 }
 
-// A claimed delivery that cannot read its own job is released without spending an
-// attempt, even at the attempt limit, and the next delivery resumes the sealed run.
+// A claimed delivery whose job read fails temporarily is released without spending
+// an attempt, even at the attempt limit, and the next delivery resumes the sealed run.
 // TestRepositoryScanJobReadFailureKeepsDeliveryRetryable covers both delivery types.
 // An ordinary delivery first reads its job in the runScanJob guard; a deferred one
 // reads it earlier, in admitQueuedScanJob. Either way one transient read error at
@@ -511,6 +511,48 @@ func TestRepositoryScanJobReadFailureKeepsDeliveryRetryable(t *testing.T) {
 			}
 			if stats.Done != 1 || stats.Failed != 0 || stats.Queued != 0 || stats.Claimed != 0 {
 				t.Fatalf("queue after resume = %+v, want one done delivery", stats)
+			}
+		})
+	}
+}
+
+// A job read that cannot recover by retrying spends the attempt, and so does a
+// temporary read once the recovery window has closed. At the attempt limit both
+// dead-letter the delivery instead of releasing it forever.
+func TestRepositoryScanJobReadFailureSpendsAttemptWhenItCannotRecover(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		expired  bool
+		deferred bool
+	}{
+		{name: "invalid record, ordinary delivery", err: fmt.Errorf("decode: %w", ports.ErrInvalidScanJobRecord)},
+		{name: "invalid record, deferred delivery", err: fmt.Errorf("decode: %w", ports.ErrInvalidScanJobRecord), deferred: true},
+		{name: "denied record, ordinary delivery", err: fmt.Errorf("read: %w", shared.ErrForbidden)},
+		{name: "temporary read after the window, ordinary delivery", err: errTransientJobRead, expired: true},
+		{name: "temporary read after the window, deferred delivery", err: errTransientJobRead, expired: true, deferred: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepositoryScanFixture(t)
+			job := f.start(t)
+			if got := f.deliver(t, job.ID, delivery{interrupt: true, deferred: tc.deferred}); got.Status != ports.ScanRunning {
+				t.Fatalf("interrupted job = %s, want running", got.Status)
+			}
+			if tc.expired {
+				f.svc.clock = fakeClock{t: f.svc.licenseRecoveryDeadline(job.StartedAt)}
+			}
+			f.maxAttempts = 1
+			f.svc.jobs = &flakyJobs{ScanJobStore: f.jobs, fail: 1 << 20, err: tc.err}
+			f.deliver(t, job.ID, delivery{deferred: tc.deferred})
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Failed != 1 || stats.Queued != 0 || stats.Claimed != 0 || stats.Done != 0 {
+				t.Fatalf("queue after the failed read = %+v, want the delivery dead-lettered", stats)
+			}
+			if projected := f.observer.projected(); len(projected) != 1 {
+				t.Fatalf("lifecycle projections = %v, want only the interrupted delivery's", projected)
 			}
 		})
 	}
@@ -572,19 +614,22 @@ func TestRepositoryScanCompletionRollsBackATerminalWriteWithItsAcknowledgement(t
 }
 
 // TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures: a claimed deferred
-// delivery whose job read fails is retryable and keeps the cause, while a changed
-// identity or an unknown state stays a validation failure that is not retried.
+// delivery whose job read fails temporarily is retryable and keeps the cause. An
+// invalid or denied record is not retried, and a changed identity or an unknown
+// state stays a validation failure that is not retried.
 func TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures(t *testing.T) {
 	base := ports.ScanJob{ID: "job-1", EngagementID: "assessment", Kind: ports.TargetGit, Target: "https://example.com/fixture/repository.git", Status: ports.ScanRunning, StartedAt: time.Unix(100, 0).UTC()}
 	for _, tc := range []struct {
 		name       string
 		target     string // the delivery's target; empty keeps the stored one
 		state      ports.ScanStatus
-		readFails  bool
+		readErr    error
 		retryable  bool
 		validation bool
 	}{
-		{name: "transient read", readFails: true, retryable: true},
+		{name: "transient read", readErr: errTransientJobRead, retryable: true},
+		{name: "invalid stored record", readErr: fmt.Errorf("decode: %w", ports.ErrInvalidScanJobRecord)},
+		{name: "denied record", readErr: fmt.Errorf("read: %w", shared.ErrForbidden)},
 		{name: "changed identity", target: "https://example.com/other.git", validation: true},
 		{name: "unknown state", state: ports.ScanStatus("paused"), validation: true},
 	} {
@@ -607,8 +652,8 @@ func TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures(t *testing.T)
 			}
 			payload := scaJobPayload{EngagementID: base.EngagementID, Req: ports.AcquireRequest{Kind: ports.TargetGit, Value: delivered.Target}, Job: delivered, DeferredAdmission: true}
 			var store ports.ScanJobStore = jobs
-			if tc.readFails {
-				store = &flakyJobs{ScanJobStore: jobs, fail: 1, err: errTransientJobRead}
+			if tc.readErr != nil {
+				store = &flakyJobs{ScanJobStore: jobs, fail: 1, err: tc.readErr}
 			}
 			terminal, err := (&Service{jobs: store}).admitQueuedScanJob(ctx, payload)
 			if terminal || err == nil {
@@ -620,7 +665,7 @@ func TestAdmitQueuedScanJobKeepsValidationDistinctFromReadFailures(t *testing.T)
 			if got := errors.Is(err, shared.ErrValidation); got != tc.validation {
 				t.Fatalf("admit = %v; validation %t, want %t", err, got, tc.validation)
 			}
-			if tc.readFails && !errors.Is(err, errTransientJobRead) {
+			if tc.readErr != nil && !errors.Is(err, tc.readErr) {
 				t.Fatalf("admit = %v; want the storage error kept", err)
 			}
 		})

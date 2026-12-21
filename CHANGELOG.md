@@ -732,13 +732,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   job with the check that failed. When retries run out, the dead-letter hook names this case for
   any async scan whose native run is sealed, including an imported SBOM scan outside license mode.
   Both reasons tell the operator to start a new scan. The stale-scan sweeper still reads runs only
-  for license imports. A scan whose terminal write does not commit is released for retry within
-  its recovery window, as an imported license job is, instead of being left for the sweeper.
+  for imported SBOM jobs that may be license-only: a sealed license-only run gets the license
+  reason, any other sealed run the generic sealed-scan reason, and every other job keeps the
+  sweeper's default reason. A scan whose terminal write does not commit is released for retry
+  within its recovery window, as an imported license job is, instead of being left for the sweeper.
   A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
   hook already failed stays failed with its reason, even after a newer scan started for the same
-  assessment. A claimed delivery that cannot read its job is released without spending an attempt.
-  That includes a deferred webhook delivery, which reads its job earlier, during worker admission;
-  a changed identity or an unknown stored state still fails the delivery as invalid.
+  assessment. A claimed delivery whose job read fails temporarily is released without spending an
+  attempt until the recovery window closes. That includes a deferred webhook delivery, which reads
+  its job earlier, during worker admission. A missing, denied or undecodable job record spends the
+  attempt, and a changed identity or an unknown stored state still fails the delivery as invalid.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

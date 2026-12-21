@@ -201,8 +201,10 @@ Two failure reasons name this path:
   terminal status differs from this delivery's outcome`.
 - `scan publication was interrupted after its native run was sealed and did not resume; start a
   new scan`. The worker wrote this when the job ran out of retries. An imported SBOM scan outside
-  license mode also gets this message once its native run is sealed. A job the stale-scan sweeper
-  finalized keeps the sweeper's own reason, because the sweeper reads runs only for license imports.
+  license mode also gets this message once its native run is sealed. The stale-scan sweeper reads
+  runs only for imported SBOM jobs that may be license-only. It writes this message when such a
+  job's sealed run is not license-only, and the license-specific reason when it is. Any other job
+  the sweeper finalizes keeps the sweeper's default reason.
 
 In both cases the committed run stays as recorded evidence. Start a new scan; it gets its own run
 ID.

@@ -2629,7 +2629,7 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 	if p.DeferredAdmission {
 		terminal, err := s.admitQueuedScanJob(ctx, p)
 		if err != nil || terminal {
-			return err
+			return s.expireTemporaryRead(ctx, p.Job, err)
 		}
 		// A webhook can wait behind another scan. Recheck current scope and
 		// authorization before executing rather than trusting the enqueue time.
@@ -2638,11 +2638,15 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 		}
 	}
 	err = s.runScanJob(ctx, p.Actor, shared.ID(p.EngagementID), p.Now, p.Req, opts, p.Job)
-	// A delayed first claim can retry a temporary read. Subsequent reads share the admission deadline.
+	return s.expireTemporaryRead(ctx, p.Job, err)
+}
+
+// A delayed first claim can retry a temporary read. Subsequent reads share the admission deadline.
+func (s *Service) expireTemporaryRead(ctx context.Context, job ports.ScanJob, err error) error {
 	var read temporaryLicenseRead
 	if errors.As(err, &read) {
-		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(p.Job.StartedAt)) {
-			return fmt.Errorf("scan %s read recovery window expired: %w", p.Job.ID, read.error)
+		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(job.StartedAt)) {
+			return fmt.Errorf("scan %s read recovery window expired: %w", job.ID, read.error)
 		}
 	}
 	return err
@@ -3317,10 +3321,11 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		// record, recover a sealed run into a success that drops the recorded reason, and
 		// project the lifecycle again. The guard reads the delivered job by its own id, so a
 		// newer scan for the same engagement cannot hide it, and a terminal job is skipped
-		// unchanged – the worker then Completes the delivery. A claimed delivery that cannot
-		// read its job is released without spending an attempt; with no stored record there
-		// is nothing to protect and the scan runs.
-		current, err := s.jobs.GetJob(ctx, job.ID)
+		// unchanged – the worker then Completes the delivery. A claimed delivery whose job
+		// read fails temporarily is released without spending an attempt, within the
+		// recovery window; a missing, denied or invalid record spends one. With no stored
+		// record there is nothing to protect and the scan runs.
+		current, err := s.readDeliveryJob(ctx, job.ID)
 		switch {
 		case err == nil:
 			if current.Status == ports.ScanSucceeded || current.Status == ports.ScanFailed {
@@ -3330,7 +3335,7 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 			// No stored record to protect: run the scan.
 		default:
 			if claimed {
-				return fmt.Errorf("load scan job %s before execution: %w: %w", job.ID, err, ports.ErrRetryable)
+				return fmt.Errorf("load scan job %s before execution: %w", job.ID, importedLicenseReadError(err))
 			}
 		}
 	}
