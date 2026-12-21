@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
+  project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
+  document could not tell a failed inventory from a project with no dependencies. When a required engine did
+  not complete, stderr now gets the `--json` engine-coverage summary (for example `inventory failed`,
+  `dependency_resolution not_run`, `licenses not_run`). It reads the recorded engine outcomes, not the
+  component count, so a complete export prints nothing. Stdout stays a single CycloneDX object, and the exit
+  code is unchanged: only `--require-complete` makes incomplete coverage exit `1`.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
