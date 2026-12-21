@@ -404,10 +404,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   uses. Reports now read a projection covering rendering plus the eligibility (evidence score,
   proposer) and trace-validation fields the publication rule evaluates, through the same tenant,
   cloud-observation filter, ordering and evidence gate, so the findings, ordering, rendered bytes and
-  refusal on failed evidence verification are unchanged. On 500 and 1,001-row benchmarks the DataRow
-  payload fell from 246,125 to 165,625 and from 494,742 to 332,580 bytes (about 33%), and client read
-  medians fell by 0.6–1.7 ms with equal query counts; database execution time was not separately
-  attributed. Other exports and transfers keep the full read.
+  refusal on failed evidence verification are unchanged. The returned rows are about a third smaller
+  on 500 and 1,001-row benchmarks, query counts are equal, and a corrupt stored source location is
+  refused exactly like on the full read. Other exports and transfers keep the full read.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of

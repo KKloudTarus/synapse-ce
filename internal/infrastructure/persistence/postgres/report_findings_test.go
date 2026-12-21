@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ type reportFindingFixture struct {
 	publicExploit  bool
 	epssPercentile float64
 	dataFlow       *finding.DataFlowTrace
+	// sourceLocation is stored directly via a post-upsert UPDATE when Upsert
+	// cannot carry it (Upsert derives source_location only from a data flow).
+	sourceLocation *finding.SourceLocation
 }
 
 // seedReportFindings upserts the fixtures and returns the engagement they live in.
@@ -84,6 +88,25 @@ func seedReportFindings(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r
 	}
 	if err := repo.Upsert(ctx, batch); err != nil {
 		t.Fatalf("upsert findings: %v", err)
+	}
+	for _, f := range fs {
+		if f.sourceLocation == nil {
+			continue
+		}
+		// Upsert derives source_location only from a data flow; a stored location
+		// without a trace (e.g. an authored overlay location) is written directly,
+		// exactly the raw stored value #2249 lets a row carry.
+		location, err := json.Marshal(*f.sourceLocation)
+		if err != nil {
+			t.Fatalf("marshal source location for %s: %v", f.id, err)
+		}
+		if err := WithContextTenant(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE findings SET source_location=$3::jsonb WHERE engagement_id=$1 AND id=$2`,
+				eid.String(), f.id.String(), string(location))
+			return err
+		}); err != nil {
+			t.Fatalf("store source location for %s: %v", f.id, err)
+		}
 	}
 	for _, f := range fs {
 		if !f.nullDedup {
@@ -254,6 +277,20 @@ var reportParityCases = []struct {
 		want: []shared.ID{"rd-b", "rd-a", "rd-c"},
 	},
 	{
+		name: "stored source location with origin and no data flow",
+		rows: []reportFindingFixture{
+			// An authored overlay location without a trace: the stored
+			// source_location column (added by #2249) must decode and compare
+			// equal on both reads, Origin included.
+			{id: "rl-1", title: "Overlay located", kind: finding.KindMisconfig, status: finding.StatusOpen,
+				sourceLocation: &finding.SourceLocation{File: "overlay/job-patch.yaml", StartLine: 11, EndLine: 11, Origin: "field"}, dedup: "d-1"},
+			{id: "rl-2", title: "Trace sink wins", kind: finding.KindSAST, status: finding.StatusOpen,
+				dataFlow: reportTieDataFlow(), dedup: "d-2"},
+		},
+		// equal priority 3, KEV false, risk 10 then 9: rl-1 first by risk DESC.
+		want: []shared.ID{"rl-1", "rl-2"},
+	},
+	{
 		name: "all withheld yields empty result",
 		rows: []reportFindingFixture{
 			{id: "rx-1", title: "Unproven one", kind: finding.KindExploitation, status: finding.StatusOpen, evidenceScore: 10, proposedBy: "agent:c", dedup: "d-1"},
@@ -265,6 +302,8 @@ var reportParityCases = []struct {
 
 // sameReportFinding compares every field both report reads project, including the
 // derived source location and data-flow trace, so parity cannot hide a missing column.
+// The location comparison goes through finding.EqualSourceLocation so Origin, which
+// the structured comparison in sameSourceLocation ignores, must match too.
 func sameReportFinding(a, b finding.Finding) bool {
 	if a.ID != b.ID || a.Title != b.Title || a.Description != b.Description ||
 		a.Severity != b.Severity || a.CVSSVector != b.CVSSVector || a.CWE != b.CWE ||
@@ -280,7 +319,7 @@ func sameReportFinding(a, b finding.Finding) bool {
 	if (a.SourceLocation == nil) != (b.SourceLocation == nil) {
 		return false
 	}
-	return a.SourceLocation == nil || *a.SourceLocation == *b.SourceLocation
+	return finding.EqualSourceLocation(a.SourceLocation, b.SourceLocation)
 }
 
 func reportFindingIDs(fs []finding.Finding) []shared.ID {
@@ -555,5 +594,40 @@ func TestReportFindingParityMalformedTrace(t *testing.T) {
 	}
 	if _, err := repo.ListPublishableForReport(ectx, eid); err == nil {
 		t.Fatal("narrow read accepted a malformed data_flow")
+	}
+}
+
+// TestReportFindingParityMalformedSourceLocation pins that a corrupt stored
+// source_location fails both reads identically, mirroring the malformed-trace
+// contract above. The narrow projection must decode and validate the column
+// even though no renderer consumes it, so a bad row can never vanish from only
+// one of the two reads.
+func TestReportFindingParityMalformedSourceLocation(t *testing.T) {
+	pool, _ := ownershipTestDatabase(t, 0, nil)
+	repo := NewFindingRepository(pool)
+	seedReportTenant(t, pool, "shared")
+	ectx := shared.WithTenant(context.Background(), "shared")
+	eid := shared.ID("rfp-s-" + randHex(t))
+	e, err := engagement.New(eid, "shared", "report-parity-location", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEngagementRepository(pool).Create(ectx, e); err != nil {
+		t.Fatalf("create engagement: %v", err)
+	}
+	cleanupReportFixture(t, pool, "shared", eid)
+	// source_location that Validate rejects: traversal in the file path.
+	if err := WithContextTenant(ectx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ectx, `INSERT INTO findings (id, tenant_id, engagement_id, title, status, kind, dedup_key, source_location)
+			VALUES ('rfp-bad-loc', 'shared', $1, 'bad location', 'open', 'manual', 'd-bad', '{"file":"../escape.tf","start_line":1,"end_line":1}')`, eid.String())
+		return err
+	}); err != nil {
+		t.Fatalf("seed bad row: %v", err)
+	}
+	if _, err := repo.ListByEngagement(ectx, eid); err == nil {
+		t.Fatal("full read accepted a malformed source_location")
+	}
+	if _, err := repo.ListPublishableForReport(ectx, eid); err == nil {
+		t.Fatal("narrow read accepted a malformed source_location")
 	}
 }

@@ -402,27 +402,29 @@ func (r *FindingRepository) ListPublishableByEngagement(ctx context.Context, eng
 // findingReportCols is the narrow projection for report generation: exactly the
 // values the report renderers consume (narrative.go, service.go sections,
 // compliance rollup, maroto.go), with the same COALESCE defaults as findingCols
-// where the scan shares the field.
+// where the scan shares the field. source_location is kept so a corrupt stored
+// value is refused exactly as on the full read, even though no renderer reads it.
 const findingReportCols = `id, title, description, severity, cvss_vector, cwe, status, evidence_score, ` +
 	`kev, risk_score, sources, class, priority, kind, proposed_by, class_reachability, rule_key, ` +
-	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0)`
+	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0), source_location`
 
 var _ ports.ReportFindingReader = (*FindingRepository)(nil)
 
 // scanReportFinding scans a findingReportCols row into a Finding. It reuses
-// scanFinding's strict data_flow decode and validation through the same shared
-// helpers, so a corrupt row fails before the publishability filter, exactly as
-// it would on the full read.
+// scanFinding's strict data_flow and source_location decode and validation
+// through the same shared helpers, so a corrupt row fails before the
+// publishability filter, exactly as it would on the full read.
 func scanReportFinding(row rowScanner) (finding.Finding, error) {
 	var (
-		f                              finding.Finding
-		id, sev, status, sources, kind string
-		dataFlowJSON                   []byte
-		directBumps                    string
+		f                                finding.Finding
+		id, sev, status, sources, kind   string
+		dataFlowJSON, sourceLocationJSON []byte
+		directBumps                      string
 	)
 	if err := row.Scan(&id, &f.Title, &f.Description, &sev, &f.CVSSVector, &f.CWE,
 		&status, &f.EvidenceScore, &f.KEV, &f.RiskScore, &sources, &f.Class, &f.Priority, &kind,
-		&f.ProposedBy, &f.ClassReachability, &f.RuleKey, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile); err != nil {
+		&f.ProposedBy, &f.ClassReachability, &f.RuleKey, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile,
+		&sourceLocationJSON); err != nil {
 		return finding.Finding{}, err
 	}
 	f.ID = shared.ID(id)
@@ -435,12 +437,36 @@ func scanReportFinding(row rowScanner) (finding.Finding, error) {
 	if err != nil {
 		return finding.Finding{}, err
 	}
-	if trace != nil {
-		f.DataFlow = trace
-		sink := trace.Sink
-		f.SourceLocation = &sink
+	f.DataFlow = trace
+	location, err := decodeFindingSourceLocation(sourceLocationJSON, trace)
+	if err != nil {
+		return finding.Finding{}, err
 	}
+	f.SourceLocation = location
 	return f, nil
+}
+
+// decodeFindingSourceLocation derives the finding's source location from a
+// scanned row, shared by scanFinding and scanReportFinding so both reads
+// project it with the same precedence and refuse corrupt values identically.
+// A data flow wins: the sink is the location. Otherwise the stored
+// source_location JSON is decoded and validated; empty means no location.
+func decodeFindingSourceLocation(sourceLocationJSON []byte, trace *finding.DataFlowTrace) (*finding.SourceLocation, error) {
+	if trace != nil {
+		sink := trace.Sink
+		return &sink, nil
+	}
+	if len(sourceLocationJSON) == 0 {
+		return nil, nil
+	}
+	var location finding.SourceLocation
+	if err := json.Unmarshal(sourceLocationJSON, &location); err != nil {
+		return nil, fmt.Errorf("decode finding source location: %w", err)
+	}
+	if err := location.Validate(); err != nil {
+		return nil, fmt.Errorf("validate finding source location: %w", err)
+	}
+	return &location, nil
 }
 
 // decodeFindingDataFlow decodes and validates a stored data_flow JSON value,
@@ -581,19 +607,12 @@ func scanFinding(row rowScanner) (finding.Finding, error) {
 			return finding.Finding{}, err
 		}
 		f.DataFlow = trace
-		sink := trace.Sink
-		f.SourceLocation = &sink
 	}
-	if len(sourceLocationJSON) > 0 && f.SourceLocation == nil {
-		var location finding.SourceLocation
-		if err := json.Unmarshal(sourceLocationJSON, &location); err != nil {
-			return finding.Finding{}, fmt.Errorf("decode finding source location: %w", err)
-		}
-		if err := location.Validate(); err != nil {
-			return finding.Finding{}, fmt.Errorf("validate finding source location: %w", err)
-		}
-		f.SourceLocation = &location
+	location, err := decodeFindingSourceLocation(sourceLocationJSON, f.DataFlow)
+	if err != nil {
+		return finding.Finding{}, err
 	}
+	f.SourceLocation = location
 	return f, nil
 }
 
