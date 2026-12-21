@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -47,6 +48,16 @@ URL_CREDENTIALS = re.compile(r"://[^/@\s]+@")
 URL_SECRET_QUERY = re.compile(r"[?&][^=&#\s]*(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|SIGNATURE|SIG|AUTH)[^=&#\s]*=", re.IGNORECASE)
 # Go runtime settings change what a run costs, so the child sees only those the manifest sets.
 GO_RUNTIME_ENV = ("GOMAXPROCS", "GOMEMLIMIT", "GOGC", "GODEBUG", "GOTRACEBACK")
+# The CLI's offline Go metadata step (gomodgraph) runs the go command with the child's environment.
+# It pins GOPROXY, GOFLAGS, GOWORK, GOTOOLCHAIN, GOEXPERIMENT and GO111MODULE itself, but these
+# pass through and decide which toolchain and module cache answer, so every session records them.
+GO_TOOLCHAIN_ENV = ("GOROOT", "GOPATH", "GOMODCACHE")
+# Ambient values of these fail or redirect the go command (an unknown GOEXPERIMENT exits 2,
+# GO111MODULE=off exits 1, an invalid GOFIPS140 or architecture level exits 2), so the child sees
+# them only when the manifest sets them. Current CLI builds also pin them; stripping them keeps a
+# run of an older build comparable.
+GO_COMMAND_ENV = ("GOEXPERIMENT", "GO111MODULE", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOENV",
+                  "GOFIPS140", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM")
 STDERR_TAIL_BYTES = 2048
 
 
@@ -167,6 +178,35 @@ def read_text(path):
         return None
 
 
+def child_environment(manifest):
+    controlled = set(GO_RUNTIME_ENV) | set(GO_COMMAND_ENV)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SYNAPSE_") and key not in controlled}
+    env.update(manifest.get("settings", {}))
+    return env
+
+
+def go_toolchain_record(env):
+    """Records the Go toolchain the CLI's metadata step will run: the go executable it resolves
+    (SYNAPSE_GO_BIN, default go on the child's PATH; path and SHA-256), the pass-through paths as
+    set, and what that go resolves them to. Values are paths."""
+    record = {name: env.get(name, "unset") for name in GO_TOOLCHAIN_ENV}
+    go = shutil.which(env.get("SYNAPSE_GO_BIN") or "go", path=env.get("PATH", ""))
+    record["go_executable"] = go or "not found"
+    if go:
+        try:
+            record["go_executable_sha256"] = sha256_file(Path(go).resolve())
+        except OSError as error:
+            record["go_executable_sha256"] = f"unreadable: {error}"
+        # Unset GOPATH and GOMODCACHE default from the home directory, and GOROOT from the executable.
+        pinned = {**env, **{name: "" for name in GO_COMMAND_ENV}, "GOENV": "off", "GOTOOLCHAIN": "local"}
+        try:
+            result = subprocess.run([go, "env", "-json", *GO_TOOLCHAIN_ENV], env=pinned, capture_output=True, timeout=60, check=True)
+            record["go_env"] = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["go_env"] = f"unavailable: {error}"
+    return record
+
+
 def environment_record(manifest):
     cache = manifest.get("cache") or {}
     cache_dir = cache.get("dir")
@@ -187,6 +227,8 @@ def environment_record(manifest):
         "cache": cache_state,
         "settings": redacted_settings(manifest.get("settings", {})),
         "go_runtime": redacted_settings({name: value for name, value in manifest.get("settings", {}).items() if name in GO_RUNTIME_ENV}),
+        "go_toolchain": go_toolchain_record(child_environment(manifest)),
+        "go_command": redacted_settings({name: value for name, value in manifest.get("settings", {}).items() if name in GO_COMMAND_ENV}),
     }
 
 
@@ -218,8 +260,7 @@ def run_one(manifest, manifest_digest, cli, cli_digest, entry, repetition, posit
     path = str(Path(entry["path"]).resolve())
     # argv[0] is the resolved file that was hashed, so a bare name is never looked up on PATH instead.
     argv = [cli] + [arg.replace("{input}", path) for arg in manifest["args"]]
-    env = {key: value for key, value in os.environ.items() if not key.startswith("SYNAPSE_") and key not in GO_RUNTIME_ENV}
-    env.update(manifest.get("settings", {}))
+    env = child_environment(manifest)
     receipt = {
         "schema": RECEIPT_SCHEMA,
         "manifest_digest": manifest_digest,

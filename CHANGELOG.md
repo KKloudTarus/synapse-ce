@@ -292,6 +292,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   (`a[0]->go()`, while `a->reset()` is recorded as unresolved), and an out-of-line definition such as
   `Foo::Foo() : a_(1) {}` is no longer reported as a call to itself.
 
+- **A shell-quoted value that a program still reads as an option is reported as argument injection.**
+  `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
+  still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
+  `url="--upload-pack=..."` makes git run the named command. The new Python rule
+  `python-quoted-option-injection` (CWE-88, medium) reports, in a file that handles requests, a
+  non-constant quoted value that stands alone as an argument before any `--` and is not the value of the
+  option before it, including each non-constant element of `shlex.join([...])`. An argument of `echo` is
+  not reported. `"git clone -- " + shlex.quote(url)`, a fixed `./` or
+  absolute prefix (also inside the quoting call, as in `shlex.quote("./" + name)`), an attached `--opt=` value and `"tar -f " + shlex.quote(p)` stay unreported. The
+  command-injection skip now reads a `shlex.join` list element by element, so a joined command for a plain
+  program is left to the new rule instead of being reported as CWE-78, and a joined command that starts a
+  shell, interpreter or runner is still reported. Any option without an attached value is read as taking
+  the next word, so `git clone -q <quoted>` is not reported.
+- Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
+
 - **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
   to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
   SBOM with `--push-sbom` between the digest check and the resubmission replaces the active import, so
