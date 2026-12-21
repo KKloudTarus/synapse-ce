@@ -35,9 +35,9 @@ export function isPercentMetric(metric: string) {
 }
 
 // Decimals (1 to 4) a percentage needs so it is not shown as its threshold, 0% or 100% when it is none of them.
-function percentDigits(value: number, threshold?: number) {
+function percentDigits(value: number, threshold?: number, start = 1) {
   const anchors = threshold === undefined ? [0, 100] : [0, 100, threshold]
-  let digits = 1
+  let digits = start
   while (digits < 4 && anchors.some((anchor) => anchor !== value && anchor.toFixed(digits) === value.toFixed(digits))) {
     digits++
   }
@@ -61,7 +61,7 @@ export function conditionValues(metric: string, actual: number | undefined, thre
     return { actual: actual === undefined ? 'no data' : metricValue(metric, actual), threshold: metricValue(metric, threshold) }
   }
   const thresholdDigits = Math.min(4, Math.max(1, (String(threshold).split('.')[1] ?? '').length))
-  const digits = Math.max(thresholdDigits, actual === undefined ? 1 : percentDigits(actual, threshold))
+  const digits = actual === undefined ? thresholdDigits : percentDigits(actual, threshold, thresholdDigits)
   return { actual: actual === undefined ? 'no data' : `${actual.toFixed(digits)}%`, threshold: `${threshold.toFixed(digits)}%` }
 }
 

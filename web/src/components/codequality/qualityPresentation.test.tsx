@@ -83,6 +83,7 @@ describe('GateEvidence', () => {
     [3.04, 3.05, '3.04%', '3.05%'],
     [80, 80.04, '80.00%', '80.04%'],
     [3.1, 3.05, '3.10%', '3.05%'],
+    [3.0501, 3.05, '3.0501%', '3.0500%'],
     [12.5, 3, '12.5%', '3.0%'],
     [80, 80, '80.0%', '80.0%'],
   ])('shows actual %s and threshold %s as %s and %s', (actual, threshold, wantActual, wantThreshold) => {
