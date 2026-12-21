@@ -159,6 +159,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
   verification policy is unchanged.
 
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
+
 - **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
   The guidance now says the host appears after its first inventory and that package results follow
