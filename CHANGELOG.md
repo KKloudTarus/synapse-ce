@@ -142,6 +142,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Engagement scans waiting for a worker no longer read as running (#2168).** The engagement list now
+  carries `last_scan_stage`. A running job still at the admission stage `queued` shows **Waiting for
+  worker** in the list, and its time reads as the submission time. The detail action reads **Queued…**,
+  and the progress area says the scan is waiting, with an empty bar and no percentage. Once a worker
+  records a pipeline stage, both views show **Scanning** with the recorded progress. A running job with
+  no recorded stage reads as pending or submitted, never as executing. Polling continues and duplicate
+  submission stays blocked while the job waits. The playground fixtures are regenerated from the
+  current OpenAPI document.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
