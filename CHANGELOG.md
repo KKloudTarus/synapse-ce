@@ -121,6 +121,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   with the reason. A rule never takes a service label from a sibling rule. Finding identity is
   unchanged.
 
+- **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
+  never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
+  added capability) produced no finding. Ephemeral containers now go through the same container rules,
+  labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
+  port rules are not evaluated for them because the API rejects those fields. The legacy
+  `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init
+  and Job findings are unchanged.
+
 - **Active DAST records separate shared preparation from check work (#2018).** The active phase
   sends one unmodified baseline per request shape before it knows whether a selected check applies,
   so a parameter no check applies to still raised `requests` with no check exchange. The run result
