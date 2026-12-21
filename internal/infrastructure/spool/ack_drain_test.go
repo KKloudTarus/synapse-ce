@@ -2,8 +2,10 @@ package spool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"testing"
 	"time"
 
@@ -67,9 +69,14 @@ func TestAckDrainRecordWorkIsLinear(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The fill skips state commits to keep the suite fast; every ACK below
+			// commits the whole state, including the assigned tail, before it retires.
+			persist := s.persistState
+			s.persistState = func(string, *diskState) error { return nil }
 			for i := 1; i <= total; i++ {
 				mustEnqueue(t, s, testItem(fleetagent.PriorityP3, fmt.Sprintf("evt-%05d", i), 900))
 			}
+			s.persistState = persist
 			if got := len(s.segments); got < 64 {
 				t.Fatalf("fixture spans %d segments, want many boundaries", got)
 			}
@@ -312,5 +319,214 @@ func BenchmarkSpoolAckDrain(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// TestAckStateFailureAndInterruptedReclaimKeepExactMembership injects a state
+// commit failure before an ACK is durable, then a sync failure while the ACK's
+// segments are being reclaimed, and reopens after each.
+func TestAckStateFailureAndInterruptedReclaimKeepExactMembership(t *testing.T) {
+	ctx := context.Background()
+	cfg := drainConfig(t, t.TempDir())
+	s := mustOpen(t, cfg)
+	const total = 200
+	ids := make([]string, 0, total+1)
+	var epoch uint64
+	for i := 1; i <= total; i++ {
+		id := fmt.Sprintf("evt-%03d", i)
+		epoch = mustEnqueue(t, s, testItem(fleetagent.PriorityP3, id, 900)).Epoch
+		ids = append(ids, id)
+	}
+	segments := len(s.segments)
+	persist := s.persistState
+	s.persistState = func(string, *diskState) error { return errors.New("injected state failure") }
+	if _, err := s.Ack(ctx, ports.SpoolACK{Priority: fleetagent.PriorityP3, Epoch: epoch, Through: 120}); err == nil {
+		t.Fatal("ACK reported success without a durable state commit")
+	}
+	if got := len(s.records[fleetagent.PriorityP3]); got != total || len(s.segments) != segments {
+		t.Fatalf("failed ACK left %d records in %d segments, want %d in %d", got, len(s.segments), total, segments)
+	}
+	s.persistState = persist
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s = mustOpen(t, cfg)
+	requireIDs(t, mustPeek(t, s), ids...)
+	requireLaneInvariants(t, s)
+	last := mustEnqueue(t, s, testItem(fleetagent.PriorityP3, "evt-201", 900))
+	if last.Epoch != epoch || last.Sequence != total+1 {
+		t.Fatalf("reopened spool assigned %d:%d, want %d:%d", last.Epoch, last.Sequence, epoch, total+1)
+	}
+	if result, err := s.Ack(ctx, ports.SpoolACK{Priority: fleetagent.PriorityP3, Epoch: epoch, Through: 120}); err != nil || result.RemovedRecords != 120 {
+		t.Fatalf("partial ACK = %+v, %v; want 120 removed", result, err)
+	}
+	requireLaneInvariants(t, s)
+	writer := s.writers[fleetagent.PriorityP3].path
+	sync := s.syncFile
+	s.syncFile = func(*os.File) error { return errors.New("injected sync failure") }
+	if _, err := s.Ack(ctx, ports.SpoolACK{Priority: fleetagent.PriorityP3, Epoch: epoch, Through: total + 1}); err == nil {
+		t.Fatal("ACK reported success although reclaiming its writer segment failed")
+	}
+	s.syncFile = sync
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(writer); err != nil {
+		t.Fatalf("interrupted reclaim fixture did not leave the acknowledged segment behind: %v", err)
+	}
+
+	s = mustOpen(t, cfg)
+	if got := mustPeek(t, s); len(got) != 0 {
+		t.Fatalf("reopen resurrected %d acknowledged records: %v", len(got), recordIDs(got))
+	}
+	stats, err := s.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lane := stats.Priorities[fleetagent.PriorityP3]; lane.HighestACKed != total+1 || lane.NextSequence != total+2 {
+		t.Fatalf("reopened P3 lane acked=%d next=%d, want %d and %d", lane.HighestACKed, lane.NextSequence, total+1, total+2)
+	}
+	if _, err := os.Stat(writer); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("acknowledged segment survived recovery: %v", err)
+	}
+}
+
+// TestAckInterleavedWithEnqueueAndEvictionMatchesFilter interleaves enqueues, P3
+// quota evictions, restarts and random ACKs. After every step each lane must hold
+// exactly the records the full-lane filter keeps, minus records covered by durable
+// eviction gaps, with exact live counts and byte accounting.
+func TestAckInterleavedWithEnqueueAndEvictionMatchesFilter(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewSource(11))
+	cfg := drainConfig(t, t.TempDir())
+	cfg.MaxBytes, cfg.MaxGapBytes, cfg.SegmentBytes, cfg.MaxRecordBytes = 112<<10, 64<<10, 4<<10, 2<<10
+	type coord struct{ epoch, seq uint64 }
+	lanes := []fleetagent.DeliveryPriority{fleetagent.PriorityP1, fleetagent.PriorityP3}
+	model := map[fleetagent.DeliveryPriority][]coord{}
+	highest := map[fleetagent.DeliveryPriority]uint64{}
+	var epochs []uint64
+	totalEvicted := uint64(0)
+
+	check := func(s *Spool, step string, evictedBefore uint64) {
+		t.Helper()
+		var evicted uint64
+		kept := model[fleetagent.PriorityP3][:0]
+		for _, c := range model[fleetagent.PriorityP3] {
+			covered := false
+			for _, gap := range s.gaps {
+				if gap.Priority == fleetagent.PriorityP3 && gap.KnownSequence && gap.Reason == ports.SpoolGapQuotaEviction &&
+					gap.Epoch == c.epoch && gap.FromSequence <= c.seq && c.seq <= gap.ToSequence {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				evicted++
+				continue
+			}
+			kept = append(kept, c)
+		}
+		model[fleetagent.PriorityP3] = kept
+		totalEvicted += evicted
+		if got := s.evictedRecords - evictedBefore; got != evicted {
+			t.Fatalf("%s: evicted counter moved by %d, eviction gaps cover %d queued records", step, got, evicted)
+		}
+		for _, priority := range lanes {
+			refs := s.records[priority]
+			if len(refs) != len(model[priority]) {
+				t.Fatalf("%s: %s lane holds %d records, model keeps %d", step, priority, len(refs), len(model[priority]))
+			}
+			for i, ref := range refs {
+				if want := model[priority][i]; ref.header.Epoch != want.epoch || ref.header.Sequence != want.seq {
+					t.Fatalf("%s: %s lane[%d]=%d:%d, model keeps %d:%d", step, priority, i, ref.header.Epoch, ref.header.Sequence, want.epoch, want.seq)
+				}
+			}
+		}
+		requireLaneInvariants(t, s)
+		var size int64
+		for _, seg := range s.segments {
+			size += seg.size
+		}
+		if size != s.totalBytes {
+			t.Fatalf("%s: segments hold %d bytes, quota accounts %d", step, size, s.totalBytes)
+		}
+	}
+
+	acks := 0
+	for phase, boot := range []fleetagent.BootID{"boot-1", "boot-2", "boot-3"} {
+		cfg.Boot = boot
+		s, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		epochs = append(epochs, s.state.CurrentEpoch)
+		check(s, fmt.Sprintf("reopen %d", phase), 0)
+		if phase == 2 {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		for round := 0; round < 800; round++ {
+			step := fmt.Sprintf("phase %d round %d", phase, round)
+			before := s.evictedRecords
+			if op := rng.Intn(10); op < 7 {
+				priority := fleetagent.PriorityP3
+				if op == 6 {
+					priority = fleetagent.PriorityP1
+				}
+				position, err := s.Enqueue(ctx, testItem(priority, fmt.Sprintf("e%d-%04d", phase, round), 200+rng.Intn(1200)))
+				if err != nil && !errors.Is(err, ErrSaturated) {
+					t.Fatalf("%s: enqueue: %v", step, err)
+				}
+				if err == nil {
+					model[priority] = append(model[priority], coord{position.Epoch, position.Sequence})
+					highest[priority] = max(highest[priority], position.Sequence)
+				}
+			} else {
+				priority := lanes[rng.Intn(len(lanes))]
+				epoch := epochs[rng.Intn(len(epochs))]
+				through := uint64(1 + rng.Intn(int(highest[priority])+2))
+				if rng.Intn(4) != 0 {
+					// Mostly a short ACK near the oldest queued record of the epoch,
+					// which may also be duplicate or regressive.
+					for _, c := range model[priority] {
+						if c.epoch == epoch {
+							through = uint64(max(1, int(c.seq)+rng.Intn(12)-4))
+							break
+						}
+					}
+				}
+				result, err := s.Ack(ctx, ports.SpoolACK{Priority: priority, Epoch: epoch, Through: through})
+				if err != nil {
+					if !errors.Is(err, ErrACKAhead) && !errors.Is(err, ErrStaleACK) {
+						t.Fatalf("%s: ack: %v", step, err)
+					}
+				} else {
+					removed := 0
+					kept := model[priority][:0]
+					for _, c := range model[priority] {
+						if c.epoch == epoch && c.seq <= through {
+							removed++
+							continue
+						}
+						kept = append(kept, c)
+					}
+					model[priority] = kept
+					if result.RemovedRecords != removed {
+						t.Fatalf("%s: ack %s %d:%d removed %d, filter removes %d", step, priority, epoch, through, result.RemovedRecords, removed)
+					}
+					acks++
+				}
+			}
+			check(s, step, before)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acks < 100 || totalEvicted == 0 {
+		t.Fatalf("fixture exercised %d committed ACKs and %d evictions, want both", acks, totalEvicted)
 	}
 }
