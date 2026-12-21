@@ -150,10 +150,11 @@ func thirdPartyBanner(lines []string) bool {
 }
 
 // requestSinkRules are the rules whose evidence is "request data reaches a sink" but whose sink pattern
-// alone (a file open, a formatted write) is everyday code. They run only in files that handle requests.
+// alone (a file open, a formatted write, a shell-quoted command operand) is everyday code. They run only in files that handle requests.
 var requestSinkRules = map[string]bool{
-	"reflected-response-write":   true,
-	"path-traversal-file-access": true,
+	"reflected-response-write":       true,
+	"path-traversal-file-access":     true,
+	"python-quoted-option-injection": true,
 }
 
 // requestContextRe marks a file as request-handling: an HTTP framework import or type, a request
