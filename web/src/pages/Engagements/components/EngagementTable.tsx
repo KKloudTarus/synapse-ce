@@ -18,6 +18,14 @@ import { ScanStatusPill, scanStateOf } from '../../../components/synapse/ScanSta
 import type { Engagement } from '../../../lib/types'
 import type { SortField, SortDirection } from '../types'
 
+const columns = [
+  { field: 'name', label: 'Name', className: 'rounded-tl-xl' },
+  { field: 'repository', label: 'In Scope', className: 'w-1/5' },
+  { field: 'status', label: 'Status', className: 'w-32' },
+  { field: 'findings', label: 'Findings', className: 'w-[22%]' },
+  { field: 'lastScanDate', label: 'Last Scan', className: 'w-40' },
+] as const
+
 export interface EngagementTableProps {
   engagements: Engagement[]
   assetNames: Record<string, string>
@@ -81,96 +89,58 @@ export const EngagementTable: FC<EngagementTableProps> = ({
   const startIndex = (page - 1) * pageSize + 1
   const endIndex = Math.min(totalItems, page * pageSize)
 
-  const renderSortIcon = (field: SortField) => {
-    if (sortField !== field) {
-      return null
-    }
-    return sortDirection === 'asc' ? (
-      <ChevronUp className="size-3.5 text-primary" />
-    ) : (
-      <ChevronDown className="size-3.5 text-primary" />
-    )
-  }
+  const SortIcon = sortDirection === 'asc' ? ChevronUp : ChevronDown
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs">
-      {/* Table Container */}
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[1120px] table-fixed border-collapse text-left text-sm" role="table" aria-rowcount={totalItems + 1}>
-          <thead>
+    <div className="rounded-xl border border-secondary bg-primary shadow-xs">
+      <div className="@container">
+        <div className="flex items-center gap-2 rounded-t-xl border-b border-secondary bg-secondary px-4 py-2 @5xl:hidden">
+          <label className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-secondary">
+            Sort
+            <select
+              aria-label="Sort engagements by"
+              value={sortField}
+              onChange={(event) => onSort(event.target.value as SortField)}
+              className="h-10 min-w-0 flex-1 rounded-lg border border-secondary bg-primary px-2 text-sm text-primary focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              {columns.map(({ field, label }) => <option key={field} value={field}>{label}</option>)}
+            </select>
+          </label>
+          <button
+            type="button"
+            aria-label={sortDirection === 'asc' ? 'Sort descending' : 'Sort ascending'}
+            onClick={() => onSort(sortField)}
+            className="inline-flex size-10 items-center justify-center rounded-lg border border-secondary bg-primary text-secondary hover:text-primary focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <SortIcon className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+        <table className="block w-full table-fixed border-collapse text-left text-sm @5xl:table" role="table" aria-rowcount={totalItems + 1}>
+          <thead className="hidden @5xl:table-header-group">
             <tr className="border-b border-secondary bg-secondary text-xs font-semibold text-tertiary">
-              {/* Column 1: Name */}
-              <th scope="col" className="w-[280px] px-5 py-3">
-                <button
-                  type="button"
-                  onClick={() => onSort('name')}
-                  className="flex items-center gap-1.5 font-semibold text-secondary hover:text-primary focus:outline-none"
-                >
-                  Name
-                  {renderSortIcon('name')}
-                </button>
-              </th>
-
-              {/* Column 2: In Scope */}
-              <th scope="col" className="w-[220px] px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => onSort('repository')}
-                  className="flex items-center gap-1.5 font-semibold text-secondary hover:text-primary focus:outline-none"
-                >
-                  In Scope
-                  {renderSortIcon('repository')}
-                </button>
-              </th>
-
-              {/* Column 3: Status */}
-              <th scope="col" className="w-[110px] px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => onSort('status')}
-                  className="flex items-center gap-1.5 font-semibold text-secondary hover:text-primary focus:outline-none"
-                >
-                  Status
-                  {renderSortIcon('status')}
-                </button>
-              </th>
-
-              {/* Column 4: Findings */}
-              <th scope="col" className="w-[220px] px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => onSort('findings')}
-                  className="flex items-center gap-1.5 font-semibold text-secondary hover:text-primary focus:outline-none"
-                >
-                  Findings
-                  {renderSortIcon('findings')}
-                </button>
-              </th>
-
-              {/* Column 5: Last Scan */}
-              <th scope="col" className="w-[150px] px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => onSort('lastScanDate')}
-                  className="flex items-center gap-1.5 font-semibold text-secondary hover:text-primary focus:outline-none"
-                >
-                  Last Scan
-                  {renderSortIcon('lastScanDate')}
-                </button>
-              </th>
-
-              {/* Column 6: Actions */}
-              <th scope="col" className="w-[60px] px-4 py-3 text-right">
+              {columns.map(({ field, label, className }) => (
+                <th key={field} scope="col" className={className}
+                  aria-sort={sortField !== field ? undefined : sortDirection === 'asc' ? 'ascending' : 'descending'}>
+                  <button
+                    type="button"
+                    onClick={() => onSort(field)}
+                    className="flex min-h-11 w-full items-center gap-1.5 px-4 font-semibold text-secondary hover:text-primary focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    {label}
+                    {sortField === field && <SortIcon className="size-3.5 text-primary" aria-hidden="true" />}
+                  </button>
+                </th>
+              ))}
+              <th scope="col" className="w-16 rounded-tr-xl">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
-
-          <tbody className="divide-y divide-secondary">
+          <tbody className="block divide-y divide-secondary @5xl:table-row-group">
             {loading ? (
               // Loading skeleton rows
               Array.from({ length: 6 }).map((_, idx) => (
-                <tr key={`skeleton-${idx}`} className="animate-pulse">
+                <tr key={`skeleton-${idx}`} className="block animate-pulse @5xl:table-row @max-5xl:[&>td:not(:first-child)]:hidden">
                   <td className="px-5 py-4">
                     <div className="h-4 w-36 rounded bg-secondary" />
                     <div className="mt-1.5 h-3 w-24 rounded bg-secondary/60" />
@@ -193,8 +163,8 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                 </tr>
               ))
             ) : engagements.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-5 py-12 text-center">
+              <tr className="block @5xl:table-row">
+                <td colSpan={6} className="block px-5 py-10 text-center @5xl:table-cell">
                   <div className="mx-auto flex max-w-sm flex-col items-center">
                     <div className="flex size-10 items-center justify-center rounded-full bg-secondary text-quaternary">
                       <Target01 className="size-5" />
@@ -224,19 +194,19 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                   <tr
                     key={engagement.id}
                     onClick={() => navigate(`/engagements/${engagement.id}`)}
-                    className="group cursor-pointer transition-colors hover:bg-secondary"
+                    className="group grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 p-4 transition-colors hover:bg-secondary @5xl:table-row"
                   >
                     {/* Column 1: Name + ID */}
-                    <td className="px-5 py-3.5">
+                    <td className="min-w-0 @5xl:px-4 @5xl:py-3.5">
                       <div className="min-w-0">
                         <Link
                           to={`/engagements/${engagement.id}`}
                           onClick={(e) => e.stopPropagation()}
-                          className="font-semibold text-primary transition-colors group-hover:text-brand-secondary"
+                          className="font-semibold text-primary wrap-anywhere transition-colors group-hover:text-brand-secondary focus-visible:ring-2 focus-visible:ring-brand"
                         >
                           {engagement.name || 'Untitled'}
                         </Link>
-                        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-tertiary">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 font-mono text-xs text-tertiary">
                           <span className="truncate" title={engagement.id}>
                             {engagement.id.slice(0, 16)}
                             {engagement.id.length > 16 ? '…' : ''}
@@ -246,7 +216,7 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                             onClick={(e) => copyToClipboard(engagement.id, e)}
                             title="Copy ID"
                             aria-label={`Copy ID ${engagement.id}`}
-                            className="rounded p-0.5 text-quaternary hover:text-primary focus:outline-none"
+                            className="inline-flex size-8 items-center justify-center rounded text-tertiary hover:text-primary focus-visible:ring-2 focus-visible:ring-brand"
                           >
                             {copiedId === engagement.id ? (
                               <Check className="size-3 text-utility-green-600 dark:text-utility-green-400" />
@@ -255,31 +225,33 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                             )}
                           </button>
                           {engagement.client && (
-                            <span className="text-quaternary">· {engagement.client}</span>
+                            <span className="wrap-anywhere">{engagement.client}</span>
                           )}
                         </div>
                       </div>
                     </td>
 
                     {/* Column 2: Repository / Scope */}
-                    <td className="px-4 py-3.5">
-                      <div className="truncate font-mono text-xs text-secondary" title={targetRepo}>
+                    <td className="min-w-0 @5xl:px-4 @5xl:py-3.5">
+                      <span className="sr-only @5xl:hidden">In scope</span>
+                      <div className="font-mono text-xs text-secondary wrap-anywhere @5xl:truncate" title={targetRepo}>
                         {targetRepo}
                       </div>
                       {engagement.businessAssetId && assetNames[engagement.businessAssetId] && (
-                        <div className="truncate text-[11px] text-tertiary">
+                        <div className="text-[11px] text-tertiary wrap-anywhere @5xl:truncate">
                           Asset: {assetNames[engagement.businessAssetId]}
                         </div>
                       )}
                     </td>
 
                     {/* Column 3: Status */}
-                    <td className="px-4 py-3.5">
+                    <td className="col-start-2 row-start-2 justify-self-end @5xl:px-4 @5xl:py-3.5">
                       <StatusPill status={engagement.status} />
                     </td>
 
                     {/* Column 4: Findings breakdown */}
-                    <td className="px-4 py-3.5">
+                    <td className="col-span-full flex items-baseline gap-2 @5xl:table-cell @5xl:px-4 @5xl:py-3.5">
+                      <span className="text-xs font-medium text-tertiary @5xl:hidden">Findings</span>
                       {findingsCount === null ? (
                         // The list endpoint does not carry counts. Rendering 0
                         // here read as "no findings" on engagements with
@@ -309,7 +281,8 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                     </td>
 
                     {/* Column 5: Last Scan carries the scan's state and time, never the creation time. */}
-                    <td className="px-4 py-3.5">
+                    <td className="col-span-full flex items-center gap-2 @5xl:table-cell @5xl:px-4 @5xl:py-3.5">
+                      <span className="shrink-0 text-xs font-medium text-tertiary @5xl:hidden">Last scan</span>
                       {engagement.lastScanDate ? (
                         <div className="flex flex-wrap items-center gap-1.5" title={engagement.lastScanDate}>
                           <ScanStatusPill state={scanStateOf(engagement.lastScanStatus ?? 'succeeded')} />
@@ -328,7 +301,7 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                     </td>
 
                     {/* Column 6: Actions menu */}
-                    <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    <td className="col-start-2 row-start-1 text-right @5xl:px-4 @5xl:py-3.5" onClick={(e) => e.stopPropagation()}>
                       <EngagementRowActions
                         engagement={engagement}
                         onStatusChange={onStatusChange}
@@ -344,15 +317,15 @@ export const EngagementTable: FC<EngagementTableProps> = ({
       </div>
 
       {/* Pagination Footer */}
-      <footer className="flex flex-col gap-3 border-t border-secondary px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3 text-xs text-tertiary">
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-secondary px-4 py-3.5">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-tertiary">
           <span>
             Showing <strong className="font-semibold text-secondary">{totalItems === 0 ? 0 : startIndex}</strong>–
             <strong className="font-semibold text-secondary">{endIndex}</strong> of{' '}
             <strong className="font-semibold text-secondary">{totalItems}</strong> engagements
           </span>
 
-          <div className="flex items-center gap-1.5 pl-3 border-l border-secondary">
+          <div className="flex items-center gap-1.5">
             <label htmlFor="page-size-select" className="text-xs text-tertiary">
               Rows:
             </label>
@@ -361,7 +334,7 @@ export const EngagementTable: FC<EngagementTableProps> = ({
               value={pageSize}
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
               aria-label="Rows per page"
-              className="rounded border border-secondary bg-primary px-2 py-0.5 text-xs font-medium text-secondary shadow-xs outline-none focus:border-brand"
+              className="h-9 rounded border border-secondary bg-primary px-2 text-xs font-medium text-secondary shadow-xs outline-none focus:border-brand"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>

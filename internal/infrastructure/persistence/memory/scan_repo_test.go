@@ -140,3 +140,70 @@ func inventoryDoc(target, version string, createdAt time.Time) *sbom.SBOM {
 func authoritativeSnapshot(admission sbom.InventoryAdmission) ports.ScanSnapshot {
 	return ports.ScanSnapshot{InventoryAdmission: admission, InventoryCompleteness: sbom.InventoryComplete, InventoryAuthoritative: true, InventoryAuthorityReason: "test_complete"}
 }
+
+func TestInventoryAdmissionIsolationAcrossRollback(t *testing.T) {
+	for _, scenario := range []string{"rollback", "independent commit", "independent rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := shared.WithTenant(t.Context(), "tenant-a")
+			tx := NewTenantTransactionRunner()
+			inventory := NewComponentInventoryStore()
+			repo := NewScanRepository(inventory)
+			now, scope := time.Unix(100, 0).UTC(), sbom.InventoryScope("catalog")
+			admit := func(c context.Context, id shared.ID, want int64) sbom.InventoryAdmission {
+				t.Helper()
+				a, err := repo.AdmitInventory(c, id, scope, now)
+				if err != nil || a.Generation != want {
+					t.Fatalf("admission for %s = %d, want %d, err=%v", id, a.Generation, want, err)
+				}
+				return a
+			}
+			first := admit(ctx, "eng", 1)
+			other := shared.WithTenant(t.Context(), "tenant-b")
+			abort := errors.New("rollback")
+			err := tx.Run(ctx, "tenant-a", func(pending context.Context) error {
+				admit(pending, "eng", 2)
+				admit(pending, "eng", 3)
+				// A pending generation cannot displace a committed one.
+				saved, err := repo.SaveScan(ctx, "eng", inventoryDoc("catalog", "1.0", now), nil, authoritativeSnapshot(first))
+				if err != nil || !saved.Publication.Current {
+					t.Fatalf("pending admission displaced current inventory: %+v, %v", saved, err)
+				}
+				admit(other, "eng", 1)
+				admit(ctx, "other", 1)
+				switch scenario {
+				case "independent commit":
+					done := make(chan sbom.InventoryAdmission, 1)
+					go func() {
+						a, err := repo.AdmitInventory(ctx, "eng", scope, now)
+						if err != nil {
+							t.Error(err)
+						}
+						done <- a
+					}()
+					if independent := <-done; independent.Generation != 4 {
+						t.Fatalf("independent admission = %+v", independent)
+					}
+				case "independent rollback":
+					err := tx.RunIndependent(pending, "tenant-a", func(inner context.Context) error {
+						admit(inner, "eng", 4)
+						return abort
+					})
+					if !errors.Is(err, abort) {
+						t.Fatal(err)
+					}
+				}
+				return abort
+			})
+			if !errors.Is(err, abort) {
+				t.Fatal(err)
+			}
+			want := int64(2)
+			if scenario == "independent commit" {
+				want = 5
+			}
+			admit(ctx, "eng", want)
+			admit(other, "eng", 2)
+			admit(ctx, "other", 2)
+		})
+	}
+}

@@ -4,8 +4,9 @@ import { Button, Card, ErrorState, Field, Pill, Spinner } from '../../components
 import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
 import type { OwnershipAction, OwnershipCapability, OwnershipDecision, OwnershipTeam } from '../../lib/api/ownership'
+import { canTriage } from '../../lib/roles'
 import type { CurrentUser } from '../../lib/types'
-import { canTriage, Choice, ownershipError, ResolutionEvidence, TeamChoice, useOwnershipRequestKey, useOwnershipTeams } from './shared'
+import { Choice, ownershipError, ResolutionEvidence, TeamChoice, useOwnershipRequestKey, useOwnershipTeams } from './shared'
 import { UserPicker } from './UserPicker'
 
 export function OwnershipPanel({ engagement, finding, capability, user, teams, readOnly = false, onChanged }: { engagement: string; finding: string; capability: OwnershipCapability; user: CurrentUser; teams: OwnershipTeam[]; readOnly?: boolean; onChanged?: () => void }) {
@@ -20,7 +21,7 @@ export function OwnershipPanel({ engagement, finding, capability, user, teams, r
   const [showHistory, setShowHistory] = useState(false)
   const [historyRevision, setHistoryRevision] = useState(0)
   const requestKey = useOwnershipRequestKey()
-  const writable = canTriage(user) && !readOnly
+  const writable = canTriage(user.role) && !readOnly
   async function apply() {
     if (!current.data) return
     const input = {

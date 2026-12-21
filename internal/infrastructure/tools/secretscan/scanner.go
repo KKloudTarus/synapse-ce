@@ -698,6 +698,9 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 					Title: r.title + " (" + enc + "-encoded)", Severity: r.severity,
 					Match:    redactMatch(secret),
 					Verified: verdict(vf, r.id, secret),
+					// The fingerprint is taken over the DECODED credential, so an encoded copy and a plain
+					// copy of one value share an identity, and history sightings of it collapse to one leak.
+					Fingerprint: secretFingerprint(secret),
 				})
 			}
 		}

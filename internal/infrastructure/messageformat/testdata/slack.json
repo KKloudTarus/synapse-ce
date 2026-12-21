@@ -11,6 +11,16 @@
     {
       "elements": [
         {
+          "emoji": false,
+          "text": "Synapse",
+          "type": "plain_text"
+        }
+      ],
+      "type": "context"
+    },
+    {
+      "elements": [
+        {
           "elements": [
             {
               "style": {
@@ -57,7 +67,7 @@
               "type": "text"
             },
             {
-              "text": "\n",
+              "text": "\n\n",
               "type": "text"
             }
           ],
@@ -93,17 +103,24 @@
             {
               "text": "Reported by Synapse.",
               "type": "text"
-            },
-            {
-              "text": "\n",
-              "type": "text"
             }
           ],
           "type": "rich_text_section"
-        },
+        }
+      ],
+      "type": "rich_text"
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "elements": [
         {
           "elements": [
             {
+              "style": {
+                "bold": true
+              },
               "text": "Open finding",
               "type": "link",
               "url": "https://synapse.example.com/engagements/e1/findings/f1"
@@ -115,7 +132,9 @@
       "type": "rich_text"
     }
   ],
-  "text": "Critical finding in payments-api",
+  "mrkdwn": false,
+  "parse": "none",
+  "text": "Critical finding in payments-api\nSynapse\n\nSQL injection in /login on prod_eu\nRule CWE-89, severity critical\n\n- Host: api.example.com\n- Owner: team \u0026lt;platform\u0026gt; \u0026amp; ops\n\nReported by Synapse.\n\nOpen finding: https://synapse.example.com/engagements/e1/findings/f1",
   "unfurl_links": false,
   "unfurl_media": false
 }

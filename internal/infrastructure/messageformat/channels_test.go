@@ -80,6 +80,39 @@ func literalBody(value string) (ports.RenderedMessage, string) {
 	return ports.RenderedMessage{Fields: map[string]string{"body": "Value: " + msgtemplate.EscapeMarkdown(clean)}}, "Value: " + clean
 }
 
+func TestSlackFallbackIncludesBodyAndOnlyCheckedActions(t *testing.T) {
+	m := ports.RenderedMessage{Fields: map[string]string{
+		"body": "**Review** " + msgtemplate.EscapeMarkdown("payments-api <!channel> @here https://evil.example www.evil.example") + "\n\n- Owner: QA",
+	}}
+	out, err := (Slack{}).Format(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, _ := slackTextsOf(t, out.Body)
+	if !strings.Contains(string(out.Body), `"parse":"none"`) || !strings.Contains(string(out.Body), `"mrkdwn":false`) {
+		t.Fatal("fallback allows Slack to format event text or auto-link bare domains")
+	}
+	if !strings.Contains(text, "Review payments-api &lt;!channel&gt;") || !strings.Contains(text, "- Owner: QA") {
+		t.Fatalf("body-only fallback = %q", text)
+	}
+	for _, raw := range []string{"<!channel>", "@here", "https://evil.example", "www.evil.example"} {
+		if strings.Contains(text, raw) {
+			t.Errorf("fallback contains active syntax %q: %q", raw, text)
+		}
+	}
+	m.Fields["title"] = "Review"
+	m.Fields["body"] = strings.Repeat("é & ", 12000)
+	m.Links = []ports.RenderedLink{{Label: "Open finding", URL: "https://console.example/finding"}}
+	out, err = (SlackBot{}).Format(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, _ = slackTextsOf(t, out.Body)
+	if utf8.RuneCountInString(text) > slackFallbackRunes || !strings.Contains(text, "é &amp;") || !strings.HasSuffix(text, "Open finding: https://console.example/finding") {
+		t.Errorf("long fallback lost its body or checked action, length %d", utf8.RuneCountInString(text))
+	}
+}
+
 func TestTelegramInjectionValuesStayLiteral(t *testing.T) {
 	for _, value := range injectionValues {
 		message, want := literalBody(value)
@@ -92,10 +125,11 @@ func TestTelegramInjectionValuesStayLiteral(t *testing.T) {
 			ParseMode string `json:"parse_mode"`
 		}
 		_ = json.Unmarshal(out.Body, &payload)
-		if payload.ParseMode != "MarkdownV2" || payload.Text != escapeTelegram(want) {
+		text, ok := strings.CutPrefix(payload.Text, "_Synapse_\n\n")
+		if !ok || payload.ParseMode != "MarkdownV2" || text != escapeTelegram(want) {
 			t.Errorf("%q: text %q", value, payload.Text)
 		}
-		assertEscaped(t, "telegram "+value, payload.Text, telegramSpecial)
+		assertEscaped(t, "telegram "+value, text, telegramSpecial)
 	}
 }
 
@@ -107,19 +141,23 @@ func TestDiscordInjectionValuesStayLiteral(t *testing.T) {
 			t.Fatal(err)
 		}
 		var payload struct {
-			Embeds          []map[string]string `json:"embeds"`
+			Embeds []struct {
+				Description string `json:"description"`
+			} `json:"embeds"`
 			AllowedMentions struct {
 				Parse []string `json:"parse"`
 			} `json:"allowed_mentions"`
 		}
-		_ = json.Unmarshal(out.Body, &payload)
-		if len(payload.Embeds) != 1 || payload.Embeds[0]["description"] != escapeDiscord(want) {
+		if err := json.Unmarshal(out.Body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Embeds) != 1 || payload.Embeds[0].Description != escapeDiscord(want) {
 			t.Errorf("%q: embeds %+v", value, payload.Embeds)
 		}
 		if payload.AllowedMentions.Parse == nil || len(payload.AllowedMentions.Parse) != 0 || !strings.Contains(string(out.Body), `"parse":[]`) {
 			t.Errorf("%q: allowed_mentions does not suppress every mention: %s", value, out.Body)
 		}
-		assertEscaped(t, "discord "+value, payload.Embeds[0]["description"], asciiPunctuation)
+		assertEscaped(t, "discord "+value, payload.Embeds[0].Description, asciiPunctuation)
 	}
 }
 
@@ -187,10 +225,10 @@ func TestTeamsInjectionValuesStayLiteral(t *testing.T) {
 		}
 		_ = json.Unmarshal(out.Body, &payload)
 		body := payload.Attachments[0].Content.Body
-		if len(body) != 1 || body[0].Type != "RichTextBlock" || len(body[0].Inlines) != 1 {
+		if len(body) != 2 || body[0].Type != "Container" || body[1].Type != "RichTextBlock" || len(body[1].Inlines) != 1 {
 			t.Fatalf("%q: card body %+v", value, body)
 		}
-		run := body[0].Inlines[0]
+		run := body[1].Inlines[0]
 		if run["type"] != "TextRun" || run["text"] != want || len(run) != 2 {
 			t.Errorf("%q: run %+v", value, run)
 		}
@@ -288,7 +326,7 @@ func TestTelegramSeparatesAdjacentItalics(t *testing.T) {
 		Text string `json:"text"`
 	}
 	_ = json.Unmarshal(out.Body, &payload)
-	if payload.Text != "_a_**_b_ *bold _nested_ bold*" {
+	if payload.Text != "_Synapse_\n\n_a_**_b_ *bold _nested_ bold*" {
 		t.Fatalf("text %q", payload.Text)
 	}
 }
@@ -314,16 +352,21 @@ func TestLimitsHoldForPunctuationHeavyContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var discord struct {
-		Embeds []map[string]string `json:"embeds"`
+		Embeds []struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		} `json:"embeds"`
 	}
-	_ = json.Unmarshal(out.Body, &discord)
-	if n := utf8.RuneCountInString(discord.Embeds[0]["description"]); n > discordDescriptionRunes {
+	if err := json.Unmarshal(out.Body, &discord); err != nil {
+		t.Fatal(err)
+	}
+	if n := utf8.RuneCountInString(discord.Embeds[0].Description); n > discordDescriptionRunes {
 		t.Errorf("discord description has %d runes", n)
 	}
-	if n := utf8.RuneCountInString(discord.Embeds[0]["title"]); n > discordTitleRunes {
+	if n := utf8.RuneCountInString(discord.Embeds[0].Title); n > discordTitleRunes {
 		t.Errorf("discord title has %d runes", n)
 	}
-	if !strings.Contains(discord.Embeds[0]["description"], "(https://synapse.example.com/f)") {
+	if !strings.Contains(discord.Embeds[0].Description, "(https://synapse.example.com/f)") {
 		t.Error("discord dropped the link to fit")
 	}
 
@@ -343,14 +386,17 @@ func TestLimitsHoldForPunctuationHeavyContent(t *testing.T) {
 	}
 }
 
-// visibleTelegram approximates the parsed length: it drops escaping backslashes, the bold markers
-// of the title and the "(url)" part of links.
+// visibleTelegram counts the punctuation-heavy fixture without heading markup or link syntax.
 func visibleTelegram(text string) int {
-	if title, rest, ok := strings.Cut(text, "\n\n"); ok && strings.HasPrefix(title, "*") && strings.HasSuffix(title, "*") {
-		text = title[1:len(title)-1] + "\n\n" + rest
-	}
+	title, text, _ := strings.Cut(text, "\n")
+	context, text, _ := strings.Cut(text, "\n\n")
+	text = strings.Trim(title, "*") + "\n" + strings.Trim(context, "_") + "\n\n" + text
 	var b strings.Builder
+	link := strings.LastIndex(text, "[")
 	for i := 0; i < len(text); i++ {
+		if i == link {
+			continue
+		}
 		if text[i] == '\\' && i+1 < len(text) {
 			i++
 		}

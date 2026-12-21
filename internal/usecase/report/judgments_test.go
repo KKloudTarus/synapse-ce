@@ -39,7 +39,7 @@ func acceptedCorrelation(subjectID shared.ID, reporters, missing []string) judgm
 // TestReportProjectsAcceptedJudgments proves ACCEPTED risk-narrative + correlation judgments surface in
 // the scan section as closed tokens (drivers/priority, reporter/missing lists) — no model prose.
 func TestReportProjectsAcceptedJudgments(t *testing.T) {
-	svc, cap := newService(ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1}, sampleFindings())
+	svc, cap := newService(ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1, EvidenceIntact: true}, sampleFindings())
 	svc.SetJudgments(fakeJudgments{list: []judgment.Judgment{
 		acceptedNarrative("manual:1", []string{"kev", "epss-high"}, 4),
 		acceptedCorrelation("pkg:npm/left-pad@1.0.0", []string{"osv", "grype"}, []string{"owned"}),
@@ -66,7 +66,7 @@ func TestReportProjectsAcceptedJudgments(t *testing.T) {
 // TestReportJudgmentSectionAppearsWithoutScan proves the projection alone (no SBOM scan) still emits the
 // section, so accepted AI judgments are never silently dropped from a non-scan engagement.
 func TestReportJudgmentSectionAppearsWithoutScan(t *testing.T) {
-	svc, cap := newService(ports.ReportInsight{}, sampleFindings()) // HasScan == false
+	svc, cap := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings()) // HasScan == false
 	svc.SetJudgments(fakeJudgments{list: []judgment.Judgment{
 		acceptedNarrative("manual:1", []string{"kev"}, 3),
 	}})

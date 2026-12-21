@@ -12,7 +12,7 @@ def r(**k):
 
 
 RULES = [
-    r(id="js-helmet-csp-disabled", type="hotspot", qual="sec", sev="medium", cwe="CWE-1021", owasp="A05:2021",
+    r(id="js-helmet-csp-disabled", type="hotspot", qual="sec", sev="medium", cwe="CWE-1021", owasp="A04:2021",
       title="Helmet CSP disabled", desc="contentSecurityPolicy: false turns off the Content-Security-Policy header.",
       rationale="Disabling CSP removes a key XSS/clickjacking mitigation.",
       remediation="Configure a Content Security Policy instead of disabling it.",

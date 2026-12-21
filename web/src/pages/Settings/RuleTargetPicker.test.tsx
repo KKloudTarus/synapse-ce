@@ -38,7 +38,7 @@ describe('RuleTargetPicker', () => {
       first.resolve({ items: [{ id: 'pay', label: 'Payments' }] })
     })
     expect(screen.queryByRole('option', { name: /Payments/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Ops \(ops\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Ops' })).toBeInTheDocument()
   })
 
   it('appends the next page and distinguishes duplicate names by id', async () => {
@@ -63,7 +63,7 @@ describe('RuleTargetPicker', () => {
     })
     expect(screen.getByRole('option', { name: 'Alex (alex-2)' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Alex (alex-1)' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Alex (alex-2)' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Alex (alex-2)' }))
     expect(onChange).toHaveBeenCalledWith(['alex-2'])
   })
 
@@ -80,11 +80,15 @@ describe('RuleTargetPicker', () => {
       await vi.advanceTimersByTimeAsync(200)
     })
     const list = screen.getByRole('listbox', { name: 'Engagements results' })
-    list.focus()
+    const input = screen.getByRole('searchbox', { name: 'Engagements' })
+    input.focus()
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByRole('option', { name: 'Alpha' })).toHaveFocus()
     fireEvent.keyDown(list, { key: 'ArrowDown' })
-    expect(screen.getByRole('option', { name: 'Alpha (a)' }).querySelector('button')).toHaveFocus()
-    fireEvent.keyDown(list, { key: 'ArrowDown' })
-    expect(screen.getByRole('option', { name: 'Beta (b)' }).querySelector('button')).toHaveFocus()
+    expect(screen.getByRole('option', { name: 'Beta' })).toHaveFocus()
+    fireEvent.keyDown(list, { key: 'Escape' })
+    expect(input).toHaveFocus()
   })
 
   it('keeps a saved id that the directory no longer returns and warns when it is archived', async () => {
@@ -102,6 +106,14 @@ describe('RuleTargetPicker', () => {
     expect(screen.getAllByText('Not in the current directory')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Remove ghost' }))
     expect(onChange).toHaveBeenCalledWith(['old'])
+  })
+
+  it('retries a failed directory search without dropping selected names', async () => {
+    const search = vi.fn().mockRejectedValueOnce(new Error('Directory offline')).mockResolvedValue({ items: [{ id: 'kept', label: 'Taylor' }] })
+    render(<RuleTargetPicker label="Teams" selected={['kept']} onChange={vi.fn()} search={search} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry search' }))
+    expect(await screen.findByText('Taylor')).toHaveAttribute('title', 'kept')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('reports a denied search without clearing the current selection', async () => {

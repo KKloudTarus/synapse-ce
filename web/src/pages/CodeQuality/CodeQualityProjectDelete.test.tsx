@@ -30,14 +30,19 @@ const project = {
   latestAnalysis: null,
 }
 
-function renderPage() {
-  return render(
+async function openActions() {
+  render(
     <MemoryRouter initialEntries={['/code-quality/projects/demo']}>
       <Routes>
         <Route path="/code-quality/projects/:key" element={<CodeQualityProject />} />
       </Routes>
     </MemoryRouter>,
   )
+  const actions = await screen.findByRole('button', { name: 'More actions' })
+  expect(actions).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('button', { name: /delete/i })).not.toBeInTheDocument()
+  await userEvent.click(actions)
+  return actions
 }
 
 describe('project deletion', () => {
@@ -51,7 +56,7 @@ describe('project deletion', () => {
   })
 
   it('asks for confirmation before deleting and then returns to the list', async () => {
-    renderPage()
+    await openActions()
     const trigger = await screen.findByRole('button', { name: /delete/i })
 
     await userEvent.click(trigger)
@@ -65,16 +70,30 @@ describe('project deletion', () => {
   })
 
   it('cancelling leaves the project alone', async () => {
-    renderPage()
+    await openActions()
     await userEvent.click(await screen.findByRole('button', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /cancel/i }))
     expect(api.deleteProject).not.toHaveBeenCalled()
     expect(screen.queryByText(/and its analyses\?/i)).not.toBeInTheDocument()
   })
 
+  it('keeps an attached report visible and cancels pending deletion when actions close', async () => {
+    const actions = await openActions()
+    const report = new File(['coverage'], 'coverage.xml', { type: 'application/xml' })
+    await userEvent.upload(screen.getByLabelText('Coverage report (optional)'), report)
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.click(actions)
+    expect(screen.getByText('Coverage attached')).toBeVisible()
+    await userEvent.click(actions)
+    expect(screen.getByText(report.name)).toBeVisible()
+    expect(screen.queryByText(/and its analyses\?/i)).not.toBeInTheDocument()
+    expect(api.deleteProject).not.toHaveBeenCalled()
+  })
+
   it('surfaces a refused delete instead of navigating away', async () => {
     api.deleteProject.mockRejectedValue(new Error('project has running analyses'))
-    renderPage()
+    await openActions()
     await userEvent.click(await screen.findByRole('button', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
     expect(await screen.findByText(/project has running analyses/i)).toBeInTheDocument()
@@ -98,7 +117,7 @@ describe('project deletion blocked by sealed evidence', () => {
 
   it('disables Delete and says why, without asking the server', async () => {
     api.getProject.mockResolvedValue({ ...project, deletionBlocked: reason })
-    renderPage()
+    await openActions()
     const button = await screen.findByRole('button', { name: /delete/i })
     expect(button).toBeDisabled()
     // title is unreliable on a disabled control, so the reason is also the accessible name.
@@ -108,13 +127,13 @@ describe('project deletion blocked by sealed evidence', () => {
 
   it('leaves Delete alone when nothing blocks it', async () => {
     api.getProject.mockResolvedValue({ ...project, deletionBlocked: '' })
-    renderPage()
+    await openActions()
     expect(await screen.findByRole('button', { name: /delete/i })).toBeEnabled()
   })
 
   it('leaves Delete alone when an older server sends no signal', async () => {
     api.getProject.mockResolvedValue(project)
-    renderPage()
+    await openActions()
     expect(await screen.findByRole('button', { name: /delete/i })).toBeEnabled()
   })
 })

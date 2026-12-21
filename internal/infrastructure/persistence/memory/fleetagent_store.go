@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -14,13 +15,19 @@ import (
 // FleetAgentStore is an in-memory ports.FleetAgentStore for dev and tests.
 type FleetAgentStore struct {
 	mu     sync.Mutex
+	audit  ports.AuditLogger
 	agents map[string]*fleetagent.Agent      // key: tenant|id
 	tokens map[string]*fleetagent.EnrolToken // key: tenant|hash
 }
 
-// NewFleetAgentStore returns an empty in-memory fleet agent store.
+// NewFleetAgentStore returns an empty store with certificate replacement disabled.
 func NewFleetAgentStore() *FleetAgentStore {
-	return &FleetAgentStore{agents: map[string]*fleetagent.Agent{}, tokens: map[string]*fleetagent.EnrolToken{}}
+	return NewFleetAgentStoreWithAudit(nil)
+}
+
+// NewFleetAgentStoreWithAudit records certificate replacements before publishing them.
+func NewFleetAgentStoreWithAudit(audit ports.AuditLogger) *FleetAgentStore {
+	return &FleetAgentStore{audit: audit, agents: map[string]*fleetagent.Agent{}, tokens: map[string]*fleetagent.EnrolToken{}}
 }
 
 var _ ports.FleetAgentStore = (*FleetAgentStore)(nil)
@@ -99,15 +106,32 @@ func (s *FleetAgentStore) Heartbeat(_ context.Context, tenantID, id shared.ID, p
 	return nil
 }
 
-func (s *FleetAgentStore) SetFingerprint(_ context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error {
+func (s *FleetAgentStore) ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry ports.AuditEntry) error {
+	if tenantID.IsZero() || id.IsZero() || previous == "" || replacement == "" || previous == replacement {
+		return shared.ErrValidation
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a, ok := s.agents[agentKey(tenantID, id)]
-	if !ok {
+	if !ok || a.TenantID != tenantID || a.ID != id {
 		return shared.ErrNotFound
 	}
-	a.Fingerprint = fingerprint
-	a.Audit.UpdatedAt = now
+	if a.Fingerprint != previous || (a.State != fleetagent.StateActive && a.State != fleetagent.StateStale) {
+		return shared.ErrConflict
+	}
+	if s.audit == nil {
+		return fmt.Errorf("%w: certificate renewal requires an audit logger", shared.ErrValidation)
+	}
+	if err := s.audit.Record(shared.WithTenant(ctx, tenantID), entry); err != nil {
+		return fmt.Errorf("audit certificate renewal: %w", err)
+	}
+	a.AttestCertificate(replacement)
+	if now.After(a.Audit.UpdatedAt) {
+		a.Audit.UpdatedAt = now
+	}
 	return nil
 }
 
