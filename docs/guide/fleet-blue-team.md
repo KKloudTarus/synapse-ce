@@ -570,6 +570,30 @@ append-only `endpoint_timeline` projection instead. The
 verified layout and sweep semantics. Its [paired measurements](repository/telemetry-store-adr.md#sizing-and-measurements)
 cover the retained store only. They give no capacity estimate for raw delivery or the permanent evidence chain.
 
+### Reconciling delivery trials
+
+Shared-ingress delivery measurements reduce through `internal/domain/deliverytrial`. The input is
+what a trial recorded: the offered event IDs per client with their schedule, every send attempt with its
+outcome (`accepted`, `rate_limited`, `failed`) and scheduled retry wait, the IDs the store holds, and the
+trial's start, observation end and drain deadline.
+
+`Reduce` reports each client separately and the trial total separately:
+
+- scheduled and achieved rate over the observation interval;
+- unique acknowledgements by the end of the interval, divided by offered IDs (the timely fraction);
+- refused attempts, retries, scheduled retry wait and repeated acknowledgements, kept apart from server work;
+- acknowledgement latency at p50, p95 and p99, measured from the schedule;
+- one exclusive final status per offered ID after drain: `timely`, `late`, `acknowledged_not_stored` or
+  `unresolved`. A stored row written after the drain deadline does not count.
+
+`Compare` pairs one dedicated and one shared trial per pair, keeps the original run order and failure
+evidence, and reports per-client paired differences with their median and range. It refuses trials whose
+workload, client set or offered counts differ rather than combining them. `Evaluate` applies the criteria
+frozen before the run. A verdict is `inconclusive` when there are too few pairs, when events stay unresolved
+after drain, when a trial carries failure evidence, or when no acknowledgement exists to measure. The
+package reconciles recorded evidence only. It does not run trials, and its results describe the recorded
+lab workload.
+
 ## Purple coverage
 
 Emulation expectations are compared against observed detections, so a missing detection is reported as a

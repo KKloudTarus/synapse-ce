@@ -9,6 +9,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Recorded fleet delivery trials can be reconciled per client.** A new `internal/domain/deliverytrial`
+  package reduces each trial by client identity: scheduled and achieved rate, timely acknowledgements over
+  offered IDs, retries and repeated acknowledgements, latency percentiles, and one exclusive final status
+  per event after drain. It pairs dedicated and shared trials only when their workloads match, reports
+  paired differences with medians and ranges, and evaluates frozen criteria as met, not met or
+  inconclusive. It reconciles recorded evidence and runs nothing. See `docs/guide/fleet-blue-team.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
