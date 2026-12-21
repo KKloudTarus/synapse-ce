@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,13 @@ import (
 // and says so. Nothing here changes which findings exist.
 
 const maxAttributionDepth = 32 // nested kustomization levels followed; a deeper chain resolves nothing
+
+// maxBlockReRuns bounds how many patched blocks of one rendered document are re-evaluated with the base's
+// version of the block. Each re-run decodes and checks the whole document, so an unbounded count is quadratic in
+// the document's size.
+// shortcut: past this many blocks a document's remaining block findings keep the declaration; raise it if real
+// overlays patch more blocks of one resource.
+const maxBlockReRuns = 64
 
 // pathSeg is one step into a manifest: a mapping key, or a sequence item identified by its `name` when it
 // has one (the strategic-merge key for containers, volumes and env) and by its index otherwise.
@@ -77,6 +85,7 @@ type k8sAttrResource struct {
 type kustomizeAttribution struct {
 	byKey     map[string]*k8sAttrResource
 	ambiguous []k8sAmbiguousPatch
+	reRuns    int // documents re-evaluated with a base block, over the whole render; read by tests
 }
 
 type k8sAmbiguousPatch struct {
@@ -509,6 +518,25 @@ func (a *kustomizeAttribution) origin() k8sOrigin {
 // the line the rule computed inside the render stream; aggRel is the kustomization path a document no file
 // declares is reported against.
 func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
+	// Findings of one document arrive together, so the re-run results are kept for the current document only.
+	var runsDoc *yaml.Node
+	var runs map[string]map[string]bool
+	firedWithBase := func(docNode, rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
+		if runsDoc != docNode {
+			runsDoc, runs = docNode, map[string]map[string]bool{}
+		}
+		key := fmt.Sprint(block)
+		if fired, ok := runs[key]; ok {
+			return fired, fired != nil
+		}
+		if len(runs) >= maxBlockReRuns {
+			return nil, false
+		}
+		a.reRuns++
+		fired, _ := firedWithBlock(rootMap, block, baseBlock)
+		runs[key] = fired // nil when the copy failed, so it is not retried
+		return fired, fired != nil
+	}
 	return func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		r := a.byKey[k8sDocKey(doc)]
 		if r == nil {
@@ -538,21 +566,42 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 		// A mapping or list the base declared can also receive keys or items from a patch. The base keeps the
 		// finding when the rule still fires with the block as the base wrote it: a rule about a key the block
 		// lacks, or a value the base set. Otherwise the one patch that wrote into the block caused it.
-		if inBase && leaf != nil && leaf.Kind != yaml.ScalarNode {
+		block, sources := path, [][]pathSeg{path}
+		if c := containerEntry(path); c != nil && rule == "kubernetes-secret-env-var" {
+			// The rule reports env, but a Secret reaches the environment through env or envFrom.
+			block, sources = c, [][]pathSeg{childPath(c, "env"), childPath(c, "envFrom")}
+		}
+		blockLine, baseBlock, blockInBase := locatePath(r.decl.node, block, 0)
+		if _, rendered, ok := locatePath(rootMap, block, 0); ok && blockInBase && rendered.Kind != yaml.ScalarNode {
+			if !inBase {
+				baseLine = blockLine
+			}
 			var writers []k8sPatchLayer
 			var lines []int
 			for _, p := range r.patches {
-				if line, ok := p.touch(path); ok {
-					writers, lines = append(writers, p), append(lines, line)
+				for _, src := range sources {
+					if line, ok := p.touch(src); ok {
+						writers, lines = append(writers, p), append(lines, line)
+						break
+					}
 				}
 			}
 			unpinned := false
 			for _, amb := range a.ambiguous {
-				if _, ok := amb.layer.touch(path); ok && (amb.kind == "" || amb.kind == r.kind) {
-					unpinned = true
+				for _, src := range sources {
+					if _, ok := amb.layer.touch(src); ok && (amb.kind == "" || amb.kind == r.kind) {
+						unpinned = true
+					}
 				}
 			}
-			if (len(writers) == 0 && !unpinned) || firesWithBlock(rootMap, path, baseVal, rule, resourceName) {
+			if len(writers) == 0 && !unpinned {
+				return r.decl.file, baseLine, ports.MisconfigLocationField
+			}
+			fired, ok := firedWithBase(docNode, rootMap, block, baseBlock)
+			if !ok {
+				return resource()
+			}
+			if fired[rule+"\x00"+resourceName] {
 				return r.decl.file, baseLine, ports.MisconfigLocationField
 			}
 			if len(writers) != 1 || unpinned {
@@ -645,33 +694,46 @@ func (p k8sPatchLayer) touch(path []pathSeg) (int, bool) {
 	return 0, false
 }
 
-// firesWithBlock reports whether rule still fires on resource when the block at path holds value, the block as
-// the base declared it. It works on a copy of the rendered document. A copy that cannot be made or decoded keeps
-// the base answer.
-func firesWithBlock(root *yaml.Node, path []pathSeg, value *yaml.Node, rule, resource string) bool {
+// firedWithBlock returns the rule and resource pairs ("rule\x00resource") that fire on the rendered document when
+// the block at path holds value, the block as the base declared it. It works on a copy of the document and
+// reports false when the copy cannot be made or decoded.
+func firedWithBlock(root *yaml.Node, path []pathSeg, value *yaml.Node) (map[string]bool, bool) {
 	body, err := yaml.Marshal(root)
 	if err != nil {
-		return true
+		return nil, false
 	}
 	var cp yaml.Node
 	if yaml.Unmarshal(body, &cp) != nil || len(cp.Content) != 1 {
-		return true
+		return nil, false
 	}
 	_, at, ok := locatePath(cp.Content[0], path, 0)
 	if !ok || at == nil {
-		return true
+		return nil, false
 	}
 	*at = *value
 	var doc k8sDoc
 	if cp.Decode(&doc) != nil {
-		return true
+		return nil, false
 	}
+	fired := map[string]bool{}
 	for _, f := range checkK8sDoc("", doc, &cp) {
-		if f.RuleID == rule && f.Resource == resource {
-			return true
+		fired[f.RuleID+"\x00"+f.Resource] = true
+	}
+	return fired, true
+}
+
+// containerEntry returns the path to the container list entry that path lies in, or nil.
+func containerEntry(path []pathSeg) []pathSeg {
+	for i := len(path) - 1; i > 0; i-- {
+		if k := path[i-1].key; path[i].item && (k == "containers" || k == "initContainers" || k == "ephemeralContainers") {
+			return path[:i+1]
 		}
 	}
-	return false
+	return nil
+}
+
+func childPath(p []pathSeg, key string) []pathSeg {
+	return append(append([]pathSeg(nil), p...), pathSeg{key: key})
 }
 
 // locate finds the path inside one patch layer and returns the line of the key or item that sets it.

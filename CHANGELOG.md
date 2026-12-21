@@ -133,7 +133,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Bases referenced as directories are followed through `namePrefix`, `nameSuffix` and
   `namespace`. A finding about the resource as a whole, a field a selector-targeted or component
   patch reaches, a block two patches write into, or a value a transformer changed keeps the
-  declaration and its description says so.
+  declaration and its description says so. So does every block after the 64th patched block of one
+  resource, which bounds the extra work on a large render.
   A value set by a folded inline patch points at that patch's entry in the kustomization, labelled
   as a patch location. A generated resource is reported against the kustomization and labelled as
   such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup

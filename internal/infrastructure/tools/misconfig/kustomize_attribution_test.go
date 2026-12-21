@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -285,6 +286,19 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 			file: "ef.yaml", line: 8, location: ports.MisconfigLocationField,
 		},
 		{
+			name: "an envFrom a patch adds next to a base env resolves to the patch",
+			files: map[string]string{
+				"pod.yaml": envBase,
+				"ef.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      envFrom:\n" +
+					"        - secretRef:\n            name: api\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: ef.yaml\n",
+			},
+			rendered: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - env:\n    - name: LOG\n      value: debug\n" +
+				"    envFrom:\n    - secretRef:\n        name: api\n    image: c:1.0\n    name: c\n",
+			rule: "kubernetes-secret-env-var", resource: "Pod/p container=c",
+			file: "ef.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
 			name: "a secret env a patch merges into a base env list resolves to the patch",
 			files: map[string]string{
 				"pod.yaml": envBase,
@@ -406,6 +420,62 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestKustomizeBlockReRunsAreSharedAndBounded: every rule on one patched block reuses a single re-run of the
+// document, and a document with more patched blocks than the limit labels the rest as the resource declaration
+// instead of guessing.
+func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
+	scan := func(t *testing.T, containers int) (*kustomizeAttribution, []ports.MisconfigRawFinding) {
+		t.Helper()
+		head := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n"
+		base, patch, render := head, head, head
+		for i := range containers {
+			base += fmt.Sprintf("    - name: c%d\n      image: c:1.0\n", i)
+			patch += fmt.Sprintf("    - name: c%d\n      ports:\n        - containerPort: 80\n", i)
+			render += fmt.Sprintf("  - image: c:1.0\n    name: c%d\n    ports:\n    - containerPort: 80\n", i)
+		}
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"pod.yaml":           base,
+			"ports.yaml":         patch,
+			"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: ports.yaml\n",
+		})
+		attr := buildKustomizeAttribution(root, root)
+		if attr == nil {
+			t.Fatal("attribution index not built")
+		}
+		got := scanKubernetesAttributed("kustomization.yaml", []byte(render), attr.origin(), attr.resolveField("kustomization.yaml")).findings
+		return attr, got
+	}
+	const rule = "kubernetes-no-read-only-root-fs"
+
+	t.Run("one re-run per block", func(t *testing.T) {
+		attr, got := scan(t, 3)
+		// One per container entry, shared by its dozen missing-key rules, and one for metadata.
+		if attr.reRuns != 4 {
+			t.Errorf("re-runs = %d, want 4", attr.reRuns)
+		}
+		f, ok := findAttributed(got, rule, "Pod/p container=c2")
+		if !ok || f.File != "pod.yaml" || f.Line != 11 || f.Location != ports.MisconfigLocationField {
+			t.Errorf("c2: got %+v, want pod.yaml:11 (field)", f)
+		}
+	})
+
+	t.Run("past the limit the declaration is kept", func(t *testing.T) {
+		attr, got := scan(t, maxBlockReRuns+6)
+		if attr.reRuns != maxBlockReRuns {
+			t.Errorf("re-runs = %d, want the limit %d", attr.reRuns, maxBlockReRuns)
+		}
+		first, ok := findAttributed(got, rule, "Pod/p container=c0")
+		if !ok || first.File != "pod.yaml" || first.Line != 7 || first.Location != ports.MisconfigLocationField {
+			t.Errorf("c0: got %+v, want pod.yaml:7 (field)", first)
+		}
+		last, ok := findAttributed(got, rule, fmt.Sprintf("Pod/p container=c%d", maxBlockReRuns+5))
+		if !ok || last.File != "pod.yaml" || last.Line != 2 || last.Location != ports.MisconfigLocationResource {
+			t.Errorf("last container: got %+v, want pod.yaml:2 (resource)", last)
+		}
+	})
 }
 
 func TestPatchAuthors(t *testing.T) {
