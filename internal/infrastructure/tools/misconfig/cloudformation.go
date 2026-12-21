@@ -150,7 +150,8 @@ func cfnResourceRules(rel string, resLine int, logicalID, resType string, props 
 	case "AWS::IAM::Policy", "AWS::IAM::ManagedPolicy", "AWS::IAM::Role":
 		for _, pd := range cfnPolicyDocuments(props) {
 			flagged := false
-			for _, st := range seqItems(mapValue(pd, "Statement")) {
+			// Statement may be a list or a single statement object; both are valid IAM policy grammar.
+			for _, st := range cfnStatements(mapValue(pd, "Statement")) {
 				if eff, ok := literalScalar(mapValue(st, "Effect")); ok && !strings.EqualFold(eff, "Allow") {
 					continue
 				}
