@@ -8,7 +8,8 @@ import (
 
 // TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes pins the rule the coverage measurement uses:
 // a route earns credit only from a completed owner outcome, once, however many times it is observed,
-// and a denial, an absent-object control or a refused request never stands in for that outcome.
+// and a denial, an absent-object control, an owner success status without a result or a stored
+// effect, or a refused request never stands in for that outcome.
 func TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes(t *testing.T) {
 	const (
 		read    = "GET /api/v1/engagements/{id}/findings"
@@ -18,8 +19,10 @@ func TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes(t *testing.T) {
 		refused = "POST /api/v1/projects/{key}/analyses"
 		status  = "GET /api/v1/fleet/agents/{id}"
 		silent  = "DELETE /api/v1/engagements/{id}/credentials/{name}"
+		// A write tenantA's request succeeded on, with no stored effect read back.
+		applied = "PUT /api/v1/engagements/{id}/scope"
 	)
-	inventory := map[string]bool{read: true, write: true, denied: true, absent: true, refused: true, status: true, silent: true}
+	inventory := map[string]bool{read: true, write: true, denied: true, absent: true, refused: true, status: true, silent: true, applied: true}
 
 	cases := []struct {
 		name         string
@@ -35,11 +38,13 @@ func TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes(t *testing.T) {
 				{absent, harnessAbsentControl},
 				{refused, harnessRejected},
 				{status, harnessOwnerStatusOnly}, {status, harnessForeignCheck},
+				{applied, harnessOwnerStatusOnly}, {applied, harnessRejected},
 			},
 			want: harnessCoverageLedger{
 				credited:     []string{write, read},
 				foreignOnly:  []string{denied, status},
 				absentOnly:   []string{absent},
+				statusOnly:   []string{applied},
 				rejectedOnly: []string{refused},
 				unobserved:   []string{silent},
 			},
@@ -51,19 +56,21 @@ func TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes(t *testing.T) {
 			},
 			want: harnessCoverageLedger{
 				credited:   []string{read},
-				unobserved: []string{silent, denied, absent, status, write, refused},
+				unobserved: []string{silent, denied, absent, status, write, refused, applied},
 			},
 		},
 		{
-			name: "rejected requests and absent controls earn no credit however many",
+			name: "owner statuses, rejected requests and absent controls earn no credit however many",
 			observations: []harnessObservation{
 				{refused, harnessRejected}, {refused, harnessRejected},
 				{absent, harnessAbsentControl}, {absent, harnessRejected},
 				{status, harnessOwnerStatusOnly},
+				{applied, harnessOwnerStatusOnly}, {applied, harnessOwnerStatusOnly},
 			},
 			want: harnessCoverageLedger{
 				absentOnly:   []string{absent},
-				rejectedOnly: []string{status, refused},
+				statusOnly:   []string{status, applied},
+				rejectedOnly: []string{refused},
 				unobserved:   []string{silent, denied, read, write},
 			},
 		},
@@ -73,14 +80,14 @@ func TestReconcileHarnessCoverageCreditsOnlyOwnerOutcomes(t *testing.T) {
 				{"GET /api/v1/not-registered/{id}", harnessOwnerOutcome},
 			},
 			want: harnessCoverageLedger{
-				unobserved: []string{silent, denied, absent, status, read, write, refused},
+				unobserved: []string{silent, denied, absent, status, read, write, refused, applied},
 			},
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := reconcileHarnessCoverage(inventory, c.observations)
-			for _, list := range []*[]string{&c.want.credited, &c.want.foreignOnly, &c.want.absentOnly, &c.want.rejectedOnly, &c.want.unobserved} {
+			for _, list := range []*[]string{&c.want.credited, &c.want.foreignOnly, &c.want.absentOnly, &c.want.statusOnly, &c.want.rejectedOnly, &c.want.unobserved} {
 				sort.Strings(*list)
 			}
 			if !reflect.DeepEqual(normalizeLedger(got), normalizeLedger(c.want)) {
@@ -132,8 +139,8 @@ func TestHarnessCaseRowsParsesTheTable(t *testing.T) {
 	}
 }
 
-func normalizeLedger(l harnessCoverageLedger) [5][]string {
-	out := [5][]string{l.credited, l.foreignOnly, l.absentOnly, l.rejectedOnly, l.unobserved}
+func normalizeLedger(l harnessCoverageLedger) [6][]string {
+	out := [6][]string{l.credited, l.foreignOnly, l.absentOnly, l.statusOnly, l.rejectedOnly, l.unobserved}
 	for i := range out {
 		if len(out[i]) == 0 {
 			out[i] = nil

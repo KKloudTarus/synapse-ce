@@ -111,9 +111,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `TestTenantScopedRoutesAreCoveredByTheHostileHarness` used to credit any route the hostile harness
   source mentioned, so a cross-tenant denial or a request the owner's role is refused counted the same as
   a proven operation. A route now earns credit only with an owned read result the generated sweep
-  asserts, or a write the write sweep proves, and each route counts once. Unrelated-tenant checks,
-  absent-object controls and refused requests are reported as their own categories and stay
-  unmeasured. The honest count is 207 of 302 tenant-scoped routes, down from 223 under the old rule.
+  asserts, or a write whose stored effect tenantA reads back after its own request, and each route
+  counts once. The write sweep now reads tenantA's record before and after tenantA's write and lists
+  the 52 writes that change it; a write that only answers tenantA with a success is an owner status,
+  not a stored effect. Unrelated-tenant checks, absent-object controls, owner statuses and refused
+  requests are reported as their own categories and stay unmeasured. The honest count is 179 of 302
+  tenant-scoped routes, down from 223 under the old rule.
 
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,

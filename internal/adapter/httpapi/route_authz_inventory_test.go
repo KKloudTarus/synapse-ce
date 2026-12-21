@@ -104,9 +104,11 @@ func TestPublicRouteExceptionsAreAllRegistered(t *testing.T) {
 //
 // A route earns credit only with a completed owner outcome: a read whose owned result the
 // generated sweep asserts (a seed declares that the route serves tenantA its own data, and the sweep
-// fails by name when it does not), or a write the write sweep proves (tenantA's same request
-// succeeded, or tenantA's record read the same after tenantB's). Both sweeps also send tenantB's
-// request for the same path, so every credited route carries its unrelated-tenant check. A request
+// fails by name when it does not), or a write whose stored effect the write sweep reads back
+// (harnessWriteStoredEffect: tenantA's own write changed what tenantA's GET of that path, or its
+// nearest parent, returns). Both sweeps also send tenantB's request for the same path, so every
+// credited route carries its unrelated-tenant check. A write that only answered tenantA with a
+// success shows a status, not a stored effect, and stays unmeasured. A request
 // the harness merely sends does not earn credit: a cross-tenant denial, an absent-object control or
 // a request the owner's role is refused proves the guard turns something away, not that the owner's
 // operation completed. Those are reported as their own categories and stay unmeasured.
@@ -132,8 +134,17 @@ func TestTenantScopedRoutesAreCoveredByTheHostileHarness(t *testing.T) {
 	for route := range harnessExpectedRoutes() {
 		observations = append(observations, harnessObservation{route: route, kind: harnessOwnerOutcome})
 	}
-	for _, route := range harnessCountedWriteRoutes() {
+	for _, route := range harnessWriteStoredEffect {
 		observations = append(observations, harnessObservation{route: route, kind: harnessOwnerOutcome})
+	}
+	// A proven write without a read-back effect shows that tenantA's request succeeded, not what it
+	// stored, so it is an owner status. A foreign success shown to leave tenantA's record unchanged
+	// is an unrelated-tenant check: tenantA's own write was never sent.
+	for _, route := range harnessWriteProven {
+		observations = append(observations, harnessObservation{route: route, kind: harnessOwnerStatusOnly})
+	}
+	for route := range harnessWriteForeignNoEffect {
+		observations = append(observations, harnessObservation{route: route, kind: harnessForeignCheck})
 	}
 	// Unrelated-tenant checks: every route the generated sweep addresses gets a tenantB probe.
 	for _, route := range tenantScopedGETRoutes(t) {
@@ -161,9 +172,10 @@ func TestTenantScopedRoutesAreCoveredByTheHostileHarness(t *testing.T) {
 	ledger := reconcileHarnessCoverage(tenantScoped, observations)
 
 	// The honest measurement under the owner-outcome rule. The earlier count credited any request
-	// the harness source mentioned, including cross-tenant denials and requests the owner's role is
-	// refused. The ratchet may only improve: raise the floor when you add coverage, never lower it.
-	const minimumCovered = 207
+	// the harness source mentioned, including cross-tenant denials, requests the owner's role is
+	// refused and writes that only answered tenantA with a success. The ratchet may only improve:
+	// raise the floor when you add coverage, never lower it.
+	const minimumCovered = 179
 	if len(ledger.credited) < minimumCovered {
 		t.Errorf("hostile harness proves an owner outcome on %d of %d tenant-scoped routes, below the ratchet of %d; add cases rather than lowering the floor.\nUnmeasured:\n  %s",
 			len(ledger.credited), len(tenantScoped), minimumCovered, strings.Join(ledger.unmeasured(), "\n  "))
@@ -171,6 +183,7 @@ func TestTenantScopedRoutesAreCoveredByTheHostileHarness(t *testing.T) {
 	t.Logf("hostile harness proves an owner outcome on %d of %d tenant-scoped routes; %d unmeasured", len(ledger.credited), len(tenantScoped), len(ledger.unmeasured()))
 	t.Logf("unmeasured with only an unrelated-tenant check (%d):\n  %s", len(ledger.foreignOnly), strings.Join(ledger.foreignOnly, "\n  "))
 	t.Logf("unmeasured with only an absent-object control (%d):\n  %s", len(ledger.absentOnly), strings.Join(ledger.absentOnly, "\n  "))
+	t.Logf("unmeasured with only an owner success status, no owned result or stored effect (%d):\n  %s", len(ledger.statusOnly), strings.Join(ledger.statusOnly, "\n  "))
 	t.Logf("unmeasured with only requests the caller is refused (%d):\n  %s", len(ledger.rejectedOnly), strings.Join(ledger.rejectedOnly, "\n  "))
 	t.Logf("unmeasured with no observation (%d)", len(ledger.unobserved))
 }
@@ -203,13 +216,14 @@ type harnessObservation struct {
 // for each. Every route lands in exactly one list, so the lists add up to the inventory and no
 // observation source adds a denominator of its own.
 type harnessCoverageLedger struct {
-	credited, foreignOnly, absentOnly, rejectedOnly, unobserved []string
+	credited, foreignOnly, absentOnly, statusOnly, rejectedOnly, unobserved []string
 }
 
 func (l harnessCoverageLedger) unmeasured() []string {
-	out := make([]string, 0, len(l.foreignOnly)+len(l.absentOnly)+len(l.rejectedOnly)+len(l.unobserved))
+	out := make([]string, 0, len(l.foreignOnly)+len(l.absentOnly)+len(l.statusOnly)+len(l.rejectedOnly)+len(l.unobserved))
 	out = append(out, l.foreignOnly...)
 	out = append(out, l.absentOnly...)
+	out = append(out, l.statusOnly...)
 	out = append(out, l.rejectedOnly...)
 	out = append(out, l.unobserved...)
 	sort.Strings(out)
@@ -220,7 +234,8 @@ func (l harnessCoverageLedger) unmeasured() []string {
 // collected per route as a set, so a route observed twice, by two sweeps or by a sweep and the case
 // table, counts once, and an observation for a route outside the inventory is ignored. A route
 // without an owner outcome is filed under its strongest remaining evidence: an unrelated-tenant
-// check, then an absent-object control, then a refused request.
+// check, then an absent-object control, then an owner status without a result, then a refused
+// request.
 func reconcileHarnessCoverage(inventory map[string]bool, observations []harnessObservation) harnessCoverageLedger {
 	seen := map[string]map[harnessObservationKind]bool{}
 	for _, obs := range observations {
@@ -242,13 +257,15 @@ func reconcileHarnessCoverage(inventory map[string]bool, observations []harnessO
 			ledger.foreignOnly = append(ledger.foreignOnly, route)
 		case kinds[harnessAbsentControl]:
 			ledger.absentOnly = append(ledger.absentOnly, route)
-		case kinds[harnessRejected] || kinds[harnessOwnerStatusOnly]:
+		case kinds[harnessOwnerStatusOnly]:
+			ledger.statusOnly = append(ledger.statusOnly, route)
+		case kinds[harnessRejected]:
 			ledger.rejectedOnly = append(ledger.rejectedOnly, route)
 		default:
 			ledger.unobserved = append(ledger.unobserved, route)
 		}
 	}
-	for _, list := range [][]string{ledger.credited, ledger.foreignOnly, ledger.absentOnly, ledger.rejectedOnly, ledger.unobserved} {
+	for _, list := range [][]string{ledger.credited, ledger.foreignOnly, ledger.absentOnly, ledger.statusOnly, ledger.rejectedOnly, ledger.unobserved} {
 		sort.Strings(list)
 	}
 	return ledger
