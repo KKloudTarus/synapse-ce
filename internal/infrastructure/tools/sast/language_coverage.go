@@ -8,8 +8,8 @@ import (
 
 // sourceLanguageExts is the closed vocabulary of source languages whose admission the report discloses.
 // A file outside it (data, markup, documentation) is still scanned by the language-agnostic rules but is
-// not a source language, so it has no row. Swift is listed although no rule targets it: admitting a
-// .swift file and evaluating nothing Swift-specific is exactly the state the report must show.
+// not a source language, so it has no row. A listed language that no security rule targets reports
+// unsupported: admitting its files and evaluating nothing language-specific is the state to disclose.
 var sourceLanguageExts = map[string]string{
 	".go": "go",
 	".py": "python", ".pyi": "python", ".pyw": "python", ".pyx": "python",
