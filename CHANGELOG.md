@@ -149,6 +149,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   units, read from the scanned file; a record from an older sidecar, or a line the exporter cannot read,
   keeps a line-only region. A multiline dictionary whose repeated key is on a later line now reports that
   line, so its finding identity moves from the opening line to the key's line once.
+  Because findings are reported at the repeated key's line, a repeated key in a nested dictionary on the
+  same line as a repeated outer key now merges into one finding, and dictionaries that open on one line with
+  repeats on different lines can now produce separate findings.
 
 - **A Go module keeps the content checksum its `go.sum` records (#2175).** The owned SBOM read `go.mod` and
   dropped every `h1:` module content checksum, so two inventories could not be compared on module content
