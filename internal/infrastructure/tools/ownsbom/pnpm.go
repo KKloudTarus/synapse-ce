@@ -25,6 +25,7 @@ func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 
 type pnpmDep struct {
 	key      string
+	local    string
 	optional bool
 	// name is the name the dependency was declared under, and specifier the literal request the importer
 	// recorded for it (a v6 or v9 specifier field, or the v5 specifiers map). Snapshot rows record no
@@ -157,6 +158,10 @@ func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 			continue
 		}
 		value := row.Value
+		if local, ok := strings.CutPrefix(value, "link:"); ok {
+			deps = append(deps, pnpmDep{local: local, optional: field == "optionalDependencies", name: name, specifier: specifier})
+			continue
+		}
 		if aliased && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "npm:") {
 			value = "npm:" + value
 		}
@@ -242,7 +247,13 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 		}
 	}
 	edges := pnpmResolveEdges(graph, purls, scopes, base)
-	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), pnpmProjectImporter(root), purls, scopes, base)...)
+	owners := pnpmWorkspaceOwners(in, pnpmField(root, "importers"), base)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, scopes, owners, base, true)...)
+	for _, dir := range slices.Sorted(maps.Keys(owners)) {
+		owner := owners[dir]
+		edges = append(edges, pnpmProjectEdges(owner.component.DependencyID(), dir, owner.importer, purls, scopes, owners, base, false)...)
+		set.comps = append(set.comps, owner.component)
+	}
 	return set.components(), edges, nil
 }
 
@@ -266,28 +277,35 @@ func pnpmProjectRef(dir string) string {
 	if !ok {
 		return ""
 	}
+	name, version := pnpmManifestIdentity(content)
+	if name == "" {
+		return ""
+	}
+	purl := "pkg:npm/" + strings.Replace(name, "@", "%40", 1)
+	if version != "" {
+		purl += "@" + version
+	}
+	return purl
+}
+
+func pnpmManifestIdentity(content []byte) (name, version string) {
 	var manifest struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 	}
 	if json.Unmarshal(content, &manifest) != nil {
-		return ""
+		return "", ""
 	}
-	name, version := strings.TrimSpace(manifest.Name), strings.TrimSpace(manifest.Version)
+	name, version = strings.TrimSpace(manifest.Name), strings.TrimSpace(manifest.Version)
 	if !validNPMName(name) || strings.ContainsAny(version, "/\\:@ ") {
-		return ""
+		return "", ""
 	}
-	ref := "pkg:npm/" + strings.Replace(name, "@", "%40", 1)
-	if version != "" {
-		ref += "@" + version
-	}
-	return ref
+	return name, version
 }
 
-// pnpmProjectEdges links the project to each external package its own importer declares, resolved
-// through an alias and peer context to the selected coordinate. Local links and declarations without a
-// collected snapshot produce no edge; pnpmScopes already reported the missing ones.
-func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]string, base string) []sbom.Dependency {
+// pnpmProjectEdges resolves one importer's declarations to the selected external
+// snapshots and to known local workspace members.
+func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls, scopes map[string]string, owners map[string]pnpmWorkspaceOwner, base string, projectRoot bool) []sbom.Dependency {
 	if ref == "" || project == nil || scopes == nil {
 		return nil
 	}
@@ -300,6 +318,9 @@ func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]s
 		}
 		for _, dep := range pnpmDeps(project, field) {
 			target := purls[pnpmCoordinate(dep.key)]
+			if dep.local != "" {
+				target = pnpmWorkspaceTarget(dir, dep.local, owners)
+			}
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
@@ -309,7 +330,7 @@ func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]s
 			})
 		}
 	}
-	edges := pnpmGroupEdges(nil, ref, targets, true)
+	edges := pnpmGroupEdges(nil, ref, targets, projectRoot)
 	for i := range edges {
 		pnpmAttachDeclarations(&edges[i], declared)
 	}
@@ -420,6 +441,9 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	var queue []string
 	visit := func(dep pnpmDep, scope string) {
 		key := dep.key
+		if key == "" {
+			return
+		}
 		if _, ok := graph[key]; !ok {
 			kind := "dependency"
 			if dep.optional {

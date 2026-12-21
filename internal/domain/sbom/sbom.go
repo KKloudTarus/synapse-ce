@@ -149,7 +149,7 @@ type Component struct {
 	DeclaredGroup   string `json:",omitempty"`
 	DeclaredType    string `json:",omitempty"`
 	MetadataSubject bool   `json:",omitempty"`
-	// DependencyRef disambiguates imported nodes that share a package identity.
+	// DependencyRef disambiguates graph nodes that share a package identity.
 	DependencyRef    string          `json:",omitempty"`
 	DeclaredLicenses []LicenseChoice `json:",omitempty"`
 	DeclaredScope    string          `json:",omitempty"`
@@ -769,6 +769,9 @@ func (c *Component) DependencyID() string {
 	}
 	return ComponentID(c.Name, c.Version, c.PURL)
 }
+
+// PnpmWorkspaceRefPrefix marks inventory-relative pnpm workspace references.
+const PnpmWorkspaceRefPrefix = "synapse:pnpm-workspace:"
 
 // ComponentID is the stable identity of a component for the dependency graph and
 // cross-referencing: its PURL, or name@version when it has no PURL.

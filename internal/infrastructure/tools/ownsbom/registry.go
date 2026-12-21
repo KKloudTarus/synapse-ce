@@ -47,7 +47,8 @@ const (
 	// An SBOM cached under 0.23.0 has no content checksum on any Go module.
 	// 0.25.0: a pnpm project link carries each importer declaration and its version request. A graph cached
 	// under 0.24.0 has no request on any pnpm project link.
-	ownsbomVersion = "ownsbom/0.25.0"
+	// 0.26.0: pnpm records member owners and direct links using the workspace importer directory.
+	ownsbomVersion = "ownsbom/0.26.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -291,7 +292,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		// Reserve room for a full manifest before copying its components into the inventory.
 		comps = slices.Grow(comps, len(pcomps))
 		for _, c := range pcomps {
-			id := sbom.ComponentID(c.Name, c.Version, c.PURL)
+			id := c.DependencyID()
 			if i, dup := index[id]; dup {
 				comps[i].MergeLicenseData(c)
 				// A nested go.mod can sort before the root and declare the same
