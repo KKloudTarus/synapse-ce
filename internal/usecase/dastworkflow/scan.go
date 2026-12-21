@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/verdict"
 
@@ -31,8 +32,11 @@ const (
 	ActionAuthenticatedScan = "dast.authenticated_scan"
 	evidenceKindScanProofs  = EvidenceKindScanProofs
 	evidenceKindScanProof   = "dast_scan_proof"
-	scanProposerIdentity    = "system:dast-engine"
-	scanVerifierIdentity    = "system:dast-verifier"
+	// evidenceKindPolicyStatus holds what the sanitized observations can support about response
+	// policy (HSTS, cookie attributes). It carries states and counts only, never header values.
+	evidenceKindPolicyStatus = "dast_policy_status"
+	scanProposerIdentity     = "system:dast-engine"
+	scanVerifierIdentity     = "system:dast-verifier"
 )
 
 type scanSession interface {
@@ -81,7 +85,10 @@ type ScanResult struct {
 	Incomplete bool                 `json:"incomplete"`
 	Reason     string               `json:"reason,omitempty"`
 	Proofs     []ports.DASTProof    `json:"proofs"`
-	Active     *ActiveScanResult    `json:"active,omitempty"`
+	// PolicyStatus states, per observed endpoint, whether the stored record supports, contradicts
+	// or cannot support a conclusion about HSTS and cookie attributes. Empty for an incomplete scan.
+	PolicyStatus []dastcheck.PolicyStatus `json:"policy_status,omitempty"`
+	Active       *ActiveScanResult        `json:"active,omitempty"`
 }
 
 func (c ScanConfig) canonical(ceilings ScanCeilings) ([]byte, error) {
@@ -345,7 +352,17 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy()); err != nil {
 		return ScanResult{}, fmt.Errorf("seal DAST proofs: %w", err)
 	}
-	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs}
+	policy := policyStatus(result.Observations)
+	if len(policy) > 0 {
+		policyPayload, err := json.Marshal(policy)
+		if err != nil {
+			return ScanResult{}, fmt.Errorf("marshal DAST policy status: %w", err)
+		}
+		if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindPolicyStatus, policyPayload, admitted.DecidedBy()); err != nil {
+			return ScanResult{}, fmt.Errorf("seal DAST policy status: %w", err)
+		}
+	}
+	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs, PolicyStatus: policy}
 	if config.Active != nil {
 		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
 		if err != nil {
@@ -354,4 +371,15 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		out.Active = &activeResult
 	}
 	return out, nil
+}
+
+// policyStatus interprets each sanitized observation and merges the observations of one endpoint
+// (query string dropped), so a revisited page is listed once and a weak response is not hidden behind
+// a supported one.
+func policyStatus(observations []ports.DASTObservation) []dastcheck.PolicyStatus {
+	var out []dastcheck.PolicyStatus
+	for _, o := range observations {
+		out = append(out, dastcheck.InterpretPolicy(o.URL, o.HeadersCaptured, o.Headers))
+	}
+	return dastcheck.SummarizePolicy(out)
 }
