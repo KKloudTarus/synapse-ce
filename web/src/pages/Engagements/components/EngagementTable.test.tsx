@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import type { Engagement } from '../../../lib/types'
@@ -22,7 +22,7 @@ function engagement(overrides: Partial<Engagement> = {}): Engagement {
   }
 }
 
-function renderTable(engagements: Engagement[]) {
+function renderTable(engagements: Engagement[], onSort = vi.fn()) {
   render(
     <MemoryRouter>
       <EngagementTable
@@ -30,7 +30,7 @@ function renderTable(engagements: Engagement[]) {
         assetNames={{}}
         sortField="lastScanDate"
         sortDirection="desc"
-        onSort={vi.fn()}
+        onSort={onSort}
         page={1}
         pageSize={20}
         totalItems={engagements.length}
@@ -43,6 +43,22 @@ function renderTable(engagements: Engagement[]) {
 }
 
 describe('EngagementTable honest columns', () => {
+  it('keeps sorting, identity, status and actions available in the compact list', () => {
+    const onSort = vi.fn()
+    const name = 'Đối soát thanh toán — an-unbroken-name-longer-than-the-visible-card'
+    const row = renderTable([engagement({ name, status: 'active' })], onSort)
+    const picker = screen.getByRole('combobox', { name: 'Sort engagements by' })
+    expect(picker).toHaveDisplayValue('Last Scan')
+    fireEvent.click(screen.getByRole('button', { name: 'Sort ascending' }))
+    expect(onSort).toHaveBeenCalledWith('lastScanDate')
+    fireEvent.change(picker, { target: { value: 'status' } })
+    expect(onSort).toHaveBeenCalledWith('status')
+    expect(row.getByRole('link', { name })).toHaveAttribute('href', '/engagements/eng-1234567890abcdef')
+    expect(row.getByText('Active')).toBeInTheDocument()
+    fireEvent.click(row.getByRole('button', { name: 'Actions for engagement' }))
+    expect(row.getByRole('menuitem', { name: 'View Details' })).toBeInTheDocument()
+  })
+
   it('does not claim zero findings when the list endpoint reports no count', () => {
     const row = renderTable([engagement()])
 

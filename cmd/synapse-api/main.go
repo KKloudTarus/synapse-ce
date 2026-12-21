@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -255,6 +256,11 @@ import (
 	writeupdraftuc "github.com/KKloudTarus/synapse-ce/internal/usecase/writeupdraftuc"
 )
 
+// evidenceCaptureLease is the claim TTL of a keyed evidence capture reservation. The holder
+// renews it while the capture runs; after a crash a retry with the same key waits at most this
+// long before it can claim the key.
+const evidenceCaptureLease = 2 * time.Minute
+
 // requireJudgmentsOrSkip decides whether a judgment-minting analyzer that now defaults ON (reachability,
 // cross-check, SBOM cross-check) may wire. With the judgment service present it wires. With judgments off it
 // AUTO-SKIPS (warn) – a default-on analyzer must not crash a judgments-off deployment – UNLESS the operator
@@ -346,15 +352,15 @@ func (b telemetryBindingReader) ListCurrentBindings(ctx context.Context, _ share
 
 func main() {
 	cfg := config.Load()
-	if cfg.CSPMEnabled && !cfg.FleetAssetsEnabled {
-		fmt.Fprintln(os.Stderr, "SYNAPSE_CSPM_ENABLED requires SYNAPSE_FLEET_ASSETS_ENABLED=true")
-		os.Exit(1)
-	}
-	if cfg.CSPMEnabled && len(cfg.CSPMProviders) == 0 {
-		fmt.Fprintln(os.Stderr, "SYNAPSE_CSPM_ENABLED requires SYNAPSE_CSPM_PROVIDERS")
-		os.Exit(1)
-	}
 	log := logging.New(cfg.LogLevel)
+	if err := startupSettingsError(cfg); err != nil {
+		if errors.Is(err, config.ErrMalformedSetting) {
+			log.Error("invalid setting", "err", err)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
 	if err := cfg.ValidateRemovedSettings(); err != nil {
 		log.Error("removed setting is still configured", "err", err)
 		os.Exit(1)
@@ -612,6 +618,7 @@ func main() {
 	var vulnerabilityWorker *worker.Worker
 	var reconRunLock ports.RunLocker              // recon run lease (Postgres only); row-lease, no pinned conn
 	var agentRunLock ports.RunLocker              // agent SESSION lock (advisory; cannot expire mid-LLM-loop)
+	var evidenceCaptureLock ports.RunLocker       // keyed evidence capture reservation (row lease, Postgres only)
 	var agentSessionStore ports.AgentSessionStore // agent sessions + transcript
 	var approvalStore ports.ApprovalStore         // durable HITL approval queue
 	var planStore ports.PlanStore                 // agent execution-plan DAG
@@ -846,6 +853,9 @@ func main() {
 		// be shorter than a max-length scan). row-lease: no pinned conn.
 		reconRunLock = postgres.NewLeaseRunLock(pool, ids.NewID().String(), max(cfg.ReconTimeout, cfg.ScanTimeout)+time.Minute)
 		agentRunLock = postgres.NewRunLock(pool) // advisory: held for the agent run, cannot expire mid-loop
+		// row-lease: the capture reads and writes through stores on this same pool, so its
+		// reservation must not pin a connection for the length of the capture.
+		evidenceCaptureLock = postgres.NewLeaseRunLock(pool, ids.NewID().String(), evidenceCaptureLease)
 		agentSessionStore = postgres.NewAgentSessionStore(pool)
 		approvalStore = postgres.NewApprovalStore(pool)
 		planStore = postgres.NewAgentPlanStore(pool)
@@ -867,7 +877,6 @@ func main() {
 
 		responseVerificationStore = memoryResponseVerifications
 		responseObserverBindingStore = memoryResponseObserverBindings
-		fleetAgentStore = memory.NewFleetAgentStore()
 		agentSigningKeyStore = memory.NewAgentSigningKeyStore()
 		memoryTelemetryTransport := memory.NewTelemetryTransportStore()
 		telemetryTransportStore = memoryTelemetryTransport
@@ -895,9 +904,10 @@ func main() {
 		memoryInventory := memory.NewComponentInventoryStore()
 		scanRepo = memory.NewScanRepository(memoryInventory)
 		vulnerabilityInventory = memoryInventory
-		scanResultStore = memory.NewScanResultStore()
+		memoryImports := memory.NewImportedSBOMStore()
+		importedSBOMStore = memoryImports
+		scanResultStore = memory.NewScanResultStoreWithImports(memoryImports)
 		aiTriageReviewStore = memory.NewAITriageReviewStore()
-		importedSBOMStore = memory.NewImportedSBOMStore()
 		importedFindingStore = memory.NewImportedFindingStore()
 		vexStatementStore = memory.NewVEXStatementStore()
 		memoryDetectionRecords := memory.NewDetectionRecordStore()
@@ -958,6 +968,7 @@ func main() {
 		aupStore = file.NewAUPStore(cfg.AUPFile)
 		fileAudit := file.NewAuditLog(cfg.AuditFile)
 		auditLog, auditReader = fileAudit, fileAudit
+		fleetAgentStore = memory.NewFleetAgentStoreWithAudit(auditLog)
 		qualityGateMutator = memory.NewQualityGateMutator(qualityGateStore.(*memory.QualityGateStore), projectRepo.(*memory.ProjectRepository), auditLog)
 		timestampStore = memory.NewTimestampStore()
 		credVault = vault.NewMemoryVault(vaultCipher, nil)
@@ -1155,6 +1166,10 @@ func main() {
 		os.Exit(1)
 	}
 	evidenceService.SetLogger(log) // surface dropped tamper alerts (not silent)
+	if evidenceCaptureLock != nil {
+		// Reserve a keyed capture across API replicas before its bytes are stored.
+		evidenceService.SetCaptureLock(evidenceCaptureLock)
+	}
 	// Chain-head attestation (audit anchor): one ed25519 signer attests verified
 	// evidence AND audit heads, so both custody chains prove origin, not just integrity.
 	// A configured seed gives a stable key id; an empty seed yields an ephemeral key
@@ -1242,6 +1257,7 @@ func main() {
 		log.Error("scan-run provenance dependencies are not configured")
 		os.Exit(1)
 	}
+	scaService.SetScanAdmissionTransactions(scanRunTransactions)
 	if cfg.AssessmentSnapshotEnabled {
 		scaService.SetScanRunProvenance(provenanceStore, assessmentCycleTransactions)
 		scaService.SetAssessmentCycleMembership(assessmentCycleStore, assessmentSnapshotStore)
@@ -1430,6 +1446,12 @@ func main() {
 	var reconRunner ports.ToolRunner
 	var reconDispatcher reconuc.Dispatcher
 	egressLive := false // set when the sandbox can kernel-enforce scope egress
+	// Readiness the capability catalog cannot infer from switches: what this process saw
+	// while wiring a subsystem. A key left out keeps the catalog default.
+	capabilityObservations := map[string]capabilitiesuc.Observation{}
+	observeCapability := func(key string, state capabilitiesuc.ReadinessState, reason string) {
+		capabilityObservations[key] = capabilitiesuc.Observation{State: state, Reason: reason, ObservedAt: clock.Now()}
+	}
 	if toolExecution == config.ToolExecutionDispatchOnly {
 		dispatchOnly := executionmode.DispatchOnly{}
 		reconRunner = dispatchOnly
@@ -1449,6 +1471,7 @@ func main() {
 				log.Error("SYNAPSE_SANDBOX_ENABLED but the sandbox is unavailable – install bubblewrap or disable it", "err", serr)
 				os.Exit(1)
 			}
+			observeCapability("sandbox", capabilitiesuc.ReadinessAvailable, "The sandbox runner passed its startup self-check in this API process.")
 			reconRunner = sb
 			sb.SetVault(credVault)                                      // resolve {{secret:NAME}} into the child env at exec time
 			sb.SetBinaryRegistry(binregistry.New(cfg.ToolHashes, true)) // refuse a replaced recon tool binary (TOFU)
@@ -1987,44 +2010,14 @@ func main() {
 		log.Error("fleet audit reconciliation runner init failed", "err", err)
 		os.Exit(1)
 	}
-	// Optional-subsystem catalog for GET /api/v1/capabilities: every field is one resolved
-	// SYNAPSE_* switch, so a client can tell a disabled subsystem from a broken one.
-	capabilitySvc, err := capabilitiesuc.NewService(capabilitiesuc.Flags{
-		Fleet:                cfg.FleetEnabled,
-		FleetAssets:          cfg.FleetAssetsEnabled,
-		FleetHostIngest:      cfg.FleetHostIngestEnabled,
-		FleetClusterIngest:   cfg.FleetClusterIngestEnabled,
-		FleetTelemetryIngest: cfg.FleetTelemetryIngestEnabled,
-		FleetDetectionIngest: cfg.FleetDetectionIngestEnabled,
-		CSPM:                 cfg.CSPMEnabled,
-		Agent:                cfg.AgentEnabled,
-		FPTriage:             cfg.FPTriageEnabled,
-		SLA:                  cfg.SLAEnabled,
-		Judgments:            cfg.JudgmentsEnabled,
-		Sandbox:              cfg.SandboxEnabled,
-		WriteupDrafts:        cfg.WriteupDraftsEnabled,
-		Taint:                cfg.TaintEnabled,
-		JSReachability:       cfg.JSReachabilityEnabled,
-		SingleTenant:         cfg.SingleTenant,
-		OIDC:                 cfg.OIDCEnabled,
-		Ownership:            cfg.OwnershipMode != "off" && databasePool != nil,
-		InboundWebhooks:      cfg.InboundWebhooksEnabled,
-		Notifications:        cfg.NotificationEnabled,
-		Ticketing:            cfg.TicketingEnabled,
-		// Document publishing has no feature switch. Its routes are wired below only after a
-		// durable PostgreSQL pool exists and all constructors succeed, so advertise the same
-		// composition condition rather than telling operators to set a nonexistent boolean.
-		DocumentPublishing: databasePool != nil,
-		// Read from the driver registry, so a newly registered driver is advertised without a
-		// catalog edit; the kill switch then removes the types the operator turned off.
-		NotificationChannelTypes:      channelTypeNames(notificationSender.ChannelTypes()),
-		NotificationProvidersDisabled: cfg.NotificationProvidersDisabled,
-	})
-	if err != nil {
-		log.Error("capability catalog init failed", "err", err)
-		os.Exit(1)
+	// DAST route registration below and the catalog's DAST operations read the same conditions,
+	// so the console never offers a DAST action whose route this process did not register.
+	dastWiring := capabilitiesuc.DASTWiring{
+		Judgments:       cfg.JudgmentsEnabled,
+		EgressEnforced:  egressLive,
+		DispatchOnly:    toolExecution == config.ToolExecutionDispatchOnly,
+		DurableVerifier: reconQueue != nil && dastGrantAuthorityConfigured,
 	}
-	router.SetCapabilities(capabilitySvc)
 	router.SetCoverageWindowReader(coverageWindowStore)
 	router.SetPrivacyPolicyService(privacyPolicySvc)
 	if cfg.OIDCEnabled {
@@ -2665,8 +2658,7 @@ func main() {
 			os.Exit(1)
 		} else {
 			router.SetRuntimeVerifier(runtimeVerifierSvc)
-			durableVerifier := toolExecution == config.ToolExecutionDispatchOnly && reconQueue != nil && dastGrantAuthorityConfigured
-			if egressLive || durableVerifier {
+			if dastWiring.VerificationRoutes() {
 				// DAST actively probes a URL. Unlike typed runtime-verifier result ingestion,
 				// the workflow must never run on the plain ExecRunner because ExecRunner ignores
 				// ToolSpec.EgressPolicy. Dispatch-only exposes these routes only with the
@@ -2681,11 +2673,15 @@ func main() {
 					log.Error("DAST verifier workflow init failed", "err", werr)
 					os.Exit(1)
 				}
-				if vulnerabilityTransactions != nil {
-					if err := dastWorkflowSvc.SetTransactionRunner(vulnerabilityTransactions); err != nil {
-						log.Error("DAST custody transaction init failed", "err", err)
-						os.Exit(1)
-					}
+				// The approval consumption and its receipt commit as one unit, so the in-memory stores
+				// get the in-memory transaction runner when there is no Postgres one.
+				dastTransactions := vulnerabilityTransactions
+				if dastTransactions == nil {
+					dastTransactions = memory.NewTenantTransactionRunner()
+				}
+				if err := dastWorkflowSvc.SetTransactionRunner(dastTransactions); err != nil {
+					log.Error("DAST custody transaction init failed", "err", err)
+					os.Exit(1)
 				}
 				router.SetDASTWorkflow(dastWorkflowSvc)
 				// #823 durable DAST verification: with the Postgres job queue, the run route enqueues a
@@ -2699,10 +2695,14 @@ func main() {
 						log.Error("DAST durable run service init failed", "err", drerr)
 						os.Exit(1)
 					}
+					dastRunSvc.SetCustodyReader(evidenceService)
+					if owners, ok := approvalStore.(ports.DASTApprovalOwnershipReader); ok {
+						dastRunSvc.SetApprovalOwnershipReader(owners)
+					}
 					router.SetDASTRunner(dastRunSvc)
 					log.Info("DAST verification runs execute on the worker (durable)", "route", "POST .../runtime-verification/proposals/{aid}/run")
 				}
-				if egressLive {
+				if dastWiring.ScanRoutes() {
 					engine, eerr := dastengine.New(reconRunner, cfg.DASTHelperBin, cfg.DASTMaxWallClock, cfg.ReconMaxOutput)
 					if eerr != nil {
 						log.Error("authenticated DAST engine init failed", "err", eerr)
@@ -2732,11 +2732,15 @@ func main() {
 						log.Info("active DAST checks DISABLED: they need SYNAPSE_DAST_ACTIVE_ENABLED=true outside production (ADR 0008)")
 					}
 					router.SetDASTScan(dastWorkflowSvc)
+					observeCapability("dast", capabilitiesuc.ReadinessAvailable, "DAST routes are wired with egress-enforced sandboxing in this API process.")
 					log.Info("DAST verifier and authenticated scan workflows ENABLED (sandbox egress-enforced)")
 				} else {
+					// Routes are wired, but every probe runs on synapse-worker: the catalog default
+					// (unknown, no worker record) is the honest answer, so no observation is recorded.
 					log.Info("durable DAST verifier ENABLED; authenticated scanner remains unavailable")
 				}
 			} else {
+				observeCapability("dast", capabilitiesuc.ReadinessUnavailable, "DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.")
 				log.Warn("DAST execution workflows DISABLED: authoritative signed DAST grants are unavailable in this process posture")
 			}
 		}
@@ -3551,6 +3555,11 @@ func main() {
 	// path (the scanner only lexes text, so it needs no sandbox), and it answers only for DIRECT
 	// dependencies: a first-party import graph cannot prove a TRANSITIVE package unused, because that
 	// package is loaded by its parent. Requires the judgment lifecycle. Composition-root only.
+	if cfg.JSReachabilityEnabled && judgmentSvc == nil {
+		// The switch defaults on, so an unset SYNAPSE_JSREACH_ENABLED with judgments off is skipped
+		// below rather than refused; the catalog must not call the skipped recorder ready.
+		observeCapability("js_reachability", capabilitiesuc.ReadinessUnavailable, "Skipped at startup: it mints judgments and the judgment lifecycle is off.")
+	}
 	if cfg.JSReachabilityEnabled && requireJudgmentsOrSkip(log, judgmentSvc != nil, "SYNAPSE_JSREACH_ENABLED", "javascript reachability") {
 		// One scanner and one resolver serve both tiers: they are stateless, and a second pair would
 		// mean a second full lex of the source tree per scan.
@@ -3845,6 +3854,7 @@ func main() {
 	if developmentTicketRunner != nil {
 		// topology: id=loop:ticket-runner-dev
 		go developmentTicketRunner.Run(ctx)
+		observeCapability("ticketing", capabilitiesuc.ReadinessAvailable, "The development ticket runner is wired in this API process.")
 	}
 	// The API stops owning global periodic work once SYNAPSE_SINGLETON_OWNER=control moves it to the control
 	// worker's leader (#1559 section 4); barriers and per-replica loops stay here either way.
@@ -4163,6 +4173,50 @@ func main() {
 			"recovery_limit", cfg.VulnerabilitySchedulerRecovery,
 		)
 	}
+
+	// Optional-subsystem catalog for GET /api/v1/capabilities: every field is one resolved
+	// SYNAPSE_* switch, so a client can tell a disabled subsystem from a broken one.
+	capabilitySvc, err := capabilitiesuc.NewService(capabilitiesuc.Flags{
+		Fleet:                cfg.FleetEnabled,
+		FleetAssets:          cfg.FleetAssetsEnabled,
+		FleetHostIngest:      cfg.FleetHostIngestEnabled,
+		FleetClusterIngest:   cfg.FleetClusterIngestEnabled,
+		FleetTelemetryIngest: cfg.FleetTelemetryIngestEnabled,
+		FleetDetectionIngest: cfg.FleetDetectionIngestEnabled,
+		CSPM:                 cfg.CSPMEnabled,
+		Agent:                cfg.AgentEnabled,
+		FPTriage:             cfg.FPTriageEnabled,
+		SLA:                  cfg.SLAEnabled,
+		Judgments:            cfg.JudgmentsEnabled,
+		Sandbox:              cfg.SandboxEnabled,
+		WriteupDrafts:        cfg.WriteupDraftsEnabled,
+		Taint:                cfg.TaintEnabled,
+		JSReachability:       cfg.JSReachabilityEnabled,
+		SingleTenant:         cfg.SingleTenant,
+		OIDC:                 cfg.OIDCEnabled,
+		Ownership:            cfg.OwnershipMode != "off" && databasePool != nil,
+		InboundWebhooks:      cfg.InboundWebhooksEnabled,
+		Notifications:        cfg.NotificationEnabled,
+		Ticketing:            cfg.TicketingEnabled,
+		// Document publishing has no feature switch. Its routes are wired above only after a
+		// durable PostgreSQL pool exists and all constructors succeed, so advertise the same
+		// composition condition rather than telling operators to set a nonexistent boolean.
+		DocumentPublishing: databasePool != nil,
+		// Read from the driver registry, so a newly registered driver is advertised without a
+		// catalog edit; the kill switch then removes the types the operator turned off.
+		NotificationChannelTypes:      channelTypeNames(notificationSender.ChannelTypes()),
+		NotificationProvidersDisabled: cfg.NotificationProvidersDisabled,
+		// Built after every subsystem is wired, so the observations recorded while wiring are
+		// complete. Routes are materialized only below, so nothing reads the catalog earlier.
+		Observations: capabilityObservations,
+		Clock:        clock,
+		DAST:         &dastWiring,
+	})
+	if err != nil {
+		log.Error("capability catalog init failed", "err", err)
+		os.Exit(1)
+	}
+	router.SetCapabilities(capabilitySvc)
 
 	var metricsHandler http.Handler
 	if metrics != nil {

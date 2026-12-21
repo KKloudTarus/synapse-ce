@@ -290,7 +290,9 @@ for (const viewport of VIEWPORTS) {
       ].map((re) => shown.match(re)?.[0]).filter(Boolean)
       return {
         renderedError,
-        scrollsSideways: doc.scrollWidth > doc.clientWidth + 2,
+        scrollsSideways: doc.scrollWidth > doc.clientWidth + 2 || main.scrollWidth > main.clientWidth + 2,
+        shellOverflow: main.id === 'main-content' &&
+          (main.getBoundingClientRect().bottom > innerHeight + 1 || doc.scrollHeight > innerHeight + 1),
         overflowing,
         overflowsParent,
         headings: headings.slice(0, 3),
@@ -355,7 +357,7 @@ writeFileSync(`${OUT}/findings.json`, JSON.stringify(findings, null, 2))
 writeFileSync(`${OUT}/api-calls.json`, JSON.stringify([...apiCalls].sort(), null, 2))
 
 const problems = findings.filter(
-  (f) => f.loadError || f.renderedError?.length || f.stillLoading || f.captureTruncated || f.consoleErrors.length || f.failedRequests.length || f.scrollsSideways || f.overflowsParent?.length || !f.headings.length || f.buttonsWithoutName > 0 || f.focusableUnderAriaHidden?.length,
+  (f) => f.loadError || f.renderedError?.length || f.stillLoading || f.captureTruncated || f.consoleErrors.length || f.failedRequests.length || f.scrollsSideways || f.shellOverflow || f.overflowsParent?.length || !f.headings.length || f.buttonsWithoutName > 0 || f.focusableUnderAriaHidden?.length,
 )
 console.log(`distinct API routes exercised: ${apiCalls.size} (written to ${OUT}/api-calls.json)`)
 console.log(`screens visited: ${findings.length} (${ROUTES.length} routes x ${VIEWPORTS.length} viewports, ${THEME} theme)`)
@@ -370,6 +372,7 @@ for (const p of problems) {
   if (p.captureTruncated) console.log(`    capture truncated: content is ${p.captureTruncated}px, screenshot holds 12000px`)
   if (!p.headings.length) console.log(`    no h1/h2 heading; body starts: "${p.bodyText.slice(0, 80)}"`)
   if (p.scrollsSideways) console.log(`    scrolls sideways; widest: ${p.overflowing.join(' | ')}`)
+  if (p.shellOverflow) console.log('    the main region or outer document extends below the viewport')
   if (p.overflowsParent?.length) console.log(`    wider than its container (clipped, so the page does not scroll): ${p.overflowsParent.join(' | ')}`)
   if (p.buttonsWithoutName) console.log(`    ${p.buttonsWithoutName} button(s) with no accessible name`)
   if (p.focusableUnderAriaHidden?.length) console.log(`    focusable inside aria-hidden (a tab stop with no name or role): ${p.focusableUnderAriaHidden.join(' | ')}`)

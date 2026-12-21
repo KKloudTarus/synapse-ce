@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
 )
@@ -96,9 +97,16 @@ func (rt *Router) runRuntimeVerification(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, out)
 }
 
+// dastRunStatus is the status route's body: the run record plus the outcome its custody evidence
+// supports, so a caller that lost a reply can read whether the run committed, failed, or is unresolved.
+type dastRunStatus struct {
+	dastrun.Run
+	Outcome dastrun.Outcome `json:"outcome"`
+}
+
 // getDASTRun returns the status of a durable DAST verification run. PermView + withEngTenant.
 func (rt *Router) getDASTRun(w http.ResponseWriter, r *http.Request) {
-	run, err := rt.dastRun.GetRun(r.Context(), shared.ID(TenantFrom(r.Context())), shared.ID(r.PathValue("rid")))
+	run, outcome, err := rt.dastRun.GetRunStatus(r.Context(), shared.ID(TenantFrom(r.Context())), shared.ID(r.PathValue("rid")))
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
@@ -107,5 +115,5 @@ func (rt *Router) getDASTRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, fmt.Errorf("%w: DAST run", shared.ErrNotFound))
 		return
 	}
-	writeJSON(w, http.StatusOK, run)
+	writeJSON(w, http.StatusOK, dastRunStatus{Run: run, Outcome: outcome})
 }

@@ -101,6 +101,8 @@ describe('Dashboard', () => {
     expect(screen.getByLabelText('Needs attention: 4')).toBeInTheDocument()
 
     const priorityAssets = screen.getByText('Priority Assets').closest('section')!
+    expect(within(priorityAssets).getByRole('link', { name: 'View all assets' })).toHaveAttribute('href', '/assets')
+    expect(screen.getByRole('link', { name: 'View all engagements' })).toHaveAttribute('href', '/engagements')
     expect(within(priorityAssets).getByText('Payments Platform')).toBeInTheDocument()
     expect(within(priorityAssets).getByText('Mobile Banking')).toBeInTheDocument()
     expect(within(priorityAssets).queryByText('Customer Portal')).not.toBeInTheDocument()

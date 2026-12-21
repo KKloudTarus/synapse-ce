@@ -97,13 +97,13 @@ func (c *Config) withDefaults() {
 		c.Visibility = 2 * time.Minute
 	}
 	if c.Poll <= 0 {
-		c.Poll = time.Second
+		c.Poll = ports.DefaultJobPoll
 	}
 	if c.Heartbeat <= 0 {
 		c.Heartbeat = c.Visibility / 3
 	}
 	if c.Backoff <= 0 {
-		c.Backoff = 10 * time.Second
+		c.Backoff = ports.DefaultJobBackoff
 	}
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = 5

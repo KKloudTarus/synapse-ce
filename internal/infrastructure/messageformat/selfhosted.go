@@ -51,16 +51,21 @@ func selfHostedChatWithLiteral(message ports.RenderedMessage, literal func(strin
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	parts := make([]string, 0, 2+len(links))
-	if title := severityTitle(message.Severity, selfHostedBlocks(msgmarkdown.Parse(message.Fields["title"]), literal), 0); title != "" {
-		parts = append(parts, "**"+title+"**")
+	heading := "_" + chatContext(message) + "_"
+	if title := literal(chatTitle(message)); title != "" {
+		heading = "**" + title + "**\n" + heading
 	}
+	parts := []string{heading}
 	if body := selfHostedBlocks(msgmarkdown.Parse(message.Fields["body"]), literal); body != "" {
 		parts = append(parts, body)
 	}
 	// Links originate from a checked console-link builder. Only those URLs are rendered as links.
-	for _, link := range links {
-		parts = append(parts, "["+selfHostedLiteral(strings.TrimSpace(link.label))+"]("+discordURL(link.url)+")")
+	if len(links) > 0 {
+		lines := make([]string, len(links))
+		for i, link := range links {
+			lines[i] = "[" + selfHostedLiteral(link.label) + "](" + discordURL(link.url) + ")"
+		}
+		parts = append(parts, strings.Join(lines, "\n"))
 	}
 	body, err := json.Marshal(map[string]string{"text": strings.Join(parts, "\n\n")})
 	if err != nil {

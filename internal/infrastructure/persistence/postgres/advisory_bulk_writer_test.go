@@ -253,7 +253,7 @@ func TestMaterializingAdvisoryWriterSkipsConflictAndContinues(t *testing.T) {
 	t.Cleanup(func() { cleanupBulkAdvisory(t, pool, suffix) })
 	var skipped []string
 	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "conflict-"+suffix, "feed", "osv",
-		func(id string, _ error) { skipped = append(skipped, id) })
+		func(a advisory.Advisory, _ error) { skipped = append(skipped, a.ID) })
 	if err != nil {
 		t.Fatal(err)
 	}
