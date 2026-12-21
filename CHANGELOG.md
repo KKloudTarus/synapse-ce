@@ -9,6 +9,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
+  complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
+  `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
+  interpolation, CryptoKit `Insecure` and CommonCrypto MD5/SHA-1 digests, DES/3DES/RC2/RC4/Blowfish/CAST
+  ciphers and ECB mode, `URLCredential(trust:)` in authentication challenges, `http://` URLs, credentials
+  written to `UserDefaults` or `@AppStorage`, file-URL access in `WKWebView`, JavaScript evaluated from an
+  interpolated string, credentials interpolated into `print`/`NSLog`/`os_log`, `kSecAttrAccessibleAlways`
+  Keychain items, and `sh -c` commands built with interpolation. Swift lines are read through a small
+  lexer: a comment never matches, and a string literal that only names a CommonCrypto, CryptoKit or
+  Keychain token is not reported as a call. Hard-coded secrets in Swift stay with the existing
+  credential rule and secret scanner, so the same line is not reported twice.
+
 - **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
   chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
   it was. The stored result now lists up to 200 inputs in `iac_unprocessed_inputs`. Each entry gives the
@@ -124,6 +136,43 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup
   keys, because the key includes the line, the render and the resource. Two overlays over one base
   keep one stored finding each even when both point at the same base line.
+
+- **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
+  `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
+  "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the
+  address family, protocol and ports read from that rule block alone. A service label such as SSH or
+  RDP appears only when the block declares a literal TCP or UDP protocol and a single well-known port;
+  all-protocol rules, port ranges, ICMP, missing fields and unresolved references stay unclassified,
+  with the reason. A rule never takes a service label from a sibling rule. Finding identity is
+  unchanged.
+
+- **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
+  never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
+  added capability) produced no finding. Ephemeral containers now go through the same container rules,
+  labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
+  port rules are not evaluated for them because the API rejects those fields. The legacy
+  `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init
+  and Job findings are unchanged.
+
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
+- **The capability catalog reports DAST history, verification and execution separately.** `dast`
+  was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
+  the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
+  registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
+  `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
+  register the routes. The DAST tab disables an action that is not `available` and names the
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`,
+  duplicate rows that disagree in either order, and an `available` row that also carries a reason,
+  offer nothing and say why. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
 
 - **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
   (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
