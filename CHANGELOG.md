@@ -237,6 +237,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
   first analysis after upgrade can report the newly checked structural and bug findings as new issues,
   which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
+  A failed structural, complexity or bug check no longer fails the whole scan: the other findings are
+  kept, the engine reads partial with `engine_error`, and the affected grades are qualified as failed.
+  The analysis response now reports `gate.incomplete`, and the analysis page shows "Gate incomplete" and
+  marks each qualified grade with a tooltip naming the missing checks.
 
 - **Bun peer gaps are reported as required, optional or workspace-supplied (#2174).** One counter for every
   unresolved peer, and a warning CycloneDX output dropped, made an absent required peer look like an absent
