@@ -1609,6 +1609,10 @@ type EvidenceArtifact struct {
 	Note     string
 	SHA256   string
 	Size     int
+	// ContentType is the server's sniff of the artifact bytes, sealed in the chain with SHA256 at
+	// capture. Empty for links captured before the field existed; a reader must then inspect the
+	// bytes. Never derived from the filename or a client-supplied MIME type.
+	ContentType string
 }
 
 // ReportEvidenceProvider supplies captured evidence artifacts for the report's

@@ -51,3 +51,66 @@ and a pinned local rules revision without runtime network access. Its SARIF is
 required for the comparator and retained with source/tool metadata. Semgrep
 scores are comparison data; the owned scanner's ratchet is evaluated against
 the independent Securibench answer key.
+
+## Per-language panel replay
+
+`sastbench.ReplayPanels` scores recorded engine decisions against adjudicated
+labels, one language panel at a time. Panels with different input populations,
+such as the Python and Java panels, are never pooled. The input is a
+`synapse-sast-panel-replay-v1` document: each panel names its language, its
+label source, its labelled cases (id, property such as a CWE, `positive` or
+`negative`) and the recorded decisions (`flagged`, `not_flagged` or
+`unsupported`).
+
+The scoring unit is one adjudicated case, and each case lands in exactly one
+bucket:
+
+| Case | Bucket |
+| --- | --- |
+| positive, flagged | TP |
+| positive, not flagged | FN |
+| negative, flagged | FP |
+| negative, not flagged | TN |
+| decision `unsupported` | unsupported |
+| no decision recorded | missing |
+
+Precision is TP over TP plus FP. Recall is TP over every labelled positive, so a
+missing or unsupported positive lowers recall without becoming a TP or an FN.
+F1 is the harmonic mean of the two. A ratio with no denominator is reported as
+`null` and listed in `undefined`, never as 0 or 1. Each panel reports totals and
+one cell per property, with both denominators and the label source.
+
+A case decided twice with the same decision counts once and is reported in
+`duplicate_decisions`. A case decided twice with different decisions, a
+decision for a case the panel does not label, and two panels for one language
+are refused. The result does not depend on the order of panels, cases or
+decisions.
+
+Run the replay with the benchmark command. It reads the document from
+`-input` or standard input, writes the report to `-output` or standard output,
+and never runs the engine:
+
+```bash
+synapse-bench -mode sast-panel-replay -input panels.json -output report.json
+```
+
+The report is a `synapse-sast-panel-report-v1` document with one entry per
+language panel. The input is refused, and no output file is written, when a
+member name is unknown, repeats within one object, differs from a known name
+only in case, or is followed by more data. `encoding/json` would otherwise let
+the last of two such names win and read one document two ways.
+
+`internal/usecase/sastbench/testdata/panel-replay-synthetic.json` is a
+synthetic fixture that exercises every bucket. It is not the archived
+assessment panel; replaying that panel needs its sanitized observations and
+adjudicated labels in this format.
+
+`TestPanelReplayFromEngineDecisions` in `internal/infrastructure/tools/sast`
+runs the owned engine over a sanitized Python and Java fixture and replays its
+decisions. A case is `unsupported` when the engine's language coverage does not
+list the case's property, and `flagged` when a security finding with that CWE
+lands in the case's file. On the current engine the Java panel scores 3 TP,
+1 FP, 3 TN and the Python panel 3 TP, 2 FP, 3 TN and 1 unsupported positive.
+The three false positives are inputs a reviewer labels safe: a shell string
+built with `shlex.quote`, an MD5 digest declared `usedforsecurity=False`, and a
+SQL string built from a `static final` constant.

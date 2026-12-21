@@ -3,6 +3,7 @@ package dastworkflow
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
@@ -273,6 +275,53 @@ func TestActiveProofsFromBudgetLimitedCrawlArePromoted(t *testing.T) {
 	if len(phases) != 2 || phases[0].Phase != "passive" || phases[0].State != "incomplete" || phases[0].Reason != "page_or_request_limit" || phases[1].Phase != "active" {
 		t.Fatalf("report phases=%+v", phases)
 	}
+	if summary, passiveID := sealedActiveSummary(t, items, EvidenceKindStoppedCrawl); summary.PassiveEvidenceID != passiveID {
+		t.Fatalf("sealed active summary links %q, want the stopped crawl record %q", summary.PassiveEvidenceID, passiveID)
+	}
+}
+
+// sealedActiveSummary decodes the one sealed active summary and returns it with the ID of the
+// first record of passiveKind.
+func sealedActiveSummary(t *testing.T, items []evdom.Evidence, passiveKind string) (ActiveScanResult, shared.ID) {
+	t.Helper()
+	var summary ActiveScanResult
+	var passiveID shared.ID
+	summaries := 0
+	for _, item := range items {
+		switch item.Kind {
+		case evidenceKindActiveSet:
+			summaries++
+			if err := json.Unmarshal(item.Content, &summary); err != nil {
+				t.Fatal(err)
+			}
+		case passiveKind:
+			if passiveID == "" {
+				passiveID = item.ID
+			}
+		}
+	}
+	if summaries != 1 || passiveID == "" {
+		t.Fatalf("active summaries=%d %s record=%q", summaries, passiveKind, passiveID)
+	}
+	return summary, passiveID
+}
+
+func TestIncompleteActiveScanSealsOnlyABoundedReason(t *testing.T) {
+	h := newActiveHarness(t, true)
+	h.session.outcome = ports.DASTActiveOutcome{Incomplete: true, Reason: "stopped at https://203.0.113.10/admin?session=fixture", Proofs: []ports.DASTActiveProof{}}
+	config := activeScanConfig()
+	actionID := h.approve(t, config)
+	if _, err := h.wf.RunScan(context.Background(), "alice", "eng-1", actionID, config); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.ev.List(context.Background(), "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, _ := sealedActiveSummary(t, items, evidenceKindScanProofs)
+	if !summary.Incomplete || summary.Reason != ports.ReportDASTReasonUnrecognized {
+		t.Fatalf("sealed active summary incomplete=%v reason=%q, want an unrecognized reason", summary.Incomplete, summary.Reason)
+	}
 }
 
 func TestMalformedProofNamesAreRejectedBeforeSealing(t *testing.T) {
@@ -391,7 +440,8 @@ func TestActiveScanSealsProposesAndConfirmsWithDistinctVerifier(t *testing.T) {
 	credentialed.Exchanges[0].Excerpt += ` see https://admin:hunter2@203.0.113.10/`
 	credentialed.Hash = dastactive.ProofHash(credentialed)
 	foreign := xssProof("https://198.51.100.7/search")
-	h.session.outcome = ports.DASTActiveOutcome{Requests: 9, InsertionPoints: 4, Proofs: []ports.DASTActiveProof{good, tampered, credentialed, foreign}}
+	// A complete outcome has no stop reason, so stray helper text is neither sealed nor returned.
+	h.session.outcome = ports.DASTActiveOutcome{Requests: 9, InsertionPoints: 4, Reason: "stray detail from https://203.0.113.10/admin", Proofs: []ports.DASTActiveProof{good, tampered, credentialed, foreign}}
 	config := activeScanConfig()
 	actionID := h.approve(t, config)
 	result, err := h.wf.RunScan(context.Background(), "alice", "eng-1", actionID, config)
@@ -439,6 +489,10 @@ func TestActiveScanSealsProposesAndConfirmsWithDistinctVerifier(t *testing.T) {
 	}
 	if kinds[evidenceKindActiveProof] != 2 || kinds[evidenceKindActiveSet] != 1 || kinds["agent_admission"] == 0 || kinds["agent_approval_consumed"] != 1 {
 		t.Fatalf("evidence kinds=%v", kinds)
+	}
+	summary, passiveID := sealedActiveSummary(t, items, evidenceKindScanProofs)
+	if summary.PassiveEvidenceID != passiveID || summary.Reason != "" || active.Reason != "" {
+		t.Fatalf("sealed summary link=%q reason=%q (want %q, no reason); returned reason=%q", summary.PassiveEvidenceID, summary.Reason, passiveID, active.Reason)
 	}
 	report, err := h.ev.Verify(context.Background(), "eng-1")
 	if err != nil || !report.Intact {

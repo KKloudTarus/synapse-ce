@@ -59,6 +59,25 @@ export function DetailKV({ label, value, valueClass }: { label: string; value: s
   )
 }
 
+const sourceOriginLabel: Record<string, string> = {
+  field: 'Authored field',
+  resource: 'Resource declaration',
+  patch: 'Inline patch entry',
+  render: 'Kustomization',
+}
+
+export function FindingSourcePosition({ finding }: { finding: Finding }) {
+  const source = finding.sourceLocation
+  if (finding.kind !== 'misconfig' || !source) return null
+
+  const label = source.origin && Object.hasOwn(sourceOriginLabel, source.origin) ? sourceOriginLabel[source.origin] : 'Source location'
+  return (
+    <div className="rounded-lg border border-secondary bg-primary p-3.5 text-xs">
+      <DetailKV label={label} value={`${source.file}:${source.startLine}`} valueClass="font-mono" />
+    </div>
+  )
+}
+
 function EvidenceGate({
   finding,
   engagementId,
@@ -181,6 +200,7 @@ export function FindingDetail({
     <div className="grid min-w-0 grid-cols-1 items-start gap-4 wrap-anywhere lg:grid-cols-12">
       {/* Left Column (7 cols): Technical Analysis & Remediation Specs */}
       <div className="min-w-0 space-y-3.5 lg:col-span-7">
+        <FindingSourcePosition finding={finding} />
         {/* Description & Remediation Section */}
         {finding.description && (
           <div className="rounded-lg border border-secondary bg-primary p-3.5 shadow-2xs">

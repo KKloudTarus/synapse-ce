@@ -16,8 +16,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// Pnpm reads package coordinates from packages and follows the exact peer contexts
-// in snapshots (v9) or packages (v5/v6) before folding them onto those coordinates.
+// Pnpm reads package coordinates from packages and graph nodes from snapshots
+// (v9) or packages (v5/v6).
 type Pnpm struct{}
 
 func (Pnpm) Ecosystem() string { return "npm" }
@@ -241,9 +241,10 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			producerNotesFrom(ctx).add("pnpm " + coord + " has no path from an importer, scope unknown")
 		}
 	}
-	edges := pnpmResolveEdges(graph, purls, scopes, base)
-	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), pnpmProjectImporter(root), purls, scopes, base)...)
-	return set.components(), edges, nil
+	components, refs := pnpmSnapshotComponents(in, set.components(), graph, scopes, base)
+	edges := pnpmResolveEdges(graph, purls, refs, scopes, base)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), pnpmProjectImporter(root), purls, refs, scopes, base)...)
+	return components, edges, nil
 }
 
 // pnpmProjectImporter returns the declarations of the project that owns the lock: the "." importer, or
@@ -287,7 +288,7 @@ func pnpmProjectRef(dir string) string {
 // pnpmProjectEdges links the project to each external package its own importer declares, resolved
 // through an alias and peer context to the selected coordinate. Local links and declarations without a
 // collected snapshot produce no edge; pnpmScopes already reported the missing ones.
-func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]string, base string) []sbom.Dependency {
+func pnpmProjectEdges(ref string, project *yaml.Node, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, base string) []sbom.Dependency {
 	if ref == "" || project == nil || scopes == nil {
 		return nil
 	}
@@ -299,7 +300,7 @@ func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]s
 			scope = sbom.ScopeDevelopment
 		}
 		for _, dep := range pnpmDeps(project, field) {
-			target := purls[pnpmCoordinate(dep.key)]
+			target := refs.resolve(dep.key, purls)
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
@@ -466,12 +467,11 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	return scopes
 }
 
-// Collapse peer variants only after attributing each outgoing edge to its
-// source snapshot. Required wins over optional within the same scope.
-func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]string, base string) []sbom.Dependency {
+// Required wins over optional within the same scope and snapshot relationship.
+func pnpmResolveEdges(graph map[string][]pnpmDep, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, base string) []sbom.Dependency {
 	targets := map[string]map[string]npmEdgeMeta{}
 	for key, deps := range graph {
-		ref := purls[pnpmCoordinate(key)]
+		ref := refs.resolve(key, purls)
 		scope := scopes[key]
 		if scope == "" {
 			if scopes != nil {
@@ -480,7 +480,7 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			scope = base // older locks may have no importer declarations
 		}
 		for _, dep := range deps {
-			target := purls[pnpmCoordinate(dep.key)]
+			target := refs.resolve(dep.key, purls)
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
