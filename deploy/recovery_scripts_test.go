@@ -21,6 +21,10 @@ func TestRecoveryScripts(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is required to run the recovery script checks")
 	}
+	// The wrappers call GNU coreutils options such as sha256sum --check, which BusyBox lacks.
+	if err := exec.Command("sha256sum", "--version").Run(); err != nil {
+		t.Skip("GNU coreutils sha256sum is required to run the recovery script checks")
+	}
 	dir := filepath.Join("operations", "recovery")
 	for _, name := range recoveryScripts {
 		info, err := os.Stat(filepath.Join(dir, name))

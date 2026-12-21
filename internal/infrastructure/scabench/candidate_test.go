@@ -1031,6 +1031,9 @@ func candidateTestSource(t *testing.T) (sourceRoot, corpusRoot, commit string) {
 
 func candidateSnapshotCheckout(t *testing.T) (string, string) {
 	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to build the snapshot fixture")
+	}
 	root := t.TempDir()
 	for path, body := range map[string][]byte{
 		"go.mod":                        []byte("module example.test/benchmark\n\ngo 1.27.0\n"),
