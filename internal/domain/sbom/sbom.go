@@ -481,6 +481,22 @@ type Dependency struct {
 	// resolved versions (e.g. a CycloneDX SBOM) leaves it absent rather than inventing one. omitempty keeps
 	// it out of existing stored graphs.
 	RequestedRanges map[string]string `json:",omitempty"`
+	// Declarations lists each manifest declaration behind this row's targets. Several declarations can
+	// select one target: an alias beside the package's own name, or a runtime entry beside a development
+	// entry. RequestedRanges holds one string per target, so it is set only when those declarations agree;
+	// Declarations keeps every one. omitempty keeps it out of existing stored graphs.
+	Declarations []DependencyDeclaration `json:",omitempty"`
+}
+
+// DependencyDeclaration is one manifest declaration of a dependency: the name it was declared under, the
+// manifest group that holds it (dependencies, devDependencies, optionalDependencies), the target it
+// resolved to (an identity in DependsOn), and the literal version request. Request is empty when the
+// format does not record it, or when the declaration names a local path or a URL rather than a version.
+type DependencyDeclaration struct {
+	Name    string
+	Group   string `json:",omitempty"`
+	Target  string
+	Request string `json:",omitempty"`
 }
 
 // PathToRoot returns the dependency path from a top-level dependency (a node that

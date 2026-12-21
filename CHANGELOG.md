@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pnpm project link keeps the version the project requested (#2146).** Each direct link from a
+  pnpm project now lists its importer declarations with the declared name, manifest group, resolved target
+  and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
+  select one version. Two declarations of one package stay separate, and `RequestedRanges` names a target
+  only when they agree. Local paths, git and tarball URLs and hosted shorthands still resolve but carry no
+  request. The producer identity moves to `ownsbom/0.24.0`, so a pnpm graph cached before this change is
+  regenerated. The CycloneDX dependency row is unchanged and carries only its endpoints.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
