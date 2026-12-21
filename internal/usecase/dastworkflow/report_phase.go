@@ -139,14 +139,7 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		return row
 	}
 	row.State = ports.ReportDASTPhaseIncomplete
-	switch {
-	case stored.Reason == "":
-		row.Reason = ports.ReportDASTReasonUnknown
-	case reportActiveReasons[stored.Reason]:
-		row.Reason = stored.Reason
-	default:
-		row.Reason = ports.ReportDASTReasonUnrecognized
-	}
+	row.Reason = activePresentationReason(stored.Reason)
 	return row
 }
 

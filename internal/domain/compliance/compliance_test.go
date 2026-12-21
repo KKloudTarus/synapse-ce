@@ -28,6 +28,7 @@ func TestConstrainedFrameworkControlIDsPinned(t *testing.T) {
 		}
 	}
 	collect(cweControls)
+	collect(owaspByCWE)
 	collect(ruleControls)
 	want := map[string][]string{
 		"PCI-DSS-4.0":    {"6.2.4"},
@@ -230,6 +231,11 @@ func TestComplianceRollup(t *testing.T) {
 func TestInterpretiveFrameworksExcluded(t *testing.T) {
 	used := map[string]bool{}
 	for _, cs := range cweControls {
+		for _, c := range cs {
+			used[c.Framework] = true
+		}
+	}
+	for _, cs := range owaspByCWE {
 		for _, c := range cs {
 			used[c.Framework] = true
 		}
