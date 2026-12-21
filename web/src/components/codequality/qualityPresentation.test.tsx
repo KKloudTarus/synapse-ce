@@ -1,0 +1,69 @@
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import type { ProjectGateResult } from '../../lib/types'
+import { GateEvidence, isPercentMetric, metricValue } from './qualityPresentation'
+
+const percentMetrics = [
+  'coverage',
+  'duplication_density',
+  'new_coverage',
+  'new_duplication',
+  'security_hotspots_reviewed',
+  'new_security_hotspots_reviewed',
+]
+
+describe('metricValue', () => {
+  it.each(percentMetrics)('formats %s as a percentage', (metric) => {
+    expect(isPercentMetric(metric)).toBe(true)
+    expect(metricValue(metric, 80)).toBe('80.0%')
+    expect(metricValue(metric, 3)).toBe('3.0%')
+    expect(metricValue(metric, 12.5)).toBe('12.5%')
+    expect(metricValue(metric, 0)).toBe('0.0%')
+  })
+
+  it.each([
+    ['new_issues', 4, '4'],
+    ['new_critical', 0, '0'],
+    ['total_critical', 1200, (1200).toLocaleString()],
+    ['max_instability', 0.375, '0.38'],
+    ['max_efferent_coupling', 12, '12'],
+  ])('keeps %s as a plain number', (metric, value, want) => {
+    expect(isPercentMetric(metric)).toBe(false)
+    expect(metricValue(metric, value)).toBe(want)
+  })
+
+  it('keeps ratings as grades', () => {
+    expect(isPercentMetric('reliability_rating')).toBe(false)
+    expect(metricValue('reliability_rating', 1)).toBe('A')
+    expect(metricValue('security_rating', 5)).toBe('E')
+  })
+})
+
+describe('GateEvidence', () => {
+  it('shows the percent sign on new code coverage and duplication conditions', () => {
+    const gate: ProjectGateResult = {
+      passed: false,
+      results: [
+        { condition: { metric: 'new_duplication', op: '<=', threshold: 3 }, actual: 12.5, passed: false },
+        { condition: { metric: 'new_coverage', op: '>=', threshold: 80 }, actual: 90, passed: true },
+      ],
+    }
+    render(<GateEvidence gate={gate} info={{ key: 'default', name: 'Default gate', source: 'default' }} />)
+
+    expect(screen.getByText('12.5%')).toBeInTheDocument()
+    expect(screen.getByText('(<= 3.0%)')).toBeInTheDocument()
+    expect(screen.getByText('90.0%')).toBeInTheDocument()
+    expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
+  })
+
+  it('keeps no data for an unmeasured percentage condition', () => {
+    const gate: ProjectGateResult = {
+      passed: false,
+      results: [{ condition: { metric: 'new_duplication', op: '<=', threshold: 3 }, actual: 0, passed: false, unmeasured: true }],
+    }
+    render(<GateEvidence gate={gate} info={{ key: 'default', name: 'Default gate', source: 'default' }} />)
+
+    expect(screen.getByText('no data')).toBeInTheDocument()
+    expect(screen.getByText('(<= 3.0%)')).toBeInTheDocument()
+  })
+})

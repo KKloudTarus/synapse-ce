@@ -27,8 +27,15 @@ export function metricLabel(metric: string) {
   return metricLabels[metric] ?? metric.replaceAll('_', ' ')
 }
 
+// Gate metrics measured as a share of lines or hotspots. Every one renders with a percent sign.
+const percentMetrics = new Set(['coverage', 'duplication_density', 'new_coverage', 'new_duplication'])
+
+export function isPercentMetric(metric: string) {
+  return percentMetrics.has(metric) || metric.endsWith('_reviewed')
+}
+
 export function metricValue(metric: string, value: number) {
-  if (metric === 'coverage' || metric === 'duplication_density' || metric.endsWith('_reviewed')) {
+  if (isPercentMetric(metric)) {
     return `${value.toFixed(1)}%`
   }
   if (metric.endsWith('_rating')) {
