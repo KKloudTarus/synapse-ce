@@ -12,7 +12,7 @@ RULES = [
       remediation="Bind to 127.0.0.1 for local use, or front the app with a hardened server.",
       source="https://cwe.mitre.org/data/definitions/668.html",
       re=r'\.run\s*\([^)]*host\s*=\s*["\']0\.0\.0\.0', nc='app.run(host="0.0.0.0", port=5000)', c='app.run(host="127.0.0.1")'),
-    r(id="python-hashlib-new-md5", type="hotspot", qual="sec", sev="medium", cwe="CWE-327", owasp="A02:2021",
+    r(id="python-hashlib-new-md5", skip="skipPythonNonSecurityHash", type="hotspot", qual="sec", sev="medium", cwe="CWE-327", owasp="A02:2021",
       title="MD5 via hashlib.new", desc='hashlib.new("md5") selects the broken MD5 algorithm.',
       rationale="Requesting md5 through hashlib.new is unfit for security use.",
       remediation='Use hashlib.new("sha256") or hashlib.sha256.',

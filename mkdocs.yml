@@ -122,6 +122,7 @@ nav:
       - SAST post-triage benchmark: sast-post-triage-benchmark.md
       - Code quality benchmark: code-quality-benchmark.md
       - AI triage evaluation: ai-triage-evaluation.md
+      - CLI full-scope cost baseline: cli-fullscope-cost.md
   - Architecture and security:
       - Architecture: architecture.md
       - Security model: security.md

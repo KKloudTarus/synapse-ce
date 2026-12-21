@@ -6,7 +6,7 @@ r = run_path(str(Path(__file__).with_name("python_rule_defaults.py")))["security
 
 # Python security pack, fifth batch: Django hardening flags, ML/data pickle deserialization, JWT.
 RULES = [
-    r(id="python-hashlib-new-sha1", type="hotspot", qual="sec", sev="medium", cwe="CWE-327", owasp="A02:2021",
+    r(id="python-hashlib-new-sha1", skip="skipPythonNonSecurityHash", type="hotspot", qual="sec", sev="medium", cwe="CWE-327", owasp="A02:2021",
       title="SHA-1 via hashlib.new", desc='hashlib.new("sha1") selects the deprecated SHA-1 algorithm.',
       rationale="Requesting sha1 through hashlib.new has practical collisions and is unfit for security.",
       remediation='Use hashlib.new("sha256") or hashlib.sha256.',
