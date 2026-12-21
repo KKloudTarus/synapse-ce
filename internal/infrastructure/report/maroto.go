@@ -176,28 +176,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	}
 
 	// Findings detail.
-	if len(current) > 0 {
-		section(m, "Findings")
-		m.AddRow(6,
-			text.NewCol(2, "SEVERITY", hdr()),
-			text.NewCol(6, "FINDING", hdr()),
-			text.NewCol(2, "STATUS", hdr()),
-			text.NewCol(2, "RISK", hdr()))
-		for _, f := range current {
-			title := f.Title
-			if f.ID != "" {
-				title = f.ID.String() + " – " + title
-			}
-			if f.KEV {
-				title += "  [KEV]"
-			}
-			m.AddAutoRow(
-				text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-				text.NewCol(6, title, props.Text{Size: 8}),
-				text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
-				text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}))
-		}
-	}
+	addFindingTable(m, current)
 
 	// First-party historical advisories – informational, clearly separated. These
 	// are matched against the project's own unversioned modules and cannot be
