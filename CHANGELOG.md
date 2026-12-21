@@ -153,6 +153,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   or verifies the module. The producer version moves to `ownsbom/0.24.0`, so an SBOM cached under 0.23.0 is
   regenerated.
 
+- **PDF finding titles stay inside their rows (#2164).** Each top remediation priority now grows to fit its
+  wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
+  such as a long package reference, breaks at the column edge in the priority list and the findings table
+  instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
+  An analysis imported with no duplication report now leaves `duplication_density` out of the gate
+  snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as
+  `duplication_density <= 3` then fails closed and is marked `unmeasured`, and the persisted gate fails,
+  instead of passing on a 0 nobody measured. The import itself is still recorded, and Overview and
+  Measures already report the percentage as unavailable. A supplied report is a measured value: 20
+  duplicated lines out of 100 is 20%, and a report that covered no eligible code line is a measured 0,
+  matching the measures snapshot. Gates without an overall duplication condition, and stored analyses
+  and their decisions, are unchanged. To clear the condition, import the analysis again with its
+  duplication report.
+
 - **Hyphenated license notices such as `LICENSE-SQLITE_VEC` and `LICENSE-GO` are now read.** The offline
   license inventory only recognised `LICENSE` and dotted names, so a vendored module's scoped notices were
   never discovered. A dotted or hyphenated suffix that names a bundled part now scopes the grant to that
