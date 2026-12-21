@@ -39,6 +39,14 @@ Write the manifest before any run and do not edit it afterwards. Every receipt c
 | `build` | Free-form build facts copied into the session record. |
 | `normalize.drop_keys` | Volatile keys removed anywhere in the JSON output before hashing. The absolute input path is also replaced with `<input>`. Choose these before looking at either result. |
 
+### Detection sources and the scan cache
+
+A full-mode offline scan needs a detection source. With `SYNAPSE_DETECTION_SOURCES` empty and no synced advisory store, `synapse-cli scan --offline` exits 3 with `no detection sources resolved` before any engine runs, so every attempt lands in `not_counted`. Either list a source in `settings` and sync its data before the session, or pin `--mode licenses` in `args` and state in the result that vulnerability matching was not part of the measured scope.
+
+The SBOM cache changes what a run costs: on a warm cache the inventory stage reads the cached entry instead of rebuilding it. To measure the full processing cost, set `"SYNAPSE_SCAN_CACHE_ENABLED": "false"` in `settings` and label the cache `disabled`. A warm-cache session is a separate measurement with its own manifest.
+
+The scan's JSON output carries per-stage timestamps (`started_at`, `finished_at`, `duration_ms` under `debug_events`) and the SBOM's `CreatedAt` and `UpdatedAt`. List them in `normalize.drop_keys`, or every attempt produces a different normalized digest and `summarize` refuses the session.
+
 ## Run
 
 ```bash
