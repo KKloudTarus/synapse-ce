@@ -970,9 +970,10 @@ critical finding in the analysed tree, also under `--new-code-only`, and is set 
 therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
 passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
 every grade from the displayed one up to E decides the same way is also decided: with a displayed B,
-`security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`. A gate with no decided failure
-and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders and
-decorates as failed, and names the open conditions. Conditions on coverage, duplication, coupling,
+`security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`, renders the failed Markdown heading, and counts only decided failures. A gate with no decided failure
+and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders a
+no-verdict Markdown heading (`Quality gate has no verdict`) while still decorating the check provider with a
+failing status, and names the open conditions. Conditions on coverage, duplication, coupling,
 reliability, maintainability and secrets keep their normal verdict. Narrow the target, or raise
 `SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, so the analysis completes.
 

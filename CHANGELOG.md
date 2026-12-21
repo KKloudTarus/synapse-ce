@@ -53,6 +53,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
+  When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
+  the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
+  while keeping exit `3` and the failing status sent to the check provider. When at least one condition has
+  definitively failed alongside an unresolved condition, the heading stays `❌ **Quality gate failed**`, exit
+  remains `1`, and the failure count includes only the settled failures. Definitive passes (including capped
+  runs whose conditions are all settled passing) keep `✅ **Quality gate passed**` and exit `0`, and
+  condition row labels and order are unchanged.
 - **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
   (#2042).** Every binary used to ignore such a value and run on the default, with nothing in the log:
   `SYNAPSE_FLEET_CERT_TTL=2d` is not Go duration syntax, so the API silently issued 720h certificates.
