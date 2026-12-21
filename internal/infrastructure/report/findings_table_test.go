@@ -47,6 +47,27 @@ func TestFindingTableRepeatsLabelsOnlyOnDetailPages(t *testing.T) {
 	}
 }
 
+// TestFindingTableKeepsLongTitleReportsInPageOrder sweeps report sizes whose
+// wrapped titles make the label row and first detail row end exactly at the
+// page-break threshold, where float rounding can split a page early.
+func TestFindingTableKeepsLongTitleReportsInPageOrder(t *testing.T) {
+	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	insight := ports.ReportInsight{HasScan: true, EvidenceIntact: true}
+	for count := 40; count <= 60; count++ {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			findings := findingTableFixture(count)
+			for i := range findings {
+				findings[i].Title = fmt.Sprintf("Item%04d ", i) + strings.Repeat("wrapped title words ", 3+i%17) + "End"
+			}
+			pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), findings, insight, at, "v1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFindingTableLayout(t, pdf, at, findings)
+		})
+	}
+}
+
 // TestFindingTableKeepsLabelsWithTheNextRowAtPageBreaks moves the table down the
 // page in small steps, so the page break falls before the first row, inside the
 // wrapped second row, and at every point in between.
@@ -121,6 +142,13 @@ func assertFindingTableLayout(t *testing.T, pdf []byte, at time.Time, findings [
 	bottom := cfg.Margins.Bottom * ptPerMM
 
 	runs := pdfPlacedRuns(t, pdf)
+	for i := 1; i < len(runs); i++ {
+		// Text runs down each page; a jump back up of half a page means a row or
+		// section was drawn out of order on a page the layout already filled.
+		if prev, r := runs[i-1], runs[i]; r.page == prev.page && r.y-prev.y > (top-bottom)/2 {
+			t.Errorf("page %d text %q at %.2fpt is drawn after %q at %.2fpt", r.page, r.text, r.y, prev.text, prev.y)
+		}
+	}
 	type rowStart struct {
 		index int
 		run   pdfPlacedRun
