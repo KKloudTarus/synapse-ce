@@ -160,6 +160,7 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 			}
 			previous := -1
 			for _, section := range []struct{ heading, first string }{
+				{"Compliance Control Mapping", "Mapping applied"},
 				{"License summary", "Coverage: 0%"},
 				{"Scan completeness", "Required-engine coverage:"},
 				{"Evidence integrity", "no evidence recorded"},
