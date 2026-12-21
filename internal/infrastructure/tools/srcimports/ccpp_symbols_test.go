@@ -346,3 +346,17 @@ func TestCppShadowedReceiverKeepsNoOuterType(t *testing.T) {
 		})
 	}
 }
+
+// cppFileRefs on shapes that keep a regex attempt alive (a template list crossing commas, unclosed
+// initializers, comma lists) must stay linear.
+func TestCppFileRefsAdversarialInputStaysLinear(t *testing.T) {
+	const size = 256 << 10
+	for _, unit := range []string{"T<x y,", "a::b<c d,", "auto a = ns::T(", "[s = a, ", ", x;", "a.b<c d,", "decltype(a) b,"} {
+		in := strings.Repeat(unit, size/len(unit))
+		start := time.Now()
+		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
+		}
+	}
+}

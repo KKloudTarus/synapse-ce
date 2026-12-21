@@ -58,7 +58,9 @@ var (
 
 	// A variable or parameter declaration `Type name` followed by its terminator. The type may be qualified,
 	// templated, const, a pointer or a reference. Unqualified types bind only when an alias resolves them.
-	cppDeclRE = regexp.MustCompile(`((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]*>)?\s*(?:const\s*)?[*&]*\s*\b([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[])`)
+	// The template list is bounded: `,` and `=` end a match without ending a template list, so an unbounded
+	// list would keep every earlier attempt alive to the end of the file and make the scan quadratic.
+	cppDeclRE = regexp.MustCompile(`((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]{0,128}>)?\s*(?:const\s*)?[*&]*\s*\b([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[])`)
 	// `auto name = new Type`, `auto name = Type{` or `auto name = std::make_unique<Type>(`.
 	cppAutoDeclRE = regexp.MustCompile(`\bauto\s*[*&]*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(new\s+)?((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]*>)?\s*([({])`)
 	// A member call `recv.method(` or `recv->method(`.
