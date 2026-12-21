@@ -309,7 +309,7 @@ func TestRecordBatchFlushKeepsEveryRecord(t *testing.T) {
 	mustStore(t, c, ws, "v1", sampleSBOM())
 	for _, rel := range []string{name(0), name(n - 1)} {
 		p := filepath.Join(ws, rel)
-		if err := os.Chtimes(p, fixedTime, fixedTime.Add(time.Nanosecond)); err != nil {
+		if err := os.Chtimes(p, fixedTime, fixedTime.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok, _ := c.Load(context.Background(), ws, "v1"); ok {
