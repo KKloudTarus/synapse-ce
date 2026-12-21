@@ -208,3 +208,27 @@ func TestBunIncompatiblePeerKeepsTheInstalledEdge(t *testing.T) {
 		t.Fatalf("coverage %+v notes %v, want %+v and no unresolved note", notes.bunPeers, notes.lines(), want)
 	}
 }
+
+func TestBunPeerCoverageUsesEachSelectedCopy(t *testing.T) {
+	const lock = `{"packages":{
+		"consumer":["consumer@1.0.0","",{"peerDependencies":{"helper":"^1"}}],
+		"helper":["helper@1.0.0"],
+		"nested/consumer":["consumer@1.0.0","",{"peerDependencies":{"helper":"^1"}}],
+		"nested/consumer/helper":["helper@2.0.0"]
+	}}`
+	notes := &producerNotes{}
+	ctx := withProducerNotes(context.Background(), notes)
+	components, links, err := Bun{}.Parse(ctx, ParseInput{Path: "bun.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes.bunPeers != (sbom.BunPeerCoverage{MissingRequired: 1}) {
+		t.Fatalf("peer coverage = %+v, want one missing required peer in the nested copy", notes.bunPeers)
+	}
+	_, refs := bunRefOf(t, components)
+	consumers := refs["pkg:npm/consumer@1.0.0"]
+	if len(consumers) != 2 || len(links) != 1 || links[0].Ref != "synapse:bun:bun.lock:consumer" ||
+		len(links[0].DependsOn) != 1 || links[0].DependsOn[0] != "pkg:npm/helper@1.0.0" {
+		t.Fatalf("consumer copies = %v and edges = %+v, want two copies and only the hoisted copy's valid peer edge", consumers, links)
+	}
+}
