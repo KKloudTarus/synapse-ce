@@ -107,6 +107,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths and the union over split package copies
+  (`PackageGraph.ReachIndexed`). On a 1,900-package synthetic inventory with split copies, explaining every
+  package went from a median 6.6 s and 2.9 GB allocated to 88 ms and 16.7 MB (six runs, GOMAXPROCS=2).
+
 - **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
   An ACK now retires only the acknowledged run of records, found by binary search in the lane's
   (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
