@@ -41,7 +41,32 @@ const (
 	ReasonRequestFailed = "request_failed"
 	ReasonWallClock     = "wall_clock"
 	ReasonCancelled     = "context_cancelled"
+
+	ReasonCertificateExpired     = "certificate_expired"
+	ReasonCertificateNotYetValid = "certificate_not_yet_valid"
+	ReasonCertificateMismatched  = "certificate_mismatched"
+	ReasonCertificateUntrusted   = "certificate_untrusted"
 )
+
+// certificateFailure is implemented by a sender error that carries a fixed certificate code.
+type certificateFailure interface {
+	CertificateFailureReason() string
+}
+
+// certificateReason extracts a closed certificate code from err, or returns "" for any other
+// error or a code outside the closed set, so arbitrary text never becomes a stored reason.
+func certificateReason(err error) string {
+	var failure certificateFailure
+	if !errors.As(err, &failure) {
+		return ""
+	}
+	switch reason := failure.CertificateFailureReason(); reason {
+	case ReasonCertificateExpired, ReasonCertificateNotYetValid, ReasonCertificateMismatched, ReasonCertificateUntrusted:
+		return reason
+	default:
+		return ""
+	}
+}
 
 // maxConsecutiveFailures stops a phase against a target that stopped answering.
 const maxConsecutiveFailures = 5
@@ -231,7 +256,11 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 		case errors.Is(p.stop, context.Canceled):
 			outcome.Reason = ReasonCancelled
 		default:
-			outcome.Reason = ReasonRequestFailed
+			if reason := certificateReason(p.stop); reason != "" {
+				outcome.Reason = reason
+			} else {
+				outcome.Reason = ReasonRequestFailed
+			}
 		}
 	}
 	return outcome, nil
@@ -400,6 +429,8 @@ func (p *prober) fire(point Point, value, role string, countParam bool) (*observ
 		switch {
 		case errors.Is(err, ErrNotAuthorized):
 			p.stop = ErrNotAuthorized
+		case certificateReason(err) != "":
+			p.stop = err
 		case p.ctx.Err() != nil:
 			p.stop = p.ctx.Err()
 		case errors.Is(err, ErrOutOfScope):
