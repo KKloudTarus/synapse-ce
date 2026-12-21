@@ -287,6 +287,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unscanned without an error, and three index and selector findings are rewritten so the bound is
   explicit.
 
+- **A shell-quoted value that a program still reads as an option is reported as argument injection.**
+  `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
+  still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
+  `url="--upload-pack=..."` makes git run the named command. The new Python rule
+  `python-quoted-option-injection` (CWE-88, medium) reports, in a file that handles requests, a
+  non-constant quoted value that stands alone as an argument before any `--` and is not the value of the
+  option before it, including each non-constant element of `shlex.join([...])`. An argument of `echo` is
+  not reported. `"git clone -- " + shlex.quote(url)`, a fixed `./` or
+  absolute prefix (also inside the quoting call, as in `shlex.quote("./" + name)`), an attached `--opt=` value and `"tar -f " + shlex.quote(p)` stay unreported. The
+  command-injection skip now reads a `shlex.join` list element by element, so a joined command for a plain
+  program is left to the new rule instead of being reported as CWE-78, and a joined command that starts a
+  shell, interpreter or runner is still reported. Any option without an attached value is read as taking
+  the next word, so `git clone -q <quoted>` is not reported.
+- Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
+
+- **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
+  to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
+  SBOM with `--push-sbom` between the digest check and the resubmission replaces the active import, so
+  the resubmitted job is admitted against a different document and no interface shows it afterwards.
+  The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
+  reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the

@@ -100,6 +100,51 @@ func TestDeploymentUpgradeNoteNamesTheCodeFacts(t *testing.T) {
 	}
 }
 
+// TestDeploymentUpgradeNoteKeepsSubmittersPausedUntilReconciled fails when the note stops telling
+// the operator to keep every submitter, CI SBOM pushes included, paused for the whole
+// reconciliation. A pipeline that pushes an SBOM between the digest check and the resubmission
+// replaces the active import, so the resubmitted job would be admitted against another document.
+func TestDeploymentUpgradeNoteKeepsSubmittersPausedUntilReconciled(t *testing.T) {
+	deployment := readGuideDoc(t, deploymentDoc)
+	section := upgradeSectionText(t, deployment, upgradeSectionAnchor)
+
+	const beforeHeading = "### Before the upgrade"
+	beforeAt := strings.Index(section, beforeHeading)
+	if beforeAt < 0 {
+		t.Fatalf("the upgrade note has no %q step", beforeHeading)
+	}
+	before := section[beforeAt+len(beforeHeading):]
+	if next := strings.Index(before, "\n### "); next >= 0 {
+		before = before[:next]
+	}
+	if !strings.Contains(before, "keep them stopped until every recorded job is reconciled") {
+		t.Errorf("the first step of the upgrade note must say to keep submitters stopped until every recorded job is reconciled, not only until the upgrade starts")
+	}
+	if !strings.Contains(before, "--push-sbom") {
+		t.Errorf("the first step of the upgrade note must name CI jobs that push SBOMs (--push-sbom) among the submitters to stop")
+	}
+
+	const resumeHeading = "### Resume submitters"
+	resumeAt := strings.Index(section, resumeHeading)
+	if resumeAt < 0 {
+		t.Fatalf("the upgrade note has no %q step; nothing says when submitters may resume", resumeHeading)
+	}
+	if checkAt := strings.Index(section, "### Check the document, then resubmit"); checkAt < 0 || resumeAt < checkAt {
+		t.Errorf("%q must come after the document check and resubmission, so submitters resume only once reconciliation is done", resumeHeading)
+	}
+	resume := section[resumeAt:]
+	for _, needle := range []string{"--push-sbom", "Resume them only after that", "replaces the one you compared"} {
+		if !strings.Contains(resume, needle) {
+			t.Errorf("the %q step no longer mentions %q", resumeHeading, needle)
+		}
+	}
+
+	// The cross-reference from step 1 must resolve to the resume step's anchor.
+	if !strings.Contains(before, "(#resume-submitters)") {
+		t.Errorf("step 1 must link to the resume step (#resume-submitters)")
+	}
+}
+
 // upgradeSectionText returns the note's section, from its heading to the next same-or-higher
 // level heading.
 func upgradeSectionText(t *testing.T, doc, heading string) string {
