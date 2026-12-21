@@ -160,7 +160,7 @@ export function ReportBuilderModal({ engagementId, onClose }: { engagementId: st
 
           {!customizable ? (
             <p className="rounded-lg border border-secondary bg-secondary px-3.5 py-2.5 text-xs text-tertiary">
-              {demo ? 'Playground exports contain a compact summary of this assessment and its recorded findings. PDF, HTML and DOCX are marked as synthetic examples; production sections, exhibits and cryptographic sealing are not simulated.' : 'The PDF is the full canonical report (all sections, all findings), sealed with a SHA-256 for chain of custody. Switch to HTML or DOCX to customize sections, finding statuses, and the title.'}
+              {demo ? 'Playground exports contain a compact summary of this assessment and its recorded findings. PDF, HTML and DOCX are marked as synthetic examples; production sections, exhibits and cryptographic sealing are not simulated.' : 'The PDF is the canonical report: summary, scope, methodology, every finding, the compliance control mapping, scan coverage and evidence integrity, sealed with a SHA-256 for chain of custody. Evidence exhibits appear only in HTML and DOCX. Switch to HTML or DOCX to customize sections, finding statuses, and the title.'}
             </p>
           ) : (
             <>

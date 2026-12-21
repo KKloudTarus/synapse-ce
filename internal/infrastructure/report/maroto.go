@@ -212,6 +212,8 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		}
 	}
 
+	addComplianceMapping(m, narrative.ComplianceSection(current))
+
 	if insight.HasScan {
 		// License summary.
 		section(m, "License summary")

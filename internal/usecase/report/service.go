@@ -845,25 +845,7 @@ func complianceLabel(cwe, ruleKey string) string {
 // Synapse never asserts a control PASS. Only the curated frameworks are assessed; interpretive frameworks
 // (NIST 800-53, HIPAA, SOC 2, full PCI DSS) are deliberately excluded. An empty OWASP row states the evidence limit.
 func complianceSection(findings []finding.Finding) ports.ReportSection {
-	rollup := compliance.Rollup(findings)
-	tbl := &ports.ReportTable{Headers: []string{"Framework", "Controls Failed", "Assessable Controls", "Findings Mapped"}}
-	for _, fc := range rollup {
-		tbl.Rows = append(tbl.Rows, []string{
-			fc.Framework,
-			fmt.Sprintf("%d", fc.Failed),
-			fmt.Sprintf("%d", fc.Assessable),
-			fmt.Sprintf("%d", fc.Findings),
-		})
-	}
-	return ports.ReportSection{
-		Heading: "Compliance Control Mapping",
-		Paragraphs: []string{
-			"Mapping applied at report generation to stored findings. " + narrative.CategorySummary(rollup),
-			"Each framework below is assessed by mapping findings to specific published controls. A control is either FAILED (a finding maps to it) or NOT ASSESSED (no finding maps, or Synapse does not evaluate it); Synapse never asserts that a control PASSES.",
-			"\"Controls Failed\" is counted against the assessable-control denominator only. This is a partial control mapping for the listed weakness classes, NOT a certification, attestation, or statement of full-framework compliance. Interpretive frameworks (NIST 800-53, HIPAA, SOC 2, and PCI DSS beyond requirement 6.2.4) are deliberately not assessed.",
-		},
-		Table: tbl,
-	}
+	return narrative.ComplianceSection(findings)
 }
 
 func scanSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
