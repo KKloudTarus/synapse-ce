@@ -40,6 +40,7 @@ type tfPortSpec struct {
 var (
 	tfNetAttrLine   = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*,?$`)
 	tfNetAllowOpen  = regexp.MustCompile(`^allow\s*\{`)
+	tfNetRuleBlock  = regexp.MustCompile(`^(security_rule)\s*\{`) // inline Azure NSG rule
 	tfNetQuoted     = regexp.MustCompile(`^"([^"$]*)"$`)
 	tfNetInteger    = regexp.MustCompile(`^-?[0-9]+$`)
 	tfNetListValues = regexp.MustCompile(`"([^"]*)"`)
@@ -75,6 +76,9 @@ func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName,
 		if resName != "" {
 			a.resource += "." + resName
 		}
+	}
+	if m := tfNetRuleBlock.FindStringSubmatch(strings.TrimSpace(stripHCLComment(lines[start]))); subBlock == "" && m != nil {
+		subBlock = m[1]
 	}
 	if subBlock != "" {
 		a.resource += fmt.Sprintf(", %s block at line %d", subBlock, start+1)

@@ -402,3 +402,41 @@ func TestTerraformOpenNetworkAttributionEveryFindingAttributed(t *testing.T) {
 		t.Fatalf("open=%d attributed=%d ssh=%d, want 3/3/2 (IPv4 and IPv6 SSH ingress, one generic egress)", open, attributed, labeled)
 	}
 }
+
+// Inline Azure security_rule blocks are separate rules inside one network security group: each finding
+// names its own block, so two open rules of the same group are told apart by Resource, not only by line.
+func TestTerraformOpenNetworkAttributionNamesInlineAzureRule(t *testing.T) {
+	fs := scan(t, map[string]string{"nsg.tf": `resource "azurerm_network_security_group" "nsg" {
+  security_rule {
+    name                   = "ssh"
+    protocol               = "Tcp"
+    destination_port_range = "22"
+    source_address_prefix  = "*"
+    access                 = "Allow"
+  }
+  security_rule {
+    name                   = "web"
+    protocol               = "Tcp"
+    destination_port_range = "443"
+    source_address_prefix  = "*"
+    access                 = "Allow"
+  }
+}
+`})
+	for _, tc := range []struct {
+		line     int
+		resource string
+		service  string
+	}{
+		{6, "Terraform azurerm_network_security_group.nsg, security_rule block at line 2", "service: SSH."},
+		{13, "Terraform azurerm_network_security_group.nsg, security_rule block at line 9", "service: unclassified: tcp port 443 has no service label."},
+	} {
+		f := findingAt(t, fs, "nsg.tf", tc.line)
+		if f.Resource != tc.resource {
+			t.Errorf("line %d Resource = %q, want %q", tc.line, f.Resource, tc.resource)
+		}
+		if !strings.Contains(f.Description, tc.service) {
+			t.Errorf("line %d description lacks %q:\n%s", tc.line, tc.service, f.Description)
+		}
+	}
+}
