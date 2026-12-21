@@ -118,6 +118,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   requests are reported as their own categories and stay unmeasured. The honest count is 179 of 302
   tenant-scoped routes, down from 223 under the old rule.
 
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths and the union over split package copies
+  (`PackageGraph.ReachIndexed`). On a 1,900-package synthetic inventory with split copies, explaining every
+  package went from a median 6.6 s and 2.9 GB allocated to 88 ms and 16.7 MB (six runs, GOMAXPROCS=2).
+
 - **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
   An ACK now retires only the acknowledged run of records, found by binary search in the lane's
   (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
@@ -229,6 +237,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
   first analysis after upgrade can report the newly checked structural and bug findings as new issues,
   which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
+
+- **Bun peer gaps are reported as required, optional or workspace-supplied (#2174).** One counter for every
+  unresolved peer, and a warning CycloneDX output dropped, made an absent required peer look like an absent
+  optional one, and neither failed `--require-complete`. A peer now counts as missing when its selected slot is
+  absent or holds no version that satisfies the declared range, and as workspace-supplied when a compatible
+  local workspace provides it, without a fabricated registry component. A missing required peer marks
+  dependency resolution partial. Text and JSON output list the three counts, and a CycloneDX export prints
+  them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
+  `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
