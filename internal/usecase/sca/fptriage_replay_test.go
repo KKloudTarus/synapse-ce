@@ -3,8 +3,10 @@ package sca
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -275,6 +277,65 @@ func TestCheckReplayDecisionsRejectsADrift(t *testing.T) {
 			mutate(&changed)
 			if err := checkReplayDecisions(changed, evaluation.Decisions); err == nil {
 				t.Fatalf("drift in %s was not refused", name)
+			}
+		})
+	}
+}
+
+// A replay has no provider to protect. The live circuit breaker and request budget must not turn a
+// recorded reply into a missing decision, or the score would depend on case order and panel size.
+func TestReplayAIEvaluationPanelScoresEveryRecordedReply(t *testing.T) {
+	base := loadReplayPanel(t)
+
+	// Five consecutive empty replies would open the live breaker in dataset order and hide cases
+	// 6 to 8; in reverse order they come last. Both orders must score the same three decisions.
+	emptyRun := clonePanel(t, base)
+	for i := range emptyRun.Rounds {
+		for j, reply := range emptyRun.Rounds[i].Replies {
+			if n, _ := strconv.Atoi(strings.TrimPrefix(reply.CaseID, "round-case-")); n <= 5 {
+				emptyRun.Rounds[i].Replies[j] = AIEvaluationReplayReply{CaseID: reply.CaseID}
+			}
+		}
+	}
+	reversed := clonePanel(t, emptyRun)
+	slices.Reverse(reversed.Dataset.Cases)
+
+	// A panel larger than one live run's request budget must still replay every case.
+	large := clonePanel(t, base)
+	template := large.Dataset.Cases[0]
+	replies := map[string]AIEvaluationReplayReply{}
+	for _, reply := range large.Rounds[0].Replies {
+		replies[reply.CaseID] = reply
+	}
+	const extra = 120
+	for n := 0; n < extra; n++ {
+		c := template
+		c.ID = fmt.Sprintf("round-case-extra-%03d", n)
+		c.File = "replay/" + c.ID + ".go"
+		large.Dataset.Cases = append(large.Dataset.Cases, c)
+		for i := range large.Rounds {
+			reply := replies[template.ID]
+			reply.CaseID = c.ID
+			large.Rounds[i].Replies = append(large.Rounds[i].Replies, reply)
+		}
+	}
+
+	tests := []struct {
+		name             string
+		panel            AIEvaluationReplayPanel
+		decided, missing int
+	}{
+		{"empty replies in dataset order", emptyRun, 3, 6},
+		{"empty replies in reverse order", reversed, 3, 6},
+		{"panel larger than a live budget", large, 8 + extra, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report, _ := replayBytes(t, tt.panel)
+			for _, round := range report.Rounds {
+				if round.Tally.Decided != tt.decided || round.Tally.Missing != tt.missing {
+					t.Fatalf("%s decided %d missing %d, want %d and %d", round.Round, round.Tally.Decided, round.Tally.Missing, tt.decided, tt.missing)
+				}
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -306,7 +307,12 @@ func replayTriager(panel AIEvaluationReplayPanel, round AIEvaluationReplayRound)
 		verifier.replies[evaluationPromptMarker(reply.CaseID)] = reply.Verifier
 	}
 	run := panel.Run
+	// No provider is called, so the live circuit breaker and request budget must never refuse a
+	// recorded reply: a refusal would score it as missing and make the result depend on case order.
 	coord := fptriage.NewWithIdentity(proposer, run.ProposerProvider, run.ProposerModel).
+		WithOperationalPolicy(ports.FPTriageOperationalPolicy{
+			MaxTokens: math.MaxInt64, CircuitFailureThreshold: len(panel.Dataset.Cases) + 1,
+		}).
 		WithConcurrency(1).
 		WithIndependentVerifier(verifier, run.VerifierProvider, run.VerifierModel, run.IndependencePolicy)
 	reader := NewAIEvaluationSourceReader(panel.Dataset)
