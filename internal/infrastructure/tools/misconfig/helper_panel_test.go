@@ -32,18 +32,21 @@ import (
 const helperPanel = "testdata/helper_panel"
 
 // panelRenders names each render input by its rendered file stem, with the control rule its patch introduces.
-// "benign" and "helm-benign" introduce none.
+// "benign" and "helm-benign" introduce none. A render with two names accepts either one, and exactly one
+// must fire: the rootuser patch sets runAsUser: 0 at pod level, which kubernetes-run-as-root reports once the
+// rule resolves the pod's user for each container, and which an engine reading only the container context
+// reports as the missing-hardening kubernetes-no-run-as-non-root instead.
 var panelRenders = []struct {
-	stem    string
-	control string
+	stem     string
+	controls []string
 }{
 	{stem: "helm-benign"},
 	{stem: "kustomize-benign"},
-	{stem: "kustomize-capadd", control: "kubernetes-dangerous-capability"},
-	{stem: "kustomize-hostnetwork", control: "kubernetes-host-network"},
-	{stem: "kustomize-hostpath", control: "kubernetes-host-path"},
-	{stem: "kustomize-privileged", control: "kubernetes-privileged"},
-	{stem: "kustomize-rootuser", control: "kubernetes-no-run-as-non-root"},
+	{stem: "kustomize-capadd", controls: []string{"kubernetes-dangerous-capability"}},
+	{stem: "kustomize-hostnetwork", controls: []string{"kubernetes-host-network"}},
+	{stem: "kustomize-hostpath", controls: []string{"kubernetes-host-path"}},
+	{stem: "kustomize-privileged", controls: []string{"kubernetes-privileged"}},
+	{stem: "kustomize-rootuser", controls: []string{"kubernetes-run-as-root", "kubernetes-no-run-as-non-root"}},
 }
 
 // panelUnprocessed is the coverage a failed render must record: every overlay root and the chart, by directory.
@@ -254,8 +257,8 @@ func TestHelperPanelConfiguredRenderMatchesIndependentRender(t *testing.T) {
 	}
 	controls := map[string]bool{}
 	for _, r := range panelRenders {
-		if r.control != "" {
-			controls[r.control] = true
+		for _, c := range r.controls {
+			controls[c] = true
 		}
 	}
 	for _, r := range panelRenders {
@@ -265,12 +268,11 @@ func TestHelperPanelConfiguredRenderMatchesIndependentRender(t *testing.T) {
 				fired = append(fired, o.rule)
 			}
 		}
-		var want []string
-		if r.control != "" {
-			want = []string{r.control}
-		}
-		if !slices.Equal(fired, want) {
-			t.Errorf("%s: control rules %v, want %v", r.stem, fired, want)
+		switch {
+		case len(r.controls) == 0 && len(fired) != 0:
+			t.Errorf("%s: control rules %v, want none", r.stem, fired)
+		case len(r.controls) != 0 && (len(fired) != 1 || !slices.Contains(r.controls, fired[0])):
+			t.Errorf("%s: control rules %v, want exactly one of %v", r.stem, fired, r.controls)
 		}
 	}
 }
