@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
+  The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
+  record that waited behind another batch's retries from one whose own request was slow. Four histograms on
+  the private agent metrics listener now cover queue wait at first send, request duration by attempt and
+  outcome, retries and retry wait. A record observes its first send once, so retransmissions do not inflate
+  first attempts, and a retry is attributed to the batch that retried. Scheduling, retry policy and ingress
+  budgets are unchanged. See `docs/guide/fleet-blue-team.md`.
 - **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
   The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
   multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and
@@ -148,6 +155,36 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
   asked for. The warning now follows stage selection on both the local and the imported-inventory result
   paths. Full and vulnerability scans keep the warning and the partial matching outcome unchanged.
+
+- **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
+  packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
+  The guidance now says the host appears after its first inventory and that package results follow
+  from that scan, so a new host can show a queued scan first.
+
+- **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
+  project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
+  document could not tell a failed inventory from a project with no dependencies. When a required engine did
+  not complete, stderr now gets the `--json` engine-coverage summary (for example `inventory failed`,
+  `dependency_resolution not_run`, `licenses not_run`). It reads the recorded engine outcomes, not the
+  component count, so a complete export prints nothing. Stdout stays a single CycloneDX object, and the exit
+  code is unchanged: only `--require-complete` makes incomplete coverage exit `1`.
+
+- **A selected source package no longer reads as `0.0 MiB` when creating an Assessment (#2153).**
+  The creation form rounded every size to one decimal place in MiB, so any archive up to 52,428
+  bytes showed `0.0 MiB`. Creation and Re-test now share one size formatter (whole KiB below
+  1 MiB, MiB above) and one set of archive checks, so both forms show the same non-zero size and
+  apply the same 512 MiB limit. The linked target hint no longer offers a server path without
+  qualification: it says the operator must enable local targets and the path must sit inside an
+  allowed directory. The server still makes that decision.
+
+- **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
+  The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
+  from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now
+  titled "Latest local scan outcome". A verified history with imported scan summaries and no local outcome
+  says how many imported summaries the chain holds and that no local outcome is available, with no verdict
+  or counts. An empty engagement or one with only unrelated notes makes no claim about imports, a later import
+  leaves the latest local outcome visible, and an unverified chain or unreadable local record is handled as
+  before.
 
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer

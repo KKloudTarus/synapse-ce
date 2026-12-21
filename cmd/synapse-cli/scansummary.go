@@ -131,6 +131,17 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	}
 }
 
+// writeSBOMCoverageDiagnostic closes a CycloneDX export on stderr when a required engine did not complete.
+// The document on stdout has no field for a failed step, so a failed inventory and an empty project export
+// the same metadata-only document; the recorded engine outcomes are the only thing that tells them apart.
+// It decides from those outcomes, never from the component count, and a complete run prints nothing.
+func writeSBOMCoverageDiagnostic(w io.Writer, res *scauc.ScanResult) {
+	if res.EngineCoverage.Complete() {
+		return
+	}
+	writeScanCompletionSummary(w, res)
+}
+
 // resultLimitNotes returns one line for each capped engine whose result is complete but reached its
 // limit. Such a row carries no source warning, because any warning marks the run partial and the row is
 // complete, yet a reader of the human output must still see the reached limit and the zero omissions the
