@@ -7,8 +7,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// findingAt returns the open-network finding raised on line of file, failing the test when there is none.
-func findingAt(t *testing.T, fs []ports.MisconfigRawFinding, file string, line int) ports.MisconfigRawFinding {
+// openNetworkFindingAt returns the open-network finding raised on line of file, failing the test when there is none.
+func openNetworkFindingAt(t *testing.T, fs []ports.MisconfigRawFinding, file string, line int) ports.MisconfigRawFinding {
 	t.Helper()
 	for _, f := range fs {
 		if f.File != file || f.Line != line {
@@ -237,7 +237,7 @@ func TestTerraformOpenNetworkAttribution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := scan(t, map[string]string{"net.tf": tc.src})
-			f := findingAt(t, fs, "net.tf", tc.line)
+			f := openNetworkFindingAt(t, fs, "net.tf", tc.line)
 			if tc.resource != "" && f.Resource != tc.resource {
 				t.Errorf("Resource = %q, want %q", f.Resource, tc.resource)
 			}
@@ -289,14 +289,14 @@ resource "aws_security_group_rule" "web" {
   cidr_blocks = ["0.0.0.0/0"]
 }
 `})
-	https := findingAt(t, fs, "net.tf", 12)
+	https := openNetworkFindingAt(t, fs, "net.tf", 12)
 	if strings.Contains(https.Description, "SSH") || !strings.Contains(https.Description, "tcp port 443") {
 		t.Errorf("the open HTTPS rule must describe its own port and no SSH label:\n%s", https.Description)
 	}
 	if https.Resource != "Terraform aws_security_group.edge, ingress block at line 8" {
 		t.Errorf("HTTPS Resource = %q", https.Resource)
 	}
-	web := findingAt(t, fs, "net.tf", 29)
+	web := openNetworkFindingAt(t, fs, "net.tf", 29)
 	if web.Resource != "Terraform aws_security_group_rule.web" {
 		t.Errorf("web Resource = %q, want the rule's own resource", web.Resource)
 	}
@@ -433,7 +433,7 @@ func TestTerraformOpenNetworkAttributionNamesInlineAzureRule(t *testing.T) {
 		{13, "Terraform azurerm_network_security_group.nsg, security_rule block at line 9",
 			" Attribution: address family any address (*); allows tcp port 443; service: unclassified: tcp port 443 has no service label."},
 	} {
-		f := findingAt(t, fs, "nsg.tf", tc.line)
+		f := openNetworkFindingAt(t, fs, "nsg.tf", tc.line)
 		if f.Resource != tc.resource {
 			t.Errorf("line %d Resource = %q, want %q", tc.line, f.Resource, tc.resource)
 		}
@@ -538,7 +538,7 @@ func TestTerraformOpenNetworkAttributionListObjectsStayApart(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := findingAt(t, scan(t, map[string]string{"list.tf": tc.src}), "list.tf", tc.line)
+			f := openNetworkFindingAt(t, scan(t, map[string]string{"list.tf": tc.src}), "list.tf", tc.line)
 			if f.Resource != tc.resource {
 				t.Errorf("Resource = %q, want %q", f.Resource, tc.resource)
 			}
