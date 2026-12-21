@@ -514,13 +514,14 @@ func canonicalLiteralKey(s string) (string, bool) {
 }
 
 // canonicalLiteralKeyNode evaluates a parsed dictionary key node: it unwraps grouping and nested unary
-// numeric signs, and decodes supported text literals. Unsupported or malformed expressions stay
-// unclassified so their values are never guessed.
+// numeric signs (tracking minus parity and whether any sign occurred), and decodes supported text
+// literals. Signed text and signed None/bools raise TypeError in Python, so they stay unclassified;
+// unsupported or malformed expressions are never guessed.
 func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
-	return pythonKeyNode(n, src, false)
+	return pythonKeyNode(n, src, false, false)
 }
 
-func pythonKeyNode(n *sitter.Node, src []byte, neg bool) (string, bool) {
+func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) {
 	if n == nil || n.HasError() {
 		return "", false
 	}
@@ -529,7 +530,7 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg bool) (string, bool) {
 		if n.NamedChildCount() != 1 {
 			return "", false
 		}
-		return pythonKeyNode(n.NamedChild(0), src, neg)
+		return pythonKeyNode(n.NamedChild(0), src, neg, signed)
 	case "unary_operator":
 		if n.NamedChildCount() != 1 || n.ChildCount() < 2 {
 			return "", false
@@ -540,15 +541,15 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg bool) (string, bool) {
 		}
 		switch op.Type() {
 		case "+":
-			return pythonKeyNode(n.NamedChild(0), src, neg)
+			return pythonKeyNode(n.NamedChild(0), src, neg, true)
 		case "-":
-			return pythonKeyNode(n.NamedChild(0), src, !neg)
+			return pythonKeyNode(n.NamedChild(0), src, !neg, true)
 		default:
 			return "", false
 		}
 	case "string":
-		if neg {
-			return "", false
+		if signed {
+			return "", false // +/-'a' raises TypeError in Python; never a replaced key
 		}
 		return canonicalPythonStringKey(n, src)
 	case "integer", "float":
@@ -562,6 +563,9 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg bool) (string, bool) {
 		}
 		return "number:" + v, true
 	case "true", "false", "none":
+		if signed {
+			return "", false // +None/--None and signed bools raise TypeError; never a replaced key
+		}
 		canonical, ok := canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
 		if !ok {
 			return "", false

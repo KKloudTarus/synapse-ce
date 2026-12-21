@@ -992,8 +992,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The rule read key source text, so `{(0x20): a, 32: b}`, `{- 32: a, -32: b}` and
   `{'\x61': a, 'a': b}` went unreported. It now evaluates the parsed key expression, unwrapping
   grouping and nested unary numeric signs and decoding common, octal, fixed-width hex and Unicode
-  escapes in plain, raw and Unicode-prefixed text literals. Unsupported or malformed expressions,
-  bytes, f-strings and interpolated text stay unclassified.
+  escapes in plain and Unicode-prefixed text literals, while raw strings keep backslashes verbatim.
+  Unsupported or malformed expressions, bytes, f-strings and interpolated text stay unclassified.
 
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default
