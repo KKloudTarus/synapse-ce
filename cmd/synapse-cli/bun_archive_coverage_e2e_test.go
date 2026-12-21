@@ -31,10 +31,10 @@ const (
 
 // archiveLock is a reduced Bun 1.2 workspace lock: the root pins debug@4.3.4
 // from the registry (whose transitive ms@2.1.2 stays a second pinned sibling)
-// and one member requires an xlsx archive over HTTPS. The lock gives the
-// archive a packages row with a declared SHA-512, exactly as the Sim workspace
-// does, yet no package version: an archive row establishes no registry
-// identity. All strings are synthetic.
+// and one member requires an xlsx archive over HTTPS. The archive's packages
+// row has the shape Bun writes for a tarball request, name@locator with a
+// declared SHA-512 and no package version: an archive row establishes no
+// registry identity. All strings are synthetic.
 const archiveLock = `{
   "lockfileVersion": 1,
   "workspaces": {
@@ -59,7 +59,7 @@ const archiveLock = `{
 
     "debug/ms": ["ms@2.1.2", "", {}, "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w=="],
 
-    "packages/app/xlsx": ["` + archiveLocator + `", "", {}, "` + archiveIntegrity + `"],
+    "xlsx": ["xlsx@` + archiveLocator + `", {}, "` + archiveIntegrity + `"],
   }
 }
 `
@@ -90,7 +90,7 @@ const optionalLock = `{
 
     "debug/ms": ["ms@2.1.2", "", {}, "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w=="],
 
-    "packages/app/xlsx": ["` + archiveLocator + `", "", {}, "` + archiveIntegrity + `"],
+    "xlsx": ["xlsx@` + archiveLocator + `", {}, "` + archiveIntegrity + `"],
   }
 }
 `

@@ -22,8 +22,8 @@ const bunArchiveLocator = "https://bun-user:bun-secret@bun-archive.example:9443/
 // bunArchiveWorkspaceLock is a reduced Bun 1.2 workspace lock: the root pins
 // debug@4.3.4 (whose transitive ms@2.1.2 stays a second pinned sibling) and one
 // member requires an xlsx archive over HTTPS. The lock gives the archive a
-// packages row with a declared SHA-512, as the Sim workspace does, yet no
-// package version: an archive row establishes no registry identity.
+// bare-locator packages row with a declared SHA-512 and no package version: an
+// archive row establishes no registry identity.
 const bunArchiveWorkspaceLock = `{
   "lockfileVersion": 1,
   "workspaces": {
@@ -515,6 +515,9 @@ func TestBunArchiveOmissionSaturatesPastTheNoteCap(t *testing.T) {
 	notes := &producerNotes{}
 	addBunArchiveOmissions(notes, maxBunArchiveOmissions+500)
 	addBunArchiveOmissions(notes, 42)
+	if n := bunArchiveOmissionsOf(notes); n != maxBunArchiveOmissions {
+		t.Errorf("omission counter = %d, want it saturated at %d", n, maxBunArchiveOmissions)
+	}
 	got := generationWarnings(notes, nil, nil)
 	if !slices.Contains(got, "bun.lock workspaces omitted required remote archive declarations (count 1000+)") {
 		t.Errorf("the saturated count line is missing from %d warning(s)", len(got))
