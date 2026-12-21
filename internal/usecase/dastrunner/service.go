@@ -23,6 +23,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
@@ -35,7 +36,7 @@ import (
 const (
 	ToolRunDASTVerifier = dastprobe.ToolRunDASTVerifier
 	ActionSafeHTTPProbe = dastprobe.ActionSafeHTTPProbe
-	evidenceKindResult  = "dast_verifier_result"
+	evidenceKindResult  = ports.DASTResultEvidenceKind
 )
 
 type resultApplier interface {
@@ -96,6 +97,16 @@ type sealedResult struct {
 	RunnerTimedOut    bool   `json:"runner_timed_out"`
 	RunnerTruncated   bool   `json:"runner_truncated"`
 	ConnectAttempts   int    `json:"connect_attempts,omitempty"`
+}
+
+// sealResult seals a verifier verdict. A durable run seals it under the run's stable result id, so a
+// status read can find the verdict after the worker's reply is lost or the process restarts. The
+// synchronous path has no run and keeps a generated id.
+func (s *Service) sealResult(ctx context.Context, runID, engagementID shared.ID, sealed []byte, by string) (evdom.Evidence, error) {
+	if runID.IsZero() {
+		return s.evidence.Seal(ctx, engagementID, evidenceKindResult, sealed, by)
+	}
+	return s.evidence.SealWithID(ctx, ports.DASTResultEvidenceID(runID), engagementID, evidenceKindResult, sealed, by)
 }
 
 func (s *Service) Execute(ctx context.Context, admitted safety.AdmittedAction, probe Probe) (Result, error) {
@@ -169,7 +180,7 @@ func (s *Service) Execute(ctx context.Context, admitted safety.AdmittedAction, p
 	if err != nil {
 		return Result{}, fmt.Errorf("marshal DAST verifier evidence: %w", err)
 	}
-	ev, err := s.evidence.Seal(ctx, action.EngagementID, evidenceKindResult, sealed, admitted.DecidedBy())
+	ev, err := s.sealResult(ctx, probe.RunID, action.EngagementID, sealed, admitted.DecidedBy())
 	if err != nil {
 		return Result{}, fmt.Errorf("seal DAST verifier evidence: %w", err)
 	}

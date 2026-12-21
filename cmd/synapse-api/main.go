@@ -2658,11 +2658,15 @@ func main() {
 					log.Error("DAST verifier workflow init failed", "err", werr)
 					os.Exit(1)
 				}
-				if vulnerabilityTransactions != nil {
-					if err := dastWorkflowSvc.SetTransactionRunner(vulnerabilityTransactions); err != nil {
-						log.Error("DAST custody transaction init failed", "err", err)
-						os.Exit(1)
-					}
+				// The approval consumption and its receipt commit as one unit, so the in-memory stores
+				// get the in-memory transaction runner when there is no Postgres one.
+				dastTransactions := vulnerabilityTransactions
+				if dastTransactions == nil {
+					dastTransactions = memory.NewTenantTransactionRunner()
+				}
+				if err := dastWorkflowSvc.SetTransactionRunner(dastTransactions); err != nil {
+					log.Error("DAST custody transaction init failed", "err", err)
+					os.Exit(1)
 				}
 				router.SetDASTWorkflow(dastWorkflowSvc)
 				// #823 durable DAST verification: with the Postgres job queue, the run route enqueues a
@@ -2675,6 +2679,10 @@ func main() {
 					if drerr != nil {
 						log.Error("DAST durable run service init failed", "err", drerr)
 						os.Exit(1)
+					}
+					dastRunSvc.SetCustodyReader(evidenceService)
+					if owners, ok := approvalStore.(ports.DASTApprovalOwnershipReader); ok {
+						dastRunSvc.SetApprovalOwnershipReader(owners)
 					}
 					router.SetDASTRunner(dastRunSvc)
 					log.Info("DAST verification runs execute on the worker (durable)", "route", "POST .../runtime-verification/proposals/{aid}/run")

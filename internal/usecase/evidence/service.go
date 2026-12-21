@@ -222,7 +222,11 @@ func (s *Service) appendReserved(ctx context.Context, link evdom.Evidence, match
 	}
 	if err := s.store.Append(ctx, []evdom.Evidence{link}); err != nil {
 		if errors.Is(err, shared.ErrConflict) {
-			if existing, found, lookupErr := s.LookupSealedByID(ctx, link.EngagementID, link.ID); lookupErr == nil && found {
+			existing, found, lookupErr := s.LookupSealedByID(ctx, link.EngagementID, link.ID)
+			if lookupErr != nil {
+				return evdom.Evidence{}, false, fmt.Errorf("read reserved evidence after conflict: %w", lookupErr)
+			}
+			if found {
 				if matches(existing) {
 					return existing, false, nil
 				}
@@ -273,6 +277,10 @@ func sealOnceID(engagementID shared.ID, kind, idempotencyKey string) shared.ID {
 	return shared.ID(hex.EncodeToString(h.Sum(nil)))
 }
 
+func retryableHeadConflict(err error) bool {
+	return errors.Is(err, shared.ErrConflict) && !errors.Is(err, evdom.ErrIDInUse)
+}
+
 func (s *Service) sealRefWithID(ctx context.Context, evidenceID, engagementID, findingID shared.ID, kind string, content []byte, storageRef, createdBy string, exactContent bool) (evdom.Evidence, error) {
 	requested := evdom.Evidence{FindingID: findingID, Kind: kind, Content: content, StorageRef: storageRef, CreatedBy: createdBy}
 	ev, _, err := s.sealReserved(ctx, evidenceID, engagementID, findingID, kind, content, storageRef, createdBy, func(existing evdom.Evidence) bool {
@@ -307,7 +315,7 @@ func (s *Service) sealReserved(ctx context.Context, evidenceID, engagementID, fi
 			return ev, created, nil
 		}
 		var lookup ReservedLookupError
-		if !errors.Is(err, shared.ErrConflict) || errors.As(err, &lookup) {
+		if !retryableHeadConflict(err) || errors.As(err, &lookup) {
 			return evdom.Evidence{}, false, err
 		}
 		select {
@@ -343,7 +351,7 @@ func (s *Service) sealRefForFinding(ctx context.Context, engagementID, findingID
 			s.anchorSealedHead(ctx, engagementID, link.Hash)
 			return link, nil
 		}
-		if !errors.Is(err, shared.ErrConflict) {
+		if !retryableHeadConflict(err) {
 			return evdom.Evidence{}, fmt.Errorf("append evidence: %w", err)
 		}
 		select {
@@ -386,7 +394,7 @@ func (s *Service) sealRef(ctx context.Context, engagementID shared.ID, kind stri
 			s.anchorSealedHead(ctx, engagementID, link.Hash)
 			return link, nil
 		}
-		if errors.Is(err, shared.ErrConflict) && attempt < maxAttempts {
+		if retryableHeadConflict(err) && attempt < maxAttempts {
 			continue // another writer linked this head first – re-read + re-chain
 		}
 		return evdom.Evidence{}, fmt.Errorf("append evidence: %w", err)

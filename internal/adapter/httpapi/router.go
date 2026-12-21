@@ -254,6 +254,8 @@ func (rt *Router) SetDASTWorkflow(s dastWorkflowService) { rt.dastWorkflow = s }
 type dastRunService interface {
 	Submit(ctx context.Context, engagementID, actionID shared.ID, actor string, probe dastrunner.Probe) (dastrun.Run, error)
 	GetRun(ctx context.Context, tenantID, runID shared.ID) (dastrun.Run, error)
+	// GetRunStatus reads a run and the outcome its custody evidence supports, without side effects.
+	GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (dastrun.Run, dastrun.Outcome, error)
 }
 
 // SetDASTRunner wires durable DAST verification execution: the run route enqueues a job and a status

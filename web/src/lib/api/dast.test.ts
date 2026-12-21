@@ -37,6 +37,15 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ checkId: 'xss.reflected', normalizedEndpoint: 'GET /q', hash: 'deadbeef' })
   })
 
+  it('maps the custody outcome of a durable run status', async () => {
+    respond({ id: 'run-1', status: 'failed', error_code: 'interrupted', outcome: { state: 'unresolved', reason: 'consumed_without_result', receipt_id: 'run-1-approval-consumed' } })
+    const run = await api.getDastRun('eng-1', 'run-1')
+    expect(run).toMatchObject({ status: 'failed', errorCode: 'interrupted' })
+    expect(run.outcome).toEqual({ state: 'unresolved', reason: 'consumed_without_result', receiptId: 'run-1-approval-consumed', resultEvidenceId: '' })
+    respond({ id: 'run-2', status: 'queued' })
+    expect((await api.getDastRun('eng-1', 'run-2')).outcome).toBeNull()
+  })
+
   it('decides an approval and maps the PascalCase decision', async () => {
     respond({ ActionID: 'act-1', State: 'approved', DecidedBy: 'ana', Reason: 'scoped', DecidedAt: '2026-09-05T09:00:00Z' })
     const d = await api.decideDastApproval('eng-1', 'act-1', true, 'scoped')
