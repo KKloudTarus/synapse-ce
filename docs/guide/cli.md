@@ -484,7 +484,8 @@ registry packages keep their versions, digests, edges and licenses. Dependency r
 `partial` with `dependency_unresolved`, and `source_warnings` carries
 `bun.lock workspaces omitted required remote archive declarations (count N)`, naming only the lock
 section and a count bounded at `1000+`, never the locator. Optional, peer, local workspace, git and
-registry requests do not count, and the archive is never fetched. Because required coverage is
+registry requests do not count, nor does an archive that a root `overrides` or `resolutions` entry
+replaces with a registry version, and the archive is never fetched. Because required coverage is
 incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
 stderr. The default exit code is unchanged.
 

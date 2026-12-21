@@ -292,7 +292,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   licenses. The warning names only the lock section and a bounded count (`1000+` at most), never the
   locator. Dependency resolution is partial with `dependency_unresolved` and `--require-complete` exits
   1; `--sbom` prints the stderr coverage summary. Optional, peer, workspace, git and registry requests
-  do not count. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
+  do not count, nor does an archive that a root `overrides` or `resolutions` entry replaces with a
+  registry version. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
 
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after

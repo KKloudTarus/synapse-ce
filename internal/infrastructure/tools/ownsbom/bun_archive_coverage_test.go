@@ -184,6 +184,35 @@ var bunArchiveOrphanRowLock = strings.Replace(
 		`"xlsx": "`+bunArchiveLocator+`"`, `"ms": "2.1.2"`, 1),
 	`    "packages/app/xlsx":`, `    "packages/orphan/xlsx":`, 1)
 
+// withBunOverrides adds a root overrides section, the place Bun writes both
+// package.json overrides and resolutions.
+func withBunOverrides(lock, section string) string {
+	return strings.Replace(lock, "  \"packages\": {", "  \"overrides\": "+section+",\n  \"packages\": {", 1)
+}
+
+// bunArchiveOverriddenLock is what Bun writes when a root override pins the
+// archive's name to a registry version: the member still declares the archive,
+// but the packages row is the registry pin Bun installed instead.
+var bunArchiveOverriddenLock = withBunOverrides(bunArchiveSameNameLock, `{ "xlsx": "0.18.5" }`)
+
+// bunArchiveOverriddenDevLock overrides an archive the root requests in
+// devDependencies.
+var bunArchiveOverriddenDevLock = withBunOverrides(bunArchiveRootDevLock, `{ "xlsx": "0.18.5" }`)
+
+// bunArchiveOverrideToArchiveLock requests a registry version that a root
+// override replaces with an archive: the archive is what Bun installs.
+var bunArchiveOverrideToArchiveLock = withBunOverrides(
+	strings.Replace(bunArchiveWorkspaceLock, `"xlsx": "`+bunArchiveLocator+`"`, `"xlsx": "0.18.5"`, 1),
+	`{ "xlsx": "`+bunArchiveLocator+`" }`)
+
+// bunArchiveMalformedOverrideLock carries an override value that is not a
+// string, which leaves the member's archive request in force.
+var bunArchiveMalformedOverrideLock = withBunOverrides(bunArchiveWorkspaceLock, `{ "xlsx": { "nested": "0.18.5" } }`)
+
+// bunArchiveMalformedOverridesSectionLock carries an overrides section that is
+// not an object: the lock still parses and overrides nothing.
+var bunArchiveMalformedOverridesSectionLock = withBunOverrides(bunArchiveWorkspaceLock, `["xlsx"]`)
+
 // writeBunArchiveProject pairs a lock with the root manifest. The member needs
 // no manifest on disk: the lock's own workspaces section declares its requests.
 func writeBunArchiveProject(t *testing.T, dir, lock string) {
@@ -335,6 +364,11 @@ func TestBunArchiveOmissionRequiresARealRequest(t *testing.T) {
 		{"git spec", bunArchiveGitLock, false},
 		{"peer only", bunArchivePeerLock, false},
 		{"port only authority", bunArchivePortOnlyLock, false},
+		{"overridden to registry", bunArchiveOverriddenLock, false},
+		{"dev overridden to registry", bunArchiveOverriddenDevLock, false},
+		{"overridden to archive", bunArchiveOverrideToArchiveLock, true},
+		{"malformed override value", bunArchiveMalformedOverrideLock, true},
+		{"malformed overrides section", bunArchiveMalformedOverridesSectionLock, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, warnings := generateBunArchive(t, tc.lock)

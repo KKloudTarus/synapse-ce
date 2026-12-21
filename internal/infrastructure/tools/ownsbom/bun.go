@@ -58,6 +58,9 @@ type bunLock struct {
 	LockfileVersion int                        `json:"lockfileVersion"`
 	Packages        map[string]bunPackageEntry `json:"packages"`
 	Workspaces      map[string]bunWorkspace    `json:"workspaces"`
+	// Overrides is the root overrides section; Bun also writes package.json resolutions here. It stays raw
+	// so a section of an unexpected shape cannot make the lock unparseable.
+	Overrides json.RawMessage `json:"overrides"`
 }
 
 // bunWorkspace is one member of the lock's workspaces section. Name and Version are what the peer targets
@@ -222,7 +225,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			links.add(refs[copies[key]], refs[copies[req.target]], req.requested, req.kind)
 		}
 	}
-	archiveOmissions, err := countBunArchiveRequests(ctx, lock.Workspaces)
+	archiveOmissions, err := countBunArchiveRequests(ctx, lock.Workspaces, bunOverrideSpecs(lock.Overrides))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -238,9 +241,10 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 // countBunArchiveRequests counts each workspace member's effective required dependency request against a
 // direct HTTP(S) archive once, following npmEdgeSpecs: runtime wins a duplicate, optionalDependencies marks
 // the request optional, peers are ignored. The lock's packages rows decide nothing here: an archive request
-// is an omission of the member whether or not a row describes the artifact. Context checks keep a hostile
-// lock cancellable.
-func countBunArchiveRequests(ctx context.Context, members map[string]bunWorkspace) (int, error) {
+// is an omission of the member whether or not a row describes the artifact. A root override replaces the
+// request's spec, so an archive overridden to a registry version is installed from the registry and is not
+// counted, while an override that is itself an archive is. Context checks keep a hostile lock cancellable.
+func countBunArchiveRequests(ctx context.Context, members map[string]bunWorkspace, overrides map[string]string) (int, error) {
 	names := slices.Sorted(maps.Keys(members))
 	count := 0
 	for _, name := range names {
@@ -251,7 +255,11 @@ func countBunArchiveRequests(ctx context.Context, members map[string]bunWorkspac
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
-			if edge.optional || !isBunArchiveSpec(edge.rangeStr) {
+			spec := edge.rangeStr
+			if override, ok := overrides[edge.name]; ok {
+				spec = override
+			}
+			if edge.optional || !isBunArchiveSpec(spec) {
 				continue
 			}
 			count++
@@ -281,6 +289,23 @@ func bunWorkspaceEdgeSpecs(member bunWorkspace) []npmEdgeSpec {
 		return nil
 	}
 	return npmEdgeSpecs(npmV3Pkg{Dependencies: deps, DevDependencies: devDeps, OptionalDependencies: optDeps}, sbom.ScopeProduction)
+}
+
+// bunOverrideSpecs reads the lock's root overrides as package name to spec. A section that is not an object
+// overrides nothing, and an entry whose value is not a string leaves that request's own spec in force.
+func bunOverrideSpecs(raw json.RawMessage) map[string]string {
+	var entries map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(entries))
+	for name, value := range entries {
+		var spec string
+		if json.Unmarshal(value, &spec) == nil {
+			out[name] = spec
+		}
+	}
+	return out
 }
 
 // decodeBunDependencyMap reads one raw dependency map. Absent and null maps decode as empty.
