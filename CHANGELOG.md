@@ -150,6 +150,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   documentation, artwork and aggregate notices (`LICENSE.docs`, `LICENSE-LOGO`, `LICENSE-3RD-PARTY.md`) are
   kept as evidence without licensing the code. Repeated grants keep each evidence path and one identifier.
 
+- **Go dependency findings name conflicting advisory ranges for the installed version (#2167).** Merging
+  keeps every source record's affected range, and one matching range is enough for a match, so a Go
+  vulnerability database range of `>= 0.43.0, < 0.52.0` and a GitHub range of `< 0.52.0` both stood behind a
+  Critical finding for `golang.org/x/crypto v0.36.0` with nothing to show which one applied. The finding is
+  kept with its severity, and its description now names the ranges that include and exclude the version.
+  Ranges are compared only when they share a lower or upper bound, so disjoint intervals within one advisory
+  stay valid, and a record with no range data never counts as saying the version is unaffected. Findings in
+  other ecosystems are unchanged.
+
+- **An empty sensor coverage observation no longer blocks later health reports (#2142).** The agent
+  refused to build a report from a coverage record with no classes, so that record and every health
+  record queued behind it stayed in the P0 spool while heartbeats kept succeeding. Delivery now ships an
+  empty or null observation under its original report ID and observation time as one `failed` gap per
+  class with an explicit unobserved reason, so the missing interval is recorded and no class reads as
+  active. Records already queued before the upgrade are delivered the same way. Malformed records still
+  stop delivery with the WAL retained.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
