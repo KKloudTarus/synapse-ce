@@ -585,7 +585,8 @@ trial's start, observation end and drain deadline.
 - acknowledgement latency at p50, p95 and p99, measured from the schedule to the earliest accepted
   response, which may come from a later send than the first one;
 - one exclusive final status per offered ID after drain: `timely`, `late`, `acknowledged_not_stored` or
-  `unresolved`. A stored row written after the drain deadline does not count.
+  `unresolved`. A stored row written before the trial started or after the drain deadline does not
+  count, so a rerun of the same protocol never reconciles an earlier run's rows.
 
 `Compare` pairs one dedicated and one shared trial per pair, keeps the original run order and failure
 evidence, and reports per-client paired differences with their median and range. It refuses trials whose

@@ -562,3 +562,35 @@ func TestSummarizeRefusesARecordThatLeftItsFrozenProtocol(t *testing.T) {
 		})
 	}
 }
+
+// TestRerunDoesNotReconcileAnEarlierRunsRows reruns one planned trial against the same store. Trial
+// identities come from the protocol, so the rerun offers the IDs the first run stored. The rerun's
+// ingress refuses everything, so none of its events may read as stored.
+func TestRerunDoesNotReconcileAnEarlierRunsRows(t *testing.T) {
+	r, _, store, clock := newFixture(100, 100)
+	p := baseProtocol()
+	spec := p.Plan()[0]
+	if _, err := r.RunTrial(context.Background(), p, spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.rows) == 0 {
+		t.Fatal("first run stored nothing")
+	}
+
+	refusing := &fakeIngress{clock: clock, burst: 0, perSec: 0, store: store, openErr: map[int]error{}}
+	rerun, err := NewRunner(refusing, store, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := rerun.RunTrial(context.Background(), p, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := deliverytrial.Reduce(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := res.Aggregate.Final[deliverytrial.StatusUnresolved]; n != res.Aggregate.Offered {
+		t.Fatalf("rerun final = %v, want all %d offered events unresolved", res.Aggregate.Final, res.Aggregate.Offered)
+	}
+}
