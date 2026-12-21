@@ -121,7 +121,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
   missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
   sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
-  state stays unknown and they verify as before. Proof production is unchanged.
+  state stays unknown and they verify as before. A scan no longer emits a body claim that its recorded
+  response cannot carry, such as an excerpt a client kept for a 205 or a 101 upgrade, so it never
+  produces a proof the verifier rejects.
 - **The capability catalog reports DAST history, verification and execution separately.** `dast`
   was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
   the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not

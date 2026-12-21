@@ -99,8 +99,10 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	}
 	path := strings.ToLower(mustPath(endpoint))
 	body := strings.ToLower(o.BodyExcerpt)
-	// A published artifact needs captured content, not just a successful path.
-	artifactServed := servedSuccessfully(o.Status) && !strings.EqualFold(o.BodySHA256, emptyBodySHA256)
+	// A body claim needs a response that could carry one, the same rule VerifyProof applies, so a
+	// proof this emits is never rejected on review. A published artifact also needs a 2xx status.
+	carried := bodyCarried(o.Method, o.Status, o.BodySHA256)
+	artifactServed := servedSuccessfully(o.Status) && carried
 	if strings.HasSuffix(path, ".map") && artifactServed && looksSourceMap(body) {
 		add("sensitive-public-artifact", "public_artifact", nil, "source_map_path")
 	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "source") {
@@ -108,7 +110,7 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "private") {
 		add("sensitive-public-artifact", "public_artifact", nil, "well_known_path", "body:private")
 	}
-	if strings.Contains(body, "synapse-auth-weakness") {
+	if carried && strings.Contains(body, "synapse-auth-weakness") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "body:synapse-auth-weakness")
 	} else if slices.Contains(headers, "x-synapse-auth-weakness") || hasPrefix(headers, "x-synapse-auth-weakness:") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "header:x-synapse-auth-weakness")

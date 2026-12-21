@@ -105,3 +105,71 @@ func TestProofConsistencyPanel(t *testing.T) {
 		}
 	}
 }
+
+// TestEvaluateWithholdsBodyClaimsAResponseCannotCarry evaluates responses that carry no body by
+// definition, even when the client still recorded an excerpt (a 205, a 101 upgrade), and asserts
+// every emitted proof survives the same verification the scan applies before confirming.
+func TestEvaluateWithholdsBodyClaimsAResponseCannotCarry(t *testing.T) {
+	served := strings.Repeat("a", 64)
+	checks := []string{"security-headers", "cookie-security-flags", "sensitive-public-artifact", "auth-configured-weakness"}
+	excerpt := "<p>synapse-auth-weakness source private</p>"
+	evaluator := NewEvaluator()
+	for _, tc := range []struct {
+		method string
+		status int
+		digest string
+	}{
+		{"GET", 205, served}, {"GET", 101, served}, {"HEAD", 200, served}, {"GET", 204, served},
+		{"GET", 304, served}, {"GET", 200, emptyBodySHA256},
+	} {
+		for _, path := range []string{"/login", "/.well-known/source", "/.well-known/private"} {
+			findings, err := evaluator.Evaluate([]ports.DASTObservation{{
+				Method: tc.method, URL: "https://app.test" + path, Status: tc.status, BodySHA256: tc.digest,
+				BodyExcerpt: excerpt, HeadersCaptured: true,
+			}}, checks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range findings {
+				raw, err := json.Marshal(f.Proof)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sealed ports.DASTProof
+				if err := json.Unmarshal(raw, &sealed); err != nil {
+					t.Fatal(err)
+				}
+				if err := evaluator.VerifyProof(sealed); err != nil {
+					t.Errorf("%s %d %s: emitted %s proof fails verification: %v", tc.method, tc.status, path, f.CheckID, err)
+				}
+				for _, token := range f.Proof.Observation.PredicateTokens {
+					if strings.HasPrefix(token, "body:") {
+						t.Errorf("%s %d %s: emitted body claim %q", tc.method, tc.status, path, token)
+					}
+				}
+			}
+		}
+	}
+
+	// Control: a served 200 still yields the body claims, so the assertions above are not vacuous.
+	for path, check := range map[string]string{"/login": "auth-configured-weakness", "/.well-known/source": "sensitive-public-artifact"} {
+		findings, err := evaluator.Evaluate([]ports.DASTObservation{{
+			Method: "GET", URL: "https://app.test" + path, Status: 200, BodySHA256: served, BodyExcerpt: excerpt, HeadersCaptured: true,
+		}}, checks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, f := range findings {
+			if f.CheckID == check {
+				found = true
+				if err := evaluator.VerifyProof(f.Proof); err != nil {
+					t.Errorf("served %s proof fails verification: %v", check, err)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("served 200 at %s emitted no %s finding", path, check)
+		}
+	}
+}
