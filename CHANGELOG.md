@@ -160,12 +160,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   no checksum on any Dart package, is regenerated.
 
 - **Severity words in PDF reports meet WCAG AA contrast on the white page (#2151).** The bold severity
-  labels in the executive counters, priorities, severity table and findings detail used saturated fills
+  labels in the executive counters, priorities, severity table and findings detail used saturated colors
   that measured 1.6-4.0:1 against the white page, below the 4.5:1 AA minimum for normal text. They now
   use the same darkened text tokens as the web light theme: Critical `#c0243c`, High `#a94a15`, Medium
-  `#8e5d0b`, Low `#175cd3`, all 5.6-6.0:1. The words, counts, dispositions and ordering are unchanged,
-  and Critical and High stay printed beside zero counts. Previously Critical and High shared one red;
-  Critical is now visibly darker than High, and Low moves from green to blue, matching the web badges.
+  `#8e5d0b`, Low `#175cd3`, all 5.6-6.0:1, while the words, counts, dispositions and ordering stay
+  unchanged. Critical and High previously shared one red and now have different colors, and Low turns blue.
 
 - **A `bun.lock` package keeps the integrity digest its lockfile declares (#2127).** The owned SBOM read
   every package from a `bun.lock` but dropped its integrity value, so a Bun inventory carried no checksum

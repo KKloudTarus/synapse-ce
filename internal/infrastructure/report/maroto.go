@@ -412,7 +412,7 @@ func sevColor(s shared.Severity) *props.Color {
 	// Severity words sit on the plain white page. These match the web
 	// light-theme severity *text* tokens in web/src/index.css
 	// (--color-criticaltext .. --color-lowtext), which were tuned to clear
-	// WCAG AA (4.5:1) on light backgrounds; the previous saturated fills
+	// WCAG AA (4.5:1) on light backgrounds; the previous saturated colors
 	// measured 1.6-4.0:1. Keep the two palettes in sync.
 	switch s {
 	case shared.SeverityCritical:
