@@ -955,3 +955,30 @@ spec:
 		})
 	}
 }
+
+func TestKubernetesEphemeralContainersThroughAnAliasAreEvaluated(t *testing.T) {
+	doc := `debug: &eph
+  - name: dbg
+    image: b:1
+    securityContext:
+      privileged: true
+apiVersion: v1
+kind: Pod
+metadata:
+  name: p
+spec:
+  containers:
+    - name: app
+      image: a:1
+  ephemeralContainers: *eph
+`
+	var privileged []string
+	for _, f := range scan(t, map[string]string{"m.yaml": doc}) {
+		if f.RuleID == "kubernetes-privileged" {
+			privileged = append(privileged, f.Resource)
+		}
+	}
+	if len(privileged) != 1 || !strings.Contains(privileged[0], "ephemeralContainer=dbg") {
+		t.Fatalf("privileged findings = %v, want one on ephemeralContainer=dbg", privileged)
+	}
+}
