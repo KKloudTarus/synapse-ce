@@ -225,6 +225,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
+
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
   `runAsNonRoot: false` that a container did not override ran every container as root without a
