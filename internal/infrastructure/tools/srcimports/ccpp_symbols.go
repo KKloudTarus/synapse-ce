@@ -543,8 +543,8 @@ const cppMaxScopeHead = 512
 
 var (
 	cppClassHeadRE = regexp.MustCompile(`\b(?:class|struct|union)\b`)
-	// An out-of-line definition head `R S::go(`, `S::~S(` or `R S::operator+(`, capturing the qualifier S.
-	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^()]*>)?\s*::\s*(?:~?[A-Za-z_][A-Za-z0-9_]*|operator\s*(?:\(\s*\)|\[\s*\]|[^\sA-Za-z0-9_(][^\s(]*|[A-Za-z_][A-Za-z0-9_:<>*& ]*?))\s*\(`)
+	// An out-of-line definition head `R S::go(`, `S::~S(` or `R ns::S::operator+(`, capturing the qualifiers.
+	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?((?:[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()]*>)?\s*::\s*)+)(?:~?[A-Za-z_][A-Za-z0-9_]*|operator\s*(?:\(\s*\)|\[\s*\]|[^\sA-Za-z0-9_(][^\s(]*|[A-Za-z_][A-Za-z0-9_:<>*& ]*?))\s*\(`)
 )
 
 // cppOpaqueScope reports whether the brace at open starts a class body or an out-of-line member function

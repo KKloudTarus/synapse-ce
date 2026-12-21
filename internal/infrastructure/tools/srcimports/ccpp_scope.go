@@ -62,10 +62,12 @@ var (
 // cppBlock is one recorded brace scope.
 type cppBlock struct {
 	open, close int
-	parent      int    // nearest recorded enclosing block, -1 for file scope
-	kind        int    // cppBlockPlain, cppBlockNamespace, cppBlockClass or cppBlockMember
-	key         string // the qualified path of a namespace block
-	name        string // last segment of a namespace or class name, or the qualifier of an out-of-line definition
+	parent      int      // nearest recorded enclosing block, -1 for file scope
+	kind        int      // cppBlockPlain, cppBlockNamespace, cppBlockClass or cppBlockMember
+	key         string   // the qualified path of a namespace block
+	name        string   // last segment of a namespace or class name, or the qualifier of an out-of-line definition
+	quals       []string // every qualifier of an out-of-line definition, outermost first
+	bases       bool     // a class head with a base clause, whose bases may declare any name
 }
 
 // cppAlias is one name binding the file states.
@@ -83,19 +85,86 @@ type cppNames struct {
 	types  map[string]bool       // qualified targets of alias declarations and typedefs, which name types
 	opened []string              // namespaces a `using namespace` directive opens, aliases expanded, sorted
 	deep   bool                  // nesting passed cppMaxNesting, so no scope is trusted for a bound name
+	based  map[string]bool       // class names with a base clause in some head of that name
 }
 
 // cppBraceHead returns the text between the previous `;`, `{` or `}` and the brace at open, and whether that
-// text is longer than cppMaxScopeHead (in which case the returned head is truncated).
+// text is longer than cppMaxScopeHead (in which case the returned head is truncated). A `;`, `{` or `}` inside
+// parentheses (a lambda in a member initializer) and the braces of a member initializer (`F::F() : b_{1} {`)
+// belong to the head.
 func cppBraceHead(body string, open int) (string, bool) {
-	start := open
-	for start > 0 && body[start-1] != ';' && body[start-1] != '{' && body[start-1] != '}' {
+	depth := 0
+	for start := open; start > 0; start-- {
 		if open-start >= cppMaxScopeHead {
 			return body[start:open], true
 		}
-		start--
+		switch body[start-1] {
+		case ')':
+			depth++
+		case '(':
+			if depth > 0 {
+				depth--
+			}
+		case ';', '{':
+			if depth == 0 {
+				return body[start:open], false
+			}
+		case '}':
+			if depth > 0 {
+				continue
+			}
+			lb := cppInitializerOpen(body, start-1, open)
+			if lb < 0 {
+				return body[start:open], false
+			}
+			start = lb + 1
+		}
 	}
-	return body[start:open], false
+	return body[:open], false
+}
+
+// cppInitializerOpen returns the opening brace of the member initializer (`: b_{1}`, `, Base<T>{x}`) that the
+// `}` at close ends, or -1 when that brace is anything else. The walk back stays within cppMaxScopeHead of open.
+func cppInitializerOpen(body string, close, open int) int {
+	depth, lb := 0, -1
+	for i := close; i >= 0 && open-i < cppMaxScopeHead && lb < 0; i-- {
+		switch body[i] {
+		case '}':
+			depth++
+		case '{':
+			if depth--; depth == 0 {
+				lb = i
+			}
+		}
+	}
+	if lb < 0 {
+		return -1
+	}
+	p := cppPrevByte(body, lb)
+	if p >= 0 && body[p] == '>' {
+		angle := 0
+		for ; p >= 0 && open-p < cppMaxScopeHead; p-- {
+			if body[p] == '>' {
+				angle++
+			} else if body[p] == '<' {
+				if angle--; angle == 0 {
+					break
+				}
+			}
+		}
+		p = cppPrevByte(body, p)
+	}
+	if p < 0 || !cppIdentByte(body[p]) {
+		return -1
+	}
+	for p >= 0 && cppIdentByte(body[p]) {
+		p--
+	}
+	q := cppPrevByte(body, p+1)
+	if q >= 0 && (body[q] == ',' || body[q] == ':' && (q == 0 || body[q-1] != ':')) {
+		return lb
+	}
+	return -1
 }
 
 // cppIsClassHead reports whether a brace head opens a class, struct, union or scoped enum body.
@@ -104,35 +173,119 @@ func cppIsClassHead(head string) bool {
 }
 
 // cppClassifyBlock reports the kind of the brace scope at open and its name: the namespace path, the class
-// name, or the qualifier of an out-of-line definition.
-func cppClassifyBlock(body string, open int) (int, string) {
+// name, or the qualifiers of an out-of-line definition (`A::B` for `void A::B::f() {`). bases reports a class
+// head with a base clause.
+func cppClassifyBlock(body string, open int) (kind int, name string, quals []string, bases bool) {
 	head, long := cppBraceHead(body, open)
 	if long {
-		return cppBlockPlain, ""
+		return cppBlockPlain, "", nil, false
 	}
 	if m := cppNamespaceHeadRE.FindStringSubmatch(head); m != nil {
 		if m[1] == "" || cppInlineNamespaceRE.MatchString(head) {
-			return cppBlockTransparent, ""
+			return cppBlockTransparent, "", nil, false
 		}
 		path := strings.Join(strings.Fields(cppInlineRE.ReplaceAllString(m[1], "")), "")
-		return cppBlockNamespace, path
+		return cppBlockNamespace, path, nil, false
 	}
 	if cppIsClassHead(head) {
 		if loc := cppTemplateHeadRE.FindStringIndex(head); loc != nil {
 			head = cppSkipTemplateHead(head, loc[1]-1)
 		}
-		if m := cppClassNameRE.FindStringSubmatch(head); m != nil {
-			segs := splitCppName(m[1])
-			return cppBlockClass, segs[len(segs)-1]
+		if m := cppClassNameRE.FindStringSubmatchIndex(head); m != nil {
+			segs := splitCppName(head[m[2]:m[3]])
+			return cppBlockClass, segs[len(segs)-1], nil, cppHasBaseClause(head[m[3]:])
 		}
-		return cppBlockClass, ""
+		return cppBlockClass, "", nil, cppHasBaseClause(head)
 	}
-	// A lambda passed to a qualified call (`ns::run([&]{`) leaves a parenthesis open: its body belongs to the
-	// enclosing function, not to a member of ns.
-	if m := cppMemberHeadRE.FindStringSubmatch(head); m != nil && strings.Count(head, "(") == strings.Count(head, ")") {
-		return cppBlockMember, m[1]
+	if quals, ok := cppMemberHead(head); ok {
+		return cppBlockMember, quals[len(quals)-1], quals, false
 	}
-	return cppBlockPlain, ""
+	return cppBlockPlain, "", nil, false
+}
+
+// cppHasBaseClause reports whether the text after a class name holds a single `:` (`final : public Base`).
+func cppHasBaseClause(rest string) bool {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == ':' && (i == 0 || rest[i-1] != ':') && (i+1 == len(rest) || rest[i+1] != ':') {
+			return true
+		}
+	}
+	return false
+}
+
+// cppMemberHead matches an out-of-line definition head and returns its qualifiers. The head must end with the
+// parameter list, its specifiers or a constructor's member initializers: a lambda passed to a qualified call
+// (`ns::run([&]{`) or a call followed by another declarator (`auto a = ns::make(1), b{`) is not a definition.
+func cppMemberHead(head string) ([]string, bool) {
+	m := cppMemberHeadRE.FindStringSubmatchIndex(head)
+	if m == nil {
+		return nil, false
+	}
+	depth, end := 0, -1
+	for i := m[1] - 1; i < len(head) && end < 0; i++ {
+		switch head[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				end = i
+			}
+		}
+	}
+	if end < 0 {
+		return nil, false
+	}
+	rest := head[end+1:]
+	depth = 0
+scan:
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '(', '<':
+			depth++
+		case ')':
+			depth--
+		case '>':
+			if i == 0 || rest[i-1] != '-' {
+				depth--
+			}
+		case ':':
+			if depth == 0 && (i == 0 || rest[i-1] != ':') && (i+1 == len(rest) || rest[i+1] != ':') {
+				break scan // member initializers follow
+			}
+		case ',', '=':
+			if depth == 0 {
+				return nil, false
+			}
+		}
+	}
+	quals := cppQualifiers(head[m[2]:m[3]])
+	return quals, len(quals) > 0
+}
+
+// cppQualifiers returns the names of a qualifier spelling such as `ns::S<T>::`, without template arguments.
+func cppQualifiers(q string) []string {
+	var segs []string
+	depth := 0
+	for i := 0; i < len(q); {
+		switch c := q[i]; {
+		case c == '<':
+			depth++
+			i++
+		case c == '>':
+			depth--
+			i++
+		case depth == 0 && cppIdentByte(c):
+			j := i
+			for j < len(q) && cppIdentByte(q[j]) {
+				j++
+			}
+			segs = append(segs, q[i:j])
+			i = j
+		default:
+			i++
+		}
+	}
+	return segs
 }
 
 // cppSkipTemplateHead returns head after the template parameter list whose `<` is at lt.
@@ -153,7 +306,7 @@ func cppSkipTemplateHead(head string, lt int) string {
 
 // collectCppNames records the file's name bindings and the scopes that declare them.
 func collectCppNames(body string) cppNames {
-	n := cppNames{byName: map[string][]cppAlias{}, types: map[string]bool{}}
+	n := cppNames{byName: map[string][]cppAlias{}, types: map[string]bool{}, based: map[string]bool{}}
 	var decls []struct {
 		pos  int
 		name string
@@ -246,9 +399,9 @@ func collectCppNames(body string) cppNames {
 					continue
 				}
 				parent := top()
-				kind, name := cppBlockPlain, ""
+				kind, name, quals, bases := cppBlockPlain, "", []string(nil), false
 				if containsWordBefore(body, i) {
-					kind, name = cppClassifyBlock(body, i)
+					kind, name, quals, bases = cppClassifyBlock(body, i)
 				}
 				f := frame{rec: -1, nearest: parent.nearest, ns: parent.ns}
 				if kind != cppBlockTransparent && (kind != cppBlockPlain || holds[i]) {
@@ -259,8 +412,13 @@ func collectCppNames(body string) cppNames {
 						b.key = f.ns
 						segs := strings.Split(name, "::")
 						b.name = segs[len(segs)-1]
-					case cppBlockClass, cppBlockMember:
-						b.name = name
+					case cppBlockClass:
+						b.name, b.bases = name, bases
+						if bases {
+							n.based[name] = true
+						}
+					case cppBlockMember:
+						b.name, b.quals = name, quals
 					}
 					n.blocks = append(n.blocks, b)
 					f.rec = len(n.blocks) - 1
@@ -294,14 +452,25 @@ func collectCppNames(body string) cppNames {
 }
 
 // containsWordBefore reports whether the brace at open has an identifier character among the bytes just
-// before it, so a run of bare punctuation (`{{{`, `}{`) skips the head classification.
+// before it, or follows a member initializer, so a run of bare punctuation (`{{{`, `}{`) skips the head
+// classification.
 func containsWordBefore(body string, open int) bool {
+	depth := 0 // a `;`, `{` or `}` inside parentheses belongs to the head, as in cppBraceHead
 	for i := open - 1; i >= 0 && open-i <= cppMaxScopeHead; i-- {
 		switch c := body[i]; {
-		case c == ';' || c == '{' || c == '}':
-			return false
 		case cppIdentByte(c):
 			return true
+		case c == ')':
+			depth++
+		case c == '(':
+			if depth > 0 {
+				depth--
+			}
+		case depth > 0:
+		case c == '}':
+			return cppInitializerOpen(body, i, open) >= 0
+		case c == ';' || c == '{':
+			return false
 		}
 	}
 	return false
@@ -363,6 +532,11 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 		return out, found
 	}
 	own := func(a cppAlias) bool { return a.block == b }
+	// A base class may declare any type or member name; only a namespace alias cannot be a class member.
+	typed := false
+	for _, a := range decls {
+		typed = typed || applies(a) && !a.space
+	}
 	if b < 0 {
 		a, ok := latest(own)
 		return a, ok, false
@@ -383,30 +557,38 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 				return cppAlias{}, false, true // declared later in this class body
 			}
 		}
-		return cppAlias{}, false, false
+		return cppAlias{}, false, blk.bases && typed
 	case cppBlockMember:
 		if a, ok := latest(own); ok {
 			return a, true, false
 		}
-		if blk.name == "" {
-			return cppAlias{}, false, false
+		// The qualifiers are searched innermost first (`void A::B::f()` looks in B, then A), each as every class
+		// or namespace of that name; a class with a base clause stops the lookup.
+		for i := len(blk.quals) - 1; i >= 0; i-- {
+			q := blk.quals[i]
+			var out cppAlias
+			found := false
+			for _, a := range decls {
+				if a.block < 0 || !applies(a) {
+					continue
+				}
+				scope := n.blocks[a.block]
+				if scope.name != q || scope.kind != cppBlockClass && scope.kind != cppBlockNamespace {
+					continue
+				}
+				if found && strings.Join(out.segs, "::") != strings.Join(a.segs, "::") {
+					return cppAlias{}, false, true // two scopes of that name disagree
+				}
+				out, found = a, true
+			}
+			if found {
+				return out, true, false
+			}
+			if typed && n.based[q] {
+				return cppAlias{}, false, true
+			}
 		}
-		var out cppAlias
-		found := false
-		for _, a := range decls {
-			if a.block < 0 || !applies(a) {
-				continue
-			}
-			scope := n.blocks[a.block]
-			if scope.name != blk.name || scope.kind != cppBlockClass && scope.kind != cppBlockNamespace {
-				continue
-			}
-			if found && strings.Join(out.segs, "::") != strings.Join(a.segs, "::") {
-				return cppAlias{}, false, true // two scopes of that name disagree
-			}
-			out, found = a, true
-		}
-		return out, found, false
+		return cppAlias{}, false, false
 	default:
 		a, ok := latest(own)
 		return a, ok, false

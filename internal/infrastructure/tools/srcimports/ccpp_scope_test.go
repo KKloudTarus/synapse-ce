@@ -93,6 +93,56 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"y::Two::go"}, forbid: []string{"curl::easy::perform", "x::One::go"},
 		},
 		{
+			name: "constructor body after a braced member initializer sees its class alias",
+			body: "using T = y::Two;\nstruct F { using T = x::One; F(); int b_; };\nF::F() : b_{1} { T u; u.b(); }",
+			want: []string{"x::One::b"}, forbid: []string{"y::Two::b"},
+		},
+		{
+			name: "constructor body after mixed member initializers sees its class alias",
+			body: "using T = y::Two;\nstruct F { using T = x::One; F(); int b_, c_; };\nF::F() : b_(1), c_{2} { T u; u.b(); }",
+			want: []string{"x::One::b"}, forbid: []string{"y::Two::b"},
+		},
+		{
+			name: "constructor body after a lambda member initializer sees its class alias",
+			body: "using T = y::Two;\nstruct F { using T = x::One; F(); int b_; };\nF::F() : b_([]{ return 1; }()) { T u; u.b(); }",
+			want: []string{"x::One::b"}, forbid: []string{"y::Two::b"},
+		},
+		{
+			name: "namespace-qualified constructor after a braced member initializer sees its class alias",
+			body: "using T = y::Two;\nnamespace ns { struct F { using T = x::One; F(); int b_; }; }\nns::F::F() : b_{1} { T u; u.b(); }",
+			want: []string{"x::One::b"}, forbid: []string{"y::Two::b"},
+		},
+		{
+			name:   "class with a base clause does not fall back to a file alias",
+			body:   "using T = y::Two;\nstruct Base { using T = x::One; };\nstruct D : Base { void f(){ T t; t.run(); } };",
+			forbid: []string{"y::Two::run"},
+		},
+		{
+			name:   "out-of-line member of a class with a base clause does not fall back to a file alias",
+			body:   "using T = y::Two;\nstruct Base { using T = x::One; };\nstruct D : Base { void f(); };\nvoid D::f(){ T t; t.run(); }",
+			forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "namespace alias still applies inside a class with a base clause",
+			body: "namespace ce = curl::easy;\nstruct D : Base { void f(){ ce::perform(); } };",
+			want: []string{"curl::easy::perform"},
+		},
+		{
+			name: "nested out-of-line member sees its enclosing class alias",
+			body: "using T = y::Two;\nstruct A { using T = x::One; struct B { void f(); }; };\nvoid A::B::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "namespace-qualified member sees its namespace alias",
+			body: "using T = y::Two;\nnamespace ns { using T = x::One; struct S { void go(); }; }\nvoid ns::S::go(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "call before a braced declarator is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(){ auto a = ns::make(1), b{ [&]{ T t; t.a(); }() }; }",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+		},
+		{
 			name: "template class head names the class, not the parameter",
 			body: "template <class T> struct S { using U = ns::X; void f(){ U u; u.go(); } };",
 			want: []string{"ns::X::go"},
@@ -151,6 +201,11 @@ func TestCppConstructorOperatorAndArrayShapes(t *testing.T) {
 			name: "out-of-line operator body withholds an outer using-declaration",
 			body: "using curl::easy::init;\nns::A Foo::operator+(const ns::A& o) const { init(); o.merge(); return o; }",
 			want: []string{"ns::A::merge"}, forbid: []string{"curl::easy::init"},
+		},
+		{
+			name:   "constructor body after a braced member initializer withholds an outer using-declaration",
+			body:   "using curl::easy::init;\nstruct F { F(); int b_; };\nF::F() : b_{1} { init(); }",
+			forbid: []string{"curl::easy::init"},
 		},
 		{
 			name:   "out-of-line comparison and conversion operators",
