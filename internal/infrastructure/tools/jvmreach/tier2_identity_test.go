@@ -107,7 +107,7 @@ func TestTier2DescriptorIdentityPanel(t *testing.T) {
 	}
 	for i := 2; i < len(runs); i++ {
 		if !reflect.DeepEqual(runs[i], runs[i%2]) {
-			t.Fatalf("class order changed the witness:\n%+v\n%+v", runs[i], runs[i+2])
+			t.Fatalf("class order changed the witness:\n%+v\n%+v", runs[i], runs[i%2])
 		}
 	}
 }
