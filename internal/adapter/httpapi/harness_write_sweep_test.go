@@ -23,7 +23,8 @@ import (
 // very same request as tenantA. A route where tenantA's request succeeds is PROVEN: the request was
 // good enough to change tenantA's data, and only the tenant made the difference. Every other route
 // is VACUOUS and is logged with tenantA's status, so the gap stays visible. harnessWriteProven names
-// the proven routes, and the coverage measurement counts those writes and harnessWriteForeignNoEffect.
+// the proven routes. A status is not a stored effect: harnessWriteStoredEffect names the proven routes
+// whose effect tenantA reads back, and only those earn owner credit in the coverage measurement.
 //
 // tenantA's own requests change the fixture, so the sweep runs after every other part of
 // TestHostileHarness, and in a fixed order: creates and updates first, then the routes that end a
@@ -174,9 +175,8 @@ var harnessWriteRequests = map[string]harnessWriteRequest{
 
 // harnessWriteProven names the routes the sweep proves: tenantB is refused and tenantA's same
 // request succeeds. The sweep fails when a listed route is not proven and when a proven route is not
-// listed, so the coverage measurement (TestTenantScopedRoutesAreCoveredByTheHostileHarness), which
-// counts these routes and harnessWriteForeignNoEffect alone, never counts a write the sweep did not
-// prove.
+// listed. The coverage measurement (TestTenantScopedRoutesAreCoveredByTheHostileHarness) files these
+// as an owner status unless harnessWriteStoredEffect also lists them.
 var harnessWriteProven = []string{
 	// Engagement rows, scoped by the engagement service.
 	"PATCH /api/v1/engagements/{id}",
@@ -341,15 +341,81 @@ func harnessWritePath(route string) string {
 	}
 }
 
-// harnessCountedWriteRoutes are the write routes the coverage measurement counts: the proven ones,
-// and the ones whose foreign success is shown to leave tenantA's record unchanged.
-func harnessCountedWriteRoutes() []string {
-	out := append([]string(nil), harnessWriteProven...)
-	for route := range harnessWriteForeignNoEffect {
-		out = append(out, route)
+// harnessWriteStoredEffect names the proven write routes whose stored effect the sweep reads back:
+// tenantA's GET of the same path, or of the nearest parent path, answered the same twice before
+// tenantA's own write and answered differently after it. Only these writes earn owner credit in the
+// coverage measurement (TestTenantScopedRoutesAreCoveredByTheHostileHarness). A proven route whose
+// success changes nothing tenantA can read back shows a status, not a stored effect. The sweep fails
+// when a listed route shows no effect and when an unlisted route shows one.
+var harnessWriteStoredEffect = []string{
+	"DELETE /api/v1/engagements/{id}/credentials/{name}",
+	"DELETE /api/v1/engagements/{id}/findings/{fid}/tickets/{linkID}",
+	"DELETE /api/v1/integrations/{id}/bindings/{bindingID}",
+	"DELETE /api/v1/notifications/channels/{nid}",
+	"DELETE /api/v1/notifications/rules/{nid}",
+	"DELETE /api/v1/projects/{key}",
+	"DELETE /api/v1/users/{id}/oidc-links/{linkId}",
+	"PATCH /api/v1/appsec/assets/{assetID}",
+	"PATCH /api/v1/engagements/{id}/findings/{fid}",
+	"PATCH /api/v1/notifications/channels/{nid}",
+	"PATCH /api/v1/notifications/rules/{nid}",
+	"PATCH /api/v1/notifications/templates/{nid}",
+	"PATCH /api/v1/projects/{key}/source-findings/{fid}",
+	"PATCH /api/v1/siem/sinks/{id}",
+	"POST /api/v1/agents/{id}/keys/{keyID}/revoke",
+	"POST /api/v1/ai-triage/reviews/{rid}/claim",
+	"POST /api/v1/ai-triage/reviews/{rid}/decision",
+	"POST /api/v1/assessment-cycles/{cycleId}/archive",
+	"POST /api/v1/assessment-cycles/{cycleId}/reopen",
+	"POST /api/v1/assessment-relationship-candidates/{candidateId}/decisions",
+	"POST /api/v1/engagements/{id}/credentials",
+	"POST /api/v1/engagements/{id}/evidence",
+	"POST /api/v1/engagements/{id}/findings",
+	"POST /api/v1/engagements/{id}/findings/{fid}/comments",
+	"POST /api/v1/engagements/{id}/findings/{fid}/retests",
+	"POST /api/v1/engagements/{id}/findings/{fid}/tickets",
+	"POST /api/v1/engagements/{id}/sbom",
+	"POST /api/v1/integrations/{id}/archive",
+	"POST /api/v1/integrations/{id}/bindings",
+	"POST /api/v1/integrations/{id}/disable",
+	"POST /api/v1/integrations/{id}/enable",
+	"POST /api/v1/integrations/{id}/operations",
+	"POST /api/v1/notifications/channels/{nid}/resume",
+	"POST /api/v1/notifications/deliveries/{nid}/redrive",
+	"POST /api/v1/notifications/templates/{nid}/activate",
+	"POST /api/v1/notifications/templates/{nid}/archive",
+	"POST /api/v1/notifications/templates/{nid}/rollback",
+	"POST /api/v1/projects/{key}/hotspots/{id}/transitions",
+	"POST /api/v1/projects/{key}/issues/{id}/transitions",
+	"POST /api/v1/projects/{key}/source-findings/{fid}/tickets",
+	"POST /api/v1/siem/sinks/{id}/origin",
+	"POST /api/v1/siem/sinks/{id}/pause",
+	"POST /api/v1/siem/sinks/{id}/resume",
+	"POST /api/v1/siem/sinks/{id}/secret",
+	"PUT /api/v1/appsec/assets/{assetID}/projects",
+	"PUT /api/v1/appsec/assets/{assetID}/technical-assets",
+	"PUT /api/v1/engagements/{id}/authorization-window",
+	"PUT /api/v1/engagements/{id}/findings/{fid}/assignee",
+	"PUT /api/v1/engagements/{id}/threat-model",
+	"PUT /api/v1/fleet/assets/{id}/desired-capabilities",
+	"PUT /api/v1/integrations/{id}",
+	"PUT /api/v1/notifications/engagements/{nid}/settings",
+}
+
+// harnessEffectRead returns the GET path through which tenantA can read back the effect of a write
+// to path: the write's own path when a GET route serves it, otherwise the nearest parent path a GET
+// route serves. It reports false when no GET route serves the path or any parent below the API root.
+func harnessEffectRead(mux *http.ServeMux, path string, writeBound bool) (string, bool, bool) {
+	queries := harnessRouteQueries()
+	bound := harnessTenantBoundRoutes()
+	for candidate := path; strings.Count(candidate, "/") > 3; candidate = candidate[:strings.LastIndex(candidate, "/")] {
+		_, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, candidate, nil))
+		if !strings.HasPrefix(pattern, http.MethodGet+" ") {
+			continue
+		}
+		return candidate + queries[pattern], writeBound || bound[pattern], true
 	}
-	sort.Strings(out)
-	return out
+	return "", false, false
 }
 
 // tenantScopedWriteRoutes reads the route table and returns every tenant-scoped POST, PUT, PATCH
@@ -420,8 +486,9 @@ func runHostileWriteSweep(t *testing.T, mux *http.ServeMux) {
 	success := func(code int) bool { return code >= 200 && code < 300 }
 
 	var probed int
-	var proven, vacuous, otherRefusals, foreignNoEffect, unregistered, unaddressable []string
+	var proven, vacuous, otherRefusals, foreignNoEffect, unregistered, unaddressable, effects []string
 	provenRoutes := map[string]bool{}
+	effectRoutes := map[string]bool{}
 	reachedForeign := map[string]bool{}
 	for _, route := range tenantScopedWriteRoutes(t) {
 		method, _, _ := strings.Cut(route, " ")
@@ -486,6 +553,21 @@ func runHostileWriteSweep(t *testing.T, mux *http.ServeMux) {
 			if code != http.StatusBadRequest && code != http.StatusForbidden && code != http.StatusNotFound {
 				otherRefusals = append(otherRefusals, fmt.Sprintf("%s  [tenantB %d]", route, code))
 			}
+			// Read tenantA's record before its own write, so a stored effect can be shown after it. The
+			// read is taken twice: a read that differs between two calls with nothing written in between
+			// carries a volatile field, and a change after the write would then prove nothing.
+			readPath, readBound, canRead := harnessEffectRead(mux, path, req.tenantBound)
+			read := func() (int, string, bool) {
+				return send("tenantA", http.MethodGet, readPath, harnessWriteRequest{tenantBound: readBound})
+			}
+			var beforeCode int
+			var before string
+			stable := false
+			if canRead {
+				c1, b1, ran1 := read()
+				c2, b2, ran2 := read()
+				beforeCode, before, stable = c1, b1, ran1 && ran2 && c1 == c2 && b1 == b2
+			}
 			ownerCode, _, ownerRan := send("tenantA", method, path, req)
 			switch {
 			case !ownerRan:
@@ -493,6 +575,13 @@ func runHostileWriteSweep(t *testing.T, mux *http.ServeMux) {
 			case success(ownerCode):
 				provenRoutes[route] = true
 				proven = append(proven, fmt.Sprintf("%s  [tenantB %d, tenantA %d]", route, code, ownerCode))
+				if stable {
+					afterCode, after, ran := read()
+					if ran && (afterCode != beforeCode || after != before) {
+						effectRoutes[route] = true
+						effects = append(effects, fmt.Sprintf("%s  [read %s: %d before, %d after]", route, readPath, beforeCode, afterCode))
+					}
+				}
 			default:
 				vacuous = append(vacuous, fmt.Sprintf("%s  [tenantB %d, tenantA %d]", route, code, ownerCode))
 			}
@@ -530,9 +619,24 @@ func runHostileWriteSweep(t *testing.T, mux *http.ServeMux) {
 			t.Errorf("%s is proven now; add it to harnessWriteProven and raise the coverage floor", route)
 		}
 	}
+	// The stored effect is what earns owner credit in the coverage measurement, so the list must
+	// match what this run observed in both directions.
+	effectListed := map[string]bool{}
+	for _, route := range harnessWriteStoredEffect {
+		effectListed[route] = true
+		if !effectRoutes[route] {
+			t.Errorf("%s is listed in harnessWriteStoredEffect but the sweep did not see tenantA's write change what tenantA reads; the coverage measurement counts it", route)
+		}
+	}
+	for _, route := range tenantScopedWriteRoutes(t) {
+		if effectRoutes[route] && !effectListed[route] {
+			t.Errorf("%s shows a stored effect now; add it to harnessWriteStoredEffect and raise the coverage floor", route)
+		}
+	}
 	t.Logf("write sweep probed %d tenant-scoped write routes: %d proven (tenantA's same request succeeded), %d vacuous, %d answer tenantB without changing tenantA's record; %d not registered in this fixture; %d unaddressable",
 		probed, len(proven), len(vacuous), len(foreignNoEffect), len(unregistered), len(unaddressable))
 	t.Logf("write routes proven (%d):\n  %s", len(proven), strings.Join(proven, "\n  "))
+	t.Logf("proven write routes whose stored effect tenantA can read back (%d):\n  %s", len(effects), strings.Join(effects, "\n  "))
 	t.Logf("write routes refused for tenantB but not shown to succeed for tenantA (%d):\n  %s", len(vacuous), strings.Join(vacuous, "\n  "))
 	t.Logf("write routes that refused tenantB with a status other than 400, 403 or 404 (%d):\n  %s", len(otherRefusals), strings.Join(otherRefusals, "\n  "))
 	t.Logf("write routes that answer tenantB with a success and leave tenantA's record unchanged (%d):\n  %s", len(foreignNoEffect), strings.Join(foreignNoEffect, "\n  "))
