@@ -89,7 +89,7 @@ func seedLegacyEntry(t *testing.T, c *Cache, ws, version string) {
 	}
 }
 
-// legacyWorkspaceMetaDigest is the old (pre-2156) digest preimage, copied verbatim for seeding: one line
+// legacyWorkspaceMetaDigest reproduces the previous sorted-record digest preimage for seeding: one line
 // per file, sorted, joined with "\n"; the old code then hashed this to hex before the version fold.
 func legacyWorkspaceMetaDigest(t *testing.T, dir string) string {
 	t.Helper()
@@ -127,7 +127,7 @@ func TestLegacyEntryMissesAfterFormatChange(t *testing.T) {
 	writeAt(t, ws, "go.mod", "module x\n", fixedTime)
 	c := New(t.TempDir())
 	seedLegacyEntry(t, c, ws, "v1")
-	// The old entry must NOT be served: one cold miss for old entries is accepted by the plan.
+	// The old entry must NOT be served: the format change costs one cold miss per old entry.
 	if _, ok, err := c.Load(context.Background(), ws, "v1"); ok || err != nil {
 		t.Fatalf("a legacy-format entry must miss after the format change, ok=%v err=%v", ok, err)
 	}
@@ -293,6 +293,37 @@ func TestWalkOrderIsTheKeyNoGlobalSort(t *testing.T) {
 	}
 }
 
+// TestRecordBatchFlushKeepsEveryRecord uses enough files for the record batch to be flushed into the hash
+// several times, then changes the first and the last record: a batch dropped before hashing would let
+// either edit reuse the stale entry.
+func TestRecordBatchFlushKeepsEveryRecord(t *testing.T) {
+	ws := t.TempDir()
+	const n = 1000
+	name := func(i int) string {
+		return filepath.Join(fmt.Sprintf("dir%02d", i%10), fmt.Sprintf("member-file-with-a-long-name-%05d.go", i))
+	}
+	for i := 0; i < n; i++ {
+		writeAt(t, ws, name(i), "x", fixedTime)
+	}
+	c := New(t.TempDir())
+	mustStore(t, c, ws, "v1", sampleSBOM())
+	for _, rel := range []string{name(0), name(n - 1)} {
+		p := filepath.Join(ws, rel)
+		if err := os.Chtimes(p, fixedTime, fixedTime.Add(time.Nanosecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := c.Load(context.Background(), ws, "v1"); ok {
+			t.Errorf("an mtime change to %s must invalidate the entry", rel)
+		}
+		if err := os.Chtimes(p, fixedTime, fixedTime); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := c.Load(context.Background(), ws, "v1"); !ok {
+			t.Fatalf("restoring the mtime of %s must hit again", rel)
+		}
+	}
+}
+
 func TestPopulatedCacheCancellationMisses(t *testing.T) {
 	ws := t.TempDir()
 	writeAt(t, ws, "a.go", "package x\n", fixedTime)
@@ -356,7 +387,7 @@ func TestWhitespaceProducerNeverCaches(t *testing.T) {
 	}
 }
 
-func TestGitOnlyChangeInvalidates(t *testing.T) {
+func TestGitOnlyChangeKeepsEntry(t *testing.T) {
 	ws := t.TempDir()
 	writeAt(t, ws, "a.go", "package x\n", fixedTime)
 	gitDir := filepath.Join(ws, ".git")
