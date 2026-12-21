@@ -72,7 +72,7 @@ export function QualityGateBanner({ gate }: { gate: ProjectOverviewGate }) {
                 </div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                   <span className="inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold bg-primary text-error-primary border border-error">
-                    Actual: {formatGateEvidenceValue(condition.metric, condition.actual)}
+                    Actual: {condition.unmeasured ? 'no data' : formatGateEvidenceValue(condition.metric, condition.actual)}
                   </span>
                   <span className="inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] text-secondary bg-secondary border border-secondary">
                     Target: {condition.operator} {formatGateEvidenceValue(condition.metric, condition.threshold)}
@@ -80,7 +80,7 @@ export function QualityGateBanner({ gate }: { gate: ProjectOverviewGate }) {
                 </div>
                 {/* Screen reader and test compatibility string */}
                 <div className="sr-only">
-                  {formatGateEvidenceValue(condition.metric, condition.actual)}, expected {condition.operator} {formatGateEvidenceValue(condition.metric, condition.threshold)}
+                  {condition.unmeasured ? 'no data' : formatGateEvidenceValue(condition.metric, condition.actual)}, expected {condition.operator} {formatGateEvidenceValue(condition.metric, condition.threshold)}
                 </div>
               </li>
             ))}
