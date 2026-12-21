@@ -136,14 +136,43 @@ func skipShellQuotedCommand(line string) bool {
 	if !shellQuoteCallRe.MatchString(line) {
 		return false
 	}
-	s := replaceShellQuoteCalls(replaceQuotedFStrings(line))
+	s := replaceShellQuoteCalls(expandShellJoinLists(replaceQuotedFStrings(line)))
 	// A quote, backtick or backslash in the command text can place the quoted value inside another
 	// quoting context, where "'$(id)'" is expanded again.
-	for _, lit := range stringLiteralRe.FindAllString(s, -1) {
-		if strings.ContainsAny(lit[1:len(lit)-1], "'\"`\\") {
+	if literalHasNestedQuoting(s) {
+		return false
+	}
+	s = collapseCommandLiterals(s)
+	sinks := commandSinkCallRe.FindAllStringIndex(s, -1)
+	if len(sinks) == 0 {
+		return false
+	}
+	for _, loc := range sinks {
+		m := firstArgLiteralRe.FindStringSubmatch(s[loc[1]:])
+		if m == nil || !quotedOperandsAreData(m[1][1:len(m[1])-1]) {
 			return false
 		}
 	}
+	s = stringLiteralRe.ReplaceAllString(s, `""`)
+	s = shellTrueRe.ReplaceAllString(s, "shell_quoted")
+	return !genericCommandInjectionRe.MatchString(s)
+}
+
+// literalHasNestedQuoting reports whether a string literal in s holds a quote, backtick or backslash,
+// which can place a quoted operand inside another quoting context.
+func literalHasNestedQuoting(s string) bool {
+	for _, lit := range stringLiteralRe.FindAllString(s, -1) {
+		if strings.ContainsAny(lit[1:len(lit)-1], "'\"`\\") {
+			return true
+		}
+	}
+	return false
+}
+
+// collapseCommandLiterals joins adjacent string literals and folds a `"...%s..." % <quoted operand>`
+// format into one literal, until the text stops changing, so a command built from literals and quoted
+// operands reads as a single literal command text.
+func collapseCommandLiterals(s string) string {
 	for {
 		next := literalConcatRe.ReplaceAllStringFunc(s, func(m string) string {
 			sub := literalConcatRe.FindStringSubmatch(m)
@@ -158,23 +187,10 @@ func skipShellQuotedCommand(line string) bool {
 			return `"` + strings.Replace(body, "%s", quotedOperand, 1) + `"`
 		})
 		if next == s {
-			break
+			return s
 		}
 		s = next
 	}
-	sinks := commandSinkCallRe.FindAllStringIndex(s, -1)
-	if len(sinks) == 0 {
-		return false
-	}
-	for _, loc := range sinks {
-		m := firstArgLiteralRe.FindStringSubmatch(s[loc[1]:])
-		if m == nil || !quotedOperandsAreData(m[1][1:len(m[1])-1]) {
-			return false
-		}
-	}
-	s = stringLiteralRe.ReplaceAllString(s, `""`)
-	s = shellTrueRe.ReplaceAllString(s, "shell_quoted")
-	return !genericCommandInjectionRe.MatchString(s)
 }
 
 // quotedOperandsAreData reports whether every quoted operand in the command text cmd is an argument
