@@ -279,6 +279,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
+  applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
+  that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
+  inside a namespace applied outside it. A binding now applies in its own class, namespace or block from
+  its declaration on; a reopened namespace and an out-of-line member definition see the scope's own
+  aliases, an anonymous or inline namespace adds no scope, and an alias a class declares after a use stops
+  the lookup rather than falling back to an outer one. An out-of-line definition with nested qualifiers
+  (`void A::B::f()`) searches each qualifier, innermost first, and a class with a base clause, or an
+  out-of-line member of one, leaves a type or using-declared name it does not declare itself unresolved,
+  since a base may declare it. Four other shapes no longer produce a wrong reference: an operand in a
+  constructor's member initializer or a call's arguments (`rate_(ns::kRate *s)`) is no longer read as a
+  declaration, an out-of-line operator body withholds outer using-declarations as other member bodies
+  do, an array of smart pointers reaches the pointee only through an element (`a[0]->go()`, while
+  `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
+  is no longer reported as a call to itself.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
