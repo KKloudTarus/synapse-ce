@@ -283,9 +283,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
   still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
   `url="--upload-pack=..."` makes git run the named command. The new Python rule
-  `python-quoted-option-injection` (CWE-88, medium) reports a non-constant quoted value that stands alone
-  as an argument before any `--` and is not the value of the option before it, including each
-  non-constant element of `shlex.join([...])`. `"git clone -- " + shlex.quote(url)`, a fixed `./` or
+  `python-quoted-option-injection` (CWE-88, medium) reports, in a file that handles requests, a
+  non-constant quoted value that stands alone as an argument before any `--` and is not the value of the
+  option before it, including each non-constant element of `shlex.join([...])`. An argument of `echo` is
+  not reported. `"git clone -- " + shlex.quote(url)`, a fixed `./` or
   absolute prefix, an attached `--opt=` value and `"tar -f " + shlex.quote(p)` stay unreported. The
   command-injection skip now reads a `shlex.join` list element by element, so a joined command for a plain
   program is left to the new rule instead of being reported as CWE-78, and a joined command that starts a

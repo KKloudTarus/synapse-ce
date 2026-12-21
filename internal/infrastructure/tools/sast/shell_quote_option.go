@@ -1,6 +1,7 @@
 package sast
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
@@ -70,6 +71,9 @@ func quotedOperandParsedAsOption(cmd string) bool {
 		}
 		if i >= len(words) || strings.Contains(words[i], quotedOperand) {
 			continue
+		}
+		if path.Base(words[i]) == "echo" {
+			continue // its options only change how the text is printed
 		}
 		prev := ""
 		for j := i + 1; j < len(words); j++ {

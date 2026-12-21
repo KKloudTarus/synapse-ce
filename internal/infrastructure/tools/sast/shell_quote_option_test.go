@@ -22,6 +22,7 @@ func TestQuotedOptionInjection(t *testing.T) {
 		{"pipes.quote", `os.system("git clone " + pipes.quote(url))`, true},
 		{"first of two operands", `os.system("cp " + shlex.quote(src) + " /srv/out")`, true},
 		{"operand after a redirection", `os.system("git clone >log.txt " + shlex.quote(url))`, true},
+		{"value curl can read as an output option", `os.system("curl " + shlex.quote(u))`, true},
 
 		// Compliant: option parsing is over, the value cannot start with a dash, or it is an option's value.
 		{"double dash before the operand", `os.system("git clone -- " + shlex.quote(url))`, false},
@@ -33,6 +34,9 @@ func TestQuotedOptionInjection(t *testing.T) {
 		{"constant quoted literal", `os.system("git clone " + shlex.quote("https://example.com/r.git"))`, false},
 		{"constant shlex.join", `os.system(shlex.join(["git", "clone", "https://example.com/r.git"]))`, false},
 		{"redirection target", `os.system("echo hi > " + shlex.quote(path))`, false},
+		{"echo argument", `os.system("echo " + shlex.quote(msg))`, false},
+		{"echo by path", `os.system("/bin/echo " + shlex.quote(msg) + " >> /var/log/app.log")`, false},
+		{"value of grep -e", `os.system("grep -e " + shlex.quote(pat) + " app.log")`, false},
 		{"quoted command word", `os.system(shlex.quote(prog) + " --version")`, false},
 		{"starred element of unknown length", `os.system(shlex.join(["git", "clone", *rest]))`, false},
 		{"sliced quote result", `os.system("git clone " + shlex.quote(url)[1:])`, false},
@@ -43,6 +47,7 @@ func TestQuotedOptionInjection(t *testing.T) {
 		{"unquoted operand on the same line", `os.system("ls " + shlex.quote(d) + " " + other)`, false},
 		{"interpreter runs the quoted value", `os.system("sh -c " + shlex.quote(cmd))`, false},
 		{"runner runs the quoted value", `os.system("sudo " + shlex.quote(cmd))`, false},
+		{"ssh runs its arguments", `os.system("ssh " + shlex.quote(host))`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +111,7 @@ func TestShellJoinElementsJudgedByPosition(t *testing.T) {
 		{`subprocess.run(shlex.join(["git", "clone", "--", url]), shell=True)`, true},
 		{`subprocess.run(shlex.join(["sh", "-c", cmd]), shell=True)`, false},
 		{`subprocess.run(shlex.join(["sudo", prog, "--version"]), shell=True)`, false},
+		{`subprocess.run(shlex.join(["ssh", host, "uptime"]), shell=True)`, false},
 		{`subprocess.run(shlex.join([prog, "--version"]), shell=True)`, false},
 		{`subprocess.run(shlex.join(["git", "status"]), shell=True)`, false}, // constant: the shell=True report stays
 		{`subprocess.run(shlex.join(args), shell=True)`, false},
@@ -114,5 +120,34 @@ func TestShellJoinElementsJudgedByPosition(t *testing.T) {
 		if got := skipShellQuotedCommand(tc.line); got != tc.skip {
 			t.Errorf("skipShellQuotedCommand(%q) = %v, want %v", tc.line, got, tc.skip)
 		}
+	}
+}
+
+// TestQuotedOptionInjectionNeedsRequestFile checks that the rule reports only in a file that handles
+// requests: in a command-line script the quoted value comes from the person running it.
+func TestQuotedOptionInjectionNeedsRequestFile(t *testing.T) {
+	line := "    os.system(\"git clone \" + shlex.quote(url))\n"
+	files := map[string]string{
+		"cli.py": "import os\nimport shlex\nimport sys\n\n\ndef main():\n    url = sys.argv[1]\n" + line,
+		"web.py": "import os\nimport shlex\nfrom flask import request\n\n\ndef clone():\n    url = request.args.get(\"url\")\n" + line,
+	}
+	root := t.TempDir()
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := New().AnalyzeSourceReport(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range report.Findings {
+		if f.RuleID == "python-quoted-option-injection" {
+			got[filepath.Base(f.File)] = true
+		}
+	}
+	if got["cli.py"] || !got["web.py"] {
+		t.Fatalf("python-quoted-option-injection reported in %v, want web.py only", got)
 	}
 }
