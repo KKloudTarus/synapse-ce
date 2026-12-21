@@ -127,6 +127,45 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   current one; a later revision the writer skips as conflicting leaves the earlier one current. The
   import prints the delivery count, the distinct advisory ids, and the records persisted and skipped
   separately, and counts the ids whose last delivered revision was skipped.
+- **The capability catalog reports DAST history, verification and execution separately.** `dast`
+  was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
+  the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
+  registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
+  `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
+  register the routes. The DAST tab disables an action that is not `available` and names the
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`,
+  duplicate rows that disagree in either order, and an `available` row that also carries a reason,
+  offer nothing and say why. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
+
+- **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
+  (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
+  filter, so a backlog file with 60 weak-hash calls capped the analysis and a clean change got "no verdict"
+  (exit `3`) on every run. With `--new-code-only` the analysis now keeps and counts only findings on the
+  changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
+  cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
+  a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
+  (`scan` also before connecting to the database). `gate` and `rating` now also exit `2` when any boolean,
+  duration or integer `SYNAPSE_*` setting does not parse, so a malformed budget no longer runs on the default. A
+  scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
+  whose verdict findings outside the change could still change is open: a passed `total_critical <= 0`, for
+  example. The gate then exits `3` unless another condition has already failed, which exits `1`. A failed
+  `total_critical <= 0` still exits `1`, and `total_critical >= 0` passes at any count. The text output and
+  the Markdown summary mark every open condition `UNRESOLVED`, whether it currently passes or fails, and the
+  failure message counts only settled failures.
+
+- **The `full` image ships the AST, Helm and Kustomize helpers (#1921).** `synapse-cli scan` inside the
+  image built by `deploy/docker-compose.full.yml` found no `synapse-ast`, `helm` or `kustomize`, so it
+  reported AST complexity, Helm charts and Kustomize overlays as unprocessed unless the operator mounted
+  the binaries from the host. The `full` target now carries `synapse-ast` built against bookworm's glibc
+  (the trixie build the production image uses does not start on bookworm), Helm v4.3.3 and Kustomize
+  v5.8.3, each archive checked against its published SHA-256 for amd64 and arm64, and sets
+  `SYNAPSE_AST_BIN`. The download architecture is read from the build stage's own platform, so a
+  builder without `TARGETARCH` cannot install amd64 binaries on an arm64 image, and a `TARGETARCH`
+  that disagrees with the stage fails the build. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
+  off and says so per input. The production target is unchanged.
+
 - **JVM reachability keeps overloads apart and says what its root and match are worth (#2001).** The
   bytecode analyzer matched an affected method by owner and name only, so a subject naming
   `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
@@ -415,9 +454,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
   on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
-  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
-  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
-  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+  and under a cap a `total_critical` failure the missed findings cannot undo stays a failure: a counted
+  critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings could still
+  satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
 
 - **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
   scan result only for a scan run in the same session, so an operator returning to an engagement

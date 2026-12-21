@@ -667,14 +667,21 @@ func requireReadable(analyzer string, u ports.UnreadablePaths) error {
 	return fmt.Errorf("%s could not read %d path(s) below the target: %s; make them readable to the user running the command", analyzer, u.Total, shown)
 }
 
-func sastAnalyzer() *sast.Analyzer {
-	a := sast.New()
-	if raw := strings.TrimSpace(os.Getenv("SYNAPSE_SAST_SOURCE_BUDGET_BYTES")); raw != "" {
-		if bytes, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			a = a.WithSourceBudget(bytes)
-		}
+// sastAnalyzer builds the pattern SAST analyzer from the SAST settings: the retained-source budget and the
+// finding budget. A malformed typed setting (Load would keep the default, so a malformed budget would run
+// unnoticed) and an out-of-range finding budget are invalid invocations, so nothing is analyzed.
+func sastAnalyzer(cfg config.Config) (*sast.Analyzer, error) {
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return nil, usageFailed("%v", err)
 	}
-	return a
+	if err := cfg.ValidateSASTFindingBudget(); err != nil {
+		return nil, usageFailed("%v", err)
+	}
+	a, err := sast.New().WithSourceBudget(cfg.SASTSourceBudgetBytes).WithFindingBudget(cfg.SASTFindingBudget())
+	if err != nil {
+		return nil, usageFailed("%v", err)
+	}
+	return a, nil
 }
 
 func runRating(args []string) error {
@@ -694,6 +701,12 @@ func runRating(args []string) error {
 		default:
 			return usageFailed("unknown or incomplete option %q", args[i])
 		}
+	}
+	// The finding budget is a usage setting: an invalid value is exit 2 before the target is read, so a
+	// bad budget is reported as such even when the target does not exist.
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
 	}
 	// The standalone CLI is the single-tenant deployment boundary. Bind the same canonical tenant
 	// the API's in-memory mode uses so optional tenant-aware services (including SLA governance) do
@@ -724,7 +737,7 @@ func runRating(args []string) error {
 	findings := qualityReport.Findings
 	// First-party security signal for the security grade (SCA dep vulns fold in when rating runs over a
 	// full scan's findings; this standalone command uses the SAST analyzer).
-	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
+	sastReport, err := analyzer.AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
@@ -841,6 +854,12 @@ func runGate(args []string) error {
 			return usageFailed("unknown or incomplete option %q", args[i])
 		}
 	}
+	// The finding budget is a usage setting: an invalid value is exit 2 before the target is read, so a
+	// bad budget is reported as such even when the target does not exist.
+	analyzer, err := sastAnalyzer(config.Load())
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
 
 	// 1. Gather findings: code quality (quality+reliability, + duplication/complexity bridges) + SAST.
@@ -861,7 +880,21 @@ func runGate(args []string) error {
 		return fmt.Errorf("code quality: %w", err)
 	}
 	findings := qualityReport.Findings
-	sastReport, err := sastAnalyzer().AnalyzeSourceReport(ctx, dir)
+	// The new-code diff is read before static analysis so the analysis can be scoped to it: a whole-tree
+	// analysis spends its finding budget on the backlog before the new-code filter runs, and a capped result
+	// leaves the gate with no verdict on a change that is clean.
+	var changed gitdiff.ChangedLines
+	if newCodeOnly {
+		var derr error
+		changed, derr = gitdiff.Changed(ctx, dir, base)
+		if derr != nil {
+			return fmt.Errorf("new-code diff: %w", derr)
+		}
+	}
+	if newCodeOnly {
+		analyzer = analyzer.WithScope(newCodeSASTScope{changed: changed})
+	}
+	sastReport, err := analyzer.AnalyzeSourceReport(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
@@ -872,13 +905,7 @@ func runGate(args []string) error {
 	}
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
-		findings = append(findings, finding.Finding{
-			Kind:           finding.KindSAST,
-			Severity:       sr.Severity,
-			RuleKey:        sr.RuleID,
-			DedupKey:       "sast:" + sr.RuleID + ":" + sr.File + ":" + strconv.Itoa(sr.Line),
-			SourceLocation: sastLocation(sr.File, sr.Line),
-		})
+		findings = append(findings, sastGateFinding(sr))
 	}
 
 	// 2. Apply the rule profile (enable/disable + severity override).
@@ -892,13 +919,7 @@ func runGate(args []string) error {
 	// change introduced. Ratings are computed over the SAME scope, so "reliability_rating A" means "no
 	// reliability issue in new code", the adoption-friendly semantic.
 	scoped := findings
-	var changed gitdiff.ChangedLines
 	if newCodeOnly {
-		var derr error
-		changed, derr = gitdiff.Changed(ctx, dir, base)
-		if derr != nil {
-			return fmt.Errorf("new-code diff: %w", derr)
-		}
 		scoped = filterNewCode(findings, changed)
 	}
 
@@ -970,19 +991,18 @@ func runGate(args []string) error {
 		gate = qualitygate.Default()
 	}
 	result := qualitygate.Evaluate(gate, snap)
-	// A capped static analysis reported a lower bound of findings. A failure that more findings cannot undo
-	// still stands, while an undecided gate renders a no-verdict heading and still blocks check decoration
-	// as failed so neither the summary nor the PR check reads green.
-	var capped cappedGateVerdict
-	if sastReport.Truncated {
-		capped = assessCappedGate(result)
-		if capped.noVerdict() {
-			result.Passed = false
-		}
+	// A capped static analysis reported a lower bound of findings. So did a new-code-scoped one for a
+	// whole-codebase metric such as total_critical, since it never read the lines outside the change. A
+	// failure that more findings cannot undo still stands, while an undecided gate renders a no-verdict
+	// heading and still blocks check decoration as failed so neither the summary nor the PR check reads green.
+	scopedTotal := newCodeOnly && hasWholeTreeCondition(gate)
+	verdict := assessGate(result, sastReport.Truncated, newCodeOnly)
+	if verdict.noVerdict() {
+		result.Passed = false
 	}
 	decision := qualitygate.DecisionPassed
 	switch {
-	case capped.noVerdict():
+	case verdict.noVerdict():
 		decision = qualitygate.DecisionNoVerdict
 	case !result.Passed:
 		decision = qualitygate.DecisionFailed
@@ -996,9 +1016,12 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdownWithDecision(scopeLabel, rep, dupRep.Density(), covLabel, result, decision)
+	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, dupRep.Density(), covLabel, result, decision, verdict.conditionOpen)
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
+	}
+	if scopedTotal {
+		summary += "\n> **Incomplete:** " + scopedTotalNote + ".\n"
 	}
 	if markdown {
 		fmt.Print(summary)
@@ -1007,16 +1030,12 @@ func runGate(args []string) error {
 		if sastReport.Truncated {
 			fmt.Printf("  ! %s\n", cappedSASTNote)
 		}
+		if scopedTotal {
+			fmt.Printf("  ! %s\n", scopedTotalNote)
+		}
 		fmt.Printf("  ratings: security %s · reliability %s · maintainability %s · duplication %.1f%% · coverage %s\n", rep.Security, rep.Reliability, rep.Maintainability, dupRep.Density(), covLabel)
 		for _, cr := range result.Results {
-			mark := "PASS"
-			switch {
-			case !cr.Passed:
-				mark = "FAIL"
-			case sastReport.Truncated && !conditionSettledUnderCap(cr):
-				mark = "PASS, best case"
-			}
-			fmt.Printf("  [%s] %s (%s)\n", mark, cr.Condition, conditionActual(cr))
+			fmt.Printf("  [%s] %s (%s)\n", verdict.conditionMark(cr), cr.Condition, conditionActual(cr))
 		}
 	}
 	decorator, decErr := buildGateDecorator(os.Getenv, decorate, dryRun)
@@ -1025,15 +1044,8 @@ func runGate(args []string) error {
 		fmt.Fprintf(os.Stderr, "warning: PR decoration is not configured; the quality gate result is unchanged: %v\n", decErr)
 	}
 	triggerGateDecorationFromEnv(ctx, decorator, result, summary, scoped)
-	if capped.noVerdict() {
-		return cappedGateNoVerdict(capped)
-	}
 	if !result.Passed {
-		failures := len(result.Failures())
-		if sastReport.Truncated {
-			failures = capped.settledFailures
-		}
-		return gateFailed("quality gate FAILED: %d condition(s) not met", failures)
+		return verdict.failure()
 	}
 	if !markdown {
 		fmt.Println("  quality gate PASSED")
@@ -1124,6 +1136,39 @@ func findingFileLine(f finding.Finding) (string, int, bool) {
 	return qualitygate.FileLineOf(f.DedupKey)
 }
 
+// sastGateFinding is the gate's view of a static-analysis finding. newCodeSASTScope locates findings through
+// it, so the scope keeps exactly what filterNewCode would.
+func sastGateFinding(sr ports.SASTRawFinding) finding.Finding {
+	return finding.Finding{
+		Kind:           finding.KindSAST,
+		Severity:       sr.Severity,
+		RuleKey:        sr.RuleID,
+		DedupKey:       "sast:" + sr.RuleID + ":" + sr.File + ":" + strconv.Itoa(sr.Line),
+		SourceLocation: sastLocation(sr.File, sr.Line),
+	}
+}
+
+// newCodeSASTScope limits static analysis to the lines a change introduced. It locates a line the way
+// filterNewCode locates a finding, so it keeps at least every finding the filter keeps; the filter still
+// runs on the result and drops anything the scope over-included.
+type newCodeSASTScope struct{ changed gitdiff.ChangedLines }
+
+func (s newCodeSASTScope) IncludesLine(rel string, line int) bool {
+	file, l, ok := findingFileLine(sastGateFinding(ports.SASTRawFinding{File: rel, Line: line, RuleID: "scope"}))
+	return ok && s.changed.Has(file, l)
+}
+
+// IncludesFile over-includes a path it cannot locate directly (a notebook cell), so a file is only left out
+// when no finding in it can match a changed line.
+func (s newCodeSASTScope) IncludesFile(rel string) bool {
+	loc := sastLocation(rel, 1)
+	if loc == nil {
+		return true
+	}
+	_, ok := s.changed[loc.File]
+	return ok
+}
+
 func sastLocation(file string, line int) *finding.SourceLocation {
 	file = strings.ReplaceAll(file, "\\", "/")
 	canonical, err := measure.CanonicalPath(file)
@@ -1171,7 +1216,9 @@ func goModulePath(dir string) string {
 // buildSnapshot turns the scoped findings + ratings + duplication into gate metrics. The new_* counters
 // come from the scoped findings; total_critical is whole-codebase by definition, so it counts every
 // finding the analysis produced, scoped or not. It is always set, because the gate reads an absent counter
-// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass.
+// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass. Under
+// --new-code-only static analysis reads only the changed lines, so the count is a lower bound there and
+// runGate withholds a pass on it (see assessGate).
 func buildSnapshot(all, scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
 	s := qualitygate.Snapshot{}
 	s[qualitygate.MetricTotalCritical] = 0
@@ -1749,8 +1796,16 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// single-tenant dogfood path, so bind the default tenant, same as the other CLI commands.
 	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
 	cfg := config.Load()
+	// A malformed typed setting and an out-of-range finding budget are invalid invocations (exit 2).
+	// Check both before the database, network or target is touched, so a failure there cannot turn a
+	// misconfiguration into exit 3. Image mode skips source SAST, so the budget does not apply to it.
 	if err := cfg.ValidateSettingSyntax(); err != nil {
 		return usageFailed("%v", err)
+	}
+	if cfg.SASTEnabled && !image {
+		if err := cfg.ValidateSASTFindingBudget(); err != nil {
+			return usageFailed("%v", err)
+		}
 	}
 	if verifySecrets { // --verify-secrets opts this run into active secret verification (default-off)
 		cfg.SecretVerifyEnabled = true
@@ -1941,7 +1996,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			strings.Join(selected, ", "))
 	}
 	if cfg.SASTEnabled && !image {
-		sca.SetSASTAnalyzer(sastAnalyzer()) // deterministic pattern-SAST (CI-friendly)
+		analyzer, err := sastAnalyzer(cfg)
+		if err != nil {
+			return err
+		}
+		sca.SetSASTAnalyzer(analyzer) // deterministic pattern-SAST (CI-friendly)
 	} else if cfg.SASTEnabled && image {
 		// Source SAST over an assembled image rootfs is low-value (compiled artifacts, vendored trees)
 		// and scans the whole filesystem, which times out on large images. Scan SAST at the SOURCE repo.
