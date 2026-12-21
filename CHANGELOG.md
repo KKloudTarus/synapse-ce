@@ -142,6 +142,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PDF finding titles stay inside their rows (#2164).** Each top remediation priority now grows to fit its
+  wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
+  such as a long package reference, breaks at the column edge in the priority list and the findings table
+  instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
 - **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
   An analysis imported with no duplication report now leaves `duplication_density` out of the gate
   snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as
