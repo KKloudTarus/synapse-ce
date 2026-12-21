@@ -158,6 +158,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
   unchanged.
 
+- **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
+  that failed before a response, including a TLS certificate the client rejected, was stored as
+  `authentication_failed`. The helper now records `certificate_expired`, `certificate_not_yet_valid`,
+  `certificate_mismatched` or `certificate_untrusted` from the verifier's error type,
+  `login_request_failed` for other transport failures, and `authentication_failed` only when a login response missed its success signal. The
+  session check and crawl requests keep the certificate category too, instead of `session_lost` or
+  `request_failed`. The stopped-crawl record and the report carry the category; a record without a
+  cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
+  verification policy is unchanged.
+
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
+
 - **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
   The guidance now says the host appears after its first inventory and that package results follow
