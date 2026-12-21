@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/Masterminds/semver/v3"
 )
 
 // Bun reads the text lock's physical package tree. Its keys are install paths,
@@ -49,6 +53,17 @@ type bunDependencyMaps struct {
 type bunLock struct {
 	LockfileVersion int                        `json:"lockfileVersion"`
 	Packages        map[string]bunPackageEntry `json:"packages"`
+	Workspaces      map[string]bunWorkspace    `json:"workspaces"`
+}
+
+type bunWorkspace struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type bunSlot struct {
+	ref, name, version string
+	workspace          bool
 }
 
 // Parse extracts the resolved Bun packages and their edges from a bun.lock.
@@ -65,18 +80,25 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	}
 	baseScope := in.PathScope()
 	set := newComponentSet()
-	slots := make(map[string]map[string]string)
+	slots := make(map[string]map[string]bunSlot)
 	digests := make(bunDigests)
 	paths := slices.Sorted(maps.Keys(lock.Packages))
+	var workspaceRoot *os.Root
+	if len(lock.Workspaces) > 0 && in.Dir != "" {
+		workspaceRoot, _ = os.OpenRoot(in.Dir)
+		if workspaceRoot != nil {
+			defer func() { _ = workspaceRoot.Close() }()
+		}
+	}
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		parent, name := splitBunSlot(key)
 		if slots[parent] == nil {
-			slots[parent] = make(map[string]string)
+			slots[parent] = make(map[string]bunSlot)
 		}
-		slots[parent][name] = "" // even a local package shadows a hoisted registry copy
+		slots[parent][name] = bunSlot{} // even a local package shadows a hoisted registry copy
 		entry := lock.Packages[key]
 		var spec string
 		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
@@ -84,10 +106,23 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		}
 		pkgName, version, ok := bunSpecNameVersion(spec)
 		if !ok {
+			if pkgName, target, found := strings.Cut(spec, "@workspace:"); found {
+				member := path.Clean(target)
+				if workspace, found := lock.Workspaces[member]; found && workspace.Name == pkgName && filepath.IsLocal(filepath.FromSlash(member)) {
+					if workspace.Version == "" && workspaceRoot != nil {
+						var manifest bunWorkspace
+						if data := readBunWorkspaceManifest(workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
+							workspace.Version = manifest.Version
+						}
+						lock.Workspaces[member] = workspace // reuse the result for other slots
+					}
+					slots[parent][name] = bunSlot{name: pkgName, version: workspace.Version, workspace: true}
+				}
+			}
 			continue
 		}
 		ref := lockedNPMPURL(pkgName, version)
-		slots[parent][name] = ref
+		slots[parent][name] = bunSlot{ref: ref, name: pkgName, version: version}
 		set.add(sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope})
 		digests.record(ref, entry)
 	}
@@ -97,12 +132,13 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	}
 
 	var links lockedLinks
+	var peers sbom.BunPeerCoverage
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		parent, name := splitBunSlot(key)
-		entry, from := lock.Packages[key], slots[parent][name]
+		entry, from := lock.Packages[key], slots[parent][name].ref
 		if from == "" || len(entry) < 3 {
 			continue
 		}
@@ -112,7 +148,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		}
 		// Index the visible levels once per parent so a long path is never
 		// copied for every request. The first installed key wins.
-		var levels []map[string]string
+		var levels []map[string]bunSlot
 		path := key
 		for depth := 0; ; depth++ {
 			if depth > maxNPMNestDepth {
@@ -140,7 +176,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 				if kind == lockedPeer && optionalPeers[name] {
 					kind = lockedOptionalPeer
 				}
-				var to string
+				var to bunSlot
 				if !unresolved[name] {
 					for _, children := range levels {
 						if target, found := children[name]; found {
@@ -149,11 +185,59 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 						}
 					}
 				}
-				links.add(from, to, rng, kind)
+				if kind >= lockedPeer {
+					switch {
+					case bunPeerMatches(name, rng, to):
+						if to.workspace {
+							peers.Workspace++
+							continue
+						}
+					case kind == lockedPeer:
+						peers.MissingRequired++
+						continue
+					default:
+						peers.MissingOptional++
+						continue
+					}
+				}
+				links.add(from, to.ref, rng, kind)
 			}
 		}
 	}
+	if notes := producerNotesFrom(ctx); notes != nil {
+		notes.bunPeers.MissingRequired += peers.MissingRequired
+		notes.bunPeers.MissingOptional += peers.MissingOptional
+		notes.bunPeers.Workspace += peers.Workspace
+	}
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
+}
+
+func bunPeerMatches(name, request string, target bunSlot) bool {
+	if alias, ok := strings.CutPrefix(request, "npm:"); ok {
+		name = lockedNPMName(alias)
+		if name == "" {
+			return false
+		}
+		request = alias[len(name)+1:]
+	}
+	if name != target.name {
+		return false
+	}
+	if workspaceRange, ok := strings.CutPrefix(request, "workspace:"); ok {
+		if !target.workspace {
+			return false
+		}
+		request = workspaceRange
+		if request == "^" || request == "~" || request == "*" {
+			return true
+		}
+	}
+	version, err := semver.StrictNewVersion(target.version)
+	if err != nil {
+		return false
+	}
+	constraint, err := semver.NewConstraint(request)
+	return err == nil && constraint.Check(version)
 }
 
 // bunDigests collects the integrity digests that the slots of one package version declare. It is keyed by the

@@ -2,6 +2,7 @@
 package sbom
 
 import (
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -80,6 +81,8 @@ type SBOM struct {
 
 	// GoModuleGraph records the result for the root go.mod, including successful graphs with no internal edges.
 	GoModuleGraph string `json:",omitempty"`
+	// BunPeers records dependency coverage separately from component inventory.
+	BunPeers *BunPeerCoverage `json:",omitempty"`
 
 	// Raw is the generator's original SBOM document (e.g. CycloneDX JSON from Syft),
 	// kept so a downstream detector (Grype) consumes the EXACT SBOM rather than a
@@ -101,6 +104,26 @@ type SBOM struct {
 	UnreadableTotal int      `json:"-"`
 
 	Audit shared.Audit
+}
+
+// BunPeerCoverage counts peer declarations across the scanned Bun locks.
+type BunPeerCoverage struct {
+	MissingRequired int
+	MissingOptional int
+	Workspace       int
+}
+
+// HasMissingRequired reports whether required Bun peers could not be resolved.
+func (c *BunPeerCoverage) HasMissingRequired() bool {
+	return c != nil && c.MissingRequired > 0
+}
+
+// Diagnostic summarizes peer evidence without exposing package names or paths.
+func (c *BunPeerCoverage) Diagnostic() string {
+	if c == nil || *c == (BunPeerCoverage{}) {
+		return ""
+	}
+	return fmt.Sprintf("Bun peer dependencies: %d missing required, %d missing optional, %d supplied by a local workspace", c.MissingRequired, c.MissingOptional, c.Workspace)
 }
 
 const (

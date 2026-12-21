@@ -75,23 +75,11 @@ func BunBinaryLockfileCoveredAt(root *os.Root, dir string, hasTextLock func(stri
 
 // bunWorkspaceGlobs reads the workspaces globs of a package.json, or nil when it has none or is unreadable.
 func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
-	info, err := root.Lstat(pkgJSON)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
-		return nil
-	}
-	f, err := fssecurity.OpenWalkFile(root, pkgJSON, info)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-	content, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
-	if err != nil || len(content) > maxManifestBytes {
-		return nil
-	}
+	content := readBunWorkspaceManifest(root, pkgJSON)
 	var manifest struct {
 		Workspaces json.RawMessage `json:"workspaces"`
 	}
-	if json.Unmarshal(decodeManifestText(content), &manifest) != nil || len(manifest.Workspaces) == 0 {
+	if json.Unmarshal(content, &manifest) != nil || len(manifest.Workspaces) == 0 {
 		return nil
 	}
 	var globs []string
@@ -105,6 +93,23 @@ func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
 		return object.Packages
 	}
 	return nil
+}
+
+func readBunWorkspaceManifest(root *os.Root, pkgJSON string) []byte {
+	info, err := root.Lstat(pkgJSON)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
+		return nil
+	}
+	f, err := fssecurity.OpenWalkFile(root, pkgJSON, info)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	content, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+	if err != nil || len(content) > maxManifestBytes {
+		return nil
+	}
+	return decodeManifestText(content)
 }
 
 // workspacesMatch reports whether a slash-separated member path matches one of the workspace globs.

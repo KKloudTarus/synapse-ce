@@ -2,7 +2,11 @@ package ownsbom
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
 // bunFixture mirrors what Bun's writer actually emits, including the two relaxations encoding/json
@@ -106,5 +110,42 @@ func TestBunOnlyResolvesInstalledChildren(t *testing.T) {
 	}
 	if len(deps) != 0 || len(components) != 5 {
 		t.Fatalf("an unversioned slot or an unrelated nested path entered the graph: %+v, %+v", deps, components)
+	}
+}
+
+func TestBunPeerUsesSelectedWorkspaceVersion(t *testing.T) {
+	const lock = `{
+		"workspaces": {"packages/helper":{"name":"helper"}},
+		"packages": {
+			"consumer": ["consumer@1.0.0","",{"peerDependencies":{"helper":"^1.0.0"}}],
+			"consumer/helper": ["helper@workspace:packages/helper"],
+			"helper": ["helper@1.0.0"]
+		}
+	}`
+	dir := t.TempDir()
+	member := filepath.Join(dir, "packages", "helper")
+	if err := os.MkdirAll(member, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		manifest string
+		want     sbom.BunPeerCoverage
+	}{
+		{`{"name":"helper","version":"1.0.0"}`, sbom.BunPeerCoverage{Workspace: 1}},
+		{`{"name":"helper","version":"2.0.0"}`, sbom.BunPeerCoverage{MissingRequired: 1}},
+		{`{"name":"other","version":"1.0.0"}`, sbom.BunPeerCoverage{MissingRequired: 1}},
+	} {
+		if err := os.WriteFile(filepath.Join(member, "package.json"), []byte(tc.manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notes := &producerNotes{}
+		ctx := withProducerNotes(context.Background(), notes)
+		components, links, err := Bun{}.Parse(ctx, ParseInput{Dir: dir, Path: filepath.Join(dir, "bun.lock"), Content: []byte(lock)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(links) != 0 || len(components) != 2 || notes.bunPeers != tc.want {
+			t.Fatalf("manifest %s: %d components, %d links, coverage %+v, want %+v", tc.manifest, len(components), len(links), notes.bunPeers, tc.want)
+		}
 	}
 }

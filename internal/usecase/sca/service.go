@@ -4203,6 +4203,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if doc != nil && !cacheHit {
 		producerWarnings = append(producerWarnings, doc.Warnings...)
 	}
+	if doc != nil {
+		if diagnostic := doc.BunPeers.Diagnostic(); diagnostic != "" {
+			producerWarnings = append(producerWarnings, diagnostic)
+		}
+	}
 	if sbomGenErr == nil {
 		trace.succeed(step, "SBOM generated", map[string]int{"components": countComponents(doc), "dependencies": len(doc.Dependencies), "cache_hit": boolToInt(cacheHit)})
 	}
@@ -4632,7 +4637,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if inventoryUnreadable {
 			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
 		}
-		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 {
+		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			attempt.completeEngine("dependency_resolution")
@@ -4917,7 +4922,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	} else {
 		result.completeEngine("inventory")
-		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) {
+		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() {
 			result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			result.completeEngine("dependency_resolution")

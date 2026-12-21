@@ -43,7 +43,7 @@ const (
 	// 0.21.0 has no checksum on any Bun package.
 	// 0.23.0: a hosted Dart package carries the sha256 its pubspec.lock description declares. An SBOM
 	// cached under 0.22.0 has no checksum on any Dart package.
-	ownsbomVersion = "ownsbom/0.23.0"
+	ownsbomVersion = "ownsbom/0.24.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -327,6 +327,10 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			deps[i].ProjectRoot = false
 		}
 	}
+	var bunPeers *sbom.BunPeerCoverage
+	if notes.bunPeers != (sbom.BunPeerCoverage{}) {
+		bunPeers = &notes.bunPeers
+	}
 	return &sbom.SBOM{
 		TargetRef:        targetRef,
 		Source:           "ownsbom",
@@ -334,6 +338,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		Components:       comps,
 		Dependencies:     deps,
 		GoModuleGraph:    goGraph,
+		BunPeers:         bunPeers,
 		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
 		Unreadable:       unreadable.Paths,
 		UnreadableTotal:  unreadable.Total,

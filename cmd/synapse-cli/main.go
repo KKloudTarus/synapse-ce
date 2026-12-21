@@ -2319,6 +2319,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		if _, wErr := os.Stdout.Write(append(doc, '\n')); wErr != nil {
 			return fmt.Errorf("write sbom: %w", wErr)
 		}
+		if res.SBOM != nil {
+			if diagnostic := res.SBOM.BunPeers.Diagnostic(); diagnostic != "" {
+				fmt.Fprintln(os.Stderr, "synapse-cli:", diagnostic)
+			}
+		}
 	case sarifOut && sarifPath == "":
 		out, err := buildSARIF()
 		if err != nil {
