@@ -39,6 +39,9 @@ var panelReplayFixture = []panelReplayCase{
 	{"python/sql_unsafe.py", "CWE-89", sastbench.LabelPositive, sastbench.DecisionFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = \" + user_id)\n"},
 	{"python/sql_safe.py", "CWE-89", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = %s\", (user_id,))\n"},
 	{"python/ldap_unsafe.py", "CWE-90", sastbench.LabelPositive, sastbench.DecisionFlagged, "import ldap\nfrom flask import request\n\n\ndef find(conn):\n    user = request.args.get(\"user\")\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=\" + user + \")\")\n"},
+	{"python/ldap_safe.py", "CWE-90", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import ldap\nfrom ldap.filter import escape_filter_chars\nfrom flask import request\n\n\ndef find(conn):\n    user = escape_filter_chars(request.args.get(\"user\"))\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=%s)\" % user)\n"},
+	// No security rule that runs on Python covers CWE-117, so the engine declares this case unsupported.
+	{"python/log_unsafe.py", "CWE-117", sastbench.LabelPositive, sastbench.DecisionUnsupported, "import logging\nfrom flask import request\n\n\ndef audit():\n    user = request.args.get(\"user\")\n    logging.info(\"login \" + user)\n"},
 
 	{"java/CmdUnsafe.java", "CWE-78", sastbench.LabelPositive, sastbench.DecisionFlagged, "import javax.servlet.http.HttpServletRequest;\n\npublic class CmdUnsafe {\n    public Process run(HttpServletRequest request) throws Exception {\n        String dir = request.getParameter(\"dir\");\n        return Runtime.getRuntime().exec(\"sh -c ls \" + dir);\n    }\n}\n"},
 	{"java/CmdSafe.java", "CWE-78", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "public class CmdSafe {\n    public Process run() throws Exception {\n        return new ProcessBuilder(\"ls\", \"/var/log\").start();\n    }\n}\n"},
@@ -206,5 +209,22 @@ func TestPanelReplayFromEngineDecisions(t *testing.T) {
 	}
 	if len(again) != len(scores) || again[0].Totals.TP != scores[0].Totals.TP || again[1].Totals.FP != scores[1].Totals.FP {
 		t.Fatalf("replay changed with finding order: %+v vs %+v", again, scores)
+	}
+}
+
+// TestBuildPanelReplayFindingOutranksCoverage checks the decision order on a report the engine cannot produce
+// today: a finding proves its property was evaluated, so a case with a matching finding replays as flagged even
+// when no rule that runs on its language lists the property.
+func TestBuildPanelReplayFindingOutranksCoverage(t *testing.T) {
+	report := ports.SASTSourceReport{
+		Languages: []ports.SASTLanguageCoverage{{Language: "python", Status: ports.SASTLanguageEvaluated}},
+		Findings:  []ports.SASTRawFinding{{File: "python/log_unsafe.py", CWE: "CWE-117", RuleQuality: "security"}},
+	}
+	for _, p := range buildPanelReplay(t, report).Panels {
+		for _, d := range p.Decisions {
+			if d.CaseID == "python/log_unsafe.py" && d.Decision != sastbench.DecisionFlagged {
+				t.Fatalf("python/log_unsafe.py decision = %q, want %q: a matching finding outranks declared coverage", d.Decision, sastbench.DecisionFlagged)
+			}
+		}
 	}
 }
