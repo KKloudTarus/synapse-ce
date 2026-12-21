@@ -107,4 +107,13 @@ func TestFindingRepositorySourceLocationReadback(t *testing.T) {
 	if err != nil || updated.Version != 3 || updated.SourceLocation == nil || *updated.SourceLocation != location {
 		t.Fatalf("status update readback = %+v, location %+v, error %v", updated, updated.SourceLocation, err)
 	}
+	retitled := overlay
+	retitled.Title, retitled.SourceLocation = "Retitled overlay", nil
+	if err := repository.Upsert(ctx, []finding.Finding{retitled}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repository.GetByEngagementAndID(ctx, eid, overlay.ID)
+	if err != nil || got.Version != 4 || got.Title != retitled.Title || got.SourceLocation == nil || *got.SourceLocation != location {
+		t.Fatalf("changed replay without location = %+v, location %+v, error %v", got, got.SourceLocation, err)
+	}
 }
