@@ -822,6 +822,11 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	requestFile := requestContextFile(lines)
 	jsServerFile := isJS && (project.jsServerFiles == nil || project.jsServerFiles[rel])
 	isPHP := phpExts[ext]
+	// A Java query built only from literals and string constants needs the file's constants, which are
+	// collected once, and only when a SQL concatenation rule matches.
+	isJava := javaExts[ext]
+	var javaConsts map[string]bool
+	javaConstsReady := false
 	// A translation catalogue is text for humans keyed by identifier, so a credential-shaped rule has
 	// nothing to find there. Decided once per file rather than per line.
 	localization := isLocalizationCatalogue(rel)
@@ -939,6 +944,14 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			if !matched {
 				// The concatenation that makes this sink dangerous may sit on an earlier line.
 				matched = crossLineMatch(r.id, ext, lines, i)
+			}
+			if matched && isJava && javaSQLConstantRules[r.id] {
+				if !javaConstsReady {
+					javaConsts, javaConstsReady = javaStringConstants(lines), true
+				}
+				if javaSQLSinkConstantOnly(lines, i, javaConsts) {
+					continue // the query is built only from literals and compile-time string constants
+				}
 			}
 			if matched && isPHP && phpRuleOwnsGeneric(r.id, a, ext, phpText, matchText) {
 				continue

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,6 +56,19 @@ type bunDependencyMaps struct {
 type bunLock struct {
 	LockfileVersion int                        `json:"lockfileVersion"`
 	Packages        map[string]bunPackageEntry `json:"packages"`
+	Workspaces      map[string]bunWorkspace    `json:"workspaces"`
+}
+
+type bunWorkspace struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// bunPeerTarget names the package an install key supplies, so a peer request can be checked against it. A
+// local workspace has a name and, when known, a version but no PURL.
+type bunPeerTarget struct {
+	name, version string
+	workspace     bool
 }
 
 // Parse extracts the resolved Bun packages and their edges from a bun.lock.
@@ -74,8 +89,16 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	// hoisted registry copy, but has no PURL in purls.
 	slots := make(map[string]map[string]string)
 	purls := make(map[string]string)
+	peerTargets := make(map[string]bunPeerTarget)
 	digests := make(bunDigests)
 	paths := slices.Sorted(maps.Keys(lock.Packages))
+	var workspaceRoot *os.Root
+	if len(lock.Workspaces) > 0 && in.Dir != "" {
+		workspaceRoot, _ = os.OpenRoot(in.Dir)
+		if workspaceRoot != nil {
+			defer func() { _ = workspaceRoot.Close() }()
+		}
+	}
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -92,15 +115,30 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		}
 		pkgName, version, ok := bunSpecNameVersion(spec)
 		if !ok {
+			if pkgName, target, found := strings.Cut(spec, "@workspace:"); found {
+				member := path.Clean(target)
+				if workspace, found := lock.Workspaces[member]; found && workspace.Name == pkgName && filepath.IsLocal(filepath.FromSlash(member)) {
+					if workspace.Version == "" && workspaceRoot != nil {
+						var manifest bunWorkspace
+						if data := readBunWorkspaceManifest(workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
+							workspace.Version = manifest.Version
+						}
+						lock.Workspaces[member] = workspace
+					}
+					peerTargets[key] = bunPeerTarget{name: pkgName, version: workspace.Version, workspace: true}
+				}
+			}
 			continue
 		}
 		ref := lockedNPMPURL(pkgName, version)
 		purls[key] = ref
+		peerTargets[key] = bunPeerTarget{name: pkgName, version: version}
 		digests.record(ref, entry)
 	}
 
 	requests := make(map[string][]bunRequest, len(purls))
 	var unresolved [4]int
+	var peers sbom.BunPeerCoverage
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -113,7 +151,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		if err := json.Unmarshal(entry[2], &deps); err != nil {
 			continue
 		}
-		resolved, err := resolveBunRequests(key, deps, slots, purls, &unresolved)
+		resolved, err := resolveBunRequests(key, deps, slots, purls, peerTargets, &unresolved, &peers)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -134,8 +172,8 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			continue
 		}
 		emitted[class] = true
-		pkgName, version, _ := bunSpecNameVersion(bunEntrySpec(lock.Packages[key]))
-		c := sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope, Checksums: digests.agreed(ref)}
+		pkg := peerTargets[key]
+		c := sbom.Component{Name: pkg.name, Version: pkg.version, PURL: ref, Location: in.Path, Scope: baseScope, Checksums: digests.agreed(ref)}
 		if id := refs[class]; id != ref {
 			c.DependencyRef = id
 		}
@@ -147,6 +185,11 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		for _, req := range requests[key] {
 			links.add(refs[copies[key]], refs[copies[req.target]], req.requested, req.kind)
 		}
+	}
+	if notes := producerNotesFrom(ctx); notes != nil {
+		notes.bunPeers.MissingRequired += peers.MissingRequired
+		notes.bunPeers.MissingOptional += peers.MissingOptional
+		notes.bunPeers.Workspace += peers.Workspace
 	}
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
 }
@@ -160,9 +203,10 @@ type bunRequest struct {
 }
 
 // resolveBunRequests follows each request of the copy installed at key to the nearest visible slot: its
-// own children first, then each ancestor's, ending at the hoisted root. A request Bun marks unresolved, or
-// one that reaches no versioned slot, is counted and left out.
-func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map[string]string, purls map[string]string, unresolved *[4]int) ([]bunRequest, error) {
+// own children first, then each ancestor's, ending at the hoisted root. Peer coverage describes that
+// selected slot, while graph edges only connect the versioned registry entries counted in inventory. A peer
+// whose slot holds an incompatible registry version keeps its edge to that version and counts as missing.
+func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map[string]string, purls map[string]string, peerTargets map[string]bunPeerTarget, unresolved *[4]int, peers *sbom.BunPeerCoverage) ([]bunRequest, error) {
 	// Index the visible levels once per copy so a long path is never copied for every request.
 	var levels []map[string]string
 	path := key
@@ -202,14 +246,59 @@ func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map
 					}
 				}
 			}
+			request := declared[name]
+			if kind == lockedPeer || kind == lockedOptionalPeer {
+				peer := peerTargets[target]
+				matches := bunPeerMatches(name, request, peer)
+				switch {
+				case matches && peer.workspace:
+					peers.Workspace++
+					continue
+				case matches:
+				case kind == lockedPeer:
+					peers.MissingRequired++
+				default:
+					peers.MissingOptional++
+				}
+				// An incompatible registry package is still the one this copy loads, so its edge stays.
+				if !matches && purls[target] == "" {
+					continue
+				}
+			}
 			if purls[target] == "" {
 				unresolved[kind]++
 				continue
 			}
-			out = append(out, bunRequest{target: target, requested: declared[name], kind: kind})
+			out = append(out, bunRequest{target: target, requested: request, kind: kind})
 		}
 	}
 	return out, nil
+}
+
+// bunPeerMatches reports whether a peer request for name is satisfied by the package the selected slot
+// supplies. An npm: alias names the package it expects, and a workspace: request needs a local workspace.
+func bunPeerMatches(name, request string, target bunPeerTarget) bool {
+	if alias, ok := strings.CutPrefix(request, "npm:"); ok {
+		name = lockedNPMName(alias)
+		if name == "" {
+			return false
+		}
+		request = alias[len(name)+1:]
+	}
+	if name != target.name {
+		return false
+	}
+	if workspaceRange, ok := strings.CutPrefix(request, "workspace:"); ok {
+		if !target.workspace {
+			return false
+		}
+		request = workspaceRange
+		if request == "^" || request == "~" {
+			return true
+		}
+	}
+	// A wildcard accepts the provider even when a local workspace declares no version.
+	return npmRangeAny(request) || npmRangeSatisfied(target.version, request)
 }
 
 // partitionBunCopies groups the installed copies of each package version by what they reach. Two copies
@@ -300,15 +389,6 @@ func bunCopyRefs(paths []string, purls map[string]string, class map[string]int, 
 		refs[group] = "synapse:bun:" + lockfile + ":" + key
 	}
 	return refs
-}
-
-// bunEntrySpec returns the package spec an entry's first element holds, or "" when it holds none.
-func bunEntrySpec(entry bunPackageEntry) string {
-	var spec string
-	if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
-		return ""
-	}
-	return spec
 }
 
 // bunDigests collects the integrity digests that the slots of one package version declare. It is keyed by the

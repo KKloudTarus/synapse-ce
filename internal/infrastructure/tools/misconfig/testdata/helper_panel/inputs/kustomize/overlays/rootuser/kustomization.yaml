@@ -1,0 +1,5 @@
+namespace: panel-rootuser
+resources:
+  - ../../base
+patches:
+  - path: patch.yaml
