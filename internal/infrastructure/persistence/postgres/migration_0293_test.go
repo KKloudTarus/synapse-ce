@@ -76,6 +76,10 @@ func TestMigration0293EnforcesReconRunsTenantRLS(t *testing.T) {
 	if err := owner.QueryRow(`SELECT count(*) FROM recon_runs`).Scan(&unbound); err != nil || unbound != 0 {
 		t.Fatalf("runs visible with no tenant bound = %d (%v), want 0", unbound, err)
 	}
+	// A binary from before 0289 writes on the raw pool with no tenant bound; the policy refuses it.
+	if _, err := owner.Exec(`INSERT INTO recon_runs(id,engagement_id,tool,target,status,started_at) VALUES ('unbound',$1,'subfinder','a.example','queued',now())`, engA); err == nil {
+		t.Fatal("a write with no tenant bound was accepted")
+	}
 
 	ctx := context.Background()
 	inA := shared.WithTenant(ctx, shared.ID(tenantA))

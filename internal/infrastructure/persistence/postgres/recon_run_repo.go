@@ -28,9 +28,9 @@ var _ ports.ReconRunStore = (*ReconRunStore)(nil)
 
 // Save upserts a run (used on create and on every stage/status update) inside the
 // caller's tenant. The engagement binding is checked in the same tenant transaction
-// before the write, and the row records its tenant. The conflict update itself requires
-// the stored tenant and engagement to match, so a concurrent first write for the same id
-// from another engagement cannot overwrite the run even when no row existed at the
+// before the write, and the row records its tenant. The update of an existing run itself
+// requires the stored tenant and engagement to match, so a concurrent first write for the
+// same id from another engagement cannot overwrite the run even when no row existed at the
 // pre-check. A skipped write is classified from the stored row: a replay of an already
 // terminal run by its owner is a no-op, and any other skip is refused before a
 // notification is appended.
@@ -56,22 +56,28 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 			}
 			return err
 		}
-		// A returned row means this statement inserted the run, or updated a non-terminal run with
-		// the same tenant and engagement. Either way the stored run was not terminal before.
+		// A returned row means the insert created the run, or the update changed a non-terminal run
+		// with the same tenant and engagement. Either way the stored run was not terminal before.
+		// The update is a separate statement rather than ON CONFLICT DO UPDATE: under forced
+		// row-level security that clause raises an error on another tenant's row, where a plain
+		// UPDATE just does not see it and the skip is classified like any other.
 		var written string
 		err := tx.QueryRow(ctx,
 			`INSERT INTO recon_runs (`+reconRunCols+`, tenant_id)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-		 ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, stage=EXCLUDED.stage,
-		     error=EXCLUDED.error, result_count=EXCLUDED.result_count,
-		     evidence_id=EXCLUDED.evidence_id, finished_at=EXCLUDED.finished_at,
-		     containment=EXCLUDED.containment, observed_count=EXCLUDED.observed_count
-		 WHERE recon_runs.status NOT IN ('succeeded','failed')
-		   AND recon_runs.tenant_id = EXCLUDED.tenant_id
-		   AND recon_runs.engagement_id = EXCLUDED.engagement_id
+		 ON CONFLICT (id) DO NOTHING
 		 RETURNING id`,
 			run.ID.String(), run.EngagementID.String(), run.Tool, run.Target, string(run.Status),
 			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment, run.ObservedCount, tenantID.String()).Scan(&written)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx,
+				`UPDATE recon_runs SET status=$4, stage=$5, error=$6, result_count=$7, evidence_id=$8,
+				     finished_at=$9, containment=$10, observed_count=$11
+				 WHERE id=$1 AND tenant_id=$2 AND engagement_id=$3 AND status NOT IN ('succeeded','failed')
+				 RETURNING id`,
+				run.ID.String(), tenantID.String(), run.EngagementID.String(), string(run.Status),
+				run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.FinishedAt, run.Containment, run.ObservedCount).Scan(&written)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return classifySkippedReconRunWrite(ctx, tx, run, tenantID)
 		}

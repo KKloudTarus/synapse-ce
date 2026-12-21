@@ -1076,11 +1076,11 @@ the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
 Migration `0293` is the contract step for `0289`. It makes `recon_runs.tenant_id` NOT NULL and
 forces row-level security on `recon_runs`. Deploy the release that carries `0289` and let every
 instance run it before you apply `0293`: a binary from before `0289` reads `recon_runs` with no
-tenant bound, and forced row-level security hides every run from it.
+tenant bound, and forced row-level security hides every run from it and refuses every run it writes.
 
 `0293` gives a run that `0289` left without a tenant the tenant of its engagement. It deletes a run
-whose engagement no tenant owns and logs the count as a notice. Its Down step removes the policy and
-the NOT NULL constraint but cannot restore deleted rows.
+whose engagement no tenant owns and logs the count as a notice. Its Down step removes row-level security
+and the NOT NULL constraint from the table but cannot restore deleted rows.
 
 ## Metrics and access logging
 

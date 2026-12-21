@@ -47,10 +47,13 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 	}
 	requireAppliedVersions(289, 290, 291)
 
+	// recon_runs forces row-level security from 0293, so every read and write below binds the tenant.
 	var legacy sql.NullInt64
-	if err := db.QueryRow(`SELECT observed_count FROM recon_runs WHERE id='legacy-empty'`).Scan(&legacy); err != nil || legacy.Valid {
-		t.Fatalf("legacy run observed_count=%v, err=%v; want NULL (outcome not recorded)", legacy, err)
-	}
+	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
+		if err := tx.QueryRow(`SELECT observed_count FROM recon_runs WHERE id='legacy-empty'`).Scan(&legacy); err != nil || legacy.Valid {
+			t.Fatalf("legacy run observed_count=%v, err=%v; want NULL (outcome not recorded)", legacy, err)
+		}
+	})
 
 	insert := `INSERT INTO recon_runs(id,engagement_id,tool,target,status,result_count,observed_count,started_at,finished_at)
 		VALUES ($1,$2,'subfinder','example.com',$3,$4,$5,now(),now())`
@@ -63,16 +66,21 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 		{"some-in-scope", "succeeded", 2, 5},
 		{"failed-unrecorded", "failed", 0, nil},
 	}
-	for _, c := range accepted {
-		if _, err := db.Exec(insert, c.id, engagement, c.status, c.inScope, c.observe); err != nil {
-			t.Fatalf("insert %s: %v", c.id, err)
+	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
+		for _, c := range accepted {
+			if _, err := tx.Exec(insert, c.id, engagement, c.status, c.inScope, c.observe); err != nil {
+				t.Fatalf("insert %s: %v", c.id, err)
+			}
 		}
-	}
+	})
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SELECT set_config('app.current_tenant',$1,true)`, tenant); err != nil {
+		t.Fatal(err)
+	}
 	requireMigrationWriteRejected(t, tx, insert, "observed-below-in-scope", engagement, "succeeded", 3, 2)
 	requireMigrationWriteRejected(t, tx, insert, "observed-on-failed", engagement, "failed", 0, 0)
 	requireMigrationWriteRejected(t, tx, insert, "observed-on-running", engagement, "running", 0, 1)
