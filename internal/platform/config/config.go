@@ -735,8 +735,9 @@ type Config struct {
 	FleetCorrelationWindow time.Duration
 	// FleetCorrelationAllowedLateness controls how far the event-time watermark trails the newest detection.
 	FleetCorrelationAllowedLateness time.Duration
-	// FleetCorrelationMaxPerIncident caps how many detections one incident reflects individually before a
-	// storm is suppressed to a single note.
+	// FleetCorrelationMaxPerIncident caps how many candidate signals one incident reflects individually:
+	// the initial signal, detection signals and distinct detection-timeline event pairs share one count.
+	// Beyond it, assignments are recorded as suppressed and summarized per affected incident and page.
 	FleetCorrelationMaxPerIncident              int
 	FleetCorrelationPageSize                    int
 	FleetCorrelationMaxActiveSessions           int
