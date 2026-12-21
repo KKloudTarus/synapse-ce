@@ -123,6 +123,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   that disagrees with the stage fails the build. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
   off and says so per input. The production target is unchanged.
 
+- **JVM reachability keeps overloads apart and says what its root and match are worth (#2001).** The
+  bytecode analyzer matched an affected method by owner and name only, so a subject naming
+  `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
+  and the witness path printed every overload the same way. A subject that carries a JVM descriptor now
+  matches only the method with that descriptor on the owner the subject names, and every frame of the
+  path shows its descriptor. Two packages that share a simple class name, such as `com.lib.Codec` and
+  `other.lib.Codec`, are no longer labelled exact for each other. A subject without a descriptor, with a
+  source-style parameter list such as `(String)`, with a descriptor the artifact does not declare, or
+  whose owner package matches no candidate still matches by name, and the path labels that identity as
+  approximate. The first frame names its root category: a `public static main(String[])` is an
+  application entry, a static `main(String[])` with another access level is named as not a Java 8
+  launcher entry, and any other application method is an assumed entry that supports the path only if
+  something outside calls it. The chosen witness no longer depends on class or archive order.
+
 - **A function named `fetch` is no longer reported as a server-side request (#2103).**
   `ssrf-fetch-user-url` matched the declaration `func fetch(url string)` in Go or Swift,
   `def fetch(url):` in Python, `function fetch(url)` in JavaScript and `fun fetch(url: String)` in
