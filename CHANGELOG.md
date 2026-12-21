@@ -17,6 +17,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Missing and invalid replies are counted on their own and never earn uncertainty credit, and
   `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
   promotion checks are unchanged, and a report without the block still validates.
+- **`synapse-fptriage-eval --replay` reconciles a frozen triage panel offline.** The class and citation
+  scores of the recorded triage rounds could only be checked with a live model. A replay panel now holds
+  raw recorded replies per round and case, a rubric version, a scope statement and a frozen outcome. The
+  command runs them through the production parser and evaluator without a provider, reports each case's
+  label class, decision and citation outcome with per-class and citation totals and the always-`sound`
+  baseline, checks that its class counts equal the evaluation's `decisions` block, and exits `1` on any
+  difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
+  report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
+  performance. See `docs/guide/ai-triage-evaluation.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
