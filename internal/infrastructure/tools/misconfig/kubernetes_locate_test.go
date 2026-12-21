@@ -334,6 +334,8 @@ func TestKubernetesPodSpecNode(t *testing.T) {
 		{"cronjob", "kind: CronJob\nspec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          containers:\n            - name: a\n", 1, 0},
 		{"no spec", "kind: ConfigMap\ndata:\n  a: b\n", 0, 0},
 		{"scalar spec", "kind: Pod\nspec: nope\n", 0, 0},
+		{"null template", "kind: Pod\nspec:\n  template: ~\n  containers:\n    - name: a\n", 1, 0},
+		{"null jobTemplate", "kind: Deployment\nspec:\n  jobTemplate: null\n  template:\n    spec:\n      containers:\n        - name: a\n        - name: b\n", 2, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
