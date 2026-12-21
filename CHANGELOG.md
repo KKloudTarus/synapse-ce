@@ -150,6 +150,86 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   component count, so a complete export prints nothing. Stdout stays a single CycloneDX object, and the exit
   code is unchanged: only `--require-complete` makes incomplete coverage exit `1`.
 
+- **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
+  finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
+  had to hunt for the repeated key. `python-duplicate-dict-key` now reports the line of the later key and its
+  exact range. `synapse-cli quality --sarif` writes that range as `startColumn`/`endColumn` in UTF-16 code
+  units, read from the scanned file; a record from an older sidecar, or a line the exporter cannot read,
+  keeps a line-only region. A multiline dictionary whose repeated key is on a later line now reports that
+  line, so its finding identity moves from the opening line to the key's line once.
+  Because findings are reported at the repeated key's line, a repeated key in a nested dictionary on the
+  same line as a repeated outer key now merges into one finding, and dictionaries that open on one line with
+  repeats on different lines can now produce separate findings.
+
+- **A pnpm project link keeps the version the project requested (#2146).** Each direct link from a
+  pnpm project now lists its importer declarations with the declared name, manifest group, resolved target
+  and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
+  select one version. Two declarations of one package stay separate, and `RequestedRanges` names a target
+  only when they agree. Local paths, git and tarball URLs and hosted shorthands still resolve but carry no
+  request. The producer identity moves to `ownsbom/0.25.0`, so a pnpm graph cached before this change is
+  regenerated. The CycloneDX dependency row is unchanged and carries only its endpoints.
+
+- **Engagement scans waiting for a worker no longer read as running (#2168).** The engagement list now
+  carries `last_scan_stage`. A running job still at the admission stage `queued` shows **Waiting for
+  worker** in the list, and its time reads as the submission time. The detail action reads **Queued…**,
+  and the progress area says the scan is waiting, with an empty bar and no percentage. Once a worker
+  records a pipeline stage, both views show **Scanning** with the recorded progress. A running job with
+  no recorded stage reads as pending or submitted, never as executing. Polling continues and duplicate
+  submission stays blocked while the job waits. The playground fixtures are regenerated from the
+  current OpenAPI document.
+
+- **A Go module keeps the content checksum its `go.sum` records (#2175).** The owned SBOM read `go.mod` and
+  dropped every `h1:` module content checksum, so two inventories could not be compared on module content
+  without the source checkout. Each Go component now carries `GoModule.ContentH1` from the `go.sum` beside its
+  manifest, matched on the exact module path and version. When the offline build list raises a requirement,
+  the checksum is taken for the selected version, never carried from the older minimum. A `/go.mod` line,
+  a malformed or contradicted value, a replaced module and a missing `go.sum` all leave it empty. CycloneDX
+  exports it as the `synapse:go:module-content-h1` property with a `go.sum (recorded, not verified)` source,
+  not as a component hash: the value covers the module file tree, not artifact bytes, and nothing fetches
+  or verifies the module. The producer version moves to `ownsbom/0.24.0`, so an SBOM cached under 0.23.0 is
+  regenerated.
+
+- **PDF finding titles stay inside their rows (#2164).** Each top remediation priority now grows to fit its
+  wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
+  such as a long package reference, breaks at the column edge in the priority list and the findings table
+  instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
+  An analysis imported with no duplication report now leaves `duplication_density` out of the gate
+  snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as
+  `duplication_density <= 3` then fails closed and is marked `unmeasured`, and the persisted gate fails,
+  instead of passing on a 0 nobody measured. The import itself is still recorded, and Overview and
+  Measures already report the percentage as unavailable. A supplied report is a measured value: 20
+  duplicated lines out of 100 is 20%, and a report that covered no eligible code line is a measured 0,
+  matching the measures snapshot. Gates without an overall duplication condition, and stored analyses
+  and their decisions, are unchanged. To clear the condition, import the analysis again with its
+  duplication report.
+
+- **Hyphenated license notices such as `LICENSE-SQLITE_VEC` and `LICENSE-GO` are now read.** The offline
+  license inventory only recognised `LICENSE` and dotted names, so a vendored module's scoped notices were
+  never discovered. A dotted or hyphenated suffix that names a bundled part now scopes the grant to that
+  part in the recorded evidence, with the original path and line range, and marks the package for review.
+  A suffix that names a license (`LICENSE-MIT`, `COPYING.LESSER`) still covers the whole package, and
+  documentation, artwork and aggregate notices (`LICENSE.docs`, `LICENSE-LOGO`, `LICENSE-3RD-PARTY.md`) are
+  kept as evidence without licensing the code. Repeated grants keep each evidence path and one identifier.
+
+- **Go dependency findings name conflicting advisory ranges for the installed version (#2167).** Merging
+  keeps every source record's affected range, and one matching range is enough for a match, so a Go
+  vulnerability database range of `>= 0.43.0, < 0.52.0` and a GitHub range of `< 0.52.0` both stood behind a
+  Critical finding for `golang.org/x/crypto v0.36.0` with nothing to show which one applied. The finding is
+  kept with its severity, and its description now names the ranges that include and exclude the version.
+  Ranges are compared only when they share a lower or upper bound, so disjoint intervals within one advisory
+  stay valid, and a record with no range data never counts as saying the version is unaffected. Findings in
+  other ecosystems are unchanged.
+
+- **An empty sensor coverage observation no longer blocks later health reports (#2142).** The agent
+  refused to build a report from a coverage record with no classes, so that record and every health
+  record queued behind it stayed in the P0 spool while heartbeats kept succeeding. Delivery now ships an
+  empty or null observation under its original report ID and observation time as one `failed` gap per
+  class with an explicit unobserved reason, so the missing interval is recorded and no class reads as
+  active. Records already queued before the upgrade are delivered the same way. Malformed records still
+  stop delivery with the WAL retained.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
@@ -773,6 +853,29 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   readback but leaves the aggregate as it was, so a halt with only such a command still answers 200. A
   halt journal write that fails keeps its record uncertain in both places: an interrupted dispatch is
   listed as pending, and an issued attempt reports `verification_known: false`.
+
+- **An async repository scan resumes after an interruption that followed its native seal (#2117).**
+  A queued scan interrupted after its native scan run committed left the job running, and the
+  redelivery failed with `scan run ... already exists`, so a finished scan ended as failed. The
+  redelivery now reuses the committed run when its tenant, assessment, lane target and stored
+  hashes match the rerun, and republishes findings and the lifecycle projection without a second
+  evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
+  refused instead of resumed. A resumed delivery leaves the cached result alone, so a newer result
+  is never overwritten, and does not re-apply stored VEX decisions, so an operator edit made after
+  the first delivery is kept. A mismatch, such as a repository that moved to another commit, fails the
+  job with the check that failed. When retries run out, the dead-letter hook names this case for
+  any async scan whose native run is sealed, including an imported SBOM scan outside license mode.
+  Both reasons tell the operator to start a new scan. The stale-scan sweeper still reads runs only
+  for imported SBOM jobs that may be license-only: a sealed license-only run gets the license
+  reason, any other sealed run the generic sealed-scan reason, and every other job keeps the
+  sweeper's default reason. A scan whose terminal write does not commit is released for retry
+  within its recovery window, as an imported license job is, instead of being left for the sweeper.
+  A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
+  hook already failed stays failed with its reason, even after a newer scan started for the same
+  assessment. A claimed delivery whose job read fails temporarily is released without spending an
+  attempt until the recovery window closes. That includes a deferred webhook delivery, which reads
+  its job earlier, during worker admission. A missing, denied or undecodable job record spends the
+  attempt, and a changed identity or an unknown stored state still fails the delivery as invalid.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

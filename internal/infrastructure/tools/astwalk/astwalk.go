@@ -85,6 +85,12 @@ type QualityFinding struct {
 	Description string `json:"description"`
 	File        string `json:"file"`
 	Line        int    `json:"line"`
+	// EndLine, StartColumn and EndColumn locate the exact source text a rule points at, when the rule
+	// knows it. Columns are UTF-8 byte offsets within their line, zero-based and end-exclusive, matching
+	// finding.SourceLocation. All three are absent for a rule that reports only a line.
+	EndLine     int  `json:"end_line,omitempty"`
+	StartColumn *int `json:"start_column,omitempty"`
+	EndColumn   *int `json:"end_column,omitempty"`
 }
 
 // Quality is the `quality` wire output.

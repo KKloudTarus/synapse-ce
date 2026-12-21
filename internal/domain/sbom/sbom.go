@@ -117,6 +117,12 @@ type GoModule struct {
 	Requirement string `json:",omitempty"` // original minimum, empty for a selection without a root declaration
 	Indirect    bool   `json:",omitempty"` // the require directive has a // indirect comment
 	Selected    bool
+	// ContentH1 is the h1: module content checksum that the go.sum beside the manifest records for exactly
+	// this path and version. It is a recorded declaration: nothing fetched or hashed the module. It covers
+	// the module's file tree, so it is not a digest of the module zip, an executable or a single file, and a
+	// "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version, when the
+	// line is malformed or contradicted, or when a replace directive builds the module from another source.
+	ContentH1 string `json:",omitempty"`
 }
 
 // Component is a single dependency / package.
@@ -481,6 +487,22 @@ type Dependency struct {
 	// resolved versions (e.g. a CycloneDX SBOM) leaves it absent rather than inventing one. omitempty keeps
 	// it out of existing stored graphs.
 	RequestedRanges map[string]string `json:",omitempty"`
+	// Declarations lists each manifest declaration behind this row's targets. Several declarations can
+	// select one target: an alias beside the package's own name, or a runtime entry beside a development
+	// entry. RequestedRanges holds one string per target, so it is set only when those declarations agree;
+	// Declarations keeps every one. omitempty keeps it out of existing stored graphs.
+	Declarations []DependencyDeclaration `json:",omitempty"`
+}
+
+// DependencyDeclaration is one manifest declaration of a dependency: the name it was declared under, the
+// manifest group that holds it (dependencies, devDependencies, optionalDependencies), the target it
+// resolved to (an identity in DependsOn), and the literal version request. Request is empty when the
+// format does not record it, or when the declaration names a local path or a URL rather than a version.
+type DependencyDeclaration struct {
+	Name    string
+	Group   string `json:",omitempty"`
+	Target  string
+	Request string `json:",omitempty"`
 }
 
 // PathToRoot returns the dependency path from a top-level dependency (a node that
