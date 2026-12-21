@@ -65,4 +65,30 @@ describe('judgments mapping', () => {
     expect(j.proposedBy).toBe('agent:planner')
     expect(j.capability).toBe('reachability')
   })
+
+  // A stored confirmation whose sealed proof fails review keeps State "confirmed"; the server adds
+  // presented_state "unsupported". The UI shows the presented state, never the stored one.
+  it('shows the presented state of a confirmation the sealed proof no longer supports', async () => {
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        judgments: [
+          { ID: 'j1', Capability: 'dast', State: 'confirmed', presented_state: 'unsupported', presentation_reason: 'proof_inconsistent' },
+          { ID: 'j2', Capability: 'dast', State: 'confirmed', presented_state: 'confirmed' },
+          { ID: 'j3', Capability: 'dast', State: 'confirmed' },
+        ],
+      }),
+    } as unknown as Response)
+
+    const [unsupported, supported, older] = await api.judgments('eng-1')
+
+    expect(unsupported.state).toBe('confirmed')
+    expect(unsupported.presentedState).toBe('unsupported')
+    expect(unsupported.presentationReason).toBe('proof_inconsistent')
+    expect(supported.presentedState).toBe('confirmed')
+    expect(supported.presentationReason).toBe('')
+    // A server without the presented field falls back to the stored state.
+    expect(older.presentedState).toBe('confirmed')
+  })
 })

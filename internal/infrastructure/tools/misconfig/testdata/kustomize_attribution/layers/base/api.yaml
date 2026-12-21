@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: registry.example/api:1.0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            privileged: false
+            allowPrivilegeEscalation: false

@@ -1,4 +1,4 @@
-import type { ReconRun, ReconTool } from '../types'
+import type { ReconRun, ReconRunResults, ReconTool } from '../types'
 import { ApiError, errorFromResponse } from './errors'
 import { req, snapshotAuth } from './client'
 import { mapEngagement } from './engagements'
@@ -84,6 +84,9 @@ export const reconApi = {
 
   reconRun: async (engagementId: string, runId: string): Promise<ReconRun> =>
     req(`/engagements/${encodeURIComponent(engagementId)}/recon/runs/${encodeURIComponent(runId)}`),
+
+  reconRunResults: async (engagementId: string, runId: string): Promise<ReconRunResults> =>
+    req(`/engagements/${encodeURIComponent(engagementId)}/recon/runs/${encodeURIComponent(runId)}/results`),
 
   setLiveRecon: async (engagementId: string, enabled: boolean): Promise<Engagement> =>
     mapEngagement(

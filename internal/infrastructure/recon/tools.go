@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -92,11 +93,24 @@ func (HTTPX) BuildArgs(t engagement.Target) (ports.ToolSpec, error) {
 	return ports.ToolSpec{Name: "httpx", Args: []string{"-silent", "-json", "-u", value}}, nil
 }
 
+// httpxTLS is the certificate section httpx writes when TLS data was grabbed (tlsx field names). Only
+// the failure flags are read: tlsx has no field that states verification succeeded, so a recorded
+// section without failures stays unchecked.
+type httpxTLS struct {
+	Expired    bool `json:"expired"`
+	Revoked    bool `json:"revoked"`
+	SelfSigned bool `json:"self_signed"`
+	Mismatched bool `json:"mismatched"`
+	Untrusted  bool `json:"untrusted"`
+}
+
 func (HTTPX) Parse(stdout []byte) ([]recon.Result, error) {
 	type rec struct {
-		URL    string `json:"url"`
-		Status int    `json:"status_code"`
-		Title  string `json:"title"`
+		URL    string    `json:"url"`
+		Scheme string    `json:"scheme"`
+		Status int       `json:"status_code"`
+		Title  string    `json:"title"`
+		TLS    *httpxTLS `json:"tls"`
 	}
 	return parseJSONLines(stdout, func(r rec) (recon.Result, bool) {
 		identity, err := engagement.NormalizeURL(r.URL)
@@ -107,7 +121,19 @@ func (HTTPX) Parse(stdout []byte) ([]recon.Result, error) {
 		if r.Title != "" {
 			detail += " · " + r.Title
 		}
-		return recon.Result{Kind: recon.ResultURL, Value: identity.URL, Detail: detail}, true
+		scheme := r.Scheme
+		if scheme == "" {
+			if u, perr := url.Parse(identity.URL); perr == nil {
+				scheme = u.Scheme
+			}
+		}
+		ev := recon.CertificateEvidence{}
+		if r.TLS != nil {
+			ev = recon.CertificateEvidence{Recorded: true, Expired: r.TLS.Expired, Revoked: r.TLS.Revoked,
+				SelfSigned: r.TLS.SelfSigned, Mismatched: r.TLS.Mismatched, Untrusted: r.TLS.Untrusted}
+		}
+		cert := recon.AssessCertificate(scheme, ev)
+		return recon.Result{Kind: recon.ResultURL, Value: identity.URL, Detail: detail, HTTPStatus: r.Status, Certificate: &cert}, true
 	})
 }
 

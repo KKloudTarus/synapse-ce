@@ -1,0 +1,20 @@
+resources:
+  - ../base
+patches:
+  - path: job-patch.yaml
+  - path: job-caps.yaml
+    target:
+      kind: Job
+      name: migrate
+  - target:
+      kind: Deployment
+      name: web
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: web
+      spec:
+        template:
+          spec:
+            hostNetwork: true
