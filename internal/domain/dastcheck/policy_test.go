@@ -23,6 +23,15 @@ func TestClassifyHSTS(t *testing.T) {
 		{"max-age", HSTSTokenMalformed},
 		{"max-age=abc", HSTSTokenMalformed},
 		{"max-age=-1", HSTSTokenMalformed},
+		// delta-seconds is digits only; a browser ignores any other form.
+		{"max-age=+600", HSTSTokenMalformed},
+		{"max-age=-0", HSTSTokenMalformed},
+		{"max-age=0x10", HSTSTokenMalformed},
+		{`max-age="600`, HSTSTokenMalformed},
+		{`max-age=600"`, HSTSTokenMalformed},
+		{`max-age=""`, HSTSTokenMalformed},
+		{"max-age=99999999999999999999999", HSTSTokenValid},
+		{"max-age=000", HSTSTokenDisabled},
 		{"max-age=600; max-age=0", HSTSTokenMalformed},
 		{"max-age=600; preload; PRELOAD", HSTSTokenMalformed},
 	} {

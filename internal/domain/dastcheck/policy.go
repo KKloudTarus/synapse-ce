@@ -3,7 +3,6 @@ package dastcheck
 import (
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -48,12 +47,19 @@ func ClassifyHSTS(raw string) string {
 		if name != "max-age" {
 			continue
 		}
-		value = strings.Trim(strings.TrimSpace(value), `"`)
-		n, err := strconv.Atoi(value)
-		if !hasValue || err != nil || n < 0 {
+		// delta-seconds is 1*DIGIT, optionally as a quoted-string; a browser ignores any other form.
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		if !hasValue || value == "" || strings.Trim(value, "0123456789") != "" {
 			return HSTSTokenMalformed
 		}
-		maxAge = n
+		// Only zero versus positive matters, which also accepts values too long for an int.
+		maxAge = 0
+		if strings.Trim(value, "0") != "" {
+			maxAge = 1
+		}
 	}
 	switch {
 	case maxAge < 0:
