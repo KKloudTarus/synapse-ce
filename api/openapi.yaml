@@ -11064,7 +11064,33 @@ components:
           description: >
             True for a declared subsystem this build does not ship yet.
             It is always disabled and names no switch. Omitted when false.
+        operations:
+          type: array
+          description: >
+            Availability of each kind of work behind the subsystem, resolved from the routes this
+            process registered. `dast` reports `history` (reading recorded outcomes),
+            `verification` (bounded verifier runs on an existing claim) and `execution` (new
+            scans). A client offers an action only when its state is `available`; `unknown` is
+            treated as not offered. History stays readable when new work is unavailable. This field
+            describes registration only: it never grants a permission. Omitted when the subsystem
+            reports no operations.
+          items: {$ref: "#/components/schemas/CapabilityOperation"}
         readiness: {$ref: "#/components/schemas/CapabilityReadiness"}
+
+    CapabilityOperation:
+      type: object
+      required: [key, state]
+      properties:
+        key:
+          type: string
+          enum: [history, verification, execution]
+        state:
+          type: string
+          enum: [available, unavailable, unknown]
+        reason:
+          type: string
+          description: Closed-set code. Omitted when the operation is available.
+          enum: [judgments_disabled, no_egress_enforcement, dispatch_only, durable_verifier_not_configured, not_reported]
 
     CapabilityReadiness:
       type: object
