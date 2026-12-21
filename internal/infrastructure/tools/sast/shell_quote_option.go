@@ -22,6 +22,10 @@ var fixedPrefixRe = regexp.MustCompile(`^(?:"[^-"\\\s][^"\n]*"|'[^-'\\\s][^'\n]*
 // `x or y` and `x and y` can evaluate to an operand that is not behind the fixed prefix.
 var alternativeValueRe = regexp.MustCompile(`\b(?:if|or|and)\b`)
 
+// prefixShapeRe is the fixed-prefix shape once string literals are blanked: the prefix literal is the
+// whole value or is joined with `+`, so no slice or method call on it can remove the prefix.
+var prefixShapeRe = regexp.MustCompile(`^[fF]?""\s*(?:\+|$)`)
+
 // literalSpace stands in for whitespace inside one quoted word, so a constant element such as
 // shlex.quote("a b") stays one word when the command text is split.
 const literalSpace = "\x01"
@@ -205,7 +209,8 @@ func taintWord(expr string) (string, bool) {
 		}
 		return strings.Join(strings.Fields(body), literalSpace), true
 	}
-	if fixedPrefixRe.MatchString(expr) && !alternativeValueRe.MatchString(stringLiteralRe.ReplaceAllString(expr, `""`)) {
+	blank := stringLiteralRe.ReplaceAllString(expr, `""`)
+	if fixedPrefixRe.MatchString(expr) && prefixShapeRe.MatchString(blank) && !alternativeValueRe.MatchString(blank) {
 		return "_" + quotedOperand, true // still a quoted value, but it cannot start with a dash
 	}
 	return quotedOperand, true
