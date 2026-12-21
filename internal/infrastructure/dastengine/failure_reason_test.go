@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -18,6 +19,10 @@ import (
 
 func TestCertificateFailureReason(t *testing.T) {
 	expired := x509.CertificateInvalidError{Reason: x509.Expired}
+	pastDates := x509.CertificateInvalidError{Reason: x509.Expired, Cert: &x509.Certificate{
+		NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-24 * time.Hour)}}
+	notYetValid := x509.CertificateInvalidError{Reason: x509.Expired, Cert: &x509.Certificate{
+		NotBefore: time.Now().Add(24 * time.Hour), NotAfter: time.Now().Add(48 * time.Hour)}}
 	notAuthorized := x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign}
 	hostname := x509.HostnameError{Host: "app.example.test"}
 	unknown := x509.UnknownAuthorityError{}
@@ -32,6 +37,8 @@ func TestCertificateFailureReason(t *testing.T) {
 	}{
 		{"expired", expired, reasonCertificateExpired},
 		{"expired via the http client", wrap(expired), reasonCertificateExpired},
+		{"validity period ended", wrap(pastDates), reasonCertificateExpired},
+		{"validity period not started", wrap(notYetValid), reasonCertificateNotYetValid},
 		{"hostname mismatch", wrap(hostname), reasonCertificateMismatched},
 		{"unknown issuer", wrap(unknown), reasonCertificateUntrusted},
 		{"other invalid certificate", wrap(notAuthorized), reasonCertificateUntrusted},

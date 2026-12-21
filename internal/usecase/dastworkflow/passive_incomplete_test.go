@@ -79,6 +79,7 @@ func TestRunScanSealsStoppedPassiveCrawl(t *testing.T) {
 		{"login response missed its signal", "authentication_failed", "authentication_failed"},
 		{"login request failed in transport", "login_request_failed", "login_request_failed"},
 		{"expired certificate", "certificate_expired", "certificate_expired"},
+		{"certificate not valid yet", "certificate_not_yet_valid", "certificate_not_yet_valid"},
 		{"certificate names another host", "certificate_mismatched", "certificate_mismatched"},
 		{"certificate from an unknown issuer", "certificate_untrusted", "certificate_untrusted"},
 		{"raw x509 text is not a category", "x509: certificate has expired or is not yet valid", "unrecognized"},

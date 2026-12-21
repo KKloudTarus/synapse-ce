@@ -20,17 +20,18 @@ const EvidenceKindStoppedCrawl = "dast_passive_incomplete"
 // The certificate codes name a connection the client rejected during verification; they are kept
 // apart from authentication_failed, which only means a login response missed its success signal.
 var passiveStopReasons = map[string]bool{
-	"page_or_request_limit":  true,
-	"wall_clock":             true,
-	"context_cancelled":      true,
-	"authentication_failed":  true,
-	"login_request_failed":   true,
-	"request_not_authorized": true,
-	"request_failed":         true,
-	"session_lost":           true,
-	"certificate_expired":    true,
-	"certificate_mismatched": true,
-	"certificate_untrusted":  true,
+	"page_or_request_limit":     true,
+	"wall_clock":                true,
+	"context_cancelled":         true,
+	"authentication_failed":     true,
+	"login_request_failed":      true,
+	"request_not_authorized":    true,
+	"request_failed":            true,
+	"session_lost":              true,
+	"certificate_expired":       true,
+	"certificate_not_yet_valid": true,
+	"certificate_mismatched":    true,
+	"certificate_untrusted":     true,
 }
 
 // passiveIncompleteRecord is the sealed content. Incomplete is a pointer on the read side so a

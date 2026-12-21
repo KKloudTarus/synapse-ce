@@ -3,6 +3,7 @@ package dastengine
 import (
 	"crypto/x509"
 	"errors"
+	"time"
 )
 
 // Stop reasons the helper records for a failed login or request. They are fixed codes chosen from
@@ -14,9 +15,10 @@ const (
 	reasonRequestFailed        = "request_failed"
 	reasonSessionLost          = "session_lost"
 
-	reasonCertificateExpired    = "certificate_expired"
-	reasonCertificateMismatched = "certificate_mismatched"
-	reasonCertificateUntrusted  = "certificate_untrusted"
+	reasonCertificateExpired     = "certificate_expired"
+	reasonCertificateNotYetValid = "certificate_not_yet_valid"
+	reasonCertificateMismatched  = "certificate_mismatched"
+	reasonCertificateUntrusted   = "certificate_untrusted"
 )
 
 // errSessionSignal is the login or session check whose response did not match the configured
@@ -30,8 +32,9 @@ type certificateRejection struct{ reason string }
 func (e certificateRejection) Error() string { return "DAST certificate rejected: " + e.reason }
 
 // certificateFailureReason names the certificate category of a rejected TLS connection, or returns
-// "" when err is not a certificate verification failure. It reads only the error's type and the
-// x509 reason enum, so no certificate material or host name reaches the stored reason. Verification
+// "" when err is not a certificate verification failure. It reads only the error's type, the
+// x509 reason enum and, for a validity failure, the certificate's start date, so no certificate
+// material or host name reaches the stored reason. Verification
 // policy is unchanged: the client already rejected the connection, this only labels why.
 func certificateFailureReason(err error) string {
 	if err == nil {
@@ -48,6 +51,11 @@ func certificateFailureReason(err error) string {
 	var invalid x509.CertificateInvalidError
 	if errors.As(err, &invalid) {
 		if invalid.Reason == x509.Expired {
+			// x509 reports both ends of the validity period as Expired; the certificate's own start
+			// date tells a certificate that is not valid yet apart from one that has expired.
+			if invalid.Cert != nil && time.Now().Before(invalid.Cert.NotBefore) {
+				return reasonCertificateNotYetValid
+			}
 			return reasonCertificateExpired
 		}
 		return reasonCertificateUntrusted

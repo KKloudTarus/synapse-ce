@@ -15,6 +15,7 @@ func TestStoppedCrawlCertificateReasonSurvivesReload(t *testing.T) {
 		name, helperReason, reported string
 	}{
 		{"expired certificate", "certificate_expired", "certificate_expired"},
+		{"certificate not valid yet", "certificate_not_yet_valid", "certificate_not_yet_valid"},
 		{"certificate for another host", "certificate_mismatched", "certificate_mismatched"},
 		{"unknown issuer", "certificate_untrusted", "certificate_untrusted"},
 		{"credentials rejected (control)", "authentication_failed", "authentication_failed"},
