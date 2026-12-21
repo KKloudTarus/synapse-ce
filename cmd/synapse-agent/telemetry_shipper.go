@@ -190,7 +190,7 @@ func (r *runner) shipTelemetryPriority(
 			}
 			return true, 0, nil
 		}
-		return sendTelemetryPendingBatch(ctx, durable, api, cred, journal, &state)
+		return sendTelemetryPendingBatch(ctx, durable, api, cred, journal, &state, r.telemetryDelivery)
 	}
 
 	records, err := durable.PeekPriority(ctx, priority, ports.PeekSpoolRequest{
@@ -235,7 +235,8 @@ func (r *runner) shipTelemetryPriority(
 	if err := journal.Save(state); err != nil {
 		return false, 0, err
 	}
-	return sendTelemetryPendingBatch(ctx, durable, api, cred, journal, &state)
+	r.telemetryDelivery.issued(priority, first.Position.Epoch, batchSequence, batchRecords)
+	return sendTelemetryPendingBatch(ctx, durable, api, cred, journal, &state, r.telemetryDelivery)
 }
 
 func sendTelemetryPendingBatch(
@@ -245,13 +246,21 @@ func sendTelemetryPendingBatch(
 	cred fleetclient.Credential,
 	journal *telemetryBatchJournalStore,
 	state *telemetryBatchLaneState,
+	metrics *telemetryDeliveryMetrics,
 ) (bool, time.Duration, error) {
 	pending := state.Pending
 	if pending == nil || pending.Acked {
 		return false, 0, &telemetryProtocolError{message: "telemetry pending batch state is inconsistent"}
 	}
+	key := telemetryBatchKey{priority: state.Priority, epoch: pending.Epoch, sequence: pending.Sequence}
+	start := metrics.requestStarted(key)
 	resp, err := api.ShipTelemetry(ctx, cred.Token, pending.Request)
 	if err != nil {
+		outcome := telemetryOutcomeRejected
+		if retry, _ := telemetryDeliveryRetry(err, 0); retry {
+			outcome = telemetryOutcomeRetryable
+		}
+		metrics.requestFinished(key, start, outcome)
 		var status *fleetclient.HTTPStatusError
 		if errors.As(err, &status) && status.Retryable() {
 			return false, status.RetryAfter, err
@@ -263,13 +272,16 @@ func sendTelemetryPendingBatch(
 	// sequence. Treat the response as untrusted input: never convert a stale/ahead
 	// ACK into deletion of unrelated WAL records.
 	if resp.ACK != pending.Sequence {
+		metrics.requestFinished(key, start, telemetryOutcomeRejected)
 		return false, 0, &telemetryProtocolError{message: fmt.Sprintf(
 			"server telemetry ACK %d does not match pending batch sequence %d", resp.ACK, pending.Sequence,
 		)}
 	}
 	if resp.Accepted == resp.Duplicate {
+		metrics.requestFinished(key, start, telemetryOutcomeRejected)
 		return false, 0, &telemetryProtocolError{message: "server telemetry ACK has no unambiguous acceptance or replay disposition"}
 	}
+	metrics.requestFinished(key, start, telemetryOutcomeSuccess)
 	pending.Acked = true
 	if err := journal.Save(*state); err != nil {
 		return false, 0, err

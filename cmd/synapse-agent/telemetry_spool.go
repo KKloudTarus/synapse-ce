@@ -120,6 +120,9 @@ func (r *runner) startSpoolMetrics(ctx context.Context, durable *spool.Spool) (<
 	}
 	registry := prometheus.NewPedanticRegistry()
 	registry.MustRegister(spool.NewCollector(durable))
+	if r.telemetryDelivery != nil {
+		registry.MustRegister(r.telemetryDelivery)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}

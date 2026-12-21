@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
+  The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
+  record that waited behind another batch's retries from one whose own request was slow. Four histograms on
+  the private agent metrics listener now cover queue wait at first send, request duration by attempt and
+  outcome, retries and retry wait. A record observes its first send once, so retransmissions do not inflate
+  first attempts, and a retry is attributed to the batch that retried. Scheduling, retry policy and ingress
+  budgets are unchanged. See `docs/guide/fleet-blue-team.md`.
 - **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
   The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
   multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and

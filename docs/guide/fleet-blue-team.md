@@ -325,7 +325,7 @@ ships the durable gap journal. Each worker owns only its lane/state and retains 
 so a rejected detection batch cannot silently delete or stop unrelated raw telemetry evidence.
 
 Set `SYNAPSE_AGENT_METRICS_ADDR=127.0.0.1:9465` to expose `/metrics`. This listener is deliberately off
-by default and has no authentication. Exported series have bounded labels (priority only):
+by default and has no authentication. The spool series are labelled by priority only:
 
 - `synapse_agent_spool_records` and `synapse_agent_spool_record_bytes`
 - `synapse_agent_spool_oldest_unacked_age_seconds`
@@ -334,6 +334,25 @@ by default and has no authentication. Exported series have bounded labels (prior
 - `synapse_agent_spool_evicted_records_total`
 - `synapse_agent_spool_corruption_events_total`
 - `synapse_agent_spool_fsync_total` and `synapse_agent_spool_fsync_duration_seconds_total`
+
+Telemetry delivery histograms split the wait before a record is sent from the request itself, so a
+first send that succeeds after a long queue wait is not read as a slow request. All four use the
+agent's wall clock:
+
+- `synapse_agent_telemetry_first_send_queue_wait_seconds{priority,class}`: from WAL enqueue to the
+  start of the first request that carries the record. Time between kernel observation and enqueue
+  is excluded. Each record is observed once, so a retransmitted batch adds no first attempt.
+- `synapse_agent_telemetry_send_request_duration_seconds{priority,attempt,outcome}`: one
+  observation per ingest request. `attempt` is `first`, `retry`, or `recovered` (a batch issued
+  before the agent restarted); `outcome` is `success`, `retryable` or `rejected`.
+- `synapse_agent_telemetry_delivered_retries{priority,class}`: requests after the first before the
+  record's batch was acknowledged.
+- `synapse_agent_telemetry_delivered_retry_wait_seconds{priority,class}`: from the end of the first
+  failed request to the start of the successful one, zero when the first request succeeded.
+
+A record that waits behind a retrying batch shows the wait in its queue time and zero retries; the
+retries and backoff belong to the earlier batch. A batch issued before a restart observes only its
+request durations. The `class` label takes the detection event classes, a fixed set.
 
 ### Switching coverage writers
 
