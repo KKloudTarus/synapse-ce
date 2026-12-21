@@ -4,10 +4,20 @@
       {
         "text": {
           "emoji": false,
-          "text": "🟠 Báo cáo đã được tạo",
+          "text": "Báo cáo đã được tạo",
           "type": "plain_text"
         },
         "type": "header"
+      },
+      {
+        "elements": [
+          {
+            "emoji": false,
+            "text": "Synapse · High severity",
+            "type": "plain_text"
+          }
+        ],
+        "type": "context"
       },
       {
         "elements": [
@@ -72,7 +82,9 @@
         "type": "rich_text"
       }
     ],
-    "text": "🟠 Báo cáo đã được tạo",
+    "mrkdwn": false,
+    "parse": "none",
+    "text": "Báo cáo đã được tạo\nSynapse · High severity\n\nMức độ: high\nLoại báo cáo: engagement_report\nSố phát hiện: 7\nThời gian tạo: 2026-10-23T09:00:00Z\nĐợt đánh giá: Live acceptance\nTiêu đề: Security assessment report: Live acceptance\nMã nội dung: 3f786850e387550fdab836ed7e6dc881de23001b1b4ca1f1e1b9a1c0d2e3f4a5",
     "unfurl_links": false,
     "unfurl_media": false
   }
