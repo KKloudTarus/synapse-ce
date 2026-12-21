@@ -259,4 +259,13 @@ func TestBunWildcardPeerAcceptsAVersionlessWorkspace(t *testing.T) {
 			t.Errorf("request %q: coverage %+v, want %+v", request, notes.bunPeers, want)
 		}
 	}
+	// A wildcard still needs a provider: with no helper slot the peer is missing.
+	notes := &producerNotes{}
+	lock := `{"packages":{"consumer":["consumer@1.0.0","",{"peerDependencies":{"helper":"*"}}]}}`
+	if _, _, err := (Bun{}).Parse(withProducerNotes(context.Background(), notes), ParseInput{Path: "bun.lock", Content: []byte(lock)}); err != nil {
+		t.Fatal(err)
+	}
+	if want := (sbom.BunPeerCoverage{MissingRequired: 1}); notes.bunPeers != want {
+		t.Errorf("wildcard without a provider: coverage %+v, want %+v", notes.bunPeers, want)
+	}
 }

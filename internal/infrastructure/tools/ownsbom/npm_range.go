@@ -22,24 +22,46 @@ func npmRangeSatisfied(version, rng string) bool {
 	if !ok || v.parts != 3 {
 		return false
 	}
+	sets, ok := npmRangeSets(rng)
+	if !ok {
+		return false
+	}
 	current := v.canonical()
-	for _, set := range strings.Split(rng, "||") {
-		comparators, ok := npmComparatorSet(set)
-		if ok && npmSetSatisfied(current, v, comparators) {
+	for _, comparators := range sets {
+		if npmSetSatisfied(current, v, comparators) {
 			return true
 		}
 	}
 	return false
 }
 
-// npmRangeAny reports whether a range accepts any version: "", "*", "x", or an alternative without a bound.
+// npmRangeAny reports whether a readable range accepts any version: "", "*", "x", or an alternative without
+// a bound.
 func npmRangeAny(rng string) bool {
-	for _, set := range strings.Split(rng, "||") {
-		if comparators, ok := npmComparatorSet(set); ok && len(comparators) == 0 {
+	sets, ok := npmRangeSets(rng)
+	if !ok {
+		return false
+	}
+	for _, comparators := range sets {
+		if len(comparators) == 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// npmRangeSets desugars every "||" alternative. As in npm, one unreadable alternative makes the whole range
+// unreadable.
+func npmRangeSets(rng string) ([][]npmComparator, bool) {
+	var sets [][]npmComparator
+	for _, set := range strings.Split(rng, "||") {
+		comparators, ok := npmComparatorSet(set)
+		if !ok {
+			return nil, false
+		}
+		sets = append(sets, comparators)
+	}
+	return sets, true
 }
 
 func npmSetSatisfied(current string, v npmPartial, comparators []npmComparator) bool {
@@ -88,7 +110,8 @@ func npmComparatorSet(set string) ([]npmComparator, bool) {
 			}
 		}
 		p, ok := parseNPMPartial(token[len(op):])
-		if !ok {
+		// npm lets "=" prefix only a partial or a tilde or caret operand, so ==1.2.3 is unreadable but ==1.2 is not.
+		if !ok || p.parts == 3 && strings.HasPrefix(token[len(op):], "=") && op != "~" && op != "~>" && op != "^" {
 			return nil, false
 		}
 		out = append(out, p.comparators(op)...)
