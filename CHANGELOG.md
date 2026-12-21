@@ -279,6 +279,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Swift raw strings now parse consistently on musl.** Intermittent parse failures
+  could cause diagnostics to change between runs on the same file.
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
   that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared

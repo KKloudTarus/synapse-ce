@@ -19,6 +19,7 @@ import (
 	"context"
 	"sort"
 
+	swift "github.com/alex-pinkus/tree-sitter-swift/bindings/go"
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/c"
 	"github.com/smacker/go-tree-sitter/cpp"
@@ -34,7 +35,6 @@ import (
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 	"github.com/smacker/go-tree-sitter/scala"
-	"github.com/smacker/go-tree-sitter/swift"
 	tsx "github.com/smacker/go-tree-sitter/typescript/tsx"
 	typescript "github.com/smacker/go-tree-sitter/typescript/typescript"
 )
@@ -174,7 +174,7 @@ var specs = map[string]spec{
 		boolOpBinry:  set("infix_expression"),
 	},
 	"Swift": {
-		lang:     swift.GetLanguage(),
+		lang:     sitter.NewLanguage(swift.Language()),
 		funcType: set("function_declaration", "protocol_function_declaration", "init_declaration", "deinit_declaration", "subscript_declaration", "lambda_literal"),
 		// conjunction_expression/disjunction_expression are counted only by boolOpNode.
 		// Including them here would double-count one logical decision.
