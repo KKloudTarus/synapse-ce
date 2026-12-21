@@ -149,6 +149,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Python digests declared non-security are no longer reported as weak cryptography.** A
+  `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
+  `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
+  security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
+  CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
+  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
+  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
