@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -227,8 +228,14 @@ func TestBunPeerCoverageUsesEachSelectedCopy(t *testing.T) {
 	}
 	_, refs := bunRefOf(t, components)
 	consumers := refs["pkg:npm/consumer@1.0.0"]
-	if len(consumers) != 2 || len(links) != 1 || links[0].Ref != "synapse:bun:bun.lock:consumer" ||
-		len(links[0].DependsOn) != 1 || links[0].DependsOn[0] != "pkg:npm/helper@1.0.0" {
-		t.Fatalf("consumer copies = %v and edges = %+v, want two copies and only the hoisted copy's valid peer edge", consumers, links)
+	// The nested copy loads its own node_modules/helper, 2.0.0, so its one edge goes there although ^1 rejects it.
+	edges := map[string][]string{}
+	for _, l := range links {
+		edges[l.Ref] = append(edges[l.Ref], l.DependsOn...)
+	}
+	if len(consumers) != 2 || len(links) != 2 ||
+		!slices.Equal(edges["synapse:bun:bun.lock:consumer"], []string{"pkg:npm/helper@1.0.0"}) ||
+		!slices.Equal(edges["synapse:bun:bun.lock:nested/consumer"], []string{"pkg:npm/helper@2.0.0"}) {
+		t.Fatalf("consumer copies = %v and edges = %+v, want each copy to reach only the helper it loads", consumers, links)
 	}
 }
