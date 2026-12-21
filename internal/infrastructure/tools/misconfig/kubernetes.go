@@ -97,6 +97,7 @@ type k8sSpec struct {
 	ServiceAccount               string         `yaml:"serviceAccount"` // deprecated Kubernetes alias
 	Containers                   []k8sContainer `yaml:"containers"`
 	InitContainers               []k8sContainer `yaml:"initContainers"`
+	EphemeralContainers          ephemeralList  `yaml:"ephemeralContainers"`
 	Volumes                      []k8sVolume    `yaml:"volumes"`
 	SecurityContext              *podSecCtx     `yaml:"securityContext"` // pod-level (inherited by containers)
 	Template                     *struct {
@@ -222,6 +223,8 @@ type k8sWorkloadFact struct {
 	namespace string
 	file      string
 	line      int
+	location  string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
+	rendered  string // ports.MisconfigRawFinding.Rendered for a rendered document; empty otherwise
 	resource  string
 }
 
@@ -240,6 +243,8 @@ type k8sBindingFact struct {
 	subjects []string // the subject kinds the binding grants to
 	file     string
 	line     int
+	location string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
+	rendered string // ports.MisconfigRawFinding.Rendered for a rendered document; empty otherwise
 	resource string
 	roleName string
 }
@@ -272,11 +277,22 @@ type k8sScanResult struct {
 // right.
 type k8sOrigin func(doc k8sDoc) (string, int)
 
+// k8sFieldOrigin resolves ONE finding on a rendered document to the authored file and line that supplied the
+// reported field. renderLine is the line the rule computed inside the render stream, and rule and resource are
+// the finding's ID and resource. It returns the file, the line inside that file and a ports.MisconfigLocation*
+// value.
+type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resource string) (string, int, string)
+
 func scanKubernetes(rel string, data []byte) k8sScanResult {
 	return scanKubernetesFrom(rel, data, nil)
 }
 
 func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult {
+	return scanKubernetesAttributed(rel, data, origin, nil)
+}
+
+// scanKubernetesAttributed is scanKubernetesFrom with a per-finding field resolver for rendered documents.
+func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields k8sFieldOrigin) k8sScanResult {
 	out := k8sScanResult{policyNamespaces: make(map[string]struct{}), secretReaders: make(map[string]k8sRoleFact)}
 	// Refuse pathologically deep documents BEFORE decoding: yaml.v3 recurses per nesting level with no
 	// depth cap, so a crafted deep document would overflow the goroutine stack (an unrecoverable fatal),
@@ -311,19 +327,33 @@ func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult
 			}
 		}
 		found := checkK8sDoc(docRel, doc, &node)
-		if docLine > 0 {
+		namespace := k8sNamespace(doc.Metadata.Namespace)
+		rendered := ""
+		if fields != nil {
+			rendered = rel + "|" + namespace
+		}
+		switch {
+		case fields != nil:
+			for i := range found {
+				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID, found[i].Resource)
+				found[i].Rendered = rendered
+			}
+		case docLine > 0:
 			for i := range found {
 				found[i].Line = docLine
 			}
 		}
 		out.findings = append(out.findings, found...)
-		namespace := k8sNamespace(doc.Metadata.Namespace)
 		if isWorkloadKind(doc.Kind) {
 			resource := clip(doc.Kind)
 			if doc.Metadata.Name != "" {
 				resource += "/" + clip(doc.Metadata.Name)
 			}
-			out.workloads = append(out.workloads, k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), resource: resource})
+			fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), rendered: rendered, resource: resource}
+			if fields != nil {
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "", "")
+			}
+			out.workloads = append(out.workloads, fact)
 		}
 		if doc.Kind == "NetworkPolicy" {
 			out.policyNamespaces[namespace] = struct{}{}
@@ -335,14 +365,19 @@ func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult
 			}
 		}
 		if isRBACBindingKind(doc.Kind) {
-			out.bindings = append(out.bindings, k8sBindingFact{
+			fact := k8sBindingFact{
 				roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
 				subjects: subjectKinds(doc.Subjects),
 				file:     docRel,
 				line:     k8sLine(docLine, &node, "roleRef"),
+				rendered: rendered,
 				resource: resourceName(doc),
 				roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
-			})
+			}
+			if fields != nil {
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "", "")
+			}
+			out.bindings = append(out.bindings, fact)
 		}
 	}
 	return out
@@ -433,7 +468,7 @@ func secretReaderFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		}
 		seen[key] = struct{}{}
 		out = append(out, ports.MisconfigRawFinding{
-			File: binding.file, Line: binding.line, RuleID: "kubernetes-rbac-read-all-secrets",
+			File: binding.file, Line: binding.line, Location: binding.location, Rendered: binding.rendered, RuleID: "kubernetes-rbac-read-all-secrets",
 			Title:    "Binding lets a workload identity read every Secret",
 			Severity: shared.SeverityHigh, Resource: binding.resource,
 			Description: "The binding grants " + role.resource + " to a ServiceAccount or Node, and that role reads Secrets with no resourceNames, so the holder reads every Secret in scope: database passwords, TLS keys and other services' tokens. The token sits in a pod, so one application flaw is enough to collect them. List the Secrets the workload needs in resourceNames, or bind a Role scoped to its own namespace.",
@@ -454,7 +489,7 @@ func networkPolicyFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		}
 		seen[workload.namespace] = struct{}{}
 		out = append(out, ports.MisconfigRawFinding{
-			File: workload.file, Line: workload.line, RuleID: "kubernetes-namespace-no-network-policy",
+			File: workload.file, Line: workload.line, Location: workload.location, Rendered: workload.rendered, RuleID: "kubernetes-namespace-no-network-policy",
 			Title: "Namespace has no NetworkPolicy", Severity: shared.SeverityLow, Resource: workload.resource,
 			Description: "No NetworkPolicy manifest declares coverage for namespace " + clip(workload.namespace) + ". Add a default-deny policy and explicit traffic rules for this workload namespace.",
 		})
@@ -573,18 +608,13 @@ func checkK8sDoc(rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFi
 		}
 	}
 
-	all := append(append([]k8sContainer{}, spec.Containers...), spec.InitContainers...)
-	// Each container's keys are located in its own list entry, so a finding on the second container does not
-	// land on the first container's line for the same key.
-	locs := append(k8sContainerLocs(node, "containers", len(spec.Containers), docLine),
-		k8sContainerLocs(node, "initContainers", len(spec.InitContainers), docLine)...)
-	for i, c := range all {
-		cnode, cline := locs[i].node, locs[i].fallback
-		cres := res + " container=" + clip(c.Name)
+	for _, ref := range k8sContainerRefs(doc, spec, node, docLine) {
+		c, cnode, cline := ref.container, ref.node, ref.fallback
+		cres := res + " " + ref.class + "=" + clip(c.Name)
 		sc := c.SecurityContext
 		// KSV/CIS hardening: fire when a recommended secure setting is MISSING (the comprehensive
 		// posture that matches Trivy/kube-bench), regardless of whether a securityContext block exists.
-		out = append(out, k8sHardening(rel, cnode, cres, cline, sc, c, spec.SecurityContext)...)
+		out = append(out, k8sHardening(rel, cnode, cres, cline, sc, c, ref.pod, ref.scope)...)
 		if hasLiteralSecretEnv(c.Env) {
 			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-secret-in-env",
 				"Literal secret in environment variable", shared.SeverityMedium, "env",
@@ -631,12 +661,12 @@ func checkK8sDoc(rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFi
 // container: a recommended secure setting that is absent is flagged, matching the comprehensive posture
 // of scanners like Trivy and kube-bench. Pod-level runAsNonRoot / seccompProfile are inherited when the
 // container does not set its own. Severities are low/medium so they never bury the explicit-insecure highs.
-func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctnSecCtx, c k8sContainer, pod *podSecCtx) []ports.MisconfigRawFinding {
+func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctnSecCtx, c k8sContainer, pod *podSecCtx, scope k8sContainerScope) []ports.MisconfigRawFinding {
 	var out []ports.MisconfigRawFinding
 	h := func(rule, title, desc, key string, sev shared.Severity) {
 		out = append(out, k8sContainerFinding(rel, node, cres, rule, title, sev, key, desc, docLine))
 	}
-	if !runAsNonRootEnforced(sc, pod) {
+	if !runAsNonRootEnforced(sc, pod) && scope.podKnown() {
 		h("kubernetes-no-run-as-non-root", "Container may run as root",
 			"Nothing enforces a non-root user (runAsNonRoot: true or a non-zero runAsUser) on the container or the pod, so it can run as UID 0. Set securityContext.runAsNonRoot: true.",
 			"runAsNonRoot", shared.SeverityMedium)
@@ -656,11 +686,14 @@ func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctn
 			"The container does not drop ALL capabilities (securityContext.capabilities.drop: [ALL]), so it keeps the default capability set. Drop ALL and add back only the few that are required.",
 			"capabilities", shared.SeverityLow)
 	}
-	if !seccompEnforced(sc, pod) {
+	if !seccompEnforced(sc, pod) && scope.podKnown() {
 		h("kubernetes-no-seccomp", "No seccomp profile",
 			"No seccompProfile is set (RuntimeDefault or Localhost) on the container or the pod, so syscalls are unrestricted. Set seccompProfile.type: RuntimeDefault.",
 			"seccompProfile", shared.SeverityLow)
 	}
+	// An ephemeral container may not declare resources, probes or ports (the API rejects them), so their
+	// absence there is not a hardening gap: the rules that read those fields are not evaluated for it.
+	fieldsAllowed := !scope.ephemeral
 	cpu, mem, cpuReq, memReq := false, false, false, false
 	if c.Resources != nil {
 		_, cpu = c.Resources.Limits["cpu"]
@@ -668,24 +701,24 @@ func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctn
 		_, cpuReq = c.Resources.Requests["cpu"]
 		_, memReq = c.Resources.Requests["memory"]
 	}
-	if !cpu {
+	if fieldsAllowed && !cpu {
 		h("kubernetes-no-cpu-limit", "No CPU limit",
 			"The container sets no resources.limits.cpu, so a runaway workload can starve other pods on the node. Set a CPU limit.",
 			"resources", shared.SeverityLow)
 	}
-	if !mem {
+	if fieldsAllowed && !mem {
 		h("kubernetes-no-memory-limit", "No memory limit",
 			"The container sets no resources.limits.memory, so a memory leak or hostile workload can OOM the node (noisy-neighbor / DoS). Set a memory limit.",
 			"resources", shared.SeverityLow)
 	}
 	// A request, not a limit, is what the scheduler reserves. Without one the pod lands on a node that has
 	// no room for it and the kubelet evicts it first under pressure, so the two are separate defects.
-	if !cpuReq {
+	if fieldsAllowed && !cpuReq {
 		h("kubernetes-no-cpu-request", "No CPU request",
 			"The container sets no resources.requests.cpu, so the scheduler reserves no CPU for it and places it on any node. Set a CPU request that reflects what the workload needs.",
 			"resources", shared.SeverityLow)
 	}
-	if !memReq {
+	if fieldsAllowed && !memReq {
 		h("kubernetes-no-memory-request", "No memory request",
 			"The container sets no resources.requests.memory, so the scheduler reserves no memory for it and the kubelet evicts it first under node memory pressure. Set a memory request.",
 			"resources", shared.SeverityLow)
@@ -701,22 +734,22 @@ func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctn
 	// A workload with no liveness probe is never restarted when it wedges: the process is up, serves nothing,
 	// and the platform has no way to tell. With no readiness probe the Service sends traffic to a pod that has
 	// not finished starting, so every deployment drops requests.
-	if len(c.LivenessProbe) == 0 {
+	if fieldsAllowed && len(c.LivenessProbe) == 0 {
 		h("kubernetes-no-liveness-probe", "No liveness probe",
 			"The container declares no livenessProbe, so a process that is running but wedged is never restarted and the platform cannot tell it apart from a healthy one. Declare a livenessProbe that fails when the container cannot do its work.",
 			"livenessProbe", shared.SeverityLow)
 	}
-	if len(c.ReadinessProbe) == 0 {
+	if fieldsAllowed && len(c.ReadinessProbe) == 0 {
 		h("kubernetes-no-readiness-probe", "No readiness probe",
 			"The container declares no readinessProbe, so its Service routes traffic to it before it has finished starting and every rollout drops requests. Declare a readinessProbe that passes once the container can serve.",
 			"readinessProbe", shared.SeverityLow)
 	}
-	if !runAsUserSet(sc, pod) {
+	if !runAsUserSet(sc, pod) && scope.podKnown() {
 		h("kubernetes-no-run-as-user", "No explicit runAsUser",
 			"Neither the container nor the pod sets an explicit securityContext.runAsUser, so the UID is left to the image. Pin a non-zero runAsUser for a predictable, non-root identity.",
 			"runAsUser", shared.SeverityLow)
 	}
-	if (sc == nil || sc.RunAsGroup == nil) && (pod == nil || pod.RunAsGroup == nil) {
+	if (sc == nil || sc.RunAsGroup == nil) && (pod == nil || pod.RunAsGroup == nil) && scope.podKnown() {
 		h("kubernetes-no-run-as-group", "No explicit runAsGroup",
 			"Neither the container nor the pod sets securityContext.runAsGroup, so the primary GID defaults to the image (often 0/root group). Pin a non-zero runAsGroup.",
 			"runAsGroup", shared.SeverityLow)
@@ -748,7 +781,7 @@ func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctn
 			"env", shared.SeverityLow)
 	}
 	for _, p := range c.Ports {
-		if p.HostPort != 0 {
+		if fieldsAllowed && p.HostPort != 0 {
 			h("kubernetes-host-port", "Container binds a host port",
 				"A container port sets hostPort, binding directly to the node's network and bypassing Service abstraction and network policy. Expose the workload through a Service instead.",
 				"hostPort", shared.SeverityMedium)

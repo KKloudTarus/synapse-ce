@@ -67,6 +67,18 @@ func (rt *Router) getReconRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, run)
 }
 
+// getReconRunResults returns a run's in-scope results re-read from its sealed tool output. Each URL
+// result carries the recorded HTTP status and, separately, the certificate verdict that record
+// supports. Nothing is executed and no network operation happens.
+func (rt *Router) getReconRunResults(w http.ResponseWriter, r *http.Request) {
+	res, err := rt.recon.Results(reconTenantContext(r), shared.ID(r.PathValue("id")), shared.ID(r.PathValue("rid")))
+	if err != nil {
+		writeError(w, rt.log, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // streamReconLogs tails a run's logs as Server-Sent Events. Browsers' EventSource
 // can't send the bearer header, so the UI consumes this with fetch + a stream
 // reader; reconnect-replay is supported via the Last-Event-ID header or a

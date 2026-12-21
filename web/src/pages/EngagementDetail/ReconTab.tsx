@@ -3,7 +3,8 @@ import { AlertTriangle, Play, Target04, ShieldZap, ShieldTick, XClose } from '@u
 import { Button, Card, EmptyState, ErrorState, Field, Input, Select, Spinner, cn } from '../../components/ui'
 import { useParallelFetch, usePolling } from '../../hooks'
 import { api, streamReconLogs } from '../../lib/api'
-import type { Engagement, ReconRun, ReconTool } from '../../lib/types'
+import type { Engagement, ReconCertificateAssessment, ReconResult, ReconRun, ReconRunResults, ReconTool } from '../../lib/types'
+import { reconOutcome } from '../../lib/reconOutcome'
 import type { Tab } from './tabs'
 
 export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) => void }) {
@@ -32,6 +33,8 @@ export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) 
   useEffect(() => {
     if (polledRuns) setRuns(polledRuns)
   }, [polledRuns])
+
+  const activeRun = runs.find((r) => r.id === active)
 
   if (loading) return <Spinner label="Loading recon…" />
   if (err) return <ErrorState message={err} />
@@ -67,6 +70,7 @@ export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) 
           onDone={() => api.reconRuns(eng.id).then(setRuns).catch(() => {})}
         />
       )}
+      {activeRun?.status === 'succeeded' && <ReconResults engagementId={eng.id} runId={activeRun.id} />}
     </div>
   )
 }
@@ -204,27 +208,36 @@ export function ReconRunsList({ runs, activeId, onSelect }: { runs: ReconRun[]; 
   return (
     <Card title="Runs" bodyClass="p-0">
       <div className="divide-y divide-secondary">
-        {runs.map((r) => (
-          <button
-            key={r.id}
-            onClick={() => onSelect(r.id)}
-            aria-pressed={activeId === r.id}
-            className={cn(
-              'flex w-full flex-col gap-1 px-4 py-3 text-left text-sm transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40',
-              activeId === r.id && 'bg-secondary',
-            )}
-          >
-            <div className="flex w-full items-center gap-3">
-              <ReconStatusPill status={r.status} />
-              <span className="font-mono font-medium text-primary">{r.tool}</span>
-              <span className="truncate font-mono text-tertiary">{r.target}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-xs text-quaternary">
-                {r.status === 'succeeded' ? `${r.resultCount} in-scope` : r.status === 'failed' ? 'failed' : r.stage}
-              </span>
-            </div>
-            {r.containment && <ReconContainmentBadge posture={r.containment} />}
-          </button>
-        ))}
+        {runs.map((r) => {
+          const outcome = reconOutcome(r)
+          return (
+            <button
+              key={r.id}
+              onClick={() => onSelect(r.id)}
+              aria-pressed={activeId === r.id}
+              className={cn(
+                'flex w-full flex-col gap-1 px-4 py-3 text-left text-sm transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40',
+                activeId === r.id && 'bg-secondary',
+              )}
+            >
+              <div className="flex w-full items-center gap-3">
+                <ReconStatusPill status={r.status} />
+                <span className="font-mono font-medium text-primary">{r.tool}</span>
+                <span className="truncate font-mono text-tertiary">{r.target}</span>
+                <span className="ml-auto shrink-0 tabular-nums text-xs text-quaternary">{outcome.label}</span>
+              </div>
+              {outcome.detail && (
+                <span
+                  data-outcome={outcome.kind}
+                  className={cn('truncate text-xs', outcome.kind === 'failed' ? 'text-critical' : outcome.kind === 'unrecorded' ? 'text-medium' : 'text-tertiary')}
+                >
+                  {outcome.detail}
+                </span>
+              )}
+              {r.containment && <ReconContainmentBadge posture={r.containment} />}
+            </button>
+          )
+        })}
       </div>
     </Card>
   )
@@ -320,6 +333,136 @@ export function ReconConsole({ engagementId, runId, onClose, onDone }: { engagem
           ))
         )}
       </div>
+    </Card>
+  )
+}
+
+const CERTIFICATE_REASON_TEXT: Record<string, string> = {
+  plaintext: 'Plain HTTP: no TLS session to judge',
+  not_recorded: 'The record holds no certificate data',
+  no_verdict: 'Certificate data was recorded without a verification outcome',
+  verified: 'The record states certificate verification succeeded',
+  expired: 'expired',
+  revoked: 'revoked',
+  self_signed: 'self-signed',
+  mismatched: 'host name mismatch',
+  untrusted: 'untrusted issuer',
+}
+
+function certificateExplanation(cert: ReconCertificateAssessment): string {
+  if (cert.trust === 'failed') {
+    const causes = cert.reason.split(',').map((code) => CERTIFICATE_REASON_TEXT[code] ?? code)
+    return `The record states a certificate failure: ${causes.join(', ')}`
+  }
+  return CERTIFICATE_REASON_TEXT[cert.reason] ?? cert.reason
+}
+
+// resultCertificate returns the certificate verdict to show for a result, or null when the column
+// does not apply. A URL row always has a verdict: a missing assessment on an https URL is missing
+// evidence, so it reads unchecked/not_recorded, and a plain http URL reads unchecked/plaintext.
+// Only non-URL rows, which never carry a TLS observation, are not applicable.
+export function resultCertificate(r: ReconResult): ReconCertificateAssessment | null {
+  if (r.certificate) return r.certificate
+  if (r.kind !== 'url') return null
+  if (/^http:\/\//i.test(r.value)) return { trust: 'unchecked', reason: 'plaintext' }
+  return { trust: 'unchecked', reason: 'not_recorded' }
+}
+
+export function ReconCertificatePill({ cert }: { cert: ReconCertificateAssessment }) {
+  const cls: Record<ReconCertificateAssessment['trust'], string> = {
+    verified: 'bg-accent/10 text-accent ring-accent/25',
+    failed: 'bg-critical/10 text-critical ring-critical/25',
+    unchecked: 'bg-secondary text-tertiary ring-secondary',
+  }
+  return (
+    <>
+      <span className={cn('inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset', cls[cert.trust])}>
+        {cert.trust}
+      </span>
+      <span className="mt-1 block wrap-anywhere text-xs text-secondary">{certificateExplanation(cert)}</span>
+    </>
+  )
+}
+
+const RESULTS_UNAVAILABLE_TEXT: Record<NonNullable<ReconRunResults['reason']>, string> = {
+  no_sealed_output: 'This run sealed no tool output, so there are no recorded results to read.',
+  evidence_missing: 'The evidence link this run names is not in the chain.',
+  unexpected_kind: 'The evidence this run links is not recon tool output.',
+  tool_unavailable: 'This build no longer includes the tool that produced the run.',
+}
+
+export function ReconResults({ engagementId, runId }: { engagementId: string; runId: string }) {
+  const { data, loading, error } = useParallelFetch<[ReconRunResults]>(
+    () => Promise.all([api.reconRunResults(engagementId, runId)]),
+    { deps: [engagementId, runId] },
+  )
+  // The fetch hook clears the previous answer in an effect after commit, so the first render after
+  // a switch still holds the previous record's result or error. Remember what was in hand when the
+  // record changed and withhold it until the new request has started.
+  const requestKey = `${engagementId}\u0000${runId}`
+  const [shownKey, setShownKey] = useState(requestKey)
+  const [held, setHeld] = useState<{ data: typeof data; error: typeof error } | null>(null)
+  if (shownKey !== requestKey) {
+    setShownKey(requestKey)
+    setHeld({ data, error })
+  } else if (held && loading) {
+    setHeld(null)
+  }
+  const switching = held !== null
+  const current = switching ? undefined : data?.[0]
+  const currentError = switching ? null : error
+  // An answer that names another run is not this record's result, whatever arrived last.
+  const res = current && current.runId === runId ? current : undefined
+  const mismatched = current !== undefined && res === undefined
+  return (
+    <Card title="Recorded results" bodyClass="p-0">
+      {loading || switching ? (
+        <div className="p-4">
+          <Spinner label="Reading sealed output…" />
+        </div>
+      ) : currentError ? (
+        <div className="p-4">
+          <ErrorState message={currentError} />
+        </div>
+      ) : mismatched ? (
+        <p className="px-4 py-3 text-sm text-tertiary">The server answered for a different run, so no results are shown for this one.</p>
+      ) : !res ? null : !res.available ? (
+        <p className="px-4 py-3 text-sm text-tertiary">
+          {res.reason ? RESULTS_UNAVAILABLE_TEXT[res.reason] : 'No recorded results could be read for this run.'}
+        </p>
+      ) : res.results.length === 0 ? (
+        <p className="px-4 py-3 text-sm text-tertiary">The tool output was read. It holds no in-scope results.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-xs uppercase tracking-wide text-quaternary">
+              <tr className="border-b border-secondary">
+                <th scope="col" className="px-4 py-2 font-medium">Result</th>
+                <th scope="col" className="px-4 py-2 font-medium">HTTP status</th>
+                <th scope="col" className="px-4 py-2 font-medium">Certificate</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-secondary">
+              {res.results.map((r) => (
+                <tr key={`${r.kind}:${r.value}`}>
+                  <td className="max-w-md truncate px-4 py-2 font-mono text-primary" title={r.value}>
+                    {r.value}
+                  </td>
+                  <td className="px-4 py-2 font-mono tabular-nums text-secondary">
+                    {r.httpStatus ? r.httpStatus : <span className="text-quaternary">not recorded</span>}
+                  </td>
+                  <td className="px-4 py-2">
+                    {(() => {
+                      const cert = resultCertificate(r)
+                      return cert ? <ReconCertificatePill cert={cert} /> : <span className="text-quaternary">not applicable</span>
+                    })()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Card>
   )
 }

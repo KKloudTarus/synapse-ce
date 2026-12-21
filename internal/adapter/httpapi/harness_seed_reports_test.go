@@ -43,6 +43,7 @@ func init() {
 			"GET /api/v1/engagements/{id}/recon/runs",
 			"GET /api/v1/engagements/{id}/recon/runs/{rid}",
 			"GET /api/v1/engagements/{id}/recon/runs/{rid}/logs",
+			"GET /api/v1/engagements/{id}/recon/runs/{rid}/results",
 			"GET /api/v1/engagements/{id}/report.docx",
 			"GET /api/v1/engagements/{id}/report.html",
 			"GET /api/v1/engagements/{id}/report.pdf",
@@ -238,10 +239,16 @@ func seedReportsRecon(w *harnessWorld, ctxA context.Context, clock fixedClock) {
 	if err != nil {
 		w.t.Fatalf("reports recon service: %v", err)
 	}
+	// The results route re-reads the run's sealed tool output, so the run links a tenantA evidence item
+	// whose id carries the marker.
+	output, err := vault.SealWithID(ctxA, reportsMarker+"-recon-output", "engA", "terminal_log", []byte("sealed subfinder output"), "harness")
+	if err != nil {
+		w.t.Fatalf("seed reports recon output: %v", err)
+	}
 	finished := time.Unix(2, 0).UTC()
 	if err := runs.Save(ctxA, recon.Run{
 		ID: reportsRunID, EngagementID: "engA", Tool: "subfinder", Target: reportsMarker + ".example.test",
-		Status: recon.StatusSucceeded, Stage: "done", StartedAt: time.Unix(1, 0).UTC(), FinishedAt: &finished,
+		Status: recon.StatusSucceeded, Stage: "done", EvidenceID: output.ID, StartedAt: time.Unix(1, 0).UTC(), FinishedAt: &finished,
 	}); err != nil {
 		w.t.Fatalf("seed reports recon run: %v", err)
 	}

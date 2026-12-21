@@ -576,6 +576,12 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 		}
 		// Dedup on rule+file+line so a re-scan updates in place (1:1).
 		dedup := "misconfig:" + mr.RuleID + ":" + mr.File + ":" + strconv.Itoa(mr.Line)
+		if mr.Rendered != "" {
+			// A rendered finding's authored File:Line can be shared by several rendered resources: two
+			// overlays over one base, or two containers that both fall back to the resource declaration.
+			// The render and the resource keep each its own stored row; the display keeps the shared line.
+			dedup += ":" + mr.Rendered + ":" + mr.Resource
+		}
 		scope := rootRelativeFileScope(mr.File)
 		out = append(out, finding.Finding{
 			ID:           findingID(engagementID, dedup),
@@ -604,10 +610,54 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 
 func misconfigDescription(mr ports.MisconfigRawFinding) string {
 	res := strings.TrimSpace(mr.Resource)
+	out := fmt.Sprintf("[%s] %s", mr.RuleID, mr.Description)
 	if res != "" {
-		return fmt.Sprintf("%s [%s]. %s", res, mr.RuleID, mr.Description)
+		out = fmt.Sprintf("%s [%s]. %s", res, mr.RuleID, mr.Description)
 	}
-	return fmt.Sprintf("[%s] %s", mr.RuleID, mr.Description)
+	if note := misconfigLocationNote(mr.Location); note != "" {
+		out += " " + note
+	}
+	if note := misconfigRenderNote(mr.Rendered); note != "" {
+		out += " " + note
+	}
+	return out
+}
+
+// misconfigRenderNote names the render and the namespace of a finding evaluated on rendered manifests.
+// Rendered resources that differ only in namespace share File:Line, rule and resource label, so without
+// this their expanded records read the same. rendered is "kustomization|namespace", empty for a file
+// scanned as written.
+func misconfigRenderNote(rendered string) string {
+	if rendered == "" {
+		return ""
+	}
+	render, namespace := rendered, ""
+	if i := strings.LastIndex(rendered, "|"); i >= 0 {
+		render, namespace = rendered[:i], rendered[i+1:]
+	}
+	switch {
+	case render != "" && namespace != "":
+		return fmt.Sprintf("Rendered by %s in namespace %s.", render, namespace)
+	case render != "":
+		return fmt.Sprintf("Rendered by %s.", render)
+	case namespace != "":
+		return fmt.Sprintf("Rendered in namespace %s.", namespace)
+	}
+	return ""
+}
+
+// misconfigLocationNote says what File:Line points at when the finding was evaluated on a rendered manifest
+// and the location is not the authored line of the reported field.
+func misconfigLocationNote(location string) string {
+	switch location {
+	case ports.MisconfigLocationResource:
+		return "Location: the resource declaration. The rule describes the resource as a whole or a field it lacks, or no single authored line supplied the rendered value."
+	case ports.MisconfigLocationPatch:
+		return "Location: the kustomization entry of the inline patch that set this field. The patch is a folded scalar, so the field's own line inside it is not known; the resource is declared elsewhere."
+	case ports.MisconfigLocationRender:
+		return "Location: the kustomization that produced the resource. No scanned file declares it, so it was generated or renamed during the build."
+	}
+	return ""
 }
 
 func sastDescription(sr ports.SASTRawFinding) string {

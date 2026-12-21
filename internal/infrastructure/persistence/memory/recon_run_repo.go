@@ -38,6 +38,9 @@ func reconTenant(ctx context.Context) shared.ID {
 // Save upserts a run. A run already terminal is left unchanged, and an id stored for another
 // tenant or engagement is refused without changing it, as the PostgreSQL store does.
 func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
+	if !run.ValidOutcomeCounts() {
+		return fmt.Errorf("%w: inconsistent recon run result counts", shared.ErrValidation)
+	}
 	tenantID := reconTenant(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -50,7 +53,7 @@ func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
 	if stored, exists := r.byID[run.ID]; exists && stored.Status.Terminal() {
 		return nil // a terminal run is final, as the PostgreSQL upsert enforces
 	}
-	r.byID[run.ID] = run
+	r.byID[run.ID] = cloneReconRun(run)
 	r.tenantByID[run.ID] = tenantID
 	return nil
 }
@@ -65,7 +68,7 @@ func (r *ReconRunRepository) Get(ctx context.Context, id shared.ID) (recon.Run, 
 	if !ok || r.tenantByID[id] != tenantID {
 		return recon.Run{}, fmt.Errorf("recon run %s: %w", id, shared.ErrNotFound)
 	}
-	return run, nil
+	return cloneReconRun(run), nil
 }
 
 // ListByEngagement returns the caller's tenant's runs for an engagement, newest first.
@@ -76,7 +79,7 @@ func (r *ReconRunRepository) ListByEngagement(ctx context.Context, engagementID 
 	out := []recon.Run{}
 	for id, run := range r.byID {
 		if run.EngagementID == engagementID && r.tenantByID[id] == tenantID {
-			out = append(out, run)
+			out = append(out, cloneReconRun(run))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
@@ -91,7 +94,7 @@ func (r *ReconRunRepository) ListStaleRunning(_ context.Context, olderThan time.
 	out := []ports.StaleReconRun{}
 	for _, run := range r.byID {
 		if run.Status == recon.StatusRunning && run.StartedAt.Before(olderThan) {
-			out = append(out, ports.StaleReconRun{Run: run, TenantID: r.tenantByID[run.ID]})
+			out = append(out, ports.StaleReconRun{Run: cloneReconRun(run), TenantID: r.tenantByID[run.ID]})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Run.StartedAt.Before(out[j].Run.StartedAt) })
@@ -99,4 +102,17 @@ func (r *ReconRunRepository) ListStaleRunning(_ context.Context, olderThan time.
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// cloneReconRun copies the pointer fields so a caller mutating its run cannot change the stored one.
+func cloneReconRun(run recon.Run) recon.Run {
+	if run.ObservedCount != nil {
+		count := *run.ObservedCount
+		run.ObservedCount = &count
+	}
+	if run.FinishedAt != nil {
+		at := *run.FinishedAt
+		run.FinishedAt = &at
+	}
+	return run
 }

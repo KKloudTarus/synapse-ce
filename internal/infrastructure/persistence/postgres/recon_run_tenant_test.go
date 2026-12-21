@@ -164,7 +164,7 @@ func TestReconRunStoreRefusesConcurrentFirstWriteFromAnotherEngagement(t *testin
 		t.Fatal(err)
 	}
 	if _, err := first.Exec(ctx, `INSERT INTO recon_runs (`+reconRunCols+`, tenant_id)
-		VALUES ($1,$2,'subfinder','example.test','running','stage-a','',0,'',$3,NULL,'',$4)`,
+		VALUES ($1,$2,'subfinder','example.test','running','stage-a','',0,'',$3,NULL,'',NULL,$4)`,
 		runID.String(), engA.String(), at, tenant.String()); err != nil {
 		t.Fatal(err)
 	}
