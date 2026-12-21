@@ -1156,7 +1156,8 @@ func TestIngestV2MissingThenDelayedTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.SealedRecords) != 0 || len(chain.kinds()) != 0 {
+	if !reflect.DeepEqual(result.PendingIDs, []shared.ID{items[0].ID}) || len(result.UnresolvedIDs) != 0 ||
+		len(result.SealedRecords)+len(result.Skipped) != 0 || len(chain.kinds()) != 0 {
 		t.Fatalf("missing telemetry must remain unsealed: %+v", result)
 	}
 	if exists, _ := records.HasDetection(tctx(), "eng-1", "d-v2"); exists {
@@ -1190,8 +1191,15 @@ func TestIngestV2ContradictoryTelemetryBreaksProvenance(t *testing.T) {
 	svc, key, priv := newV2Harness(t, records, provenance, telemetry, chain, fixedClock{t: time.Unix(1000, 0)}, &seqIDs{}, 0)
 	batch, items := signedV2Batch(t, priv, key)
 
-	if _, err := svc.IngestV2(tctx(), batch.AgentID, batch, items); err != nil {
-		t.Fatal(err)
+	for attempt := range 2 {
+		result, err := svc.IngestV2(tctx(), batch.AgentID, batch, items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(result.UnresolvedIDs, []shared.ID{items[0].ID}) || len(result.PendingIDs) != 0 ||
+			len(result.SealedRecords)+len(result.Skipped) != 0 {
+			t.Fatalf("attempt %d must report only unresolved attribution: %+v", attempt, result)
+		}
 	}
 	state, found, err := provenance.Current(tctx(), "eng-1", "d-v2")
 	if err != nil || !found || state.Status != detectionprovenance.StatusBroken {

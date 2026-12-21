@@ -28,8 +28,9 @@ func NewScanRunStore(pool *pgxpool.Pool) *ScanRunStore {
 }
 
 var (
-	_ ports.ScanRunStore           = (*ScanRunStore)(nil)
-	_ ports.ScanRunProvenanceStore = (*ScanRunStore)(nil)
+	_ ports.ScanRunStore            = (*ScanRunStore)(nil)
+	_ ports.ScanRunProvenanceStore  = (*ScanRunStore)(nil)
+	_ ports.NativeScanRunSealReader = (*ScanRunStore)(nil)
 )
 
 // Save records a legacy scan run for backwards compatibility.
@@ -190,6 +191,26 @@ func (r *ScanRunStore) SaveScanRun(ctx context.Context, run scanrun.ScanRun) err
 		}
 		return nil
 	})
+}
+
+func (r *ScanRunStore) NativeScanRunSealedAt(ctx context.Context, engagementID shared.ID, runID string) (time.Time, error) {
+	tenantID, ok := shared.TenantFrom(ctx)
+	if !ok || tenantID.IsZero() || engagementID.IsZero() || runID == "" {
+		return time.Time{}, fmt.Errorf("%w: tenant, engagement and run ID are required", shared.ErrValidation)
+	}
+	var sealedAt time.Time
+	err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT sealed_at FROM scan_runs
+			WHERE tenant_id=$1 AND engagement_id=$2 AND id=$3 AND provenance='native' AND sealed_at IS NOT NULL`,
+			tenantID.String(), engagementID.String(), runID).Scan(&sealedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, shared.ErrNotFound
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read native scan run seal: %w", err)
+	}
+	return sealedAt, nil
 }
 
 // GetScanRun retrieves a full scan run aggregate including lanes, versions, and stages.

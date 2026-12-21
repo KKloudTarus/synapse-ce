@@ -4,6 +4,7 @@ import { Button, Card, EmptyState, ErrorState, Field, Input, Select, Spinner, cn
 import { useParallelFetch, usePolling } from '../../hooks'
 import { api, streamReconLogs } from '../../lib/api'
 import type { Engagement, ReconCertificateAssessment, ReconResult, ReconRun, ReconRunResults, ReconTool } from '../../lib/types'
+import { reconOutcome } from '../../lib/reconOutcome'
 import type { Tab } from './tabs'
 
 export function ReconTab({ eng, onGoTab }: { eng: Engagement; onGoTab: (t: Tab) => void }) {
@@ -207,27 +208,36 @@ export function ReconRunsList({ runs, activeId, onSelect }: { runs: ReconRun[]; 
   return (
     <Card title="Runs" bodyClass="p-0">
       <div className="divide-y divide-secondary">
-        {runs.map((r) => (
-          <button
-            key={r.id}
-            onClick={() => onSelect(r.id)}
-            aria-pressed={activeId === r.id}
-            className={cn(
-              'flex w-full flex-col gap-1 px-4 py-3 text-left text-sm transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40',
-              activeId === r.id && 'bg-secondary',
-            )}
-          >
-            <div className="flex w-full items-center gap-3">
-              <ReconStatusPill status={r.status} />
-              <span className="font-mono font-medium text-primary">{r.tool}</span>
-              <span className="truncate font-mono text-tertiary">{r.target}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-xs text-quaternary">
-                {r.status === 'succeeded' ? `${r.resultCount} in-scope` : r.status === 'failed' ? 'failed' : r.stage}
-              </span>
-            </div>
-            {r.containment && <ReconContainmentBadge posture={r.containment} />}
-          </button>
-        ))}
+        {runs.map((r) => {
+          const outcome = reconOutcome(r)
+          return (
+            <button
+              key={r.id}
+              onClick={() => onSelect(r.id)}
+              aria-pressed={activeId === r.id}
+              className={cn(
+                'flex w-full flex-col gap-1 px-4 py-3 text-left text-sm transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40',
+                activeId === r.id && 'bg-secondary',
+              )}
+            >
+              <div className="flex w-full items-center gap-3">
+                <ReconStatusPill status={r.status} />
+                <span className="font-mono font-medium text-primary">{r.tool}</span>
+                <span className="truncate font-mono text-tertiary">{r.target}</span>
+                <span className="ml-auto shrink-0 tabular-nums text-xs text-quaternary">{outcome.label}</span>
+              </div>
+              {outcome.detail && (
+                <span
+                  data-outcome={outcome.kind}
+                  className={cn('truncate text-xs', outcome.kind === 'failed' ? 'text-critical' : outcome.kind === 'unrecorded' ? 'text-medium' : 'text-tertiary')}
+                >
+                  {outcome.detail}
+                </span>
+              )}
+              {r.containment && <ReconContainmentBadge posture={r.containment} />}
+            </button>
+          )
+        })}
       </div>
     </Card>
   )

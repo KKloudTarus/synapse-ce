@@ -98,6 +98,12 @@ dataflow analyzer, and does not reason about framework routing, aliasing, or san
 not claim parity with a dataflow product. Its precision is pinned to a labelled corpus by the
 `TestLabelledCorpusPrecisionAndRecall` gate. Confirmed hits emit `Kind=sast` findings.
 
+Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`
+format strings, weak CryptoKit and CommonCrypto primitives, server trust accepted in an authentication
+challenge, cleartext URLs, credentials in `UserDefaults` or logs, `WKWebView` file access and script
+evaluation, permissive Keychain classes, and `sh -c` commands. Swift lines are read without their
+comments, and a rule that names an API token does not match the token inside a string literal.
+
 The stronger asset is the **reachability engine**: a taint and call-graph analysis over the sandboxed
 `go/ssa` and tree-sitter graphs (`taintcallgraph`, `ssacallgraph`, `jvmreach`, `pyreach`, `srcreach`).
 A finding it proves reachable is worth more than a larger pile of unproven ones, and a

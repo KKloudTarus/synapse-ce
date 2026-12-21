@@ -45,6 +45,37 @@ export interface Capability {
   values: string[]
   /** Not shipped in this build: always disabled, and `switch` is empty. */
   planned: boolean
+  /**
+   * What the server observed, separate from `enabled` (configuration). Absent on a server built
+   * before readiness was reported; callers then fall back to `enabled`.
+   */
+  readiness?: CapabilityReadiness
+  /**
+   * Availability of each kind of work behind the subsystem, from the routes this server registered.
+   * Empty when the server reports none (an older server, or a subsystem without operations).
+   */
+  operations?: CapabilityOperation[]
+}
+
+export type CapabilityOperationKey = 'history' | 'verification' | 'execution'
+export type CapabilityOperationState = 'available' | 'unavailable' | 'unknown'
+
+export interface CapabilityOperation {
+  key: CapabilityOperationKey
+  state: CapabilityOperationState
+  /** Closed-set code from the server; empty when available. */
+  reason: string
+}
+
+/** Wire shape: `readinessView` in internal/adapter/httpapi/capability_handler.go. */
+export interface CapabilityReadiness {
+  state: 'available' | 'unavailable' | 'unknown'
+  source: 'configuration' | 'this_process' | 'none'
+  reason: string
+  /** RFC 3339 time of the observation; empty when there is none. */
+  observedAt: string
+  /** Seconds since `observedAt` when the catalog was read; null when there is no observation. */
+  observedAgeSeconds: number | null
 }
 
 /** Offensive rules of engagement. riskCeiling is '' | 'low' | 'medium' | 'high' | 'prohibited'. */
@@ -909,6 +940,9 @@ export interface ComplianceControl {
 // --- E30: AI judgments (read-side "explain & advise"; the agent proposes, a human ratifies) ---
 
 export type JudgmentState = 'proposed' | 'confirmed' | 'refuted'
+// The state a reader is shown. 'unsupported' marks a stored confirmation whose sealed proof no longer
+// supports it; the stored state stays 'confirmed'.
+export type JudgmentPresentedState = JudgmentState | 'unsupported'
 
 // RiskNarrativeClaim (ungated): explains a finding's computed priority via closed driver
 // tokens (never free prose, R8) – e.g. ["kev", "epss>0.5", "reachable"].
@@ -948,6 +982,10 @@ export interface Judgment {
   subjectKind: string
   subjectId: string
   state: JudgmentState
+  // presentedState is what the UI shows. It falls back to state when the server sends none.
+  presentedState?: JudgmentPresentedState
+  // presentationReason is the closed reason for an 'unsupported' presentation, e.g. proof_inconsistent.
+  presentationReason?: string
   evidenceScore: number // 0..100
   proposedBy: string
   version: number
@@ -1062,6 +1100,15 @@ export interface EngineOutcome {
   reason: string
   required: boolean
   counts: Record<string, number>
+}
+
+/** A Helm chart or Kustomize overlay the scan's renderer did not process, recorded at scan time. */
+export interface IaCUnprocessedInput {
+  path: string
+  kind: 'helm_chart' | 'kustomization' | string
+  reason: string
+  /** Empty for the scanned workspace; `image_filesystem` for an input inside a container image. */
+  scope: string
 }
 
 export interface EngineCoverage {
@@ -1210,6 +1257,9 @@ export interface ScanResult {
   includesPreviousResults?: boolean
   engineOutcomes?: EngineOutcome[]
   engineCoverage?: EngineCoverage
+  iacUnprocessedInputs?: IaCUnprocessedInput[]
+  /** Sealed evidence link of the run that produced this result; an async scan seals under its job ID. */
+  scanId?: string
   languages: DetectedLanguage[]
   components: Component[]
   dependencies: Dependency[]
@@ -1384,11 +1434,16 @@ export interface EvidenceItem {
   storageRef: string // blob sha256 for an artifact; '' for a sealed summary
   createdBy: string
   createdAt: string | null
+  // True for a link that arrived in an imported engagement bundle instead of being sealed here.
+  imported?: boolean
 }
 
 export interface EvidenceLedger {
   items: EvidenceItem[]
+  // True only when the server reported an explicit boolean true.
   intact: boolean
+  // False when the server sent no boolean verdict. intact is then false too.
+  intactReported?: boolean
   head: string
   verified: number
   error?: string
@@ -1471,6 +1526,9 @@ export interface ReconRun {
   stage: string
   error?: string
   resultCount: number
+  // Results the tool reported before the scope filter. Present only on runs that succeeded after
+  // the server started recording it; absent means the outcome was not recorded.
+  observedCount?: number
   containment?: string // confinement posture, e.g. "sandboxed-live · egress-restricted…"
   evidenceId?: string
   startedAt: string | null

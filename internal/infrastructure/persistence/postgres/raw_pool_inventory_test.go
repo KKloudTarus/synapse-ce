@@ -25,6 +25,7 @@ const (
 	rawTenantPrimitive    = "tenant binding primitive: opens the transaction that sets app.current_tenant"
 	rawTenantEnumerate    = "tenant enumeration: SELECT id FROM tenants to fan a sweep out per tenant"
 	rawGlobalCatalog      = "global catalog table without a tenant column (advisories, sources, sync runs, retention)"
+	rawAdvisoryWrite      = "transaction writes the shared advisory catalog and binds sync run provenance to the tenant"
 	rawProcessControl     = "process-level control table or advisory lock (leader, run locks, timestamps)"
 	rawCatalogInspect     = "catalog/role inspection (pg_class, pg_roles, row_security_active, goose version)"
 	rawLegacyGlobal       = "legacy global-chain store that predates tenant RLS on its table"
@@ -42,9 +43,23 @@ const (
 // rawPoolExceptions is the complete reviewed inventory. A new raw-pool statement anywhere in this
 // package fails TestRawPoolInventory until it is reviewed and listed here.
 var rawPoolExceptions = map[string]rawPoolException{
-	"accuracy_store.go:Recent":                                     {1, rawLegacyGlobal},
-	"accuracy_store.go:Save":                                       {1, rawLegacyGlobal},
-	"advisory_bulk_writer.go:NewMaterializingAdvisoryWriter":       {1, rawLegacyGlobal},
+	"accuracy_store.go:Recent":                               {1, rawLegacyGlobal},
+	"accuracy_store.go:Save":                                 {1, rawLegacyGlobal},
+	"advisory_bulk_writer.go:NewMaterializingAdvisoryWriter": {1, rawLegacyGlobal},
+
+	"advisory_materializer.go:AdvisoryRevisionAt":                       {1, rawGlobalCatalog},
+	"advisory_materializer.go:ByCPE":                                    {1, rawGlobalCatalog},
+	"advisory_materializer.go:ByPackage":                                {1, rawGlobalCatalog},
+	"advisory_materializer.go:CountVulnerabilityAdvisoriesChangedSince": {1, rawGlobalCatalog},
+	"advisory_materializer.go:CountVulnerabilityAdvisoryDailyImpact":    {1, rawGlobalCatalog},
+	"advisory_materializer.go:CurrentRevision":                          {2, rawGlobalCatalog},
+	"advisory_materializer.go:GetCanonical":                             {3, rawGlobalCatalog},
+	"advisory_materializer.go:GetCanonicalAtRevision":                   {1, rawGlobalCatalog},
+	"advisory_materializer.go:ListAdvisoryRevisions":                    {1, rawGlobalCatalog},
+	"advisory_materializer.go:Materialize":                              {1, rawAdvisoryWrite},
+	"advisory_materializer.go:currentSourceRecordIDs":                   {1, rawGlobalCatalog},
+	"advisory_materializer.go:materializeSourceSnapshot":                {1, rawAdvisoryWrite},
+
 	"advisory_repo.go:AdvisoryAliasEdges":                          {1, rawGlobalCatalog},
 	"advisory_repo.go:AdvisoryFreshness":                           {1, rawGlobalCatalog},
 	"advisory_repo.go:ByCPE":                                       {1, rawGlobalCatalog},
@@ -82,8 +97,6 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"leader_store.go:LeaseHeld":                                    {1, rawLegacyGlobal},
 	"notification_source.go:Poll":                                  {1, rawTenantEnumerate},
 	"ownership_execution.go:DispatchOwnership":                     {1, rawTenantEnumerate},
-	"recon_run_repo.go:Get":                                        {1, rawLegacyGlobal},
-	"recon_run_repo.go:ListByEngagement":                           {1, rawLegacyGlobal},
 	"runlock.go:TryLock":                                           {1, rawProcessControl},
 	"runlock_lease.go:TryLockLeased":                               {2, rawLegacyGlobal},
 	"runlock_lease.go:renew":                                       {1, rawLegacyGlobal},
@@ -97,7 +110,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"sync_run_store.go:MarkRunning":                                {1, rawLegacyGlobal},
 	"sync_run_store.go:Supersede":                                  {1, rawLegacyGlobal},
 	"sync_run_store.go:WithGlobalRead":                             {1, rawLegacyGlobal},
-	"telemetry_repo.go:Footprint":                                  {2, rawCatalogInspect},
+	"telemetry_batch_retention.go:BatchEventFootprint":             {1, rawCatalogInspect},
+	"telemetry_repo.go:Footprint":                                  {1, rawCatalogInspect},
 	"tenant.go:CheckRLSRuntimeRole":                                {1, rawCatalogInspect},
 	"tenant.go:WithTenant":                                         {1, rawTenantPrimitive},
 	"tenant.go:listTenantIDs":                                      {1, rawTenantEnumerate},
@@ -122,8 +136,7 @@ var rawPoolMethods = map[string]bool{
 }
 
 // observedRawPoolCalls counts, per "file:function", calls of pool methods whose receiver is a value
-// or field named pool. Advisory-materializer calls are grouped per file because that file is one
-// global-catalog writer.
+// or field named pool.
 func observedRawPoolCalls(t *testing.T) map[string]int {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -154,11 +167,7 @@ func observedRawPoolCalls(t *testing.T) map[string]int {
 				if !ok || !rawPoolMethods[sel.Sel.Name] || !isPoolReceiver(sel.X) {
 					return true
 				}
-				key := file + ":" + fn.Name.Name
-				if file == "advisory_materializer.go" {
-					key = file + ":*"
-				}
-				out[key]++
+				out[file+":"+fn.Name.Name]++
 				return true
 			})
 		}
@@ -177,14 +186,10 @@ func isPoolReceiver(x ast.Expr) bool {
 }
 
 func TestRawPoolInventory(t *testing.T) {
-	expected := map[string]rawPoolException{"advisory_materializer.go:*": {18, rawGlobalCatalog}}
-	for k, v := range rawPoolExceptions {
-		expected[k] = v
-	}
 	observed := observedRawPoolCalls(t)
 	var problems []string
 	for key, count := range observed {
-		want, ok := expected[key]
+		want, ok := rawPoolExceptions[key]
 		switch {
 		case !ok:
 			problems = append(problems, fmt.Sprintf("unreviewed raw-pool access %s (%d call(s)); route it through WithTenant or add a reviewed exception", key, count))
@@ -192,7 +197,7 @@ func TestRawPoolInventory(t *testing.T) {
 			problems = append(problems, fmt.Sprintf("raw-pool access %s changed from %d to %d call(s); re-review it", key, want.calls, count))
 		}
 	}
-	for key := range expected {
+	for key := range rawPoolExceptions {
 		if _, ok := observed[key]; !ok {
 			problems = append(problems, fmt.Sprintf("stale raw-pool exception %s; remove it", key))
 		}
@@ -209,6 +214,7 @@ func TestRawPoolInventory(t *testing.T) {
 var securityDefinerExceptions = map[string]string{
 	"fn_sync_scan_run_engagement_tenant":                      "trigger: scan run tenant bridge",
 	"fn_assign_scan_run_tenant":                               "trigger: scan run tenant bridge",
+	"fn_assign_recon_run_tenant":                              "trigger: recon run tenant from the engagement bridge, refuses a conflicting or changed tenant",
 	"synapse_bridge_finding_assignee":                         "trigger: finding assignee canonical user bridge",
 	"synapse_track_assignee_review":                           "trigger: finding assignee review queue",
 	"synapse_lookup_inbound_webhook":                          "callable: inbound webhook exact public-ID routing",

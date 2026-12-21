@@ -24,6 +24,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	"github.com/KKloudTarus/synapse-ce/internal/testutil/pgtestdb"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -149,6 +150,37 @@ func TestScanCompletionSummaryPrintsWarningsInFull(t *testing.T) {
 	}
 }
 
+// A complete static-analysis result that reached its limit carries no source warning, so the summary
+// must still name the reached limit and the zero omissions, labelled complete. An incomplete row is
+// already covered by its warning and gets no note.
+func TestScanCompletionSummaryNotesACompleteResultAtItsLimit(t *testing.T) {
+	outcomes := []scanrun.EngineOutcome{completed("inventory"), completed("sast")}
+	atLimit := scauc.ResultAccounting{Engine: "sast", InputsRetained: 10, InputsEvaluated: 10, ResultsRetained: 500,
+		ResultLimit: 500, ResultLimitReached: true, OmissionsExact: true, Complete: true}
+	res := &scauc.ScanResult{EngineOutcomes: outcomes, EngineCoverage: scanrun.ComputeEngineCoverage(outcomes),
+		ResultAccounting: []scauc.ResultAccounting{atLimit}}
+	var buf bytes.Buffer
+	writeScanCompletionSummary(&buf, res)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	want := "synapse-cli: note: static analysis results complete: 500 retained (limit 500, reached), 0 omitted; " +
+		"rules evaluated 10 of 10 retained file(s), 0 not evaluated, 0 refused a match at a per-file class share (0 stopped early, 0 kept evaluating), 0 not retained"
+	if !contains(lines, want) {
+		t.Fatalf("summary lacks the reached-limit note %q:\n%s", want, strings.Join(lines, "\n"))
+	}
+	if got := incompleteLines(lines); len(got) != 0 {
+		t.Fatalf("a complete result at its limit reported incomplete lines: %q", got)
+	}
+
+	for _, row := range []scauc.ResultAccounting{
+		{Engine: "sast", ResultsRetained: 12, ResultLimit: 500, Complete: true},
+		{Engine: "sast", ResultsRetained: 500, ResultLimit: 500, ResultLimitReached: true},
+	} {
+		if notes := resultLimitNotes(&scauc.ScanResult{ResultAccounting: []scauc.ResultAccounting{row}}); len(notes) != 0 {
+			t.Fatalf("row %+v got notes %q, want none", row, notes)
+		}
+	}
+}
+
 func contains(lines []string, want string) bool {
 	for _, line := range lines {
 		if line == want {
@@ -270,7 +302,7 @@ func jsonScanWithPush(t *testing.T, push func(server string) pushTarget, respond
 	defer srv.Close()
 
 	stdout, stderr, err := captureOutput(t, func() error {
-		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", "", false, false, false, true, true, false, "", false, false, false, false, push(srv.URL))
+		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", "", false, false, false, "", ports.ImagePin{}, true, true, false, "", false, false, false, false, push(srv.URL))
 	})
 	if err != nil {
 		t.Fatalf("run: %v\nstderr:\n%s", err, stderr)
@@ -374,4 +406,156 @@ func keys(m map[string]any) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestWriteIaCUnprocessedInputs(t *testing.T) {
+	overlay := ports.MisconfigUnprocessedInput{Path: "deploy/prd", Kind: ports.MisconfigInputKustomization, Reason: "render failed"}
+	many := make([]ports.MisconfigUnprocessedInput, maxIaCUnprocessedPrinted+3)
+	for i := range many {
+		many[i] = overlay
+	}
+	cases := []struct {
+		name   string
+		inputs []ports.MisconfigUnprocessedInput
+		want   []string
+	}{
+		{name: "nothing unprocessed prints nothing", inputs: nil},
+		{
+			name: "workspace and image inputs",
+			inputs: []ports.MisconfigUnprocessedInput{overlay,
+				{Path: "etc/chart", Kind: ports.MisconfigInputHelmChart, Reason: "helm rendering is not configured", Scope: ports.MisconfigScopeImageFilesystem}},
+			want: []string{
+				"  rendered infrastructure-as-code inputs not processed: 2",
+				"    - deploy/prd [kustomization]: render failed",
+				"    - etc/chart (image filesystem) [helm_chart]: helm rendering is not configured",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writeIaCUnprocessedInputs(&buf, tc.inputs, nil)
+			got := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+			if len(tc.want) == 0 {
+				if buf.Len() != 0 {
+					t.Fatalf("printed %q", buf.String())
+				}
+				return
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+	chart := ports.MisconfigUnprocessedInput{Path: "helm/web", Kind: ports.MisconfigInputHelmChart, Reason: "helm rendering is not configured"}
+	iacOutcome := func(counts map[scanrun.EngineMeasure]int64) []scanrun.EngineOutcome {
+		return []scanrun.EngineOutcome{{Engine: "iac", Execution: scanrun.EngineCompleted, Coverage: scanrun.CoveragePartial, Counts: counts}}
+	}
+	overlays := make([]ports.MisconfigUnprocessedInput, ports.MaxMisconfigUnprocessedInputs)
+	for i := range overlays {
+		overlays[i] = overlay
+	}
+	mixed := make([]ports.MisconfigUnprocessedInput, 0, ports.MaxMisconfigUnprocessedInputs)
+	for range ports.MaxMisconfigUnprocessedInputs - 1 {
+		mixed = append(mixed, chart)
+	}
+	mixed = append(mixed, overlay)
+	charts := make([]ports.MisconfigUnprocessedInput, ports.MaxMisconfigUnprocessedInputs)
+	for i := range charts {
+		charts[i] = chart
+	}
+	lowerBound := "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; at least this many were not processed)"
+	capped := []struct {
+		name     string
+		inputs   []ports.MisconfigUnprocessedInput
+		outcomes []scanrun.EngineOutcome
+		want     string
+	}{
+		{name: "no engine outcomes", inputs: overlays, want: lowerBound},
+		{name: "charts named without a chart counter", inputs: mixed, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 1}), want: lowerBound},
+		{name: "named overlays exceed the counter", inputs: overlays, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 150}), want: lowerBound},
+		{name: "chart counter exceeds the measurement limit", inputs: charts, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 1 << 53}), want: lowerBound},
+		{name: "only a findings count", inputs: overlays, outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: 0}), want: lowerBound},
+		{
+			name:   "two iac outcomes",
+			inputs: overlays,
+			outcomes: append(iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200}),
+				iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200})...),
+			want: lowerBound,
+		},
+		{
+			name:     "unscanned files can include skipped Terraform records",
+			inputs:   overlays,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: 0, scanrun.MeasureFilesUnscanned: 230}),
+			want:     lowerBound,
+		},
+		{
+			name:     "all unscanned files accounted for by named overlays",
+			inputs:   overlays,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 200}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 200 unevaluated input(s))",
+		},
+		{
+			name:     "mixed list with unaccounted files",
+			inputs:   mixed,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 2}),
+			want:     lowerBound,
+		},
+		{
+			name:     "mixed list accounts for every unscanned file",
+			inputs:   mixed,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 1}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s), 1 unevaluated input(s))",
+		},
+		{
+			name:     "unscanned files beyond the cap may be unrelated to overlays",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 30}),
+			want:     lowerBound,
+		},
+		{
+			name:     "charts entirely beyond the cap are still totalled",
+			inputs:   overlays,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 12, scanrun.MeasureFilesUnscanned: 200}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 12 unrendered Helm chart(s), 200 unevaluated input(s))",
+		},
+		{
+			name:     "a zero counter for an unnamed kind adds nothing",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: 0}),
+			want:     "  rendered infrastructure-as-code inputs not processed: 200+ (only the first 200 are named; exact iac totals: 250 unrendered Helm chart(s))",
+		},
+		{
+			name:     "a negative counter for an unnamed kind keeps the lower bound",
+			inputs:   charts,
+			outcomes: iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureUnrenderedCharts: 250, scanrun.MeasureFilesUnscanned: -1}),
+			want:     lowerBound,
+		},
+	}
+	for _, tc := range capped {
+		t.Run("capped list: "+tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writeIaCUnprocessedInputs(&buf, tc.inputs, tc.outcomes)
+			first := strings.SplitN(buf.String(), "\n", 2)[0]
+			if first != tc.want {
+				t.Fatalf("header = %q, want %q", first, tc.want)
+			}
+		})
+	}
+	t.Run("a short list never claims totals", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeIaCUnprocessedInputs(&buf, []ports.MisconfigUnprocessedInput{overlay}, iacOutcome(map[scanrun.EngineMeasure]int64{scanrun.MeasureFilesUnscanned: 5}))
+		first := strings.SplitN(buf.String(), "\n", 2)[0]
+		if first != "  rendered infrastructure-as-code inputs not processed: 1" {
+			t.Fatalf("header = %q", first)
+		}
+	})
+	t.Run("long list is bounded", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeIaCUnprocessedInputs(&buf, many, nil)
+		lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+		if len(lines) != maxIaCUnprocessedPrinted+2 || lines[len(lines)-1] != "    ... 3 more in --json (iac_unprocessed_inputs)" {
+			t.Fatalf("bounded list = %q", lines)
+		}
+	})
 }

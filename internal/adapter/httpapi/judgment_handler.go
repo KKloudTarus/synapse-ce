@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
 	dastverifieruc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastverifier"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/llmverifier"
 )
@@ -34,10 +35,28 @@ func (rt *Router) autoVerifyJudgments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// presentedJudgmentLister is the optional read that re-checks the sealed source behind each
+// confirmed judgment and adds its presented state. *analysis.Service satisfies it.
+type presentedJudgmentLister interface {
+	ListPresented(ctx context.Context, engagementID shared.ID) ([]analysis.JudgmentView, error)
+}
+
 // listJudgments returns the engagement's AI judgments (read; PermView + tenant-gated via
-// withEngTenant). The typed Claim renders as fields – no LLM prose.
+// withEngTenant). The typed Claim renders as fields – no LLM prose. When the service can present
+// judgments, each row also carries presented_state, which is "unsupported" for a stored
+// confirmation whose sealed proof no longer supports it. The stored fields are returned unchanged.
 func (rt *Router) listJudgments(w http.ResponseWriter, r *http.Request) {
-	js, err := rt.judgments.List(r.Context(), shared.ID(r.PathValue("id")))
+	engagementID := shared.ID(r.PathValue("id"))
+	if presenter, ok := rt.judgments.(presentedJudgmentLister); ok {
+		views, err := presenter.ListPresented(r.Context(), engagementID)
+		if err != nil {
+			writeError(w, rt.log, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"judgments": views})
+		return
+	}
+	js, err := rt.judgments.List(r.Context(), engagementID)
 	if err != nil {
 		writeError(w, rt.log, err)
 		return

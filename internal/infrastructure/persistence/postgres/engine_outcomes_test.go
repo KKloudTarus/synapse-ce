@@ -137,7 +137,13 @@ func TestPostgresScanJobStoreRoundTripsEngineOutcomesAcrossReadPaths(t *testing.
 	if err != nil || len(stale) != 1 {
 		t.Fatalf("stale jobs = %+v, %v", stale, err)
 	}
-	assertPostgresEngineJob(t, stale[0].Job, nil)
+	candidate := stale[0]
+	if candidate.TenantID != tenantID || candidate.Job.ID != job.ID || candidate.Job.EngagementID != job.EngagementID ||
+		candidate.Job.Status != ports.ScanRunning || !candidate.Job.StartedAt.Equal(started) {
+		t.Fatalf("unexpected stale candidate: %+v", candidate)
+	}
+	got, err = store.GetJob(ctx, candidate.Job.ID)
+	assertPostgresEngineJob(t, got, err)
 
 	historical := ports.ScanJob{ID: "historic-engine-outcomes-job-" + randHex(t), EngagementID: "historic-engine-outcomes-engagement-" + randHex(t), Target: "repo", Kind: ports.TargetGit, Status: ports.ScanSucceeded, StartedAt: started}
 	if err := store.Save(ctx, historical); err != nil {

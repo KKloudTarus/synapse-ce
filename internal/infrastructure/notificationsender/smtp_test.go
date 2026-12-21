@@ -2,6 +2,7 @@ package notificationsender
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationbrand"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -451,8 +453,74 @@ func TestSMTPMultipartAlternativeUsesSafeHeaders(t *testing.T) {
 		}
 		parts = append(parts, part.Header.Get("Content-Type")+":"+string(body))
 	}
-	if len(parts) != 2 || !strings.Contains(parts[0], "plain <text>") || !strings.Contains(parts[1], "<p>safe &amp; escaped</p>") {
+	if len(parts) != 2 || parts[0] != "text/plain; charset=UTF-8:plain <text>" || parts[1] != "text/html; charset=UTF-8:<p>safe &amp; escaped</p>" {
 		t.Fatalf("multipart parts = %#v", parts)
+	}
+}
+
+func TestSMTPInlineLogoIsRelatedToHTML(t *testing.T) {
+	const html = `<img src="cid:synapse-logo@synapse.invalid" alt="Synapse"><p>Thông báo</p>`
+	raw, err := smtpMessage("sender@example.test", "recipient@example.test", "Rendered", "Thông báo", html, "", "<delivery@synapse.local>", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, params, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/alternative" {
+		t.Fatalf("alternative content type = %q, %v", kind, err)
+	}
+	alternatives := multipart.NewReader(message.Body, params["boundary"])
+	checkText := func(reader *multipart.Reader, contentType, want string) {
+		t.Helper()
+		part, err := reader.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(part)
+		if err != nil || part.Header.Get("Content-Type") != contentType || string(body) != want {
+			t.Fatalf("expected %s with original body, got %v, %v", contentType, part.Header, err)
+		}
+	}
+	checkText(alternatives, "text/plain; charset=UTF-8", "Thông báo")
+	rich, err := alternatives.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, params, err = mime.ParseMediaType(rich.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/related" || params["type"] != "text/html" {
+		t.Fatalf("HTML content type = %q, %v", rich.Header.Get("Content-Type"), err)
+	}
+	related := multipart.NewReader(rich, params["boundary"])
+	checkText(related, "text/html; charset=UTF-8", html)
+	logo, err := related.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logo.Header.Get("Content-ID") != "<"+notificationbrand.LogoCID+">" || logo.Header.Get("Content-Type") != "image/png" ||
+		logo.Header.Get("Content-Disposition") != "inline" || logo.Header.Get("Content-Transfer-Encoding") != "base64" {
+		t.Fatalf("logo headers = %v", logo.Header)
+	}
+	encoded, err := io.ReadAll(logo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range bytes.Split(encoded, []byte("\r\n")) {
+		if len(line) > 76 {
+			t.Fatalf("base64 line exceeds 76 characters: %d", len(line))
+		}
+	}
+	png, err := base64.StdEncoding.DecodeString(string(encoded))
+	if err != nil || len(png) == 0 || !bytes.Equal(png, notificationbrand.LogoPNG()) {
+		t.Fatalf("inline logo differs from embedded PNG, %v", err)
+	}
+	if _, err := related.NextPart(); err != io.EOF {
+		t.Fatalf("unexpected related part, %v", err)
+	}
+	if _, err := alternatives.NextPart(); err != io.EOF {
+		t.Fatalf("unexpected alternative part, %v", err)
 	}
 }
 

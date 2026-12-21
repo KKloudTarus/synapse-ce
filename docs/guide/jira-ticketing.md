@@ -1,41 +1,69 @@
 # Jira ticketing
 
-Jira uses the shared integration registry and credential vault. Cloud connections
-use an email and API token; Data Center connections use a personal access token.
-Data Center destinations require an explicit operator host allowlist. Outbound
-connections enforce the address policy at dial time and refuse redirects.
+Use **Settings → Jira** for Jira Cloud or Data Center. For GitHub Issues,
+GitLab Issues, Azure Boards, ServiceNow and Linear, use
+[Settings → Tickets](ticket-providers.md). A tenant administrator creates the
+connection, supplies credentials and edits mappings. An integration administrator
+can inspect mappings and test or enable an existing connection. Triage permission
+is required to submit or reconcile a ticket. Only a tenant administrator can retry.
+
+## Connect Jira and create a mapping
+
+1. Check that [ticketing is enabled](configuration.md#reading-the-enabled-set-back). Set `SYNAPSE_PUBLIC_BASE_URL` to the trusted HTTPS console for finding links. For durable delivery, check PostgreSQL and the [ticket worker](background-ownership.md).
+2. In **Settings → Jira**, choose **Add Jira**. Select the provider, enter the display name and HTTPS endpoint, then choose **Create connection**. Use **Add credentials** and **Save credentials**. Cloud needs the Atlassian site origin, account email and API token. Data Center needs an explicitly allowlisted Jira host and personal access token.
+3. Run **Test connection**, choose **Refresh test result** and select **Enable** after a successful test. Changing the destination disables the connection and invalidates its credentials. Recheck the destination and credentials before enabling it again.
+4. Choose the **Mapping scope** and its target. Use **Engagement** for a finding under **Findings**, or **Project** for a finding under **Source findings**. A visible Project association on an assessment does not authorize a Project mapping. Code Quality **Issues** has no ticket action.
+5. Select the enabled connection, Jira project and issue type. Review the discovered fields, security level, data class and output locale. A vulnerability ticket without a security level needs an administrator's audited waiver. Choose **Create mapping** or **Save mapping**, then verify the saved destination in that scope.
 
 When Data Center requires a Reporter without a default, discovery resolves the
 authenticated Jira user. That reporter is visible in preview and sealed in the
 submitted payload; mappings cannot assign a different reporter. An unavailable
 identity or any other unsupported required field blocks preview and creation.
 
-Manual HTTPS ticket links do not require a provider and are never fetched. Ticket
-mappings belong to one tenant and one project or engagement. A mapping selects
-discovered Jira project, issue type, fields, priority and issue security level.
-Ticket actions operate on canonical Findings. Project mapping CRUD does not add
-Jira actions to Code Quality Issues; that consumer requires a separate identity
-and adoption contract. An assessment's visible Project association cannot authorize
-a Project mapping.
-Creating a vulnerability ticket without a security level requires an administrator's
-audited waiver. Changing the destination invalidates credentials and disables the
-integration; submitted commands cannot silently move to a different Jira site.
+## Review a finding and handle an unknown result
 
-Preview filters the finding using the effective data class, redacts sensitive text,
-and renders built-in English or Vietnamese templates or mapping-specific templates.
-It requires `SYNAPSE_PUBLIC_BASE_URL` to identify the trusted HTTPS console for
-finding deep links. Manual ticket links do not require this setting.
-Submission checks the preview digest and persists the final provider payload before
-any outbound create. The correlation label is generated from the durable intent ID.
-The worker uses that snapshot, not a later version of the finding or mapping.
+Return to the finding's **Tickets** panel. [Preview and submit](ticket-providers.md#preview-and-submit-a-ticket)
+with the correct mapping. Check the Jira site, project, issue type, security level
+and redacted summary and description. The preview uses the effective data class
+and the selected English, Vietnamese or custom template. A manual HTTPS link
+needs neither a mapping nor a console base URL.
 
-The durable intent is the work source. A compare-and-swap lease permits one local
-claim. The outbound request deadline is shorter than the lease. A valid provider
-acknowledgment creates the link and completes the intent atomically. A timeout,
-ambiguous response, crash or expired lease becomes `uncertain`; it never authorizes
-another automatic POST. Breakers and rate-limit eligibility survive process restart.
-Definite 400/401/403/404 failures open the destination tuple until an audited
-administrator recovery. A 429 cooldown cannot be reset before `Retry-After` expires.
+Check `ticketing` in `GET /api/v1/capabilities` before relying on the runner. With PostgreSQL,
+`synapse-worker` processes durable intents. Without a worker observation, enabled ticketing
+reports `unknown` with source `none` and omits the observation time and age. Disabled ticketing
+reports `unavailable` with source `configuration`. In development with in-memory storage, the
+API can start an inline ticket runner and report `available` with source `this_process`,
+`observed_at` and `observed_age_seconds`. The observation covers the runner. Check the intent
+for the result of a particular Jira request.
+
+With ticketing enabled, a human with triage permission can submit a reviewed preview even
+when worker readiness is `unknown`. A `202` response to `POST /api/v1/engagements/{id}/findings/{fid}/ticket-submit`
+confirms that the API accepted the intent. It can remain `pending` until a worker claims it.
+Read `GET /api/v1/engagements/{id}/findings/{fid}/tickets` to follow the returned intent ID
+and check the resulting link. Existing links and intent history remain readable with view
+permission while worker readiness is unknown. Avoid submitting a second request to check progress.
+
+If a request times out, select **Reconcile** before considering **Retry…**.
+Jira search can lag, so an empty result does not prove the issue is missing.
+[Resolve an uncertain ticket](ticket-providers.md#resolve-an-uncertain-ticket)
+describes the duplicate risk and the administrator acknowledgement. The
+[ticketing foundation](ticketing-foundation.md) explains how the worker
+preserves the approved payload and correlation label.
+
+Bulk submission returns one result per finding. A policy or permission refusal
+uses `error_code: permission_denied`, rather than `unavailable`. Other stable
+per-item codes are `validation`, `not_found`, `conflict` and `unavailable`; raw
+provider and policy error text is not returned. HTTP 202 means the batch was
+processed, not that every item was accepted. Repair the refused condition and
+prepare a fresh preview before resubmitting; route-level permission denial remains
+HTTP 403.
+
+## Recover a blocked destination
+
+For creates, definite 400/401/403/404 failures block the destination until an
+audited administrator recovery. A 429 cooldown cannot be reset before
+`Retry-After` expires. Check [refused status updates](#refused-status-updates-and-historical-catch-up)
+separately.
 
 To identify the blocked destination, use the failed intent's immutable snapshot.
 The current mapping may already point somewhere else. An authorized operator can
@@ -79,22 +107,7 @@ audit entry and returns 204; it does not retry a command. A valid tuple that has
 been recorded returns 404 without a reset audit entry. Each successful explicit
 reset is audited, including repeated requests; an active dispatch lease is kept.
 
-Bulk submission returns one result per finding. A policy or permission refusal
-uses `error_code: permission_denied`, rather than `unavailable`. Other stable
-per-item codes are `validation`, `not_found`, `conflict` and `unavailable`; raw
-provider and policy error text is not returned. HTTP 202 means the batch was
-processed, not that every item was accepted. Repair the refused condition and
-prepare a fresh preview before resubmitting; route-level permission denial remains
-HTTP 403.
-
-Reconciliation searches the original destination for the exact correlation label.
-One verified match completes the intent; multiple matches require human review.
-Zero matches remain uncertain because Jira search is eventually consistent. An
-explicit human retry must acknowledge that the original request may still complete
-and create a duplicate. Search errors and incomplete pages never count as absence.
-After changing a mapping, policy or credentials, prepare and approve a new preview
-before submitting a replacement command. Retained commands preserve the originally
-approved authority revisions and payload.
+## Deploy and monitor Jira delivery
 
 Use a maintenance window for the source-job migration and drain requests and all
 database clients, including API, worker, MCP, and scanner processes, before running
@@ -241,7 +254,7 @@ Cloud requires its delivery identifier. For Data Center deliveries without that
 header, the authenticated body digest is the receipt identity; malformed supplied
 headers are rejected.
 
-The WS10 hook route requires a query-free request. Native Jira Cloud deliveries
+The Jira hook route requires a query-free request. Native Jira Cloud deliveries
 can append the informational `triggeredByUser` query parameter. When using an
 ingress proxy, match only the configured opaque hook path and forward that path
 without its query; preserve the body, signature and delivery identifier unchanged.

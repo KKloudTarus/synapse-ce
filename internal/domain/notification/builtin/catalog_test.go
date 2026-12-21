@@ -43,6 +43,50 @@ func TestCatalogVersionsChangedScanPagerAssetsIndependently(t *testing.T) {
 	}
 }
 
+func TestEngagementCreatedOmitsOnlyMissingDates(t *testing.T) {
+	catalog := New()
+	spec, _ := notification.LookupEvent(notification.EventEngagementCreated)
+	schema, err := msgtemplate.NewSchema(msgtemplate.SchemaSpec{Vars: eventVariables(spec)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, locale := range []tenancy.Locale{tenancy.LocaleEnglish, tenancy.LocaleVietnamese} {
+		status, from, to := "Status: draft", "\nAuthorized from: ", "\nAuthorized to: "
+		if locale == tenancy.LocaleVietnamese {
+			status, from, to = "Trạng thái: draft", "\nĐược phép từ: ", "\nĐến: "
+		}
+		for _, family := range []notification.TemplateFamily{notification.FamilyChat, notification.FamilyEmail, notification.FamilyPager, notification.FamilyWebhook} {
+			asset, ok := catalog.Builtin(notification.EventEngagementCreated, family, locale)
+			if family != notification.FamilyEmail && family != notification.FamilyChat {
+				if !ok || !strings.HasSuffix(asset.Ref, "@v1") {
+					t.Errorf("unexpected %s/%s ref %q", family, locale, asset.Ref)
+				}
+				continue
+			}
+			if !ok || !strings.HasSuffix(asset.Ref, "@v2") {
+				t.Fatalf("unexpected %s/%s ref %q", family, locale, asset.Ref)
+			}
+			body, err := msgtemplate.Compile("engagement-created", asset.Fields["body"], schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct{ start, end, want string }{
+				{"", "", status},
+				{"2026-10-01", "", status + from + msgtemplate.EscapeMarkdown("2026-10-01")},
+				{"", "2026-10-02", status + to + msgtemplate.EscapeMarkdown("2026-10-02")},
+				{"2026-10-01", "2026-10-02", status + from + msgtemplate.EscapeMarkdown("2026-10-01") + to + msgtemplate.EscapeMarkdown("2026-10-02")},
+			} {
+				out, err := body.Render(msgtemplate.Data{Vars: map[string]string{
+					"status": "draft", "authorized_from": tc.start, "authorized_to": tc.end,
+				}}, msgtemplate.MaxOutputRunes)
+				if err != nil || out.Text != tc.want {
+					t.Errorf("%s: got %q, want %q, err=%v", asset.Ref, out.Text, tc.want, err)
+				}
+			}
+		}
+	}
+}
+
 func TestReportGeneratedBuiltinsOmitAbsentFactsAndKeepKnownValues(t *testing.T) {
 	testCases := []struct {
 		name         string

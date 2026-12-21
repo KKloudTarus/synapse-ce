@@ -33,13 +33,25 @@ func ParseCSAF(data []byte) ([]advisory.Advisory, error) {
 	return parseCSAF(data, false)
 }
 
+// ParseCSAFWithCoverage is ParseCSAF plus an account of the Red Hat package bindings the document names but
+// the parser could not associate (an unsupported platform stream, a stream without one minor release, a
+// modular package, a release that contradicts its platform). The advisories are identical to ParseCSAF's.
+func ParseCSAFWithCoverage(data []byte) ([]advisory.Advisory, CSAFCoverage, error) {
+	return parseCSAFDocument(data, false)
+}
+
 // parseCSAF keeps unbounded Red Hat RPM product status scoped to a complete source snapshot. A streaming
 // document is not evidence that a later document will not close that range, so it must not emit one.
 func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error) {
+	advisories, _, err := parseCSAFDocument(data, allowUnboundedRPM)
+	return advisories, err
+}
+
+func parseCSAFDocument(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, CSAFCoverage, error) {
 	if len(data) > maxAdvisoryBytes {
 		// Self-protect even when called directly: the exported parser invites callers that bypass the feed's
 		// per-file cap (limits.go), so a single CSAF document must fit the same byte budget here too.
-		return nil, fmt.Errorf("%w: CSAF document exceeds %d bytes", shared.ErrValidation, maxAdvisoryBytes)
+		return nil, CSAFCoverage{}, fmt.Errorf("%w: CSAF document exceeds %d bytes", shared.ErrValidation, maxAdvisoryBytes)
 	}
 	// Decode-time recursion over the self-referential branches tree is bounded by encoding/json's internal
 	// nesting limit (Go >=1.19 returns an error rather than overflowing the stack); maxBranchDepth below
@@ -47,12 +59,13 @@ func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error)
 	// decode-depth bound, or this fail-closed property is lost.
 	var doc csafDoc
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("parse CSAF advisory: %w", err)
+		return nil, CSAFCoverage{}, fmt.Errorf("parse CSAF advisory: %w", err)
 	}
 	cpeByProduct := doc.ProductTree.cpeByProductID()
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
 	rels := doc.ProductTree.relationshipsByProductID()
+	coverage := csafRPMCoverage(cpeByProduct, purlByProduct, nameByProduct, rels)
 	out := make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
 	for _, v := range doc.Vulnerabilities {
 		id := strings.TrimSpace(v.CVE)
@@ -68,7 +81,7 @@ func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error)
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
 		out = append(out, adv)
 	}
-	return out, nil
+	return out, coverage, nil
 }
 
 var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
@@ -597,19 +610,47 @@ type rpmProductBinding struct {
 }
 
 func resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]string, rels map[string]csafRel, productID string) (rpmProductBinding, bool) {
+	binding, _ := classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, productID)
+	return binding, binding.kind != 0
+}
+
+// classifyRPMProduct resolves a composite product_id like resolveRPMProduct and also explains a binding it
+// cannot use: a zero-kind binding was not associated at all, and a rpmProductUnsupportedVersion binding names
+// a package whose EVR cannot bound a range. The reason is empty when the binding is usable, or when it is not
+// a coverage gap (a source product, or a platform that is not Red Hat Enterprise Linux).
+func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]string, rels map[string]csafRel, productID string) (rpmProductBinding, string) {
 	rel, found := rels[productID]
 	if !found {
-		return rpmProductBinding{}, false // only relationship-bound composites carry both package and platform
+		return rpmProductBinding{}, "" // only relationship-bound composites carry both package and platform
 	}
-	major, ok := rhelMajorFromCPE(cpeByProduct[rel.platformRef])
-	if !ok {
-		return rpmProductBinding{}, false
+	platformCPE := cpeByProduct[rel.platformRef]
+	platformName := nameByProduct[rel.platformRef]
+	var ecosystem, major string
+	var soundOpenScope bool
+	if mainMajor, ok := rhelMajorFromCPE(platformCPE); ok {
+		major = mainMajor
+		ecosystem, soundOpenScope = rhelPlatformEcosystem(major, rel.platformRef, platformName)
+	} else if streamMajor, cpeMinor, _, ok := rhelStreamFromCPE(platformCPE); ok {
+		// A release stream (EUS, AUS, TUS, E4S) is keyed to its exact minor only, never to the major.
+		streamEcosystem, resolved := rhelStreamEcosystem(streamMajor, cpeMinor, rel.platformRef, platformName)
+		if !resolved {
+			return rpmProductBinding{}, CSAFReasonStreamMinor
+		}
+		major, ecosystem, soundOpenScope = streamMajor, streamEcosystem, true
+	} else {
+		if rhelUnsupportedPlatformCPE(platformCPE) {
+			return rpmProductBinding{}, CSAFReasonUnsupportedPlatform
+		}
+		return rpmProductBinding{}, ""
 	}
 	name, evr, kind, ok := redHatRPMPurl(rel.pkgRef, purlByProduct[rel.pkgRef])
 	if !ok {
-		return rpmProductBinding{}, false
+		if strings.Contains(rel.pkgRef, "::") {
+			return rpmProductBinding{}, CSAFReasonModularPackage
+		}
+		return rpmProductBinding{}, ""
 	}
-	ecosystem, soundOpenScope := rhelPlatformEcosystem(major, rel.platformRef, nameByProduct[rel.platformRef])
+	reason := ""
 	if kind == rpmProductOpen && !soundOpenScope {
 		// An unbounded range cannot be reduced to the RHEL major when the platform product is neither an exact
 		// minor release nor an explicit major-wide product.
@@ -627,8 +668,12 @@ func resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]str
 		// platform named by the relationship. Preserve the package identity so a fixed status can suppress a
 		// competing open range, but never use this EVR as a boundary.
 		kind = rpmProductUnsupportedVersion
+		reason = CSAFReasonReleaseMismatch
+		if isModularEVR(evr) {
+			reason = CSAFReasonModularPackage
+		}
 	}
-	return rpmProductBinding{ecosystem: ecosystem, pkg: name, evr: evr, kind: kind}, true
+	return rpmProductBinding{ecosystem: ecosystem, pkg: name, evr: evr, kind: kind}, reason
 }
 
 func redHatRPMPurl(productID, purl string) (name, evr string, kind rpmProductKind, ok bool) {

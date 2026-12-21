@@ -49,6 +49,11 @@ type Run struct {
 	EvidenceID   shared.ID  `json:"evidenceId,omitempty"`
 	StartedAt    time.Time  `json:"startedAt"`
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+
+	// ObservedCount is how many results the tool reported before the scope filter. It is set only
+	// when a run succeeds, so nil means the outcome was not recorded (a failed run, or a run stored
+	// before this field existed). ObservedCount - ResultCount results were dropped as out of scope.
+	ObservedCount *int `json:"observedCount,omitempty"`
 }
 
 // ResultKind classifies a discovered asset.
@@ -74,4 +79,17 @@ type Result struct {
 	// Certificate is the certificate trust the record supports, judged independently of HTTPStatus.
 	// Nil for results that are not HTTP observations.
 	Certificate *CertificateAssessment `json:"certificate,omitempty"`
+}
+
+// ValidOutcomeCounts reports whether the stored counts are consistent: an observed count is
+// recorded only on a succeeded run, is never negative, and is never below the in-scope count.
+// A nil observed count is always valid, because older runs and failed runs carry none.
+func (r Run) ValidOutcomeCounts() bool {
+	if r.ResultCount < 0 {
+		return false
+	}
+	if r.ObservedCount == nil {
+		return true
+	}
+	return r.Status == StatusSucceeded && *r.ObservedCount >= r.ResultCount
 }

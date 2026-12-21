@@ -1,6 +1,10 @@
 package ports
 
-import "time"
+import (
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
+)
 
 // Active DAST ceilings. A scan configuration may lower each one and may never raise it.
 const (
@@ -33,12 +37,15 @@ type DASTActivePlan struct {
 
 // DASTActiveOutcome is the helper's report of the active phase.
 type DASTActiveOutcome struct {
-	Requests        int               `json:"requests"`
-	InsertionPoints int               `json:"insertion_points"`
-	Skipped         int               `json:"skipped"`
-	Incomplete      bool              `json:"incomplete"`
-	Reason          string            `json:"reason,omitempty"`
-	Proofs          []DASTActiveProof `json:"proofs"`
+	Requests        int    `json:"requests"`
+	InsertionPoints int    `json:"insertion_points"`
+	Skipped         int    `json:"skipped"`
+	Incomplete      bool   `json:"incomplete"`
+	Reason          string `json:"reason,omitempty"`
+	// Accounting splits Requests into shared preparation and check work, and classifies every
+	// insertion point. Helpers older than this field leave it nil.
+	Accounting *dastcheck.ActiveAccounting `json:"accounting,omitempty"`
+	Proofs     []DASTActiveProof           `json:"proofs"`
 }
 
 // DASTActiveExchange is one bounded, redacted request and response pair inside a proof.

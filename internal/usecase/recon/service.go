@@ -349,17 +349,24 @@ func (s *Service) SweepStaleRuns(ctx context.Context, staleFor time.Duration) (i
 		}
 		reclaimed, candidateErr := func() (bool, error) {
 			defer release()
-			// Re-read under the lock: a final delivery may have just finished it.
-			if fresh, gerr := s.runs.Get(ctx, run.ID); gerr == nil && fresh.Status.Terminal() {
-				return false, nil
-			}
 			if stale.TenantID.IsZero() {
 				return false, fmt.Errorf("stranded run %s has no authoritative tenant", run.ID)
 			}
 			// The maintenance loop has no request tenant. ListStaleRunning obtained the
-			// tenant from the owning engagement; verify that binding before its terminal
-			// write so the run cannot move across tenants.
+			// tenant from the owning engagement; every read and write of this run is bound
+			// to it, and the binding is verified before the terminal write so the run
+			// cannot move across tenants.
 			runCtx := shared.WithTenant(ctx, stale.TenantID)
+			// Re-read under the lock: a final delivery may have just finished it. A failed
+			// read leaves the current state unconfirmed, so the stale snapshot must not be
+			// finalized and the candidate must not be counted reclaimed.
+			fresh, gerr := s.runs.Get(runCtx, run.ID)
+			if gerr != nil {
+				return false, fmt.Errorf("re-read stranded run %s: %w", run.ID, gerr)
+			}
+			if fresh.Status.Terminal() {
+				return false, nil
+			}
 			eng, gerr := s.engagements.GetByID(runCtx, run.EngagementID)
 			if gerr != nil {
 				return false, fmt.Errorf("load engagement for stranded run %s: %w", run.ID, gerr)
@@ -699,12 +706,14 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	}
 
 	run.ResultCount = inScope
+	observed := len(results)
+	run.ObservedCount = &observed
 	run.Status = recon.StatusSucceeded
 	run.Stage = "done"
 	fin := s.clock.Now()
 	run.FinishedAt = &fin
 	_ = s.saveRun(ctx, &run)
-	s.logs.Publish(rid, fmt.Sprintf("done – %d in-scope result(s)", inScope))
+	s.logs.Publish(rid, fmt.Sprintf("done – %d in-scope result(s) of %d reported", inScope, observed))
 }
 
 // finishFailed marks a run failed, persists it, and reports the error on the log

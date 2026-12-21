@@ -548,8 +548,120 @@ func TestSweepStaleRunsBindsAuthoritativeEngagementTenant(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("expected owned stale run reclaimed, got %d", n)
 	}
-	if got, _ := h.runs.Get(context.Background(), stale.ID); got.Status != recon.StatusFailed {
+	if got, _ := h.runs.Get(shared.WithTenant(context.Background(), ownerTenant), stale.ID); got.Status != recon.StatusFailed {
 		t.Fatalf("stale run must be persisted failed under its owner's tenant, got %q", got.Status)
+	}
+}
+
+// tenantBoundReconGets refuses a Get outside the expected tenant, as the PostgreSQL store refuses
+// an unbound or foreign read.
+type tenantBoundReconGets struct {
+	staleReconRuns
+	tenant shared.ID
+}
+
+func (r tenantBoundReconGets) Get(ctx context.Context, id shared.ID) (recon.Run, error) {
+	if tenantID, ok := shared.TenantFrom(ctx); !ok || tenantID != r.tenant {
+		return recon.Run{}, fmt.Errorf("recon run %s: %w", id, shared.ErrNotFound)
+	}
+	return r.staleReconRuns.Get(ctx, id)
+}
+
+// TestSweepStaleRunsRereadsUnderTheRunTenant: the sweep re-reads a candidate under its
+// owner's tenant before finalizing. The store answers only the owning tenant, so a re-read in the
+// tenantless maintenance context would miss that a final delivery already finished the run and
+// would count it reclaimed.
+func TestSweepStaleRunsRereadsUnderTheRunTenant(t *testing.T) {
+	h := newHarness(t, fakeRunner{}, subfinderTool(), false)
+	h.svc.SetRunLock(memory.NewRunLock())
+	const ownerTenant shared.ID = "tenant-owner"
+	if err := h.eng.Create(context.Background(), &engagement.Engagement{ID: "e1", TenantID: ownerTenant, Name: "owner", Status: engagement.StatusActive}); err != nil {
+		t.Fatalf("seed engagement: %v", err)
+	}
+	ownerCtx := shared.WithTenant(context.Background(), ownerTenant)
+	snapshot := recon.Run{ID: "run-done", EngagementID: "e1", Status: recon.StatusRunning, StartedAt: time.Date(2026, 6, 21, 11, 0, 0, 0, time.UTC)}
+	finished := snapshot
+	finished.Status = recon.StatusSucceeded
+	if err := h.runs.Save(ownerCtx, finished); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.runs = tenantBoundReconGets{
+		staleReconRuns: staleReconRuns{ReconRunStore: h.runs, stale: []ports.StaleReconRun{{Run: snapshot, TenantID: ownerTenant}}},
+		tenant:         ownerTenant,
+	}
+
+	n, err := h.svc.SweepStaleRuns(context.Background(), 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepStaleRuns: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("a run already finished must not be counted reclaimed, got %d", n)
+	}
+	if got, _ := h.runs.Get(ownerCtx, snapshot.ID); got.Status != recon.StatusSucceeded {
+		t.Fatalf("finished run status = %q, want succeeded", got.Status)
+	}
+}
+
+// unreadableReconGets fails every Get with a transient error and counts the writes made
+// through it, so a sweep that acts on its stale snapshot is visible.
+type unreadableReconGets struct {
+	staleReconRuns
+	readErr error
+	saves   *int
+}
+
+func (r unreadableReconGets) Get(context.Context, shared.ID) (recon.Run, error) {
+	return recon.Run{}, r.readErr
+}
+
+func (r unreadableReconGets) Save(ctx context.Context, run recon.Run) error {
+	*r.saves++
+	return r.staleReconRuns.Save(ctx, run)
+}
+
+// TestSweepStaleRunsKeepsAnUnconfirmedRunUntouched: when the re-read under the run tenant
+// fails, the sweep cannot tell whether a final delivery already finished the run. It must
+// return the read error, write nothing, and count nothing reclaimed.
+func TestSweepStaleRunsKeepsAnUnconfirmedRunUntouched(t *testing.T) {
+	h := newHarness(t, fakeRunner{}, subfinderTool(), false)
+	lock := memory.NewRunLock()
+	h.svc.SetRunLock(lock)
+	const ownerTenant shared.ID = "tenant-owner"
+	if err := h.eng.Create(context.Background(), &engagement.Engagement{ID: "e1", TenantID: ownerTenant, Name: "owner", Status: engagement.StatusActive}); err != nil {
+		t.Fatalf("seed engagement: %v", err)
+	}
+	ownerCtx := shared.WithTenant(context.Background(), ownerTenant)
+	snapshot := recon.Run{ID: "run-unconfirmed", EngagementID: "e1", Status: recon.StatusRunning, StartedAt: time.Date(2026, 6, 21, 11, 0, 0, 0, time.UTC)}
+	finished := snapshot
+	finished.Status = recon.StatusSucceeded
+	if err := h.runs.Save(ownerCtx, finished); err != nil {
+		t.Fatal(err)
+	}
+	readErr := errors.New("connection reset")
+	saves := 0
+	h.svc.runs = unreadableReconGets{
+		staleReconRuns: staleReconRuns{ReconRunStore: h.runs, stale: []ports.StaleReconRun{{Run: snapshot, TenantID: ownerTenant}}},
+		readErr:        readErr,
+		saves:          &saves,
+	}
+
+	n, err := h.svc.SweepStaleRuns(context.Background(), 5*time.Minute)
+	if !errors.Is(err, readErr) {
+		t.Fatalf("SweepStaleRuns error = %v, want the read error", err)
+	}
+	if n != 0 {
+		t.Fatalf("an unconfirmed run must not be counted reclaimed, got %d", n)
+	}
+	if saves != 0 {
+		t.Fatalf("an unconfirmed run must not be written, got %d writes", saves)
+	}
+	if got, _ := h.runs.Get(ownerCtx, snapshot.ID); got.Status != recon.StatusSucceeded {
+		t.Fatalf("finished run status = %q, want succeeded", got.Status)
+	}
+	if release, ok, err := lock.TryLock(context.Background(), snapshot.ID.String()); err != nil || !ok {
+		t.Fatalf("sweep must release the run lock after a failed re-read: ok=%v err=%v", ok, err)
+	} else {
+		release()
 	}
 }
 

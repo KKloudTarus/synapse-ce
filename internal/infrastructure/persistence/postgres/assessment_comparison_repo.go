@@ -92,6 +92,21 @@ func (repository *AssessmentComparisonRepository) GetMetadata(ctx context.Contex
 	return comparison, err
 }
 
+func (repository *AssessmentComparisonRepository) HasLifecycleComparison(ctx context.Context, tenantID, cycleID, baselineID, currentID shared.ID, fingerprintVersion, riskModelVersion int) (bool, error) {
+	tenantID = shared.TenantOrDefault(tenantID)
+	var found bool
+	err := WithTenant(ctx, repository.pool, tenantID.String(), func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assessment_comparisons
+			WHERE tenant_id=$1 AND cycle_id=$2 AND baseline_snapshot_id=$3 AND current_snapshot_id=$4
+			AND mode='lifecycle' AND fingerprint_version=$5 AND risk_model_version=$6)`,
+			tenantID.String(), cycleID.String(), baselineID.String(), currentID.String(), fingerprintVersion, riskModelVersion).Scan(&found); err != nil {
+			return fmt.Errorf("check lifecycle comparison: %w", err)
+		}
+		return nil
+	})
+	return found, err
+}
+
 func (repository *AssessmentComparisonRepository) GetByInputHash(ctx context.Context, tenantID shared.ID, inputHash string) (assessmentcomparison.Comparison, error) {
 	tenantID = shared.TenantOrDefault(tenantID)
 	var comparison assessmentcomparison.Comparison

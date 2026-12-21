@@ -29,5 +29,6 @@ RULES = [
       rationale="All Python 3 str literals are unicode, so the u prefix is redundant.",
       remediation="Remove the u prefix.",
       source="https://peps.python.org/pep-0008/",
-      re=r'''\bu["']''', nc='label = u"text"', c='label = "text"'),
+      re=r'''\bu["']''', nc='label = u"text"', c='label = "text"',
+      skip='skipUnlessStringPrefix("uU")'),
 ]

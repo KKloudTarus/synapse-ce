@@ -206,8 +206,10 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 		}
 		// Chain-of-custody: a tampered evidence ledger blocks the report regardless of
 		// whether a scan ran – recon-only/manual engagements seal evidence too, and the
-		// insight provider fails closed if it cannot verify the chain.
-		if insight.EvidenceCount > 0 && !insight.EvidenceIntact {
+		// insight provider fails closed if it cannot verify the chain. The verdict is
+		// authoritative at every record count: a failed or missing verification with zero
+		// stored records blocks too, so a fully truncated ledger cannot publish as empty.
+		if insight.EvidenceBlocksPublication() {
 			return loaded{}, fmt.Errorf("%w: evidence chain verification failed – report blocked", shared.ErrValidation)
 		}
 	}
@@ -909,7 +911,7 @@ func scanSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
 }
 
 func evidenceSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
-	if insight.EvidenceCount == 0 {
+	if insight.EvidenceCount == 0 && insight.EvidenceIntact {
 		return ports.ReportSection{}, false
 	}
 	sec := ports.ReportSection{Heading: "Evidence & Chain of Custody"}
@@ -924,6 +926,10 @@ func evidenceSection(insight ports.ReportInsight) (ports.ReportSection, bool) {
 	if insight.EvidenceAttested {
 		sec.Paragraphs = append(sec.Paragraphs,
 			"Origin: the chain head is signed (ed25519) by key "+insight.EvidenceKeyID+", proving this evidence originated from this instance – not only that it is internally consistent.")
+	}
+	if lines, rows := narrative.DASTPhases(insight); len(rows) > 0 {
+		sec.Paragraphs = append(sec.Paragraphs, lines...)
+		sec.Table = &ports.ReportTable{Headers: narrative.DASTPhaseHeaders, Rows: rows}
 	}
 	return sec, true
 }

@@ -13,12 +13,121 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentcomparison"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentcycle"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentsnapshot"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/findinglineage"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
+
+type countedComparisonSnapshots struct {
+	ports.AssessmentSnapshotRepository
+	gets int
+}
+
+func (store *countedComparisonSnapshots) Get(ctx context.Context, tenantID, snapshotID shared.ID) (*assessmentsnapshot.Snapshot, error) {
+	store.gets++
+	return store.AssessmentSnapshotRepository.Get(ctx, tenantID, snapshotID)
+}
+
+func TestAutomaticComparisonReusesHistoryForRetestVerification(t *testing.T) {
+	h := newComparisonHarness(t)
+	ctx := shared.WithTenant(context.Background(), h.tenantID)
+	store := &countedComparisonSnapshots{AssessmentSnapshotRepository: h.snapshots}
+	h.service.snapshots = store
+	retests := memory.NewRetestRepository()
+	current := h.snapshotsByNumber[3]
+	// Snapshot order takes precedence over decision time. Ignore a decision predating its capture.
+	for _, decision := range []struct {
+		id, source shared.ID
+		at         time.Time
+	}{
+		{"history", "source-observation-reopened-first", current.CreatedAt.Add(time.Hour)},
+		{"current", "source-reopened-current", current.CreatedAt},
+		{"premature", "source-observation-new-current", current.CreatedAt.Add(-time.Second)},
+	} {
+		value, err := finding.NewRetest(decision.id, h.assessmentID, decision.source, finding.RetestRemediated, "", "tester", decision.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := retests.Add(ctx, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader, err := NewRetestVerificationReader(h.lineage, store, retests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.verification = reader
+	in := QueueInput{
+		TenantID: h.tenantID, BaselineSnapshotID: h.snapshotsByNumber[2].ID, CurrentSnapshotID: current.ID,
+		Mode: assessmentcomparison.ModeLifecycle, FingerprintVersion: 1, RiskModelVersion: 1, Actor: "operator",
+	}
+	for range 2 {
+		if err := h.service.QueueLifecycleOnce(ctx, h.cycleID, in); err != nil {
+			t.Fatal(err)
+		}
+		if store.gets != 2 {
+			t.Fatalf("snapshot reads including replay = %d, want only the two pair endpoints", store.gets)
+		}
+	}
+	// The public ID-based path must reproduce the exact input, including the winning retest.
+	queued, created, _, err := h.service.Queue(ctx, in)
+	if err != nil || created || store.gets != 7 {
+		t.Fatalf("manual replay created=%v reads=%d err=%v", created, store.gets, err)
+	}
+	if payload := string(queued.InputPayload); !strings.Contains(payload, `"verification_decision_ids":["current"]`) {
+		t.Fatalf("unexpected effective retests in %s", payload)
+	}
+}
+
+func TestAutomaticComparisonRespectsIndependentVerificationStore(t *testing.T) {
+	h := newComparisonHarness(t)
+	reader, err := NewRetestVerificationReader(h.lineage, memory.NewAssessmentSnapshotRepository(), memory.NewRetestRepository())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.verification = reader
+	err = h.service.QueueLifecycleOnce(context.Background(), h.cycleID, QueueInput{
+		TenantID: h.tenantID, BaselineSnapshotID: h.snapshotsByNumber[2].ID, CurrentSnapshotID: h.snapshotsByNumber[3].ID,
+		Mode: assessmentcomparison.ModeLifecycle, FingerprintVersion: 1, RiskModelVersion: 1, Actor: "operator",
+	})
+	if !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("missing verification snapshot: %v", err)
+	}
+}
+
+func TestRetestVerificationRejectsMismatchedHistory(t *testing.T) {
+	h := newComparisonHarness(t)
+	reader, err := NewRetestVerificationReader(h.lineage, h.snapshots, memory.NewRetestRepository())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := h.snapshotsByNumber[1]
+	foreign, unrelated := *first, *first
+	foreign.TenantID, unrelated.CycleID = "other-tenant", "other-cycle"
+	for _, tc := range []struct {
+		name    string
+		tenant  shared.ID
+		history []*assessmentsnapshot.Snapshot
+	}{
+		{"context tenant", "other-tenant", []*assessmentsnapshot.Snapshot{first}},
+		{"snapshot tenant", h.tenantID, []*assessmentsnapshot.Snapshot{&foreign}},
+		{"cycle", h.tenantID, []*assessmentsnapshot.Snapshot{&unrelated}},
+		{"snapshot ID", h.tenantID, []*assessmentsnapshot.Snapshot{h.snapshotsByNumber[2]}},
+		{"incomplete", h.tenantID, []*assessmentsnapshot.Snapshot{}},
+		{"missing", h.tenantID, []*assessmentsnapshot.Snapshot{nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := shared.WithTenant(context.Background(), tc.tenant)
+			_, err := reader.listEffectiveComparisonVerifications(ctx, h.tenantID, h.cycleID, []shared.ID{first.ID}, tc.history)
+			if !errors.Is(err, shared.ErrValidation) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
 
 func TestServiceGeneratesReplaysAndSupersedesComparison(t *testing.T) {
 	harness := newComparisonHarness(t)
@@ -104,7 +213,7 @@ func TestComparisonUsesActiveReviewAction(t *testing.T) {
 	baseline, current := h.snapshotsByNumber[2].ID, h.snapshotsByNumber[3].ID
 	project := func() preparedProjection {
 		t.Helper()
-		prepared, err := h.service.prepare(ctx, h.tenantID, baseline, current, assessmentcomparison.ModeLifecycle, 1, 1)
+		prepared, err := h.service.prepare(ctx, h.tenantID, baseline, current, assessmentcomparison.ModeLifecycle, 1, 1, "")
 		if err != nil {
 			t.Fatal(err)
 		}

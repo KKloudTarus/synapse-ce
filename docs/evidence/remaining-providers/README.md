@@ -1,5 +1,14 @@
 # Remaining ticket and document providers
 
+> **Historical scope, October 20–21, 2026.** The Notion exclusion below applied
+> to [PR #1599](https://github.com/KKloudTarus/synapse-ce/pull/1599).
+> On October 26, [`00054e7c`](https://github.com/KKloudTarus/synapse-ce/commit/00054e7ca7945e657bcf1f5aa4dc350fbba1a9df)
+> added [manual, destination-managed snapshots](../../guide/document-publishing.md#configure-notion-destination-managed-snapshots).
+> The [Notion sandbox record](../../guide/assets/ui/notion-publication/README.md)
+> covers page and PDF readback, Trash and schedule rejection. Scheduled delivery
+> remains unavailable for Notion. See [#1576](https://github.com/KKloudTarus/synapse-ce/issues/1576)
+> for the separate provider acceptance backlog.
+
 ## Acceptance ledger
 
 Preflight: 20 October 2026, `origin/main` refreshed at `a55a314a`. B04 (#1582), document
