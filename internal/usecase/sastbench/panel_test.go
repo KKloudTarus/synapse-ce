@@ -304,6 +304,7 @@ func TestReplayPanelsRefusals(t *testing.T) {
 		{"no language", func() []Panel { p := good(); p.Language = ""; return []Panel{p} }, "no language"},
 		{"two panels for one language", func() []Panel { return []Panel{good(), good()} }, "more than one panel"},
 		{"case without a property", func() []Panel { p := good(); p.Cases[0].Property = ""; return []Panel{p} }, "property"},
+		{"blank case id", func() []Panel { p := good(); p.Cases[0].ID = "  "; return []Panel{p} }, "without an id"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -316,12 +317,71 @@ func TestReplayPanelsRefusals(t *testing.T) {
 }
 
 func TestLoadPanelReplayRefusesUnknownSchemaAndFields(t *testing.T) {
+	const panel = `{"language":"python","label_source":"x","cases":[{"id":"a","property":"CWE-78","label":"positive"}],"decisions":[%s]}`
 	for _, doc := range []string{
 		`{"schema":"synapse-sast-panel-replay-v0","panels":[]}`,
 		`{"schema":"synapse-sast-panel-replay-v1","panels":[],"score":1}`,
+		// encoding/json would let the last of two equal or case-folded names win, reading one input two ways.
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[` + strings.Replace(panel, "%s", `{"case_id":"a","decision":"flagged","decision":"not_flagged"}`, 1) + `]}`,
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[` + strings.Replace(panel, "%s", `{"case_id":"a","decision":"flagged","Decision":"not_flagged"}`, 1) + `]}`,
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[` + strings.Replace(panel, "%s", `{"Case_ID":"a","decision":"flagged"}`, 1) + `]}`,
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[],"Schema":"x"}`,
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[]} {"schema":"synapse-sast-panel-replay-v1","panels":[]}`,
+		`{"schema":"synapse-sast-panel-replay-v1","panels":[]} trailing`,
 	} {
 		if _, err := LoadPanelReplay(strings.NewReader(doc)); !errors.Is(err, ErrInvalidPanel) {
 			t.Errorf("LoadPanelReplay(%s) err = %v, want ErrInvalidPanel", doc, err)
 		}
+	}
+}
+
+func TestLoadPanelReplayAcceptsExactNames(t *testing.T) {
+	doc := `{"schema":"synapse-sast-panel-replay-v1","panels":[{"language":"python","label_source":"x",` +
+		`"cases":[{"id":"a","property":"CWE-78","label":"positive"},{"id":"b","property":"CWE-78","label":"negative"}],` +
+		`"decisions":[{"case_id":"a","decision":"flagged"},{"case_id":"b","decision":"not_flagged"}]}]}` + "\n"
+	replay, err := LoadPanelReplay(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores, err := ReplayPanels(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scores[0].Totals; got.TP != 1 || got.TN != 1 || got.Cases != 2 {
+		t.Fatalf("totals = %+v, want one TP and one TN over two cases", got)
+	}
+}
+
+func TestEncodePanelReportKeepsEmptyListsAsArrays(t *testing.T) {
+	scores, err := ReplayPanels(PanelReplay{Schema: PanelReplaySchemaVersion, Panels: []Panel{{Language: "go", LabelSource: "x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	if err := EncodePanelReport(&buf, scores); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(buf.String()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["schema"] != PanelReportSchemaVersion {
+		t.Fatalf("schema = %v", doc["schema"])
+	}
+	panel := doc["panels"].([]any)[0].(map[string]any)
+	if props, ok := panel["properties"].([]any); !ok || len(props) != 0 {
+		t.Fatalf("properties = %#v, want an empty array", panel["properties"])
+	}
+	totals := panel["totals"].(map[string]any)
+	if totals["precision"] != nil || totals["recall"] != nil || totals["f1"] != nil {
+		t.Fatalf("empty panel ratios = %v %v %v, want null", totals["precision"], totals["recall"], totals["f1"])
+	}
+
+	buf.Reset()
+	if err := EncodePanelReport(&buf, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"panels": []`) {
+		t.Fatalf("nil panels encoded as %s, want an empty array", buf.String())
 	}
 }

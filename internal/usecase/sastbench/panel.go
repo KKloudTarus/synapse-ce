@@ -22,6 +22,7 @@ package sastbench
 // order-independent: the result depends only on the multiset of cases and decisions.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,18 +111,123 @@ type PanelScore struct {
 	Properties  []PropertyScore `json:"properties"`
 }
 
-// LoadPanelReplay strictly decodes a replay document.
+// panelReplayKeys is every member name a replay document may use, spelled exactly. encoding/json matches
+// member names case-insensitively and lets the last of two equal names win, so {"decision":"flagged",
+// "Decision":"not_flagged"} would decode to not_flagged without an error. LoadPanelReplay refuses any name
+// outside this set and any two names in one object that fold to the same spelling, so one input can never be
+// read two ways.
+var panelReplayKeys = map[string]bool{
+	"schema": true, "panels": true,
+	"language": true, "label_source": true, "cases": true, "decisions": true,
+	"id": true, "property": true, "label": true,
+	"case_id": true, "decision": true,
+}
+
+// LoadPanelReplay strictly decodes a replay document: one JSON value, exact member names, no duplicate
+// members, no unknown fields, and the current schema.
 func LoadPanelReplay(r io.Reader) (PanelReplay, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return PanelReplay{}, fmt.Errorf("%w: read: %v", ErrInvalidPanel, err)
+	}
+	if err := checkPanelReplayKeys(body); err != nil {
+		return PanelReplay{}, fmt.Errorf("%w: %v", ErrInvalidPanel, err)
+	}
 	var out PanelReplay
-	dec := json.NewDecoder(r)
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil {
 		return PanelReplay{}, fmt.Errorf("%w: decode: %v", ErrInvalidPanel, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return PanelReplay{}, fmt.Errorf("%w: trailing data after the replay document", ErrInvalidPanel)
 	}
 	if out.Schema != PanelReplaySchemaVersion {
 		return PanelReplay{}, fmt.Errorf("%w: schema %q, want %q", ErrInvalidPanel, out.Schema, PanelReplaySchemaVersion)
 	}
 	return out, nil
+}
+
+// checkPanelReplayKeys walks the token stream and refuses a member name outside panelReplayKeys or a name
+// that repeats, ignoring case, within one object. A malformed document is left to the decoder to report.
+func checkPanelReplayKeys(body []byte) error {
+	type frame struct {
+		object    bool
+		keys      map[string]bool
+		expectKey bool
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var stack []*frame
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].object {
+			stack[n-1].expectKey = true
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		var top *frame
+		if n := len(stack); n > 0 {
+			top = stack[n-1]
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				if top != nil && top.object {
+					top.expectKey = false
+				}
+				stack = append(stack, &frame{object: true, keys: map[string]bool{}, expectKey: true})
+			case '[':
+				if top != nil && top.object {
+					top.expectKey = false
+				}
+				stack = append(stack, &frame{})
+			default:
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				valueDone()
+			}
+		case string:
+			if top != nil && top.object && top.expectKey {
+				if !panelReplayKeys[t] {
+					return fmt.Errorf("unknown member %q", t)
+				}
+				folded := strings.ToLower(t)
+				if top.keys[folded] {
+					return fmt.Errorf("member %q appears twice in one object", t)
+				}
+				top.keys[folded] = true
+				top.expectKey = false
+				continue
+			}
+			valueDone()
+		default:
+			valueDone()
+		}
+	}
+}
+
+// PanelReportSchemaVersion tags the document EncodePanelReport writes.
+const PanelReportSchemaVersion = "synapse-sast-panel-report-v1"
+
+// PanelReport is the replay result: one score per language panel, never pooled.
+type PanelReport struct {
+	Schema string       `json:"schema"`
+	Panels []PanelScore `json:"panels"`
+}
+
+// EncodePanelReport writes the replay result as indented JSON with a trailing newline.
+func EncodePanelReport(w io.Writer, panels []PanelScore) error {
+	if panels == nil {
+		panels = []PanelScore{}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(PanelReport{Schema: PanelReportSchemaVersion, Panels: panels})
 }
 
 // ReplayPanels scores every panel separately and returns the results sorted by language. A language may
@@ -154,7 +260,7 @@ func replayPanel(p Panel) (PanelScore, error) {
 	}
 	cases := make(map[string]AdjudicatedCase, len(p.Cases))
 	for _, c := range p.Cases {
-		if c.ID == "" || c.Property == "" {
+		if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.Property) == "" {
 			return PanelScore{}, fmt.Errorf("%w: panel %q has a case without an id or property", ErrInvalidPanel, p.Language)
 		}
 		if c.Label != LabelPositive && c.Label != LabelNegative {
@@ -204,7 +310,7 @@ func replayPanel(p Panel) (PanelScore, error) {
 	}
 
 	totals.derive()
-	score := PanelScore{Language: strings.TrimSpace(p.Language), LabelSource: p.LabelSource, Totals: totals}
+	score := PanelScore{Language: strings.TrimSpace(p.Language), LabelSource: p.LabelSource, Totals: totals, Properties: []PropertyScore{}}
 	for property, cell := range byProperty {
 		cell.derive()
 		score.Properties = append(score.Properties, PropertyScore{Property: property, PanelCounts: *cell})

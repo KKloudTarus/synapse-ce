@@ -86,7 +86,31 @@ decision for a case the panel does not label, and two panels for one language
 are refused. The result does not depend on the order of panels, cases or
 decisions.
 
+Run the replay with the benchmark command. It reads the document from
+`-input` or standard input, writes the report to `-output` or standard output,
+and never runs the engine:
+
+```bash
+synapse-bench -mode sast-panel-replay -input panels.json -output report.json
+```
+
+The report is a `synapse-sast-panel-report-v1` document with one entry per
+language panel. The input is refused, and no output file is written, when a
+member name is unknown, repeats within one object, differs from a known name
+only in case, or is followed by more data. `encoding/json` would otherwise let
+the last of two such names win and read one document two ways.
+
 `internal/usecase/sastbench/testdata/panel-replay-synthetic.json` is a
 synthetic fixture that exercises every bucket. It is not the archived
 assessment panel; replaying that panel needs its sanitized observations and
 adjudicated labels in this format.
+
+`TestPanelReplayFromEngineDecisions` in `internal/infrastructure/tools/sast`
+runs the owned engine over a sanitized Python and Java fixture and replays its
+decisions. A case is `unsupported` when the engine's language coverage does not
+list the case's property, and `flagged` when a security finding with that CWE
+lands in the case's file. On the current engine the Java panel scores 3 TP,
+1 FP, 3 TN and the Python panel 3 TP, 2 FP, 3 TN and 1 unsupported positive.
+The three false positives are inputs a reviewer labels safe: a shell string
+built with `shlex.quote`, an MD5 digest declared `usedforsecurity=False`, and a
+SQL string built from a `static final` constant.

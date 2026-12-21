@@ -15,8 +15,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unsupported or missing decision. A missing or unsupported positive lowers recall without counting as a
   TP or an FN. Each panel reports TP, FP, FN, TN, precision, recall and F1 per property and in total, with
   denominators and the label source, and an undefined ratio is `null` rather than 0 or 1. An agreeing
-  duplicate decision counts once; a conflicting one is refused. See
-  `docs/guide/sast-post-triage-benchmark.md`.
+  duplicate decision counts once; a conflicting one is refused. `synapse-bench -mode sast-panel-replay`
+  runs the replay on a `synapse-sast-panel-replay-v1` document and writes a `synapse-sast-panel-report-v1`
+  report. The input is refused when a member name repeats, differs only in case, or is followed by trailing
+  data, so one document cannot be read two ways. See `docs/guide/sast-post-triage-benchmark.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
