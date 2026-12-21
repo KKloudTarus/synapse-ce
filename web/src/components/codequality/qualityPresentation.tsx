@@ -1,5 +1,5 @@
-import { CheckCircle as CheckCircle2, XCircle } from '@untitledui/icons'
-import type { Grade, ProjectGateInfo, ProjectGateResult } from '../../lib/types'
+import { AlertTriangle, CheckCircle as CheckCircle2, XCircle } from '@untitledui/icons'
+import type { Grade, ProjectGateInfo, ProjectGateResult, RatingGap } from '../../lib/types'
 import { Pill, cn } from '../ui'
 
 export const metricLabels: Record<string, string> = {
@@ -93,7 +93,15 @@ export function GradeBadge({
   )
 }
 
-export function GateStatus({ passed }: { passed: boolean }) {
+export function GateStatus({ passed, incomplete = false }: { passed: boolean; incomplete?: boolean }) {
+  if (!passed && incomplete) {
+    return (
+      <Pill className="font-bold text-xs px-2.5 py-0.5 bg-warning-primary text-warning-primary border border-warning-primary">
+        <AlertTriangle className="size-3.5 text-fg-warning-primary" aria-hidden="true" />
+        <span>Gate incomplete</span>
+      </Pill>
+    )
+  }
   return (
     <Pill
       className={cn(
@@ -129,8 +137,13 @@ export function GateEvidence({
         <div>
           <span className="text-sm font-bold text-primary">{info.name || 'Quality gate'}</span>
         </div>
-        <GateStatus passed={gate.passed} />
+        <GateStatus passed={gate.passed} incomplete={gate.incomplete === true} />
       </div>
+      {!gate.passed && gate.incomplete && (
+        <p className="text-xs text-tertiary">
+          The gate cannot pass on this analysis: it was truncated, or a check that a graded condition relies on did not run.
+        </p>
+      )}
 
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.map((result, index) => {
@@ -173,4 +186,31 @@ export function GateEvidence({
       </div>
     </div>
   )
+}
+
+const ratingCheckLabels: Record<string, string> = {
+  structural: 'structural check',
+  bugs: 'bug check',
+  duplication: 'duplication walk',
+}
+
+const ratingCheckStatusLabels: Record<string, string> = {
+  unavailable: 'unavailable',
+  failed: 'failed',
+  not_requested: 'not requested',
+}
+
+/** describeRatingGap says which required checks a grade lacks, for a tooltip next to the grade. */
+export function describeRatingGap(gap: RatingGap): string {
+  const parts = gap.missing.map((m) => {
+    const label = ratingCheckLabels[m.check] ?? m.check.replaceAll('_', ' ')
+    const status = ratingCheckStatusLabels[m.status] ?? m.status.replaceAll('_', ' ')
+    return m.reason ? `${label} ${status} (${m.reason.replaceAll('_', ' ')})` : `${label} ${status}`
+  })
+  return `This grade counts only the checks that ran. Missing: ${parts.join('; ')}.`
+}
+
+/** ratingGapFailed reports whether a gap holds a check that was meant to run and could not. */
+export function ratingGapFailed(gap: RatingGap): boolean {
+  return gap.missing.some((m) => m.status === 'unavailable' || m.status === 'failed')
 }
