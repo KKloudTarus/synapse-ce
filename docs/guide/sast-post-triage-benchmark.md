@@ -107,14 +107,15 @@ adjudicated labels in this format.
 
 `TestPanelReplayFromEngineDecisions` in `internal/infrastructure/tools/sast`
 runs the owned engine over a sanitized Python and Java fixture and replays its
-decisions. A case is `unsupported` when the engine's language coverage does not
-list the case's property, and `flagged` when a security finding with that CWE
-lands in the case's file. Each fixture case carries the reviewer's frozen label
+decisions. A case is `flagged` when a security finding with its CWE lands in
+its file, and otherwise `unsupported` when no security rule that runs on its
+language covers its property. Generic rules run on every language, so their
+properties count even though the coverage report lists only language-specific
+ones. Each fixture case carries the reviewer's frozen label
 and the engine decision the test pins, and each panel's totals must equal the
 counts those imply. A rule change that flips one decision fails the test and
 names the case; when the change is intended, updating that case's pinned
-decision is the whole update. The Python LDAP positive replays as unsupported
-because the Python catalogue does not evaluate CWE-90. The negatives include
+decision is the whole update. The negatives include
 safe inputs that rules have reported, such as a shell string built with
 `shlex.quote`, an MD5 digest declared `usedforsecurity=False` and a SQL string
 built from a `static final` constant; the fixture marks each one a rule still

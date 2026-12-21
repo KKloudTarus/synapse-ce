@@ -24,9 +24,8 @@ type panelReplayCase struct {
 
 // panelReplayFixture is a small sanitized Python and Java panel. The label is the reviewer's frozen verdict
 // and never follows the engine; want pins the engine's current decision, so a rule change that flips any case
-// fails the test and names it. The negatives include three inputs a reviewer labels safe that rules report,
-// each marked as a known false positive. The Python LDAP case is a property the engine declares it does not
-// evaluate for Python, so it replays as unsupported.
+// fails the test and names it. The negatives include safe inputs that rules have reported; each one a rule
+// still reports is marked as a known false positive.
 var panelReplayFixture = []panelReplayCase{
 	{"python/cmd_unsafe.py", "CWE-78", sastbench.LabelPositive, sastbench.DecisionFlagged, "import os\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + directory)\n"},
 	{"python/cmd_safe.py", "CWE-78", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import subprocess\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    subprocess.run([\"ls\", \"--\", directory], check=True)\n"},
@@ -39,7 +38,7 @@ var panelReplayFixture = []panelReplayCase{
 	{"python/hash_nonsecurity.py", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import hashlib\n\n\ndef cache_key(data):\n    return hashlib.md5(data, usedforsecurity=False).hexdigest()\n"},
 	{"python/sql_unsafe.py", "CWE-89", sastbench.LabelPositive, sastbench.DecisionFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = \" + user_id)\n"},
 	{"python/sql_safe.py", "CWE-89", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = %s\", (user_id,))\n"},
-	{"python/ldap_unsafe.py", "CWE-90", sastbench.LabelPositive, sastbench.DecisionUnsupported, "import ldap\nfrom flask import request\n\n\ndef find(conn):\n    user = request.args.get(\"user\")\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=\" + user + \")\")\n"},
+	{"python/ldap_unsafe.py", "CWE-90", sastbench.LabelPositive, sastbench.DecisionFlagged, "import ldap\nfrom flask import request\n\n\ndef find(conn):\n    user = request.args.get(\"user\")\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=\" + user + \")\")\n"},
 
 	{"java/CmdUnsafe.java", "CWE-78", sastbench.LabelPositive, sastbench.DecisionFlagged, "import javax.servlet.http.HttpServletRequest;\n\npublic class CmdUnsafe {\n    public Process run(HttpServletRequest request) throws Exception {\n        String dir = request.getParameter(\"dir\");\n        return Runtime.getRuntime().exec(\"sh -c ls \" + dir);\n    }\n}\n"},
 	{"java/CmdSafe.java", "CWE-78", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "public class CmdSafe {\n    public Process run() throws Exception {\n        return new ProcessBuilder(\"ls\", \"/var/log\").start();\n    }\n}\n"},
@@ -51,17 +50,27 @@ var panelReplayFixture = []panelReplayCase{
 }
 
 // buildPanelReplay runs the owned engine over the fixture and turns its report into one panel per language.
-// A case whose property the engine's language coverage does not list replays as unsupported, because that is
-// the engine's own declaration; otherwise it is flagged when a security finding with that CWE lands in the
-// case's file.
+// A case is flagged when a security finding with its CWE lands in its file. Otherwise it is unsupported when
+// no security rule that runs on an evaluated language covers its property: the coverage report lists only
+// language-specific properties, and generic rules run on every language, so their CWEs are added here.
 func buildPanelReplay(t *testing.T, report ports.SASTSourceReport) sastbench.PanelReplay {
 	t.Helper()
+	generic := map[string]bool{}
+	a := New()
+	for i := range a.rules {
+		if r := &a.rules[i]; r.exts == nil && isSecurityRule(r) && r.cwe != "" {
+			generic[r.cwe] = true
+		}
+	}
 	evaluated := map[string]map[string]bool{}
 	for _, lang := range report.Languages {
 		if lang.Status != ports.SASTLanguageEvaluated {
 			continue
 		}
 		props := map[string]bool{}
+		for cwe := range generic {
+			props[cwe] = true
+		}
 		for _, p := range lang.Properties {
 			props[p] = true
 		}
@@ -86,10 +95,10 @@ func buildPanelReplay(t *testing.T, report ports.SASTSourceReport) sastbench.Pan
 		p.Cases = append(p.Cases, sastbench.AdjudicatedCase{ID: c.file, Property: c.property, Label: c.label})
 		decision := sastbench.DecisionNotFlagged
 		switch {
-		case !evaluated[lang][c.property]:
-			decision = sastbench.DecisionUnsupported
 		case flagged[[2]string{c.file, c.property}]:
 			decision = sastbench.DecisionFlagged
+		case !evaluated[lang][c.property]:
+			decision = sastbench.DecisionUnsupported
 		}
 		p.Decisions = append(p.Decisions, sastbench.PanelDecision{CaseID: c.file, Decision: decision})
 	}
@@ -183,18 +192,7 @@ func TestPanelReplayFromEngineDecisions(t *testing.T) {
 		}
 	}
 	check("java", scores[0].Totals, *wants["java"])
-	// The Python LDAP positive is unsupported, so it stays in the recall denominator without becoming a TP or
-	// an FN.
 	check("python", scores[1].Totals, *wants["python"])
-
-	if r := scores[1].Totals.Recall; r == nil || *r != 0.75 {
-		t.Errorf("python recall = %v, want 0.75 (3 of 4 labelled positives)", r)
-	}
-	for _, p := range scores[1].Properties {
-		if p.Property == "CWE-90" && (p.Unsupported != 1 || p.Precision != nil || p.Recall == nil || *p.Recall != 0) {
-			t.Errorf("python CWE-90 cell = %+v, want one unsupported positive, undefined precision, recall 0", p.PanelCounts)
-		}
-	}
 
 	// Reordering the engine's findings must not change the replay.
 	reversed := report
