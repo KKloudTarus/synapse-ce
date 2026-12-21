@@ -248,6 +248,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
   `79.96%` rather than `80.0%`.
 
+- **Shell-quoted Python commands are no longer reported as command injection.** The
+  `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
+  as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
+  `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
+  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
+  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
