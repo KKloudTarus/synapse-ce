@@ -1099,10 +1099,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `{'\x61': a, 'a': b}` went unreported. It now evaluates the parsed key expression, unwrapping
   grouping and nested unary numeric signs, folding signs into booleans, and decoding common, octal,
   fixed-width hex and Unicode escapes in plain and Unicode-prefixed text literals, including
-  triple-quoted keys, while raw strings keep backslashes verbatim.
-  Unsupported expressions and bare bytes or f-string literals stay unclassified. A text key whose
-  escapes cannot be decoded, or an adjacent text literal, still matches only its identical source
-  spelling, kept apart from decoded text; only an interpolated part keeps such a key unclassified.
+  triple-quoted keys, while raw strings keep backslashes verbatim. Adjacent text literals are
+  joined after each part is decoded, and line breaks inside a key read as `\n` whatever the file's
+  line endings. Unsupported expressions and bare bytes or f-string literals stay unclassified. A
+  text key whose escapes cannot be decoded, or adjacent literals with such a part or a bytes or
+  f-string part, still matches only its identical source spelling, kept apart from decoded text;
+  only an interpolated part keeps such a key unclassified.
 
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default

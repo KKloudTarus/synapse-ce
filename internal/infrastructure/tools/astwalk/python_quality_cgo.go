@@ -559,7 +559,16 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) 
 		if signed {
 			return "", false
 		}
-		return canonicalPythonStringSourceKey(n, src)
+		// Adjacent literals join after each part is decoded under its own prefix: 'a' r'\x' == 'a\\x'.
+		var b strings.Builder
+		for i := 0; i < int(n.NamedChildCount()); i++ {
+			part, ok := canonicalPythonStringKey(n.NamedChild(i), src)
+			if !ok {
+				return canonicalPythonStringSourceKey(n, src)
+			}
+			b.WriteString(strings.TrimPrefix(part, "string:"))
+		}
+		return "string:" + b.String(), true
 	case "integer", "float":
 		text := strings.TrimSpace(n.Content(src))
 		if neg {
@@ -647,11 +656,13 @@ func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 		case "string_start", "string_end":
 			continue
 		case "string_content", "escape_sequence":
+			// The tokenizer reads CRLF and CR line breaks as "\n" before decoding, raw or not.
+			text := pythonSourceNewlines.Replace(ch.Content(src))
 			if raw {
-				b.WriteString(ch.Content(src))
+				b.WriteString(text)
 				continue
 			}
-			decoded, ok := decodePythonStringEscapes(ch.Content(src))
+			decoded, ok := decodePythonStringEscapes(text)
 			if !ok {
 				return "", false
 			}
@@ -664,8 +675,9 @@ func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 }
 
 // canonicalPythonStringSourceKey keeps the exact source spelling of a text key that cannot be decoded
-// (malformed or unsupported escapes, or adjacent text literals) when the source starts and ends with
-// the same quote character, as canonicalLiteralKey accepted before evaluation. It uses a separate
+// (malformed or unsupported escapes, or adjacent literals with such a part or a bytes or f-string
+// part) when the source starts and ends with the same quote character, as canonicalLiteralKey
+// accepted before evaluation. It uses a separate
 // namespace, so identical spellings still match while a source key never equals a decoded text key.
 // Signed text stays unclassified (rejected before this call), as do standalone bytes and f-string
 // literals, which do not start with a quote. Only interpolated parts exclude a text key.
@@ -804,8 +816,9 @@ func decodePythonStringEscapes(s string) (string, bool) {
 }
 
 var (
-	pythonDecimalIntRE  = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
-	pythonPrefixedIntRE = map[byte]*regexp.Regexp{
+	pythonSourceNewlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pythonDecimalIntRE   = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
+	pythonPrefixedIntRE  = map[byte]*regexp.Regexp{
 		'x': regexp.MustCompile(`^(?:_?[0-9a-fA-F])+$`),
 		'o': regexp.MustCompile(`^(?:_?[0-7])+$`),
 		'b': regexp.MustCompile(`^(?:_?[01])+$`),

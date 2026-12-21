@@ -115,7 +115,10 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 		{"triple quoted text control", `'''abc'''`, "'abd'", false},
 		{"identical adjacent text matches source spelling", `'a' 'b'`, `'a' 'b'`, true},
 		{"different adjacent text stays distinct", `'a' 'b'`, `'a' 'c'`, false},
-		{"adjacent text is not decoded text", `'a' 'b'`, "'ab'", false},
+		{"adjacent text equals joined text", `'a' 'b'`, "'ab'", true},
+		{"adjacent text control", `'a' 'b'`, "'ac'", false},
+		{"adjacent raw and plain text decode per part", `'a' r'\x'`, `'a\\x'`, true},
+		{"adjacent escaped and grouped text", `("\x61" "b")`, "'ab'", true},
 		{"adjacent text with an f-string part is unsupported", `'a' f'{x}' 'b'`, `'a' f'{x}' 'b'`, false},
 		{"identical adjacent text with a non-interpolated f-string part matches source spelling", `'a' f'abc' 'b'`, `'a' f'abc' 'b'`, true},
 		{"identical adjacent text with a bytes part matches source spelling", `'a' b'b'`, `'a' b'b'`, true},
@@ -154,6 +157,26 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 			}
 			if len(findings) != 0 {
 				t.Fatalf("findings = %d, want none: %+v (source %q)", len(findings), findings, src)
+			}
+		})
+	}
+}
+
+// TestPythonDictKeySourceNewlines checks that a line break inside a triple-quoted key reads as "\n"
+// whatever the file's line endings, as the Python tokenizer translates them before decoding.
+func TestPythonDictKeySourceNewlines(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      int
+	}{
+		{"CRLF break equals escaped newline", "data = {'x\\ny': 1, '''x\r\ny''': 2}\r\n", 1},
+		{"CRLF break is not an escaped carriage return", "data = {'x\\r\\ny': 1, '''x\r\ny''': 2}\r\n", 0},
+		{"raw CRLF break equals escaped newline", "data = {'x\\ny': 1, r'''x\r\ny''': 2}\r\n", 1},
+		{"CR break equals escaped newline", "data = {'x\\ny': 1, '''x\ry''': 2}\r", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(pythonDictKeyFindings(t, tc.src)); got != tc.want {
+				t.Fatalf("findings = %d, want %d (source %q)", got, tc.want, tc.src)
 			}
 		})
 	}
