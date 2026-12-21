@@ -129,6 +129,49 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the Markdown summary mark every open condition `UNRESOLVED`, whether it currently passes or fails, and the
   failure message counts only settled failures.
 
+- **The `full` image ships the AST, Helm and Kustomize helpers (#1921).** `synapse-cli scan` inside the
+  image built by `deploy/docker-compose.full.yml` found no `synapse-ast`, `helm` or `kustomize`, so it
+  reported AST complexity, Helm charts and Kustomize overlays as unprocessed unless the operator mounted
+  the binaries from the host. The `full` target now carries `synapse-ast` built against bookworm's glibc
+  (the trixie build the production image uses does not start on bookworm), Helm v4.3.3 and Kustomize
+  v5.8.3, each archive checked against its published SHA-256 for amd64 and arm64, and sets
+  `SYNAPSE_AST_BIN`. The download architecture is read from the build stage's own platform, so a
+  builder without `TARGETARCH` cannot install amd64 binaries on an arm64 image, and a `TARGETARCH`
+  that disagrees with the stage fails the build. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
+  off and says so per input. The production target is unchanged.
+
+- **JVM reachability keeps overloads apart and says what its root and match are worth (#2001).** The
+  bytecode analyzer matched an affected method by owner and name only, so a subject naming
+  `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
+  and the witness path printed every overload the same way. A subject that carries a JVM descriptor now
+  matches only the method with that descriptor on the owner the subject names, and every frame of the
+  path shows its descriptor. Two packages that share a simple class name, such as `com.lib.Codec` and
+  `other.lib.Codec`, are no longer labelled exact for each other. A subject without a descriptor, with a
+  source-style parameter list such as `(String)`, with a descriptor the artifact does not declare, or
+  whose owner package matches no candidate still matches by name, and the path labels that identity as
+  approximate. The first frame names its root category: a `public static main(String[])` is an
+  application entry, a static `main(String[])` with another access level is named as not a Java 8
+  launcher entry, and any other application method is an assumed entry that supports the path only if
+  something outside calls it. The chosen witness no longer depends on class or archive order.
+
+- **A function named `fetch` is no longer reported as a server-side request (#2103).**
+  `ssrf-fetch-user-url` matched the declaration `func fetch(url string)` in Go or Swift,
+  `def fetch(url):` in Python, `function fetch(url)` in JavaScript and `fun fetch(url: String)` in
+  Kotlin, so each was a high-severity CWE-918 finding although the line fetches nothing. A line whose
+  only match is a declaration is now skipped; real calls such as `fetch(url)`, `fetch(req.query.u)`
+  and `axios.get(target)` are still reported, including a one-line declaration whose body calls
+  fetch. `generic-ssrf-request-url` gets the same treatment for a PHP function declared as
+  `file_get_contents` in a namespace and a Ruby `def URI.open(url)`.
+
+- **Kubernetes container findings point at their own container (#2056).** The IaC scanner located a
+  container finding by searching the whole document for the key, so in a pod with two containers that
+  both set `privileged: true`, the second container's finding pointed at the first container's line.
+  Each app and init container's keys are now searched within its own list entry, and a missing-setting
+  finding falls back to that container's entry instead of the document's `kind` line. Entries are
+  paired the way the decoder reads the list: a null item (`-`, `~`, `null`) is skipped, aliases and
+  merge keys are followed, and a container left without an entry uses the list's line rather than a
+  sibling's key. Rendered Helm and Kustomize documents keep their remapped line.
+
 - **The git-history secret scan keeps each value written at one location (#1995).** The history scan
   deduplicated across revisions on rule, path and line, so when a later commit wrote a different credential
   at the same line, only the first value was reported and the later leak was dropped. Each distinct value
