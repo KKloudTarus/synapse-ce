@@ -55,7 +55,15 @@ func TestCompareMatchesIdenticalAndBenignVariants(t *testing.T) {
 			ev["duration_ms"] = 987
 			for _, f := range list(d, "findings") {
 				object(f)["EvaluatedAt"] = "2026-12-21T11:30:00Z"
+				object(f)["ID"] = "finding-from-another-run"
+				object(f)["EngagementID"] = "engagement-from-another-run"
+				audit := object(object(f)["Audit"])
+				audit["CreatedAt"] = "2026-12-21T11:30:00Z"
+				audit["UpdatedAt"] = "2026-12-21T11:30:01Z"
 			}
+			sbomAudit := object(object(d["sbom"])["Audit"])
+			sbomAudit["CreatedAt"] = "2026-12-21T11:30:02Z"
+			sbomAudit["UpdatedAt"] = "2026-12-21T11:30:02Z"
 		},
 	}
 	for name, mutate := range cases {
@@ -195,10 +203,46 @@ func TestCompareCapsReportedDifferences(t *testing.T) {
 	}
 }
 
+func TestVolatilePathsDropOnlyTheirOwnPath(t *testing.T) {
+	base := []byte(`{"findings":[{"ID":"f-1","EngagementID":"e-1","DedupKey":"sast:r:a.go:3"}],"vulnerabilities":[{"ID":"CVE-2021-1"}]}`)
+	cases := map[string]struct {
+		candidate  string
+		equivalent bool
+		path       string
+	}{
+		"finding run identity changed": {
+			candidate:  `{"findings":[{"ID":"f-2","EngagementID":"e-2","DedupKey":"sast:r:a.go:3"}],"vulnerabilities":[{"ID":"CVE-2021-1"}]}`,
+			equivalent: true,
+		},
+		"finding dedup key changed": {
+			candidate: `{"findings":[{"ID":"f-2","EngagementID":"e-2","DedupKey":"sast:r:a.go:4"}],"vulnerabilities":[{"ID":"CVE-2021-1"}]}`,
+			path:      "findings",
+		},
+		"vulnerability ID changed": {
+			candidate: `{"findings":[{"ID":"f-1","EngagementID":"e-1","DedupKey":"sast:r:a.go:3"}],"vulnerabilities":[{"ID":"CVE-2021-2"}]}`,
+			path:      "vulnerabilities",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			res, err := Compare(base, []byte(tc.candidate), DefaultPolicy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Equivalent != tc.equivalent {
+				t.Fatalf("equivalent = %v, want %v: %+v", res.Equivalent, tc.equivalent, res.Differences)
+			}
+			if !tc.equivalent && (len(res.Differences) == 0 || res.Differences[0].Path != tc.path) {
+				t.Fatalf("differences = %+v, want one at %s", res.Differences, tc.path)
+			}
+		})
+	}
+}
+
 func TestPolicyDigestAndValidation(t *testing.T) {
 	p := DefaultPolicy()
 	q := DefaultPolicy()
-	q.VolatileKeys = []string{"started_at", "sealed_at", "finished_at", "duration_ms", "EvaluatedAt"}
+	q.VolatileKeys = []string{"started_at", "UpdatedAt", "sealed_at", "finished_at", "duration_ms", "EvaluatedAt", "CreatedAt"}
 	if p.Digest() != q.Digest() {
 		t.Fatal("key order changed the policy digest")
 	}
@@ -211,6 +255,8 @@ func TestPolicyDigestAndValidation(t *testing.T) {
 		"empty key":     {Version: "v", VolatileKeys: []string{" "}},
 		"repeated key":  {Version: "v", OrderedKeys: []string{"steps", "steps"}},
 		"repeated root": {Version: "v", VolatileTopLevelKeys: []string{"scan_id", "scan_id"}},
+		"repeated path": {Version: "v", VolatilePaths: []string{"findings.ID", "findings.ID"}},
+		"empty path":    {Version: "v", VolatilePaths: []string{""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := bad.Validate(); err == nil {

@@ -16,11 +16,11 @@
      "DataFlow": {"language": "python", "source": {"File": "a.py", "StartLine": 3, "EndLine": 3}, "sink": {"File": "b.py", "StartLine": 9, "EndLine": 9},
        "steps": [{"File": "a.py", "StartLine": 3, "EndLine": 3}, {"File": "a.py", "StartLine": 5, "EndLine": 5}, {"File": "b.py", "StartLine": 9, "EndLine": 9}],
        "coverage_complete": true, "graph_truncated": false},
-     "EvaluatedAt": "2026-12-21T10:00:00Z"},
+     "EvaluatedAt": "2026-12-21T10:00:00Z", "Audit": {"CreatedAt": "2026-12-21T10:00:00Z", "UpdatedAt": "2026-12-21T10:00:00Z"}},
     {"ID": "f-2", "Title": "Hard-coded credential", "Severity": "medium", "CWE": "CWE-798", "RuleKey": "secret-generic", "Kind": "sast",
-     "SourceLocation": {"File": "deploy/values.yaml", "StartLine": 7, "EndLine": 7}, "EvaluatedAt": "2026-12-21T10:00:01Z"},
+     "SourceLocation": {"File": "deploy/values.yaml", "StartLine": 7, "EndLine": 7}, "EvaluatedAt": "2026-12-21T10:00:01Z", "Audit": {"CreatedAt": "2026-12-21T10:00:01Z", "UpdatedAt": "2026-12-21T10:00:01Z"}},
     {"ID": "f-3", "Title": "Weak hash", "Severity": "low", "CWE": "CWE-328", "RuleKey": "go-weak-hash", "Kind": "sast",
-     "SourceLocation": {"File": "internal/auth/hash.go", "StartLine": 12, "EndLine": 12}, "EvaluatedAt": "2026-12-21T10:00:02Z"}
+     "SourceLocation": {"File": "internal/auth/hash.go", "StartLine": 12, "EndLine": 12}, "EvaluatedAt": "2026-12-21T10:00:02Z", "Audit": {"CreatedAt": "2026-12-21T10:00:02Z", "UpdatedAt": "2026-12-21T10:00:02Z"}}
   ],
   "analysis_coverage": [
     {"analyzer": "taint", "language": "go", "status": "complete", "available": true, "complete": true, "truncated": false, "files_seen": 380, "files_parsed": 380}
@@ -30,6 +30,7 @@
     {"engine": "sast", "inputs_retained": 412, "inputs_evaluated": 412, "inputs_not_evaluated": 0, "results_retained": 3, "result_limit": 5000, "result_limit_reached": false, "results_omitted": 0, "omissions_exact": true}
   ],
   "source_warnings": [],
+  "sbom": {"Audit": {"CreatedAt": "2026-12-21T09:59:59Z", "UpdatedAt": "2026-12-21T09:59:59Z"}},
   "tool_versions": {"synapse": "dev"},
   "vuln_db_snapshot": "offline",
   "debug_events": [

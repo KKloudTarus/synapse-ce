@@ -57,19 +57,25 @@ type Policy struct {
 	VolatileKeys []string `json:"volatile_keys"`
 	// VolatileTopLevelKeys are removed only from the result's root object.
 	VolatileTopLevelKeys []string `json:"volatile_top_level_keys"`
+	// VolatilePaths are dotted object paths removed only at that path. Array elements share their
+	// array's path, so "findings.ID" removes the ID of every finding and no other ID.
+	VolatilePaths []string `json:"volatile_paths"`
 	// OrderedKeys name arrays whose element order is part of the result. Every other array is a multiset.
 	OrderedKeys []string `json:"ordered_keys"`
 }
 
 // DefaultPolicy is the policy for `synapse-cli scan --json` results. The volatile keys are run timing
-// (debug event start, finish and duration, finding evaluation time, sealing time) and the evidence link
-// of the run that produced the result. Input identities such as tool versions, the advisory snapshot and
+// (debug event start, finish and duration, finding evaluation time, sealing time, the record creation and
+// update times every finding and the SBOM carry), the evidence link of the run that produced the result,
+// and the per-run identity of each finding: the CLI creates a new engagement for every run, so a finding's
+// ID and EngagementID change while its DedupKey, location and content stay the same. Input identities such as tool versions, the advisory snapshot and
 // the manifest stay compared, because a pair run against different inputs is not a paired comparison.
 func DefaultPolicy() Policy {
 	return Policy{
 		Version:              PolicyVersion,
-		VolatileKeys:         []string{"EvaluatedAt", "duration_ms", "finished_at", "sealed_at", "started_at"},
+		VolatileKeys:         []string{"CreatedAt", "EvaluatedAt", "UpdatedAt", "duration_ms", "finished_at", "sealed_at", "started_at"},
 		VolatileTopLevelKeys: []string{"scan_id"},
+		VolatilePaths:        []string{"findings.EngagementID", "findings.ID"},
 		OrderedKeys:          []string{"steps"},
 	}
 }
@@ -79,7 +85,7 @@ func (p Policy) Validate() error {
 	if strings.TrimSpace(p.Version) == "" {
 		return errors.New("scanequivalence: policy version is required")
 	}
-	for name, keys := range map[string][]string{"volatile_keys": p.VolatileKeys, "volatile_top_level_keys": p.VolatileTopLevelKeys, "ordered_keys": p.OrderedKeys} {
+	for name, keys := range map[string][]string{"volatile_keys": p.VolatileKeys, "volatile_top_level_keys": p.VolatileTopLevelKeys, "volatile_paths": p.VolatilePaths, "ordered_keys": p.OrderedKeys} {
 		seen := make(map[string]struct{}, len(keys))
 		for _, key := range keys {
 			if strings.TrimSpace(key) == "" {
@@ -96,7 +102,7 @@ func (p Policy) Validate() error {
 
 // Digest identifies the policy independent of key order.
 func (p Policy) Digest() string {
-	c := Policy{Version: p.Version, VolatileKeys: sortedCopy(p.VolatileKeys), VolatileTopLevelKeys: sortedCopy(p.VolatileTopLevelKeys), OrderedKeys: sortedCopy(p.OrderedKeys)}
+	c := Policy{Version: p.Version, VolatileKeys: sortedCopy(p.VolatileKeys), VolatileTopLevelKeys: sortedCopy(p.VolatileTopLevelKeys), VolatilePaths: sortedCopy(p.VolatilePaths), OrderedKeys: sortedCopy(p.OrderedKeys)}
 	raw, _ := json.Marshal(c)
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -216,11 +222,12 @@ type node struct {
 type normalizer struct {
 	volatile map[string]struct{}
 	top      map[string]struct{}
+	paths    map[string]struct{}
 	ordered  map[string]struct{}
 }
 
 func newNormalizer(p Policy) normalizer {
-	return normalizer{volatile: setOf(p.VolatileKeys), top: setOf(p.VolatileTopLevelKeys), ordered: setOf(p.OrderedKeys)}
+	return normalizer{volatile: setOf(p.VolatileKeys), top: setOf(p.VolatileTopLevelKeys), paths: setOf(p.VolatilePaths), ordered: setOf(p.OrderedKeys)}
 }
 
 func (n normalizer) document(raw []byte) (*node, error) {
@@ -240,10 +247,10 @@ func (n normalizer) document(raw []byte) (*node, error) {
 	for key := range n.top {
 		delete(root, key)
 	}
-	return n.value(root, false), nil
+	return n.value(root, false, ""), nil
 }
 
-func (n normalizer) value(v any, ordered bool) *node {
+func (n normalizer) value(v any, ordered bool, path string) *node {
 	switch t := v.(type) {
 	case map[string]any:
 		out := &node{kind: 'o', fields: make(map[string]*node, len(t))}
@@ -252,8 +259,12 @@ func (n normalizer) value(v any, ordered bool) *node {
 			if _, drop := n.volatile[key]; drop {
 				continue
 			}
+			childPath := join(path, key)
+			if _, drop := n.paths[childPath]; drop {
+				continue
+			}
 			_, keep := n.ordered[key]
-			out.fields[key] = n.value(child, keep)
+			out.fields[key] = n.value(child, keep, childPath)
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
@@ -276,7 +287,7 @@ func (n normalizer) value(v any, ordered bool) *node {
 			out.kind = 's'
 		}
 		for _, child := range t {
-			out.items = append(out.items, n.value(child, false))
+			out.items = append(out.items, n.value(child, false, path))
 		}
 		if !ordered {
 			sort.SliceStable(out.items, func(i, j int) bool { return out.items[i].canon < out.items[j].canon })
