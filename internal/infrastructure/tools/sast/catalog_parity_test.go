@@ -90,6 +90,8 @@ func TestCatalogParity(t *testing.T) {
 			expectedLang = "Terraform"
 		case tc.exts != nil && tc.exts[".dart"]:
 			expectedLang = "Dart"
+		case tc.exts != nil && tc.exts[".swift"]:
+			expectedLang = "Swift"
 		case explicitSASTLanguages[tc.id] != "":
 			expectedLang = explicitSASTLanguages[tc.id]
 		default:

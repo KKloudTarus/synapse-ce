@@ -1,0 +1,12 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: team-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          securityContext:
+            allowPrivilegeEscalation: true
+            runAsUser: 0

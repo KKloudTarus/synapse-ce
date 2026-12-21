@@ -34,6 +34,8 @@ function mapJudgment(r: any): Judgment {
     subjectKind: r.SubjectKind ?? '',
     subjectId: r.SubjectID ?? '',
     state: (r.State ?? 'proposed') as Judgment['state'],
+    presentedState: (r.presented_state ?? r.State ?? 'proposed') as NonNullable<Judgment['presentedState']>,
+    presentationReason: r.presentation_reason ?? '',
     evidenceScore: r.EvidenceScore ?? 0,
     // judgment.Judgment tags ProposedBy as `json:"proposed_by"` (the rest of the struct is untagged
     // PascalCase), so read the snake_case key — reading r.ProposedBy silently blanked the attribution.
