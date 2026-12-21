@@ -60,8 +60,11 @@ func TestTier2DescriptorIdentityPanel(t *testing.T) {
 		// The tail and descriptor match com.lib.Codec.verify(J)Z, but the subject names another
 		// package. Equal descriptors on a different owner are not an exact identity.
 		{"other.lib.Codec.verify(J)Z", []string{workerFrame, "com.lib.Codec.verify(J)Z" + mavenTag + ownerUnmatched}},
-		// Neither owner matches; the shorter of the two tail matches is reported, still approximate.
+		// Neither owner matches; the shorter of the two decode(I)V matches is reported, still
+		// approximate, although the decode(String) overload is as short and sorts first.
 		{"org.x.Codec.decode(I)V", []string{mainFrame, "other.lib.Codec.decode(I)V" + mavenTag + ownerUnmatched}},
+		// Neither owner nor descriptor matches; the name-only pick is kept rather than dropped.
+		{"org.x.Codec.decode(J)V", []string{mainFrame, "com.lib.Codec.decode(Ljava/lang/String;)V" + mavenTag + ownerUnmatched}},
 	}
 
 	var runs [][]identityLabel

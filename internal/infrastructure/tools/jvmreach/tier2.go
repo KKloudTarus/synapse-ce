@@ -122,9 +122,10 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		// so com.lib.Codec and other.lib.Codec both pass it; exact is reserved for the candidate whose
 		// full owner equals the subject's. A descriptor the artifact does not declare on that owner
 		// cannot be honoured exactly; the match then falls back to the name and is labelled
-		// approximate rather than dropped.
+		// approximate rather than dropped. When no owner matches, a reached candidate with the
+		// subject's descriptor is still preferred over another overload of the same name.
 		declaredExact := false
-		var exactPick, ownerPick, namePick pathPick
+		var exactPick, ownerPick, descPick, namePick pathPick
 		methodIdx := 0
 		for method, coord := range g.coordByMethod {
 			if methodIdx&0x3ff == 0 {
@@ -138,12 +139,13 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 				continue
 			}
 			ownerMatches := sameSegments(want, observed)
-			exactMatch := false
-			if hasDesc && ownerMatches {
+			descMatch := false
+			if hasDesc {
 				_, _, desc, _ := splitMethodKey(method)
-				exactMatch = desc == wantDesc
-				declaredExact = declaredExact || exactMatch
+				descMatch = desc == wantDesc
 			}
+			exactMatch := descMatch && ownerMatches
+			declaredExact = declaredExact || exactMatch
 			if !reached[method] {
 				continue
 			}
@@ -151,6 +153,9 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 			namePick.consider(method, keys, depth)
 			if ownerMatches {
 				ownerPick.consider(method, keys, depth)
+			}
+			if descMatch {
+				descPick.consider(method, keys, depth)
 			}
 			if exactMatch {
 				exactPick.consider(method, keys, depth)
@@ -165,6 +170,8 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 			pick, identity = ownerPick, identityNameOnlyUndeclared
 		case ownerPick.method != "":
 			pick, identity = ownerPick, identityNameOnlyNoDescriptor
+		case descPick.method != "":
+			pick, identity = descPick, identityOwnerUnmatched
 		default:
 			pick, identity = namePick, identityOwnerUnmatched
 		}
