@@ -3576,27 +3576,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		toolVersions["imported-sbom-generator"] = doc.GeneratorVersion
 	}
 	toolVersions["imported-sbom"] = record.SpecVersion
-	grypeDB := ""
-	var sourceWarnings []string
-	for _, src := range s.sources {
-		p, ok := src.(ports.SourceProvenance)
-		if !ok {
-			continue
-		}
-		ver, db := p.Provenance()
-		if ver != "" {
-			toolVersions[src.Name()] = ver
-		}
-		if db != "" {
-			toolVersions[src.Name()+"-db"] = db
-			if src.Name() == "grype" {
-				grypeDB = db
-			}
-		}
-		if ver == "" && db == "" && len(doc.Components) > 0 {
-			sourceWarnings = append(sourceWarnings, fmt.Sprintf("detection source %q did not run (tool/DB missing or errored) – its vulnerabilities are NOT included", src.Name()))
-		}
-	}
+	grypeDB, sourceWarnings := recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities(), toolVersions)
 	admission, _ := inventoryAdmissionFrom(ctx)
 	snap := ports.ScanSnapshot{ToolVersions: toolVersions, VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now), GrypeDBVersion: grypeDB,
 		InventoryAdmission: admission, InventoryCompleteness: inventoryCompletenessState(inventoryCompleteness.Confident),
@@ -4840,32 +4820,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if osCatalogFailed {
 		sourceWarnings = append(sourceWarnings, "OS-package cataloging was incomplete; scan results may under-report OS vulnerabilities")
 	}
-	for _, src := range s.sources {
-		p, ok := src.(ports.SourceProvenance)
-		if !ok {
-			continue
-		}
-		ver, db := p.Provenance()
-		if ver != "" {
-			toolVersions[src.Name()] = ver
-		}
-		if db != "" {
-			toolVersions[src.Name()+"-db"] = db
-			if src.Name() == "grype" {
-				grypeDB = db
-			}
-		}
-		// A source that EXPOSES provenance but reports it empty after a scan over a non-empty
-		// SBOM did not run (today only Grype degrades silently this way – its binary/DB missing;
-		// OSV + the owned store fail the scan loudly instead, so they need no such flag). Surface
-		// it so a silently-degraded source can't read as "0 vulns / clean" – a real "missing
-		// vulns" cause. Grype resets its provenance every scan, so this can't false-negative on a
-		// stale prior success.
-		if ver == "" && db == "" && len(doc.Components) > 0 {
-			sourceWarnings = append(sourceWarnings, fmt.Sprintf(
-				"detection source %q did not run (tool/DB missing or errored) – its vulnerabilities are NOT included", src.Name()))
-		}
-	}
+	var provenanceWarnings []string
+	grypeDB, provenanceWarnings = recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities(), toolVersions)
+	sourceWarnings = append(sourceWarnings, provenanceWarnings...)
 	snap := ports.ScanSnapshot{
 		ToolVersions:   toolVersions,
 		VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now),

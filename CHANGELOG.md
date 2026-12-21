@@ -142,6 +142,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
+  license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
+  and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
+  already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
+  asked for. The warning now follows stage selection on both the local and the imported-inventory result
+  paths. Full and vulnerability scans keep the warning and the partial matching outcome unchanged.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
