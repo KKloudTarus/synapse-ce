@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../../components/synapse/Toast'
-import { ApiError, api } from '../../lib/api'
+import { ApiError, api, type DastScanResult } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
 import { DASTTab } from './DASTTab'
 
@@ -36,6 +36,7 @@ function sealed(id: string, kind: string, content: unknown, storageRef = '') {
 }
 
 const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [], findings: [], rejected: 0 }
+const COMPLETED_PHASES: DastScanResult['phases'] = { passive: { state: 'complete', reason: '' }, active: { state: 'complete', reason: '' } }
 
 function ledgerWith(...items: ReturnType<typeof sealed>[]) {
   return { items, intact: true, head: '', verified: items.length, error: '' }
@@ -58,7 +59,7 @@ describe('DASTTab', () => {
     vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
     vi.mocked(api.proposeDastScan).mockResolvedValue(PROPOSAL_PENDING as never)
     vi.mocked(api.decideDastApproval).mockResolvedValue({ actionId: 'act-1', state: 'approved', decidedBy: 'Ana', reason: 'scoped', decidedAt: '' } as never)
-    vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'abc123def456', incomplete: false, reason: '', requestCount: 5, coverageCount: 3, proofs: [{ checkId: 'xss.reflected', version: '1', normalizedEndpoint: 'GET /q', hash: 'deadbeefdeadbeef00' }] } as never)
+    vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'abc123def456', incomplete: false, reason: '', phases: COMPLETED_PHASES, requestCount: 5, coverageCount: 3, proofs: [{ checkId: 'xss.reflected', version: '1', normalizedEndpoint: 'GET /q', hash: 'deadbeefdeadbeef00' }] })
 
     renderTab()
     fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
@@ -74,6 +75,48 @@ describe('DASTTab', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Run scan/ }))
     expect(await screen.findByText('xss.reflected')).toBeInTheDocument()
     expect(screen.getByText('Scan result')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['complete', 'complete', 'Scan complete.'],
+    ['incomplete', 'complete', 'Scan incomplete. Passive checks: wall_clock.'],
+    ['complete', 'incomplete', 'Scan incomplete. Active checks: request_budget.'],
+    ['complete', 'unknown', 'Scan completion unknown. No status was recorded for active checks.'],
+    ['incomplete', 'unknown', 'Scan incomplete. Passive checks: wall_clock. No status was recorded for active checks.'],
+  ] as const)('agrees on %s passive and %s active status in the result, notification, and reopened history', async (passive, active, notification) => {
+    const phases = {
+      passive: { state: passive, reason: passive === 'incomplete' ? 'wall_clock' : '' },
+      active: { state: active, reason: active === 'incomplete' ? 'request_budget' : '' },
+    }
+    const passiveRecord = passive === 'incomplete'
+      ? sealed('ev-passive', 'dast_passive_incomplete', { incomplete: true, reason: phases.passive.reason, requests: 2, skipped: 1 })
+      : sealed('ev-passive', 'dast_scan_proofs', [])
+    const records = active === 'unknown' ? [passiveRecord] : [passiveRecord,
+      sealed('ev-active', 'dast_active_proofs', { requests: 1, insertion_points: 0, skipped: 0, incomplete: active === 'incomplete', reason: phases.active.reason, proofs: [], passive_evidence_id: passiveRecord.id }),
+    ]
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    vi.mocked(api.proposeDastScan).mockResolvedValue({ ...PROPOSAL_PENDING, decisionState: 'approved' })
+    vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'stored-fixture', incomplete: passive === 'incomplete' || active === 'incomplete', reason: phases.passive.reason || phases.active.reason, phases, requestCount: 2, coverageCount: 0, proofs: [] })
+    const tab = renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://fixture.invalid' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /Propose scan/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Run scan/ }))
+    expect(await screen.findByText(notification)).toBeInTheDocument()
+    const result = within(await screen.findByRole('list', { name: 'Scan result phases' }))
+    expect(result.getByText('Passive checks').closest('li')).toHaveTextContent(passive)
+    expect(result.getByText('Active checks').closest('li')).toHaveTextContent(active)
+    tab.unmount()
+
+    vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(...records))
+    renderTab()
+    const stored = await screen.findByTestId('stored-scan-outcome')
+    const storedPhases = within(within(stored).getByRole('list', { name: 'Stored scan phases' }))
+    expect(storedPhases.getByText('Passive checks').closest('li')).toHaveTextContent(passive)
+    expect(storedPhases.getByText('Active checks').closest('li')).toHaveTextContent(active)
+    if (phases.passive.reason) expect(stored).toHaveTextContent(phases.passive.reason)
+    if (phases.active.reason) expect(stored).toHaveTextContent(phases.active.reason)
+    expect(api.runDastScan).toHaveBeenCalledTimes(1)
   })
 
   it('hides propose from a read-only user', async () => {
@@ -425,7 +468,7 @@ describe('DASTTab', () => {
     it('rereads the stored record after a scan runs', async () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.proposeDastScan).mockResolvedValue({ ...PROPOSAL_PENDING, decisionState: 'approved' } as never)
-      vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'abc', incomplete: false, reason: '', requestCount: 1, coverageCount: 1, proofs: [] } as never)
+      vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'abc', incomplete: false, reason: '', phases: COMPLETED_PHASES, requestCount: 1, coverageCount: 1, proofs: [] })
       renderTab()
       fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://staging.example' } })
       fireEvent.click(screen.getByRole('button', { name: /Propose scan/ }))

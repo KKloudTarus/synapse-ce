@@ -53,7 +53,7 @@ func passiveStopReason(reason string) string {
 // running without a deadline.
 const passiveIncompleteSealTimeout = 10 * time.Second
 
-func (s *Service) sealPassiveIncomplete(ctx context.Context, engagementID shared.ID, result dastcrawl.Result, decidedBy string) error {
+func (s *Service) sealPassiveIncomplete(ctx context.Context, engagementID shared.ID, result dastcrawl.Result, decidedBy string) (shared.ID, error) {
 	skipped := 0
 	for _, entry := range result.Coverage.Entries {
 		if entry.Status != dastsurface.CoverageRequested {
@@ -64,14 +64,15 @@ func (s *Service) sealPassiveIncomplete(ctx context.Context, engagementID shared
 		Incomplete: true, Reason: passiveStopReason(result.Reason), Requests: len(result.Surface.Requests), Skipped: skipped,
 	})
 	if err != nil {
-		return fmt.Errorf("marshal incomplete DAST passive phase: %w", err)
+		return "", fmt.Errorf("marshal incomplete DAST passive phase: %w", err)
 	}
 	// Only this write runs past a cancellation: it persists the result the crawl already returned,
 	// keeps the context values that carry the tenant, and stops at passiveIncompleteSealTimeout.
 	sealCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), passiveIncompleteSealTimeout)
 	defer cancel()
-	if _, err := s.evidence.Seal(sealCtx, engagementID, EvidenceKindStoppedCrawl, payload, decidedBy); err != nil {
-		return fmt.Errorf("seal incomplete DAST passive phase: %w", err)
+	sealed, err := s.evidence.Seal(sealCtx, engagementID, EvidenceKindStoppedCrawl, payload, decidedBy)
+	if err != nil {
+		return "", fmt.Errorf("seal incomplete DAST passive phase: %w", err)
 	}
-	return nil
+	return sealed.ID, nil
 }

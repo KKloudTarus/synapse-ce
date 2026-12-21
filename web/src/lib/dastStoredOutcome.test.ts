@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EvidenceItem, EvidenceLedger } from './types'
-import { DAST_ACTIVE_KIND, DAST_PASSIVE_KIND, MAX_REASON_CHARS, latestStoredDastOutcome } from './dastStoredOutcome'
+import { DAST_ACTIVE_KIND, DAST_PASSIVE_KIND, DAST_STOPPED_KIND, MAX_REASON_CHARS, latestStoredDastOutcome, storedPhaseStatuses } from './dastStoredOutcome'
 
 function b64(value: unknown): string {
   return btoa(typeof value === 'string' ? value : JSON.stringify(value))
@@ -42,6 +42,28 @@ describe('latestStoredDastOutcome', () => {
       item('ev-other', 'scan_summary', { ok: true }),
     ]))
     expect(view).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-new', incomplete: false } })
+  })
+
+  it('uses the recorded link, rather than the neighboring passive record, to reopen both phases', () => {
+    const stopped = item('ev-linked', DAST_STOPPED_KIND, { incomplete: true, reason: 'wall_clock', requests: 2, skipped: 1 })
+    const unrelated = item('ev-unrelated', DAST_PASSIVE_KIND, [])
+    const active = item('ev-last', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [], passive_evidence_id: stopped.id })
+    const view = latestStoredDastOutcome(ledger([stopped, unrelated, active]))
+    expect(view).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-last', incomplete: false }, linkedPassive: { evidenceId: 'ev-linked', incomplete: true, reason: 'wall_clock', proofs: null } })
+    const unlinked = item('ev-legacy', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [] })
+    const legacy = latestStoredDastOutcome(ledger([stopped, unlinked]))
+    if (legacy.state !== 'record') throw new Error('Expected a valid legacy active record')
+    expect(storedPhaseStatuses(legacy.outcome, legacy.linkedPassive).passive.state).toBe('unknown')
+  })
+
+  it('does not pair a linked phase that is imported, stored externally, or absent', () => {
+    const passive = item('ev-linked', DAST_PASSIVE_KIND, [])
+    const active = item('ev-last', DAST_ACTIVE_KIND, { ...COMPLETE_COUNTS, proofs: [], passive_evidence_id: passive.id })
+    for (const older of [[], [{ ...passive, imported: true }], [{ ...passive, storageRef: 'external' }]]) {
+      const view = latestStoredDastOutcome(ledger([...older, active]))
+      if (view.state !== 'record') throw new Error('Expected a valid active record')
+      expect(storedPhaseStatuses(view.outcome, view.linkedPassive).passive.state).toBe('unknown')
+    }
   })
 
   it('ignores an operator-captured artifact filed under a DAST kind', () => {

@@ -37,6 +37,16 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ checkId: 'xss.reflected', normalizedEndpoint: 'GET /q', hash: 'deadbeef' })
   })
 
+  it('prefers recorded phase status to the aggregate and keeps missing legacy phases unknown', async () => {
+    respond({ incomplete: true, reason: 'request_budget', phase_status: { passive: { state: 'complete' }, active: { state: 'incomplete', reason: 'request_budget' } } })
+    const result = await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })
+    expect(result.phases).toEqual({ passive: { state: 'complete', reason: '' }, active: { state: 'incomplete', reason: 'request_budget' } })
+    respond({ config_sha256: 'legacy' })
+    const legacy = await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })
+    expect(legacy.phases.passive.state).toBe('unknown')
+    expect(legacy.phases.active.state).toBe('unknown')
+  })
+
   it('maps claim eligibility onto each proof by hash', async () => {
     respond({
       config_sha256: 'abc', incomplete: false, surface: {}, coverage: {},

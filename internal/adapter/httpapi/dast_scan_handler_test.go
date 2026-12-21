@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,10 @@ import (
 	dastworkflowuc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 )
 
-type recordingDASTScan struct{ proposed dastworkflowuc.ScanConfig }
+type recordingDASTScan struct {
+	proposed dastworkflowuc.ScanConfig
+	result   dastworkflowuc.ScanResult
+}
 
 func (s *recordingDASTScan) ProposeScan(_ context.Context, _ string, _ shared.ID, c dastworkflowuc.ScanConfig) (dastworkflowuc.Proposal, error) {
 	s.proposed = c
@@ -23,7 +27,57 @@ func (s *recordingDASTScan) Decide(context.Context, string, shared.ID, shared.ID
 	return agent.ApprovalDecision{}, nil
 }
 func (s *recordingDASTScan) RunScan(context.Context, string, shared.ID, shared.ID, dastworkflowuc.ScanConfig) (dastworkflowuc.ScanResult, error) {
-	return dastworkflowuc.ScanResult{}, nil
+	return s.result, nil
+}
+
+func TestDASTScanResultProjectsBothRecordedPhases(t *testing.T) {
+	for _, tc := range []struct {
+		name, passive, active, reason string
+		result                        dastworkflowuc.ScanResult
+	}{
+		{"both complete", "complete", "complete", "", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{}}},
+		{"passive incomplete", "incomplete", "complete", "wall_clock", dastworkflowuc.ScanResult{Incomplete: true, Reason: "wall_clock", Active: &dastworkflowuc.ActiveScanResult{}}},
+		{"active incomplete", "complete", "incomplete", "request_budget", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{Incomplete: true, Reason: "request_budget"}}},
+		{"active absent", "complete", "unknown", "", dastworkflowuc.ScanResult{}},
+		{"unrecognized detail", "complete", "incomplete", "unrecognized", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{Incomplete: true, Reason: strings.Repeat("detail", 100)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.result.Digest = "stored-fixture"
+			rt := &Router{log: discardLog()}
+			rt.SetDASTScan(&recordingDASTScan{result: tc.result})
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"target":"https://fixture.invalid"}`))
+			rec := httptest.NewRecorder()
+			rt.runDASTScan(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var got struct {
+				Digest     string `json:"config_sha256"`
+				Incomplete bool   `json:"incomplete"`
+				Reason     string `json:"reason"`
+				Phases     map[string]struct {
+					State, Reason string
+				} `json:"phase_status"`
+				Active *struct{ Reason string } `json:"active"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Digest != tc.result.Digest || got.Incomplete != (tc.reason != "") || got.Reason != tc.reason ||
+				got.Phases["passive"].State != tc.passive || got.Phases["active"].State != tc.active {
+				t.Fatalf("unexpected result projection: %+v", got)
+			}
+			for _, name := range []string{"passive", "active"} {
+				phase := got.Phases[name]
+				if phase.State == "incomplete" && phase.Reason != tc.reason {
+					t.Errorf("%s phase reason = %q, want %q", name, phase.Reason, tc.reason)
+				}
+			}
+			if tc.active == "incomplete" && (got.Active == nil || got.Active.Reason != tc.reason) {
+				t.Fatalf("nested outcome reason is inconsistent: %+v", got.Active)
+			}
+		})
+	}
 }
 
 func TestDASTScanHandlerRejectsSecretsAndUnknownFields(t *testing.T) {

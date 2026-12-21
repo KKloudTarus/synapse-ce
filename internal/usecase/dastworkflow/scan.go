@@ -303,13 +303,14 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Incomplete: true, Reason: result.Reason}
 		// The passive phase makes no claim from a partial crawl, but the chain still records that it
 		// ran and stopped, so a report can tell a stopped scan from one that never ran.
-		if err := s.sealPassiveIncomplete(ctx, engagementID, result, admitted.DecidedBy()); err != nil {
+		passiveID, err := s.sealPassiveIncomplete(ctx, engagementID, result, admitted.DecidedBy())
+		if err != nil {
 			return ScanResult{}, err
 		}
 		if config.Active != nil {
 			// Active proofs from a budget-limited crawl are still confirmations on approved,
 			// authorized requests. Passive checks keep their rule: no claim from a partial crawl.
-			activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
+			activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), passiveID, active)
 			if err != nil {
 				return ScanResult{}, err
 			}
@@ -384,7 +385,8 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if err != nil {
 		return ScanResult{}, fmt.Errorf("marshal DAST proofs: %w", err)
 	}
-	if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy()); err != nil {
+	passiveRecord, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy())
+	if err != nil {
 		return ScanResult{}, fmt.Errorf("seal DAST proofs: %w", err)
 	}
 	policy := policyStatus(result.Observations)
@@ -399,7 +401,7 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	}
 	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs, Claims: claims, PolicyStatus: policy}
 	if config.Active != nil {
-		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
+		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), passiveRecord.ID, active)
 		if err != nil {
 			return ScanResult{}, err
 		}

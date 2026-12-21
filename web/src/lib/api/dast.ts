@@ -1,4 +1,5 @@
 import { req } from './client'
+import { phaseStatus, type DastPhaseStatus, type DastPhaseStatuses } from '../dastStoredOutcome'
 
 // The authenticated DAST scanner and the per-judgment runtime-verification workflow. Requests carry
 // json tags (snake_case). Proposals have a lowercase envelope with PascalCase nested
@@ -56,6 +57,7 @@ export interface DastScanResult {
   digest: string
   incomplete: boolean
   reason: string
+  phases: DastPhaseStatuses
   requestCount: number
   coverageCount: number
   proofs: DastProof[]
@@ -153,14 +155,24 @@ function mapRun(raw: any): DastRun {
 }
 
 function mapScanResult(raw: any): DastScanResult {
+  const reported = raw?.phase_status
   return {
     digest: raw?.config_sha256 ?? '',
     incomplete: Boolean(raw?.incomplete),
     reason: raw?.reason ?? '',
+    phases: {
+      passive: reported ? mapPhaseStatus(reported.passive) : phaseStatus(raw?.incomplete, raw?.reason),
+      active: reported ? mapPhaseStatus(reported.active) : phaseStatus(raw?.active?.incomplete, raw?.active?.reason),
+    },
     requestCount: Array.isArray(raw?.surface?.Requests) ? raw.surface.Requests.length : 0,
     coverageCount: Array.isArray(raw?.coverage?.Entries) ? raw.coverage.Entries.length : 0,
     proofs: mapProofs(raw),
   }
+}
+
+function mapPhaseStatus(raw: any): DastPhaseStatus {
+  const incomplete = raw?.state === 'incomplete' ? true : raw?.state === 'complete' ? false : undefined
+  return phaseStatus(incomplete, raw?.reason)
 }
 
 function claimSupport(value: unknown): DastClaimSupport {

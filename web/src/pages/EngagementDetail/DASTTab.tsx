@@ -6,7 +6,7 @@ import { useFetch } from '../../hooks'
 import { ApiError, api } from '../../lib/api'
 import { catalogOperationHint, catalogOperationOffered, historyVisible, useCapabilityCatalog } from '../../lib/capabilities'
 import type { DastProposal, DastScanInput, DastScanResult, RuntimeVerifyInput, RuntimeVerifyOutcome } from '../../lib/api'
-import { latestStoredDastOutcome, type StoredDastView } from '../../lib/dastStoredOutcome'
+import { latestStoredDastOutcome, phaseLabel, scanCompletion, storedPhaseStatuses, type DastPhaseStatuses, type StoredDastOutcome, type StoredDastView } from '../../lib/dastStoredOutcome'
 import type { EvidenceLedger, Judgment } from '../../lib/types'
 
 // Judgment capabilities whose exploitability claim a live probe can confirm or refute.
@@ -38,6 +38,39 @@ function Stat({ label, value }: { label: string; value: number }) {
 const INCOMPLETE_TONE = 'bg-warning-primary/10 text-warning-primary ring-1 ring-inset ring-warning-primary/25'
 const COMPLETE_TONE = 'bg-success-primary/10 text-success-primary ring-1 ring-inset ring-success-primary/25'
 
+function ScanPhases({ label, phases }: { label: string; phases: DastPhaseStatuses }) {
+  return (
+    <ul aria-label={label} className="space-y-2">
+      {(['passive', 'active'] as const).map((phase) => {
+        const status = phases[phase]
+        return (
+          <li key={phase} className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-primary">{phaseLabel(phase)}</span>
+            <Pill className={status.state === 'complete' ? COMPLETE_TONE : status.state === 'incomplete' ? INCOMPLETE_TONE : undefined}>{status.state}</Pill>
+            {status.state === 'incomplete' && <span className="text-sm text-secondary">Reason: {status.reason || 'no reason was recorded'}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function StoredPhaseDetails({ outcome }: { outcome: StoredDastOutcome }) {
+  return (
+    <div className="space-y-2 border-t border-secondary pt-2">
+      <p className="text-xs text-tertiary">{phaseLabel(outcome.phase)} {outcome.sealedAt && `sealed ${new Date(outcome.sealedAt).toLocaleString()}`}</p>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        {outcome.requests !== null && <Stat label="Requests" value={outcome.requests} />}
+        {outcome.insertionPoints !== null && <Stat label="Insertion points" value={outcome.insertionPoints} />}
+        {outcome.skipped !== null && <Stat label="Skipped" value={outcome.skipped} />}
+        {outcome.proofs !== null && <Stat label="Proofs" value={outcome.proofs} />}
+        {outcome.confirmed !== null && <Stat label="Confirmed" value={outcome.confirmed} />}
+      </div>
+      <p className="font-mono text-[11px] text-quaternary" title={outcome.hash}>evidence {outcome.evidenceId}</p>
+    </div>
+  )
+}
+
 // No ledger yet answers 404, which is an honest "nothing stored", not a failed read.
 async function readLedger(engagementId: string): Promise<EvidenceLedger> {
   try {
@@ -66,28 +99,11 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
   } else if (view.state === 'unreadable') {
     body = <ErrorState message={`The latest stored scan record (${view.evidenceId}) could not be read, so its status is unknown.`} />
   } else {
-    const o = view.outcome
     body = (
       <div className="space-y-3" data-testid="stored-scan-outcome">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium text-primary">{o.phase === 'active' ? 'Active checks' : 'Passive checks'}</span>
-          <Pill className={o.incomplete ? INCOMPLETE_TONE : COMPLETE_TONE}>{o.incomplete ? 'incomplete' : 'complete'}</Pill>
-          {o.sealedAt && <span className="text-xs text-tertiary">sealed {new Date(o.sealedAt).toLocaleString()}</span>}
-        </div>
-        {o.incomplete && (
-          <p className="text-sm text-secondary">
-            <span className="text-tertiary">Reason: </span>
-            {o.reason || 'no reason was recorded'}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-          {o.requests !== null && <Stat label="Requests" value={o.requests} />}
-          {o.insertionPoints !== null && <Stat label="Insertion points" value={o.insertionPoints} />}
-          {o.skipped !== null && <Stat label="Skipped" value={o.skipped} />}
-          {o.proofs !== null && <Stat label="Proofs" value={o.proofs} />}
-          {o.confirmed !== null && <Stat label="Confirmed" value={o.confirmed} />}
-        </div>
-        <p className="font-mono text-[11px] text-quaternary" title={o.hash}>evidence {o.evidenceId}</p>
+        <ScanPhases label="Stored scan phases" phases={storedPhaseStatuses(view.outcome, view.linkedPassive)} />
+        {view.linkedPassive && <StoredPhaseDetails outcome={view.linkedPassive} />}
+        <StoredPhaseDetails outcome={view.outcome} />
       </div>
     )
   }
@@ -363,7 +379,8 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
       const r = await api.runDastScan(engagementId, proposal.actionId, input)
       setResult(r)
       stored.refetch()
-      notify('Scan complete.', 'success')
+      const complete = r.phases.passive.state === 'complete' && r.phases.active.state === 'complete'
+      notify(scanCompletion(r.phases), complete ? 'success' : 'info')
     } catch (e) {
       const m = e instanceof Error ? e.message : 'The scan failed to run'
       setErr(m)
@@ -449,11 +466,11 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
 
       {result && (
         <Card title="Scan result" titleClassName="flex items-center gap-2">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <ScanPhases label="Scan result phases" phases={result.phases} />
+          <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3">
             <Stat label="Requests" value={result.requestCount} />
             <Stat label="Coverage entries" value={result.coverageCount} />
             <Stat label="Proofs" value={result.proofs.length} />
-            {result.incomplete && <Pill className="bg-warning-primary/10 text-warning-primary ring-1 ring-inset ring-warning-primary/25">incomplete{result.reason ? `: ${result.reason}` : ''}</Pill>}
           </div>
           {result.proofs.length > 0 && (
             <ul className="mt-3 divide-y divide-secondary">

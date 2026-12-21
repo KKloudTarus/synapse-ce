@@ -177,5 +177,5 @@ func (rt *Router) runDASTScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, out.Presentation())
 }

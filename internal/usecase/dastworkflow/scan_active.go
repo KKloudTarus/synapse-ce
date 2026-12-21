@@ -47,6 +47,8 @@ type ActiveScanResult struct {
 	Skipped         int    `json:"skipped"`
 	Incomplete      bool   `json:"incomplete"`
 	Reason          string `json:"reason,omitempty"`
+	// PassiveEvidenceID points to this scan's sealed passive outcome. Legacy records have no link.
+	PassiveEvidenceID shared.ID `json:"passive_evidence_id,omitempty"`
 	// Accounting is the helper's split of Requests, kept as reported. Activity is its reconciled
 	// projection: a helper that reported no accounting, or one that does not add up, is unknown.
 	Accounting *dastcheck.ActiveAccounting `json:"accounting,omitempty"`
@@ -166,10 +168,11 @@ func canonicalActive(plan ports.DASTActivePlan, crawlWallClock time.Duration, ce
 // promoteActive seals each active proof, proposes it as a judgment under the engine identity,
 // re-reads the sealed record, and lets the distinct verifier identity confirm it only when the
 // independent re-evaluation passes. A proof that fails stays a proposed, unconfirmed judgment.
-func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, target, decidedBy string, outcome ports.DASTActiveOutcome) (ActiveScanResult, error) {
+func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, target, decidedBy string, passiveEvidenceID shared.ID, outcome ports.DASTActiveOutcome) (ActiveScanResult, error) {
 	result := ActiveScanResult{Requests: outcome.Requests, InsertionPoints: outcome.InsertionPoints, Skipped: outcome.Skipped,
 		Incomplete: outcome.Incomplete, Reason: outcome.Reason, Proofs: []ports.DASTActiveProof{}, Findings: []ActiveFinding{},
-		Activity: dastcheck.ClassifyActiveActivity(outcome.Requests, outcome.InsertionPoints, outcome.Accounting)}
+		PassiveEvidenceID: passiveEvidenceID,
+		Activity:          dastcheck.ClassifyActiveActivity(outcome.Requests, outcome.InsertionPoints, outcome.Accounting)}
 	if outcome.Accounting != nil {
 		accounting := *outcome.Accounting
 		result.Accounting = &accounting
@@ -230,7 +233,11 @@ func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, tar
 		result.Findings = append(result.Findings, finding)
 		result.Proofs = append(result.Proofs, sealedProof)
 	}
-	summary, err := json.Marshal(result)
+	sealedResult := result
+	if result.Incomplete {
+		sealedResult.Reason = activePresentationReason(result.Reason)
+	}
+	summary, err := json.Marshal(sealedResult)
 	if err != nil {
 		return ActiveScanResult{}, fmt.Errorf("marshal active DAST result: %w", err)
 	}
