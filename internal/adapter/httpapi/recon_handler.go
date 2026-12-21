@@ -71,7 +71,7 @@ func (rt *Router) getReconRun(w http.ResponseWriter, r *http.Request) {
 // result carries the recorded HTTP status and, separately, the certificate verdict that record
 // supports. Nothing is executed and no network operation happens.
 func (rt *Router) getReconRunResults(w http.ResponseWriter, r *http.Request) {
-	res, err := rt.recon.Results(r.Context(), shared.ID(r.PathValue("id")), shared.ID(r.PathValue("rid")))
+	res, err := rt.recon.Results(reconTenantContext(r), shared.ID(r.PathValue("id")), shared.ID(r.PathValue("rid")))
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
