@@ -427,9 +427,10 @@ func orderEffect(condition, metric string, runs []RunMeasurement, tolerance floa
 	// The first completed run is compared: when the first run in execution order did not complete, the
 	// next one is the one that met the cold or unprimed state, and skipping it would hide its effect.
 	firstIndex := -1
+	var first RunMeasurement
 	for i, r := range runs {
 		if r.Outcome == RunCompleted {
-			firstIndex = i
+			firstIndex, first = i, r
 			break
 		}
 	}
@@ -438,7 +439,6 @@ func orderEffect(condition, metric string, runs []RunMeasurement, tolerance floa
 		e.Note = "no run of the condition completed"
 		return e
 	}
-	first := runs[firstIndex]
 	e.FirstPosition = first.OrderPosition
 	if firstIndex > 0 {
 		e.Note = "the first run in execution order did not complete; the first completed run is compared"

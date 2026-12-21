@@ -36,7 +36,7 @@ func (result ScanResult) Presentation() ScanPresentation {
 			reason := activePresentationReason(result.Active.Reason)
 			active := *result.Active
 			active.Reason = reason
-			out.ScanResult.Active = &active
+			out.Active = &active
 			out.PhaseStatus.Active = scanPhaseStatus{State: "incomplete", Reason: reason}
 			if !out.Incomplete {
 				out.Incomplete, out.Reason = true, reason
