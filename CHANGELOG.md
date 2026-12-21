@@ -44,6 +44,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   inconclusive. A client arm with no acknowledgement contributes no latency, so its zero P95 never reads
   as the fastest result. It reconciles recorded evidence and runs nothing. See
   `docs/guide/fleet-blue-team.md`.
+- **Paired fleet delivery trials run from a frozen protocol.** A new `internal/usecase/fleet/deliverybench`
+  runner freezes each peer's schedule, batch size, retry policy, warm-up, observation interval, drain
+  deadline, pair count and criteria, then drives the same peers through a dedicated and a shared ingress in
+  a counterbalanced order. It records every send attempt and the stored identities after drain in the
+  `deliverytrial` format, keeps failed trials with their evidence, and records an optional single-peer
+  calibration apart from the pairs. Its tests replay the protocol against an in-process fake; delivery
+  measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
+- **`scripts/cli_fullscope_cost.py` records the full-scope cost of a stock `synapse-cli` run.** It times
+  repeated runs on a pinned dependency input and a separate panel under one frozen manifest, records wall
+  time, CPU, peak memory and output bytes per attempt with the build, settings, cgroup limits and cache
+  state, keeps failed attempts with their reasons, and reports median and range only when the input,
+  normalized output and coverage reconcile across repetitions. CPU profiles are read separately and
+  cumulative shares are never summed. See `docs/guide/cli-fullscope-cost.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on

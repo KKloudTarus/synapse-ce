@@ -599,6 +599,28 @@ after drain, when a trial carries failure evidence, or when no acknowledgement e
 package reconciles recorded evidence only. It does not run trials, and its results describe the recorded
 lab workload.
 
+### Running paired delivery trials
+
+`internal/usecase/fleet/deliverybench` produces those records. A `Protocol` is frozen before any result is
+collected: the workload name, each peer's offered schedule and batch size, the matched retry policy, the
+warm-up, the observation interval, the drain deadline, the number of pairs (at least 3) and the acceptance
+criteria. `Validate` refuses a protocol whose schedule runs past the observation interval, repeats a peer,
+or asks the criteria for more pairs than it runs.
+
+`Plan` alternates which arm runs first in each pair (dedicated then shared, then shared then dedicated), and
+every trial drives the same peers with the same plans. An optional single-peer calibration runs first
+through a dedicated ingress and is recorded apart from the pairs. Each peer ships a batch when its last
+event is due and resends a refused batch before shipping the next, honouring `Retry-After` when the protocol
+says so. The runner reads the store once, after the drain deadline, and keeps only rows for the identities
+the trial offered. A trial whose ingress cannot open or whose store cannot be read stays in the record with
+its failure evidence. `Summarize` hands the paired trials to `Reduce`, `Compare` and `Evaluate`.
+
+The transport sits behind `ports.DeliveryArrangement` and the time source behind `ports.DeliveryClock`. The
+package tests drive an in-process fake that throttles per client address, as the fleet entry does, with a
+virtual clock, so a protocol always replays the same way. Those replays check the runner, not delivery. A
+delivery measurement needs a live arrangement with independently enrolled peers, each running
+`DriveClient` in its own process, behind a dedicated and a shared ingress.
+
 ## Purple coverage
 
 Emulation expectations are compared against observed detections, so a missing detection is reported as a
