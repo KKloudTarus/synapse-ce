@@ -81,6 +81,25 @@ func TestCertificateRejectionStopsAndKeepsItsCategory(t *testing.T) {
 	}
 }
 
+// When the phase context is cancelled while a request is in flight, a certificate rejection from
+// the sender still records the cancellation reason, not a certificate code.
+func TestCancelledPhaseKeepsContextReasonOverCertificateRejection(t *testing.T) {
+	plan := ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveXSSReflected}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	send := func(context.Context, Request) (Response, error) {
+		cancel()
+		return Response{}, fmt.Errorf("send: %w", fakeCertificateFailure{reason: ReasonCertificateExpired})
+	}
+	outcome, err := Run(ctx, plan, certificateTestDiscovery(1), send, certificateTestOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !outcome.Incomplete || outcome.Reason != ReasonCancelled {
+		t.Fatalf("outcome incomplete=%v reason=%q, want incomplete/%q", outcome.Incomplete, outcome.Reason, ReasonCancelled)
+	}
+}
+
 // A certificate failure carrying text outside the closed set is never stored; it falls back to the
 // generic request failure after the consecutive failure limit.
 func TestNonClosedCertificateReasonDoesNotLeak(t *testing.T) {

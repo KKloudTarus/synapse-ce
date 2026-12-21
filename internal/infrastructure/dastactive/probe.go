@@ -429,10 +429,10 @@ func (p *prober) fire(point Point, value, role string, countParam bool) (*observ
 		switch {
 		case errors.Is(err, ErrNotAuthorized):
 			p.stop = ErrNotAuthorized
-		case certificateReason(err) != "":
-			p.stop = err
 		case p.ctx.Err() != nil:
 			p.stop = p.ctx.Err()
+		case certificateReason(err) != "":
+			p.stop = err
 		case errors.Is(err, ErrOutOfScope):
 		default:
 			p.failures++
