@@ -9,6 +9,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`scripts/cli_fullscope_cost.py` records the full-scope cost of a stock `synapse-cli` run.** It times
+  repeated runs on a pinned dependency input and a separate panel under one frozen manifest, records wall
+  time, CPU, peak memory and output bytes per attempt with the build, settings, cgroup limits and cache
+  state, keeps failed attempts with their reasons, and reports median and range only when the input,
+  normalized output and coverage reconcile across repetitions. CPU profiles are read separately and
+  cumulative shares are never summed. See `docs/guide/cli-fullscope-cost.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
