@@ -490,8 +490,9 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	// unresolved locks so subsequent scans still explain the missing relationships.
 	// A document that flags an unresolved required selection is likewise never cached,
 	// even when it raised no warning text: the flag is per-generation, so a cached copy
-	// would lose it and be served as complete.
-	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection {
+	// would lose it and be served as complete. The same applies to required archive
+	// omissions, whose count belongs to this generation.
+	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection && doc.BunArchiveOmissions == 0 {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
 		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
@@ -4669,7 +4670,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if inventoryUnreadable {
 			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
 		}
-		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection {
+		// A required bun.lock archive the inventory cannot represent is unresolved required coverage even
+		// when every retained component is pinned and the graph is clean, so it ORs in outside the
+		// component guard: an empty-but-omitting inventory must stay partial too.
+		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection || doc.BunArchiveOmissions > 0 {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			attempt.completeEngine("dependency_resolution")
@@ -4932,7 +4936,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	} else {
 		result.completeEngine("inventory")
-		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection {
+		// The same omission rule as the attempt above: an omitted required archive keeps dependency
+		// resolution partial outside the component guard.
+		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection || doc.BunArchiveOmissions > 0 {
 			result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			result.completeEngine("dependency_resolution")

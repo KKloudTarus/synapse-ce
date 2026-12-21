@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,9 +60,15 @@ type bunLock struct {
 	Workspaces      map[string]bunWorkspace    `json:"workspaces"`
 }
 
+// bunWorkspace is one member of the lock's workspaces section: the name and version the peer targets read,
+// plus the dependency maps the archive-omission count walks (embedded npmV3Pkg, so one decode serves both
+// and npmEdgeSpecs reads the member directly). A member whose value is null decodes as its zero value and
+// declares nothing; a member whose value is not an object makes the lock unparseable, like any JSON that
+// does not fit the document.
 type bunWorkspace struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	npmV3Pkg
 }
 
 // bunPeerTarget names the package an install key supplies, so a peer request can be checked against it. A
@@ -186,12 +193,56 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			links.add(refs[copies[key]], refs[copies[req.target]], req.requested, req.kind)
 		}
 	}
+	archiveOmissions, err := countBunArchiveRequests(ctx, lock.Workspaces)
+	if err != nil {
+		return nil, nil, err
+	}
 	if notes := producerNotesFrom(ctx); notes != nil {
 		notes.bunPeers.MissingRequired += peers.MissingRequired
 		notes.bunPeers.MissingOptional += peers.MissingOptional
 		notes.bunPeers.Workspace += peers.Workspace
 	}
+	addBunArchiveOmissions(producerNotesFrom(ctx), archiveOmissions)
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
+}
+
+// countBunArchiveRequests counts each workspace member's effective required dependency request against a
+// direct HTTP(S) archive once, following npmEdgeSpecs: runtime wins a duplicate, optionalDependencies marks
+// the request optional, peers are ignored. The lock's packages rows decide nothing here: an archive request
+// is an omission of the member whether or not a row describes the artifact. Context checks keep a hostile
+// lock cancellable.
+func countBunArchiveRequests(ctx context.Context, members map[string]bunWorkspace) (int, error) {
+	names := slices.Sorted(maps.Keys(members))
+	count := 0
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		for _, edge := range npmEdgeSpecs(members[name].npmV3Pkg, sbom.ScopeProduction) {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			if edge.optional || !isBunArchiveSpec(edge.rangeStr) {
+				continue
+			}
+			count++
+		}
+	}
+	return count, nil
+}
+
+// isBunArchiveSpec reports whether spec names a direct HTTP(S) archive: a trimmed URL with an http or
+// https scheme and a hostname. Everything else Bun can install — a registry range, a git+ URL, a
+// workspace:, link: or file: target, a local path, an alias — is out of scope here: registry and local
+// requests are either representable or covered elsewhere, and a git host is not an archive the inventory
+// would summarize. Errors are discarded: an unparseable locator establishes nothing, including an omission.
+func isBunArchiveSpec(spec string) bool {
+	spec = strings.TrimSpace(spec)
+	u, err := url.Parse(spec)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")
 }
 
 // bunRequest is one resolved dependency of an installed copy: the install key of the copy it reaches, the

@@ -475,6 +475,23 @@ Azure Pipelines is detected through `TF_BUILD=true`. A credential-free run URL i
 
 Provider-independent overrides are `SYNAPSE_PR_NUMBER`, `SYNAPSE_PR_TARGET_BRANCH`, `SYNAPSE_REPO_SLUG`, and `SYNAPSE_PR_HEAD_SHA`. Decoration is skipped unless all four identity fields are present.
 
+### Required coverage and retained pins
+
+A lockfile can retain a pinned package tree while also declaring a required dependency the inventory
+cannot represent. A `bun.lock` workspace that requires a direct HTTP(S) archive is the common case:
+its package entry records the archive's declared digest but no package version, so the archive is not
+a component and adds no edge. The retained registry packages keep their versions, digests, edges and
+license facts; only coverage says the inventory is a subset. Dependency resolution is then `partial`
+with `dependency_unresolved`, and `source_warnings` carries the fixed line
+`bun.lock workspaces omitted required remote archive declarations (count N)`, naming only the lock
+section and a count bounded at `1000+`, never the locator. Optional dependencies, peers, local
+workspace links, git references and registry ranges do not count, and the scan never fetches the
+archive. Because the omission lowers required coverage, `--require-complete` exits `1` even though
+every retained component is pinned. Text and `--json` output carry the warning in the result; with
+`--sbom`, whose CycloneDX document has no field for the omission, stderr gets the same
+engine-coverage summary and warning line a partial engine produces, even though the other required
+engines completed. The exit code without `--require-complete` is unchanged.
+
 ### Engines the CLI does not run
 
 The CLI runs the deterministic engines: SCA, pattern SAST, secret scanning and IaC. The

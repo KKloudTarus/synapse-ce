@@ -55,7 +55,10 @@ const (
 	// A graph cached under 0.27.0 merges them and reaches peers the snapshot did not select.
 	// 0.29.0: a pnpm workspace member is one graph node per importer directory and owns the links its importer
 	// declares. A graph cached under 0.28.0 has no member nodes or member links.
-	ownsbomVersion = "ownsbom/0.29.0"
+	// 0.30.0: a bun.lock workspace's required HTTP(S) archive requests are counted on the document
+	// (BunArchiveOmissions) and disclosed as a source warning. A document cached under 0.29.0 carries no
+	// count, so a tree whose lock requires an archive could still read as fully resolved.
+	ownsbomVersion = "ownsbom/0.30.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -346,16 +349,17 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		bunPeers = &notes.bunPeers
 	}
 	return &sbom.SBOM{
-		TargetRef:        targetRef,
-		Source:           "ownsbom",
-		GeneratorVersion: ownsbomVersion,
-		Components:       comps,
-		Dependencies:     deps,
-		GoModuleGraph:    goGraph,
-		BunPeers:         bunPeers,
-		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
-		Unreadable:       unreadable.Paths,
-		UnreadableTotal:  unreadable.Total,
+		TargetRef:           targetRef,
+		Source:              "ownsbom",
+		GeneratorVersion:    ownsbomVersion,
+		Components:          comps,
+		Dependencies:        deps,
+		GoModuleGraph:       goGraph,
+		BunPeers:            bunPeers,
+		BunArchiveOmissions: bunArchiveOmissionsOf(notes),
+		Warnings:            generationWarnings(notes, scanFetcher, r.mavenFetcher),
+		Unreadable:          unreadable.Paths,
+		UnreadableTotal:     unreadable.Total,
 
 		UnresolvedRequiredSelection: notes.hasMissingRequiredSelection(),
 	}, nil
