@@ -36,6 +36,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   runs the replay on a `synapse-sast-panel-replay-v1` document and writes a `synapse-sast-panel-report-v1`
   report. The input is refused when a member name repeats, differs only in case, or is followed by trailing
   data, so one document cannot be read two ways. See `docs/guide/sast-post-triage-benchmark.md`.
+- **Recorded fleet delivery trials can be reconciled per client.** A new `internal/domain/deliverytrial`
+  package reduces each trial by client identity: scheduled and achieved rate, timely acknowledgements over
+  offered IDs, retries and repeated acknowledgements, latency percentiles, and one exclusive final status
+  per event after drain. It pairs dedicated and shared trials only when their workloads match, reports
+  paired differences with medians and ranges, and evaluates frozen criteria as met, not met or
+  inconclusive. A client arm with no acknowledgement contributes no latency, so its zero P95 never reads
+  as the fastest result. It reconciles recorded evidence and runs nothing. See
+  `docs/guide/fleet-blue-team.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
