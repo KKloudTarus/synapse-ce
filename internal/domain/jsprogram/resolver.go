@@ -127,7 +127,12 @@ func Resolve(document Document) (Resolution, error) {
 	if err := document.Validate(); err != nil {
 		return Resolution{}, fmt.Errorf("resolve js facts: %w", err)
 	}
-	r := newSemanticResolver(document)
+	return newSemanticResolver(document).resolve(), nil
+}
+
+// resolve runs every resolution pass over the indexes newSemanticResolver built.
+func (r *semanticResolver) resolve() Resolution {
+	document := r.document
 	r.indexImports()
 	r.indexCallableAliases()
 	r.indexReturnedCallables()
@@ -221,7 +226,7 @@ func Resolve(document Document) (Resolution, error) {
 	sort.Strings(graph.Entrypoints)
 	sort.Slice(resolved, func(i, j int) bool { return resolved[i].CallID < resolved[j].CallID })
 	r.gaps = canonicalGaps(append(append([]CoverageGap{}, document.CoverageGaps...), r.gaps...))
-	return Resolution{Graph: graph, Calls: resolved, Gaps: r.gaps, Complete: document.Complete() && len(r.gaps) == 0}, nil
+	return Resolution{Graph: graph, Calls: resolved, Gaps: r.gaps, Complete: document.Complete() && len(r.gaps) == 0}
 }
 
 func newSemanticResolver(document Document) *semanticResolver {
@@ -229,10 +234,10 @@ func newSemanticResolver(document Document) *semanticResolver {
 		document:                  document,
 		symbols:                   make(map[string]Symbol, len(document.Symbols)),
 		modules:                   make(map[string]string, len(document.Modules)),
-		children:                  map[string]map[string][]string{},
+		children:                  indexChildren(document.Symbols),
 		imports:                   map[string]map[string][]importBinding{},
 		aliases:                   map[string]map[string][]callableAlias{},
-		callsByScope:              map[string][]Call{},
+		callsByScope:              groupCallsByScope(document.Calls),
 		assignmentsByScope:        map[string][]Assignment{},
 		returnsByScope:            map[string][]Return{},
 		parameterUses:             map[string]map[string]parameterUse{},
@@ -253,17 +258,6 @@ func newSemanticResolver(document Document) *semanticResolver {
 		r.symbols[symbol.ID] = symbol
 		if symbol.Kind == SymbolModule {
 			r.modules[symbol.Module] = symbol.ID
-		}
-		if symbol.ParentID != "" {
-			if r.children[symbol.ParentID] == nil {
-				r.children[symbol.ParentID] = map[string][]string{}
-			}
-			r.children[symbol.ParentID][symbol.Name] = append(r.children[symbol.ParentID][symbol.Name], symbol.ID)
-		}
-	}
-	for parent := range r.children {
-		for name := range r.children[parent] {
-			sort.Strings(r.children[parent][name])
 		}
 	}
 	r.indexFacts()
@@ -286,8 +280,8 @@ func (r *semanticResolver) indexFacts() {
 			r.parameterUses[symbol.ID][parameter.Name] = parameterUse{}
 		}
 	}
+	// callsByScope is grouped once in newSemanticResolver; this pass only counts and indexes uses.
 	for _, call := range r.document.Calls {
-		r.callsByScope[call.CallerID] = append(r.callsByScope[call.CallerID], call)
 		r.indexStats.calls++
 		r.indexParameterUseFromCall(call)
 	}
