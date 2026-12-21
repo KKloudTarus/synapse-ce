@@ -13,7 +13,18 @@ type Range struct {
 	Events []Event // introduced / fixed / last_affected boundaries
 }
 
-// Event is one OSV range boundary – exactly one field is set. "introduced":"0" means "from the beginning".
+// openIntroduced is the OSV "introduced" value that opens a range at the start of the version line. It is
+// an unbounded lower bound and never the literal release 0: it sorts before every finite version, including
+// a pre-release or Go pseudo-version of 0.0.0 ("0.0.0-20210101000000-abcdef123456"), a PEP 440 dev release
+// ("0.0.dev1") and a distro tilde version ("0~beta-1"). An explicit zero release ("0.0.0", "0.0") stays an
+// ordinary version, so a pre-release of it remains outside the range.
+const openIntroduced = "0"
+
+// isOpenIntroduced reports whether an "introduced" value is the open start rather than a version.
+func isOpenIntroduced(v string) bool { return strings.TrimSpace(v) == openIntroduced }
+
+// Event is one OSV range boundary – exactly one field is set. "introduced":"0" is the open start of the
+// version line (see openIntroduced), not the release 0.0.0.
 type Event struct {
 	Introduced   string
 	Fixed        string
@@ -98,11 +109,11 @@ func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	return true
 }
 
-// eventBound returns the version an event names ("0.0.0" for OSV's introduced "0"), or "" for none.
+// eventBound returns the version an event names, or "" for none, including the open start.
 func eventBound(e Event) string {
 	switch {
-	case e.Introduced == "0":
-		return "0.0.0"
+	case isOpenIntroduced(e.Introduced):
+		return ""
 	case e.Introduced != "":
 		return e.Introduced
 	case e.Fixed != "":
@@ -259,18 +270,20 @@ func affectedRanges(ecosystem, version string, ranges []Range) bool {
 func affectedInRange(version string, events []Event, sc scheme) bool {
 	type bound struct {
 		v    string
-		kind int // 0 introduced, 1 fixed (exclusive), 2 last_affected (inclusive)
+		kind int  // 0 introduced, 1 fixed (exclusive), 2 last_affected (inclusive)
+		open bool // the open start: below every finite version, so it has no version to compare
 	}
 	var bounds []bound
 	for _, e := range events {
 		switch {
 		case e.Introduced != "":
-			v := e.Introduced
-			if v == "0" {
-				v = "0.0.0" // OSV "from the beginning" (a valid zero in every scheme)
-			}
-			if sc.valid(v) { // skip a malformed advisory bound rather than corrupt the walk (#3/#4)
-				bounds = append(bounds, bound{v: v, kind: 0})
+			if isOpenIntroduced(e.Introduced) {
+				// The OSV open start. Rewriting it to the literal 0.0.0 placed it above every pre-release and
+				// pseudo-version of zero: a Go range [0, 0.0.0-<pseudo>) then sorted its fixed bound first and
+				// re-opened at 0.0.0, flagging every later release and missing the vulnerable pseudo-versions.
+				bounds = append(bounds, bound{kind: 0, open: true})
+			} else if sc.valid(e.Introduced) { // skip a malformed advisory bound rather than corrupt the walk (#3/#4)
+				bounds = append(bounds, bound{v: e.Introduced, kind: 0})
 			}
 		case e.Fixed != "":
 			if sc.valid(e.Fixed) {
@@ -295,14 +308,21 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 	// replays the OSV event timeline faithfully (#1): a `fixed` then a re-`introduced` at the same version
 	// re-opens the interval; an `introduced` then a `fixed` at the same version is a zero-width exclusion.
 	// (A kind-based tie-break would conflate those two and silently mark a re-opened range clean.)
+	// The open start precedes every finite bound; several open starts keep their timeline order.
 	sort.SliceStable(bounds, func(i, j int) bool {
+		if bounds[i].open || bounds[j].open {
+			return bounds[i].open && !bounds[j].open
+		}
 		return sc.sortOrder(bounds[i].v, bounds[j].v) < 0
 	})
 	// affected is the state of the interval the walk is in. held records an interval that already ended
 	// with the version inside it, so a later interval cannot erase that interval's share of the union.
 	affected, held := false, false
 	for _, b := range bounds {
-		cmp, resolved := sc.relation(version, b.v)
+		cmp, resolved := 1, true // every version lies above the open start, which has no version to relate
+		if !b.open {
+			cmp, resolved = sc.relation(version, b.v)
+		}
 		if !resolved {
 			// The scheme cannot place the version against this bound. Take the reading that keeps the
 			// version affected: an opening bound counts as reached, and a closing bound (fixed, limit or
