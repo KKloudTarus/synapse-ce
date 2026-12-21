@@ -1,18 +1,24 @@
 # Jira sync and report publishing acceptance
 
-This is the current acceptance ledger for Draft PR #1586 on 18 October 2026. The
-17 October snapshot and older review records remain historical. B04/#1434 and
-#1442/PR #1577 are reused foundations. Live acceptance below comes from the
-isolated Docker stack and personal Cloud sites; provider failures are retained as
-diagnostics, not counted as passes.
+This ledger records the October 18, 2026 Docker and provider sandbox runs for
+[PR #1586](https://github.com/KKloudTarus/synapse-ce/pull/1586), merged on
+October 19 as [`17d2e496`](https://github.com/KKloudTarus/synapse-ce/commit/17d2e496884c817712e66152b2fdff6f0ffdfb5a).
+The issue table records decisions at review time. “Current” in a filename
+identifies that run. It reused the ticketing (#1434) and document publishing
+(#1442, PR #1577) foundations. The [October 17 snapshot](acceptance-2026-10-17.md)
+and [review checklist](remaining-acceptance.md) retain the earlier decisions.
+
+| Question | Record |
+| --- | --- |
+| What governed the run? | [Project sources](project-source-scans-design.md), [status and comments](status-comment-design.md), [publication restrictions](restricted-publication-design.md) and [recovery](prepared-publication-recovery.md) |
+| What did the providers show? | [Cloud and Data Center gallery](visual-previews.md#current-continuation-screenshots--18-october-2026), [Jira observations](#current-jira-evidence) and [publication and email receipts](#current-confluence-and-schedule-evidence) |
+| Which bytes were checked? | [Run manifest](current-evidence-manifest.json) and [Confluence file hashes](current-dc-confluence-hash-manifest.json). Compare each PDF with the recorded revision. Equal bytes can occur at different destinations or versions. |
+| Which checks ran? | [Verification summary](verification-summary.md) and [migration measurements](migration-measurements.md) |
 
 ## Issue disposition
 
-The final issue references must follow this ledger. Do not use `Closes` until the
-row's remaining evidence is present in this tree and attached to the PR. The
-current gaps are specific; an Outlook preview failure is recorded separately
-because #1445 requires receipt of the attachment, not a successful Outlook PDF
-viewer.
+The Outlook viewer failure is separate from attachment receipt. The schedule
+criterion required the attachment to arrive.
 
 | Order | Issue | Current evidence | Remaining acceptance | Disposition now |
 | --- | --- | --- | --- | --- |
@@ -80,21 +86,7 @@ a requirement beyond #1445's receipt evidence.
 
 ## Required reconciliation test output
 
-Issue #1436 explicitly asks for the relevant test output in the PR description.
-This is copied from [`reconciliation-tests.txt`](reconciliation-tests.txt):
-
-```text
-=== RUN   TestInboundReconcileChargesIdentityWithinReadBudget
---- PASS: TestInboundReconcileChargesIdentityWithinReadBudget (0.01s)
-=== RUN   TestInboundReconcileTimeoutCheckpointsAttemptedTargetForNextFairTick
---- PASS: TestInboundReconcileTimeoutCheckpointsAttemptedTargetForNextFairTick (0.06s)
-=== RUN   TestWorkflowTickReconcilesProviderStateAndMarksUnreadable
---- PASS: TestWorkflowTickReconcilesProviderStateAndMarksUnreadable (0.00s)
-=== RUN   TestWorkflowTickRunsOutboundBeforeBoundedInboundRead
---- PASS: TestWorkflowTickRunsOutboundBeforeBoundedInboundRead (0.10s)
-PASS
-ok  	github.com/KKloudTarus/synapse-ce/internal/usecase/ticketing	0.179s
-```
+The [original reconciliation test output](reconciliation-tests.txt) records the four passing checks requested in #1436.
 
 ## Verification, safety and limits
 
@@ -112,6 +104,5 @@ manifests. Manually entered synthetic findings are used only in the Confluence
 report fixture. Tenant/RLS isolation, permission checks, idempotency, legal hold,
 secret redaction, proposal-only inbound handling, and restriction verification
 before upload remain required. Acceptance schedules are disabled after their
-one-off runs. OAuth cleanup remains paused until the user reports the PR merged.
-No billing or school resources were changed. PR #1586 remains a Draft and is not
-merged.
+one-off runs. At capture time, OAuth cleanup was paused pending merge.
+No billing or school resources were changed.

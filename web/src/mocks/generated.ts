@@ -3152,67 +3152,87 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/blueteam/response/halt": {
+    "dispatch_halt": "confirmed",
+    "error": "demo",
+    "generation": 1,
+    "pending_verification": [
+      {
+        "action_id": "action-001",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-002",
+        "reversal": true,
+        "state": "active"
+      },
+      {
+        "action_id": "action-003",
+        "reversal": true,
+        "state": "active"
+      }
+    ],
+    "verification_known": true
+  },
   "GET /api/v1/capabilities": {
     "capabilities": [
       {
         "enabled": true,
         "key": "fleet",
         "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "readiness": {
+          "observed_age_seconds": 2,
+          "observed_at": "2026-10-03T09:00:00Z",
+          "reason": "Wired in this API process at startup.",
+          "source": "this_process",
+          "state": "available"
+        },
+        "switch": "SYNAPSE_FLEET_ENABLED"
+      },
+      {
+        "enabled": false,
+        "key": "sla",
+        "name": "SLA governance",
+        "readiness": {
+          "reason": "Switched off by configuration.",
+          "source": "configuration",
+          "state": "unavailable"
+        },
+        "switch": "SYNAPSE_SLA_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "notifications",
+        "name": "Tenant notifications",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_NOTIFICATIONS_ENABLED"
       },
       {
         "enabled": true,
-        "key": "fleet",
-        "name": "Agent fleet transport",
-        "planned": true,
-        "requires": [
-          "demo"
-        ],
-        "switch": "SYNAPSE_FLEET_ENABLED",
-        "values": [
-          "webhook",
-          "slack",
-          "email",
-          "teams",
-          "telegram",
-          "google_chat",
-          "discord",
-          "slack_bot"
-        ]
+        "key": "ticketing",
+        "name": "Ticketing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": "SYNAPSE_TICKETING_ENABLED"
+      },
+      {
+        "enabled": true,
+        "key": "docpublish",
+        "name": "Documentation publishing",
+        "readiness": {
+          "reason": "Work runs on synapse-worker; this server records no worker readiness.",
+          "source": "none",
+          "state": "unknown"
+        },
+        "switch": ""
       }
     ]
   },
@@ -13461,6 +13481,21 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "coverage": {},
     "run": {}
   },
+  "POST /api/v1/engagements/{id}/evidence": {
+    "Content": "ZGVtbw==",
+    "CreatedAt": "2026-10-03T09:00:00Z",
+    "CreatedBy": "demo",
+    "EngagementID": "demo",
+    "FindingID": "demo",
+    "Hash": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+    "HashScheme": 2,
+    "ID": "ID-001",
+    "Imported": true,
+    "Kind": "demo",
+    "PreviousHash": "demo",
+    "SealedFindingID": "demo",
+    "StorageRef": "demo"
+  },
   "POST /api/v1/engagements/{id}/exploitation/rehearsals": {
     "chain_id": "chain-001",
     "simulated": true,
@@ -13761,11 +13796,19 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "certificate_pem": "demo"
   },
   "POST /api/v1/fleet/detections": {
+    "confirmed_ids": [
+      "detection-001",
+      "detection-002"
+    ],
+    "correlation_scheduled": true,
     "engagement_id": "engagement-001",
-    "missing": 2,
-    "replay": true,
+    "manifest_sha256": "63f19da9b64462514557adbb95c54525db6004a7ca7a81950cf134ba47f0b791",
+    "missing": 0,
+    "pending_ids": [],
+    "replay": false,
     "sealed": 2,
-    "skipped": 2
+    "skipped": 0,
+    "unresolved_ids": []
   },
   "POST /api/v1/fleet/engagements/{id}/correlate": {
     "evicted": 2,
@@ -15225,6 +15268,30 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "halted": true,
     "requested_at": "2026-10-03T09:00:00Z",
+    "response_halt": {
+      "dispatch_halt": "confirmed",
+      "failures": 2,
+      "generation": 1,
+      "halted": 2,
+      "pending_verification": [
+        {
+          "action_id": "action-001",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-002",
+          "reversal": true,
+          "state": "active"
+        },
+        {
+          "action_id": "action-003",
+          "reversal": true,
+          "state": "active"
+        }
+      ],
+      "verification_known": true
+    },
     "stated_bound_ms": 2,
     "within_bound": true
   },
@@ -15470,6 +15537,26 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         }
       }
     ],
+    "iac_unprocessed_inputs": [
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      },
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      },
+      {
+        "kind": "helm_chart",
+        "path": "src/service/handler.go",
+        "reason": "Seeded playground record, not a real result.",
+        "scope": "image_filesystem"
+      }
+    ],
     "includes_previous_results": true,
     "languages": [
       {},
@@ -15482,6 +15569,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       {}
     ],
     "sbom": {},
+    "scan_id": "scan-001",
     "target": "demo",
     "tool_versions": {
       "demo": "demo"

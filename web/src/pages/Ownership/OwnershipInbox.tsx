@@ -5,10 +5,11 @@ import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../EngagementDetail/components/FindingsTable'
 import type { OwnershipAction, OwnershipBulkResult, OwnershipCapability, OwnershipFilter, OwnershipFinding } from '../../lib/api/ownership'
+import { canTriage } from '../../lib/roles'
 import type { CurrentUser } from '../../lib/types'
 import { OwnershipPanel } from './OwnershipPanel'
 import { UserPicker } from './UserPicker'
-import { canTriage, Choice, findingHref, OwnershipBoundary, ownershipError, TeamChoice, useOwnershipRequestKey, useOwnershipTeams } from './shared'
+import { Choice, findingHref, OwnershipBoundary, ownershipError, TeamChoice, useOwnershipRequestKey, useOwnershipTeams } from './shared'
 
 export function OwnershipInbox() {
   return <OwnershipBoundary>{(capability, user) => <Inbox capability={capability} user={user} />}</OwnershipBoundary>
@@ -23,6 +24,7 @@ function resultKey(item: Pick<OwnershipBulkResult, 'engagement_id' | 'finding_id
 }
 
 function Inbox({ capability, user }: { capability: OwnershipCapability; user: CurrentUser }) {
+  const writable = canTriage(user.role)
   const [params, setParams] = useSearchParams()
   const [cursor, setCursor] = useState<string>()
   const [previous, setPrevious] = useState<Array<string | undefined>>([])
@@ -90,10 +92,10 @@ function Inbox({ capability, user }: { capability: OwnershipCapability; user: Cu
     {page.error && <ErrorState message={page.error} />}
     <Card title={`${page.data?.total ?? 0} findings`} actions={<Button variant="secondary" onClick={page.refetch} disabled={page.loading || busy}>Refresh inbox</Button>} bodyClass="p-0">
       {page.loading ? <Spinner label="Loading findings…" /> : <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b border-secondary bg-secondary text-tertiary"><tr>
-        {canTriage(user) && <th className="p-3"><input type="checkbox" aria-label="Select this page" checked={items.length > 0 && chosen.length === items.length} disabled={!items.length || busy} onChange={(event) => setSelected(event.target.checked ? items.map(findingKey) : [])} /></th>}
+        {writable && <th className="p-3"><input type="checkbox" aria-label="Select this page" checked={items.length > 0 && chosen.length === items.length} disabled={!items.length || busy} onChange={(event) => setSelected(event.target.checked ? items.map(findingKey) : [])} /></th>}
         <th className="p-3">Finding</th><th className="p-3">Owner</th><th className="p-3">Status / SLA</th><th className="p-3">Routing</th><th className="p-3">Details</th>
       </tr></thead><tbody className="divide-y divide-secondary">{items.map((item) => <tr key={`${item.engagement_id}:${item.id}`}>
-        {canTriage(user) && <td className="p-3"><input type="checkbox" aria-label={`Select ${item.title}`} checked={selected.includes(findingKey(item))} disabled={busy} onChange={(event) => setSelected((old) => event.target.checked ? [...old, findingKey(item)] : old.filter((id) => id !== findingKey(item)))} /></td>}
+        {writable && <td className="p-3"><input type="checkbox" aria-label={`Select ${item.title}`} checked={selected.includes(findingKey(item))} disabled={busy} onChange={(event) => setSelected((old) => event.target.checked ? [...old, findingKey(item)] : old.filter((id) => id !== findingKey(item)))} /></td>}
         <td className="max-w-md p-3"><Link to={findingHref(item.engagement_id, item.id)} className="font-semibold text-brand-secondary">{item.title}</Link><p className="mt-1 text-xs text-tertiary">{item.severity} · {item.kind}</p></td>
         <td className="p-3"><p>{teams.teams.find((team) => team.id === item.assignment.team_id)?.name ?? item.assignment.team_id ?? 'Unassigned'}</p><p className="text-xs text-tertiary">{item.assignment.legacy_assignee || 'No individual assignee'}</p></td>
         <td className="p-3"><Pill>{item.status}</Pill>{item.remediate_by && <p className="mt-1 text-xs">Due {new Date(item.remediate_by).toLocaleString()}</p>}{item.sla_status && <p className="text-xs text-secondary">{item.sla_status.replaceAll('_', ' ')}</p>}</td>
@@ -102,7 +104,7 @@ function Inbox({ capability, user }: { capability: OwnershipCapability; user: Cu
       </tr>)}</tbody></table>{items.length === 0 && <p className="p-8 text-center text-secondary">No findings match these filters.</p>}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-secondary p-3"><span className="text-xs text-tertiary">{items.length} shown · ordered by finding ID</span><div className="flex items-center gap-2"><Select value={String(pageSize)} onValueChange={(value) => change('page_size', value)} size="sm" ariaLabel="Findings per page" className="w-28" options={PAGE_SIZE_OPTIONS.map((size) => ({ value: String(size), label: `${size} / page` }))} /><Button variant="secondary" disabled={!previous.length || page.loading || busy} onClick={() => { setCursor(previous[previous.length - 1]); setPrevious((old) => old.slice(0, -1)); setSelected([]) }}>Previous</Button><Button variant="secondary" disabled={!page.data?.next || page.loading || busy} onClick={() => { setPrevious((old) => [...old, cursor]); setCursor(page.data?.next); setSelected([]) }}>Next</Button></div></div>
     </Card>
-    {canTriage(user) && chosen.length > 0 && <Card title={`Update ${chosen.length} selected findings`}><div className="space-y-3">
+    {writable && chosen.length > 0 && <Card title={`Update ${chosen.length} selected findings`}><div className="space-y-3">
       <Field label="Bulk action"><Choice value={action} onChange={(event) => { setAction(event.target.value as OwnershipAction); setOutcomes([]) }} disabled={busy}><option value="claim">Claim for myself</option><option value="assign">Assign team / person</option><option value="transfer">Transfer team</option><option value="clear">Clear and keep manual protection</option><option value="release">Release to automatic routing</option></Choice></Field>
       {(action === 'assign' || action === 'transfer') && <div className="grid gap-3 sm:grid-cols-2"><Field label="Destination team"><TeamChoice teams={teams.teams} value={team} onChange={id=>{setTeam(id);setAssignee('')}} label="Bulk destination team" disabled={busy} /></Field><UserPicker team={team} value={assignee} onChange={setAssignee} disabled={busy || clear && action === 'transfer'} /></div>}
       {action === 'transfer' && <label className="flex gap-2 text-sm"><input type="checkbox" checked={clear} onChange={(event) => { setClear(event.target.checked); if (event.target.checked) setAssignee('') }} disabled={busy} />Clear the current assignee during transfer</label>}

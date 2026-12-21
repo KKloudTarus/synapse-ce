@@ -1,0 +1,951 @@
+{
+  "source_commit": "6cb6a1c6037154e38329c61a17722a948bb550d7",
+  "generated_at_utc": "2026-12-16T18:24:47.585Z",
+  "environment": {
+    "host": "Ubuntu ARM64",
+    "runtime": "Docker Compose",
+    "browser": "Chromium",
+    "locale": "en-US",
+    "time_zone": "Asia/Ho_Chi_Minh",
+    "device_scale_factor": 1,
+    "frontend": "Synapse web",
+    "backend": "Synapse API and PostgreSQL",
+    "browser_version": "156.0.8078.149"
+  },
+  "scope": "The signed-in browser used a synthetic administrator. After sign-in it could only read the local lab. No provider operation, ticket submission or report publication was performed.",
+  "empty_states": "This lab has no completed scans or project analyses. Absent record requests list the related 404 responses. Enterprise identity and session discovery return 404 during local token sign-in.",
+  "fixtures": "Project source findings use a sample item with no tickets. Publication examples use a sample Confluence destination and email channel. Fixture requests list only intercepted reads for the image.",
+  "privacy": "Masks cover private values, populated credential fields, opaque identifiers, DNS verification values and audit details where applicable.",
+  "images": [
+    {
+      "file": "desktop_settings_integrations.webp",
+      "route": "/settings/integrations",
+      "captured_at_utc": "2026-12-16T18:21:46.826Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "8a79156a6a31d2a37c451ebb5192ffc630db7599713e567413e92c84fd383272",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_settings_integrations.webp"
+      }
+    },
+    {
+      "file": "desktop_settings_integrations_ci.webp",
+      "route": "/settings/integrations/ci",
+      "captured_at_utc": "2026-12-16T18:21:49.727Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "ffd69ff3f105ab64a69df52b3d7a17dff6fd4066780163692a84f9d172f09af6",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_connectors.webp",
+      "route": "/settings/connectors",
+      "captured_at_utc": "2026-12-16T18:21:52.973Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "64ac1cceb8bc086ed4a1b705371bf54b481c5c1ecfeec18e9b00efadd47b7f67",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_settings_connectors.webp"
+      }
+    },
+    {
+      "file": "desktop_settings_integrations_jira.webp",
+      "route": "/settings/integrations/jira",
+      "captured_at_utc": "2026-12-16T18:21:56.088Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open Add Jira with blank fields.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "b935aa335981fbc37f0f1a920c76a90d524c2309a3653e04d06497cf6b31cb5c",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_integrations_tickets.webp",
+      "route": "/settings/integrations/tickets",
+      "captured_at_utc": "2026-12-16T18:21:59.713Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "0e2aa88a35b79c36843eadb2d1a9547a6db30593cd39fc7e64f8e9b684cf85b0",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_siem.webp",
+      "route": "/settings/siem",
+      "captured_at_utc": "2026-12-16T18:22:03.038Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "886d500bc35080f44024e228c88a1c3d955dcc76a922a760324a4eedebc2ac28",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_alerting.webp",
+      "route": "/settings/alerting",
+      "captured_at_utc": "2026-12-16T18:22:06.468Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "0c056ecd469375dbf4619f3837077bca53bf06c77f85d5009a614f7f544c9706",
+      "predecessor": {
+        "commit": "096e299faf6a24f378504f626f2b53e7bd247646",
+        "path": "docs/guide/assets/ui/desktop_settings_alerting.webp"
+      }
+    },
+    {
+      "file": "desktop_settings_email.webp",
+      "route": "/settings/email",
+      "captured_at_utc": "2026-12-16T18:22:09.648Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 1,
+      "sha256": "1288c71f51d11a735e8034137794d75d5e8457316e96cd0107713b7f6b463555",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_regional.webp",
+      "route": "/settings/regional",
+      "captured_at_utc": "2026-12-16T18:22:13.958Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "42ed6d666e77269f8de21ec5c7adf0a2327217b1fb0e2d18c357269a76036e1f",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_templates.webp",
+      "route": "/settings/templates",
+      "captured_at_utc": "2026-12-16T18:22:18.207Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "0e2927b0363e912ea6c57c3904200d6882c1633373ab2c122c165220040d6682",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_template_editor.webp",
+      "route": "/settings/templates/new",
+      "captured_at_utc": "2026-12-16T18:22:27.950Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open a built-in email template as an unsaved draft.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "4cd09fb0e745096ca2361d7ef7e9a6e500ec44bfc0acd36e0a78200a2230a1ee",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_inbox.webp",
+      "route": "/inbox",
+      "captured_at_utc": "2026-12-16T18:22:30.993Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "0f0b34e5f1625c9557860ee4e0bc6e96b4ebbd89520c778545c885d7ff460621",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_profile.webp",
+      "route": "/profile",
+      "captured_at_utc": "2026-12-16T18:22:34.126Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "92127390822c155a2e365413d578c462122fa63f47707a22cc36a93eee6e2079",
+      "predecessor": null
+    },
+    {
+      "file": "desktop_settings_team.webp",
+      "route": "/settings/team",
+      "captured_at_utc": "2026-12-16T18:22:38.166Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 3,
+      "sha256": "f9521e49786145048c64d215d385b5a950e956352883462baf62cae86454dac9",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_settings_team.webp"
+      }
+    },
+    {
+      "file": "desktop_settings.webp",
+      "route": "/settings",
+      "captured_at_utc": "2026-12-16T18:22:42.709Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Audit chain status and actions. Other record fields are masked.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 70,
+      "sha256": "ce72fa54d75a14415d243de24b6c188b34400d3590e645b3bb90098a1163148d",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_settings.webp"
+      }
+    },
+    {
+      "file": "desktop_engagements.webp",
+      "route": "/engagements",
+      "captured_at_utc": "2026-12-16T18:22:47.221Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 1,
+      "sha256": "f4d1fb0bd59e00caa432d714a54bc363c9b2962bccbdcded28356b454a9ad44b",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_engagements.webp"
+      }
+    },
+    {
+      "file": "desktop_engagements_engagement_overview.webp",
+      "route": "/engagements/{id}/overview",
+      "captured_at_utc": "2026-12-16T18:22:53.625Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Engagement overview before the first scan.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "f099de66748036e1210463df4157cd5c74e8c80a9413d83091634f6bb4fd93c9",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/desktop_engagements_engagement_overview.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "desktop_engagements_engagement_settings.webp",
+      "route": "/engagements/{id}/settings",
+      "captured_at_utc": "2026-12-16T18:22:58.311Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Scroll to External notifications.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "5a217c08503e396a9e7d70ca0bdaba51df9e06c0283a2368c74683c05b939a4b",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/desktop_engagements_engagement_settings.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "desktop_engagements_engagement_findings.webp",
+      "route": "/engagements/{id}/findings",
+      "captured_at_utc": "2026-12-16T18:23:03.065Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open a finding and scroll to Tickets.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 15,
+      "sha256": "b9578115761b98344250c3a84bd8dc6a763230e201327a064770f8afaf2aeede",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/desktop_engagements_engagement_findings.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "desktop_engagement_publish.webp",
+      "route": "/engagements/{id}",
+      "captured_at_utc": "2026-12-16T18:23:07.816Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open Publish report and show Scheduled delivery.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/document-schedules/email-destinations",
+        "GET /api/v1/integrations"
+      ],
+      "redactions": 0,
+      "sha256": "c07067859ff67b66121c7b140bc39ba8e437cd68f38a567a1a69e8773995f9b7",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "desktop_code-quality_projects_juice-shop.webp",
+      "route": "/code-quality/projects/{key}",
+      "captured_at_utc": "2026-12-16T18:23:12.306Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Project overview before the first completed analysis.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "b5d2e144e453f998458d599c16c31c31520c1a061d397598dcfb9d1e48f9ab1d",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/desktop_code-quality_projects_juice-shop.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    },
+    {
+      "file": "desktop_source_findings.webp",
+      "route": "/code-quality/projects/{key}/source-findings",
+      "captured_at_utc": "2026-12-16T18:23:16.362Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open the example source finding and scroll to Tickets.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/projects/{key}/source-findings",
+        "GET /api/v1/projects/{key}/source-findings/{id}",
+        "GET /api/v1/projects/{key}/source-findings/{id}/ticket-observations",
+        "GET /api/v1/projects/{key}/source-findings/{id}/tickets"
+      ],
+      "redactions": 0,
+      "sha256": "21160ce605606f8d1151564b97050e45cca1e05eb3a5b67259a9868fb9d804a3",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    },
+    {
+      "file": "desktop_project_publish.webp",
+      "route": "/code-quality/projects/{key}",
+      "captured_at_utc": "2026-12-16T18:23:20.766Z",
+      "role": "admin",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "theme": "light",
+      "view": "Open Publish report and show Scheduled delivery.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/document-schedules/email-destinations",
+        "GET /api/v1/integrations"
+      ],
+      "redactions": 0,
+      "sha256": "cdf96da1a7b68c884de39a25b528af9e13d5ce28178e07064bf2946274375216",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    },
+    {
+      "file": "phone_settings_integrations.webp",
+      "route": "/settings/integrations",
+      "captured_at_utc": "2026-12-16T18:23:29.614Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "6381f15150b305779253ec6cc7e4f60aae200920e8ab1289e7d88ed4addaa9a1",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_settings_integrations.webp"
+      }
+    },
+    {
+      "file": "phone_settings_integrations_ci.webp",
+      "route": "/settings/integrations/ci",
+      "captured_at_utc": "2026-12-16T18:23:32.129Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "60ae45d23baed0276a2612e60b6c47228705d303c17fcc84fdd6b367eaeb88f2",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_connectors.webp",
+      "route": "/settings/connectors",
+      "captured_at_utc": "2026-12-16T18:23:34.592Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "8696605149857add175f91a1704f1e60b228210e8fac04891e96545316c3093c",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_settings_connectors.webp"
+      }
+    },
+    {
+      "file": "phone_settings_integrations_jira.webp",
+      "route": "/settings/integrations/jira",
+      "captured_at_utc": "2026-12-16T18:23:36.989Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open Add Jira with blank fields.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "bbbd5f69715d29cf7d6a28de77b2cbc6837b6a1f9a650cab15bfaf3d8cd0e388",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_integrations_tickets.webp",
+      "route": "/settings/integrations/tickets",
+      "captured_at_utc": "2026-12-16T18:23:38.906Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "a2950da96a86222cb6fd9885c7350cea014d79a83df93a86c4aabeba742a922e",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_siem.webp",
+      "route": "/settings/siem",
+      "captured_at_utc": "2026-12-16T18:23:41.268Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "c2a4b22f9503322cc5e99d10f42bfea3c6fe22553b0d9da1ed0c156e4da2a4ec",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_alerting.webp",
+      "route": "/settings/alerting",
+      "captured_at_utc": "2026-12-16T18:23:44.930Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "819d910e7cdcf8b016ae86bc0e03c7f866dea9ba4dc86a656fa3fc707dab6e14",
+      "predecessor": {
+        "commit": "096e299faf6a24f378504f626f2b53e7bd247646",
+        "path": "docs/guide/assets/ui/phone_settings_alerting.webp"
+      }
+    },
+    {
+      "file": "phone_settings_email.webp",
+      "route": "/settings/email",
+      "captured_at_utc": "2026-12-16T18:23:48.406Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 1,
+      "sha256": "8caefb4e3b3b21ba15588c86455ef5fb2b95af9c1463908a98309824f30a020b",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_regional.webp",
+      "route": "/settings/regional",
+      "captured_at_utc": "2026-12-16T18:23:51.271Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "b948829fdbd49f7d3c5e2e83a010a34d4b6d530330d70b24a1d468b2c3f545b4",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_templates.webp",
+      "route": "/settings/templates",
+      "captured_at_utc": "2026-12-16T18:23:53.887Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "228c4c5990d56064e95433436a246336c10f5cd983bdf9167366a4b0bf21d137",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_template_editor.webp",
+      "route": "/settings/templates/new",
+      "captured_at_utc": "2026-12-16T18:24:00.623Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open a built-in email template as an unsaved draft.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "687dfdb4fad7b93cc62c0a49f6173d4f424b4fcbc0d482bf28a7b1cf6ad3889e",
+      "predecessor": null
+    },
+    {
+      "file": "phone_inbox.webp",
+      "route": "/inbox",
+      "captured_at_utc": "2026-12-16T18:24:03.120Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "4e46f2e6b1ed5952d5ac46a6b63cf9cd93a1f08a0d18978fabcaec5437260fdd",
+      "predecessor": null
+    },
+    {
+      "file": "phone_profile.webp",
+      "route": "/profile",
+      "captured_at_utc": "2026-12-16T18:24:06.852Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "d02dcc6a4875a0fb0c1c7a937ff85e799bd7246cba7a318f1399161beaa6444d",
+      "predecessor": null
+    },
+    {
+      "file": "phone_settings_team.webp",
+      "route": "/settings/team",
+      "captured_at_utc": "2026-12-16T18:24:10.037Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 2,
+      "sha256": "538eaa14bd6057841aaa4caa4f2af13c1b6aedd2ab0048d008a20b38a9f96f1b",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_settings_team.webp"
+      }
+    },
+    {
+      "file": "phone_settings.webp",
+      "route": "/settings",
+      "captured_at_utc": "2026-12-16T18:24:14.071Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Audit chain status and actions. Other record fields are masked.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 24,
+      "sha256": "ee68a1f0bdba4986c8ead14dfcfbb94223cab92ac32cb8d04780701ae6c7c86f",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_settings.webp"
+      }
+    },
+    {
+      "file": "phone_engagements.webp",
+      "route": "/engagements",
+      "captured_at_utc": "2026-12-16T18:24:17.904Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the page.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 1,
+      "sha256": "540439ea492bf875e34312b16b8c262ae93be13e3e2f08e00847a2252f7ccdde",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_engagements.webp"
+      }
+    },
+    {
+      "file": "phone_engagements_engagement_overview.webp",
+      "route": "/engagements/{id}/overview",
+      "captured_at_utc": "2026-12-16T18:24:22.372Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Engagement overview before the first scan.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "4c1daf671ac2d544b3c4f5cddf77f0149cba84e354f8a3455f6a9d5a1bed9860",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/phone_engagements_engagement_overview.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "phone_engagements_engagement_settings.webp",
+      "route": "/engagements/{id}/settings",
+      "captured_at_utc": "2026-12-16T18:24:26.568Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Scroll to External notifications.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "ed38db10044f8bb8d5b596cfcdedfa50824442554f6f5a6e99d4555019ea989f",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/phone_engagements_engagement_settings.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "phone_engagements_engagement_findings.webp",
+      "route": "/engagements/{id}/findings",
+      "captured_at_utc": "2026-12-16T18:24:32.170Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open a finding and scroll to Tickets.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 3,
+      "sha256": "43df946ca6bdb383316aa8fa2232a1f714ddeebf3c59727cc7431a0abf28d299",
+      "predecessor": {
+        "commit": "4b4f7fccf1689087076454a6d6dce0c03747c6bf",
+        "path": "docs/guide/assets/ui/phone_engagements_engagement_findings.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "phone_engagement_publish.webp",
+      "route": "/engagements/{id}",
+      "captured_at_utc": "2026-12-16T18:24:36.066Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open Publish report and show Scheduled delivery.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/document-schedules/email-destinations",
+        "GET /api/v1/integrations"
+      ],
+      "redactions": 0,
+      "sha256": "f740e8b1b118f9e9caa98d4b9fff9259b75b7ab5a0e920f17ea6e813c34db273",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/engagements/{id}/sbom",
+        "GET /api/v1/engagements/{id}/scan",
+        "GET /api/v1/engagements/{id}/scan-status",
+        "GET /api/v1/engagements/{id}/source"
+      ]
+    },
+    {
+      "file": "phone_code-quality_projects_juice-shop.webp",
+      "route": "/code-quality/projects/{key}",
+      "captured_at_utc": "2026-12-16T18:24:40.191Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Project overview before the first completed analysis.",
+      "data_source": "Synthetic tenant via the lab API.",
+      "fixture_requests": [],
+      "redactions": 0,
+      "sha256": "0c3f0e8aff3da79af27c7b339c68aa7906974b2e05f00f6312233f93bdfeeab0",
+      "predecessor": {
+        "commit": "1b82abc5492385f5b068f92d10f00d25203da369",
+        "path": "docs/guide/assets/ui/phone_code-quality_projects_juice-shop.webp"
+      },
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    },
+    {
+      "file": "phone_source_findings.webp",
+      "route": "/code-quality/projects/{key}/source-findings",
+      "captured_at_utc": "2026-12-16T18:24:43.774Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open the example source finding and scroll to Tickets.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/projects/{key}/source-findings",
+        "GET /api/v1/projects/{key}/source-findings/{id}",
+        "GET /api/v1/projects/{key}/source-findings/{id}/ticket-observations",
+        "GET /api/v1/projects/{key}/source-findings/{id}/tickets"
+      ],
+      "redactions": 0,
+      "sha256": "89fcb0165cfd79613f4833586e8f9cc247cbae4136339aa911876e8b936ef9e4",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    },
+    {
+      "file": "phone_project_publish.webp",
+      "route": "/code-quality/projects/{key}",
+      "captured_at_utc": "2026-12-16T18:24:47.086Z",
+      "role": "admin",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "dark",
+      "view": "Open Publish report and show Scheduled delivery.",
+      "data_source": "Synthetic tenant with the listed browser fixtures.",
+      "fixture_requests": [
+        "GET /api/v1/document-schedules/email-destinations",
+        "GET /api/v1/integrations"
+      ],
+      "redactions": 0,
+      "sha256": "f1301c1f4d5b1ae9b5216f0d643e553024706385208a44bd41e74f7a845b9da5",
+      "predecessor": null,
+      "absent_records_404": [
+        "GET /api/v1/projects/{key}/analysis-status"
+      ]
+    }
+  ]
+}

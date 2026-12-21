@@ -27,6 +27,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition/exportcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -988,12 +989,19 @@ func runGate(args []string) error {
 	result := qualitygate.Evaluate(gate, snap)
 	// A capped static analysis reported a lower bound of findings. So did a new-code-scoped one for a
 	// whole-codebase metric such as total_critical, since it never read the lines outside the change. A
-	// failure that more findings cannot undo still stands, but a pass they could undo is unearned: the gate
-	// then has no verdict, and it is rendered and decorated as failed so no summary or PR check reads green.
+	// failure that more findings cannot undo still stands, while an undecided gate renders a no-verdict
+	// heading and still blocks check decoration as failed so neither the summary nor the PR check reads green.
 	scopedTotal := newCodeOnly && hasWholeTreeCondition(gate)
 	verdict := assessGate(result, sastReport.Truncated, newCodeOnly)
 	if verdict.noVerdict() {
 		result.Passed = false
+	}
+	decision := qualitygate.DecisionPassed
+	switch {
+	case verdict.noVerdict():
+		decision = qualitygate.DecisionNoVerdict
+	case !result.Passed:
+		decision = qualitygate.DecisionFailed
 	}
 
 	scopeLabel := "whole codebase"
@@ -1004,7 +1012,7 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, dupRep.Density(), covLabel, result, verdict.conditionOpen)
+	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, dupRep.Density(), covLabel, result, decision, verdict.conditionOpen)
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
 	}
@@ -1551,9 +1559,9 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
 	writerSkipped := 0
-	onSkip := func(id string, cause error) {
+	onSkip := func(a advisory.Advisory, cause error) {
 		writerSkipped++
-		fmt.Fprintf(os.Stderr, "synapse-cli: skipped advisory %s: %v\n", id, cause)
+		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
@@ -1567,7 +1575,7 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
+	fmt.Println(advisorySyncSummary(stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src))
 	return nil
 }
 
@@ -2567,6 +2575,10 @@ func printReport(target string, res *scauc.ScanResult) {
 	}
 	for _, w := range res.SourceWarnings {
 		fmt.Printf("  ! %s\n", w)
+	}
+	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs, res.EngineOutcomes)
+	for _, note := range resultLimitNotes(res) {
+		fmt.Printf("  note: %s\n", note)
 	}
 	if n := len(res.SuppressedFindings); n > 0 {
 		fmt.Printf("  accepted-risk via .synapseignore: %d (still reported + evidence-sealed; exempt from --fail-on)\n", n)

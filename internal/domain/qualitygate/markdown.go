@@ -7,18 +7,42 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 )
 
+// Decision is the overall quality-gate verdict rendered in a Markdown summary.
+type Decision string
+
+const (
+	DecisionPassed    Decision = "passed"
+	DecisionFailed    Decision = "failed"
+	DecisionNoVerdict Decision = "no_verdict"
+)
+
 // RenderMarkdown renders a deterministic, credential-free quality-gate summary suitable for a PR/MR
 // comment. The scope is display text supplied by the caller (for example "new code vs main").
 func RenderMarkdown(scope string, rep rating.Report, dupDensity float64, coverage string, result Result) string {
-	return RenderMarkdownWithUnresolved(scope, rep, dupDensity, coverage, result, nil)
+	decision := DecisionPassed
+	if !result.Passed {
+		decision = DecisionFailed
+	}
+	return RenderMarkdownWithDecision(scope, rep, dupDensity, coverage, result, decision)
 }
 
-// RenderMarkdownWithUnresolved marks conditions whose outcome could still change.
-// The caller supplies the gate's overall status in result.Passed.
-func RenderMarkdownWithUnresolved(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, unresolved func(ConditionResult) bool) string {
-	status := "✅ **Quality gate passed**"
-	if !result.Passed {
-		status = "❌ **Quality gate failed**"
+// RenderMarkdownWithDecision renders a quality-gate summary using the caller's overall gate decision
+// so an incomplete input with no settled failure can be distinguished from a settled failure.
+func RenderMarkdownWithDecision(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, decision Decision) string {
+	return RenderMarkdownWithUnresolved(scope, rep, dupDensity, coverage, result, decision, nil)
+}
+
+// RenderMarkdownWithUnresolved renders like RenderMarkdownWithDecision and also marks the conditions whose
+// outcome could still change, so a provisional pass or failure does not read as settled.
+func RenderMarkdownWithUnresolved(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, decision Decision, unresolved func(ConditionResult) bool) string {
+	status := "❌ **Quality gate failed**"
+	switch decision {
+	case DecisionPassed:
+		if result.Passed {
+			status = "✅ **Quality gate passed**"
+		}
+	case DecisionNoVerdict:
+		status = "❌ **Quality gate has no verdict**"
 	}
 
 	var out strings.Builder

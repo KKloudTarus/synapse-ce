@@ -239,6 +239,10 @@ func (r *EngagementRepository) GetByHostAssetID(ctx context.Context, tenantID, a
 
 // ListPromotionReconciliationScopes returns every non-project tenant and engagement
 // pair for process-local recovery. Each engagement query remains RLS-scoped.
+//
+// The tenant list is read and its rows closed before the first per-tenant transaction.
+// Holding the tenant cursor open while WithTenant acquires a second connection
+// deadlocks a one-connection pool.
 func (r *EngagementRepository) ListPromotionReconciliationScopes(ctx context.Context) ([]ports.PromotionReconciliationScope, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -247,13 +251,21 @@ func (r *EngagementRepository) ListPromotionReconciliationScopes(ctx context.Con
 	if err != nil {
 		return nil, fmt.Errorf("list promotion reconciliation tenants: %w", err)
 	}
-	defer tenants.Close()
-	var out []ports.PromotionReconciliationScope
+	var tenantIDs []shared.ID
 	for tenants.Next() {
 		var tenantID shared.ID
 		if err := tenants.Scan(&tenantID); err != nil {
+			tenants.Close()
 			return nil, fmt.Errorf("scan promotion reconciliation tenant: %w", err)
 		}
+		tenantIDs = append(tenantIDs, tenantID)
+	}
+	tenants.Close()
+	if err := tenants.Err(); err != nil {
+		return nil, fmt.Errorf("list promotion reconciliation tenants: %w", err)
+	}
+	var out []ports.PromotionReconciliationScope
+	for _, tenantID := range tenantIDs {
 		if err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `SELECT id FROM engagements WHERE project_id IS NULL AND host_asset_id IS NULL ORDER BY id`)
 			if err != nil {
@@ -274,9 +286,6 @@ func (r *EngagementRepository) ListPromotionReconciliationScopes(ctx context.Con
 		}); err != nil {
 			return nil, err
 		}
-	}
-	if err := tenants.Err(); err != nil {
-		return nil, fmt.Errorf("list promotion reconciliation tenants: %w", err)
 	}
 	return out, nil
 }

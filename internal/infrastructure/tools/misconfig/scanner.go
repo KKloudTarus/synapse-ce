@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
@@ -147,6 +148,14 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			unassessedReasons = append(unassessedReasons, reason)
 		}
 	}
+	// overlays names each kustomization the renderer did not apply, so the stored result can say which
+	// overlay is unprocessed rather than only how many.
+	var overlays []ports.MisconfigUnprocessedInput
+	noteOverlay := func(relDir, reason string) {
+		noteUnassessed(1, reason)
+		overlays = appendUnprocessed(overlays, ports.MisconfigUnprocessedInput{Path: unprocessedPath(relDir), Kind: ports.MisconfigInputKustomization, Reason: reason})
+	}
+	relOf := func(dir string) string { return rootRelDir(root, dir) }
 	kustomizeEnabled := s.kustomizeRun != nil || s.kustomizeDir
 	if kustomizeEnabled {
 		index, roots := collectKustomizations(ctx, root, s.skipDirs)
@@ -154,20 +163,20 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		failed := map[string]bool{}  // files in a root that failed to render or was not attempted
 		for i, dir := range roots {
 			closure := coveredFiles(dir, index)
+			relDir := relOf(dir)
 			if i >= maxKustomizeRenders { // past the render budget: not covered by a successful render
 				for f := range closure {
 					failed[f] = true
 				}
-				noteUnassessed(1, "the kustomization render budget was reached, so this overlay was not applied")
+				noteOverlay(relDir, "the kustomization render budget was reached, so this overlay was not applied")
 				continue
 			}
-			relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(dir, root), string(os.PathSeparator)))
 			res, ok, reason := s.renderKustomization(ctx, root, dir, relDir)
 			if !ok {
 				for f := range closure {
 					failed[f] = true
 				}
-				noteUnassessed(1, reason)
+				noteOverlay(relDir, reason)
 				continue // render failed: leave this overlay's files to the raw scan (never suppress)
 			}
 			mergeK8sScanResult(&kubernetes, res)
@@ -185,7 +194,10 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			}
 		}
 		if len(unreachable) > 0 {
-			noteUnassessed(len(unreachable), "kustomizations unreachable from any render root were not rendered, so overlay patches were not applied")
+			slices.Sort(unreachable)
+			for _, dir := range unreachable {
+				noteOverlay(relOf(dir), "kustomizations unreachable from any render root were not rendered, so overlay patches were not applied")
+			}
 			walkKustomizations(index, unreachable, failed)
 		}
 		// Skip a file's raw scan only when EVERY root that references it rendered successfully; if any
@@ -204,7 +216,8 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	// the module block, not the root default). Deferring keeps the per-directory map complete regardless of
 	// walk order.
 	var tfConfigs, tfVarFiles []tfInputFile
-	kustomizationsSeen := 0
+	// kustomizationDirs lists the kustomizations the walk saw, by directory, for the disabled case.
+	var kustomizationDirs []string
 	count := 0         // config files actually scanned
 	walked := 0        // total tree entries visited
 	truncated := false // set when a cap stopped the walk, so the caller never reads a bounded scan as complete
@@ -253,7 +266,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		}
 		isKustomization := IsKustomizationName(d.Name())
 		if isKustomization {
-			kustomizationsSeen++
+			kustomizationDirs = append(kustomizationDirs, filepath.ToSlash(filepath.Dir(rel)))
 		}
 		raw := !isChart && ReadsFile(absRoot, rel)
 		if !isChart && !isKustomization && !raw {
@@ -269,7 +282,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			unreadable.Add(rel)
 		}
 		if isChart {
-			relDir := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(path), root), string(os.PathSeparator)))
+			relDir := rootRelDir(root, filepath.Dir(path))
 			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
 			out = append(out, result.findings...)
 			result.findings = nil
@@ -350,8 +363,10 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	}
 	// A kustomization in the tree that nothing rendered is an overlay whose patches were never applied. The
 	// base manifests were still scanned raw, so this is a coverage gap, never a lost scan.
-	if !kustomizeEnabled && kustomizationsSeen > 0 {
-		noteUnassessed(kustomizationsSeen, "kustomization rendering is not enabled for this scan, so overlay patches were not applied")
+	if !kustomizeEnabled {
+		for _, dir := range kustomizationDirs {
+			noteOverlay(dir, "kustomization rendering is not enabled for this scan, so overlay patches were not applied")
+		}
 	}
 	// Second Terraform pass: parse every module, resolve its variables, locals and module inputs within the
 	// bounded contract, and scan the normalized source in which each attribute carries its effective value.
@@ -385,7 +400,39 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		UnassessedInputs:   unassessed,
 		UnassessedReasons:  unassessedReasons,
 		Unreadable:         unreadable,
+		UnprocessedInputs:  sortedUnprocessed(appendUnprocessed(kubernetes.unprocessed, overlays...)),
 	}, nil
+}
+
+// rootRelDir returns dir relative to the scan root in slash form, and "" for the root itself. filepath.Rel
+// cleans both sides, so a root given with a trailing separator still matches the cleaned directory
+// filepath.Dir returns, and no host directory component survives into a stored path. A directory outside
+// the root, which the walk never yields, also maps to "" rather than to its host path.
+func rootRelDir(root, dir string) string {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// unprocessedPath names the scan root itself "." so an input at the root still has a visible path.
+func unprocessedPath(relDir string) string {
+	if relDir == "" {
+		return "."
+	}
+	return relDir
+}
+
+// sortedUnprocessed orders inputs by path then kind, so two scans of the same tree store the same list.
+func sortedUnprocessed(in []ports.MisconfigUnprocessedInput) []ports.MisconfigUnprocessedInput {
+	slices.SortStableFunc(in, func(a, b ports.MisconfigUnprocessedInput) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Kind, b.Kind)
+	})
+	return in
 }
 
 // readConfigInput checks effective access to every render descriptor, including those the

@@ -438,8 +438,12 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	// unreadable names what the walk would have scanned and could not read: a directory it could not list, or
 	// a file it could not stat or open. Every rule reports nothing there, so the report has to say where.
 	var unreadable ports.UnreadablePaths
+	// languages records admission and evaluation separately per source language, so an admitted file
+	// that no language rule inspected is reported as such instead of reading as covered.
+	languages := newLanguageTally()
 	appendFile := func(file sourceFile, bytes int64) bool {
 		if len(files) >= maxFiles || bytes > maxBytes-retainedBytes {
+			languages.admit(file.Ext, file.Path, false)
 			// The tree outgrew the retained-source budget. Saying only "lower bound" leaves the reader
 			// unable to judge how much was missed: a 2.1 GB monorepo holds 163 MiB of source against a
 			// 64 MiB budget, so roughly 60% of it went unscanned and every rule reported nothing there.
@@ -452,6 +456,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		}
 		files = append(files, file)
 		retainedBytes += bytes
+		languages.admit(file.Ext, file.Path, true)
 		return true
 	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -596,6 +601,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	quality := make([]ports.SASTRawFinding, 0, maxFindings)
 	seen := make(map[string]bool, maxFindings)
 	droppedQuality := false
+	// Result accounting: how much of the retained input the rules evaluated, and how many matches were
+	// dropped. omitted is exact until a file is abandoned early or a line or statement limit is hit.
+	evaluated, fileLimitFiles, stoppedFiles, omitted := 0, 0, 0, 0
+	omissionsExact := true
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return ports.SASTSourceReport{}, err
@@ -617,6 +626,19 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		if scanErr != nil {
 			return ports.SASTSourceReport{}, scanErr
 		}
+		languages.evaluate(file.Ext, file.Path, status)
+		evaluated++
+		if status.findingsTruncated {
+			fileLimitFiles++
+		}
+		if status.stoppedEarly {
+			stoppedFiles++
+			omitted++ // Count the refused match that stopped the file.
+		}
+		omitted += status.droppedQuality
+		if status.stoppedEarly || status.lineLimitReached || status.statementLimitReached {
+			omissionsExact = false
+		}
 		for _, hit := range hits {
 			if isSecurityFinding(hit) {
 				security = append(security, hit)
@@ -626,9 +648,13 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				quality = append(quality, hit)
 			} else {
 				droppedQuality = true
+				omitted++
 			}
 		}
 		truncated = truncated || status.findingsTruncated || status.lineLimitReached || status.statementLimitReached
+	}
+	if evaluated < len(files) {
+		omissionsExact = false
 	}
 	if err := ctx.Err(); err != nil {
 		return ports.SASTSourceReport{}, err
@@ -637,21 +663,32 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	if room := budget.Total - len(out); room > 0 {
 		if room < len(quality) {
 			droppedQuality = true
+			omitted += len(quality) - room
 			quality = quality[:room]
 		}
 		out = append(out, quality...)
 	} else if len(quality) > 0 {
 		droppedQuality = true
+		omitted += len(quality)
 	}
 	return ports.SASTSourceReport{
-		Findings:        dedupeFindings(out),
-		Truncated:       truncated || droppedQuality,
-		SkippedFiles:    skippedFiles,
-		UnscannedFiles:  unscannedFiles,
-		SourceBudget:    maxBytes,
-		EntryCapReached: entryCapReached,
-		EntryCap:        maxEntries,
-		Unreadable:      unreadable,
+		Findings:          dedupeFindings(out),
+		Truncated:         truncated || droppedQuality,
+		SkippedFiles:      skippedFiles,
+		UnscannedFiles:    unscannedFiles,
+		SourceBudget:      maxBytes,
+		EntryCapReached:   entryCapReached,
+		EntryCap:          maxEntries,
+		Unreadable:        unreadable,
+		RetainedFiles:     len(files),
+		EvaluatedFiles:    evaluated,
+		NotEvaluatedFiles: len(files) - evaluated,
+		FileLimitFiles:    fileLimitFiles,
+		StoppedEarlyFiles: stoppedFiles,
+		FindingLimit:      maxFindings,
+		OmittedFindings:   omitted,
+		OmissionsExact:    omissionsExact,
+		Languages:         languages.report(a),
 	}, nil
 }
 
@@ -720,6 +757,12 @@ type scanStatus struct {
 	findingsTruncated     bool
 	lineLimitReached      bool
 	statementLimitReached bool
+	// droppedQuality counts quality matches the per-file share refused. The file keeps being scanned, so
+	// the count is exact.
+	droppedQuality int
+	// stoppedEarly is set when the per-file security share filled and the file was abandoned, so matches
+	// after that point were never counted.
+	stoppedEarly bool
 }
 
 // scanLines applies rules to an already-read source file. The shared seen set makes the
@@ -749,6 +792,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		if !isSecurityFinding(h) {
 			if qualityHits >= limit {
 				status.findingsTruncated = true
+				status.droppedQuality++
 				return true
 			}
 			qualityHits++
@@ -895,6 +939,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				enrichAppSecContext(&h, phpTextLines, line, rel, project)
 				if !add(h) {
 					status.findingsTruncated = true
+					status.stoppedEarly = true
 					return hits, status, nil
 				}
 			}
@@ -930,6 +975,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				enrichAppSecContext(&h, phpTextLines, line, rel, project)
 				if !add(h) {
 					status.findingsTruncated = true
+					status.stoppedEarly = true
 					return hits, status, nil
 				}
 			}
@@ -942,11 +988,17 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	for _, h := range contextual {
 		if !add(h) {
 			status.findingsTruncated = true
+			status.stoppedEarly = true
 			return hits, status, nil
 		}
 	}
-	if err := a.vbContextualFindings(ctx, rel, ext, lines, project, &hits, limit); err != nil {
+	more, err := a.vbContextualFindings(ctx, rel, ext, lines, project, add)
+	if err != nil {
 		return hits, status, err
+	}
+	if !more {
+		status.findingsTruncated = true
+		status.stoppedEarly = true
 	}
 	return hits, status, nil
 }

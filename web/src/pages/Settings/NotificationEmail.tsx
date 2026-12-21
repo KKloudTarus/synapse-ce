@@ -5,11 +5,20 @@ import { Button, Card, ErrorState, Field, Input, Select, Spinner } from '../../c
 import { useFetch } from '../../hooks'
 import { isAdminRole } from '../../lib/roles'
 
+function RecipientGuidance() {
+  return (
+    <p className="text-sm text-secondary">
+      Verify your email in <a className="font-medium text-brand-primary underline" href="/profile" target="_blank" rel="noreferrer">My profile</a>.
+      Other recipients need a verified contact in this tenant or an address on a domain verified by a tenant administrator.
+    </p>
+  )
+}
+
 export function NotificationEmail() {
-  const { data: me, loading, error } = useFetch(() => api.me(), { deps: [] })
+  const { data: me, loading, error, refetch } = useFetch(() => api.me(), { deps: [] })
   if (loading) return <div role="status"><Spinner label="Loading permissions…" /></div>
-  if (error) return <ErrorState message={error} />
-  if (!isAdminRole(me?.role)) return <Card title="Email delivery"><p>Only tenant administrators can manage the relay and verified domains.</p></Card>
+  if (error) return <Card title="Email delivery" bodyClass="space-y-3"><ErrorState message={error} /><Button variant="secondary" onClick={refetch}>Retry</Button></Card>
+  if (!isAdminRole(me?.role)) return <Card title="Email delivery" bodyClass="space-y-3"><p>Only tenant administrators can manage the relay and verified domains.</p><RecipientGuidance /></Card>
   return <EmailSettingsEditor />
 }
 
@@ -45,7 +54,7 @@ function EmailSettingsForm({ current, onSaved, onReload }: { current: Notificati
   const [conflict, setConflict] = useState(false)
   async function save(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || conflict) return
     setBusy(true); setError(null); setConflict(false)
     const input: NotificationEmailSettingsInput = { revision: current.revision, domains: domains.split(',').map(v => v.trim()).filter(Boolean) }
     if (clearRelay) input.clear_relay = true
@@ -61,18 +70,24 @@ function EmailSettingsForm({ current, onSaved, onReload }: { current: Notificati
     finally { setBusy(false) }
   }
   const credentialsMissing = replace && (!host.trim() || !from.trim() || !username.trim() || (mode === 'password' ? !password : !clientID.trim() || !clientSecret || (mode === 'google' ? !refreshToken : !directoryID.trim())))
-  return <Card title="Email delivery">
-    <p className="mb-4 text-sm text-secondary">{current.relay_configured ? `Tenant relay: ${current.relay_host}:${current.relay_port} · ${current.auth_mode}` : 'The operator relay is used. No tenant relay is configured.'}</p>
-    <p className="mb-4 text-sm text-tertiary">Recipients must be verified contacts in this tenant or belong to a verified domain. Test sends are limited to five per channel per hour.</p>
+  return <Card title="Email delivery" className="max-w-4xl" bodyClass="space-y-4 p-4 sm:p-6 wrap-anywhere">
+    <div className="space-y-1 text-sm">
+      <h3 className="font-medium text-primary">Relay for tenant channels</h3>
+      <p className="text-secondary">{current.relay_configured
+        ? ['Tenant relay configured', [current.relay_host, current.relay_port].filter(Boolean).join(':'), current.auth_mode].filter(Boolean).join(' · ')
+        : 'No tenant relay is configured. Email channels depend on the operator relay, if available.'}</p>
+      <p className="text-secondary">SMTP readiness is unknown. Saving settings does not test delivery. Ask the operator to confirm availability. Test sends are limited to five per channel per hour.</p>
+    </div>
+    <RecipientGuidance />
     <form onSubmit={save} className="space-y-4">
-      <Field label="Verified domains" htmlFor="email-domains" hint="Comma-separated exact domains. Additions require a matching DNS TXT record; removing a domain revokes its recipient eligibility.">
+      <Field label="Verified domains" htmlFor="email-domains" hint="Use exact domains separated by commas. Each addition needs a DNS TXT record. Note that removing a domain revokes its recipient eligibility.">
         <Input id="email-domains" aria-describedby="email-domains-hint" value={domains} onChange={e => setDomains(e.target.value)} placeholder="example.test" disabled={busy} />
       </Field>
       <p className="text-sm text-secondary">For each new domain, publish a TXT record at <code>_synapse-email.&lt;domain&gt;</code> with value <code>{current.dns_txt_value}</code>.</p>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={replace} disabled={busy || clearRelay} onChange={e => setReplace(e.target.checked)} />{current.relay_configured ? 'Replace tenant relay' : 'Configure tenant relay'}</label>
-      {current.relay_configured && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={clearRelay} disabled={busy || replace} onChange={e => setClearRelay(e.target.checked)} />Use the operator relay</label>}
-      {replace && <fieldset disabled={busy} className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <legend className="mb-4 text-sm text-tertiary">Enter the full configuration. Credentials are never returned after save. The host must be approved by the operator; certificates are always verified.</legend>
+      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={replace} disabled={busy || clearRelay} onChange={e => setReplace(e.target.checked)} />{current.relay_configured ? 'Replace tenant relay' : 'Configure tenant relay'}</label>
+      {current.relay_configured && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={clearRelay} disabled={busy || replace} onChange={e => setClearRelay(e.target.checked)} />Use the operator relay</label>}
+      {replace && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+        <legend className="mb-4 text-sm text-tertiary">Enter the full configuration. Credentials are never returned after save. The host must be approved by the operator. Certificates are always verified.</legend>
         <Field label="Relay host" htmlFor="email-host"><Input id="email-host" value={host} onChange={e => setHost(e.target.value)} autoComplete="off" /></Field>
         <Field label="TLS port" htmlFor="email-port"><Select id="email-port" value={port} onValueChange={setPort} options={[...(mode === 'microsoft' ? [] : [{ value: '465', label: '465 — implicit TLS' }]), { value: '587', label: '587 — STARTTLS' }]} /></Field>
         <Field label="Sender address" htmlFor="email-from"><Input id="email-from" type="email" value={from} onChange={e => setFrom(e.target.value)} autoComplete="off" /></Field>
@@ -85,8 +100,8 @@ function EmailSettingsForm({ current, onSaved, onReload }: { current: Notificati
         </>}
       </fieldset>}
       {error && <ErrorState message={error} />}
-      {conflict && <><p className="text-sm text-secondary">Another administrator changed these settings. Reload the current configuration before saving again; unsaved values will be discarded.</p><Button type="button" variant="secondary" onClick={onReload}>Reload settings</Button></>}
-      <Button type="submit" loading={busy} disabled={busy || credentialsMissing}>Save email settings</Button>
+      {conflict && <><p className="text-sm text-secondary">Another administrator changed these settings. Reload the current configuration before saving again. Unsaved values will be discarded.</p><Button type="button" variant="secondary" onClick={onReload}>Reload settings</Button></>}
+      <Button type="submit" loading={busy} disabled={busy || conflict || credentialsMissing}>Save email settings</Button>
     </form>
   </Card>
 }
