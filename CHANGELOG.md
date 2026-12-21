@@ -295,6 +295,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
