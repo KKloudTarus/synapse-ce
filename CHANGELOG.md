@@ -162,6 +162,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unknown type, names only `using namespace` could resolve, fields reached through another member and bare
   declarations stay unresolved. Matching remains raise-only.
 
+- **Project grades say which required checks ran.** The API and worker Project analysis now runs the
+  structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
+  grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
+  structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
+  engine partial, keeps a gate with a condition on that grade from passing, and makes the Project
+  overview and measures report that grade as unavailable (`rating_not_available`); a check that was not
+  requested is listed without changing coverage or the gate. Without a sandbox runner the
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
+  `code_quality` engine that the scan budget stopped or skipped records every required check
+  `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
+  first analysis after upgrade can report the newly checked structural and bug findings as new issues,
+  which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
+
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
   `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
