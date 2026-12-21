@@ -270,3 +270,21 @@ func TestResolverIndexSitesScaleWithFacts(t *testing.T) {
 }
 
 func mustDoc[T any](fixture *docBuilder, _ T) Document { return fixture.doc }
+
+// Same-name siblings declared out of ID order must still come back sorted by ID, as the old per-group
+// sort.Strings gave them; the order of declaration must not leak into the index.
+func TestResolverIndexSortsSameNameSiblingsByID(t *testing.T) {
+	symbols := []Symbol{
+		{ID: "m", ParentID: "p", Name: "x"}, {ID: "c", ParentID: "q", Name: "x"},
+		{ID: "z", ParentID: "p", Name: "x"}, {ID: "a", ParentID: "p", Name: "x"},
+		{ID: "k", ParentID: "p", Name: "y"}, {ID: "b", ParentID: "q", Name: "x"},
+		{ID: "e", ParentID: "p", Name: "y"}, {ID: "root"},
+	}
+	got, want := indexChildren(symbols), referenceChildren(symbols)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("children index differs:\n got %v\nwant %v", got, want)
+	}
+	if ids := got["p"]["x"]; !reflect.DeepEqual(ids, []string{"a", "m", "z"}) {
+		t.Fatalf("p/x = %v, want [a m z]", ids)
+	}
+}
