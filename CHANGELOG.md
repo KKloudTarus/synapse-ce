@@ -147,8 +147,43 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
   select one version. Two declarations of one package stay separate, and `RequestedRanges` names a target
   only when they agree. Local paths, git and tarball URLs and hosted shorthands still resolve but carry no
-  request. The producer identity moves to `ownsbom/0.24.0`, so a pnpm graph cached before this change is
+  request. The producer identity moves to `ownsbom/0.25.0`, so a pnpm graph cached before this change is
   regenerated. The CycloneDX dependency row is unchanged and carries only its endpoints.
+
+- **A Go module keeps the content checksum its `go.sum` records (#2175).** The owned SBOM read `go.mod` and
+  dropped every `h1:` module content checksum, so two inventories could not be compared on module content
+  without the source checkout. Each Go component now carries `GoModule.ContentH1` from the `go.sum` beside its
+  manifest, matched on the exact module path and version. When the offline build list raises a requirement,
+  the checksum is taken for the selected version, never carried from the older minimum. A `/go.mod` line,
+  a malformed or contradicted value, a replaced module and a missing `go.sum` all leave it empty. CycloneDX
+  exports it as the `synapse:go:module-content-h1` property with a `go.sum (recorded, not verified)` source,
+  not as a component hash: the value covers the module file tree, not artifact bytes, and nothing fetches
+  or verifies the module. The producer version moves to `ownsbom/0.24.0`, so an SBOM cached under 0.23.0 is
+  regenerated.
+
+- **PDF finding titles stay inside their rows (#2164).** Each top remediation priority now grows to fit its
+  wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
+  such as a long package reference, breaks at the column edge in the priority list and the findings table
+  instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
+  An analysis imported with no duplication report now leaves `duplication_density` out of the gate
+  snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as
+  `duplication_density <= 3` then fails closed and is marked `unmeasured`, and the persisted gate fails,
+  instead of passing on a 0 nobody measured. The import itself is still recorded, and Overview and
+  Measures already report the percentage as unavailable. A supplied report is a measured value: 20
+  duplicated lines out of 100 is 20%, and a report that covered no eligible code line is a measured 0,
+  matching the measures snapshot. Gates without an overall duplication condition, and stored analyses
+  and their decisions, are unchanged. To clear the condition, import the analysis again with its
+  duplication report.
+
+- **Hyphenated license notices such as `LICENSE-SQLITE_VEC` and `LICENSE-GO` are now read.** The offline
+  license inventory only recognised `LICENSE` and dotted names, so a vendored module's scoped notices were
+  never discovered. A dotted or hyphenated suffix that names a bundled part now scopes the grant to that
+  part in the recorded evidence, with the original path and line range, and marks the package for review.
+  A suffix that names a license (`LICENSE-MIT`, `COPYING.LESSER`) still covers the whole package, and
+  documentation, artwork and aggregate notices (`LICENSE.docs`, `LICENSE-LOGO`, `LICENSE-3RD-PARTY.md`) are
+  kept as evidence without licensing the code. Repeated grants keep each evidence path and one identifier.
 
 - **Go dependency findings name conflicting advisory ranges for the installed version (#2167).** Merging
   keeps every source record's affected range, and one matching range is enough for a match, so a Go
