@@ -19,6 +19,11 @@ type producerNotes struct {
 	list     []string
 	dropped  int
 	bunPeers sbom.BunPeerCoverage
+	// missingRequiredSelection is a sticky per-generation fact: one required external selection
+	// whose snapshot the lock does not hold was seen. Unlike the notes it is independent of
+	// deduplication and of the maxProducerNotes bound, so the resolution decision can read it
+	// even when the note text itself was clipped away.
+	missingRequiredSelection bool
 }
 
 // maxProducerNotes bounds the notes of one scan. A pathological tree must not turn the report into a list.
@@ -97,6 +102,28 @@ func (n *producerNotes) lines() []string {
 		out = append(out, fmt.Sprintf("%d further inventory notes were not listed", n.dropped))
 	}
 	return out
+}
+
+// markMissingRequiredSelection records the sticky per-generation fact that one required external
+// selection has no snapshot in the lock. A nil collector discards it, like add.
+func (n *producerNotes) markMissingRequiredSelection() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.missingRequiredSelection = true
+}
+
+// hasMissingRequiredSelection reports whether this generation saw a required selection its lock
+// cannot supply. It is independent of the note list and its bound.
+func (n *producerNotes) hasMissingRequiredSelection() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.missingRequiredSelection
 }
 
 type scanPOMFetcherKey struct{}

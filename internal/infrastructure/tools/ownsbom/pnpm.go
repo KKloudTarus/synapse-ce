@@ -467,6 +467,7 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	}
 	// The lock's own location still counts. Within it, each importer's declared
 	// dependency kind is authoritative, including a workspace named "docs".
+	project := pnpmProjectImporter(root)
 	start := func(importer *yaml.Node) {
 		for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
 			scope := base
@@ -474,6 +475,14 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 				scope = sbom.ScopeDevelopment
 			}
 			for _, dep := range pnpmDeps(importer, field) {
+				if importer == project && !dep.optional && dep.key != "" {
+					// A required external selection of the lock's own project that no snapshot row holds leaves
+					// the component the manifest pins outside the inventory. That is a per-generation
+					// structured fact, not a wording detail, so the resolution decision can score it.
+					if _, ok := graph[dep.key]; !ok {
+						producerNotesFrom(ctx).markMissingRequiredSelection()
+					}
+				}
 				visit(dep, scope)
 			}
 		}
