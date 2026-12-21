@@ -112,6 +112,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A function named `fetch` is no longer reported as a server-side request (#2103).**
+  `ssrf-fetch-user-url` matched the declaration `func fetch(url string)` in Go or Swift,
+  `def fetch(url):` in Python, `function fetch(url)` in JavaScript and `fun fetch(url: String)` in
+  Kotlin, so each was a high-severity CWE-918 finding although the line fetches nothing. A line whose
+  only match is a declaration is now skipped; real calls such as `fetch(url)`, `fetch(req.query.u)`
+  and `axios.get(target)` are still reported, including a one-line declaration whose body calls
+  fetch. `generic-ssrf-request-url` gets the same treatment for a PHP function declared as
+  `file_get_contents` in a namespace and a Ruby `def URI.open(url)`.
+
 - **Kubernetes container findings point at their own container (#2056).** The IaC scanner located a
   container finding by searching the whole document for the key, so in a pod with two containers that
   both set `privileged: true`, the second container's finding pointed at the first container's line.
