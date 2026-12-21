@@ -204,6 +204,9 @@ type AIEvaluationReport struct {
 	// Citations is present only when at least one case carries a citation rubric, so datasets without
 	// one keep their earlier report bytes and run IDs.
 	Citations *AIEvaluationCitationMetrics `json:"citations,omitempty"`
+	// Decisions scores the native proposer verdict of each case by class. A report written before
+	// this block existed omits it and still validates; when present it must match the results.
+	Decisions *AIEvaluationDecisionMetrics `json:"decisions,omitempty"`
 }
 
 // Validate rejects incomplete or ambiguously labelled datasets before any model call is made.
@@ -450,6 +453,7 @@ func EvaluateFPTriage(ctx context.Context, dataset AIEvaluationDataset, run AIEv
 	report.Robustness = evaluationRobustness(report.Results)
 	report.Breakdowns = evaluationBreakdowns(report.Results)
 	report.Citations = evaluationCitationMetrics(report.Results)
+	report.Decisions = evaluationDecisionMetrics(report.Results)
 	report.RunID = evaluationRunID(report)
 	return report, nil
 }

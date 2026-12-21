@@ -17,6 +17,9 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 	notRequested := []rating.Gap{{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{
 		{Check: "bugs", Status: rating.CheckNotRequested},
 	}}}
+	failed := []rating.Gap{{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{
+		{Check: "bugs", Status: rating.CheckFailed, Reason: "analysis_failed"},
+	}}}
 	structuralUnavailable := []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{
 		{Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"},
 	}}}
@@ -34,6 +37,7 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 		{name: "unavailable check under a reliability condition", gaps: unavailable, wantIncomplete: true},
 		{name: "unavailable check outside the gate's conditions", gaps: unavailable, gate: coverageOnly, wantPassed: true},
 		{name: "unrequested check qualifies the grade only", gaps: notRequested, wantPassed: true},
+		{name: "failed check under a reliability condition", gaps: failed, wantIncomplete: true},
 		{name: "reliability gap under a security-only gate", gaps: unavailable, gate: securityOnly, wantPassed: true},
 		{name: "structural gap under a maintainability condition", gaps: structuralUnavailable, gate: maintainabilityOnly, wantIncomplete: true},
 	}

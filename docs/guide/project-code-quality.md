@@ -112,15 +112,19 @@ each missing check with a status: `unavailable` (for example `confined_tool_runn
 sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
 a lower bound. When a required check is `unavailable` or `failed`, the Project overview and the measures
 API report that grade, overall and on new code, as unavailable with `rating_not_available` instead of
-a letter. An `unavailable` check also marks the `code_quality` engine coverage partial, and a
-quality gate with a condition on that grade reports the analysis incomplete instead of passing; a
-`failed` check still fails the engine, as before. A check that was deliberately not requested leaves
-engine coverage and the gate unchanged. The API and
-worker run the structural and bug checks through the same confined `synapse-ast` runner as complexity;
-complexity stays metrics-only there, so it adds no maintainability findings. A `code_quality` engine
-that the scan time budget stopped (`deadline_exceeded`) or skipped (`budget_exhausted`) ran none of its
-checks, so the analysis lists duplication, structural and bugs as `unavailable` with that reason, and a
-gate with a condition on the maintainability or reliability grade reports the analysis incomplete.
+a letter, and the analysis page marks the grade `incomplete` with a tooltip naming the missing checks
+(`partial` for a check nobody requested). An `unavailable` or `failed` check marks the `code_quality`
+engine coverage partial (reason `unavailable` or `engine_error`), and a quality gate with a condition
+on that grade reports the analysis incomplete instead of passing: the analysis response carries
+`gate.incomplete: true` and the console shows "Gate incomplete". A failed check does not fail the
+scan: the rule engine, the duplication walk and every check that ran keep their findings, and the
+scan records a warning naming the failed check. A check that was deliberately not requested leaves
+engine coverage and the gate unchanged. The API and worker run the structural and bug checks through
+the same confined `synapse-ast` runner as complexity; complexity stays metrics-only there, so it adds
+no maintainability findings. A `code_quality` engine that the scan time budget stopped
+(`deadline_exceeded`) or skipped (`budget_exhausted`) ran none of its checks, so the analysis lists
+duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on the
+maintainability or reliability grade reports the analysis incomplete.
 
 The first analysis after upgrading to a release with these checks can report structural and bug findings
 that earlier analyses never looked for. They have no match in the previous analysis, so they count as new
