@@ -548,3 +548,140 @@ func TestTerraformOpenNetworkAttributionListObjectsStayApart(t *testing.T) {
 		})
 	}
 }
+
+// A "}, {" inside a quoted value or a /* */ comment is text, not structure: it must not end the rule
+// block early, so direction, decision, attribution and the named block stay those of the real block.
+func TestTerraformOpenNetworkAttributionIgnoresBracesInTextAndComments(t *testing.T) {
+	fs := scan(t, map[string]string{
+		"str_dir.tf": `resource "aws_security_group_rule" "out" {
+  type        = "egress"
+  description = "replaces the old }, { rule"
+  from_port   = 443
+  to_port     = 443
+  protocol    = "tcp"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+		"str_action.tf": `resource "azurerm_network_security_rule" "deny" {
+  direction                  = "Inbound"
+  access                     = "Deny"
+  description                = "block all }, { inbound"
+  protocol                   = "*"
+  destination_port_range     = "*"
+  source_address_prefix      = "*"
+  destination_address_prefix = "*"
+}
+`,
+		"comment_dir.tf": `resource "aws_security_group_rule" "c" {
+  type        = "egress"
+  /* legacy: }, { */
+  from_port   = 0
+  to_port     = 0
+  protocol    = "-1"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+`,
+		"str_attr.tf": `resource "aws_security_group" "s" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    description = "ssh }, { admins"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+`,
+	})
+	rules := map[string][]string{}
+	for _, f := range fs {
+		rules[f.File] = append(rules[f.File], f.RuleID)
+	}
+	if f := openNetworkFindingAt(t, fs, "str_dir.tf", 7); f.RuleID != "terraform-open-egress" {
+		t.Errorf("a quoted brace pair turned an egress rule into %s", f.RuleID)
+	}
+	if f := openNetworkFindingAt(t, fs, "comment_dir.tf", 7); f.RuleID != "terraform-open-egress" {
+		t.Errorf("a commented brace pair turned an egress rule into %s", f.RuleID)
+	}
+	for _, r := range rules["str_action.tf"] {
+		if r == "terraform-azure-nsg-open" {
+			t.Errorf("a Deny rule was reported open after a quoted brace pair: %v", rules["str_action.tf"])
+		}
+	}
+	f := openNetworkFindingAt(t, fs, "str_attr.tf", 7)
+	if want := "Terraform aws_security_group.s, ingress block at line 2"; f.Resource != want {
+		t.Errorf("Resource = %q, want %q", f.Resource, want)
+	}
+	if want := " Attribution: address family IPv4 (0.0.0.0/0); allows tcp port 22; service: SSH."; !strings.HasSuffix(f.Description, want) {
+		t.Errorf("description does not end with %q:\n%s", want, f.Description)
+	}
+}
+
+// A walk line is cut at the brace that closes the block, so the next object on a "}, {" line is never
+// read as this one; braces inside quotes or a /* */ comment do not move the depth.
+func TestTfBlockStep(t *testing.T) {
+	for _, tc := range []struct {
+		line      string
+		depth     int
+		wantText  string
+		wantDepth int
+	}{
+		{`    protocol = "tcp" }, {`, 1, `    protocol = "tcp" `, 0},
+		{`  }, { access = "Deny"`, 1, `  `, 0},
+		{`  description = "a }, { b"`, 1, `  description = "a }, { b"`, 1},
+		{`  /* }, { */ protocol = "tcp"`, 1, `  /* }, { */ protocol = "tcp"`, 1},
+		{`  name = "say \"}\" twice"`, 1, `  name = "say \"}\" twice"`, 1},
+		{`  allow { protocol = "all" }`, 1, `  allow { protocol = "all" }`, 1},
+		{`  tags = { a = "${var.x}" }`, 2, `  tags = { a = "${var.x}" }`, 2},
+	} {
+		text, depth := tfBlockStep(tc.line, tc.depth)
+		if text != tc.wantText || depth != tc.wantDepth {
+			t.Errorf("tfBlockStep(%q, %d) = (%q, %d), want (%q, %d)", tc.line, tc.depth, text, depth, tc.wantText, tc.wantDepth)
+		}
+	}
+}
+
+// Value substitution can fold a literal-only security_rule list onto the line that opens it. The walk
+// cannot read a rule opened on the matched line, so the finding carries no attribution and no block
+// label from that line, rather than "protocol not set" for a rule that sets Tcp/22.
+func TestTerraformOpenNetworkAttributionSkipsRuleOpenedOnMatchedLine(t *testing.T) {
+	fs := scan(t, map[string]string{"fold.tf": `resource "azurerm_network_security_group" "nsg" {
+  security_rule = [{
+    access                 = "Allow"
+    protocol               = "Tcp"
+    destination_port_range = "22"
+    source_address_prefix  = "*"
+  }, {
+    access                 = "Allow"
+    protocol               = "Tcp"
+    destination_port_range = "443"
+    source_address_prefix  = "10.0.0.0/8"
+  }]
+}
+`})
+	for _, f := range fs {
+		if f.RuleID != "terraform-azure-nsg-open" {
+			continue
+		}
+		if strings.Contains(f.Resource, "block at line") || strings.Contains(f.Description, "protocol not set") {
+			t.Errorf("finding at line %d borrowed a block or missed its fields: %q\n%s", f.Line, f.Resource, f.Description)
+		}
+		if strings.Contains(f.Description, " Attribution:") && !strings.HasSuffix(f.Description, "allows tcp port 22; service: SSH.") {
+			t.Errorf("finding at line %d attributes something other than its own Tcp/22 rule:\n%s", f.Line, f.Description)
+		}
+	}
+}
+
+// HCL allows one argument in a one-line block, so a GCP allow written on one line is still read.
+func TestTerraformOpenNetworkAttributionReadsOneLineAllow(t *testing.T) {
+	fs := scan(t, map[string]string{"gcp.tf": `resource "google_compute_firewall" "all" {
+  name          = "all"
+  network       = "default"
+  allow { protocol = "all" }
+  source_ranges = ["0.0.0.0/0"]
+}
+`})
+	f := openNetworkFindingAt(t, fs, "gcp.tf", 5)
+	if want := "allows all protocols and ports; service: unclassified: every protocol and port is allowed, which is generic network exposure rather than one service."; !strings.HasSuffix(f.Description, want) {
+		t.Errorf("description does not end with %q:\n%s", want, f.Description)
+	}
+}

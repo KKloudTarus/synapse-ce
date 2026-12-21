@@ -295,14 +295,19 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 		// so the block walk costs nothing on the overwhelming majority of lines.
 		blockDir, blockAction := "", ""
 		var net *tfNetAttribution
+		braces := tfBraceMask(line)
 		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed)) {
 			blockDir = tfBlockDirection(lines, braceStack[len(braceStack)-1])
 			blockAction = tfBlockAction(lines, braceStack[len(braceStack)-1])
-			net = tfNetworkAttribution(lines, braceStack[len(braceStack)-1], trimmed, curType, curName, subBlock)
+			// A rule opened on the matched line itself (a folded or one-line block) is not the block the walk
+			// would read, so it gets no attribution rather than another block's facts.
+			if !strings.Contains(braces, "{") {
+				net = tfNetworkAttribution(lines, braceStack[len(braceStack)-1], trimmed, curType, curName, subBlock)
+			}
 		}
 		out = append(out, tfDropStructurallyAssessed(tfLineRules(rel, i+1, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, i+1)...)
 		// Braces apply in line order, so a "}, {" line closes one list object and records the next one.
-		for _, c := range line {
+		for _, c := range braces {
 			switch {
 			case c == '{':
 				braceStack = append(braceStack, i)
@@ -588,7 +593,7 @@ func tfBlockDirection(lines []string, start int) string {
 // returns the new depth and the text before the brace that closes the block, so the next list object
 // opened on the same "}, {" line is never read as part of this one.
 func tfBlockStep(line string, depth int) (string, int) {
-	for j, c := range line {
+	for j, c := range tfBraceMask(line) {
 		switch c {
 		case '{':
 			depth++
@@ -599,6 +604,37 @@ func tfBlockStep(line string, depth int) (string, int) {
 		}
 	}
 	return line, depth
+}
+
+// tfBraceMask returns line with quoted text and /* */ comments blanked to spaces, so only structural
+// braces remain and every index still points at the same byte of line. A "}, {" inside a description
+// or a comment then cannot end one block and start another.
+// shortcut: a /* */ comment spanning lines is not tracked, matching stripHCLComment; carry comment state
+// across lines if such comments ever hold unbalanced braces in practice.
+func tfBraceMask(line string) string {
+	b := []byte(line)
+	inQ, inC := false, false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case inC:
+			closing := b[i] == '*' && i+1 < len(b) && b[i+1] == '/'
+			b[i] = ' '
+			if closing {
+				b[i+1] = ' '
+				inC = false
+				i++
+			}
+		case b[i] == '"' && (i == 0 || line[i-1] != '\\'):
+			inQ = !inQ
+		case inQ:
+			b[i] = ' '
+		case b[i] == '/' && i+1 < len(b) && b[i+1] == '*':
+			inC = true
+			b[i], b[i+1] = ' ', ' '
+			i++
+		}
+	}
+	return string(b)
 }
 
 // tfBlockAction returns the allow/deny decision the block opened on line start declares, or "" when it

@@ -91,6 +91,9 @@ func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName,
 		case depth == 1 && tfNetAllowOpen.MatchString(trimmed):
 			allows = append(allows, tfPortSpec{})
 			inAllow = len(allows) - 1
+			if strings.HasSuffix(trimmed, "}") { // HCL's one-line block holds one argument: allow { protocol = "all" }
+				tfNetReadAttr(&allows[inAllow], strings.TrimSpace(trimmed[strings.Index(trimmed, "{")+1:len(trimmed)-1]))
+			}
 		case depth == 1:
 			tfNetReadAttr(&direct, trimmed)
 		case depth == 2 && inAllow >= 0:
