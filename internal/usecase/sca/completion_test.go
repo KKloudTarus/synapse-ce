@@ -177,29 +177,87 @@ func TestAtomicCompletionOfAnOrdinaryScan(t *testing.T) {
 	}
 }
 
-// failingSaveJobs refuses the terminal save, so the transaction's outcome is a failure the read-back sees.
-type failingSaveJobs struct{ *fakeJobStore }
-
-func (f failingSaveJobs) Save(ctx context.Context, j ports.ScanJob) error {
-	if j.Status == ports.ScanSucceeded || j.Status == ports.ScanFailed {
-		return errors.New("connection reset")
+func TestAtomicCompletionReadsBackAnUncertainOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+	}{
+		{name: "read-back running"},
+		{name: "read-back unavailable", readFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportedLicenseFixture(t)
+			job := f.start(t)
+			f.svc.jobs = &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, readFails: tc.readFails}
+			final := f.deliver(t, job.ID, delivery{})
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil || final.Status != ports.ScanRunning || final.FinishedAt != nil || stats.Queued != 1 || stats.Done != 0 {
+				t.Fatalf("unconfirmed job = %s, queue %+v, err=%v", final.Status, stats, err)
+			}
+		})
 	}
-	return f.fakeJobStore.Save(ctx, j)
 }
 
-// TestAtomicCompletionReadsBackAnUncertainOutcome: when the transaction fails for another reason, the
-// job is read back; still running means nothing committed, so the worker acknowledges it as before and
-// SweepStaleScans finalizes it.
-func TestAtomicCompletionReadsBackAnUncertainOutcome(t *testing.T) {
-	repo := &fakeEngRepo{eng: engagementWithScope(t, "myrepo")}
-	inner := newFakeJobStore()
-	jobs := failingSaveJobs{inner}
-	svc := newAsyncSvc(repo, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: "/tmp/ws"}, &fakeAudit{}, &fakeDetector{}, jobs, fakeIDs{})
-	queue := &fakeLeasedQueue{}
-	svc.SetAtomicCompletion(&fakeTx{queue: queue, jobs: inner}, queue)
-	final, claim := runAtomic(t, svc, inner, false)
-	if final.Status != ports.ScanRunning || queue.done != 0 || claim.Completed() {
-		t.Fatalf("status=%s done=%d completed=%t", final.Status, queue.done, claim.Completed())
+func TestAtomicCompletionWithoutReplayStaysStranded(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	queued, err := f.queue.Claim(f.ctx, time.Minute, ScanJobKind)
+	if err != nil || queued == nil {
+		t.Fatalf("claim = %v, err=%v", queued, err)
+	}
+	ctx, claim := ports.WithQueueClaim(f.ctx, queued.ID, queued.Fence)
+	store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 1}
+	f.svc.jobs = store
+	job.Kind = "legacy"
+	done, err := f.svc.completeAtomically(ctx, f.eng.ID, job, f.svc.clock.Now(), nil, nil, ScanOptions{}, claim)
+	if !store.refusedAll() || done || err != nil || claim.Completed() {
+		t.Fatalf("unsupported replay done=%v, acknowledged=%v, err=%v", done, claim.Completed(), err)
+	}
+}
+
+func TestImportedLicenseCompletionStopsRefundingPersistentWriteFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		delay     time.Duration
+		readFails bool
+	}{
+		{name: "read-back running"},
+		{name: "read-back unavailable", readFails: true},
+		{name: "delayed first claim", delay: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportedLicenseFixture(t)
+			f.maxAttempts = 1
+			job := f.start(t)
+			f.svc.clock = fakeClock{t: job.StartedAt.Add(tc.delay)}
+			store := &failingTerminalSave{ScanJobStore: f.jobs, saves: 2, readFails: tc.readFails}
+			f.svc.jobs = store
+
+			f.deliver(t, job.ID, delivery{})
+			stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil || stats.Queued != 1 || stats.Failed != 0 {
+				t.Fatalf("first unconfirmed write: queue %+v, err=%v", stats, err)
+			}
+
+			f.svc.clock = fakeClock{t: job.StartedAt.Add(time.Minute)}
+			f.deliver(t, job.ID, delivery{})
+			stats, err = f.queue.Stats(f.ctx, ScanJobKind)
+			if err != nil || !store.refusedAll() || stats.Failed != 1 || stats.Queued != 0 || stats.Done != 0 {
+				t.Fatalf("persistent write failure: queue %+v, err=%v", stats, err)
+			}
+		})
+	}
+}
+
+func TestImportedLicenseCompletionValidationConsumesAttempt(t *testing.T) {
+	f := newImportedLicenseFixture(t)
+	job := f.start(t)
+	f.maxAttempts = 1
+	f.svc.jobs = &failingTerminalSave{ScanJobStore: f.jobs, saves: 1, failure: shared.ErrValidation}
+	f.deliver(t, job.ID, delivery{})
+	stats, err := f.queue.Stats(f.ctx, ScanJobKind)
+	if err != nil || stats.Failed != 1 || stats.Queued != 0 {
+		t.Fatalf("invalid terminal write must exhaust its attempt, queue %+v, err=%v", stats, err)
 	}
 }
 

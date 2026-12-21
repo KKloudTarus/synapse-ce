@@ -146,7 +146,7 @@ func PersistPrivacyPolicy(
 	if err := WriteSecret(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("write privacy policy cache: %w", err)
 	}
-	if err := replacePrivacyPolicyFile(tmp, path); err != nil {
+	if err := replaceStateFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("replace privacy policy cache: %w", err)
 	}

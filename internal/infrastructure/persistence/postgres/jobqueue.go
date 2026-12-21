@@ -26,8 +26,20 @@ func NewJobQueue(pool *pgxpool.Pool, ids ports.IDGenerator) *JobQueue {
 var _ ports.JobQueue = (*JobQueue)(nil)
 var _ ports.JobStatusReader = (*JobQueue)(nil)
 var _ ports.AggregateJobQueueStatsReader = (*JobQueue)(nil)
+var _ ports.ImportedLicenseQueue = (*JobQueue)(nil)
+
+func (q *JobQueue) EnqueueImportedLicense(ctx context.Context, scanID string, payload []byte) (string, error) {
+	if scanID == "" {
+		return "", fmt.Errorf("%w: imported license scan ID is required", shared.ErrValidation)
+	}
+	return q.enqueue(ctx, ports.ImportedLicenseQueueID(scanID), "sca", payload)
+}
 
 func (q *JobQueue) Enqueue(ctx context.Context, kind string, payload []byte) (string, error) {
+	return q.enqueue(ctx, "", kind, payload)
+}
+
+func (q *JobQueue) enqueue(ctx context.Context, id, kind string, payload []byte) (string, error) {
 	if kind == "" {
 		return "", fmt.Errorf("%w: job kind is required", shared.ErrValidation)
 	}
@@ -35,7 +47,9 @@ func (q *JobQueue) Enqueue(ctx context.Context, kind string, payload []byte) (st
 	if !ok {
 		return "", fmt.Errorf("%w: tenant context is required for durable job", shared.ErrValidation)
 	}
-	id := q.ids.NewID().String()
+	if id == "" {
+		id = q.ids.NewID().String()
+	}
 	if payload == nil {
 		payload = []byte{}
 	}
@@ -204,6 +218,7 @@ func (q *JobQueue) JobStatus(ctx context.Context, id string) (status ports.JobSt
 			return err
 		}
 		status.DeadLettered = jobState == "failed"
+		status.Active = jobState == "queued" || jobState == "claimed"
 		return nil
 	})
 	return status, err

@@ -1,5 +1,10 @@
 # Personal sandbox acceptance
 
+> The exclusions below belong to the October 20, 2026 run. See the
+> [October 26 Notion record](../../../guide/assets/ui/notion-publication/README.md)
+> for manual snapshots and the [publishing guide](../../../guide/document-publishing.md)
+> for current destination support.
+
 These captures show real provider objects created through the local Docker API and
 integration worker on 20 October 2026. The assessment and finding content is
 synthetic. The GitHub/GitLab repositories, Linear workspace and Drive folder are

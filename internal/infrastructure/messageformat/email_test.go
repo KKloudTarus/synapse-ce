@@ -3,13 +3,12 @@ package messageformat
 import (
 	"errors"
 	"html"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/tenancy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -26,12 +25,37 @@ func TestEmailGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden, err := os.ReadFile(filepath.Join("testdata", "email.html"))
+	checkGolden(t, "email.html", []byte(fragment))
+	if string(out.HTMLBody) != fragment {
+		t.Fatal("delivery and preview disagree")
+	}
+}
+
+func TestEmailBannerAndActions(t *testing.T) {
+	m := sampleMessage()
+	m.Locale = tenancy.LocaleVietnamese
+	m.Severity = shared.SeverityCritical
+	m.Fields["subject"] = "Cần xem <script> https://external.example"
+	m.Links = append(m.Links, ports.RenderedLink{Label: "Báo cáo & chi tiết", URL: "https://synapse.example.com/reports?a=1&b=2"})
+	out, err := (Email{}).Format(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.TrimSpace(string(golden)); strings.TrimSpace(fragment) != want {
-		t.Errorf("email.html changed:\n got  %s\n want %s", fragment, want)
+	doc := string(out.HTMLBody)
+	for _, want := range []string{`lang="vi"`, `role="presentation"`, "Synapse", "<h1", "Cần xem &lt;script&gt; https[:]//external[.]example", "Nghiêm trọng", "Báo cáo &amp; chi tiết", "reports?a=1&amp;b=2"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("missing %q in HTML", want)
+		}
+	}
+	if strings.Count(doc, "<a ") != 2 || strings.Contains(doc, "https://external.example") || strings.Count(doc, "<img") != 1 || !strings.Contains(doc, `src="cid:synapse-logo@synapse.invalid"`) || strings.Contains(doc, "<script") {
+		t.Error("only the two trusted destinations should be actionable")
+	}
+	m.Links = nil
+	m.Fields["subject"] = ""
+	m.Severity = shared.SeverityUnknown
+	doc, err = EmailHTML(m)
+	if err != nil || strings.Contains(doc, "<a ") || strings.Contains(doc, "<h1") || strings.Contains(doc, "Nghiêm trọng") {
+		t.Fatal("empty header, action or urgency in a message without metadata")
 	}
 }
 
@@ -50,7 +74,7 @@ func TestEmailInjectionValuesStayLiteral(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(fragment, "<script") || strings.Contains(fragment, "<img") || !strings.Contains(fragment, "Value: "+html.EscapeString(want)) {
+		if strings.Contains(fragment, "<script") || strings.Count(fragment, "<img") != 1 || !strings.Contains(fragment, `src="cid:synapse-logo@synapse.invalid"`) || !strings.Contains(fragment, "Value: "+html.EscapeString(want)) {
 			t.Errorf("%q: HTML fragment %q", value, fragment)
 		}
 		out, err := Email{}.Format(message)
@@ -106,7 +130,7 @@ func TestEmailDefangsLiteralURLsButKeepsCheckedLinksActionable(t *testing.T) {
 		"<code>https[:]//code[.]example/a</code>",
 		"<strong>https[:]//strong[.]example/</strong>",
 		"<em>www[.]emphasis[.]example</em>",
-		`<a href="https://synapse.example.com/engagements/e1/findings/f1" rel="noopener noreferrer">Open finding</a>`,
+		`<a href="https://synapse.example.com/engagements/e1/findings/f1" rel="noopener noreferrer"`, ">Open finding</a>",
 	} {
 		if !strings.Contains(fragment, want) {
 			t.Errorf("HTML fragment missing %q: %q", want, fragment)
@@ -136,6 +160,24 @@ func TestEmailDefangsExplicitURLVariants(t *testing.T) {
 	}
 }
 
+func TestEmailSubjectAndHeadingResolveTemplateEscapesOnce(t *testing.T) {
+	const value = "payments-api & QA \\*literal\\* <team>"
+	m := ports.RenderedMessage{Fields: map[string]string{
+		"subject": "**Review** " + msgtemplate.EscapeMarkdown(value) + "\r\n" + msgtemplate.EscapeMarkdown("https://external.example"),
+	}}
+	out, err := (Email{}).Format(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Subject != "Review "+value+" https://external.example" {
+		t.Errorf("subject = %q", out.Subject)
+	}
+	want := "Review " + html.EscapeString(value) + " https[:]//external[.]example"
+	if doc := string(out.HTMLBody); !strings.Contains(doc, ">"+want+"</h1>") || !strings.Contains(doc, "<title>"+want+"</title>") {
+		t.Errorf("expected escaped, defanged heading and title %q in %s", want, doc)
+	}
+}
+
 func TestEmailSubjectIsOneBoundedLine(t *testing.T) {
 	cases := map[string]string{
 		"Line one\r\nBcc: victim@example.com": "Line one Bcc: victim@example.com",
@@ -160,14 +202,14 @@ func TestEmailHTMLRefusesUncheckedLinks(t *testing.T) {
 }
 
 func TestEmailPresentsOnlyTypedSeverityInBothParts(t *testing.T) {
-	for severity, badge := range map[shared.Severity]string{shared.SeverityCritical: "🔴", shared.SeverityHigh: "🟠", shared.SeverityMedium: "🟡", shared.SeverityLow: "🔵", shared.SeverityInfo: "⚪"} {
+	for severity, name := range map[shared.Severity]string{shared.SeverityCritical: "Critical", shared.SeverityHigh: "High", shared.SeverityMedium: "Medium", shared.SeverityLow: "Low", shared.SeverityInfo: "Info"} {
 		message := ports.RenderedMessage{Severity: severity, Fields: map[string]string{"subject": "Review", "body": "Ordinary facts"}}
 		out, err := (Email{}).Format(message)
 		if err != nil {
 			t.Fatal(err)
 		}
-		label := badge + " Severity: " + string(severity)
-		if !strings.HasPrefix(string(out.Body), label+"\n\n") || !strings.Contains(string(out.HTMLBody), "<p>"+label+"</p>") {
+		label := "Severity: " + name
+		if !strings.HasPrefix(string(out.Body), label+"\n\n") || !strings.Contains(string(out.HTMLBody), ">"+label+"</span>") {
 			t.Fatalf("severity %s not consistently presented: %s / %s", severity, out.Body, out.HTMLBody)
 		}
 	}
@@ -179,5 +221,34 @@ func TestEmailPresentsOnlyTypedSeverityInBothParts(t *testing.T) {
 		if strings.Contains(string(out.Body), "Severity:") || strings.Contains(string(out.HTMLBody), "Severity:") {
 			t.Fatalf("unrecognized severity was presented: %s", severity)
 		}
+	}
+}
+
+func TestBuiltinFactsPreserveLiteralValuesAndCustomFormatting(t *testing.T) {
+	body := "Loại: SAST\nPhát hiện: " + msgtemplate.EscapeMarkdown("Payments <API> & QA") + "\nTrạng thái: open\nThời gian: 2026-10-10 08:00 UTC"
+	message := ports.RenderedMessage{Builtin: true, Fields: map[string]string{"subject": "Phát hiện mới", "body": body}, Locale: tenancy.LocaleVietnamese}
+	formatted, err := (Email{}).Format(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(formatted.HTMLBody)
+	if strings.Count(doc, `scope="row"`) != 3 || strings.Count(doc, "Payments &lt;API&gt; &amp; QA") != 1 ||
+		strings.Index(doc, "Payments") > strings.Index(doc, "SAST") || !strings.Contains(string(formatted.Body), "Phát hiện: Payments <API> & QA") {
+		t.Fatal("expected escaped lead, three facts and complete plain text")
+	}
+	message.Builtin = false
+	custom, err := EmailHTML(message)
+	if err != nil || strings.Contains(custom, `scope="row"`) || !strings.Contains(custom, "Loại: SAST") {
+		t.Fatal("custom text was reorganized")
+	}
+	message.Builtin = true
+	message.Fields["body"] = "A → B\nStatus: ready\n- Some item"
+	if mixed, err := EmailHTML(message); err != nil || !strings.Contains(mixed, "A → B") || !strings.Contains(mixed, "<li>Some item</li>") {
+		t.Fatal("mixed content was dropped")
+	}
+	message.Fields = map[string]string{"body": "Cadence: Daily\nPeriod: Yesterday → Today\n- Some item\n2 more events"}
+	mixed, err := EmailHTML(message)
+	if err != nil || strings.Count(mixed, `scope="row"`) != 2 || !strings.Contains(mixed, "<li>Some item</li>") || !strings.Contains(mixed, "2 more events") || !strings.Contains(mixed, "<title>Synapse</title>") || strings.Contains(mixed, "<h1") {
+		t.Fatal("expected labeled digest details, intact list and accessible untitled document")
 	}
 }

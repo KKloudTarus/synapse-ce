@@ -2,6 +2,8 @@ package ownsbom
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -26,8 +28,13 @@ func (Bun) Markers() []string { return []string{"bun.lock"} }
 
 const maxBunLockBytes = 32 << 20
 
+// maxBunIntegrityChars bounds the integrity string of one entry before it is split. A real value is one
+// "sha512-<base64>" token (about 95 characters), or two with a legacy sha1 beside it.
+const maxBunIntegrityChars = 1024
+
 // bunPackageEntry is one packages-map value. Bun writes a heterogeneous array, so it is decoded as raw
-// messages and each position is read for what it is known to hold.
+// messages and each position is read for what it is known to hold: the package spec, the registry, the
+// dependency maps, and, for a registry package, the integrity string.
 type bunPackageEntry []json.RawMessage
 
 // bunDependencyMaps is the third array element: the package's own dependency maps.
@@ -59,6 +66,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	baseScope := in.PathScope()
 	set := newComponentSet()
 	slots := make(map[string]map[string]string)
+	digests := make(bunDigests)
 	paths := slices.Sorted(maps.Keys(lock.Packages))
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
@@ -81,6 +89,11 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		ref := lockedNPMPURL(pkgName, version)
 		slots[parent][name] = ref
 		set.add(sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope})
+		digests.record(ref, entry)
+	}
+	components := set.components()
+	for i := range components {
+		components[i].Checksums = digests.agreed(components[i].PURL)
 	}
 
 	var links lockedLinks
@@ -140,7 +153,72 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			}
 		}
 	}
-	return set.components(), links.dependencies(ctx, "bun.lock", baseScope), nil
+	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
+}
+
+// bunDigests collects the integrity digests that the slots of one package version declare. It is keyed by the
+// component's PURL, then the algorithm, then the digest as lowercase hex, and maps to the digest as the
+// lockfile wrote it. One version can sit in several slots (hoisted, nested under a workspace, or installed
+// under an alias), and each slot carries its own copy of the digest.
+type bunDigests map[string]map[string]map[string]string
+
+// record adds the valid digests of one package entry. An entry without an integrity string, with one that
+// is not a right-length digest, or with a non-string in that position adds nothing, so it neither supplies
+// a digest nor disagrees with another slot's.
+func (d bunDigests) record(purl string, entry bunPackageEntry) {
+	if len(entry) < 4 {
+		return
+	}
+	var integrity string
+	if json.Unmarshal(entry[3], &integrity) != nil || len(integrity) > maxBunIntegrityChars {
+		return
+	}
+	for _, ck := range parseSubresourceIntegrity(integrity) {
+		canonical, ok := bunDigestHex(ck)
+		if !ok {
+			continue
+		}
+		if d[purl] == nil {
+			d[purl] = make(map[string]map[string]string)
+		}
+		if d[purl][ck.Algorithm] == nil {
+			d[purl][ck.Algorithm] = make(map[string]string)
+		}
+		if _, seen := d[purl][ck.Algorithm][canonical]; !seen {
+			d[purl][ck.Algorithm][canonical] = ck.Value
+		}
+	}
+}
+
+// bunDigestHex returns the digest as lowercase hex when ck is a Subresource Integrity value: a recognized
+// algorithm whose base64 value decodes to exactly the digest's size. sbom.CanonicalHexDigest alone would also
+// take a value that is hex of the right length, and a 128-character string of A to F and 0 to 9 is both hex
+// and valid base64 of 96 bytes. Bun writes base64, so only that reading counts.
+func bunDigestHex(ck sbom.Checksum) (string, bool) {
+	_, canonical, ok := sbom.CanonicalHexDigest(ck.Algorithm, ck.Value)
+	if !ok {
+		return "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(ck.Value)
+	if err != nil || hex.EncodeToString(raw) != canonical {
+		return "", false
+	}
+	return canonical, true
+}
+
+// agreed returns one checksum per algorithm for which every slot that declares a digest declares the same
+// one. An algorithm with two different digests gets none: which slot to believe is not recorded, and the
+// path order Parse walks in must not decide it.
+func (d bunDigests) agreed(purl string) []sbom.Checksum {
+	var out []sbom.Checksum
+	for _, alg := range slices.Sorted(maps.Keys(d[purl])) {
+		if values := d[purl][alg]; len(values) == 1 {
+			for _, recorded := range values {
+				out = append(out, sbom.Checksum{Algorithm: alg, Value: recorded})
+			}
+		}
+	}
+	return out
 }
 
 // splitBunSlot removes exactly one package name, keeping @scope/name together.

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { buildNotAnalyzedOverview } from '../../test/projectOverviewFixtures'
 import { CodeQualityProject } from './CodeQualityProject'
@@ -14,6 +14,26 @@ const snapshot = { id: 'a1', createdAt: '2026-07-17T12:00:00Z', origin: 'server'
 function renderList() { return render(<MemoryRouter><CodeQualityProjects /></MemoryRouter>) }
 
 describe('Code Quality projects', () => {
+  it('keeps the compact view selector in sync with direct links, navigation and Back', async () => {
+    vi.mocked(api.getProject).mockResolvedValue(project)
+    const router = createMemoryRouter([{
+      path: '/code-quality/projects/:key',
+      element: <CodeQualityProject />,
+      children: [
+        { index: true, element: <p>Project overview</p> },
+        { path: 'source-findings', element: <p>Project source findings</p> },
+      ],
+    }], { initialEntries: ['/code-quality/projects/synapse/source-findings'] })
+    render(<RouterProvider router={router} />)
+    const picker = await screen.findByRole('combobox', { name: 'Project view' })
+    expect(picker).toHaveDisplayValue('Source findings')
+    fireEvent.change(picker, { target: { value: '' } })
+    expect(await screen.findByText('Project overview')).toBeInTheDocument()
+    expect(picker).toHaveDisplayValue('Overview')
+    await act(() => router.navigate(-1))
+    expect(picker).toHaveDisplayValue('Source findings')
+    expect(screen.getByRole('link', { name: 'Source findings' })).toHaveAttribute('aria-current', 'page')
+  })
   beforeEach(() => { vi.resetAllMocks(); vi.mocked(api.projectAnalysisStatus).mockResolvedValue(null); vi.mocked(api.listQualityGates).mockResolvedValue([]); vi.mocked(api.latestProjectAnalysis).mockResolvedValue(null); vi.mocked(api.projectAnalyses).mockResolvedValue({ items: [], next: null }); vi.mocked(api.projectOverview).mockResolvedValue(buildNotAnalyzedOverview()) })
   it('renders loading and empty states', async () => { vi.mocked(api.listProjects).mockReturnValue(new Promise(() => {})); const view = renderList(); expect(screen.getByText('Loading projects…')).toBeInTheDocument(); view.unmount(); vi.mocked(api.listProjects).mockResolvedValue([]); renderList(); expect(await screen.findByText('No code quality projects yet')).toBeInTheDocument() })
   it('retries a failed project list', async () => { vi.mocked(api.listProjects).mockRejectedValueOnce(new Error('Network error')).mockResolvedValue([]); renderList(); expect(await screen.findByText('Network error')).toBeInTheDocument(); fireEvent.click(screen.getByRole('button', { name: 'Retry' })); expect(await screen.findByText('No code quality projects yet')).toBeInTheDocument() })

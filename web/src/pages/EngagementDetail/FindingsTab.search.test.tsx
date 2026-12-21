@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Finding, ScanResult, Severity, Vulnerability } from '../../lib/types'
 import { FindingsTab, findingSearchIndex } from './FindingsTab'
 
+vi.mock('../../auth/AuthContext', () => ({ useOptionalAuth: () => ({ currentUser: { role: 'admin' } }) }))
+
 vi.mock('../../lib/api', () => ({
   ApiError: class ApiError extends Error {
     status = 500

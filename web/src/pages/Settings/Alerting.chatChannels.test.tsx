@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
 import type { Capability } from '../../lib/types'
-import { Alerting } from './Alerting'
+import { openNewChannel, renderAlerting } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -72,7 +72,7 @@ describe('chat and pager notification channels', () => {
   })
 
   it('offers every advertised chat type', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     fireEvent.click(await screen.findByRole('combobox', { name: 'Type' }))
     for (const label of ['Slack app (bot token)', 'Microsoft Teams (Workflows)', 'Telegram bot', 'Google Chat incoming webhook', 'Discord webhook', 'Mattermost', 'Rocket.Chat', 'PagerDuty', 'Jira Service Management']) {
       expect(await screen.findByRole('option', { name: label })).toBeInTheDocument()
@@ -86,7 +86,7 @@ describe('chat and pager notification channels', () => {
     ['PagerDuty', 'Routing key', 'Jira Service Management', 'Integration API key', 'https://api.atlassian.com/jsm/ops/integration/v2/alerts'],
     ['Jira Service Management', 'Integration API key', 'PagerDuty', 'Routing key', 'https://events.pagerduty.com/v2/enqueue'],
   ])('requires a fresh credential when switching %s credentials (%s) to %s', async (source, sourceKey, target, targetKey, endpoint) => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseType(source)
     const form = addForm()
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Synthetic channel' } })
@@ -134,7 +134,7 @@ describe('chat and pager notification channels', () => {
     ['Mattermost', 'mattermost', 'Mattermost webhook URL', 'https://mattermost.example/hooks/test-token'],
     ['Rocket.Chat', 'rocket_chat', 'Rocket.Chat webhook URL', 'https://rocket.example/hooks/test-token'],
   ])('creates a %s channel from its full URL', async (label, type, urlLabel, url) => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseType(label)
     const form = addForm()
     const input = form.getByLabelText(urlLabel)
@@ -155,7 +155,7 @@ describe('chat and pager notification channels', () => {
     ['PagerDuty', 'pagerduty', 'Events API endpoint', 'Routing key', 'https://events.pagerduty.com/v2/enqueue'],
     ['Jira Service Management', 'jsm', 'Integration Events API endpoint', 'Integration API key', 'https://api.atlassian.com/jsm/ops/integration/v2/alerts'],
   ])('requires a write-only credential for %s', async (label, type, endpointLabel, keyLabel, url) => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseType(label)
     const form = addForm()
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Test on-call' } })
@@ -167,11 +167,11 @@ describe('chat and pager notification channels', () => {
     fireEvent.click(form.getByRole('button', { name: 'Add channel' }))
     await waitFor(() => expect(api.createNotificationChannel).toHaveBeenCalled())
     expect(vi.mocked(api.createNotificationChannel).mock.calls[0][0]).toMatchObject({ type, url, secret: 'test-routing-credential' })
-    expect(key).toHaveValue('')
+    expect(key).not.toBeInTheDocument()
   })
 
   it('creates a Telegram channel from a bot token, chat and topic', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseType('Telegram bot')
     const form = addForm()
     expect(form.queryByLabelText(/webhook URL/i)).not.toBeInTheDocument()
@@ -199,7 +199,7 @@ describe('chat and pager notification channels', () => {
       channel('t', 'Teams ops', 'teams', 'https://prod-1.westus.logic.azure.com/…'),
       channel('g', 'Telegram on-call', 'telegram', 'https://api.telegram.org/…'),
     ])
-    render(<Alerting />)
+    renderAlerting()
     const teams = within((await screen.findByText('Teams ops')).closest('li') as HTMLElement)
     expect(teams.getByText('Microsoft Teams (Workflows)')).toBeInTheDocument()
     expect(teams.getByText('https://prod-1.westus.logic.azure.com/…')).toBeInTheDocument()
@@ -211,7 +211,7 @@ describe('chat and pager notification channels', () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([
       channel('g', 'Telegram on-call', 'telegram', 'https://api.telegram.org/…'),
     ])
-    render(<Alerting />)
+    renderAlerting()
     const item = within((await screen.findByText('Telegram on-call')).closest('li') as HTMLElement)
     fireEvent.click(item.getByRole('button', { name: 'Edit channel' }))
     expect(await screen.findByText(/enter the bot token and chat ID again/)).toBeInTheDocument()
@@ -238,7 +238,7 @@ describe('chat and pager notification channels', () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([
       channel('d', 'Discord SOC', 'discord', 'https://discord.com/…'),
     ])
-    render(<Alerting />)
+    renderAlerting()
     const item = within((await screen.findByText('Discord SOC')).closest('li') as HTMLElement)
     fireEvent.click(item.getByRole('button', { name: 'Edit channel' }))
     expect(await screen.findByText(/paste the full new URL/)).toBeInTheDocument()
@@ -250,7 +250,7 @@ describe('chat and pager notification channels', () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([
       { ...channel('d', 'Discord SOC', 'discord', 'https://discord.com/…'), data_class: 'detail' },
     ])
-    render(<Alerting />)
+    renderAlerting()
 
     const item = within((await screen.findByText('Discord SOC')).closest('li') as HTMLElement)
     fireEvent.click(item.getByRole('button', { name: 'Edit channel' }))
@@ -270,7 +270,7 @@ describe('chat and pager notification channels', () => {
   })
 
   it('requires an administrator’s explicit raw-event opt-in and uses detail class', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     await screen.findByRole('button', { name: 'Add channel' })
     const form = addForm()
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Forensics hook' } })
@@ -288,7 +288,7 @@ describe('chat and pager notification channels', () => {
   })
 
   it('clears raw-event state when a new webhook changes type and changes back', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     await screen.findByRole('button', { name: 'Add channel' })
     const form = addForm()
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Switched hook' } })

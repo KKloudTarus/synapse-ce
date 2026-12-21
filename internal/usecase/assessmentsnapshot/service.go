@@ -100,7 +100,7 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 	if input.CycleID.IsZero() {
 		cycle, err := service.cycles.GetCycleByAssessment(ctx, tenantID, input.AssessmentID)
 		if err != nil {
-			return nil, false, err
+			return nil, false, ports.AssessmentLifecycleReadError(err)
 		}
 		input.CycleID = cycle.ID
 	}
@@ -121,30 +121,32 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 		}
 		_, pointer, err := service.snapshots.GetDefault(ctx, tenantID, input.AssessmentID)
 		if err != nil {
-			return nil, false, fmt.Errorf("load current assessment snapshot default: %w", err)
+			return nil, false, fmt.Errorf("load current assessment snapshot default: %w", ports.AssessmentLifecycleReadError(err))
 		}
 		replay.DefaultVersion = pointer.Version
 		return replay, false, nil
 	} else if !errors.Is(err, shared.ErrNotFound) {
-		return nil, false, err
+		return nil, false, ports.AssessmentLifecycleReadError(err)
 	}
 
 	var finalized *domain.Snapshot
-	created := false
+	var created, entered bool
 	err = service.tx.Run(ctx, tenantID, func(txCtx context.Context) error {
+		entered = true
 		cycle, err := service.cycles.LockCycleForUpdate(txCtx, tenantID, input.CycleID)
 		if err != nil {
-			return err
+			return ports.AssessmentLifecycleReadError(err)
 		}
 		if cycle.Status != assessmentcycle.StatusOpen {
 			return fmt.Errorf("%w: snapshots require an open assessment cycle", shared.ErrValidation)
 		}
-		if _, err := service.cycles.GetMember(txCtx, tenantID, input.CycleID, input.AssessmentID); err != nil {
-			return err
+		member, err := service.cycles.GetMember(txCtx, tenantID, input.CycleID, input.AssessmentID)
+		if err != nil {
+			return ports.AssessmentLifecycleReadError(err)
 		}
 		assessment, err := service.engagements.GetByIDInTenant(txCtx, tenantID, input.AssessmentID)
 		if err != nil {
-			return err
+			return ports.AssessmentLifecycleReadError(err)
 		}
 		if assessment.Status != engagement.StatusDraft && assessment.Status != engagement.StatusActive {
 			return fmt.Errorf("%w: snapshots require a draft or active assessment", shared.ErrValidation)
@@ -159,12 +161,12 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 					return fmt.Errorf("%w: selected scan job %q is still running", shared.ErrConflict, runID)
 				}
 				if jobErr != nil && !errors.Is(jobErr, shared.ErrNotFound) {
-					return jobErr
+					return ports.AssessmentLifecycleReadError(jobErr)
 				}
 			}
 			run, err := service.runs.GetScanRun(txCtx, tenantID, runID)
 			if err != nil {
-				return err
+				return ports.AssessmentLifecycleReadError(err)
 			}
 			if run.EngagementID != input.AssessmentID {
 				return fmt.Errorf("%w: selected scan run %q belongs to another assessment", shared.ErrValidation, runID)
@@ -186,7 +188,7 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 		if err != nil {
 			return err
 		}
-		finalized, created, err = service.snapshots.CreateFinalizedCAS(txCtx, candidate, input.ExpectedDefaultVersion)
+		finalized, created, err = service.snapshots.CreateMemberSnapshotCAS(txCtx, candidate, input.ExpectedDefaultVersion, member.PredecessorAssessmentID)
 		if err != nil {
 			return classifySnapshotError(err)
 		}
@@ -203,6 +205,7 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 			Metadata: map[string]string{
 				"tenant_id": tenantID.String(), "cycle_id": input.CycleID.String(), "assessment_id": input.AssessmentID.String(),
 				"snapshot_number": fmt.Sprintf("%d", finalized.SnapshotNumber), "content_hash": finalized.ContentHash,
+				"predecessor_assessment_id": member.PredecessorAssessmentID.String(),
 			},
 		}); err != nil {
 			return fmt.Errorf("audit assessment snapshot finalization: %w", err)
@@ -210,6 +213,9 @@ func (service *Service) Finalize(ctx context.Context, input FinalizeInput) (*dom
 
 		return nil
 	})
+	if err != nil && !entered {
+		return nil, false, ports.AssessmentLifecycleReadError(err)
+	}
 	return finalized, created, err
 }
 
@@ -429,7 +435,7 @@ func (service *Service) expandRunSelections(ctx context.Context, tenantID, asses
 		}
 		run, err := service.runs.GetScanRun(ctx, tenantID, selections[index].RunID)
 		if err != nil {
-			return nil, err
+			return nil, ports.AssessmentLifecycleReadError(err)
 		}
 		if run.EngagementID != assessmentID {
 			return nil, fmt.Errorf("%w: selected scan run %q belongs to another assessment", shared.ErrValidation, run.ID)
