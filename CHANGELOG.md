@@ -208,7 +208,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   (`1'000`, `0xFF'FF`) opens no literal, so a call later on the same line is still read. A function the file
   defines under a using-declared name (`void init() {}`) is not reported as a call to it. Receivers of
   unknown type, names only `using namespace` could resolve, fields reached through another member and bare
-  declarations stay unresolved. Matching remains raise-only.
+  declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
+  receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
+  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
+  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
+  never raises a finding on its own.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or

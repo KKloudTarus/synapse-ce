@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/symreach"
 )
 
 // C/C++ curated symbol-reference scanner, the SOURCE track of C/C++ reachability. It
@@ -21,11 +23,13 @@ import (
 //     `std::unique_ptr`/`std::shared_ptr` of the type, and a type named by a using-declaration, an alias
 //     declaration or a typedef.
 //
-// Everything else stays unresolved and is omitted rather than guessed: macros, function pointers,
-// dlopen/dlsym, string literals, an unqualified call that only `using namespace` could resolve, a member call
-// whose receiver type is not declared in scope (`auto x = make(); x.close()`), a field reached through
-// another member (`a.b.close()`), and a bare declaration (`ns::Options o;`), which names a type without
-// calling it. That is sound because the consumer is RAISE-ONLY: a missed reference forgoes an urgency raise,
+// Everything else stays unresolved and is never guessed into a qualified reference: macros, function
+// pointers, dlopen/dlsym, string literals, an unqualified call that only `using namespace` could resolve, a
+// member call whose receiver type is not declared in scope (`auto x = make(); x.close()`), a field reached
+// through another member (`a.b.close()`), and a bare declaration (`ns::Options o;`), which names a type
+// without calling it. The three call forms among them (using-namespace, unknown receiver, chained member)
+// are reported separately as unresolved references with their file and line, so the missing compiler
+// information stays visible instead of reading as "not referenced". That is sound because the consumer is RAISE-ONLY: a missed reference forgoes an urgency raise,
 // it never hides a finding, and the C/C++ proof actors are excluded from the deterministic-reachability set
 // so a verdict here can never become a VEX not_affected.
 var (
@@ -44,6 +48,8 @@ var (
 	cppNamespaceAliasRE = regexp.MustCompile(`\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*;`)
 	// `using curl::easy::perform;` (a using-declaration; `using namespace x;` does not match).
 	cppUsingDeclRE = regexp.MustCompile(`\busing\s+(?:typename\s+)?(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*;`)
+	// `using namespace curl::easy;` (a using-directive, which opens every name in the namespace).
+	cppUsingNamespaceRE = regexp.MustCompile(`\busing\s+namespace\s+(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*;`)
 	// `using Pool = sql::Pool;`
 	cppUsingAliasRE = regexp.MustCompile(`\busing\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:typename\s+)?(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;]*>)?\s*;`)
 	// `typedef sql::Result Res;`
@@ -71,17 +77,83 @@ var cppSkipDir = map[string]bool{
 	"vendor": true, "node_modules": true, ".git": true, ".idea": true, ".vs": true,
 }
 
+// cppExts are the C/C++ source and header extensions the scanner reads.
+var cppExts = []string{".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tcc"}
+
 // CppSymbolScanner observes qualified C/C++ symbol references for raise-only reachability.
 type CppSymbolScanner struct{ limits scanLimits }
+
+var _ symreach.UnresolvedSymbolReferenceScanner = (*CppSymbolScanner)(nil)
 
 // NewCppSymbolScanner returns a C/C++ symbol-reference scanner with the default source-walk limits.
 func NewCppSymbolScanner() *CppSymbolScanner { return &CppSymbolScanner{limits: defaultScanLimits()} }
 
 // ScanSymbolRefs walks dir and returns the scope-qualified C/C++ symbol references it observed.
 func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
-	exts := []string{".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tcc"}
-	return scanQualifiedRefs(ctx, dir, s.limits, exts, cppSkipDir, stripCppSource, cppFileRefs)
+	refs, _, err := s.ScanUnresolvedSymbolRefs(ctx, dir)
+	return refs, err
 }
+
+// ScanUnresolvedSymbolRefs walks dir and returns the scope-qualified references, plus every call it saw but
+// could not qualify. Unresolved references are de-duplicated by reason, called name and opened namespaces;
+// each keeps its first location in path and line order, so the output does not depend on walk order.
+func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]string, []symreach.UnresolvedReference, error) {
+	seen := map[string]bool{}
+	unresolved := map[string]symreach.UnresolvedReference{}
+	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
+	_, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
+		body := stripCppSource(string(content))
+		lines := newLineIndex(body)
+		cppFileRefs(body, func(ref string) {
+			if ref = strings.TrimSpace(ref); ref != "" {
+				seen[ref] = true
+			}
+		}, func(member, reason string, namespaces []string, pos int) {
+			ref := symreach.UnresolvedReference{Member: member, Namespaces: namespaces, Reason: reason, ModulePath: path, Line: lines.line(pos)}
+			key := reason + "\x00" + member + "\x00" + strings.Join(namespaces, ",")
+			if prior, ok := unresolved[key]; !ok || ref.ModulePath < prior.ModulePath || ref.ModulePath == prior.ModulePath && ref.Line < prior.Line {
+				unresolved[key] = ref
+			}
+		})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]symreach.UnresolvedReference, 0, len(unresolved))
+	for _, ref := range unresolved {
+		out = append(out, ref)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Reason != b.Reason {
+			return a.Reason < b.Reason
+		}
+		if a.Member != b.Member {
+			return a.Member < b.Member
+		}
+		return strings.Join(a.Namespaces, ",") < strings.Join(b.Namespaces, ",")
+	})
+	return sortedKeys(seen), out, nil
+}
+
+// lineIndex maps a byte offset to its one-based line number.
+type lineIndex []int
+
+func newLineIndex(body string) lineIndex {
+	idx := lineIndex{}
+	for i := 0; i < len(body); i++ {
+		if body[i] == '\n' {
+			idx = append(idx, i)
+		}
+	}
+	return idx
+}
+
+func (l lineIndex) line(pos int) int { return sort.SearchInts(l, pos) + 1 }
+
+// cppMiss records a call the scanner saw but could not qualify: the called name, the reason, the namespaces
+// a using-directive opened (for a using-namespace call only), and the byte offset of the call.
+type cppMiss func(member, reason string, namespaces []string, pos int)
 
 // stripCppSource removes C/C++ `//` line and `/* */` block comments, then blanks string and character
 // literals so a quoted name (`dlsym(h, "SSL_read")`, `"ns::f("`) is never read as a reference.
@@ -196,6 +268,7 @@ type cppNames struct {
 	namespaces map[string][]string // namespace alias -> target segments
 	names      map[string][]string // using-declared name, alias declaration or typedef -> qualified segments
 	types      map[string]bool     // qualified targets of alias declarations and typedefs, which name types
+	opened     []string            // namespaces a `using namespace` directive opens, aliases expanded, sorted
 }
 
 func collectCppNames(body string) cppNames {
@@ -215,6 +288,15 @@ func collectCppNames(body string) cppNames {
 		n.names[m[2]] = splitCppName(m[1])
 		n.types[strings.Join(splitCppName(m[1]), "::")] = true
 	}
+	opened := map[string]bool{}
+	for _, m := range cppUsingNamespaceRE.FindAllStringSubmatch(body, -1) {
+		segs := splitCppName(m[1])
+		if target, ok := n.namespaces[segs[0]]; ok {
+			segs = append(append([]string(nil), target...), segs[1:]...)
+		}
+		opened[strings.Join(segs, "::")] = true
+	}
+	n.opened = sortedKeys(opened)
 	return n
 }
 
@@ -244,9 +326,10 @@ func splitCppName(name string) []string {
 	return strings.Split(name, "::")
 }
 
-// cppFileRefs reports the qualified references one translation unit states. Name bindings are per file, so
-// the result does not depend on the order files are walked in.
-func cppFileRefs(body string, add func(string)) {
+// cppFileRefs reports the qualified references one translation unit states, and passes every call it saw but
+// could not qualify to miss. Name bindings are per file, so the result does not depend on the order files are
+// walked in.
+func cppFileRefs(body string, add func(string), miss cppMiss) {
 	names := collectCppNames(body)
 	emit := func(name string) {
 		if q, ok := names.resolve(name); ok {
@@ -264,14 +347,38 @@ func cppFileRefs(body string, add func(string)) {
 			emit(m[1])
 		}
 	}
-	for _, m := range cppBareCallRE.FindAllStringSubmatchIndex(body, -1) {
+	bare := cppBareCallRE.FindAllStringSubmatchIndex(body, -1)
+	defined := map[string]bool{}
+	for _, m := range bare {
+		if cppStandsAlone(body, m[2]) && cppDeclaresName(body, m[2]) {
+			defined[body[m[2]:m[3]]] = true
+		}
+	}
+	for _, m := range bare {
 		name := body[m[2]:m[3]]
-		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
+		if !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
 			continue
 		}
-		emit(name)
+		if _, ok := names.names[name]; ok {
+			emit(name)
+			continue
+		}
+		// Only a using-directive could resolve this name. A name the file defines itself, or a keyword that
+		// takes parentheses, is not a call into a namespace.
+		if len(names.opened) > 0 && !defined[name] && !cppParenKeywords[name] {
+			miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
+		}
 	}
-	cppMemberRefs(body, names, add)
+	cppMemberRefs(body, names, add, miss)
+}
+
+// cppParenKeywords are keywords and operators written like a call (`if (`, `sizeof(`), which name nothing.
+var cppParenKeywords = map[string]bool{
+	"if": true, "for": true, "while": true, "switch": true, "catch": true, "return": true, "sizeof": true,
+	"alignof": true, "alignas": true, "decltype": true, "typeid": true, "noexcept": true, "static_assert": true,
+	"defined": true, "throw": true, "new": true, "delete": true, "operator": true, "co_await": true,
+	"co_return": true, "co_yield": true, "requires": true, "explicit": true, "_Pragma": true, "__attribute__": true,
+	"static_cast": true, "dynamic_cast": true, "const_cast": true, "reinterpret_cast": true,
 }
 
 // cppCallKeywords may directly precede a call expression. Any other identifier before `name(` makes it a
@@ -339,8 +446,9 @@ const (
 
 // cppMemberRefs walks the file in order, tracking the declared type of each variable by brace scope, and
 // reports `Type::method` for a member call whose receiver is bound in an enclosing scope. A parameter
-// (a declaration ended by `,` or `)`) is bound only inside the body that follows it.
-func cppMemberRefs(body string, names cppNames, add func(string)) {
+// (a declaration ended by `,` or `)`) is bound only inside the body that follows it. A member call whose
+// receiver is not bound, other than `this`, and a member call reached through another member go to miss.
+func cppMemberRefs(body string, names cppNames, add func(string), miss cppMiss) {
 	known := cppKnownTypes(body, names)
 	var events []cppEvent
 	for i := 0; i < len(body); i++ {
@@ -370,6 +478,7 @@ func cppMemberRefs(body string, names cppNames, add func(string)) {
 	}
 	for _, m := range cppMemberCallRE.FindAllStringSubmatchIndex(body, -1) {
 		if !cppStandsAlone(body, m[2]) {
+			miss(body[m[4]:m[5]], symreach.UnresolvedChainedMember, nil, m[2])
 			continue
 		}
 		events = append(events, cppEvent{pos: m[2], kind: cppCall, receiver: body[m[2]:m[3]], method: body[m[4]:m[5]]})
@@ -396,11 +505,16 @@ func cppMemberRefs(body string, names cppNames, add func(string)) {
 				scopes[len(scopes)-1][ev.name] = ev.typ
 			}
 		case cppCall:
+			bound := false
 			for i := len(scopes) - 1; i >= 0; i-- {
 				if typ, ok := scopes[i][ev.receiver]; ok {
 					add(typ + "::" + ev.method)
+					bound = true
 					break
 				}
+			}
+			if !bound && ev.receiver != "this" {
+				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 			}
 		}
 	}

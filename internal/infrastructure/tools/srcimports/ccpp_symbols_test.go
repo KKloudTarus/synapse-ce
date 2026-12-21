@@ -269,7 +269,7 @@ func TestCppUsingDeclaredNameDefinitionIsNotACall(t *testing.T) {
 		{"using curl::easy::init;\nvoid f(bool b) { if (b) init(); else init(); }\n", true},
 	} {
 		var got []string
-		cppFileRefs(stripCppSource(tc.body), func(s string) { got = append(got, s) })
+		cppFileRefs(stripCppSource(tc.body), func(s string) { got = append(got, s) }, func(string, string, []string, int) {})
 		if contains(got, "curl::easy::init") != tc.want {
 			t.Errorf("%q: refs %v, want call reported = %v", tc.body, got, tc.want)
 		}
