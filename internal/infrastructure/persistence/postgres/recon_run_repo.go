@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/notification"
@@ -74,6 +76,13 @@ func (r *ReconRunStore) Save(ctx context.Context, run recon.Run) error {
 			run.Stage, run.Error, run.ResultCount, run.EvidenceID.String(), run.StartedAt, run.FinishedAt, run.Containment, run.ObservedCount, tenantID.String()).Scan(&written)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return classifySkippedReconRunWrite(ctx, tx, run, tenantID)
+		}
+		if isRowSecurityRefusal(err) {
+			// Forced row-level security hides another tenant's row from this transaction, so the
+			// upsert cannot reach the WHERE above: PostgreSQL refuses the conflicting update with
+			// 42501 instead. That is the same mismatch as a skipped write, and it is reported the
+			// same way so a foreign caller learns nothing about the other tenant.
+			return fmt.Errorf("%w: recon run engagement does not match stored run", shared.ErrValidation)
 		}
 		if err != nil {
 			return err
@@ -239,4 +248,14 @@ func scanReconRun(row rowScanner) (recon.Run, error) {
 		run.ObservedCount = &count
 	}
 	return run, nil
+}
+
+// isRowSecurityRefusal reports whether err is PostgreSQL's 42501 raised by a row-level security
+// policy, as opposed to a missing grant.
+func isRowSecurityRefusal(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		return false
+	}
+	return strings.Contains(pgErr.Message, "row-level security")
 }
