@@ -130,12 +130,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
   documents were then reported as established exposure. A claim is now confirmed only when its stored
   proof records structural evidence (`source_map_document`). The source-map shape also requires the
-  body to be a JSON object, so an HTML fallback page whose inline data carries source-map keys is no
-  longer reported. Keyword matches stay proposed as
-  `unverified`, and artifact proofs stored before the structural check read as `unknown`. Every proof is
-  still sealed with its judgment. The scan response lists the eligibility of each proof under `claims`,
-  without response content, and the console client maps it onto each proof. Findings confirmed before
-  this change are not reclassified.
+  body to be a JSON object with a `version` key and a string `mappings` value, so an HTML fallback page
+  or a JSON error body at a `.map` path is no longer reported. Keyword matches stay proposed as
+  `unverified`, and artifact proofs stored as version 1 or 2 read as `unknown`. A version 3 proof
+  stored by an earlier release was made with the looser shape check and still reads as `supported`;
+  the proof version is unchanged because its hash is the finding's dedup fingerprint. Every proof is
+  still sealed with its judgment. The scan response lists the eligibility of each proof under
+  `claims`, without response content, and the console's API client maps it onto each proof. Findings
+  confirmed before this change are not reclassified.
 
 - **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
   the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
