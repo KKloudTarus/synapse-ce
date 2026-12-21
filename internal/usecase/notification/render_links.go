@@ -8,6 +8,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/consolelink"
 	domain "github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/tenancy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -18,12 +19,22 @@ func (s *Service) SetConsoleLinkBuilder(builder consolelink.Builder) {
 }
 
 func (s *Service) renderLinks(event domain.Event) []ports.RenderedLink {
+	return s.messageLinks(event, tenancy.LocaleEnglish)
+}
+
+func (s *Service) messageLinks(event domain.Event, locale tenancy.Locale) []ports.RenderedLink {
+	localize := func(en, vi string) string {
+		if locale == tenancy.LocaleVietnamese {
+			return vi
+		}
+		return en
+	}
 	if s.links == nil {
 		return nil
 	}
 	if event.SourceKind == "template_fixture" || event.SourceKind == "template_test" {
 		if href, ok := s.links.Path("/settings/alerting"); ok {
-			return []ports.RenderedLink{{Label: "Open notifications", URL: href}}
+			return []ports.RenderedLink{{Label: localize("Open notifications", "Xem thông báo"), URL: href}}
 		}
 		return nil
 	}
@@ -60,14 +71,14 @@ func (s *Service) renderLinks(event domain.Event) []ports.RenderedLink {
 			if shown > limit {
 				break
 			}
-			for _, link := range s.renderLinks(item.Event) {
+			for _, link := range s.messageLinks(item.Event, locale) {
 				link.Label = fmt.Sprintf("%d · %s", shown, link.Label)
 				links = append(links, link)
 			}
 		}
 		if len(links) == 0 {
 			if href, ok := s.links.Path("/settings/alerting"); ok {
-				links = append(links, ports.RenderedLink{Label: "Open notifications", URL: href})
+				links = append(links, ports.RenderedLink{Label: localize("Open notifications", "Xem thông báo"), URL: href})
 			}
 		}
 		return links
@@ -84,39 +95,39 @@ func (s *Service) renderLinks(event domain.Event) []ports.RenderedLink {
 			}
 		}
 		if href, ok := s.links.Path(path); ok {
-			return []ports.RenderedLink{{Label: "Open approvals", URL: href}}
+			return []ports.RenderedLink{{Label: localize("Open approvals", "Xem yêu cầu phê duyệt"), URL: href}}
 		}
 		return nil
 	case domain.EventResponseFinished:
 		if href, ok := s.links.Path("/blueteam/response"); ok {
-			return []ports.RenderedLink{{Label: "Open response", URL: href}}
+			return []ports.RenderedLink{{Label: localize("Open response", "Xem hoạt động ứng phó"), URL: href}}
 		}
 		return nil
 
 	case domain.EventScanCompleted, domain.EventScanFailed:
 		if !event.EngagementID.IsZero() && event.SubjectID != "" {
 			link, err = s.links.Scan(event.EngagementID, shared.ID(event.SubjectID))
-			label = "Open scan"
+			label = localize("Open scan", "Xem lượt quét")
 		}
 	case domain.EventFindingCommented, domain.EventFindingMentioned, domain.EventSLAApproaching, domain.EventOwnershipChanged, domain.EventFindingCreated, domain.EventFindingStatusChanged, domain.EventFindingRetestCompleted, domain.EventSLABreached, domain.EventRiskAcceptanceCreated, domain.EventRiskAcceptanceExpiring, domain.EventRiskAcceptanceExpired:
 		if !event.EngagementID.IsZero() && event.SubjectID != "" {
 			link, err = s.links.Finding(event.EngagementID, shared.ID(event.SubjectID))
-			label = "Open finding"
+			label = localize("Open finding", "Xem phát hiện")
 		}
 	case domain.EventDASTRunFinished, domain.EventReconRunFinished, domain.EventCSPMRunFinished:
 		if !event.EngagementID.IsZero() {
 			link, err = s.links.Engagement(event.EngagementID)
-			label = "Open engagement"
+			label = localize("Open engagement", "Xem đợt đánh giá")
 		}
 	case domain.EventIncidentCreated, domain.EventIncidentUpdated:
 		if event.SubjectID != "" {
 			link, err = s.links.Incident(shared.ID(event.SubjectID))
-			label = "Open incident"
+			label = localize("Open incident", "Xem sự cố")
 		}
 	case domain.EventEngagementCreated, domain.EventEngagementStatusChanged, domain.EventEngagementWindowStarting, domain.EventEngagementWindowEnding, domain.EventEvidenceChainBroken, domain.EventVulnerabilityAction:
 		if !event.EngagementID.IsZero() {
 			link, err = s.links.Engagement(event.EngagementID)
-			label = "Open engagement"
+			label = localize("Open engagement", "Xem đợt đánh giá")
 		}
 	case domain.EventReportGenerated:
 		data := decodeEventData(event.Data)
@@ -124,17 +135,17 @@ func (s *Service) renderLinks(event domain.Event) []ports.RenderedLink {
 		case domain.ReportKindEngagement:
 			if !event.EngagementID.IsZero() {
 				link, err = s.links.Engagement(event.EngagementID)
-				label = "Open report"
+				label = localize("Open report", "Xem báo cáo")
 			}
 		case domain.ReportKindAssessmentCycle:
 			if cycleID := shared.ID(data.text("cycle_id")); !cycleID.IsZero() {
 				link, err = s.links.AssessmentCycle(cycleID)
-				label = "Open report"
+				label = localize("Open report", "Xem báo cáo")
 			}
 		case domain.ReportKindProjectQuality:
 			if projectKey := data.text("project_key"); projectKey != "" {
 				link, err = s.links.Project(projectKey)
-				label = "Open report"
+				label = localize("Open report", "Xem báo cáo")
 			}
 		}
 	}

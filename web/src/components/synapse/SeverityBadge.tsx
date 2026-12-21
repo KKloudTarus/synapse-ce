@@ -4,6 +4,7 @@ import type { BadgeColors } from '../base/badges/badge-types'
 
 export interface SeverityBadgeProps {
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info'
+  label?: string
   size?: 'sm' | 'md'
   showIcon?: boolean
   className?: string
@@ -31,12 +32,13 @@ const SEVERITY_LABELS: Record<SeverityBadgeProps['severity'], string> = {
 
 export const SeverityBadge: FC<SeverityBadgeProps> = ({
   severity,
+  label: customLabel,
   size = 'md',
   showIcon = true,
   className,
 }) => {
   const color = SEVERITY_COLORS[severity] ?? 'gray'
-  const label = SEVERITY_LABELS[severity] ?? (severity ? severity.charAt(0).toUpperCase() + severity.slice(1) : '')
+  const label = customLabel ?? SEVERITY_LABELS[severity] ?? (severity ? severity.charAt(0).toUpperCase() + severity.slice(1) : '')
 
   if (showIcon) {
     return (

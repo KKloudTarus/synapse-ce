@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -89,20 +90,58 @@ type QueueInput struct {
 	Actor              string
 }
 
+// QueueLifecycleOnce preserves the original automatic pair as ancestor history changes.
+func (service *Service) QueueLifecycleOnce(ctx context.Context, cycleID shared.ID, input QueueInput) error {
+	if cycleID.IsZero() || input.Mode != assessmentcomparison.ModeLifecycle {
+		return fmt.Errorf("%w: automatic comparisons require a cycle and lifecycle mode", shared.ErrValidation)
+	}
+	_, _, _, err := service.queue(ctx, input, cycleID)
+	return err
+}
+
 func (service *Service) Queue(ctx context.Context, input QueueInput) (assessmentcomparison.Comparison, bool, assessmentcomparison.PairDecision, error) {
+	return service.queue(ctx, input, "")
+}
+
+func (service *Service) queue(ctx context.Context, input QueueInput, automaticCycleID shared.ID) (assessmentcomparison.Comparison, bool, assessmentcomparison.PairDecision, error) {
 	if err := validateQueueInput(&input); err != nil {
 		return assessmentcomparison.Comparison{}, false, assessmentcomparison.PairDecision{}, err
 	}
 	defer service.observeBacklog(context.WithoutCancel(ctx), input.TenantID)
 	var stored assessmentcomparison.Comparison
-	var created bool
+	var created, alreadyQueued, entered bool
 	var decision assessmentcomparison.PairDecision
 	err := service.transactions.Run(ctx, input.TenantID, func(txCtx context.Context) error {
-		prepared, err := service.prepare(txCtx, input.TenantID, input.BaselineSnapshotID, input.CurrentSnapshotID, input.Mode, input.FingerprintVersion, input.RiskModelVersion)
+		entered = true
+		if !automaticCycleID.IsZero() {
+			// Serialize the pair lookup and insert with other callbacks, finalizations and reparenting.
+			if _, err := service.cycles.LockCycleForUpdate(txCtx, input.TenantID, automaticCycleID); err != nil {
+				return ports.AssessmentLifecycleReadError(err)
+			}
+			var err error
+			alreadyQueued, err = service.comparisons.HasLifecycleComparison(txCtx, input.TenantID, automaticCycleID, input.BaselineSnapshotID, input.CurrentSnapshotID, input.FingerprintVersion, input.RiskModelVersion)
+			if err != nil || alreadyQueued {
+				return ports.AssessmentLifecycleReadError(err)
+			}
+		}
+		prepared, err := service.prepare(txCtx, input.TenantID, input.BaselineSnapshotID, input.CurrentSnapshotID, input.Mode, input.FingerprintVersion, input.RiskModelVersion, automaticCycleID)
 		if err != nil {
+			// Preparation only reads the pair and its history. A later queue write can have an unknown outcome.
+			if input.Mode == assessmentcomparison.ModeLifecycle && !errors.Is(err, shared.ErrValidation) &&
+				!errors.Is(err, shared.ErrConflict) && !errors.Is(err, shared.ErrNotFound) {
+				return ports.AssessmentLifecycleReadError(err)
+			}
 			return err
 		}
 		decision = prepared.decision
+		if !automaticCycleID.IsZero() {
+			if !decision.Allowed {
+				return fmt.Errorf("%w: historical lifecycle comparison is no longer allowed (%s)", shared.ErrConflict, decision.ReasonCode)
+			}
+			if prepared.baseline.CycleID != automaticCycleID {
+				return fmt.Errorf("%w: historical lifecycle comparison belongs to another cycle", shared.ErrConflict)
+			}
+		}
 		if !decision.Allowed {
 			return nil
 		}
@@ -123,7 +162,11 @@ func (service *Service) Queue(ctx context.Context, input QueueInput) (assessment
 		}
 		return service.recordAudit(txCtx, input.Actor, "assessment_comparison.queued", stored, map[string]string{"created": "true"})
 	})
-	if err != nil {
+	// Only a failed begin or a confirmed existing pair rules out an ambiguous write.
+	if err != nil && !automaticCycleID.IsZero() && (!entered || alreadyQueued) {
+		err = ports.AssessmentLifecycleReadError(err)
+	}
+	if err != nil || alreadyQueued {
 		return assessmentcomparison.Comparison{}, false, decision, err
 	}
 	if !decision.Allowed {
@@ -183,7 +226,7 @@ func (service *Service) generate(ctx context.Context, input WorkInput, repair bo
 	}
 	measureGeneration = true
 	generationMode, fingerprintVersion, riskModelVersion = string(comparison.Mode), comparison.FingerprintVersion, comparison.RiskModelVersion
-	prepared, err := service.prepare(ctx, input.TenantID, comparison.BaselineSnapshotID, comparison.CurrentSnapshotID, comparison.Mode, comparison.FingerprintVersion, comparison.RiskModelVersion)
+	prepared, err := service.prepare(ctx, input.TenantID, comparison.BaselineSnapshotID, comparison.CurrentSnapshotID, comparison.Mode, comparison.FingerprintVersion, comparison.RiskModelVersion, "")
 	if err != nil {
 		return assessmentcomparison.Comparison{}, service.failGeneration(ctx, input, comparison, err)
 	}
@@ -216,7 +259,7 @@ func (service *Service) generate(ctx context.Context, input WorkInput, repair bo
 		if current.Status != assessmentcomparison.StatusGenerating {
 			return fmt.Errorf("%w: comparison is no longer generating", shared.ErrConflict)
 		}
-		latest, err := service.prepare(txCtx, input.TenantID, current.BaselineSnapshotID, current.CurrentSnapshotID, current.Mode, current.FingerprintVersion, current.RiskModelVersion)
+		latest, err := service.prepare(txCtx, input.TenantID, current.BaselineSnapshotID, current.CurrentSnapshotID, current.Mode, current.FingerprintVersion, current.RiskModelVersion, "")
 		if err != nil {
 			return err
 		}
@@ -355,7 +398,7 @@ func (service *Service) Replace(ctx context.Context, input ReplaceInput) (assess
 		if current.Status != assessmentcomparison.StatusComplete && current.Status != assessmentcomparison.StatusNeedsReview {
 			return fmt.Errorf("%w: only a completed comparison can be replaced", shared.ErrValidation)
 		}
-		prepared, err := service.prepare(txCtx, input.TenantID, current.BaselineSnapshotID, current.CurrentSnapshotID, current.Mode, current.FingerprintVersion, current.RiskModelVersion)
+		prepared, err := service.prepare(txCtx, input.TenantID, current.BaselineSnapshotID, current.CurrentSnapshotID, current.Mode, current.FingerprintVersion, current.RiskModelVersion, "")
 		if err != nil {
 			return err
 		}
@@ -414,7 +457,7 @@ type preparedProjection struct {
 	input         assessmentcomparison.GenerationInput
 }
 
-func (service *Service) prepare(ctx context.Context, tenantID, baselineID, currentID shared.ID, mode assessmentcomparison.Mode, fingerprintVersion, riskModelVersion int) (preparedProjection, error) {
+func (service *Service) prepare(ctx context.Context, tenantID, baselineID, currentID shared.ID, mode assessmentcomparison.Mode, fingerprintVersion, riskModelVersion int, lockedCycleID shared.ID) (preparedProjection, error) {
 	if riskModelVersion != RiskModelVersionV1 || fingerprintVersion <= 0 {
 		return preparedProjection{}, fmt.Errorf("%w: unsupported comparison fingerprint or risk model version", shared.ErrValidation)
 	}
@@ -466,7 +509,15 @@ func (service *Service) prepare(ctx context.Context, tenantID, baselineID, curre
 			candidateIDs = append(candidateIDs, candidate.ID)
 		}
 	}
-	prepared.verifications, err = service.verification.ListEffectiveComparisonVerifications(ctx, tenantID, baseline.CycleID, snapshotIDs)
+	// Reuse only the immutable history loaded under the automatic pair's cycle lock.
+	// A separately configured reader must retain its own snapshot lookups.
+	reader, ok := service.verification.(*RetestVerificationReader)
+	if ok && !lockedCycleID.IsZero() && lockedCycleID == baseline.CycleID &&
+		reflect.ValueOf(reader.snapshots).Kind() == reflect.Pointer && reader.snapshots == service.snapshots {
+		prepared.verifications, err = reader.listEffectiveComparisonVerifications(ctx, tenantID, baseline.CycleID, snapshotIDs, relevantSnapshots)
+	} else {
+		prepared.verifications, err = service.verification.ListEffectiveComparisonVerifications(ctx, tenantID, baseline.CycleID, snapshotIDs)
+	}
 	if err != nil {
 		return preparedProjection{}, err
 	}

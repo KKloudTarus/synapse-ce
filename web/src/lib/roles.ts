@@ -1,6 +1,10 @@
 // Console mirrors of the server's permission buckets (internal/domain/user/user.go). The server is
 // the authority and answers 403 on its own; these only decide which controls the console offers.
 
+export function canTriage(role: string | undefined): boolean {
+  return role === 'admin' || role === 'consultant' || role === 'member' || role === 'reviewer'
+}
+
 /** Holds `administer`: user management, and creating or re-pointing an integration destination. */
 export function isAdminRole(role: string | undefined): boolean {
   return role === 'admin' || role === 'owner'

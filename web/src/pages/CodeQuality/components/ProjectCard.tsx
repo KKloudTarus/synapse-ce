@@ -37,7 +37,7 @@ export function ProjectCard({ project }: { project: Project }) {
               {project.name}
             </h2>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate font-mono text-xs text-utility-blue-700 dark:text-utility-blue-300 italic">
+              <span className="truncate font-mono text-xs text-utility-blue-700 italic">
                 {project.key}
               </span>
               {languages.length > 0 && (

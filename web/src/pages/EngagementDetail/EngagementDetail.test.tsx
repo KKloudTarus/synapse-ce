@@ -1,9 +1,13 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../lib/api'
 import type { AssessmentLifecycle } from '../../lib/types'
+import { buildFinding } from '../../test/projectAnalysisFixtures'
+import { TicketReturnLink } from '../Settings/TicketProviderNavigation'
 import { EngagementDetail } from './index'
+
+vi.mock('./components/FindingDetail', () => ({ FindingDetail: () => <div>Expanded finding detail</div> }))
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -88,6 +92,11 @@ const mockLifecycle: AssessmentLifecycle = {
     createdBy: 'operator',
     archivedAt: null,
   }],
+}
+
+function CurrentRoute() {
+  const { pathname, search, hash } = useLocation()
+  return <output data-testid="current-route">{pathname}{search}{hash}</output>
 }
 
 describe('EngagementDetail Page Shell', () => {
@@ -187,9 +196,10 @@ describe('EngagementDetail Page Shell', () => {
     expect(screen.getByRole('button', { name: 'Run scan' })).toBeInTheDocument()
   })
 
-  it('renders tab list with accessible roles and switches tabs', async () => {
+  it('renders accessible tabs and preserves unrelated fragments when switching tabs', async () => {
     render(
-      <MemoryRouter initialEntries={['/engagements/eng-123456']}>
+      <MemoryRouter initialEntries={['/engagements/eng-123456#notes']}>
+        <CurrentRoute />
         <Routes>
           <Route path="/engagements/:id" element={<EngagementDetail />} />
           <Route path="/engagements/:id/:tabSlug" element={<EngagementDetail />} />
@@ -214,8 +224,65 @@ describe('EngagementDetail Page Shell', () => {
       const panel = screen.getByRole('tabpanel')
       expect(panel).toHaveAttribute('id', 'engagement-tabpanel')
       expect(panel).toHaveAttribute('aria-labelledby', 'tab-findings')
+      expect(screen.getByTestId('current-route').textContent).toBe('/engagements/eng-123456/findings#notes')
     })
     expect(screen.queryByRole('button', { name: 'Comparison' })).not.toBeInTheDocument()
+  })
+
+  it('opens a linked finding and lets the operator switch tabs while its detail is expanded', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    vi.mocked(api.findings).mockResolvedValue([{ ...buildFinding('package', 'Package', 'sca', 'high'), engagementId: mockEngagement.id }])
+    render(
+      <MemoryRouter initialEntries={['/engagements/eng-123456#finding-package']}>
+        <CurrentRoute />
+        <Routes>
+          <Route path="/engagements/:id" element={<EngagementDetail />} />
+          <Route path="/engagements/:id/:tabSlug" element={<EngagementDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Expanded finding detail')).toBeInTheDocument()
+    expect(screen.getByTestId('current-route').textContent).toBe('/engagements/eng-123456/findings#finding-package')
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('/engagements/eng-123456'))
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByText('Expanded finding detail')).not.toBeInTheDocument()
+  })
+
+  it('returns from ticket setup to the filtered findings page and lets the operator close the linked detail', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    const search = '?q=Package&sev=high&kind=sca&sort=title&dir=asc&size=25&fpage=2'
+    const path = '/engagements/eng-123456/findings'
+    const origin = { engagementId: mockEngagement.id, findingId: 'package-26' }
+    vi.mocked(api.findings).mockResolvedValue(Array.from({ length: 27 }, (_, index) => ({
+      ...buildFinding(`package-${index + 1}`, `Package ${String(index + 1).padStart(2, '0')}`, 'sca', index === 26 ? 'low' : 'high'),
+      engagementId: mockEngagement.id,
+    })))
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/settings/integrations/tickets',
+        search: '?scope=engagement&scopeId=eng-123456',
+        state: { ticketOrigin: origin, findingSearch: search },
+      }]}>
+        <CurrentRoute />
+        <Routes>
+          <Route path="/settings/integrations/tickets" element={<TicketReturnLink />} />
+          <Route path="/engagements/:id/:tabSlug" element={<EngagementDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('link', { name: 'Back to finding' }))
+    expect(await screen.findByText('Expanded finding detail')).toBeInTheDocument()
+    expect(screen.getByTestId('current-route').textContent).toBe(path + search + '#finding-package-26')
+    expect(screen.getByLabelText('Search findings')).toHaveValue('Package')
+    expect(screen.queryByText('Package 01')).not.toBeInTheDocument()
+    expect(screen.queryByText('Package 27')).not.toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: 'Toggle details for Package 26' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe(path + search))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Expanded finding detail')).not.toBeInTheDocument()
   })
 
   // Findings are the engagement's core record. Catching the request into an empty array rendered a
@@ -290,6 +357,7 @@ describe('EngagementDetail Page Shell', () => {
 
     render(
       <MemoryRouter initialEntries={['/engagements/eng-123456/scanruns#scan-scan-console-1']}>
+        <CurrentRoute />
         <Routes>
           <Route path="/engagements/:id" element={<EngagementDetail />} />
           <Route path="/engagements/:id/:tabSlug" element={<EngagementDetail />} />
@@ -302,6 +370,9 @@ describe('EngagementDetail Page Shell', () => {
     expect(run).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'tab-supply-chain')
     expect(screen.getByRole('tab', { name: 'Supply Chain' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('/engagements/eng-123456'))
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('ignores a malformed encoded scan fragment', async () => {

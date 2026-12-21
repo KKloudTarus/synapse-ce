@@ -22,6 +22,9 @@ type TelemetryStore interface {
 	// Ingest persists one batch of raw events. It is the store write only; boundedness/backpressure and
 	// gap reporting are the telemetry usecase's job. Idempotent on (host, class, sequence, event index).
 	Ingest(ctx context.Context, batch TelemetryBatch) error
+	// IngestAudited checks ownership before auditing and commits the events and optional loss together.
+	// Audit runs under the store lock or transaction and must use its supplied context.
+	IngestAudited(ctx context.Context, batch TelemetryBatch, coverage TelemetryCoverage) error
 	// Query runs a retro-hunt. The three acceptance patterns (retro-run a rule over the hot window,
 	// reconstruct context around a detection, pivot an asset to its raw events) are HuntQuery.Kind values.
 	Query(ctx context.Context, q HuntQuery) (HuntResult, error)
@@ -30,8 +33,8 @@ type TelemetryStore interface {
 	RetentionSweep(ctx context.Context, now time.Time) (SweepReport, error)
 	// Footprint reports the store's size (rows + bytes) so an operator can predict spend (#424 req 8).
 	Footprint(ctx context.Context) (TelemetryFootprint, error)
-	// LastSequence returns the highest batch sequence stored for a (host, class), 0 if none — so the
-	// telemetry usecase can detect a sequence gap and surface a lossy window.
+	// LastSequence returns the highest accepted sequence for a (host, class) still known from live
+	// events, expiry guards or sampled losses, or 0 if none. Standalone losses do not prove admission.
 	LastSequence(ctx context.Context, hostID shared.ID, class detection.Class) (uint64, error)
 	// RecordLoss persists a first-class loss record (a Truncated or Dropped batch), so a hunt over the
 	// window learns the window is incomplete from stored data — not from a best-effort audit line, and
@@ -40,15 +43,37 @@ type TelemetryStore interface {
 	RecordLoss(ctx context.Context, loss TelemetryLoss) error
 }
 
+type TelemetryCoverage struct {
+	Loss  *TelemetryLoss // nil for a sequence gap without truncation
+	Audit func(context.Context) error
+}
+
+func (c TelemetryCoverage) Validate(batch TelemetryBatch) error {
+	if c.Audit == nil {
+		return fmt.Errorf("%w: telemetry coverage requires an audit", shared.ErrValidation)
+	}
+	l := c.Loss
+	if l == nil {
+		return nil
+	}
+	if l.Disposition != telemetry.Truncated || l.HostID != batch.HostID || l.AssetID != batch.AssetID ||
+		l.Class != batch.Class || l.Sequence != batch.Sequence || l.KeptCount != len(batch.Events) || l.KeptCount == 0 {
+		return fmt.Errorf("%w: telemetry truncation requires a matching prefix", shared.ErrValidation)
+	}
+	return l.Validate()
+}
+
 // TelemetryLoss is a first-class, persisted record that a batch was cut (Truncated) or observed-then-lost
-// (Dropped) at the store-rate stage. Agent-side SAMPLING is not a TelemetryLoss — it rides SampleRate on
-// the stored rows (surfaced as HuntResult.Sampled); this type captures the losses D2 used to hide.
+// (Dropped) at the store-rate stage, or thinned (Sampled) by the retention sweep's warm down-sample.
+// Agent-side SAMPLING is not a TelemetryLoss: it rides SampleRate on the stored rows (surfaced as
+// HuntResult.Sampled). RecordLoss accepts only Truncated and Dropped; a store writes the Sampled record
+// itself during RetentionSweep, carrying the span of the events it deleted.
 type TelemetryLoss struct {
 	HostID        shared.ID
 	AssetID       shared.ID // the asset the batch was observed on, so an asset-pivot hunt windows the loss
 	Class         detection.Class
 	Sequence      uint64
-	Disposition   telemetry.LossDisposition // Truncated or Dropped
+	Disposition   telemetry.LossDisposition // Truncated or Dropped; Sampled for a retention-thinned batch
 	ObservedCount int
 	KeptCount     int
 	DroppedCount  int
@@ -145,8 +170,13 @@ type HuntResult struct {
 	// DeliveryGaps contains A3 transport holes plus durable agent-origin spool-loss windows. Any entry
 	// makes the hunt incomplete even when the columnar sequence itself happens to be contiguous.
 	DeliveryGaps []TelemetryGap
-	// Losses are the first-class Truncated/Dropped records intersecting the window (A0.6). A window with
-	// any loss is never Complete, so a truncated/dropped batch can never be presented as the whole truth.
+	// Losses are the first-class loss records intersecting the window (A0.6). A window with any loss is
+	// never Complete, so a truncated, dropped or retention-thinned batch can never be presented as the
+	// whole truth. A Sampled loss also sets Sampled with MaxSampleRate of at least 2, so a window that held
+	// only thinned events reports the warm rate even though no surviving row carries it. That 2 is a lower
+	// bound: the loss does not carry the agent's own rate, so for a batch the agent sampled 1-in-10 a window
+	// covering only the dropped event reports 2, while a window that also holds a survivor reports 20.
+	// Sampled and Complete are exact in both windows.
 	Losses []TelemetryLoss
 }
 
@@ -167,7 +197,11 @@ type SweepReport struct {
 }
 
 // TelemetryFootprint is the measured store size, so spend is observable rather than discovered.
+// Rows and Bytes are totals. BatchEventRows and BatchEventBytes are the share held by the accepted raw
+// batch events (telemetry_batch_events), which the shipped agent ingest path writes.
 type TelemetryFootprint struct {
-	Rows  int64
-	Bytes int64
+	Rows            int64
+	Bytes           int64
+	BatchEventRows  int64
+	BatchEventBytes int64
 }

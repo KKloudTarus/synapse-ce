@@ -184,6 +184,9 @@ type Canonical struct {
 	PublicExploit      *bool
 	ActiveExploitation *bool
 	Sources            []string
+	// SupersededBy names the canonical that absorbed this identity. It is set only on the retirement
+	// revision Supersede writes, so every ordinary canonical keeps its existing content hash.
+	SupersededBy string `json:",omitempty"`
 }
 
 // Project returns the SCAN-FACING Advisory projection for this canonical: the base Advisory with the
@@ -223,6 +226,9 @@ type MaterializationResult struct {
 	ContentHash     string
 	ChangedFields   []ChangedField
 	CreatedRevision bool
+	// Superseded lists the retirement revisions written in the same transaction for canonicals whose
+	// identity this canonical absorbed. Consumers reconcile them so findings move off the retired id.
+	Superseded []MaterializationResult `json:",omitempty"`
 }
 
 // ChangedField names one independently explainable canonical change.

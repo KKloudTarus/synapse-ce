@@ -46,6 +46,24 @@ describe('language and time zone settings', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
   })
 
+  it('explains tenant display time, digest windows and scheduled deliveries beside the field', async () => {
+    render(<RegionalSettings />)
+    const zone = await screen.findByLabelText('Time zone')
+    expect(zone).toHaveAccessibleDescription(/digest windows use UTC/i)
+    expect(zone).toHaveAccessibleDescription(/saved schedules keep their own time zone/i)
+    fireEvent.change(zone, { target: { value: 'Europe/Berlin' } })
+    expect(screen.getByText(/Current time there:/)).toBeInTheDocument()
+    expect(api.saveTenantSettings).not.toHaveBeenCalled()
+  })
+
+  it('offers recovery if the permission check fails', async () => {
+    vi.mocked(api.me).mockRejectedValueOnce(new Error('Session unavailable'))
+    render(<RegionalSettings />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Session unavailable')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByLabelText('Time zone')).toBeEnabled()
+  })
+
   it('saves the language and an IANA time zone with the revision it read', async () => {
     vi.mocked(api.saveTenantSettings).mockResolvedValue({
       ...defaults,
@@ -97,8 +115,10 @@ describe('language and time zone settings', () => {
   })
 
   it('shows an error when the settings cannot be loaded', async () => {
-    vi.mocked(api.getTenantSettings).mockRejectedValue(new Error('Cannot reach the API.'))
+    vi.mocked(api.getTenantSettings).mockRejectedValueOnce(new Error('Cannot reach the API.'))
     render(<RegionalSettings />)
     expect(await screen.findByText('Cannot reach the API.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByLabelText('Time zone')).toHaveValue('UTC')
   })
 })

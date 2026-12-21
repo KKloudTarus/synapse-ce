@@ -8,10 +8,13 @@ import (
 )
 
 func TestDASTPhases(t *testing.T) {
-	complete := ports.ReportDASTPhase{EvidenceID: "ev-1", Phase: "active", State: "complete", HasRequestCounts: true, Requests: 40, InsertionPoints: 6, Proofs: 2}
-	budget := ports.ReportDASTPhase{EvidenceID: "ev-2", Phase: "active", State: "incomplete", Reason: "request_budget", HasRequestCounts: true, Requests: 137, InsertionPoints: 9, Skipped: 4}
-	passive := ports.ReportDASTPhase{EvidenceID: "ev-3", Phase: "passive", State: "complete", Proofs: 1}
+	complete := ports.ReportDASTPhase{EvidenceID: "ev-1", Phase: "active", State: "complete", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 40, InsertionPoints: 6, Proofs: 2}
+	budget := ports.ReportDASTPhase{EvidenceID: "ev-2", Phase: "active", State: "incomplete", Reason: "request_budget", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true, Requests: 137, InsertionPoints: 9, Skipped: 4}
+	passive := ports.ReportDASTPhase{EvidenceID: "ev-3", Phase: "passive", State: "complete", HasProofs: true, Proofs: 1}
 	unreadable := ports.ReportDASTPhase{EvidenceID: "ev-4", Phase: "active", State: "unreadable", Reason: "unknown"}
+	stopped := ports.ReportDASTPhase{EvidenceID: "ev-5", Phase: "passive", State: "incomplete", Reason: "wall_clock", HasRequestCounts: true, Requests: 12, Skipped: 5}
+	zeros := ports.ReportDASTPhase{EvidenceID: "ev-6", Phase: "active", State: "complete", HasRequestCounts: true, HasInsertionPoints: true, HasProofs: true}
+	emptyPassive := ports.ReportDASTPhase{EvidenceID: "ev-7", Phase: "passive", State: "complete", HasProofs: true}
 	for _, tc := range []struct {
 		name      string
 		insight   ports.ReportInsight
@@ -34,6 +37,22 @@ func TestDASTPhases(t *testing.T) {
 				"7 older DAST phase record(s) are not listed.",
 			},
 			wantRows: [][]string{{"ev-2", "active", "incomplete", "request_budget", "137", "9", "4", "0"}, {"ev-4", "active", "unreadable", "unknown", "-", "-", "-", "-"}},
+		},
+		{
+			// A stopped passive crawl stores requests and skipped only. Its insertion points and
+			// proofs print as unknown, while explicit zeros on the active record and a measured
+			// empty passive proof set still print as 0.
+			name:    "stopped passive crawl beside measured zeros",
+			insight: ports.ReportInsight{DASTPhases: []ports.ReportDASTPhase{stopped, zeros, emptyPassive}},
+			wantLines: []string{
+				"Recorded DAST phases: 3, read from sealed evidence.",
+				"1 recorded DAST phase(s) are incomplete or unreadable. Their results do not establish full coverage of the target.",
+			},
+			wantRows: [][]string{
+				{"ev-5", "passive", "incomplete", "wall_clock", "12", "-", "5", "-"},
+				{"ev-6", "active", "complete", "-", "0", "0", "0", "0"},
+				{"ev-7", "passive", "complete", "-", "-", "-", "-", "0"},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,5 +1,8 @@
 import { File01, FileCheck02, Loading01, RefreshCw01, Shield01, ShieldTick } from '@untitledui/icons'
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useAuth } from '../../auth/AuthContext'
+import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import { api } from '../../lib/api'
 import type { AuditEntry, AuditReport } from '../../lib/types'
 import { Button, Card, cn, EmptyState, ErrorState, Spinner } from '../../components/ui'
@@ -7,7 +10,21 @@ import { VirtualTable, type Column } from '../../components/synapse/VirtualTable
 import { useAuditLog } from '../../hooks'
 
 export function Audit() {
-  const { data: entries, loading, error } = useAuditLog(500)
+  const role = useAuth().currentUser?.role
+  if (isAdminRole(role) || role === 'reviewer') return <AuditHistory />
+  const manages = canManageIntegrations(role)
+  return (
+    <Card title="Audit history">
+      <p className="text-sm text-secondary">An administrator or reviewer can read the audit history and verify its integrity.</p>
+      <Link className="mt-3 inline-block text-sm font-semibold text-brand-secondary underline" to={manages ? '/settings/integrations' : '/profile'}>
+        {manages ? 'Manage integrations' : 'Open my profile'}
+      </Link>
+    </Card>
+  )
+}
+
+function AuditHistory() {
+  const { data: entries, loading, error, refetch } = useAuditLog(500)
 
   const columns: Column<AuditEntry>[] = [
     { header: 'Time', className: 'w-44 shrink-0 font-mono text-xs tabular-nums text-tertiary', cell: (e) => fmtTime(e.at) },
@@ -18,21 +35,33 @@ export function Audit() {
       cell: (e) => <span className={cn(e.action.endsWith('.denied') ? 'text-critical' : 'text-primary')}>{e.action}</span>,
     },
     { header: 'Target', className: 'w-48 shrink-0 truncate font-mono text-xs text-tertiary', cell: (e) => e.target || '–' },
-    { header: 'Details', className: 'flex-1 truncate text-xs text-quaternary', cell: (e) => metaSummary(e.metadata) },
+    { header: 'Details', className: 'flex-1 truncate text-xs text-tertiary', cell: (e) => metaSummary(e.metadata) },
   ]
 
   return (
     <div className="space-y-6">
       <ChainStatus />
 
-      {error && <ErrorState message={error} />}
+      {error && (
+        <div className="space-y-2">
+          <ErrorState message={error} />
+          <Button variant="secondary" onClick={refetch}>Retry audit history</Button>
+        </div>
+      )}
       {loading && <Spinner label="Loading audit log…" />}
       {entries && entries.length === 0 && (
         <EmptyState icon={File01} title="No audit entries yet" hint="Actions appear here as they happen." />
       )}
       {entries && entries.length > 0 && (
-        <Card bodyClass="p-0">
-          <VirtualTable columns={columns} items={entries} rowKey={(_, i) => String(i)} />
+        <Card bodyClass="@container px-0 py-3">
+          <p className="px-4 pb-3 text-xs text-secondary @5xl:hidden">Scroll horizontally to see all five columns.</p>
+          <VirtualTable
+            ariaLabel="Audit history"
+            tableMinWidthClass="min-w-5xl"
+            columns={columns}
+            items={entries}
+            rowKey={(_, i) => String(i)}
+          />
         </Card>
       )}
     </div>
@@ -66,7 +95,7 @@ function ChainStatus() {
       <span
         className={cn(
           'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset',
-          err
+          err || !report
             ? 'bg-secondary/50 text-tertiary ring-secondary'
             : intact
               ? 'bg-low/10 text-low ring-low/25'
