@@ -86,12 +86,16 @@ func (s *Service) ownershipFindingContext(ctx context.Context, source *ports.Own
 type ownershipManifestIndex struct {
 	doc           *sbom.SBOM
 	graph         *sbom.DependencyIndex
+	packages      sbom.PackageGraph
 	components    map[string][]sbom.Component
 	byNameVersion map[string][]string
 }
 
+// newOwnershipManifestIndex keys components by package. A package version split into several graph nodes
+// (one per installed copy) is one package here, and graph reads go through the package graph over the shared
+// dependency index so every copy's introducers count.
 func newOwnershipManifestIndex(doc *sbom.SBOM) ownershipManifestIndex {
-	index := ownershipManifestIndex{doc: doc, graph: sbom.NewDependencyIndex(doc.Dependencies), components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}}
+	index := ownershipManifestIndex{doc: doc, graph: sbom.NewDependencyIndex(doc.Dependencies), packages: sbom.NewPackageGraph(doc.Components), components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}}
 	for _, component := range doc.Components {
 		id := sbom.ComponentID(component.Name, component.Version, component.PURL)
 		index.components[id] = append(index.components[id], component)
@@ -119,7 +123,7 @@ func (s *Service) ownershipManifestPaths(root string, index ownershipManifestInd
 		return out
 	}
 	for _, id := range targets {
-		introducers := index.graph.IntroducedBy(id)
+		_, _, introducers := index.packages.ReachIndexed(index.graph, id)
 		ids := append([]string{id}, introducers...)
 		slices.Sort(ids)
 		for _, reference := range slices.Compact(ids) {

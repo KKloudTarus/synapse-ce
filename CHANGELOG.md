@@ -234,6 +234,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
+
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
   `runAsNonRoot: false` that a container did not override ran every container as root without a
@@ -250,6 +256,28 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
   just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
   `79.96%` rather than `80.0%`.
+
+- **Shell-quoted Python commands are no longer reported as command injection.** The
+  `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
+  as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
+  `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
+  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
+  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+- **Python digests declared non-security are no longer reported as weak cryptography.** A
+  `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
+  `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
+  security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
+  CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
+  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
+  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+- **Java queries built from string constants are no longer reported as SQL injection.**
+  `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
+  `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
+  reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
+  literal or a `static final String` field initialised from literals, directly or through a local assigned
+  such an expression in the same method. A parameter, request value, non-final field, method call, a
+  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
