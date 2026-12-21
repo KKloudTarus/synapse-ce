@@ -101,6 +101,9 @@ func defaultProductionLaunchDependencies() productionLaunchDependencies {
 
 func runWithProductionDependencies(ctx context.Context, args []string, dependencies productionLaunchDependencies) (Result, error) {
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return Result{}, err
+	}
 	execRunner := toolrunner.NewExecRunner(0, 0)
 	materializer, err := dependencies.newFixtureMaterializer(DefaultFixtureMaterializerDependencies(execRunner))
 	if err != nil {

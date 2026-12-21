@@ -3,6 +3,7 @@
     {
       "card": {
         "header": {
+          "subtitle": "Synapse",
           "title": "Critical finding in payments-api"
         },
         "sections": [
@@ -14,6 +15,9 @@
                 }
               },
               {
+                "divider": {}
+              },
+              {
                 "buttonList": {
                   "buttons": [
                     {
@@ -22,7 +26,8 @@
                           "url": "https://synapse.example.com/engagements/e1/findings/f1"
                         }
                       },
-                      "text": "Open finding"
+                      "text": "Open finding",
+                      "type": "FILLED"
                     }
                   ]
                 }

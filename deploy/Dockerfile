@@ -178,6 +178,9 @@ ENV SYNAPSE_SYFT_BIN=/usr/local/bin/syft \
     SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR=/home/synapse/project-source-artifacts \
     JAVA_HOME=/opt/java-home
 EXPOSE 8080
+# Relative defaults such as SYNAPSE_AUP_FILE=data/aup-accepted.json resolve against this directory;
+# without it the API ran from /, which the synapse user cannot write (#2061).
+WORKDIR /home/synapse
 USER synapse:synapse
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/synapse-api"]
 
@@ -200,6 +203,9 @@ ENV SYNAPSE_SYFT_BIN=/usr/local/bin/syft \
     SYNAPSE_ENGAGEMENT_SOURCE_DIR=/engagement-sources \
     SYNAPSE_PROJECT_SOURCE_ARTIFACT_DIR=/project-source-artifacts
 EXPOSE 8080
+# The distroless nonroot base already starts in /home/nonroot; stating it keeps the relative data paths
+# writable if the base image ever changes (#2061).
+WORKDIR /home/nonroot
 USER nonroot:nonroot
 ENTRYPOINT ["/synapse-api"]
 

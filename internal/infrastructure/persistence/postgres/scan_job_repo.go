@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +21,17 @@ import (
 )
 
 // ScanJobStore persists asynchronous scan-job status.
-type ScanJobStore struct{ pool *pgxpool.Pool }
+type ScanJobStore struct {
+	pool *pgxpool.Pool
+	// Only the daemon's enumerators share a cursor. Reads and writes never wait for a page.
+	stalePage chan staleScanCursor
+}
+
+type staleScanCursor struct {
+	cutoff, startedAt time.Time
+	id                string
+	limit             int
+}
 
 const (
 	scanPredecessorPageSize    = 128
@@ -36,7 +47,11 @@ const (
 )
 
 // NewScanJobStore returns a store backed by the given pool.
-func NewScanJobStore(pool *pgxpool.Pool) *ScanJobStore { return &ScanJobStore{pool: pool} }
+func NewScanJobStore(pool *pgxpool.Pool) *ScanJobStore {
+	r := &ScanJobStore{pool: pool, stalePage: make(chan staleScanCursor, 1)}
+	r.stalePage <- staleScanCursor{}
+	return r
+}
 
 var _ ports.ScanJobStore = (*ScanJobStore)(nil)
 var _ ports.HostScanReader = (*ScanJobStore)(nil)
@@ -456,12 +471,25 @@ func predecessorAtOrBefore(left, right scanPredecessorPosition) bool {
 	return left.finishedAt.Before(right.finishedAt) || (left.finishedAt.Equal(right.finishedAt) && left.id <= right.id)
 }
 
-// ListStaleRunning visits every tenant under RLS and returns the globally oldest
-// bounded set of running jobs. scan_jobs predates tenant ownership, so this
-// avoids a privileged join and ignores jobs whose engagement was deleted.
+// ListStaleRunning walks tenant-owned jobs oldest first under RLS. Keep the
+// cutoff fixed for a pass so even a steady stream of new jobs cannot prevent
+// retries. Restarting the daemon safely starts a new pass at the oldest job.
 func (r *ScanJobStore) ListStaleRunning(ctx context.Context, olderThan time.Time, limit int) ([]ports.StaleScanJob, error) {
 	if limit <= 0 {
 		limit = 100
+	}
+	// One extra row distinguishes an exactly full final page from a continuation.
+	fetch := min(limit, math.MaxInt-1) + 1
+	var cursor staleScanCursor
+	select {
+	case cursor = <-r.stalePage:
+		defer func() { r.stalePage <- cursor }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	var after *time.Time
+	if cursor.limit == limit && !olderThan.Before(cursor.cutoff) {
+		after, olderThan = &cursor.startedAt, cursor.cutoff
 	}
 	tenants, err := listTenantIDs(ctx, r.pool, "stale scan jobs")
 	if err != nil {
@@ -471,37 +499,19 @@ func (r *ScanJobStore) ListStaleRunning(ctx context.Context, olderThan time.Time
 	for _, tenantID := range tenants {
 		err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx,
-				`SELECT j.id, j.engagement_id, j.target, j.kind, j.purpose, j.status, j.stage, j.progress, COALESCE(j.error,''), j.started_at, j.finished_at, j.debug_events, j.source_package, j.engine_outcomes, j.notification_snapshot
+				`SELECT j.id, j.engagement_id, j.status, j.started_at
 				 FROM scan_jobs j JOIN engagements e ON e.id=j.engagement_id
 				 WHERE e.tenant_id=$1 AND j.status='running' AND j.started_at < $2
-				 ORDER BY j.started_at, j.id COLLATE "C" LIMIT $3`, tenantID.String(), olderThan, limit)
+				   AND ($4::timestamptz IS NULL OR (j.started_at, j.id COLLATE "C") > ($4, $5 COLLATE "C"))
+				 ORDER BY j.started_at, j.id COLLATE "C" LIMIT $3`, tenantID.String(), olderThan, fetch, after, cursor.id)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var (
-					item     ports.StaleScanJob
-					status   string
-					finished *time.Time
-				)
-				var debugEvents, sourcePackage, outcomes, snapshot []byte
-				if err := rows.Scan(&item.Job.ID, &item.Job.EngagementID, &item.Job.Target, &item.Job.Kind, &item.Job.Purpose, &status, &item.Job.Stage, &item.Job.Progress, &item.Job.Error, &item.Job.StartedAt, &finished, &debugEvents, &sourcePackage, &outcomes, &snapshot); err != nil {
+				item := ports.StaleScanJob{TenantID: tenantID}
+				if err := rows.Scan(&item.Job.ID, &item.Job.EngagementID, &item.Job.Status, &item.Job.StartedAt); err != nil {
 					return fmt.Errorf("scan stale scan job: %w", err)
-				}
-				item.TenantID = tenantID
-				item.Job.Status, item.Job.FinishedAt = ports.ScanStatus(status), finished
-				if err := decodeScanJobEngineOutcomes(outcomes, &item.Job); err != nil {
-					return err
-				}
-				if err := decodeScanDebugEvents(debugEvents, &item.Job); err != nil {
-					return err
-				}
-				if err := decodeScanJobSource(sourcePackage, &item.Job); err != nil {
-					return err
-				}
-				if err := decodeScanJobNotificationSnapshot(snapshot, &item.Job); err != nil {
-					return err
 				}
 				out = append(out, item)
 			}
@@ -513,11 +523,27 @@ func (r *ScanJobStore) ListStaleRunning(ctx context.Context, olderThan time.Time
 		sort.Slice(out, func(i, j int) bool {
 			return out[i].Job.StartedAt.Before(out[j].Job.StartedAt) || (out[i].Job.StartedAt.Equal(out[j].Job.StartedAt) && out[i].Job.ID < out[j].Job.ID)
 		})
-		if len(out) > limit {
-			out = out[:limit]
+		if len(out) > fetch {
+			out = out[:fetch]
 		}
 	}
+	// Publish progress only after every tenant succeeded. Retry skipped jobs next pass.
+	cursor = staleScanCursor{}
+	if len(out) > limit {
+		out = out[:limit]
+		last := &out[limit-1].Job
+		cursor = staleScanCursor{cutoff: olderThan, startedAt: last.StartedAt, id: last.ID, limit: limit}
+	}
 	return out, nil
+}
+
+// A decode cause can contain stored values or wrap a public validation error.
+type scanJobRecordError struct{ cause error }
+
+func (scanJobRecordError) Error() string { return ports.ErrInvalidScanJobRecord.Error() }
+func (scanJobRecordError) InternalOnly() {}
+func (e scanJobRecordError) Unwrap() []error {
+	return []error{ports.ErrInvalidScanJobRecord, e.cause}
 }
 
 // GetJob returns a scan job by its own id, or ErrNotFound.
@@ -544,16 +570,16 @@ func (r *ScanJobStore) GetJob(ctx context.Context, id string) (ports.ScanJob, er
 	j.Status = ports.ScanStatus(status)
 	j.FinishedAt = finished
 	if err := decodeScanJobEngineOutcomes(outcomes, &j); err != nil {
-		return ports.ScanJob{}, err
+		return ports.ScanJob{}, scanJobRecordError{err}
 	}
 	if err := decodeScanDebugEvents(debugEvents, &j); err != nil {
-		return ports.ScanJob{}, err
+		return ports.ScanJob{}, scanJobRecordError{err}
 	}
 	if err := decodeScanJobSource(sourcePackage, &j); err != nil {
-		return ports.ScanJob{}, err
+		return ports.ScanJob{}, scanJobRecordError{err}
 	}
 	if err := decodeScanJobNotificationSnapshot(snapshot, &j); err != nil {
-		return ports.ScanJob{}, err
+		return ports.ScanJob{}, scanJobRecordError{err}
 	}
 	return j, nil
 }

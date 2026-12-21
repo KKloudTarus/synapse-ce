@@ -4,7 +4,7 @@
 
 Synapse is clean-architecture Go. Dependencies point inward only.
 
-External CI/CD connections use the same rule: provider-neutral domain/use-case contracts depend on a code-owned registry, while Jenkins lives in infrastructure. See [External CI/CD integrations](integrations.md).
+External CI/CD connections follow this rule. The domain and use cases share a provider registry, while adapters such as Jenkins live in infrastructure. See [CI/CD architecture](ci-integrations.md#architecture).
 
 ```
 domain  <-  usecase  <-  adapter / infrastructure
@@ -149,6 +149,10 @@ on stale schema: it waits up to `SYNAPSE_WORKER_DB_WAIT_TIMEOUT` and then exits 
 server refuses startup, because it has no readiness endpoint to withdraw. Readiness
 accepts only an applied database migration newer than the binary's embedded maximum, which permits
 that migrate-first overlap while rejecting a missing, down, or divergent required migration.
+
+When upgrading across migration 0288, [drain the fleet ingestion routes](fleet-blue-team.md#switching-coverage-writers)
+before switching API versions. Schema readiness alone cannot tell whether an API can resume a pending
+coverage repair.
 
 With `SYNAPSE_PROJECT_SOURCE_STORE=object`, a worker scan uploads its captured source to the object store
 first. It then commits the analysis, projections, audit entry, scan terminal state and queue terminal state in one tenant transaction that

@@ -1,4 +1,4 @@
-import { req } from './client'
+import { getWithTimeout, req } from './client'
 // One definition, shared with the template API client (#1373).
 import type { NotificationTemplateFamily } from './notification-templates'
 
@@ -322,7 +322,7 @@ export const notificationsApi = {
     }).items ?? [],
   // Whether the framework is on comes from the `notifications` capability, not from a 404 here.
   listNotificationChannels: async (): Promise<NotificationChannel[]> =>
-    ((await req('/notifications/channels')) as { items?: NotificationChannel[] })
+    ((await getWithTimeout('/notifications/channels', 'Notification channel list')) as { items?: NotificationChannel[] })
       .items ?? [],
   createNotificationChannel: (
     input: NotificationChannelInput,
