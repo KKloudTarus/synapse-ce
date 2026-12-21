@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -250,12 +249,11 @@ func scanReconRun(row rowScanner) (recon.Run, error) {
 	return run, nil
 }
 
-// isRowSecurityRefusal reports whether err is PostgreSQL's 42501 raised by a row-level security
-// policy, as opposed to a missing grant.
+// isRowSecurityRefusal reports whether err is PostgreSQL's 42501. It matches the SQLSTATE only: the
+// message is localised through lc_messages, and the refusal carries no table or constraint field.
+// shortcut: a missing grant on recon_runs (also 42501) is reported as the same validation error;
+// add a pre-check if grants ever stop being applied by the migration.
 func isRowSecurityRefusal(err error) bool {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-		return false
-	}
-	return strings.Contains(pgErr.Message, "row-level security")
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
 }
