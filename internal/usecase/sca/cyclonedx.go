@@ -332,6 +332,9 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 			cdxOutProperty{Name: "synapse:go:module-content-h1", Value: c.GoModule.ContentH1},
 			cdxOutProperty{Name: "synapse:go:module-content-h1:source", Value: "go.sum (recorded, not verified)"},
 		)
+		if c.GoModule.ContentModule != "" {
+			props = append(props, cdxOutProperty{Name: "synapse:go:module-content-h1:module", Value: c.GoModule.ContentModule})
+		}
 	}
 	// CycloneDX occurrence locations have no layer or file digest fields.
 	for _, file := range c.GoBinaryOccurrences {

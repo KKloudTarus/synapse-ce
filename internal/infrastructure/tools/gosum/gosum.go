@@ -58,9 +58,18 @@ func validContentSum(sum string) bool {
 	return err == nil && len(raw) == 32
 }
 
+// Replacement is the target of one replace directive. Versioned is true only when the target is an
+// unambiguous module path and a "v"-prefixed version; a local path, a malformed target or conflicting
+// duplicate directives leave it false, so the effective source stays unknown.
+type Replacement struct {
+	Path      string
+	Version   string
+	Versioned bool
+}
+
 // Replacements records the replace directives of one go.mod: module path to the replaced versions, where
 // the empty version means every version of that path.
-type Replacements map[string]map[string]bool
+type Replacements map[string]map[string]Replacement
 
 // ParseReplacements reads the replace directives of a go.mod, in both the single-line and block forms.
 // Only the main module's go.mod replaces anything in a build, so callers pass the root manifest.
@@ -88,36 +97,119 @@ func ParseReplacements(gomod []byte) Replacements {
 }
 
 func (r Replacements) add(directive string) {
-	old, _, found := strings.Cut(directive, "=>")
+	old, target, found := strings.Cut(directive, "=>")
 	if !found {
 		return
 	}
-	f := strings.Fields(old)
-	if len(f) == 0 || len(f) > 2 {
+	left, ok := replacementTokens(old)
+	if !ok || len(left) == 0 || len(left) > 2 {
 		return
 	}
-	version := ""
-	if len(f) == 2 {
-		version = f[1]
+	path, version := left[0], ""
+	if len(left) == 2 {
+		version = left[1]
 	}
-	if r[f[0]] == nil {
-		r[f[0]] = make(map[string]bool)
+	if path == "" || version != "" && !strings.HasPrefix(version, "v") {
+		return
 	}
-	r[f[0]][version] = true
+	right, ok := replacementTokens(target)
+	if !ok {
+		return
+	}
+	var replacement Replacement
+	if len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
+		replacement = Replacement{Path: right[0], Version: right[1], Versioned: true}
+	}
+	if r[path] == nil {
+		r[path] = make(map[string]Replacement)
+	}
+	if previous, exists := r[path][version]; exists {
+		if previous != replacement {
+			r[path][version] = Replacement{}
+		}
+		return
+	}
+	r[path][version] = replacement
 }
 
-// Replaced reports whether a replace directive applies to path at version.
-func (r Replacements) Replaced(path, version string) bool {
-	versions := r[path]
-	return versions[""] || versions[version]
+// replacementTokens splits a replace directive on whitespace while keeping a quoted path, including one
+// with spaces, in one token. It reports false for an unclosed quote.
+func replacementTokens(s string) ([]string, bool) {
+	var out []string
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var token strings.Builder
+		var quote byte
+		for i < len(s) {
+			ch := s[i]
+			if quote != 0 {
+				i++
+				if ch == quote {
+					quote = 0
+					continue
+				}
+				token.WriteByte(ch)
+				continue
+			}
+			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+				break
+			}
+			i++
+			if ch == '"' || ch == '`' {
+				quote = ch
+				continue
+			}
+			token.WriteByte(ch)
+		}
+		if quote != 0 {
+			return nil, false
+		}
+		out = append(out, token.String())
+	}
+	return out, true
 }
 
-// Lookup returns the recorded content checksum for path at version, or "" when go.sum records none or
-// when the module is replaced. A replacement builds from another source, so a checksum recorded under the
-// original path and version says nothing about the content actually used; it stays unknown.
-func Lookup(sums map[string]string, replaced Replacements, path, version string) string {
-	if replaced.Replaced(path, version) {
-		return ""
+// localReplacementPath reports a filesystem target, which has no module coordinate and no recorded sum.
+func localReplacementPath(path string) bool {
+	if path == "." || path == ".." || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") ||
+		strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
+		return true
 	}
-	return sums[path+"@"+version]
+	if len(path) >= 2 && path[1] == ':' {
+		drive := path[0]
+		return drive >= 'a' && drive <= 'z' || drive >= 'A' && drive <= 'Z'
+	}
+	return false
+}
+
+// Lookup returns the recorded content checksum for path at version and, when a versioned replace directive
+// supplied a different module, the effective "<path>@<version>" that checksum covers. A local or
+// unresolved replacement has no demonstrated source, so both stay empty: a sum recorded under the original
+// coordinate says nothing about the content actually used. An exact-version directive wins over a wildcard
+// one and never falls through to it.
+func Lookup(sums map[string]string, replaced Replacements, path, version string) (h1, contentModule string) {
+	versions := replaced[path]
+	replacement, ok := versions[version]
+	if !ok {
+		replacement, ok = versions[""]
+	}
+	if !ok {
+		return sums[path+"@"+version], ""
+	}
+	if !replacement.Versioned {
+		return "", ""
+	}
+	h1 = sums[replacement.Path+"@"+replacement.Version]
+	if h1 == "" {
+		return "", ""
+	}
+	if replacement.Path == path && replacement.Version == version {
+		return h1, ""
+	}
+	return h1, replacement.Path + "@" + replacement.Version
 }

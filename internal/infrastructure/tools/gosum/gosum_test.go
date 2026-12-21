@@ -48,6 +48,9 @@ require (
 	b v1.0.0
 	c v1.0.0
 	d v1.0.0
+	e v1.0.0
+	f v1.0.0
+	q v1.0.0
 )
 
 replace a => ../local/a
@@ -55,24 +58,141 @@ replace b v1.0.0 => example.org/b v1.2.0 // pinned fork
 replace (
 	c v0.9.0 => example.org/c v0.9.1
 )
+replace e => example.org/e v2.0.0
+replace f v1.0.0 => f v1.1.0
+replace q => "example.org/q" v1.2.0
 `
-	sums := ContentSums([]byte("a v1.0.0 " + sumA + "\nb v1.0.0 " + sumA + "\nc v1.0.0 " + sumA + "\nd v1.0.0 " + sumB + "\nexample.org/b v1.2.0 " + sumB + "\n"))
+	sums := ContentSums([]byte("a v1.0.0 " + sumA + "\nb v1.0.0 " + sumA + "\nc v1.0.0 " + sumA + "\nd v1.0.0 " + sumB + "\ne v1.0.0 " + sumA + "\nf v1.0.0 " + sumA + "\nq v1.0.0 " + sumA +
+		"\nexample.org/b v1.2.0 " + sumB + "\nexample.org/e v2.0.0 " + sumB + "\nf v1.1.0 " + sumB + "\nexample.org/q v1.2.0 " + sumB + "\n"))
 	replaced := ParseReplacements([]byte(gomod))
 	for _, tc := range []struct {
-		path, version, want string
+		name, path, version, wantH1, wantModule string
 	}{
-		{"a", "v1.0.0", ""},   // local replacement: source unknown
-		{"b", "v1.0.0", ""},   // versioned replacement of this exact version
-		{"c", "v1.0.0", sumA}, // the replace names another version
-		{"d", "v1.0.0", sumB}, // not replaced
-		{"d", "v1.1.0", ""},   // no line for this version
-		{"zz", "v1.0.0", ""},  // unknown module
+		{"local replacement: source unknown", "a", "v1.0.0", "", ""},
+		{"versioned replacement of this exact version", "b", "v1.0.0", sumB, "example.org/b@v1.2.0"},
+		{"the replace names another version", "c", "v1.0.0", sumA, ""},
+		{"not replaced", "d", "v1.0.0", sumB, ""},
+		{"no line for this version", "d", "v1.1.0", "", ""},
+		{"unversioned LHS with versioned target", "e", "v1.0.0", sumB, "example.org/e@v2.0.0"},
+		{"same-path version-only replacement", "f", "v1.0.0", sumB, "f@v1.1.0"},
+		{"quoted versioned target", "q", "v1.0.0", sumB, "example.org/q@v1.2.0"},
+		{"unknown module", "zz", "v1.0.0", "", ""},
 	} {
-		if got := Lookup(sums, replaced, tc.path, tc.version); got != tc.want {
-			t.Errorf("Lookup(%s@%s) = %q, want %q", tc.path, tc.version, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			h1, module := Lookup(sums, replaced, tc.path, tc.version)
+			if h1 != tc.wantH1 || module != tc.wantModule {
+				t.Errorf("Lookup(%s@%s) = (%q, %q), want (%q, %q)", tc.path, tc.version, h1, module, tc.wantH1, tc.wantModule)
+			}
+		})
 	}
-	if Lookup(nil, nil, "d", "v1.0.0") != "" {
-		t.Error("nil inputs must yield no checksum")
+	if h1, module := Lookup(nil, nil, "d", "v1.0.0"); h1 != "" || module != "" {
+		t.Errorf("nil inputs = (%q, %q), want empty", h1, module)
+	}
+}
+
+func TestLookupExactVersionBeatsWildcard(t *testing.T) {
+	gomod := `module app
+
+replace g => example.org/g v2.0.0
+replace g v1.0.0 => ../local/g
+replace h => ../local/h
+replace h v1.0.0 => example.org/h v1.1.0
+`
+	sums := ContentSums([]byte("g v1.0.0 " + sumA + "\nexample.org/g v2.0.0 " + sumB + "\nh v1.0.0 " + sumA + "\nexample.org/h v1.1.0 " + sumB + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	for _, tc := range []struct {
+		name, path, version, wantH1, wantModule string
+	}{
+		{"exact local replace beats wildcard versioned", "g", "v1.0.0", "", ""},
+		{"wildcard versioned applies to another version", "g", "v1.1.0", sumB, "example.org/g@v2.0.0"},
+		{"exact versioned replace beats wildcard local", "h", "v1.0.0", sumB, "example.org/h@v1.1.0"},
+		{"wildcard local applies to another version", "h", "v1.1.0", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h1, module := Lookup(sums, replaced, tc.path, tc.version)
+			if h1 != tc.wantH1 || module != tc.wantModule {
+				t.Errorf("Lookup(%s@%s) = (%q, %q), want (%q, %q)", tc.path, tc.version, h1, module, tc.wantH1, tc.wantModule)
+			}
+		})
+	}
+}
+
+func TestLookupLocalReplacementNeverFallsBack(t *testing.T) {
+	gomod := "module app\n\n" +
+		"replace a => ./dir\n" +
+		"replace b => ../dir\n" +
+		"replace c => /abs/dir\n" +
+		"replace d => \"./my dir\"\n" +
+		"replace e => `C:\\work\\e`\n" +
+		"replace f => ../my v1.0.0\n" +
+		"replace g => `../my dir`\n"
+	sums := ContentSums([]byte("a v1.0.0 " + sumA + "\nb v1.0.0 " + sumA + "\nc v1.0.0 " + sumA + "\nd v1.0.0 " + sumA + "\ne v1.0.0 " + sumA + "\nf v1.0.0 " + sumA + "\ng v1.0.0 " + sumA + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	for _, path := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		t.Run(path, func(t *testing.T) {
+			h1, module := Lookup(sums, replaced, path, "v1.0.0")
+			if h1 != "" || module != "" {
+				t.Errorf("Lookup(%s@v1.0.0) = (%q, %q), want empty", path, h1, module)
+			}
+		})
+	}
+}
+
+func TestLookupVersionedReplacementNeedsTargetSum(t *testing.T) {
+	gomod := `module app
+
+replace a v1.0.0 => example.org/a v1.0.1
+replace b v1.0.0 => example.org/b v1.0.1
+replace c v1.0.0 => example.org/c v1.0.1
+replace d v1.0.0 => example.org/d v1.0.1
+`
+	sums := ContentSums([]byte("a v1.0.0 " + sumA + "\nb v1.0.0 " + sumA + "\nc v1.0.0 " + sumA + "\nd v1.0.0 " + sumA + "\n" +
+		"example.org/b v1.0.1/go.mod " + sumB + "\n" +
+		"example.org/c v1.0.1 h1:short\n" +
+		"example.org/d v1.0.1 " + sumB + "\n" +
+		"example.org/d v1.0.1 " + sumA + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	for _, path := range []string{"a", "b", "c", "d"} {
+		t.Run(path, func(t *testing.T) {
+			h1, module := Lookup(sums, replaced, path, "v1.0.0")
+			if h1 != "" || module != "" {
+				t.Errorf("Lookup(%s@v1.0.0) = (%q, %q), want empty", path, h1, module)
+			}
+		})
+	}
+}
+
+func TestLookupConflictingReplacementsStayUnknown(t *testing.T) {
+	gomod := `module app
+
+replace dup v1.0.0 => example.org/a v1.0.0
+replace dup v1.0.0 => example.org/b v1.0.0
+replace same v1.0.0 => example.org/same v1.0.1
+replace same v1.0.0 => example.org/same v1.0.1
+`
+	sums := ContentSums([]byte("dup v1.0.0 " + sumA + "\nexample.org/a v1.0.0 " + sumA + "\nexample.org/b v1.0.0 " + sumB + "\n" +
+		"example.org/same v1.0.1 " + sumB + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	if h1, module := Lookup(sums, replaced, "dup", "v1.0.0"); h1 != "" || module != "" {
+		t.Errorf("conflicting replacement = (%q, %q), want empty", h1, module)
+	}
+	if h1, module := Lookup(sums, replaced, "same", "v1.0.0"); h1 != sumB || module != "example.org/same@v1.0.1" {
+		t.Errorf("identical duplicate replacement = (%q, %q), want (%q, %q)", h1, module, sumB, "example.org/same@v1.0.1")
+	}
+}
+
+func TestLookupReplacementsAreNotTransitive(t *testing.T) {
+	gomod := `module app
+
+replace a => b v1.0.0
+replace b => c v2.0.0
+`
+	sums := ContentSums([]byte("b v1.0.0 " + sumA + "\nc v2.0.0 " + sumB + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	if h1, module := Lookup(sums, replaced, "a", "v1.0.0"); h1 != sumA || module != "b@v1.0.0" {
+		t.Errorf("Lookup(a@v1.0.0) = (%q, %q), want (%q, %q)", h1, module, sumA, "b@v1.0.0")
+	}
+	if h1, module := Lookup(sums, replaced, "b", "v1.0.0"); h1 != sumB || module != "c@v2.0.0" {
+		t.Errorf("Lookup(b@v1.0.0) = (%q, %q), want (%q, %q)", h1, module, sumB, "c@v2.0.0")
 	}
 }

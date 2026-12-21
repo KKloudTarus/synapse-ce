@@ -163,6 +163,10 @@ type GoModule struct {
 	// "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version, when the
 	// line is malformed or contradicted, or when a replace directive builds the module from another source.
 	ContentH1 string `json:",omitempty"`
+	// ContentModule is the effective "<path>@<version>" that ContentH1 hashes when a versioned
+	// replace directive supplied the module from a different path or version. Empty when ContentH1
+	// is empty or applies directly to the component's own path and version.
+	ContentModule string `json:",omitempty"`
 }
 
 // Component is a single dependency / package.
