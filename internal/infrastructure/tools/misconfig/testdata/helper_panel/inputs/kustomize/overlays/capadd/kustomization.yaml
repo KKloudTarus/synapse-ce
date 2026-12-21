@@ -1,0 +1,5 @@
+namespace: panel-capadd
+resources:
+  - ../../base
+patches:
+  - path: patch.yaml
