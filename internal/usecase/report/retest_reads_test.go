@@ -46,7 +46,7 @@ func TestRetestReportBatchesOnlySelectedFindings(t *testing.T) {
 	for i := range 1001 {
 		findings = append(findings, finding.Finding{ID: shared.ID(fmt.Sprintf("f%d", i)), Status: finding.StatusConfirmed})
 	}
-	svc, capture := newService(ports.ReportInsight{}, findings)
+	svc, capture := newService(ports.ReportInsight{EvidenceIntact: true}, findings)
 	var sizes []int
 	svc.retests = reportRetestReader{latest: func(ctx context.Context, eng shared.ID, ids []shared.ID) (map[shared.ID]finding.Retest, error) {
 		sizes = append(sizes, len(ids))
@@ -77,7 +77,7 @@ func TestRetestReportBatchesOnlySelectedFindings(t *testing.T) {
 }
 
 func TestRetestReportSkipsUnusedReads(t *testing.T) {
-	svc, _ := newService(ports.ReportInsight{}, sampleFindings())
+	svc, _ := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 	svc.retests = reportRetestReader{latest: func(context.Context, shared.ID, []shared.ID) (map[shared.ID]finding.Retest, error) {
 		return nil, errors.New("unexpected latest verdict read")
 	}}
@@ -105,7 +105,7 @@ func TestRetestReportStopsOnIncompleteReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			svc, capture := newService(ports.ReportInsight{}, sampleFindings())
+			svc, capture := newService(ports.ReportInsight{EvidenceIntact: true}, sampleFindings())
 			svc.retests = reportRetestReader{latest: func(ctx context.Context, eng shared.ID, ids []shared.ID) (map[shared.ID]finding.Retest, error) {
 				switch tc.want {
 				case readErr:

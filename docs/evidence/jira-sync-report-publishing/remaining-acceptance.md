@@ -1,10 +1,10 @@
 # Remaining acceptance execution ledger
 
-Updated 18 October 2026 for PR #1586. This is an execution ledger, not a claim of
-completion. A row changes to `Closes` only after every remaining item below is
-evidenced in the public PR artifacts. Current source and provider proof are
-separate: source checks do not replace live provider runs, and old screenshots
-remain scoped to their original fixture.
+This list captures the state on October 18, 2026. Its next steps describe the review before
+[PR #1586](https://github.com/KKloudTarus/synapse-ce/pull/1586) landed on
+October 19 at `17d2e496`. See the [recorded outcomes](README.md) and
+[#1576](https://github.com/KKloudTarus/synapse-ce/issues/1576) for the separate
+external acceptance backlog. Each screenshot retains its original fixture scope.
 
 | Order | Issue | Proven now | Remaining before `Closes` | State |
 | --- | --- | --- | --- | --- |

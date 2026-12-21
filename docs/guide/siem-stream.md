@@ -1,9 +1,38 @@
 # SIEM streams
 
-Synapse can export committed audit events and incident events to Splunk HEC,
-Elasticsearch, syslog RFC 5424 over TLS, or Microsoft Sentinel. The stream is
-separate from notification delivery. One bad destination does not decide
-another tenant's cursor.
+Open **Settings → SIEM** to export committed audit and incident events.
+Each destination has its own cursor. Notification channels and delivery
+history do not control this stream. Check the [SIEM settings](configuration.md#siem-streams)
+and [worker ownership table](background-ownership.md) before enabling a destination.
+
+## Who can manage sinks
+
+Reading sinks and their status, and pausing, resuming or testing a sink, need the
+`manage_integrations` permission, held by `admin` and `integration_admin`. Creating a
+sink, editing it (data class, allowed hosts), rotating its secret and changing its host
+need `administer`, which only `admin` holds. Machine roles hold neither.
+
+## Set up and test a destination
+
+1. Confirm the intended collector, audience and retention policy. As a tenant administrator, open **Add sink**. The first destination form opens automatically.
+2. Select the provider before entering the [origin, target and write-only credential](#credentials-and-hosts). Switching providers clears these fields. The console exports **Signal** only.
+3. Confirm the destination and choose **Add sink**. A new sink starts enabled. Open **Status** to review each partition's cursor, lag, backlog age and coverage. A lag value counts records waiting for delivery. It does not indicate a pause.
+4. Use **Test** only when the destination is approved to receive a synthetic Signal record. This sends one record even when the stream is paused and leaves its cursor unchanged. Check the result and completion time on that destination. These describe the test in the open page.
+5. If the test fails, check the reported error, credential and target. Use **Refresh status** to read stream progress without sending a test. Check the collector separately when you need proof that an event is searchable.
+
+## Read the acknowledgement
+
+**Success requires** describes the configured condition. **Test passed** means
+the test met that condition. **Test failed** or **No test run on this page**
+gives no receipt evidence. Check stream status separately for production batches.
+
+| Mode | Condition for progress | What to check at the destination |
+| --- | --- | --- |
+| Splunk HEC acceptance | HTTP 200 and HEC code zero | Search independently for the record ID. HEC acceptance alone does not prove indexing. |
+| Splunk indexer acknowledgement | The receipt poll returns true | Confirm search results separately. A receipt alone does not advance the cursor. |
+| Elasticsearch | Consecutive successful bulk items up to the first failure | Inspect item results and retrieve documents by ID. A 409 cannot confirm the stored content. |
+| Syslog over TLS | The complete framed message was written | Check receiver parsing and storage by `MSGID`. Syslog supplies no application acknowledgement. |
+| Microsoft Sentinel | Azure Monitor Logs Ingestion returns HTTP 204 | Query the destination table by `SynapseRecordId` to check visibility. |
 
 ## What is exported
 
@@ -24,7 +53,7 @@ that partition. Nothing is skipped automatically.
 Export is at least once. A worker can crash after the destination accepts a
 batch and before Synapse stores that result. The next attempt sends the batch
 again. Record ids stay stable so the destination can collapse duplicates.
-Splunk is not exactly once.
+Use the configured acknowledgement mode when diagnosing a replay.
 
 Splunk HTTP 200 is not enough. The HEC code must be success. Indexer
 acknowledgement is used only when the sink is configured for it. Splunk Cloud
@@ -181,8 +210,7 @@ never disables verification.
 The write-only syslog credential is a sealed JSON object. Use `{}` with the
 system trust store, optionally add `ca_pem` for a private CA, and provide both
 `client_cert_pem` and `client_key_pem` for mutual TLS. A lone certificate or
-key is rejected. Private self-hosted collectors stay blocked until the shared
-egress allowlist lands. Do not turn on private-network dialing to bypass that.
+key is rejected. Private collector addresses remain blocked.
 
 A syslog message is one RFC 5424 frame, octet counted as RFC 5425 requires:
 
@@ -206,12 +234,14 @@ in the body must be zero, and a non-zero code blocks the batch instead of
 retrying it, because the same token would answer the same way.
 
 Indexer acknowledgement needs both sides set. Create the token with
-`use-ack 1` and select `indexer_ack` on the sink. The sink then sends its
+`use-ack 1` and configure `indexer_ack` through the sink API. The sink then sends its
 channel as the `X-Splunk-Request-Channel` header and as the `channel` query
 parameter, keeps the numeric receipt the collector returns, and polls
 `/services/collector/ack` until the indexer confirms it. A receipt is not an
 acknowledgement: nothing advances until the poll comes back true. With a token
-that has acknowledgement off, select `hec_acceptance` instead.
+that has acknowledgement off, select `hec_acceptance` instead. **Test** polls
+once. A pending acknowledgement at that instant fails the test. The stream
+can continue polling a saved receipt across worker passes.
 
 The Elasticsearch credential is one API key, sent as
 `Authorization: ApiKey <credential>`. Store the `encoded` field that
@@ -226,11 +256,12 @@ fails the whole batch rather than part of it.
 
 ## Operations
 
-Pause stops new sends and leaves cursors where they are. Resume clears a
-blocked reason. The settings page offers Resume for a paused sink and for a
-sink that is blocked while delivery is still enabled. If the source chain is
-still broken, the next pass blocks again. Failed records in that blocked batch
-are retried; records the destination already accepted are not sent again.
+**Pause** stops new stream sends and preserves the cursor. A block means that
+delivery needs attention even if the sink is enabled. Inspect **Status** and
+repair the cause before choosing **Resume**. Resume clears a pause or block
+without skipping the cursor. If the source chain is still broken, the next
+pass blocks again. A destination can receive a duplicate when it accepted a
+record before the worker could persist the result.
 
 Export acknowledgements are not written back into the audit log. Configuration
 changes are. Batch state and metrics are the operational record.
@@ -258,18 +289,13 @@ host; both default to `127.0.0.1:9090`. `SYNAPSE_SIEM_PUBLIC_BASE_URL` is a
 bare `https` origin. It does not use the shared console-link builder, so a
 deployment prefix on `SYNAPSE_PUBLIC_BASE_URL` is not applied to SIEM links.
 
-## Who can manage sinks
-
-Reading sinks and their status, and pausing, resuming or testing a sink, need the
-`manage_integrations` permission, held by `admin` and `integration_admin`. Creating a
-sink, editing it (data class, allowed hosts), rotating its secret and changing its host
-need `administer`, which only `admin` holds. Machine roles hold neither.
-
 ## Verifying a destination against a real service
 
-Each destination has an opt-in live contract suite next to its driver. It is
-skipped unless the service is configured, the way the Postgres suite is skipped
-without `SYNAPSE_TEST_DB_DSN`. Syslog over TLS:
+The following optional suites write to real test destinations. Use dedicated,
+authorized test resources. Supply credentials through protected environment
+variables and keep their values out of shell history.
+
+### Syslog over TLS
 
 ```bash
 export SYNAPSE_TEST_SYSLOG_ORIGIN=tls://syslog.example:6514   # must match the receiver certificate
@@ -298,15 +324,15 @@ leaves address policy to the shared dialer's own tests. Hostname verification
 is real: the origin host has to match the receiver certificate.
 
 
-Splunk:
+### Splunk
 
 ```bash
 export SYNAPSE_TEST_SPLUNK_URL=https://127.0.0.1:18088
-export SYNAPSE_TEST_SPLUNK_TOKEN=<token with acknowledgement off>
-export SYNAPSE_TEST_SPLUNK_ACK_TOKEN=<token created with use-ack 1>   # optional
+# Supply SYNAPSE_TEST_SPLUNK_TOKEN with acknowledgement off.
+# Optionally supply SYNAPSE_TEST_SPLUNK_ACK_TOKEN with use-ack 1.
 export SYNAPSE_TEST_SPLUNK_CA=/path/to/ca.pem                         # optional
 export SYNAPSE_TEST_SPLUNK_MGMT_URL=https://127.0.0.1:18089           # to search
-export SYNAPSE_TEST_SPLUNK_MGMT_AUTH=admin:password                   # to search
+# Supply SYNAPSE_TEST_SPLUNK_MGMT_AUTH for search readback.
 go test ./internal/infrastructure/siem/splunk -run TestLive -count=1 -v
 ```
 
@@ -328,11 +354,11 @@ and indexer acknowledgement asked of a token that does not have it.
 The management credential is separate because a collector token cannot search.
 A sink in production needs only the collector token.
 
-Elasticsearch:
+### Elasticsearch
 
 ```bash
 export SYNAPSE_TEST_ELASTIC_URL=https://127.0.0.1:19243
-export SYNAPSE_TEST_ELASTIC_API_KEY="$(…the encoded field of POST /_security/api_key…)"
+# Supply SYNAPSE_TEST_ELASTIC_API_KEY with the encoded API key.
 export SYNAPSE_TEST_ELASTIC_CA=/path/to/ca.pem   # optional, for a private CA
 export SYNAPSE_TEST_ELASTIC_INDEX=synapse-siem-live   # optional
 go test ./internal/infrastructure/siem/elastic -run TestLive -count=1 -v
@@ -362,14 +388,8 @@ in the suite as it is in production; only the trust anchor changes when
 
 ## What this release does not prove
 
-No Microsoft Sentinel service was available while these contracts were built,
-so there are no screenshots of received English or Vietnamese events for that
-destination. Its behavior is covered by contract tests against local test servers. Browser screenshots of the settings page in light and dark themes were
-not captured in a running console. The page uses the existing settings
-components.
-
-These shared pieces were still open, so this stream does not replace them:
-
-- dial-time host allowlists
-- engagement data-class overrides beyond the fail-closed signal ceiling
+The Microsoft Sentinel driver has local contract coverage. Those results
+do not verify receipt in an Azure table. A console screenshot alone cannot
+establish downstream delivery for any provider. The current Signal ceiling
+and network limits still apply.
 

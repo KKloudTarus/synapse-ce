@@ -748,6 +748,13 @@ func (r *TelemetryTransportRepository) ResolveTelemetryReferences(ctx context.Co
 	status := ports.TelemetryReferencesDurable
 	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
 		tenant, _ := shared.TenantFrom(ctx)
+		// Shared against the exclusive lock of a retention step (telemetry_batch_retention.go). The
+		// caller reads the referencing provenance transition before it resolves, so a step that runs
+		// after this resolution sees that transition and keeps the events, and a step that ran before
+		// leaves them visibly missing, never durable-then-deleted.
+		if err := lockTelemetryBatchRetention(ctx, tx, tenant, false); err != nil {
+			return err
+		}
 		for _, ref := range refs {
 			if err := ref.Validate(); err != nil {
 				return err
@@ -771,5 +778,8 @@ func (r *TelemetryTransportRepository) ResolveTelemetryReferences(ctx context.Co
 		}
 		return nil
 	})
-	return status, err
+	if err != nil {
+		return "", err
+	}
+	return status, nil
 }

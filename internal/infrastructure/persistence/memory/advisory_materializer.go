@@ -405,9 +405,32 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	for _, id := range append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...) {
-		if existing, ok := m.aliases[id]; ok && existing != canonical.Advisory.ID {
-			return advisory.MaterializationResult{}, fmt.Errorf("%w: alias %s maps to %s", advisory.ErrAliasConflict, id, existing)
+	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
+	subsumed := map[string]struct{}{}
+	for _, id := range canonicalIDs {
+		existing, ok := m.aliases[id]
+		if !ok || existing == canonical.Advisory.ID {
+			continue
+		}
+		// A canonical whose id the merge now carries as an alias was re-keyed by a record that joined
+		// it to a CVE. Retire it instead of rejecting the record, so the outcome does not depend on
+		// which record arrived first.
+		if !advisory.Subsumes(canonical, existing) {
+			return advisory.MaterializationResult{}, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", id, existing), id, existing, canonical.Advisory.ID)
+		}
+		subsumed[existing] = struct{}{}
+	}
+	syncRuns := observationSyncRuns(tenantID, normalized)
+	// A snapshot must see the retirements and their successor together.
+	createdAt := m.now()
+	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
+	for _, id := range sortedKeys(subsumed) {
+		result, err := m.supersedeLocked(id, canonical.Advisory.ID, syncRuns, createdAt)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if result.CreatedRevision {
+			retired = append(retired, result)
 		}
 	}
 
@@ -417,8 +440,21 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		return advisory.MaterializationResult{}, err
 	}
 	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: hash}
+	if len(retired) > 0 {
+		result.Superseded = retired
+	}
 	if hasPrevious {
 		result.ChangedFields = advisory.Diff(previous, canonical)
+	}
+	// Replace the canonical's alias set, as the PostgreSQL store does: an id the merge no longer
+	// carries stops resolving to it.
+	for alias, canonicalID := range m.aliases {
+		if canonicalID == canonical.Advisory.ID {
+			delete(m.aliases, alias)
+		}
+	}
+	for _, id := range canonicalIDs {
+		m.aliases[id] = canonical.Advisory.ID
 	}
 	if revisions := m.revisions[canonical.Advisory.ID]; len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
 		result.Revision = int64(len(revisions))
@@ -426,13 +462,50 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		return result, nil
 	}
 	m.canonicals[canonical.Advisory.ID] = canonical
-	for _, id := range append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...) {
-		m.aliases[id] = canonical.Advisory.ID
-	}
-	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: observationSyncRuns(tenantID, normalized), createdAt: m.now()})
+	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: createdAt})
 	result.Revision = int64(len(m.revisions[canonical.Advisory.ID]))
 	result.CreatedRevision = true
 	return result, nil
+}
+
+// supersedeLocked writes the retirement revision for a canonical whose identity successorID absorbed. A
+// retirement that is already the latest revision is not written again. A new retirement revision is
+// linked to the sync runs of the write that caused it, as the PostgreSQL store links it, so both the
+// revision's own history and the run's reverse list show it.
+func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string, syncRuns []advisoryRevisionSyncRun, createdAt time.Time) (advisory.MaterializationResult, error) {
+	// A retired canonical owns no alias, as in the PostgreSQL store: every id it carried is unmapped,
+	// and the successor maps the ids it carries itself.
+	for alias, canonicalID := range m.aliases {
+		if canonicalID == id {
+			delete(m.aliases, alias)
+		}
+	}
+	previous := m.canonicals[id]
+	retired := advisory.Supersede(previous, successorID)
+	hash, err := retired.ContentHash()
+	if err != nil {
+		return advisory.MaterializationResult{}, err
+	}
+	result := advisory.MaterializationResult{Canonical: retired, ContentHash: hash, ChangedFields: advisory.Diff(previous, retired)}
+	revisions := m.revisions[id]
+	if len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
+		result.Revision = int64(len(revisions))
+		return result, nil
+	}
+	m.canonicals[id] = retired
+	m.revisions[id] = append(revisions, advisoryRevision{canonical: retired, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: createdAt})
+	result.Revision = int64(len(m.revisions[id]))
+	result.CreatedRevision = true
+	return result, nil
+}
+
+func sortedKeys(values map[string]struct{}) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (m *AdvisoryMaterializer) clone() (*AdvisoryMaterializer, error) {
@@ -637,6 +710,15 @@ func (m *AdvisoryMaterializer) GetCanonicalAtRevision(_ context.Context, id stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id = strings.ToUpper(strings.TrimSpace(id))
+	// A stored (id, revision) pair names that canonical's own history, including a canonical later
+	// retired into a successor that now owns the id as an alias. An id with history of its own never
+	// falls through to the alias: a revision it never had is absent, not the successor's revision.
+	if revisions := m.revisions[id]; len(revisions) > 0 {
+		if revision <= 0 || revision > int64(len(revisions)) {
+			return advisory.Canonical{}, fmt.Errorf("advisory %s revision %d: %w", id, revision, shared.ErrNotFound)
+		}
+		return revisions[revision-1].canonical, nil
+	}
 	if canonicalID, ok := m.aliases[id]; ok {
 		id = canonicalID
 	}
@@ -744,8 +826,12 @@ func (m *AdvisoryMaterializer) AdvisoryRevisionAt(_ context.Context, advisoryID 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if canonicalID, ok := m.aliases[advisoryID]; ok {
-		advisoryID = canonicalID
+	// An id with history of its own is pinned to that history, so a queued run for a retired id
+	// keeps that id at any snapshot. Only an id with no history resolves through its alias.
+	if len(m.revisions[advisoryID]) == 0 {
+		if canonicalID, ok := m.aliases[advisoryID]; ok {
+			advisoryID = canonicalID
+		}
 	}
 	revisions := m.revisions[advisoryID]
 	for index := len(revisions) - 1; index >= 0; index-- {
@@ -801,6 +887,23 @@ func (m *AdvisoryMaterializer) OldestUnevaluatedAdvisory(ctx context.Context, te
 		}
 	}
 	return oldest, nil
+}
+
+func (m *AdvisoryMaterializer) GetVulnerabilityAdvisory(ctx context.Context, id string) (vulnerabilityintel.AdvisoryItem, error) {
+	if _, ok := shared.TenantFrom(ctx); !ok {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("%w: tenant context is required", shared.ErrValidation)
+	}
+	id = strings.ToUpper(strings.TrimSpace(id))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if canonicalID, ok := m.aliases[id]; ok {
+		id = canonicalID
+	}
+	revisions := m.revisions[id]
+	if len(revisions) == 0 {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory %s: %w", id, shared.ErrNotFound)
+	}
+	return vulnerabilityintel.AdvisoryItem{Canonical: revisions[len(revisions)-1].canonical, Revision: int64(len(revisions))}, nil
 }
 
 func (m *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error) {
@@ -900,8 +1003,12 @@ func (m *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if canonicalID, ok := m.aliases[query.AdvisoryID]; ok {
-		query.AdvisoryID = canonicalID
+	// An id with history of its own lists that history, so a retired id never lists its
+	// successor's revisions. Only an id with no history resolves through its alias.
+	if len(m.revisions[query.AdvisoryID]) == 0 {
+		if canonicalID, ok := m.aliases[query.AdvisoryID]; ok {
+			query.AdvisoryID = canonicalID
+		}
 	}
 	revisions := m.revisions[query.AdvisoryID]
 	if len(revisions) == 0 {

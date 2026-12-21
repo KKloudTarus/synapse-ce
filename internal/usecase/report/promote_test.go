@@ -7,6 +7,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // TestPromotableExcludesUnprovenExploitation pins the publishability rule in the report path: an
@@ -49,7 +50,7 @@ func TestEvidenceGateAppliesToEveryReportFormat(t *testing.T) {
 	}
 	eng := &engagement.Engagement{Name: "acme", Client: "Acme"}
 	pdf := &capturePDF{}
-	svc := NewService(fakeEngRepo{eng: eng}, fakeFindingRepo{list: findings}, nil, nil, pdf, fakeInsight{}, fakeClock{}, "v1")
+	svc := NewService(fakeEngRepo{eng: eng}, fakeFindingRepo{list: findings}, nil, nil, pdf, fakeInsight{ins: ports.ReportInsight{EvidenceIntact: true}}, fakeClock{}, "v1")
 	html := &captureRenderer{}
 	svc.RegisterFormat(FormatHTML, html)
 
