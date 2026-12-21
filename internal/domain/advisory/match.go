@@ -335,6 +335,9 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 			affected = false
 		case 2: // last_affected (inclusive): affected up to and INCLUDING this version
 			affected = cmp <= 0
+			// A public PyPI bound matches every local build of its release but sorts below them, so later
+			// bounds of those builds can still close an interval the version has passed. Keep this match.
+			held = held || (cmp == 0 && sc.sortOrder(version, b.v) > 0)
 		}
 	}
 	return held || affected

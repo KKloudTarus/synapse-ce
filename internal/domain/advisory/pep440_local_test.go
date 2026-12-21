@@ -170,6 +170,12 @@ func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
 			[][]Event{{{Introduced: "1.0+a.0"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+a.3"}, {Fixed: "2.0"}}}, false},
 		{"version inside the first resolved interval stays affected", "1.0+a.2",
 			[][]Event{{{Introduced: "1.0+a.1"}, {Fixed: "1.0+a.3"}}, {{Introduced: "1.1"}, {Fixed: "2.0"}}}, true},
+		{"public last_affected matching a local build survives a later passed interval of that release", "1.0+b.5",
+			[][]Event{{{Introduced: "0"}, {LastAffected: "1.0"}}, {{Introduced: "1.0+b.1"}, {Fixed: "1.0+b.5"}}}, true},
+		{"unresolved close among three intervals with the version between local bounds", "1.0+b.2",
+			[][]Event{{{Introduced: "0.9"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}, {{Introduced: "1.0+b.3"}, {Fixed: "2.0"}}}, true},
+		{"version at a resolved local fixed bound between intervals stays clear", "1.0+b.1",
+			[][]Event{{{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}, {{Introduced: "1.0+b.2"}, {Fixed: "2.0"}}}, false},
 		{"public intervals are unchanged", "1.5",
 			[][]Event{{{Introduced: "1.0"}, {Fixed: "1.2"}}, {{Introduced: "1.4"}, {Fixed: "2.0"}}}, true},
 	}
@@ -181,11 +187,17 @@ func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
 				separate = append(separate, Range{Type: "ECOSYSTEM", Events: events})
 				combined = append(combined, events...)
 			}
+			// The same intervals listed last to first must give the same verdict.
+			var reversed []Event
+			for i := len(c.intervals) - 1; i >= 0; i-- {
+				reversed = append(reversed, c.intervals[i]...)
+			}
 			joined := []Range{{Type: "ECOSYSTEM", Events: combined}}
 			gotSeparate := Affected("PyPI", c.version, separate, nil)
 			gotCombined := Affected("PyPI", c.version, joined, nil)
-			if gotSeparate != c.affected || gotCombined != c.affected {
-				t.Errorf("Affected separate = %v, combined = %v, want %v for both", gotSeparate, gotCombined, c.affected)
+			gotReversed := Affected("PyPI", c.version, []Range{{Type: "ECOSYSTEM", Events: reversed}}, nil)
+			if gotSeparate != c.affected || gotCombined != c.affected || gotReversed != c.affected {
+				t.Errorf("Affected separate = %v, combined = %v, reversed = %v, want %v for all", gotSeparate, gotCombined, gotReversed, c.affected)
 			}
 			if a, b := RangesEvaluable("PyPI", c.version, separate), RangesEvaluable("PyPI", c.version, joined); a != b {
 				t.Errorf("RangesEvaluable separate = %v, combined = %v, want equal", a, b)
