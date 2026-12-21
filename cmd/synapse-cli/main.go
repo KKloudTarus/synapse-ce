@@ -2319,6 +2319,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		if _, wErr := os.Stdout.Write(append(doc, '\n')); wErr != nil {
 			return fmt.Errorf("write sbom: %w", wErr)
 		}
+		// Deferred like the --json summary, so a failed required step is the last thing on stderr ahead
+		// of the gate verdict main reports. Stdout keeps the document alone.
+		defer writeSBOMCoverageDiagnostic(os.Stderr, res)
 	case sarifOut && sarifPath == "":
 		out, err := buildSARIF()
 		if err != nil {
