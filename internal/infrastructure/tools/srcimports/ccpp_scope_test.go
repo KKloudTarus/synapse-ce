@@ -228,6 +228,31 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
 		},
 		{
+			name: "qualified call after a stream operator is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(){ ASSERT_TRUE(ok) << ns::f() { T t; t.a(); } }",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+		},
+		{
+			name: "qualified call after a loop condition is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(){ while (x) ns::g() { T t; t.a(); } }",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+		},
+		{
+			name: "qualified call in a macro definition is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\n#define BEGIN(x) ns::f(x) {\nT t; t.a();\n#define END }\n",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+		},
+		{
+			name: "qualified call in an array bound is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(){ alignas(8) int buf[ns::size()] { T::zero() }; }",
+			want: []string{"y::Two::zero"}, forbid: []string{"x::One::zero"},
+		},
+		{
+			name: "lambda passed to a qualified call after a condition keeps an outer using-declaration",
+			body: "using curl::easy::init;\nvoid f(bool c){ if (c) ns::f([&]{ init(); }); }",
+			want: []string{"curl::easy::init"},
+		},
+		{
 			name: "specialization qualifier with one nested template level sees its class alias",
 			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<> void S<std::vector<int>>::f(){ T t; t.run(); }",
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},

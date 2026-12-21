@@ -2,7 +2,6 @@ package srcimports
 
 import (
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -357,10 +356,12 @@ func cppDefinitionHead(head string, m []int) bool {
 	if end < 0 {
 		return false
 	}
-	// A `case` label or a conditional operator before the name makes it an expression (`case ns::kind(): {`,
-	// `c ? ns::pick() : [&]{`).
+	// Before the name, a conditional operator (`c ? ns::pick() : [&]{`), a statement keyword (`case ns::kind(): {`,
+	// `while (x) ns::g() {`), a preprocessor directive (`#define BEGIN(x) ns::f(x) {`) or an unclosed `<`
+	// (`ASSERT_TRUE(ok) << ns::f() {`) makes it an expression.
 	prefix := head[:m[2]]
-	if strings.IndexByte(prefix, '?') >= 0 || slices.Contains(strings.Fields(prefix), "case") {
+	if strings.IndexByte(prefix, '?') >= 0 || strings.HasPrefix(strings.TrimLeft(prefix, " \t\r\n"), "#") ||
+		strings.Count(prefix, "<") > strings.Count(prefix, ">") || cppHasStatementKeyword(prefix) {
 		return false
 	}
 	rest := head[end+1:]
@@ -384,13 +385,39 @@ scan:
 			if depth == 0 && (i == 0 || rest[i-1] != ':') && (i+1 == len(rest) || rest[i+1] != ':') {
 				break scan // member initializers follow
 			}
-		case ',', '=', '?':
+		case ',', '=', '?', ']':
 			if depth == 0 {
-				return false
+				return false // another declarator, an initializer or an operand (`int buf[ns::size()] {`)
 			}
 		}
 	}
 	return parens <= 0 // a call still open, as in `ns::async(job).then([&]{`, is not a definition
+}
+
+// cppStatementKeywords are keywords that start or continue a statement, so a qualified call after one is an
+// expression, not a definition head. decltype and requires are not here: they appear in definition heads.
+var cppStatementKeywords = map[string]bool{
+	"case": true, "if": true, "while": true, "for": true, "switch": true, "return": true, "else": true, "do": true,
+	"throw": true, "goto": true, "new": true, "delete": true, "co_return": true, "co_await": true, "co_yield": true,
+}
+
+// cppHasStatementKeyword reports whether text holds a word in cppStatementKeywords.
+func cppHasStatementKeyword(text string) bool {
+	for i := 0; i < len(text); {
+		if !cppIdentByte(text[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && cppIdentByte(text[j]) {
+			j++
+		}
+		if cppStatementKeywords[text[i:j]] {
+			return true
+		}
+		i = j
+	}
+	return false
 }
 
 // cppQualifiers returns the names of a qualifier spelling such as `ns::S<T>::`, without template arguments.
