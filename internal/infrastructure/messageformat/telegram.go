@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/msgmarkdown"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -22,26 +21,40 @@ func Telegram(message ports.RenderedMessage) (ports.FormattedMessage, error) {
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	title := severityTitle(message.Severity, msgtemplate.Sanitize(message.Fields["title"]), telegramTitleRunes)
-	// Room left for the body after the title, the links and the blank lines between them.
-	room := telegramTextRunes - utf8.RuneCountInString(title) - linksRunes(links) - 4
+	context := chatContext(message)
+	fullTitle := chatTitle(message)
+	title := truncateRunes(fullTitle, telegramTitleRunes)
+	truncated := title != fullTitle
+	heading := "_" + escapeTelegram(context) + "_"
+	if title != "" {
+		heading = "*" + escapeTelegram(title) + "*\n" + heading
+	}
+	// Reserve the heading line break and blank lines around the body.
+	room := telegramTextRunes - utf8.RuneCountInString(context) - utf8.RuneCountInString(title) - 5
+	var lines []string
+	for _, l := range links {
+		cost := utf8.RuneCountInString(l.label) + 1
+		if cost+1 > room {
+			truncated = true
+			lines = append(lines, ellipsis)
+			room--
+			break
+		}
+		lines = append(lines, "["+escapeTelegram(l.label)+"]("+escapeTelegramURL(l.url)+")")
+		room -= cost
+	}
 	doc := msgmarkdown.Parse(message.Fields["body"])
-	for budget := room; telegramVisibleRunes(doc) > room && budget > 0; budget -= max(budget/20, 1) {
-		doc = truncateDocument(msgmarkdown.Parse(message.Fields["body"]), budget)
+	for telegramVisibleRunes(doc) > room && len(doc.Blocks) > 0 {
+		truncated = true
+		budget := max(0, visibleRunes(doc)-(telegramVisibleRunes(doc)-room))
+		doc = truncateDocument(doc, budget)
 	}
 
-	var parts []string
-	if title != "" {
-		parts = append(parts, "*"+escapeTelegram(title)+"*")
-	}
+	parts := []string{heading}
 	if body := telegramBlocks(doc); body != "" {
 		parts = append(parts, body)
 	}
-	if len(links) > 0 {
-		lines := make([]string, len(links))
-		for i, l := range links {
-			lines[i] = "[" + escapeTelegram(l.label) + "](" + escapeTelegramURL(l.url) + ")"
-		}
+	if len(lines) > 0 {
 		parts = append(parts, strings.Join(lines, "\n"))
 	}
 	body, err := json.Marshal(map[string]any{
@@ -52,7 +65,7 @@ func Telegram(message ports.RenderedMessage) (ports.FormattedMessage, error) {
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	return ports.FormattedMessage{ContentType: "application/json", Body: body}, nil
+	return ports.FormattedMessage{ContentType: "application/json", Body: body, Truncated: truncated}, nil
 }
 
 const (
@@ -71,15 +84,6 @@ func telegramVisibleRunes(doc msgmarkdown.Document) int {
 		if list, ok := block.(msgmarkdown.List); ok {
 			n += 3*len(list.Items) - 1
 		}
-	}
-	return n
-}
-
-// linksRunes estimates the visible characters links take, so the body leaves room for them.
-func linksRunes(links []link) int {
-	n := 0
-	for _, l := range links {
-		n += len([]rune(l.label)) + 1
 	}
 	return n
 }

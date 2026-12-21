@@ -83,7 +83,7 @@ func (r *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 			return fmt.Errorf("%w: evidence %s carries a sealed finding id but is not imported", shared.ErrValidation, e.ID)
 		}
 	}
-	return WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
+	appendBatch := func(tx pgx.Tx) error {
 		for _, e := range items {
 			var findingID any
 			if !e.FindingID.IsZero() {
@@ -95,7 +95,12 @@ func (r *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 				e.ID.String(), tenantID.String(), findingID, e.EngagementID.String(), e.Kind, e.Hash, e.PreviousHash, e.StorageRef, e.Content, e.CreatedBy, e.CreatedAt, storedHashScheme(e)); err != nil {
 				var pgErr *pgconn.PgError
 				if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-					return fmt.Errorf("evidence chain: parent already linked: %w", shared.ErrConflict)
+					switch pgErr.ConstraintName {
+					case "evidence_chain_link_uniq":
+						return fmt.Errorf("evidence chain: parent already linked: %w", shared.ErrConflict)
+					case "evidence_pkey", "evidence_tenant_engagement_id_unique":
+						return evidence.ErrIDInUse
+					}
 				}
 				return fmt.Errorf("insert evidence: %w", err)
 			}
@@ -112,7 +117,20 @@ func (r *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 			}
 		}
 		return nil
-	})
+	}
+	tx, bound, err := contextTenantTx(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if !bound {
+		return WithTenant(ctx, r.pool, tenantID.String(), appendBatch)
+	}
+	// A nested pgx transaction is a savepoint. Roll back the whole batch on a
+	// fork so Seal can reread the head without losing the caller's earlier writes.
+	if err := pgx.BeginFunc(ctx, tx, appendBatch); err != nil {
+		return fmt.Errorf("append evidence batch: %w", err)
+	}
+	return nil
 }
 
 // ListByEngagement returns the engagement's evidence in chain order (oldest first).

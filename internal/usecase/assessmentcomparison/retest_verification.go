@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentsnapshot"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/findinglineage"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -28,12 +29,19 @@ func NewRetestVerificationReader(lineage ports.FindingLineageRepository, snapsho
 }
 
 func (reader *RetestVerificationReader) ListEffectiveComparisonVerifications(ctx context.Context, tenantID, cycleID shared.ID, snapshotIDs []shared.ID) ([]ports.AssessmentComparisonVerification, error) {
+	return reader.listEffectiveComparisonVerifications(ctx, tenantID, cycleID, snapshotIDs, nil)
+}
+
+func (reader *RetestVerificationReader) listEffectiveComparisonVerifications(ctx context.Context, tenantID, cycleID shared.ID, snapshotIDs []shared.ID, history []*assessmentsnapshot.Snapshot) ([]ports.AssessmentComparisonVerification, error) {
 	tenantID = shared.TenantOrDefault(tenantID)
 	if tenantID.IsZero() || cycleID.IsZero() {
 		return nil, fmt.Errorf("%w: comparison verification ownership is required", shared.ErrValidation)
 	}
 	if contextTenant, ok := shared.TenantFrom(ctx); ok && contextTenant != tenantID {
 		return nil, fmt.Errorf("%w: comparison verification tenant mismatch", shared.ErrValidation)
+	}
+	if history != nil && len(history) != len(snapshotIDs) {
+		return nil, fmt.Errorf("%w: incomplete comparison verification history", shared.ErrValidation)
 	}
 	ctx = shared.WithTenant(ctx, tenantID)
 	type effectiveDecision struct {
@@ -46,9 +54,18 @@ func (reader *RetestVerificationReader) ListEffectiveComparisonVerifications(ctx
 		if snapshotID.IsZero() {
 			return nil, fmt.Errorf("%w: comparison verification Snapshot is required", shared.ErrValidation)
 		}
-		snapshot, err := reader.snapshots.Get(ctx, tenantID, snapshotID)
-		if err != nil {
-			return nil, err
+		var snapshot *assessmentsnapshot.Snapshot
+		if history != nil {
+			snapshot = history[order]
+			if snapshot == nil || snapshot.ID != snapshotID || snapshot.TenantID != tenantID {
+				return nil, fmt.Errorf("%w: comparison verification Snapshot mismatch", shared.ErrValidation)
+			}
+		} else {
+			var err error
+			snapshot, err = reader.snapshots.Get(ctx, tenantID, snapshotID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if snapshot.CycleID != cycleID {
 			return nil, fmt.Errorf("%w: comparison verification Snapshot belongs to another Cycle", shared.ErrValidation)

@@ -112,6 +112,23 @@ reported as `unrendered_charts`; a Kustomize overlay that was not rendered is re
 what to enable, and the raw manifests behind them are still scanned, so the findings that
 were available remain. Execution completing never implies that every input was assessed.
 
+The stored result lists up to 200 unprocessed charts and overlays in `iac_unprocessed_inputs`.
+Each entry gives the directory relative to the scan root, the kind (`helm_chart` or
+`kustomization`), the reason recorded during the scan, and `scope: image_filesystem` for
+inputs inside a container image.
+
+At the cap, the console and CLI show `200+`. The `unrendered_charts` count can include
+charts beyond the first 200 names. The `files_unscanned` count covers both unprocessed
+overlays and other inputs, such as skipped Terraform files. For example, 200 named
+overlays and 230 unscanned files establish a lower bound of 200 overlays. The displays
+call the totals exact only when a single `iac` outcome accounts for every named chart
+and the named overlays account for every unscanned file.
+
+The console shows the names beside a scan job only when the stored result carries that
+job's `scan_id`, so a cached result from an older run is never paired with a newer job's
+counts. Installing or removing a renderer later leaves the stored result unchanged. Run
+a new scan to evaluate those inputs as rendered.
+
 Workspace and materialized image-rootfs coverage are merged conservatively: a successful
 pass cannot erase the other's gap. Indexed Kustomizations unreachable from every render
 root, including cyclic components, remain unassessed and retain their raw resource findings.
@@ -133,6 +150,26 @@ archives and binary candidates—are counted as inventory gaps. Both bounds and 
 failures clear the inventory's confidence, mark the `inventory` engine's coverage
 partial with `analysis_incomplete`, and add a source warning. The components that
 were cataloged are kept and still match advisories.
+
+## Go build metadata and dependency resolution
+
+A Go executable carries build metadata that lists every module linked into it, each at
+the exact version it was built from. The `dependency_resolution` engine treats that
+metadata as the resolving source for those modules and records it as
+`go-build-metadata` in `completeness.lockfiles`, next to `os-package-db` when the image
+also has installed OS packages. The assessment of the Go modules is the same with or
+without OS packages.
+
+The metadata records versions only. It does not record which module requires which, so
+a result whose Go modules have no dependency edges carries a note saying their
+dependency paths are not reported. A copy of the module sums elsewhere in the image does
+not add edges. Go build metadata vouches only for the modules it lists: a pinned
+component from another ecosystem beside the binary still needs its own lockfile, even
+when the image also has installed OS packages. The lockfile has to record that
+ecosystem: a `go.sum` beside an npm component does not count, and the warning names the
+ecosystem that has no lockfile. An
+unpinned application component, an unresolved build system or a missing OS package
+inventory keeps its own incomplete signal.
 
 ## Semantic engine selection
 

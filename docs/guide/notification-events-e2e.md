@@ -1,14 +1,14 @@
 # Notification event live validation
 
-Use this ledger to trace representative notification journeys from a source operation
-through the durable worker to a provider receipt. For configuration, see
-[Notifications and webhooks](notifications.md) and [Notification channels](notification-channels.md).
-The [full historical ledger][archive] keeps each run's environment, dates, screenshots
-and limits.
+This ledger traces the October 13–30, 2026 runs from source operations through
+the worker to selected clients. The [full ledger][archive] preserves the
+screenshots and tested builds. See [Integration evidence and limits](notification-delivery-acceptance.md)
+for previews, digests and other providers. For setup, see
+[Notifications and webhooks](notifications.md).
 
 ## Delivery and boundary evidence
 
-The October 13 run exercised API-produced finding, scan, SLA and risk-acceptance
+The October 13 run recorded in `b4034729` exercised API-produced finding, scan, SLA and risk-acceptance
 events on an isolated Compose stack. Across the main run and its severity follow-ups,
 251 of 260 logical deliveries completed in one attempt. Nine expired warnings were
 cancelled before a provider request. The [source and delivery receipt][source] records
@@ -23,6 +23,10 @@ or invalid. The [activation][activation], [tenant isolation][tenant] and [startu
 receipts preserve these checks.
 
 ## Functional follow-up
+
+The October 29–30 follow-ups (`521c4c48` through `84001fdf`) used a mix
+of real providers, local services and fixtures. Each receipt identifies its
+own boundary. A relay capture alone cannot verify a provider inbox.
 
 | Journey | Representative evidence |
 | --- | --- |
@@ -40,9 +44,8 @@ another provider, release, device or full production load.
 
 ## Remaining environments
 
-The [Integration EPIC closure][closure] records that the implementation shipped.
-[#1576][backlog] owns the remaining acceptance evidence. Four setups were unavailable
-at closure.
+Four setups were unavailable at [implementation closure][closure]. Use
+[#1576][backlog] for updates before treating any of these as covered.
 
 | Setup | Evidence still needed |
 | --- | --- |

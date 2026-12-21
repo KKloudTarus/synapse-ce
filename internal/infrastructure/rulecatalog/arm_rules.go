@@ -10,7 +10,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-storage-public-blob", Name: "Storage account permits public blob access", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "storage", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "storage", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Storage account explicitly permits anonymous public blob access.",
 			Rationale:           "Anonymous blob access can expose data without identity-based authorization and is frequently enabled accidentally at the container layer.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set allowBlobPublicAccess to false and authorize clients with Microsoft Entra ID or narrowly scoped SAS tokens.",
@@ -21,7 +21,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-nsg-open-inbound", Name: "Network security rule allows internet-wide inbound access", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "network", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "network", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure network security group contains an Allow inbound rule whose source covers the entire internet.",
 			Rationale:           "Internet-wide inbound rules expose services to continuous scanning, credential attacks, and exploitation of remotely reachable vulnerabilities.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Restrict the source prefixes and destination ports to the smallest trusted ranges that require access.",
@@ -32,7 +32,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-public-ip-on-nic", Name: "Network interface attaches a public IP address", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "network", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "network", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "A network interface IP configuration references an Azure Public IP resource.",
 			Rationale:           "Attaching a public address directly to a workload increases attack surface and can bypass centralized ingress controls.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Prefer private addressing and publish only through a controlled load balancer, application gateway, firewall, or bastion.",
@@ -43,7 +43,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-aks-rbac-disabled", Name: "AKS role-based access control is disabled", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "aks", "authorization"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "aks", "authorization"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An AKS managed cluster explicitly disables Kubernetes role-based access control.",
 			Rationale:           "Without RBAC, Kubernetes API authorization cannot enforce least-privilege roles for users and workloads.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set enableRBAC to true and grant narrowly scoped Azure and Kubernetes roles.",
@@ -54,7 +54,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-keyvault-public-network", Name: "Key Vault allows public network access", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "key-vault", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "key-vault", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Key Vault explicitly allows public network access or permits traffic by default in its network ACLs.",
 			Rationale:           "A publicly reachable vault is exposed to internet-originated authentication attacks and weakens network-layer defense in depth.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set publicNetworkAccess to Disabled and use private endpoints, or configure a deny-by-default network ACL with explicit exceptions.",
@@ -65,7 +65,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-storage-public-network", Name: "Storage account allows public network access", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "storage", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "storage", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Storage account explicitly allows public network access or uses an allow-by-default network ACL.",
 			Rationale:           "Public reachability increases the chance that leaked credentials or overly broad SAS tokens can be abused from anywhere.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Disable public network access or use private endpoints and a deny-by-default network ACL.",
@@ -76,7 +76,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-sql-public-network", Name: "SQL server allows public network access", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "sql", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "sql", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure SQL logical server explicitly enables public network access.",
 			Rationale:           "A public database endpoint is reachable from the internet and is exposed to password attacks and exploitation attempts.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set publicNetworkAccess to Disabled and connect through private endpoints.",
@@ -87,7 +87,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-webapp-public-network", Name: "Web app allows public network access", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "app-service", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "app-service", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure App Service application explicitly enables public network access.",
 			Rationale:           "Public reachability may be intentional, but it should be reviewed because it exposes the application directly to internet traffic.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Disable public network access for internal applications or place the application behind an approved ingress service and web application firewall.",
@@ -98,7 +98,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-storage-https-only-off", Name: "Storage account permits insecure HTTP traffic", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "storage", "tls"}, CWE: []string{"CWE-319"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "storage", "tls"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Storage account explicitly permits non-TLS HTTP requests.",
 			Rationale:           "HTTP transmits request metadata and data without transport encryption, allowing interception and modification on untrusted networks.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set supportsHttpsTrafficOnly to true.",
@@ -109,7 +109,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-storage-min-tls-below-12", Name: "Storage account permits TLS below 1.2", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "storage", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "storage", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Storage account configures a minimum TLS version older than TLS 1.2.",
 			Rationale:           "Legacy TLS versions have weaker protocol protections and are prohibited by many security baselines.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set minimumTlsVersion to TLS1_2 or a newer supported value.",
@@ -120,7 +120,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-sql-min-tls-below-12", Name: "SQL server permits TLS below 1.2", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "sql", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "sql", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure SQL logical server configures a minimum TLS version older than 1.2.",
 			Rationale:           "Allowing legacy TLS exposes database connections to obsolete protocol behavior and may violate compliance requirements.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set minimalTlsVersion to 1.2 or newer.",
@@ -131,7 +131,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-webapp-min-tls-below-12", Name: "Web app permits TLS below 1.2", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "app-service", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "app-service", "tls"}, CWE: []string{"CWE-326"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure App Service application allows incoming TLS versions older than 1.2.",
 			Rationale:           "Legacy TLS weakens transport security for application users and integrations.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set siteConfig.minTlsVersion to 1.2 or newer.",
@@ -142,7 +142,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-sql-tde-disabled", Name: "SQL transparent data encryption is disabled", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "sql", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "sql", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure SQL transparent data encryption resource explicitly sets its status to Disabled.",
 			Rationale:           "Disabling transparent data encryption leaves database files and backups without the expected at-rest encryption control.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set the transparent data encryption status to Enabled.",
@@ -153,7 +153,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-vm-encryption-at-host-disabled", Name: "Virtual machine host encryption is not enabled", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "virtual-machine", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "virtual-machine", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure virtual machine does not enable encryption at host.",
 			Rationale:           "Without host encryption, temporary disks and host-side caches may not receive the additional encryption layer required by policy.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set securityProfile.encryptionAtHost to true on supported virtual machine sizes and regions.",
@@ -164,7 +164,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-storage-infrastructure-encryption-disabled", Name: "Storage infrastructure encryption is not enabled", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "storage", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "storage", "encryption"}, CWE: []string{"CWE-311"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Storage account does not require infrastructure encryption.",
 			Rationale:           "Infrastructure encryption adds a second independent encryption layer for organizations with stronger data-at-rest requirements.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Set encryption.requireInfrastructureEncryption to true where the account type and region support it.",
@@ -197,7 +197,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-secret-in-output", Name: "ARM output may expose secret material", Language: "Azure Resource Manager",
 			Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh,
-			Tags: []string{"azure", "credentials", "output"}, CWE: []string{"CWE-200"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "credentials", "output"}, CWE: []string{"CWE-200"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An ARM output is secret-like or evaluates a function that returns key material.",
 			Rationale:           "Deployment outputs can be recorded in logs, automation systems, and deployment history, making them unsafe for secrets.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices#outputs",
 			Remediation:         "Remove the sensitive output and pass the secret directly to its consumer through Key Vault or a protected identity flow.",
@@ -208,7 +208,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-no-diagnostic-settings", Name: "Resource has no diagnostic settings", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow,
-			Tags: []string{"azure", "logging", "monitoring"}, CWE: []string{"CWE-778"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "logging", "monitoring"}, CWE: []string{"CWE-778"}, OWASP: []string{"A09:2021"}, Detection: rule.DetectionAST,
 			Description:         "A sensitive Azure resource has no diagnostic settings resource scoped to it.",
 			Rationale:           "Without platform logs and metrics, suspicious access and configuration changes may not be visible to responders.\n\nSource: https://learn.microsoft.com/azure/azure-monitor/essentials/diagnostic-settings",
 			Remediation:         "Create Microsoft.Insights/diagnosticSettings for the resource and route relevant logs and metrics to a monitored destination.",
@@ -219,7 +219,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-diagnostic-logs-disabled", Name: "Diagnostic setting has no enabled log categories", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow,
-			Tags: []string{"azure", "logging", "monitoring"}, CWE: []string{"CWE-778"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "logging", "monitoring"}, CWE: []string{"CWE-778"}, OWASP: []string{"A09:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure diagnostic setting contains no enabled log category.",
 			Rationale:           "A diagnostic setting that records no logs can create a false sense of monitoring coverage while retaining little forensic evidence.\n\nSource: https://learn.microsoft.com/azure/azure-monitor/essentials/diagnostic-settings",
 			Remediation:         "Enable the relevant log categories or category groups and route them to an approved destination.",
@@ -230,7 +230,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-sql-auditing-disabled", Name: "SQL auditing is disabled", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "sql", "logging"}, CWE: []string{"CWE-778"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "sql", "logging"}, CWE: []string{"CWE-778"}, OWASP: []string{"A09:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure SQL auditing settings resource explicitly disables auditing.",
 			Rationale:           "Disabled auditing removes an important record of authentication, authorization, and data-access activity.\n\nSource: https://learn.microsoft.com/azure/azure-sql/database/auditing-overview",
 			Remediation:         "Set the auditing state to Enabled and send events to a protected Log Analytics workspace, Event Hub, or storage account.",
@@ -252,7 +252,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-keyvault-rbac-disabled", Name: "Key Vault Azure RBAC authorization is not enabled", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "key-vault", "authorization"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "key-vault", "authorization"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure Key Vault does not enable the Azure RBAC authorization model.",
 			Rationale:           "Legacy access policies are harder to govern consistently across subscriptions and can permit direct self-escalation in some operating models.\n\nSource: https://learn.microsoft.com/azure/key-vault/general/rbac-guide",
 			Remediation:         "Set enableRbacAuthorization to true and assign narrowly scoped built-in or custom roles.",
@@ -263,7 +263,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-managed-identity-missing", Name: "Resource has no managed identity", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow,
-			Tags: []string{"azure", "identity", "credentials"}, CWE: []string{"CWE-798"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "identity", "credentials"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionAST,
 			Description:         "A supported Azure compute or application resource declares no managed identity.",
 			Rationale:           "Without a managed identity, applications are more likely to rely on long-lived client secrets or account keys.\n\nSource: https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/overview",
 			Remediation:         "Enable a system-assigned or user-assigned managed identity and authorize it with least-privilege roles.",
@@ -274,7 +274,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-nsg-open-egress", Name: "Network security rule allows internet-wide outbound access", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "network", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "network", "firewall"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An Azure network security group contains an Allow outbound rule whose destination covers the entire internet.",
 			Rationale:           "Unrestricted egress allows compromised workloads to contact arbitrary command-and-control endpoints and exfiltrate data.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Restrict destination prefixes and ports to the services the workload requires.",
@@ -285,7 +285,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-public-ip-resource", Name: "Public IP address resource requires review", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow,
-			Tags: []string{"azure", "network", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "network", "public-access"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "The ARM template provisions an Azure Public IP address resource.",
 			Rationale:           "Public IP resources create internet-reachable entry points and should exist only when the exposure is intentional and controlled.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Prefer private connectivity; when a public IP is required, protect it with a firewall, narrow network rules, and monitoring.",
@@ -296,7 +296,7 @@ func armRules() []rule.Rule {
 		{
 			Key: "arm-aks-private-cluster-disabled", Name: "AKS API server is not private", Language: "Azure Resource Manager",
 			Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium,
-			Tags: []string{"azure", "aks", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionAST,
+			Tags: []string{"azure", "aks", "network"}, CWE: []string{"CWE-284"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionAST,
 			Description:         "An AKS cluster does not enable a private API server.",
 			Rationale:           "A public Kubernetes control-plane endpoint is exposed to internet scanning and authentication attacks.\n\nSource: https://learn.microsoft.com/azure/azure-resource-manager/templates/best-practices",
 			Remediation:         "Enable apiServerAccessProfile.enablePrivateCluster or restrict authorized IP ranges to trusted administration networks.",

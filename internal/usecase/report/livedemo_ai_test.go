@@ -142,7 +142,7 @@ func TestLiveAIRiskNarrativeToReport(t *testing.T) {
 		fakeRetestRepo{},
 		nil,
 		inforeport.NewRenderer(), // real maroto PDF renderer
-		fakeInsight{ins: ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1}},
+		fakeInsight{ins: ports.ReportInsight{HasScan: true, ScanTarget: "/srv/app", Actionable: 1, EvidenceIntact: true}},
 		fakeClock{},
 		"v-live",
 	)

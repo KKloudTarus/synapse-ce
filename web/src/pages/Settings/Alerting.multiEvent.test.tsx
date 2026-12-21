@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel, NotificationEventSpec, NotificationRule } from '../../lib/api'
 import { loadCapabilities, useCapabilities } from '../../lib/capabilities'
-import { Alerting } from './Alerting'
+import { renderAlerting } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -48,7 +48,7 @@ function rule(eventTypes?: string[]): NotificationRule {
 
 async function openRule(initial: NotificationRule) {
   vi.mocked(api.listNotificationRules).mockResolvedValue([initial])
-  render(<Alerting />)
+  renderAlerting('rules')
   fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
   return screen.findByRole('button', { name: 'Save rule' })
 }
@@ -82,13 +82,16 @@ describe('multi-event routing rules', () => {
     vi.mocked(api.listNotificationRules)
       .mockRejectedValueOnce(new Error('Rules service unavailable'))
       .mockResolvedValue([rule()])
-    render(<Alerting />)
+    renderAlerting('rules')
 
     expect(await screen.findByText('Rules service unavailable')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: /Channels/ }))
     expect(screen.getByText('Security chat', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
     expect(screen.queryByText('No notification channels')).not.toBeInTheDocument()
-    expect(screen.getByText('Delivery history')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: /Delivery history/ }))
+    expect(await screen.findByText('No deliveries match these filters.')).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: /Routing rules/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry routing rules' }))
     expect(await screen.findByText('Security lifecycle')).toBeInTheDocument()
@@ -101,7 +104,7 @@ describe('multi-event routing rules', () => {
       .mockRejectedValueOnce(new Error('Channels service unavailable'))
       .mockResolvedValue([channel])
     vi.mocked(api.listNotificationRules).mockResolvedValue([rule()])
-    render(<Alerting />)
+    renderAlerting('rules')
 
     const edit = await screen.findByRole('button', { name: 'Edit rule' })
     expect(edit).toBeDisabled()
@@ -118,6 +121,8 @@ describe('multi-event routing rules', () => {
     const save = await openRule(rule())
     fireEvent.click(screen.getByRole('button', { name: 'No additional events' }))
     fireEvent.click(await screen.findByRole('option', { name: /Finding status changed/ }))
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Additional events' }), { key: 'Escape' })
+    expect(await screen.findByRole('button', { name: '1 additional event selected' })).toBeInTheDocument()
     fireEvent.click(save)
     await waitFor(() => expect(api.updateNotificationRule).toHaveBeenCalledWith('rule-1', expect.objectContaining({
       event_type: 'finding.created',
@@ -127,7 +132,7 @@ describe('multi-event routing rules', () => {
 
   it('lists every selected event label for an existing multi-event rule', async () => {
     vi.mocked(api.listNotificationRules).mockResolvedValue([rule(['finding.created', 'finding.status_changed'])])
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText(/Finding created, Finding status changed/)).toBeInTheDocument()
   })
 
@@ -167,6 +172,25 @@ describe('multi-event routing rules', () => {
     await waitFor(() => expect(api.updateNotificationRule).toHaveBeenCalledWith('rule-1', expect.objectContaining({
       event_type: 'finding.created',
       event_types: ['finding.created', 'removed.event'],
+    })))
+  })
+
+  it('names extra events after closing, promotes an event without duplicating it and removes by keyboard', async () => {
+    const save = await openRule(rule(['finding.created', 'scan.completed', 'finding.status_changed']))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Event' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Scan completed' }))
+    const remove = screen.getByRole('button', { name: 'Remove Finding created' })
+    expect(remove).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Remove Scan completed' })).toBeNull()
+    fireEvent.click(remove)
+    const summary = screen.getByRole('region', { name: 'Rule summary' })
+    expect(summary).toHaveTextContent('Scan completed, Finding status changed')
+    expect(summary).toHaveTextContent('Security chat')
+    expect(summary).toHaveTextContent('Immediate')
+    fireEvent.click(save)
+    await waitFor(() => expect(api.updateNotificationRule).toHaveBeenCalledWith('rule-1', expect.objectContaining({
+      event_type: 'scan.completed',
+      event_types: ['scan.completed', 'finding.status_changed'],
     })))
   })
 

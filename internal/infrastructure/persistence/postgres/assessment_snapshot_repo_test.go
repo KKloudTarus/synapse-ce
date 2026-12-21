@@ -16,6 +16,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentsnapshot"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	comparisonuc "github.com/KKloudTarus/synapse-ce/internal/usecase/assessmentcomparison"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/assessmentlifecycle"
 	snapshotuc "github.com/KKloudTarus/synapse-ce/internal/usecase/assessmentsnapshot"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -64,12 +66,55 @@ func TestPostgresAssessmentSnapshotRepositoryRLSCASReplayAndImmutability(t *test
 		t.Fatalf("cross-tenant get=%v", err)
 	}
 
+	legacyRun := runOne
+	legacyRun.Provenance = scanrun.ProvenanceLegacy
+	legacy := postgresAssessmentSnapshot(t, tenantA, cycleID, assessmentID, "snapshot-legacy", "request-legacy", legacyRun)
+	if projection, created, err := repository.CreateLegacyProjection(ctx, legacy); err != nil || !created || projection.SnapshotNumber != 2 || projection.DefaultVersion != 0 {
+		t.Fatalf("legacy projection=%+v created=%v err=%v", projection, created, err)
+	}
+
 	runTwo := postgresNativeRun(t, tenantA, assessmentID, shared.ID(fmt.Sprintf("snapshot-run-2-%d", suffix)), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	sealPostgresNativeRun(t, ctx, runRepository, &runTwo, time.Now().UTC())
 	second := postgresAssessmentSnapshot(t, tenantA, cycleID, assessmentID, "snapshot-second", "request-second", runTwo)
 	storedSecond, created, err := repository.CreateFinalizedCAS(ctx, second, 1)
-	if err != nil || !created || storedSecond.SnapshotNumber != 2 {
+	if err != nil || !created || storedSecond.SnapshotNumber != 3 || storedSecond.DefaultVersion != 2 {
 		t.Fatalf("create second snapshot=%+v created=%v err=%v", storedSecond, created, err)
+	}
+	if _, err := repository.GetDefaultBeforeSnapshot(ctx, tenantA, assessmentID, storedSecond.ID); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("missing finalization audit must not select a baseline: %v", err)
+	}
+	if _, err := repository.GetDefaultBeforeSnapshot(ctx, tenantB, assessmentID, storedSecond.ID); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-tenant historical default=%v", err)
+	}
+	// These direct CAS writes have no audit records. Even a known current
+	// event cannot disambiguate an unaudited predecessor from a later default.
+	audit := NewAuditLog(pool)
+	recordFinalization := func(snapshot *assessmentsnapshot.Snapshot) {
+		t.Helper()
+		if err := audit.Record(shared.WithTenant(ctx, tenantA), ports.AuditEntry{
+			Action: "assessment_snapshot.finalized", Target: snapshot.ID.String(), Actor: snapshot.FinalizedBy, At: *snapshot.FinalizedAt,
+			Metadata: map[string]string{"tenant_id": tenantA.String(), "cycle_id": cycleID.String(), "assessment_id": assessmentID.String(), "content_hash": snapshot.ContentHash},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordFinalization(storedSecond)
+	if _, err := repository.GetDefaultBeforeSnapshot(ctx, tenantA, assessmentID, storedSecond.ID); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("missing predecessor audit selected a baseline: %v", err)
+	}
+	recordFinalization(stored)
+	recordFinalization(stored)
+	if _, err := repository.GetDefaultBeforeSnapshot(ctx, tenantA, assessmentID, storedSecond.ID); !errors.Is(err, shared.ErrConflict) {
+		t.Fatalf("ambiguous predecessor audit selected a baseline: %v", err)
+	}
+	if id, err := repository.GetPredecessorSnapshotID(ctx, tenantA, assessmentID, storedSecond.SnapshotNumber, storedSecond.DefaultVersion-1); err != nil || id != stored.ID {
+		t.Fatalf("predecessor across backfill=%s err=%v, want %s", id, err, stored.ID)
+	}
+	if _, err := repository.GetPredecessorSnapshotID(ctx, tenantB, assessmentID, storedSecond.SnapshotNumber, stored.DefaultVersion); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-tenant predecessor=%v", err)
+	}
+	if _, err := repository.GetPredecessorSnapshotID(ctx, tenantA, assessmentID, storedSecond.SnapshotNumber, 0); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("legacy projection selected as predecessor: %v", err)
 	}
 	old, err := repository.Get(ctx, tenantA, stored.ID)
 	if err != nil || old.Lifecycle != assessmentsnapshot.LifecycleSuperseded {
@@ -92,6 +137,149 @@ func TestPostgresAssessmentSnapshotRepositoryRLSCASReplayAndImmutability(t *test
 		if err := pool.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid=$1::regclass`, table).Scan(&forced); err != nil || !forced {
 			t.Fatalf("FORCE RLS %s=%v err=%v", table, forced, err)
 		}
+	}
+}
+
+// Reproduce records written before finalization captured the retest parent.
+type legacySnapshotAudit struct{ ports.AuditLogger }
+
+func (a legacySnapshotAudit) Record(ctx context.Context, entry ports.AuditEntry) error {
+	if entry.Action == "assessment_snapshot.finalized" {
+		delete(entry.Metadata, "predecessor_assessment_id")
+	}
+	return a.AuditLogger.Record(ctx, entry)
+}
+
+func TestPostgresAssessmentSnapshotRetestReplay(t *testing.T) {
+	ctx, pool := setupTestDB(t)
+	for _, tc := range []struct {
+		hasDefault, alreadyQueued bool
+		shift                     time.Duration
+		reparent, legacy          bool
+	}{
+		{true, false, 0, false, false}, {true, true, 0, false, false},
+		{true, false, -time.Second, false, false}, {true, true, -time.Second, false, false},
+		{false, false, 0, false, false}, {false, true, -time.Second, false, false},
+		{true, false, 0, true, false}, {true, true, 0, true, false}, {false, true, 0, true, false},
+		{true, false, 0, false, true}, {true, false, 0, true, true},
+	} {
+		t.Run(fmt.Sprintf("default=%t/queued=%t/shift=%s/reparent=%t/legacy=%t", tc.hasDefault, tc.alreadyQueued, tc.shift, tc.reparent, tc.legacy), func(t *testing.T) {
+			suffix := fmt.Sprintf("retest-%d", time.Now().UnixNano())
+			tenant, root, cycle, run := createPostgresSnapshotFixture(t, ctx, pool, suffix)
+			retest := shared.ID(suffix)
+			ensureTestTenantAndEngagement(t, ctx, pool, tenant, retest, "", "")
+			clock := &snapshotPostgresClock{now: time.Now().UTC().Truncate(time.Microsecond)}
+			cycles := NewAssessmentCycleRepository(pool)
+			member, err := assessmentcycle.NewRetestMember(tenant, cycle, retest, root, 1, "operator", clock.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cycles.CreateMember(ctx, member); err != nil {
+				t.Fatal(err)
+			}
+			runs := NewScanRunStore(pool)
+			retestRun := postgresNativeRun(t, tenant, retest, "run-"+retest, strings.Repeat("a", 64))
+			sealPostgresNativeRun(t, ctx, runs, &retestRun, clock.now)
+			next := postgresNativeRun(t, tenant, root, "next-"+retest, strings.Repeat("b", 64))
+			sealPostgresNativeRun(t, ctx, runs, &next, clock.now)
+			ids, tx := &snapshotPostgresIDs{prefix: suffix}, NewTenantTransactionRunner(pool)
+			var audit ports.AuditLogger = NewAuditLog(pool)
+			if tc.legacy {
+				audit = legacySnapshotAudit{audit}
+			}
+			snapshots, comparisons := NewAssessmentSnapshotRepository(pool), NewAssessmentComparisonRepository(pool)
+			finalizer, err := snapshotuc.NewService(snapshots, cycles, NewEngagementRepository(pool), runs, tx, ids, clock, audit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lineage := NewFindingLineageRepository(pool)
+			verification, err := comparisonuc.NewRetestVerificationReader(lineage, snapshots, NewRetestRepository(pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, err := comparisonuc.NewService(comparisons, snapshots, cycles, lineage, tx, audit, clock, ids, verification, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			coordinator, err := assessmentlifecycle.NewShadowCoordinator(cycles, snapshots, finalizer, service, func(string) bool { return true })
+			if err != nil {
+				t.Fatal(err)
+			}
+			seal := func(run scanrun.ScanRun) {
+				t.Helper()
+				if err := coordinator.AssessmentScanRunSealed(ctx, tenant, run.EngagementID, shared.ID(run.ID)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var baseline shared.ID
+			if tc.hasDefault {
+				seal(run)
+				first, _, err := snapshots.GetDefault(ctx, tenant, root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				baseline = first.ID
+			}
+			sibling := "sibling-" + retest
+			if tc.reparent {
+				ensureTestTenantAndEngagement(t, ctx, pool, tenant, sibling, "", "")
+				parent, err := assessmentcycle.NewRetestMember(tenant, cycle, sibling, root, 2, "operator", clock.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cycles.CreateMember(ctx, parent); err != nil {
+					t.Fatal(err)
+				}
+				siblingRun := postgresNativeRun(t, tenant, sibling, "run-"+sibling, strings.Repeat("c", 64))
+				sealPostgresNativeRun(t, ctx, runs, &siblingRun, clock.now)
+				seal(siblingRun)
+			}
+			clock.now = clock.now.Add(time.Second)
+			if tc.alreadyQueued {
+				seal(retestRun)
+			} else if _, _, err := finalizer.Finalize(ctx, snapshotuc.FinalizeInput{
+				TenantID: tenant, CycleID: cycle, AssessmentID: retest, SelectedRunIDs: []string{retestRun.ID},
+				RequestKey: "shadow:scan:" + retestRun.ID, Actor: "system:assessment-lifecycle-shadow",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			current, _, err := snapshots.GetDefault(ctx, tenant, retest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock.now = clock.now.Add(tc.shift)
+			seal(next)
+			if tc.reparent {
+				if err := member.Reparent(sibling, 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := cycles.UpdateMemberCAS(ctx, member, 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.legacy && tc.reparent {
+				err := coordinator.AssessmentScanRunSealed(ctx, tenant, retest, shared.ID(retestRun.ID))
+				if !errors.Is(err, shared.ErrConflict) {
+					t.Fatalf("ambiguous legacy parent should fail closed: %v", err)
+				}
+			} else {
+				seal(retestRun)
+			}
+			queued, err := comparisons.ListMetadataByCycle(ctx, tenant, cycle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var baselines []shared.ID
+			for _, item := range queued {
+				if item.CurrentSnapshotID == current.ID {
+					baselines = append(baselines, item.BaselineSnapshotID)
+				}
+			}
+			wantPair := tc.hasDefault && !(tc.legacy && tc.reparent)
+			if wantPair && (len(baselines) != 1 || baselines[0] != baseline) || !wantPair && len(baselines) != 0 {
+				t.Fatalf("retest baselines=%v, original default=%q", baselines, baseline)
+			}
+		})
 	}
 }
 
