@@ -39,11 +39,17 @@ export interface DastDecision {
   decidedAt: string
 }
 
+export type DastClaimSupport = 'supported' | 'unverified' | 'unknown'
+
 export interface DastProof {
   checkId: string
   version: string
   normalizedEndpoint: string
   hash: string
+  // Set only when the server reports claim eligibility. A proof without structural evidence is
+  // sealed but left unconfirmed, so it is not an established finding.
+  support?: DastClaimSupport
+  confirmed?: boolean
 }
 
 export interface DastScanResult {
@@ -64,6 +70,16 @@ export interface DastRun {
   errorCode: string
   startedAt: string
   finishedAt: string
+  // What the run's custody evidence supports when the record does not say how the run ended. Present
+  // on the status route only; null on the submit reply.
+  outcome: DastRunOutcome | null
+}
+
+export interface DastRunOutcome {
+  state: 'pending' | 'committed' | 'failed' | 'unresolved'
+  reason: string
+  receiptId: string
+  resultEvidenceId: string
 }
 
 export interface RuntimeVerifyInput {
@@ -125,6 +141,14 @@ function mapRun(raw: any): DastRun {
     errorCode: raw?.error_code ?? '',
     startedAt: raw?.started_at ?? '',
     finishedAt: raw?.finished_at ?? '',
+    outcome: raw?.outcome
+      ? {
+          state: raw.outcome.state ?? 'unresolved',
+          reason: raw.outcome.reason ?? '',
+          receiptId: raw.outcome.receipt_id ?? '',
+          resultEvidenceId: raw.outcome.result_evidence_id ?? '',
+        }
+      : null,
   }
 }
 
@@ -135,13 +159,96 @@ function mapScanResult(raw: any): DastScanResult {
     reason: raw?.reason ?? '',
     requestCount: Array.isArray(raw?.surface?.Requests) ? raw.surface.Requests.length : 0,
     coverageCount: Array.isArray(raw?.coverage?.Entries) ? raw.coverage.Entries.length : 0,
-    proofs: (Array.isArray(raw?.proofs) ? raw.proofs : []).map((p: any) => ({
-      checkId: p?.check_id ?? '',
-      version: p?.version ?? '',
-      normalizedEndpoint: p?.normalized_endpoint ?? '',
-      hash: p?.hash ?? '',
-    })),
+    proofs: mapProofs(raw),
   }
+}
+
+function claimSupport(value: unknown): DastClaimSupport {
+  return value === 'supported' || value === 'unverified' ? value : 'unknown'
+}
+
+// The current server sends the check version as a number; older fixtures and servers sent a string.
+// Both become the string the public type declares; anything else is unknown.
+function proofVersion(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return typeof value === 'string' ? value : ''
+}
+
+interface ClaimState {
+  support: DastClaimSupport
+  confirmed: boolean
+}
+
+// usableHash reports whether a stored proof hash can associate a claim with a proof. A missing,
+// empty or whitespace-only hash identifies nothing.
+function usableHash(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+// claimStates keys each claim by its usable proof hash. Claims that repeat a hash with a different
+// support or confirmation disagree, so that hash maps to null and no proof is confirmed through it.
+function claimStates(claims: any[]): Map<string, ClaimState | null> {
+  const byHash = new Map<string, ClaimState | null>()
+  for (const c of claims) {
+    const key = c?.proof_hash
+    if (!usableHash(key)) continue
+    const state: ClaimState = { support: claimSupport(c.support), confirmed: c.confirmed === true }
+    if (!byHash.has(key)) {
+      byHash.set(key, state)
+      continue
+    }
+    const seen = byHash.get(key)
+    if (!seen || seen.support !== state.support || seen.confirmed !== state.confirmed) byHash.set(key, null)
+  }
+  return byHash
+}
+
+// sharedHashes returns the usable hashes that more than one distinct proof carries. A proof's identity
+// is its check, version and endpoint; repeating one identical proof does not make its hash shared.
+// A claim keyed by a shared hash cannot say which proof it belongs to.
+function sharedHashes(proofs: DastProof[]): Set<string> {
+  const identities = new Map<string, string>()
+  const shared = new Set<string>()
+  for (const proof of proofs) {
+    if (!usableHash(proof.hash)) continue
+    const identity = JSON.stringify([proof.checkId, proof.version, proof.normalizedEndpoint])
+    const seen = identities.get(proof.hash)
+    if (seen === undefined) identities.set(proof.hash, identity)
+    else if (seen !== identity) shared.add(proof.hash)
+  }
+  return shared
+}
+
+// identified reports whether a proof row names its check, version and endpoint. A row carrying only
+// a hash does not say which proof a claim would confirm.
+function identified(proof: DastProof): boolean {
+  return usableHash(proof.checkId) && usableHash(proof.version) && usableHash(proof.normalizedEndpoint)
+}
+
+function mapProofs(raw: any): DastProof[] {
+  const rawProofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
+  // A server that predates claim eligibility sends no claims; leave support unset rather than guess.
+  const claims: any[] | null = Array.isArray(raw?.claims) ? raw.claims : null
+  const proofs: DastProof[] = rawProofs.map((p: any) => ({
+    checkId: p?.check_id ?? '',
+    version: proofVersion(p?.version),
+    normalizedEndpoint: p?.normalized_endpoint ?? '',
+    hash: typeof p?.hash === 'string' ? p.hash : '',
+  }))
+  if (!claims) return proofs
+  const byHash = claimStates(claims)
+  const shared = sharedHashes(proofs)
+  for (const proof of proofs) {
+    // Only a usable hash that names one identified proof, with one consistent claim, can confirm a
+    // proof. A missing or blank hash, a row without its check, version or endpoint, a hash two
+    // distinct proofs share, or claims that disagree leave the proof unknown and unconfirmed. A claim is confirmed only when its support is supported: an
+    // unverified or unknown claim stays unconfirmed even if its stored flag says true, because the
+    // flag alone cannot outrank the support it contradicts.
+    const claim = usableHash(proof.hash) && identified(proof) && !shared.has(proof.hash) ? byHash.get(proof.hash) : undefined
+    proof.support = claim ? claim.support : 'unknown'
+    proof.confirmed = claim ? claim.confirmed && claim.support === 'supported' : false
+  }
+  return proofs
 }
 
 function scanBody(input: DastScanInput) {

@@ -46,6 +46,21 @@ describe('ChannelTemplateFields', () => {
     expect(onLocale).toHaveBeenCalledWith('vi')
   })
 
+  it('keeps an existing binding while its directory is unavailable and retries in place', async () => {
+    vi.mocked(api.listBindableNotificationTemplates).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValue([])
+    const change = vi.fn()
+    render(<ChannelTemplateFields type="webhook" templateId="saved" locale="" onTemplateChange={change} onLocaleChange={vi.fn()} />)
+    const retry = await screen.findByRole('button', { name: 'Retry templates' })
+    const template = screen.getByRole('combobox', { name: 'Message template' })
+    expect(template).toBeDisabled()
+    expect(template).toHaveTextContent('saved')
+    expect(template).not.toHaveTextContent('not active')
+    fireEvent.click(retry)
+    await waitFor(() => expect(template).toBeEnabled())
+    expect(template).toHaveTextContent('saved (not active)')
+    expect(change).not.toHaveBeenCalled()
+  })
+
   it('maps the unset choices back to empty strings and keeps an inactive binding visible', async () => {
     vi.mocked(api.listBindableNotificationTemplates).mockResolvedValue([])
     const onTemplate = vi.fn()

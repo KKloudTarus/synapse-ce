@@ -127,7 +127,8 @@ export function JudgmentReviewTab({ engagementId }: { engagementId: string }) {
       {notice && <p role="status" className="text-sm text-accent">{notice}</p>}
       {!ledger?.intact && (
         <p role="alert" className="flex items-center gap-2 text-sm text-critical">
-          <AlertTriangle className="size-4" /> Evidence chain integrity check failed.
+          <AlertTriangle className="size-4" />{' '}
+          {ledger?.intactReported === false ? 'Evidence chain integrity was not reported.' : 'Evidence chain integrity check failed.'}
         </p>
       )}
       <ul role="list" className="space-y-3">
@@ -163,7 +164,7 @@ export function JudgmentReviewTab({ engagementId }: { engagementId: string }) {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium capitalize text-primary">{judgment.capability.replaceAll('_', ' ')}</span>
-                      <JudgmentStateBadge state={judgment.state} />
+                      <JudgmentStateBadge judgment={judgment} />
                       <Pill>{gated ? 'evidence-gated' : 'human acceptance'}</Pill>
                     </div>
                     <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-tertiary">

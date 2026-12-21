@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import { ProfilePage } from './ProfilePage'
 
 vi.mock('../../lib/api', () => ({
@@ -27,7 +27,7 @@ describe('Slack and Teams in My profile (#1419, #1420)', () => {
     vi.mocked(api.myPersonalChannels).mockResolvedValue({ slack: { available: true, workspaces: [{ team_id: 'T0123', team_name: 'Acme' }] }, teams: { available: true } })
   })
 
-  it('adds a Slack account by member ID and verifies the code sent in Slack', async () => {
+  it('adds a Slack account, reports the queued code and verifies it', async () => {
     vi.mocked(api.listMyContacts).mockResolvedValueOnce([]).mockResolvedValue([slackPending] as never)
     vi.mocked(api.addMySlack).mockResolvedValue(slackPending as never)
     vi.mocked(api.requestMyContactVerification).mockResolvedValue(undefined)
@@ -41,7 +41,7 @@ describe('Slack and Teams in My profile (#1419, #1420)', () => {
     await waitFor(() => expect(api.addMySlack).toHaveBeenCalledWith('T0123', 'U0ADA'))
     expect(await screen.findByText('U0ADA in Acme')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send code in Slack' }))
-    expect(await screen.findByText('Code sent as a Slack direct message.')).toBeInTheDocument()
+    expect(await screen.findByText('Verification code queued. Check your Slack direct messages.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Eight-digit code for Slack U0ADA in Acme'), { target: { value: '12345678' } })
     fireEvent.click(screen.getByRole('button', { name: 'Verify' }))
     await waitFor(() => expect(api.verifyMyContact).toHaveBeenCalledWith('slack-1', '12345678'))
@@ -60,13 +60,32 @@ describe('Slack and Teams in My profile (#1419, #1420)', () => {
     expect(screen.queryByText(teamsLinked.value)).not.toBeInTheDocument()
   })
 
-  it('hides Slack and Teams when the deployment cannot link them', async () => {
+  it('explains each service that is not set up without offering retries', async () => {
     vi.mocked(api.myPersonalChannels).mockResolvedValue({ slack: { available: false, workspaces: [] }, teams: { available: false } })
     vi.mocked(api.listMyContacts).mockResolvedValue([])
     render(<ProfilePage />)
     expect(await screen.findByText('No email addresses yet.')).toBeInTheDocument()
     await waitFor(() => expect(api.myPersonalChannels).toHaveBeenCalled())
-    expect(screen.queryByRole('heading', { name: 'Slack' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Microsoft Teams' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/Slack app is not set up/i)).toBeInTheDocument()
+    expect(screen.getByText(/Teams bot is not set up/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+  })
+
+  it('retries a failed chat lookup without disturbing email drafts or reloading contacts', async () => {
+    let fail!: (reason: Error) => void
+    vi.mocked(api.listMyContacts).mockResolvedValue([])
+    vi.mocked(api.myPersonalChannels).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    render(<ProfilePage />)
+    const email = await screen.findByLabelText('Add an email address')
+    fireEvent.change(email, { target: { value: 'draft@example.test' } })
+    expect(screen.getByText(/Loading Slack and Microsoft Teams/i)).toBeInTheDocument()
+    fail(new ApiError(503, 'Service unavailable'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Slack and Microsoft Teams/)
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    expect(await screen.findByText('No Slack account linked yet.')).toBeInTheDocument()
+    expect(screen.getByText('No Teams account linked yet.')).toBeInTheDocument()
+    expect(email).toHaveValue('draft@example.test')
+    expect(api.listMyContacts).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

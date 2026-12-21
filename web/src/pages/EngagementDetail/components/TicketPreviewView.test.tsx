@@ -14,6 +14,18 @@ const preview = (fields: Record<string, unknown>, description = 'Fallback descri
 })
 
 describe('TicketPreviewView', () => {
+  it('formats simple ticket fields without dropping details from compound values', () => {
+    const fields = {
+      project: { key: 'OPS' }, issuetype: { name: 'Task' }, priority: { name: 'Urgent' },
+      labels: ['review', 'sản-phẩm'], component: { id: '12', name: 'Console' },
+    }
+    render(<TicketPreviewView preview={{ ...preview(fields), provider: 'jira-cloud', endpoint: 'https://team.example' }} />)
+    expect(screen.getByLabelText('Authoritative ticket destination')).toHaveTextContent('OPS · Task')
+    expect(screen.getByText('Urgent')).toBeInTheDocument()
+    expect(screen.getByText('review · sản-phẩm')).toBeInTheDocument()
+    expect(screen.getByText(JSON.stringify(fields.component))).toBeInTheDocument()
+  })
+
   it('shows only the snapshot-bound destination and blocks an undisclosed legacy response', () => {
     const fields = { project: { key: 'owner/repo' }, issuetype: { id: 'issue' } }
     const { rerender } = render(<TicketPreviewView preview={{ ...preview(fields), wire: fields, provider: 'gitlab-issues', endpoint: 'https://bound.gitlab.example' }} />)

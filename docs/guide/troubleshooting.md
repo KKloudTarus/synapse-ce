@@ -15,9 +15,10 @@ Start with [the readiness checks](#readiness-checks) if you do not yet know whic
 Run these four before diagnosing anything specific. Each one answers a different question.
 
 ```bash
-# 1. Which optional subsystems does this server actually serve?
+# 1. Which subsystems are enabled, and which can the API confirm are ready?
 curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
-  http://localhost:8080/api/v1/capabilities | jq -r '.[] | "\(.enabled)\t\(.name)"'
+  http://localhost:8080/api/v1/capabilities \
+  | jq -r '.capabilities[] | "\(.enabled)\t\(.readiness.state)\t\(.name)"'
 
 # 2. Can this host run the sandbox and reach the network under it?
 synapse-cli doctor .
@@ -115,9 +116,11 @@ psql "$SYNAPSE_DB_DSN" -c \
   "SELECT id, status, stage, progress, started_at FROM scan_jobs WHERE status = 'running';"
 ```
 
-The stale-scan sweeper reclaims a row whose run lease is free and whose start is older than
-`SYNAPSE_SCAN_TIMEOUT + 5m`, and it ticks every five minutes on any PostgreSQL deployment. Waiting
-is the supported fix. If you must not wait, finalize the row by hand and record why:
+On PostgreSQL deployments, the stale-scan sweeper checks every five minutes. A `running` row
+is eligible for reclamation when its run lease is free and the scan started more than
+`SYNAPSE_SCAN_TIMEOUT + 5m` ago. A temporary error reading the job or its sealed run can delay
+cleanup until a later pass. Waiting is the supported fix. If you cannot wait, finalize the
+stranded row by hand and record why.
 
 ```sql
 UPDATE scan_jobs
@@ -126,6 +129,49 @@ UPDATE scan_jobs
 ```
 
 Do not delete the row. The scan's evidence is chained to it.
+
+### An imported license scan fails after an interruption
+
+Sealing and resuming a native run require `SYNAPSE_ASSESSMENT_SNAPSHOT_ENABLED=true` on the
+worker. This setting is off by default. When enabled, a license-only scan of an imported SBOM
+seals its native run under the job ID before publishing findings, the result cache and the
+assessment lifecycle projection.
+
+The queue can retry an unsealed job even when snapshots are disabled. A queued retry protects
+an unsealed job from the sweeper only until the recovery window and a short grace period expire.
+Jobs queued before the upgrade use different queue IDs, so the sweeper cannot see their pending
+retries and can reclaim them sooner. Marking a job failed by hand also prevents its next delivery
+from resuming it.
+
+After sealing, the queue can redeliver an interrupted job. The worker reuses the sealed run only
+when the tenant, the assessment, the lane target with the admitted SBOM digest, the license lane,
+and the stored manifest and evidence hashes all match what this delivery computes. The run header
+must also record the outcome this delivery expects: a failed, cancelled or unknown run never
+resumes into a successful job, and the stored evidence must belong to the same run. Each stored
+lane must carry the result reference and terminal status this delivery would seal, so a failed
+license lane under a partial header is refused. If the checks pass, the worker retries publication.
+It preserves finding statuses and assignees and never overwrites a cached result from a newer job.
+
+A job can succeed without updating the latest result cache. The worker skips the update if
+the active import ID has changed or a job queued before the upgrade lacks the original import ID.
+Re-importing the same SBOM gives it a new ID even when the bytes are identical.
+
+Two failure messages can appear after sealing.
+
+- `... sealed imported license run does not match this delivery; start a new license scan`. The
+  run under the job ID failed one of the checks, for example because its evidence hash no longer
+  verifies. The text before it names the check that failed. A job queued without an admitted
+  inventory generation also gets this reason, because republishing it would write a second SBOM
+  snapshot.
+- `imported license publication was interrupted after its native run was sealed and did not
+  resume; start a new license scan`. The sweeper allows a limited time for a retry to finish
+  publishing the results. Once that window closes, the sweeper can fail the job even if a
+  retry is still queued. The worker can also report this error when it runs out of retries.
+  If a retest moved to a different parent, the worker can report this error immediately
+  when the original baseline is no longer eligible for a missed comparison.
+
+In both cases the sealed run stays as recorded evidence. Re-import the SBOM if it changed, then
+start a new license-only scan. The new job gets its own run ID.
 
 ### A scan times out part-way through
 
@@ -277,14 +323,23 @@ invisible until CI's second pass.
 
 ### A tab reports its feature as switched off
 
-Read `/api/v1/capabilities` first; it is the authority. Two cases are worth calling out because the
-screen alone is misleading:
+Read `/api/v1/capabilities` first. `enabled` reflects configuration, including required dependencies.
+If an enabled subsystem reports `unavailable`, check `readiness.reason` for the cause.
+If it reports `unknown`, the API lacks a current observation. For example, the API can confirm that
+notifications are enabled without knowing whether the delivery worker is ready.
+
+Check these dependencies when a feature appears switched off.
 
 - **Data governance** (legal hold, subject-access export, erasure) rides the detection ledger,
   because its projection is the data being governed. It needs `SYNAPSE_FLEET_ENABLED=true` and
   `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED=true`.
 - **Cloud posture** and **OIDC browser login** are off by default and each needs its own
   configuration; see [configuration](configuration.md).
+- **DAST** can be switched on and still refuse new work. The tab reads the `dast` capability's
+  `operations`: on a dispatch-only API, "Starting a DAST scan is not available here" means
+  `execution` is `unavailable` with reason `dispatch_only`, while runtime verification and recorded
+  runs stay usable when `verification` and `history` are `available`. Check them with
+  `jq '.capabilities[] | select(.key=="dast") | .operations'`.
 
 ### A Code Quality project shows "No completed analysis yet" and an analysis exists
 

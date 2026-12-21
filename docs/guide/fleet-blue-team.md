@@ -265,14 +265,27 @@ then seals each detection exactly once. The engagement must be a visible engagem
 tenant. Any other id, including one that exists in another tenant, is refused with `403` and audited
 as `detection.v2_batch_rejected` before anything is written.
 
-A pending batch coordinate, membership, and engagement attribution are written before the network
-request. If the agent restarts or loses the HTTP response, it retries the same sequence and membership;
-the control plane idempotently skips what was already sealed. Changing the configured engagement while
-a batch is pending fails closed instead of re-attributing it. The local P1 WAL is ACKed only after a
-complete 2xx response, and per-epoch ACK history lets a reboot finish committing a batch whose WAL
-records were already reclaimed. Keys rotate before expiry, and one `403` causes one new key registration
-plus a retry of the same pending sequence. A second rejection stops that delivery lane instead of
-generating keys indefinitely; the raw telemetry and durable-gap workers remain independent.
+Enable raw telemetry ingest and upgrade the receiver first. The agent records the source event IDs,
+digests, rule catalogue and redaction policy when it queues a detection. After raw upload it reads
+the acknowledged batch coordinates from `telemetry-batches/`. Each raw lane keeps its last 128
+batches, up to 256 events per batch. An event's local queue number cannot identify its server batch.
+
+Before sending `batch_v2` and `items_v2`, the agent saves the signed manifest, engagement and queue
+positions. After a restart or lost reply it retries that manifest. A delivery requires HTTP 200,
+the matching engagement and manifest digest, and every signed ID in `confirmed_ids`. Replays count
+previously sealed IDs in `skipped`. Any `pending_ids` keep the batch queued for retry.
+`unresolved_ids`, a rejected signature or a malformed receipt leave the batch in P1 for inspection.
+Check the engagement, enrollment and key status before restarting the agent. Keep the original state
+directory. Changing the engagement or signing an in-flight batch with a different key would change
+its attribution. Keys rotate between batches. Raw telemetry and gap delivery run independently.
+
+Inspect `unresolved-detections/` in the protected state directory for older records without provenance,
+conflicting sources and unavailable raw receipts. A missing receipt waits at least five minutes from
+enqueue and while a source event remains queued or in a pending raw batch. Unrelated traffic does
+not delay this check. Each retained file contains the engagement, reason and
+original redacted queue record. These files never count as delivered. Archive them securely under your
+retention policy. If a write fails or the directory reaches 4,096 entries, P1 keeps the affected records
+until space is available. Restart the agent after freeing space to resume delivery.
 
 ### Rate rules
 
@@ -422,6 +435,9 @@ The default executor is a simulation. Enabling `SYNAPSE_RESPONSE_EXECUTION_ENABL
 signer, agent trust and independent observer configuration selects the governed fleet executor. A
 queued command or an `applied` record alone does not establish a verified host effect; inspect the
 verification result. The `POST /api/v1/redteam/halt` kill switch also cancels pending response actions.
+Its `response_halt` field keeps the stored dispatch fence apart from commands dispatched before the halt
+that still await verification, and `GET /api/v1/blueteam/response/halt` reads both back after a restart.
+The Response operations page shows the same state under **Halt offensive work**.
 
 Verification waits for accepted process lifecycle telemetry and continuous process coverage before
 sealing a target receipt and dispatching the independent observer. It uses the authenticated agent's
@@ -512,12 +528,21 @@ transport loop rather than hot-looping a request the server has rejected.
 ### Where delivered telemetry is stored
 
 Accepted raw events are stored in `telemetry_batch_events`, an ordinary PostgreSQL table keyed by
-`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. It has no time index and no retention:
-`UPDATE` and `TRUNCATE` are rejected, and nothing deletes its rows. Size it with
-`pg_total_relation_size('telemetry_batch_events')`.
+`(tenant_id, agent_id, stream_id, epoch, sequence, event_id)`. `UPDATE` and `TRUNCATE` are rejected.
+
+The control worker expires these rows after `SYNAPSE_TELEMETRY_BATCH_RETENTION` (default `720h`, `0`
+turns retention off, at least `24h` otherwise). Write the value as a Go duration: Go has no day unit, so
+`365d` stops the worker at startup and a year is `8760h`. Retention counts from the server's receipt time
+(`received_at`, added by migration 0290), and rows stored before the upgrade count from the upgrade. A
+row that a detection's provenance cites is never deleted. Each step that deletes commits a
+`telemetry.batch_retention` audit obligation with its counts in the same transaction, and the worker
+delivers it to the audit chain; an obligation whose delivery failed is retried on the next run. Each run
+logs `table_rows` and `table_bytes` for the table; you can also size it with
+`pg_total_relation_size('telemetry_batch_events')`. The
+[ADR](repository/telemetry-store-adr.md#batch-event-retention) lists the step bounds and the locking.
 
 The time-indexed retained store with hot and warm tiers, `telemetry_events`, is not wired into any binary.
-Delivered events are not copied into it, no retention sweep runs, and the `SYNAPSE_TELEMETRY_HOT` and
+Delivered events are not copied into it, its retention sweep does not run, and the `SYNAPSE_TELEMETRY_HOT` and
 `SYNAPSE_TELEMETRY_WARM` settings the ADR proposes do not exist. The retro-hunt endpoint reads the
 append-only `endpoint_timeline` projection instead. The
 [telemetry store ADR](repository/telemetry-store-adr.md#current-state-verified-2026-12-15) records the

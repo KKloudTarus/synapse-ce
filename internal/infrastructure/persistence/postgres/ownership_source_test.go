@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/ownership"
@@ -122,5 +124,37 @@ func TestOwnershipSourceBindingAtomicityAndProducerObligations(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOwnershipImportedSourceReplay(t *testing.T) {
+	f := newOwnershipFixture(t)
+	source := ports.OwnershipSourceRecord{ID: "license-job", EngagementID: "own-a-eng", Repository: "catalog", Reason: "imported_sbom_without_source", CreatedBy: "alice", CreatedAt: f.at}
+	errs := make(chan error, 2)
+	for range cap(errs) {
+		go func() { errs <- f.repo.SaveOwnershipSource(f.ctx, source) }()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent identical delivery: %v", err)
+		}
+	}
+	for _, change := range []func(*ports.OwnershipSourceRecord){
+		func(s *ports.OwnershipSourceRecord) { s.Repository = "other" },
+		func(s *ports.OwnershipSourceRecord) { s.CreatedBy = "bob" },
+		func(s *ports.OwnershipSourceRecord) { s.CreatedAt = s.CreatedAt.Add(time.Second) },
+		func(s *ports.OwnershipSourceRecord) { s.Reason = "unpinned_source" },
+		func(s *ports.OwnershipSourceRecord) { s.BaseRequired = true },
+		func(s *ports.OwnershipSourceRecord) { s.Revision = f.snapshot.Revision },
+		func(s *ports.OwnershipSourceRecord) { s.Snapshots = []ownership.Snapshot{f.snapshot} },
+	} {
+		changed := source
+		change(&changed)
+		if err := f.repo.SaveOwnershipSource(f.ctx, changed); !errors.Is(err, shared.ErrConflict) {
+			t.Errorf("changed ownership source accepted or wrong error: %v", err)
+		}
+	}
+	if err := f.repo.SaveOwnershipSource(f.ctx, source); err != nil {
+		t.Fatalf("original immutable source lost: %v", err)
 	}
 }

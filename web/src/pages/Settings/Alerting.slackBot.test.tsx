@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../lib/api'
 import type { NotificationChannel } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
 import type { Capability } from '../../lib/types'
-import { Alerting } from './Alerting'
+import { openNewChannel, renderAlerting } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -83,7 +83,7 @@ describe('Slack bot notification channel (#1383)', () => {
   })
 
   it('creates a channel from a bot token and a typed conversation ID', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseSlackBot()
     const form = addForm()
     expect(form.queryByLabelText(/webhook URL/i)).not.toBeInTheDocument()
@@ -108,7 +108,7 @@ describe('Slack bot notification channel (#1383)', () => {
   })
 
   it('lists the conversations of the typed token and warns about shared and uninvited ones', async () => {
-    render(<Alerting />)
+    await openNewChannel()
     await chooseSlackBot()
     const form = addForm()
     const load = form.getByRole('button', { name: 'Load channels' })
@@ -137,7 +137,7 @@ describe('Slack bot notification channel (#1383)', () => {
     vi.mocked(api.listSlackConversations)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve }) as never)
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectStale = reject }) as never)
-    render(<Alerting />)
+    await openNewChannel()
     await chooseSlackBot()
     const form = addForm()
     fireEvent.change(form.getByLabelText('Bot token'), { target: { value: TOKEN } })
@@ -159,7 +159,7 @@ describe('Slack bot notification channel (#1383)', () => {
 
   it('shows a Slack error from the picker', async () => {
     vi.mocked(api.listSlackConversations).mockRejectedValue(new ApiError(400, 'Slack bot channel: the bot token was refused (invalid_auth)'))
-    render(<Alerting />)
+    await openNewChannel()
     await chooseSlackBot()
     const form = addForm()
     fireEvent.change(form.getByLabelText('Bot token'), { target: { value: TOKEN } })
@@ -169,7 +169,7 @@ describe('Slack bot notification channel (#1383)', () => {
 
   it('renames without the token and lists conversations with the stored one', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue([channel('s', 'Slack SOC')])
-    render(<Alerting />)
+    renderAlerting()
     const item = within((await screen.findByText('Slack SOC')).closest('li') as HTMLElement)
     expect(item.getByText('Slack app (bot token)')).toBeInTheDocument()
     fireEvent.click(item.getByRole('button', { name: 'Edit channel' }))

@@ -38,7 +38,23 @@ type Service struct {
 	audit    ports.AuditLogger
 	clock    ports.Clock
 	ids      ports.IDGenerator
+	custody  ports.EvidenceLookup // reads the run's receipt and verdict by stable id; nil leaves outcomes unresolved
+	// approvals reads the stored consumption state of a run's approval; nil leaves a run without a
+	// receipt unresolved.
+	approvals ports.DASTApprovalOwnershipReader
 }
+
+// SetCustodyReader wires the evidence lookup GetRunStatus uses to resolve a run whose record does not say
+// how it ended. Without it such a run reads as unresolved, never as failed.
+func (s *Service) SetCustodyReader(r ports.EvidenceLookup) { s.custody = r }
+
+// SetApprovalOwnershipReader wires the approval read GetRunStatus uses to tell a run that never consumed
+// its approval from legacy custody. Without it a run with no receipt reads as unresolved, never as failed.
+func (s *Service) SetApprovalOwnershipReader(r ports.DASTApprovalOwnershipReader) { s.approvals = r }
+
+// statusReadAttempts bounds how often GetRunStatus re-reads a run whose record changes while its
+// custody is read.
+const statusReadAttempts = 3
 
 // NewService validates dependencies. prober may be nil for a submit/read-only (API) service; it is
 // required to execute jobs on the worker.
@@ -89,6 +105,119 @@ func (s *Service) GetRun(ctx context.Context, tenantID, runID shared.ID) (ddast.
 	return s.runs.GetDASTRun(shared.WithTenant(ctx, tenantID), tenantID, runID)
 }
 
+// GetRunStatus reads a run and resolves its outcome from the run's custody evidence, so a caller that
+// lost the submit or worker reply can tell a committed run from a failed or unresolved one. It only
+// reads: it never consumes an approval, seals evidence, enqueues work, or rewrites the run, and repeated
+// reads return the same receipt id.
+//
+// The record, the receipt, the verdict and the approval are separate reads. Custody is written only while
+// the record is running, and the record moves to running before and to a terminal state after those
+// writes. Reading the record again after custody and requiring it unchanged therefore pairs the custody
+// with the record it belongs to: a queued record is never returned beside a receipt that committed after
+// it was read. A record that keeps changing resolves as unresolved.
+func (s *Service) GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (ddast.Run, ddast.Outcome, error) {
+	ctx = shared.WithTenant(ctx, tenantID)
+	var run ddast.Run
+	for attempt := 0; attempt < statusReadAttempts; attempt++ {
+		before, err := s.runs.GetDASTRun(ctx, tenantID, runID)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		custody, err := s.readStatusCustody(ctx, tenantID, before)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		run, err = s.runs.GetDASTRun(ctx, tenantID, runID)
+		if err != nil {
+			return ddast.Run{}, ddast.Outcome{}, err
+		}
+		if sameRunState(before, run) {
+			return run, ddast.ResolveOutcome(run, custody), nil
+		}
+	}
+	return run, ddast.Outcome{State: ddast.OutcomeUnresolved, Reason: ddast.ReasonRecordChanging}, nil
+}
+
+// sameRunState reports whether two reads of a run record describe the same lifecycle point.
+func sameRunState(a, b ddast.Run) bool {
+	if a.Status != b.Status || a.ErrorCode != b.ErrorCode || a.EvidenceID != b.EvidenceID || a.Verdict != b.Verdict {
+		return false
+	}
+	if (a.FinishedAt == nil) != (b.FinishedAt == nil) {
+		return false
+	}
+	return a.FinishedAt == nil || a.FinishedAt.Equal(*b.FinishedAt)
+}
+
+func (s *Service) readReceipt(ctx context.Context, tenantID shared.ID, run ddast.Run, c *ddast.Custody) error {
+	receipt, ok, err := s.custody.LookupSealedByID(ctx, run.EngagementID, ports.DASTConsumptionEvidenceID(run.ID))
+	if err != nil {
+		return fmt.Errorf("read DAST consumption receipt: %w", err)
+	}
+	if ok {
+		var consumed ports.DASTApprovalConsumption
+		if receipt.Kind != ports.DASTConsumptionEvidenceKind || receipt.EngagementID != run.EngagementID ||
+			json.Unmarshal(receipt.Content, &consumed) != nil || consumed.TenantID != tenantID ||
+			consumed.RunID != run.ID || consumed.EngagementID != run.EngagementID || consumed.ActionID != run.ActionID ||
+			consumed.Actor != run.Actor {
+			c.Inconsistent = true
+		} else {
+			c.ReceiptID = receipt.ID
+		}
+	}
+	return nil
+}
+
+// readCustody looks up the run's consumption receipt and sealed verdict by their reserved ids.
+func (s *Service) readCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
+	if s.custody == nil {
+		return ddast.Custody{Unread: true}, nil
+	}
+	var c ddast.Custody
+	if err := s.readReceipt(ctx, tenantID, run, &c); err != nil {
+		return ddast.Custody{}, err
+	}
+	result, ok, err := s.custody.LookupSealedByID(ctx, run.EngagementID, ports.DASTResultEvidenceID(run.ID))
+	if err != nil {
+		return ddast.Custody{}, fmt.Errorf("read DAST verdict: %w", err)
+	}
+	if ok {
+		if result.Kind != ports.DASTResultEvidenceKind || result.EngagementID != run.EngagementID {
+			c.Inconsistent = true
+		} else {
+			c.ResultID = result.ID
+		}
+	}
+	return c, nil
+}
+
+// readStatusCustody consults ownership only when the ledger and record leave consumption uncertain.
+func (s *Service) readStatusCustody(ctx context.Context, tenantID shared.ID, run ddast.Run) (ddast.Custody, error) {
+	c, err := s.readCustody(ctx, tenantID, run)
+	if err != nil || c.Unread || c.Inconsistent || !c.ReceiptID.IsZero() {
+		return c, err
+	}
+	if s.approvals != nil && ddast.ApprovalDecides(run, c) {
+		owner, err := s.approvals.DASTApprovalOwnership(ctx, run.ActionID)
+		if errors.Is(err, shared.ErrNotFound) {
+			// A missing approval row cannot establish that the approval was never consumed.
+			return c, nil
+		}
+		if err != nil {
+			return ddast.Custody{}, fmt.Errorf("read DAST approval ownership: %w", err)
+		}
+		c.Approval = ddast.ApprovalCustody{Read: true, Consumed: owner.Consumed, ConsumedBy: owner.ConsumedBy}
+	}
+	// The receipt can commit between lookups while the run stays running. Confirm its absence
+	// after observing a verdict or ownership that requires it.
+	if !c.ResultID.IsZero() || c.Approval.Consumed && c.Approval.ConsumedBy == run.ID {
+		if err := s.readReceipt(ctx, tenantID, run, &c); err != nil {
+			return ddast.Custody{}, err
+		}
+	}
+	return c, nil
+}
+
 // RunJob is the worker handler. It loads the run and drives it to a terminal state exactly once, then
 // completes the job. The run's own status is the redelivery marker:
 //
@@ -97,8 +226,9 @@ func (s *Service) GetRun(ctx context.Context, tenantID, runID shared.ID) (ddast.
 //     have already consumed the single-use approval and moved the judgment score, so it is NEVER
 //     re-executed (re-running would double-probe, and re-admitting a consumed approval returns forbidden
 //     and would overwrite a real success with a false failure). The run is terminalized "interrupted"
-//     via the FinishRun compare-and-set; the operator re-submits, and the approval, if it was never
-//     consumed, is still valid.
+//     via the FinishRun compare-and-set. "interrupted" records that the worker did not observe the end;
+//     GetRunStatus resolves it from custody as committed (verdict sealed), unresolved (approval consumed,
+//     no verdict), or failed (approval never consumed, so a re-submit can reuse it).
 //   - queued: this delivery owns execution. With no prober (this worker has no live scoped egress) the
 //     run is failed "egress_unavailable" so it is operator-visible instead of orphaned in the queue.
 //     With a prober, the run is marked running (the redelivery marker above) and the probe executes.
@@ -124,7 +254,12 @@ func (s *Service) RunJob(ctx context.Context, payload []byte) error {
 		return nil // already finished on an earlier delivery
 	}
 	if run.Status == ddast.RunRunning {
-		// A started-but-unrecorded prior attempt. Do not re-run; terminalize deterministically.
+		// A started-but-unrecorded prior attempt. Do not re-run; terminalize deterministically. When the
+		// probe had already sealed its verdict, link it so the failed record still reaches the durable
+		// result; GetRunStatus resolves the outcome from that custody. A lookup error only skips the link.
+		if c, cerr := s.readCustody(ctx, tenant, run); cerr == nil && !c.Inconsistent && !c.ResultID.IsZero() {
+			run.EvidenceID = c.ResultID
+		}
 		run.Fail("interrupted", s.clock.Now())
 		won, ferr := s.runs.FinishRun(ctx, tenant, run)
 		if ferr != nil {

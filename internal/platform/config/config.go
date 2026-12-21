@@ -15,6 +15,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/consolelink"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/selfhosted"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const (
@@ -196,6 +197,10 @@ type Config struct {
 	// monorepo, where the unretained part of the tree is scanned by no rule at all. 0 keeps the built-in
 	// default.
 	SASTSourceBudgetBytes int64
+	// SASTMaxFindings and SASTMaxFindingsPerFile are the pattern SAST analyzer's whole-report and per-file
+	// finding caps, each per finding class. 0 keeps the default; ValidateSASTFindingBudget bounds them.
+	SASTMaxFindings        int
+	SASTMaxFindingsPerFile int
 	// ProjectGitComparisonDepth bounds history fetched to resolve an immutable
 	// Code comparison base; comparison degrades gracefully when insufficient.
 	ProjectGitComparisonDepth int
@@ -575,6 +580,10 @@ type Config struct {
 	VulnerabilityResolvedOccurrenceRetention   time.Duration
 	VulnerabilityUnreferencedAdvisoryRetention time.Duration
 	VulnerabilityMaintenanceBatchSize          int
+	// TelemetryBatchRetention is how long an accepted raw batch event stays in telemetry_batch_events
+	// after the server received it. Zero turns retention off. An event that a detection provenance
+	// transition references is never expired.
+	TelemetryBatchRetention time.Duration
 	// SLAEnabled turns on durable risk-based remediation deadlines, versioned tenant policy, and
 	// human lifecycle APIs. Default false until an operator explicitly opts into the new schema/path.
 	SLAEnabled bool
@@ -731,8 +740,9 @@ type Config struct {
 	FleetCorrelationWindow time.Duration
 	// FleetCorrelationAllowedLateness controls how far the event-time watermark trails the newest detection.
 	FleetCorrelationAllowedLateness time.Duration
-	// FleetCorrelationMaxPerIncident caps how many detections one incident reflects individually before a
-	// storm is suppressed to a single note.
+	// FleetCorrelationMaxPerIncident caps how many candidate signals one incident reflects individually:
+	// the initial signal, detection signals and distinct detection-timeline event pairs share one count.
+	// Beyond it, assignments are recorded as suppressed and summarized per affected incident and page.
 	FleetCorrelationMaxPerIncident              int
 	FleetCorrelationPageSize                    int
 	FleetCorrelationMaxActiveSessions           int
@@ -995,6 +1005,8 @@ func Load() Config {
 		ProjectSourceMaxFiles:          getint("SYNAPSE_PROJECT_SOURCE_MAX_FILES", 10_000),
 		ProjectSourceMaxBytes:          getint64("SYNAPSE_PROJECT_SOURCE_MAX_BYTES", 500<<20),
 		SASTSourceBudgetBytes:          getint64("SYNAPSE_SAST_SOURCE_BUDGET_BYTES", 0),
+		SASTMaxFindings:                getint("SYNAPSE_SAST_MAX_FINDINGS", ports.DefaultSASTMaxFindings),
+		SASTMaxFindingsPerFile:         getint("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", ports.DefaultSASTMaxFindingsPerFile),
 		ProjectGitComparisonDepth:      getint("SYNAPSE_PROJECT_GIT_COMPARISON_DEPTH", 256),
 		BlobEndpoint:                   getenv("SYNAPSE_BLOB_ENDPOINT", ""),
 		BlobAccessKey:                  getenv("SYNAPSE_BLOB_ACCESS_KEY", ""),
@@ -1175,6 +1187,7 @@ func Load() Config {
 		VulnerabilityResolvedOccurrenceRetention:    getduration("SYNAPSE_VULNERABILITY_RESOLVED_OCCURRENCE_RETENTION", 90*24*time.Hour),
 		VulnerabilityUnreferencedAdvisoryRetention:  getduration("SYNAPSE_VULNERABILITY_UNREFERENCED_ADVISORY_RETENTION", 30*24*time.Hour),
 		VulnerabilityMaintenanceBatchSize:           getint("SYNAPSE_VULNERABILITY_MAINTENANCE_BATCH_SIZE", 1000),
+		TelemetryBatchRetention:                     getduration("SYNAPSE_TELEMETRY_BATCH_RETENTION", DefaultTelemetryBatchRetention),
 		SLAEnabled:                                  getbool("SYNAPSE_SLA_ENABLED", false),
 		GovulncheckBin:                              getenv("SYNAPSE_GOVULNCHECK_BIN", "govulncheck"),
 		ReachabilityBuilder:                         normalizeEnv(getenv("SYNAPSE_REACHABILITY_BUILDER", "owned")),
@@ -1466,6 +1479,29 @@ func (c Config) LeaderSafetyMargin() time.Duration {
 // and one retry: a leader stops reporting leadership the margin before its last renewal expires, and a
 // failed renewal is retried after a fifth of the renew interval. A single transient failure therefore
 // keeps the group running only while renew, that retry, and the margin are shorter than the term.
+// SASTFindingBudget is the configured finding cap of the pattern SAST analyzer. A zero field keeps its
+// default, as SYNAPSE_SAST_SOURCE_BUDGET_BYTES=0 does, so a Config built without Load still scans.
+func (c Config) SASTFindingBudget() ports.SASTFindingBudget {
+	b := ports.DefaultSASTFindingBudget()
+	if c.SASTMaxFindings != 0 {
+		b.Total = c.SASTMaxFindings
+	}
+	if c.SASTMaxFindingsPerFile != 0 {
+		b.PerFile = c.SASTMaxFindingsPerFile
+	}
+	return b
+}
+
+// ValidateSASTFindingBudget refuses a finding cap outside 1 <= per-file <= whole-report <= the hard bound.
+// The cap also stops the rules once the report is full, so an unbounded value would make every remaining
+// file match every rule; a zero value would report nothing and read as clean.
+func (c Config) ValidateSASTFindingBudget() error {
+	if err := c.SASTFindingBudget().Validate(); err != nil {
+		return fmt.Errorf("SYNAPSE_SAST_MAX_FINDINGS / SYNAPSE_SAST_MAX_FINDINGS_PER_FILE: %w", err)
+	}
+	return nil
+}
+
 func (c Config) ValidateLeaderStopBound() error {
 	if c.LeaderStopBound <= 0 {
 		return fmt.Errorf("SYNAPSE_LEADER_STOP_BOUND must be positive")
@@ -1545,6 +1581,28 @@ func (c Config) ValidateVulnerabilityMaintenance() error {
 	}
 	if c.VulnerabilityMaintenanceBatchSize <= 0 || c.VulnerabilityMaintenanceBatchSize > 1000 {
 		return errors.New("SYNAPSE_VULNERABILITY_MAINTENANCE_BATCH_SIZE must be between 1 and 1000")
+	}
+	return nil
+}
+
+// DefaultTelemetryBatchRetention keeps accepted raw batch events for 30 days after receipt.
+const DefaultTelemetryBatchRetention = 30 * 24 * time.Hour
+
+// MinTelemetryBatchRetention is the shortest accepted retention. An agent ships a detection and the
+// telemetry it cites on separate paths, and a detection can arrive after its events; a shorter window
+// could expire those events before the detection's provenance transition protects them.
+const MinTelemetryBatchRetention = 24 * time.Hour
+
+// ValidateTelemetryBatchRetention rejects a negative retention and one shorter than a day. Zero turns
+// retention off. A value that is not a Go duration is reported by ValidateSettingSyntax, because Load
+// reads this variable through the shared typed reader like every other duration. The error never
+// repeats the configured value.
+func (c Config) ValidateTelemetryBatchRetention() error {
+	if c.TelemetryBatchRetention < 0 {
+		return errors.New("SYNAPSE_TELEMETRY_BATCH_RETENTION must not be negative")
+	}
+	if c.TelemetryBatchRetention > 0 && c.TelemetryBatchRetention < MinTelemetryBatchRetention {
+		return fmt.Errorf("SYNAPSE_TELEMETRY_BATCH_RETENTION must be 0 (off) or at least %s", MinTelemetryBatchRetention)
 	}
 	return nil
 }

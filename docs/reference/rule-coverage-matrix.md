@@ -4,7 +4,7 @@ This matrix is generated from the shipped first-party rule catalog. The drift te
 
 OWASP coverage is required for security-quality rules. An empty OWASP list on a non-security rule means not applicable. Direct CWE mappings follow OWASP Top 10:2021's published mapped-CWE lists where available; CWEs outside those lists use explicit Synapse-reviewed Top 10 classifications and are not presented as OWASP-published CWE crosswalks.
 
-Catalogued rules: **3384**. Security-quality rules with an OWASP mapping: **1232/1232**.
+Catalogued rules: **3398**. Security-quality rules with an OWASP mapping: **1246/1246**.
 
 ## Sonar-equivalent type mapping
 
@@ -48,7 +48,7 @@ Catalogued rules: **3384**. Security-quality rules with an OWASP mapping: **1232
 | Scala | 18 | 1 | 3 | 19 | 41 |
 | Secrets | 0 | 128 | 0 | 0 | 128 |
 | Spring Boot | 0 | 5 | 0 | 0 | 5 |
-| Swift | 39 | 7 | 19 | 55 | 120 |
+| Swift | 39 | 16 | 24 | 55 | 134 |
 | Terraform | 10 | 23 | 25 | 10 | 68 |
 | Text | 0 | 1 | 1 | 6 | 8 |
 | VB.NET | 51 | 15 | 32 | 42 | 140 |

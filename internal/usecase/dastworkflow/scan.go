@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/verdict"
 
@@ -31,8 +32,11 @@ const (
 	ActionAuthenticatedScan = "dast.authenticated_scan"
 	evidenceKindScanProofs  = EvidenceKindScanProofs
 	evidenceKindScanProof   = "dast_scan_proof"
-	scanProposerIdentity    = "system:dast-engine"
-	scanVerifierIdentity    = "system:dast-verifier"
+	// evidenceKindPolicyStatus holds what the sanitized observations can support about response
+	// policy (HSTS, cookie attributes). It carries states and counts only, never header values.
+	evidenceKindPolicyStatus = "dast_policy_status"
+	scanProposerIdentity     = "system:dast-engine"
+	scanVerifierIdentity     = "system:dast-verifier"
 )
 
 type scanSession interface {
@@ -81,7 +85,27 @@ type ScanResult struct {
 	Incomplete bool                 `json:"incomplete"`
 	Reason     string               `json:"reason,omitempty"`
 	Proofs     []ports.DASTProof    `json:"proofs"`
-	Active     *ActiveScanResult    `json:"active,omitempty"`
+	// Claims states, per proof, whether the claim was confirmed or left for review. Proofs keeps
+	// every sealed record; a proof without structural evidence is listed here as unverified or
+	// unknown and is not promoted to a finding.
+	Claims []ScanClaim `json:"claims,omitempty"`
+	// PolicyStatus states, per observed endpoint, whether the stored record supports, contradicts
+	// or cannot support a conclusion about HSTS and cookie attributes. Empty for an incomplete scan.
+	PolicyStatus []dastcheck.PolicyStatus `json:"policy_status,omitempty"`
+	Active       *ActiveScanResult        `json:"active,omitempty"`
+}
+
+// ScanClaim is the reporting eligibility of one passive proof. It carries identifiers and closed
+// tokens only, never response content.
+type ScanClaim struct {
+	CheckID            string                 `json:"check_id"`
+	Endpoint           string                 `json:"endpoint"`
+	ProofHash          string                 `json:"proof_hash"`
+	ProofEvidenceID    string                 `json:"proof_evidence_id"`
+	JudgmentID         string                 `json:"judgment_id"`
+	Support            dastcheck.ClaimSupport `json:"support"`
+	StructuralEvidence string                 `json:"structural_evidence,omitempty"`
+	Confirmed          bool                   `json:"confirmed"`
 }
 
 func (c ScanConfig) canonical(ceilings ScanCeilings) ([]byte, error) {
@@ -277,6 +301,11 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	}
 	if result.Incomplete {
 		out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Incomplete: true, Reason: result.Reason}
+		// The passive phase makes no claim from a partial crawl, but the chain still records that it
+		// ran and stopped, so a report can tell a stopped scan from one that never ran.
+		if err := s.sealPassiveIncomplete(ctx, engagementID, result, admitted.DecidedBy()); err != nil {
+			return ScanResult{}, err
+		}
 		if config.Active != nil {
 			// Active proofs from a budget-limited crawl are still confirmations on approved,
 			// authorized requests. Passive checks keep their rule: no claim from a partial crawl.
@@ -293,6 +322,7 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		return ScanResult{}, err
 	}
 	proofs := make([]ports.DASTProof, 0, len(findings))
+	claims := make([]ScanClaim, 0, len(findings))
 	for _, finding := range findings {
 		proofPayload, err := json.Marshal(finding.Proof)
 		if err != nil {
@@ -324,13 +354,30 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		if err != nil {
 			return ScanResult{}, fmt.Errorf("propose DAST judgment: %w", err)
 		}
-		if _, err := s.verifier.Apply(ctx, engagementID, dastverifier.Result{
-			JudgmentID: proposed.ID, Verifier: scanVerifierIdentity, Score: verdict.EvidenceThreshold,
-			ProofClass: dastverifier.ProofClassRuntimeConfirmed,
-			Rationale:  "closed first-party proof re-evaluated from sealed evidence " + proofEvidence.ID.String(), ExpectedVersion: proposed.Version,
-		}); err != nil {
-			return ScanResult{}, fmt.Errorf("apply DAST verifier judgment: %w", err)
+		support, structure := dastcheck.ClassifyClaim(verifierProof.CheckID, verifierProof.Version, verifierProof.Observation.PredicateTokens)
+		scanClaim := ScanClaim{
+			CheckID: finding.CheckID, Endpoint: finding.Endpoint, ProofHash: finding.Proof.Hash, ProofEvidenceID: proofEvidence.ID.String(),
+			JudgmentID: proposed.ID.String(), Support: support, StructuralEvidence: structure,
 		}
+		// Only a claim whose stored proof carries structural evidence is confirmed. A keyword match
+		// stays a proposal bound to its sealed proof, so it never reads as established exposure and
+		// a verifier can still review it. No verdict is recorded for it: missing evidence is not a
+		// refutation.
+		if support == dastcheck.SupportStructural {
+			rationale := "closed first-party proof re-evaluated from sealed evidence " + proofEvidence.ID.String()
+			if structure != "" {
+				rationale += "; structural_evidence=" + structure
+			}
+			if _, err := s.verifier.Apply(ctx, engagementID, dastverifier.Result{
+				JudgmentID: proposed.ID, Verifier: scanVerifierIdentity, Score: verdict.EvidenceThreshold,
+				ProofClass: dastverifier.ProofClassRuntimeConfirmed,
+				Rationale:  rationale, ExpectedVersion: proposed.Version,
+			}); err != nil {
+				return ScanResult{}, fmt.Errorf("apply DAST verifier judgment: %w", err)
+			}
+			scanClaim.Confirmed = true
+		}
+		claims = append(claims, scanClaim)
 		proofs = append(proofs, finding.Proof)
 	}
 	payload, err := json.Marshal(proofs)
@@ -340,7 +387,17 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy()); err != nil {
 		return ScanResult{}, fmt.Errorf("seal DAST proofs: %w", err)
 	}
-	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs}
+	policy := policyStatus(result.Observations)
+	if len(policy) > 0 {
+		policyPayload, err := json.Marshal(policy)
+		if err != nil {
+			return ScanResult{}, fmt.Errorf("marshal DAST policy status: %w", err)
+		}
+		if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindPolicyStatus, policyPayload, admitted.DecidedBy()); err != nil {
+			return ScanResult{}, fmt.Errorf("seal DAST policy status: %w", err)
+		}
+	}
+	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs, Claims: claims, PolicyStatus: policy}
 	if config.Active != nil {
 		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
 		if err != nil {
@@ -349,4 +406,15 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		out.Active = &activeResult
 	}
 	return out, nil
+}
+
+// policyStatus interprets each sanitized observation and merges the observations of one endpoint
+// (query string dropped), so a revisited page is listed once and a weak response is not hidden behind
+// a supported one.
+func policyStatus(observations []ports.DASTObservation) []dastcheck.PolicyStatus {
+	var out []dastcheck.PolicyStatus
+	for _, o := range observations {
+		out = append(out, dastcheck.InterpretPolicy(o.URL, o.HeadersCaptured, o.Headers))
+	}
+	return dastcheck.SummarizePolicy(out)
 }

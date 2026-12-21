@@ -249,6 +249,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--fail-on critical\|high\|medium\|low\|info` | Exit non-zero if a finding at or above this severity is present. Default is high. |
 | `--require-complete` | After the report is written, exit non-zero unless every required scan engine completed with complete coverage. This is opt-in; it does not change the existing finding-severity gate. |
 | `--image` | Treat the argument as a container image reference, pulled daemonlessly in-process, instead of a local path. |
+| `--platform os/arch[/variant]\|all` | With `--image`, choose the platform of a multi-platform image (an OCI image index or Docker manifest list), such as `linux/arm64` or `linux/arm/v7`. Default is `linux/amd64`. A bare `linux/arm64` also matches an index entry that carries a variant (`linux/arm64/v8`); a requested variant must match exactly. `all` lists the runnable platforms of the index and scans each one in turn, with one report and one `--fail-on` gate per platform; BuildKit attestation manifests (`unknown/unknown`) are not platforms and are skipped. See [Multi-platform images](#multi-platform-images). |
 | `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
@@ -256,7 +257,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
-| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. |
+| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). |
 | `--sarif` | Print a SARIF 2.1.0 report to stdout, ready to upload to GitHub code scanning. Covers every finding kind; SAST, secret and misconfig findings carry a file and line so the platform annotates the exact source line, and a dependency finding points at the manifest that declares it, by a path relative to the scanned directory (a manifest outside it gets no location rather than an absolute path). Every result carries `partialFingerprints["synapseFindingKey/v1"]`, the SHA-256 of the finding's dedup key: the same finding gets the same value in every run and on every runner, so an importer can de-duplicate across runs. Two results that would share a value get none. Findings exempted from the CI gate by verified AI consensus remain present and carry an external suppression with the policy version and reason. `--fail-on` still sets the exit code. |
 | `--sarif-out <file>` | Write the same SARIF report to `<file>` and keep the human report on stdout. Prefer this in a pipeline: `--sarif` owns stdout, so redirecting it to a file leaves the job log with nothing but the exit code. |
 | `--sbom` | Print the generated CycloneDX SBOM to stdout instead of a findings report. |
@@ -286,12 +287,47 @@ Point `SYNAPSE_KEV_URL` at a mirror the pipeline can reach. The outage does not 
 scan with no CVE-identified vulnerability reports nothing either, because there was nothing for the
 catalogue to flag.
 
+### Capped results
+
+Static analysis keeps at most 500 findings per scan. Each file also has a share per finding class: at most
+50 security findings and 50 quality findings, so one large file cannot flood the report. A share refuses a
+match once it already holds 50. A quality share that refuses a match drops it and the rules keep evaluating
+the file; a security share that refuses a match stops the file. A file whose share holds exactly 50 and
+refused nothing has lost nothing and is not counted below. A scan that reaches a cap still finishes, and
+the JSON document says what the cap left out in `result_accounting`:
+
+| Field | Meaning |
+| --- | --- |
+| `inputs_retained` | Source files held for the rules. |
+| `inputs_evaluated` | Retained files the rules ran over. |
+| `inputs_not_evaluated` | Retained files the rules never reached because the 500-finding limit was already full. |
+| `inputs_at_input_limit` | Evaluated files where a per-file class share refused at least one match. A file holding exactly 50 in a class with nothing refused is not counted. |
+| `inputs_stopped_early` | Those of them whose security share refused a match, which stops the file. The others kept being evaluated with their refused quality matches counted in `results_omitted`. |
+| `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full. |
+| `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
+| `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
+| `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. |
+| `complete` | A fully evaluated tree with exactly 500 findings is complete. If a file's share refused a match, the result is incomplete even if only 12 of the 50 retained findings meet the severity floor. Filtering the main findings list leaves `results_retained` unchanged. |
+
+An incomplete result adds one warning with the same counts to the human report and to the `--json`
+stderr summary, and the `sast` engine outcome carries `files_seen` (retained) and `files_parsed`
+(evaluated). `--require-complete` fails such a scan. A complete result that reached the 500-finding limit
+is not a warning: the human report prints the same counts as a `note:` line labelled `complete`, with the
+limit marked `reached` and `0 omitted`, and the `--json` stderr summary prints it as `synapse-cli: note:`.
+It does not fail `--require-complete`. Both lines separate files that stopped early from files whose share
+refused a match and that kept being evaluated, for example `1 refused a match at a per-file class share (0
+stopped early, 1 kept evaluating)` for one file with 57 quality matches: 50 retained, 7 omitted. Ten files
+holding exactly 50 security findings each give the complete 500 case and `0 refused a match at a per-file
+class share`, because no share refused anything.
+
 ### Suppressing findings with `.synapseignore`
 
-Drop known/accepted findings by committing a `.synapseignore` file at the scan root. Every suppression
-**must** carry a `reason` and an `expires` date (`YYYY-MM-DD`), after the expiry the suppression stops
-applying and the finding reappears (with a warning), so suppressions are periodically re-justified instead
-of rotting. Each entry matches by `rule` (a rule key or advisory id), by `path` (a file glob), or both:
+Commit a `.synapseignore` file at the scan root to mark findings as accepted risk. Matching findings
+are exempt from `--fail-on` and may be absent from the main findings list. When the CLI receives
+accepted-risk annotations, it lists them separately in the human report. Each entry **must** include
+a `reason` and an `expires` date (`YYYY-MM-DD`). When an entry expires, the CLI warns that the
+exemption has ended.
+Each entry matches by `rule` (a rule key or advisory id), by `path` (a file glob), or both:
 
 ```yaml
 suppress:
@@ -319,6 +355,62 @@ synapse-cli scan . --mode licenses
 # scan a container image, offline
 synapse-cli scan alpine:3.19 --image --offline
 ```
+
+### Multi-platform images
+
+A registry tag often points at an image index that holds one image per platform. A scan pulls exactly
+one of them: `linux/amd64` unless `--platform` names another. An index that holds a single runnable image
+(an arm64-only tag, say) is scanned without `--platform`; an index with several images and no `linux/amd64`
+entry needs `--platform`. When the tag is an index, the report says so and names the platforms it did
+not scan. The JSON report carries the same facts as a `source_warnings` entry and in
+`image.index_digest` and `image.unscanned_platforms`:
+
+```text
+  image: registry.example/app:1 @ sha256:4c1f... (linux/amd64)
+    index: sha256:9e0a..., not scanned: linux/arm64, linux/arm/v7 (use --platform to pick one, or --platform all)
+```
+
+```bash
+# scan the arm64 image of a multi-platform tag
+synapse-cli scan registry.example/app:1 --image --platform linux/arm64
+
+# scan every platform; the step fails if any platform fails the gate
+synapse-cli scan registry.example/app:1 --image --platform all --fail-on high
+```
+
+Rules that apply to `--platform`:
+
+- It needs `--image`. Without it, or with a value that is not `os/arch`, `os/arch/variant` or `all`, the
+  CLI exits 2 before anything is pulled. A value with leading or trailing spaces (`" all "`) also exits 2;
+  the value is never trimmed.
+- A platform the index does not list stops the scan with exit 3, and the error names the platforms the
+  index does list. A tag that names a single-platform image is scanned as is when `--platform` is not set;
+  with an explicit `--platform` the image's own platform must match, or the scan exits 3. The same check
+  applies to a local `docker save` archive.
+- `all` cannot be combined with `--json`, `--sarif`, `--sarif-out` or `--sbom`, which each produce one
+  document. Run one scan per `--platform` for those outputs.
+- `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
+  by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
+  pulls keep reading the index the run started from, and a pull fails if the registry no longer serves
+  it. Two entries whose platform names render alike (for example, names that differ past the 64-character
+  display limit) are still scanned separately, and so are two entries with different digests on the same
+  platform. A descriptor the index repeats with the same digest is scanned once. A tag that names a single
+  image is pinned to that manifest.
+- Under `all`, each platform's report starts with a `== platform os/arch (sha256:...) ==` header naming the
+  entry's manifest digest. The exit code covers
+  every platform: `3` if any platform could not be scanned (a missing platform outranks a gate result,
+  because part of the image was never analyzed), else `1` if any platform failed the gate, else `0`. A tag
+  that is not an index is scanned once.
+- Without `--platform`, an index resolves as it did before platform selection: the first entry that is
+  `linux/amd64` (with any variant) is pulled, and a nested index in that slot is followed.
+- Otherwise an index entry that is itself an index is not followed. It is listed as not scanned, in the report, in
+  `source_warnings` and in `image.unscanned_platforms`, and under `all` the run exits 3 after scanning the
+  other platforms, with an error that names it as a nested image index not followed.
+- With `--server` and `--engagement`, `all` records each platform's findings as a separate ingest.
+- `all` scans at most 32 platforms. An index that lists more is refused with exit 3, and a list of
+  platforms in a report or error stops after 32 entries with a `+N more` item.
+- Each platform pull keeps the same limits as a single pull: the registry allow-list, the 256-layer cap and
+  the workspace byte cap (`SYNAPSE_MAX_WORKSPACE_BYTES`) apply to every platform's image.
 
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
@@ -395,6 +487,30 @@ selected and whose adapter could not be built, for example because
 `SYNAPSE_JUDGMENTS_ENABLED` is off or its sidecar is missing, reports `unavailable` with
 required coverage, so `--require-complete` rejects the run. An engine nobody selected
 reports `not_selected`.
+
+### Language coverage in pattern SAST
+
+The `sast_language_coverage` array in `--json` has one row per admitted source language.
+Each row counts the files the walk admitted (`files_admitted`), those evaluation reached
+(`files_evaluated`) and those it missed (`files_missing`). Evaluated plus missing equals admitted.
+The optional `files_partial` counts evaluated files that stopped early or hit a line or statement
+limit. A file that dropped a quality match and kept going does not count as partial for that reason.
+
+The row also gives the language-specific and generic rule counts. `available_properties` lists
+the CWE identifiers in the language catalogue. `properties` lists those identifiers only when
+at least one file completed evaluation. They apply to the completed files
+(`files_evaluated` minus `files_partial`). A row with one stopped file and no completed file
+keeps the catalogue and omits `properties`.
+
+| Status | Meaning |
+|---|---|
+| `evaluated` | Evaluation completed for every admitted file. |
+| `partial` | Evaluation started, but at least one file was missing or incomplete. The reason is `source_budget` for source, line or statement limits and `finding_budget` for a finding limit. |
+| `not_evaluated` | Language rules exist, but evaluation reached no admitted file. |
+| `unsupported` | No security rule targets the language (`no_language_rules`). Only generic rules could inspect the `files_unsupported` files. |
+
+Every status other than `evaluated` also prints a source warning naming the language.
+The SAST engine outcome still describes the walk as a whole. These rows do not change `--require-complete`.
 
 ### Paths the scan cannot read
 
@@ -558,9 +674,9 @@ misconfigured invocation:
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
-| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. The analysis completed. |
-| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan` and `sync-advisories` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
-| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. No gate verdict was reached. |
+| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
+| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none` or `--platform arm64`. `scan`, `sync-advisories`, `gate` and `rating` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)), unless an earlier step fails first: `scan --platform all` reads the image's platform list from the registry before it checks settings, so a registry or reference error there exits `3`. Nothing was analyzed. |
+| `3` | A runtime failure: the command could not complete, for example the target could not be read, the image has no image for the requested `--platform`, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when findings outside the change could still flip a whole-tree condition, as with a passed `total_critical <= 0`, and no other condition has already failed; a condition they cannot change, such as `total_critical >= 0`, keeps its verdict. Under `--platform all`, any platform that could not be scanned makes the whole run exit `3`. No complete gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
 finish; retry or investigate". Retrying an exit `2` unchanged will always fail again. Releases before this
@@ -587,8 +703,11 @@ The exit code is the scan's own (see [Exit codes](#exit-codes)).
   misconfiguration. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
   a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
 
-The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft and Grype, and is built
-locally. Its entrypoint is the API server, so name the CLI with `--entrypoint`:
+The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft, Grype, the `synapse-ast`
+helper, Helm and Kustomize, and is built locally. The CLI in it computes AST complexity and renders
+Helm charts and Kustomize overlays without host-mounted helpers (versions and paths in
+[Deployment](deployment.md#analysis-helpers-in-the-full-image)). Its entrypoint is the API server,
+so name the CLI with `--entrypoint`:
 
 ```bash
 docker build -t synapse:full --target full -f deploy/Dockerfile .
@@ -623,6 +742,23 @@ synapse-cli sync-advisories --rocky <dir>
 synapse-cli sync-advisories --secdb <dir>
 ```
 
+A `--csaf` import walks the directory in lexical path order and keeps one current record per advisory
+id. When the input holds several different revisions of an id, each change is delivered; an exact repeat
+of the latest revision is not delivered again. The writer may skip a delivery that conflicts with stored
+data and continue, so the current revision of an id is the last one the writer accepted. When revision A
+was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
+the advisory records delivered, the distinct advisory ids among them, and the records the writer
+persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
+writer skipped the last delivered revision of at least one id, a second line counts those ids.
+
+A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
+bindings it read but could not associate, with the reason and the number of distinct bindings. The
+warning lists up to 256 platform entries and counts up to 1024 bindings per entry. The total reads
+"at least N" if either limit is exceeded. The warning adds a final line about omitted entries
+only if it leaves out platform entries. Red Hat
+release streams (EUS, AUS, TUS, E4S) are keyed to their exact minor release, so a stream whose platform
+does not name one minor release is reported rather than widened to the whole major.
+
 Unsigned local OVAL is not accepted by `sync-advisories` because it cannot safely enter durable
 advisory storage. Configure an authenticated API-managed OVAL source instead, with either a pinned
 OpenPGP key or trusted provider metadata. The only exception is the exact SLES 15 SP6 SUSE HTTPS-origin
@@ -630,6 +766,14 @@ source documented in [Vulnerability intelligence](vulnerability-intelligence.md#
 not a local import, generic unsigned OVAL support, or OpenPGP verification. Local OVAL data remains
 suitable for `ownadvisory` parser and `scabench` benchmark fixtures, which do not import it into durable
 advisory storage.
+
+A record the store cannot merge is skipped, and the run continues. Each skipped record gets one stderr
+line naming the record, the reason (`multiple_cve_identities`, `alias_owned_by_other_canonical`,
+`disconnected_identity`, `invalid_record` or `duplicate_record`), the identities involved and every range
+set it carried, so the ranges that did not reach the store stay recoverable. The summary line ends with
+`status: complete` only when nothing was skipped, and with `status: partial` otherwise. The exit code does
+not change. A record that joins an existing GHSA-only advisory to a CVE is merged into the CVE advisory and
+retires the GHSA one, so the result is the same in any input order.
 
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the
 live and offline sources.
@@ -894,7 +1038,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. |
+| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it is defined over the whole tree, so a scoped run counts it as a lower bound, and a `total_critical` condition whose verdict findings outside the change could still change (a passed `total_critical <= 0`, for example) is open, and the gate exits `3` unless another condition has already failed. |
 | `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. |
 | `--gate <file>` | `<path>/.synapse-gate.yaml` | Gate definition to apply. |
 | `--rules <file>` | `<path>/.synapse-rules.yaml` | Rule enable/disable and severity overrides. |
@@ -902,6 +1046,38 @@ and unknown branches are reported as unavailable rather than as zeroes.
 | `--format text\|markdown` | `text` | Output format. `markdown` prints a ready-to-post PR summary. |
 | `--decorate` | off | Post the gate result back to the pull/merge request on the CI's forge (commit status, check/report, and a PR/MR comment). The forge is the CI provider (`SYNAPSE_CI_PROVIDER`, auto-detected on GitHub/GitLab/Bitbucket); the token is `SYNAPSE_DECORATION_TOKEN`. A decoration error never fails the gate. |
 | `--dry-run` | off | With `--decorate`, print the resolved decoration target and gate verdict without any forge write, and without needing a token. Use it to confirm decoration will land before provisioning a credential. |
+
+When static analysis stops at a safety cap (the whole-report or per-file finding budget, the retained-source
+budget, or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
+in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
+`new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. `total_critical` counts every
+critical finding in the analysed tree and is set even when it is 0. A condition on those metrics is
+therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
+passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
+every grade from the displayed one up to E decides the same way is also decided: with a displayed B,
+`security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`, renders the failed Markdown heading, and counts only decided failures. A gate with no decided failure
+and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders a
+no-verdict Markdown heading (`Quality gate has no verdict`) while still decorating the check provider with a
+failing status, and names the open conditions. The text output and the Markdown summary mark each open
+condition `UNRESOLVED`, whether it currently passes or fails. Conditions on coverage, duplication, coupling,
+reliability, maintainability and secrets keep their normal verdict. Narrow the target, raise
+`SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, or raise `SYNAPSE_SAST_MAX_FINDINGS` and
+`SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (at most 2000) when the finding budget was, so the analysis completes. A
+value outside the range exits `2` before the target is read, and `scan` checks it before it connects to the
+database, so the exit code names the budget even when the target does not exist or the database is down.
+
+With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
+unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
+result as capped only when the change touches it. A clean change in a large repository gets a verdict.
+`total_critical` is defined over the whole codebase, and a scoped run never reads the lines outside the
+change, so its count is a lower bound, exactly as under a cap. Only a condition whose verdict the findings
+outside the change could still change is open. A failed `total_critical <= N` still fails with exit `1`, and
+`total_critical >= 0` passes at any count. A passed `total_critical <= N` is open. When no other condition has
+already failed, the gate has no verdict: it exits `3`, prints that the scope cannot see the rest of the tree,
+and names the condition. When another condition has failed, that failure decides the gate and it exits `1`.
+Run the gate without `--new-code-only` to decide it. When the scoped analysis is also capped, the no-verdict message names
+both actions: complete the analysis for the capped conditions, and run without `--new-code-only` for the open
+whole-tree condition.
 
 A `.synapse-gate.yaml` overrides the built-in gate, and a `.synapse-rules.yaml` enables/disables rules
 or overrides severities. Use `--gate` and `--rules` to point at files outside the scanned tree:
@@ -948,7 +1124,7 @@ synapse-cli rating <path> [--json] [--fail-below GRADE]
 | `metrics` | Per-function cyclomatic and cognitive complexity | `--fail-on-complexity N` exits `1` when any function exceeds `N` |
 | `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` exits `1` when density exceeds `PCT` |
 | `quality` | Maintainability and reliability findings, duplication and complexity bridges, and module coupling maxima | `--fail-on SEV` accepts `critical\|high\|medium\|low\|info` |
-| `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it |
+| `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it. When static analysis stopped at a safety cap, the security grade is printed as `<grade> or worse` (JSON: `security_best_case: true`, `incomplete_reason: static_analysis_capped`); a grade that only passes as a best case exits `3` with no verdict, an E grade is exact, and `--fail-below E` always has a verdict because no grade lies below E |
 
 `--top N` limits how many entries are printed. `quality --sarif` writes a SARIF report, and
 `quality --include-test-smells` adds test-code smells that are otherwise suppressed.

@@ -34,6 +34,9 @@ func NewService(store ports.AITriageReviewStore, engagements ports.EngagementRep
 // RecordScan materializes every ReviewRequired critique after the scan evidence is sealed.
 // UpsertPending is idempotent by finding plus policy/prompt/model identity.
 func (s *Service) RecordScan(ctx context.Context, engagementID, evidenceRef shared.ID, items []finding.Finding, critiques []ports.AICritique) error {
+	if len(critiques) == 0 {
+		return nil
+	}
 	s.decisionMu.Lock()
 	defer s.decisionMu.Unlock()
 	if evidenceRef.IsZero() {

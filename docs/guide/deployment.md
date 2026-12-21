@@ -112,7 +112,9 @@ and are not meant to be built directly.
   fails closed there.
 - **full**: the local-development image `deploy/docker-compose.full.yml` builds. Debian bookworm with
   a JDK 17, Maven, and a Gradle distribution on top of the API and CLI binaries, so
-  `synapse-cli scan --mode full` can resolve JVM dependency trees from source.
+  `synapse-cli scan --mode full` can resolve JVM dependency trees from source. See
+  [Analysis helpers in the `full` image](#analysis-helpers-in-the-full-image) for the AST, Helm and
+  Kustomize helpers it ships.
 
 ```bash
 docker build -t synapse-api:latest --target api -f deploy/Dockerfile .
@@ -153,6 +155,47 @@ Only the first build pays for the toolchain, about a minute of apt plus the Grad
 `services.gradle.org`. If your Docker daemon has restricted egress, that download fails with
 `curl` exit 35 and the layer never caches; `docker build --network=host` runs the build in the
 daemon's network namespace and gets past it.
+
+### Analysis helpers in the `full` image
+
+The `full` image carries the three helpers the code-quality and IaC engines shell out to, so a scan
+inside it needs no host-mounted binaries:
+
+| Helper | Path | Version | Used for |
+|---|---|---|---|
+| `synapse-ast` | `/usr/local/bin/synapse-ast` (`SYNAPSE_AST_BIN`) | built from this repository | complexity and AST-based quality rules for Java, JavaScript and Python |
+| `helm` | `/usr/local/bin/helm` | v4.3.3 | rendering Helm charts before the Kubernetes rules run |
+| `kustomize` | `/usr/local/bin/kustomize` | v5.8.3 | rendering Kustomize overlays before the Kubernetes rules run |
+
+`synapse-ast` is cgo-linked, so the `full` image builds it in its own bookworm stage
+(`ast-build-full`) against the glibc it runs on. The `production` image keeps its separate trixie
+build. Helm and Kustomize come from the `iac-render` stage, which downloads the release archives for
+the stage's own architecture and checks each against its published SHA-256 before unpacking it. A
+mismatch fails the build. `deploy/iac-render-arch.sh` reads that architecture from the stage
+(`dpkg --print-architecture`), which runs on the same target platform as the `full` image, so a
+builder that supplies no `TARGETARCH` still gets binaries for the CPU the image runs on. When
+`TARGETARCH` is set it must match, and any architecture other than amd64 or arm64 fails the build
+because no checksum is pinned for it. `deploy/full_image_test.go` fails when a helper is missing,
+unpinned, unverified or built for a different Debian release, and runs the architecture selection for
+an absent, matching and mismatching `TARGETARCH`.
+
+Which engine uses the helpers depends on how the scan runs:
+
+- **`synapse-cli` inside the image** runs as the `synapse` user and executes the helpers directly,
+  the trusted-local posture it also uses for Maven and Gradle. Run `synapse-cli doctor <path>` in the
+  container to see each helper's resolved path and version before scanning.
+- **The API server in the full Compose stack** runs with `SYNAPSE_SANDBOX_ENABLED=false`. Rendering a
+  chart or overlay executes untrusted templates, so the API leaves Helm and Kustomize rendering off
+  without a sandbox runner, even though the binaries are present. A chart is reported as not
+  rendered with the reason "helm rendering is not enabled for this scan", and an overlay falls back
+  to the raw manifests with "kustomization rendering is not enabled for this scan". Findings for the
+  inputs that were scanned are kept. The API's code-quality engine reports behavioral hotspots (AST
+  complexity and Git history) unavailable with the reason `confined_tool_runner_unavailable`. Python
+  taint analysis is on by default and this stack enables the judgment lifecycle, so the API runs
+  `synapse-ast` unsandboxed here for every scan, and also for JavaScript or Java taint and Python or
+  JavaScript tier-2 reachability when those are enabled. It logs a warning saying so; the helper
+  parses target source and never executes it. Set `SYNAPSE_PYTAINT_ENABLED=false` to keep it off. A host
+  with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
 
 ## Execution modes: one product, three placements
 
@@ -352,30 +395,93 @@ the new package can recover the previous choices. For the first upgrade from an 
 plan downtime and run the following command as root from the new checkout. Supply the verified
 local DEB or RPM file.
 
+Before running it, plan for configuration prompts. Both `/etc/synapse-worker/bootstrap.env` and
+`/etc/synapse-worker/worker.env` are packaged as `config|noreplace` conffiles. On Debian, dpkg can
+prompt for either or both when the local file was edited and the packaged default also changed; in
+the observed transition `bootstrap.env` prompted first. Observed results:
+
+| Local configuration and stdin | Result |
+| --- | --- |
+| Unedited files, stdin at EOF | Configured with the incoming defaults and no prompts. |
+| Both files edited, explicit keep-local answers at both prompts | Configured; both edits remain and the incoming defaults are saved as `.dpkg-dist` files. |
+| Both files edited, stdin at EOF | Exits 1 at the first prompt (`bootstrap.env`); package status is `install ok unpacked`, both edits remain, and the incoming defaults are left as `.dpkg-new` files. |
+
+Run the transition attended from an interactive root shell so each prompt can be answered. For
+automation, use a separately tested, explicit configuration policy that preserves local edits; do
+not rely on closed stdin or EOF, and do not silently overwrite local edits. The script itself has
+no conffile option: a policy that keeps local files unattended (such as Debian's `--force-confold`)
+must be arranged and tested separately. Keep-local leaves the incoming defaults in `.dpkg-dist` for
+merging; accepting the packaged version replaces the local file, so copy any needed local settings
+first.
+
+Then invoke the transition once and record its exit status:
+
 ```sh
 sh packaging/scripts/upgrade-worker-package.sh /path/to/verified/synapse-worker.deb
+upgrade_status=$?
+printf 'upgrade-worker-package exit status: %s\n' "$upgrade_status"
 ```
 
-The command records which units are enabled before invoking the package manager and restores
-lost enablement. Check each unit's running state separately and start the services you need.
-Use the normal package manager for clean installs and later upgrades.
+The command records which units are enabled before invoking the package manager, restores lost
+enablement, and exits with the package manager's status, or 1 when restoring enablement fails. It
+passes no conffile flags to `dpkg` and leaves configuration choices to dpkg and the operator.
+Inspect the printed exit status. If it is nonzero, investigate and resolve the failure before
+starting services, even if the package appears installed (for example, restoring enablement failed
+or the old version is still installed).
 
-The native package is the execution artifact. Its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
-`SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. The file is
-`config|noreplace`: rpm and dpkg keep a `worker.env` the operator edited and replace one that was never edited.
-A host upgraded from a release that shipped `all` therefore either keeps `all` (edited file) or moves to
-`execution` (unedited file). Make the role explicit before the upgrade instead of relying on either:
+On Debian, check the installed package status as well:
 
-- Set the role in `bootstrap.env` (`worker_profile` in the staging Terraform). It overrides `worker.env` on
-  every boot, so the package default and the kept file stop mattering.
-- `all` is the legacy single-tier role for a staging stack that runs no control worker. The staging variable
-  accepts it and nothing else besides `execution`.
-- Set `SYNAPSE_PROJECT_SOURCE_STORE` the same way: `bootstrap.env` (`worker_project_source_store` in the
-  staging Terraform) accepts `object` or the legacy `local`, and the renderer writes it into `runtime.env`.
-  Empty, the default, leaves it to `worker.env`. The worker secret refuses the key.
+```sh
+dpkg-query -W -f='${Status}\n' synapse-worker
+```
+
+For a Debian package, `install ok installed` means the package is unpacked and configured,
+including its configuration file choices. `install ok unpacked` means dpkg unpacked the files but
+did not finish configuring them; the transaction is incomplete and services must not be started.
+Complete Debian configuration under your approved procedure, then repeat the `dpkg-query` check
+until it reports `install ok installed`. The script restores unit enablement even when the package
+manager fails (the outgoing removal hook may already have run), so recovered enablement does not
+prove configuration finished. Use the normal package manager for clean installs and later upgrades.
+The prompt and package-status details above are Debian's; on RPM, check the script exit status and
+inspect `/etc/synapse-worker` before starting services.
+
+Before starting services, review retained settings against the incoming defaults. List
+`/etc/synapse-worker` and diff each retained file against its `.dpkg-dist` (kept local) or
+`.dpkg-new` (unfinished unpack) copy, and against the incoming checkout's
+`packaging/worker-bootstrap.env.example` and `packaging/worker.env.example`. The native package
+is the execution artifact: its `worker.env` ships `SYNAPSE_WORKER_PROFILE=execution` and
+`SYNAPSE_SINGLETON_OWNER=control`, so a new host claims only tool-running kinds. An upgrade from a
+release that shipped `all` can keep `all` (edited file) or move to `execution` (unedited file).
+Make the role explicit before the upgrade instead of relying on either:
+
+- Set `SYNAPSE_WORKER_PROFILE` in `bootstrap.env` (`worker_profile` in the staging Terraform).
+  The runtime renderer writes the role and its matching owner into
+  `/etc/synapse-worker/runtime.env`, which is read after `worker.env` and wins at boot, so the
+  package default and the kept file stop mattering. `all` is the legacy single-tier role for a
+  staging stack that runs no control worker; the staging variable accepts it and nothing else
+  besides `execution`.
+- Set `SYNAPSE_PROJECT_SOURCE_STORE` in `bootstrap.env` too (`worker_project_source_store` in the
+  staging Terraform). The renderer accepts `object` or the legacy `local` and writes it into
+  `runtime.env`; empty leaves it to `worker.env`. The worker secret refuses the role, owner, and
+  source store keys.
+- Review `SYNAPSE_WORKER_PROFILE`, `SYNAPSE_SINGLETON_OWNER`, and `SYNAPSE_PROJECT_SOURCE_STORE`
+  in the retained `worker.env` and in any `bootstrap.env` override. Empty values in
+  `bootstrap.env` leave those settings to `worker.env`.
 - When an upgrade keeps an edited `worker.env`, merge the role lines from the new `worker.env.example` with the
   launch gate lines listed under [worker launch gate](#worker-launch-gate), or leave the role to `bootstrap.env`. Never run a control worker beside `all` workers with different
 owners; [background ownership](background-ownership.md) has the lease rules.
+
+Check enablement and running state independently, since neither implies the other and the script
+restores enablement without starting units:
+
+```sh
+systemctl is-enabled synapse-worker.service synapse-egress-broker.service synapse-asg-lifecycle.service
+systemctl is-active synapse-worker.service synapse-egress-broker.service synapse-asg-lifecycle.service
+```
+
+For a Debian package, start the services you need only after `dpkg-query` reports
+`install ok installed` and the configuration review is complete. On RPM, start them only after the
+script exited 0 and you have inspected the package and `/etc/synapse-worker`.
 
 The chart refuses the render when `singletonOwner=control` has no control worker or a mode other than
 `externalNative` (one release renders one worker, so `inClusterBroker` would lose either the control worker
@@ -899,6 +1005,55 @@ by an interrupted build is dropped and built again on the next run.
 The distinction is intentional: an API with a stale schema stays running but reports `503` from
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`
 have no equivalent HTTP readiness endpoint, so they refuse startup until migrations are ready.
+
+### Raw telemetry retention (0290)
+
+Rehearse the upgrade on a restored copy. If the index build on `telemetry_batch_events`
+could exceed the two-minute deadline shared by all migrations and grants, stage it
+before rollout. Keep retention workers stopped and run only one migration or build
+at a time. Use the migration owner and the Up statements in
+`migrations/0290_telemetry_batch_retention.sql`.
+
+1. Run the `ALTER TABLE` with a bounded lock timeout. It briefly needs an exclusive
+   table lock. Existing events start aging when `received_at` is added. Older writers
+   can keep inserting with the server default.
+2. Run `CREATE INDEX CONCURRENTLY` in autocommit with enough time for the scan and
+   waits for old transactions. Check the index before and after any retry.
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid = to_regclass('telemetry_batch_events_retention_idx');
+```
+
+Require `indisvalid = true` and a definition matching the migration. Stop on a
+conflicting definition because `IF NOT EXISTS` checks only the name. Migration
+`0290` runs outside a transaction, so a timeout can leave a partial upgrade.
+Once the build has stopped, repeat it if the index is missing. For an invalid
+index left by that build, run the migration's `DO` block to drop it under a
+brief exclusive table lock, then rebuild and recheck.
+
+Run or retry `synapse-migrate` normally. It reuses the valid index and installs
+`telemetry_reference_retention_lock` on `detection_provenance_transitions`.
+Verify that `0290` is applied and the trigger is enabled (`pg_trigger.tgenabled = 'O'`),
+then roll out new writers. The trigger coordinates both old and new reference
+writers with expiry through a per-tenant lock. Start retention last, after
+checking the [retention window](fleet-blue-team.md#where-delivered-telemetry-is-stored).
+A long staging period can make existing events eligible immediately.
+
+Before rolling back binaries, stop retention and leave the schema in place.
+Set `SYNAPSE_TELEMETRY_BATCH_RETENTION=0` on any `control` or `all` workers
+that support expiry before restarting them. A rollback cannot restore deleted
+events. Recover them from a [pre-deletion backup](backup-restore-upgrade.md)
+on an isolated target.
+
+### Recon observed counts (0291)
+
+Migration `0291` adds the nullable `recon_runs.observed_count` column. It needs no backfill, and
+older binaries never write it, so roll back binaries with the schema retained. Its Down step drops
+the column, and applying `0291` again cannot restore the dropped values: every run stored before
+the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
+[backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
 
 ## Metrics and access logging
 
