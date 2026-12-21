@@ -156,6 +156,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
   entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
 
+- **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
+  copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
+  `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
+  both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
+  gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each
+  component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
+  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.26.0`, so a graph cached under 0.25.0
+  is regenerated.
+
 - **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
   Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
   findings mapped to controls, which categories they shared, or that partial mapping cannot certify
