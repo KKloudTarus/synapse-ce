@@ -78,10 +78,14 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 	if ierr != nil && ctx.Err() != nil {
 		return report, ierr
 	}
-	// Scan oldest-introduced blobs first so the (rule,path,line) dedup keeps the EARLIEST occurrence of a
-	// secret, and stamp each finding with that blob's introducing commit.
+	// Scan oldest-introduced blobs first so the dedup keeps the EARLIEST occurrence of a secret, and stamp each
+	// finding with that blob's introducing commit.
 	order := orderBlobsByIntroduction(pathByBlob, intro)
-	seen := map[string]bool{} // (rule,path,line) dedup: the same secret across historical blobs collapses to one
+	// Dedup across blobs on (rule,path,line) plus an opaque value identity for attributed blobs: the same
+	// secret across revisions collapses to its earliest sighting, while a DIFFERENT value later written at the
+	// same path:line is its own finding with its own commit. An unattributed blob has no commit to tell its
+	// finding apart downstream, so it keeps the plain (rule,path,line) key and cannot collide with another.
+	seen := map[string]bool{}
 	err = gitCatBlobs(ctx, repoDir, order, pathByBlob, func(sha, path string, data []byte) {
 		if len(report.Findings) >= maxFindings {
 			report.Truncated = true
@@ -91,10 +95,14 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 			return
 		}
 		start := len(report.Findings)
-		if s.scanContent(path, data, seen, &report.Findings, maxFindings, nil) {
+		bi, attributed := intro[sha]
+		var scope *valueScope
+		if attributed {
+			scope = &valueScope{blob: map[string]bool{}}
+		}
+		if s.scanContentScoped(path, data, seen, &report.Findings, maxFindings, nil, scope) {
 			report.Truncated = true
 		}
-		bi, attributed := intro[sha]
 		for i := start; i < len(report.Findings); i++ {
 			report.Findings[i].FromHistory = true // every history hit keys distinctly from a working-tree hit
 			if attributed {
