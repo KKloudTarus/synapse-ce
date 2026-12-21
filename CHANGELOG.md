@@ -107,6 +107,33 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
+- **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
+  memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
+  the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
+  neither. The lookup now holds all ten lists at the pinned OWASP/Top10 revision `3a31f353`, and a CWE in
+  two lists carries both categories. One finding per published CWE now reports 10 categories observed,
+  196 mapped findings and 197 control memberships. New rollups record mapping version `owasp-2021-v2`.
+  Stored rollups keep the version and counts they were created with. The category summary in the CLI
+  report, HTML, DOCX and PDF now also prints the findings mapped and the category memberships, so a
+  finding in two lists is no longer read as two findings. PCI DSS, ISO 27001 and CIS assignments are
+  unchanged, and so is the AppSec Baseline.
+
+- **HTML and DOCX reports no longer download evidence that can never become an exhibit.** A capture now
+  seals the server's sniff of its bytes (`content_type`) next to the blob digest. Exhibit selection skips the
+  body of an artifact whose sealed type is not PNG, JPEG or GIF, and still reads and re-verifies every
+  artifact it could embed. A ledger with 50 screenshots behind 60 text captures now makes 50 object reads
+  instead of 110, with the same images in the same order. Links captured before this change carry no sealed
+  type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
+  an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
@@ -157,6 +184,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
   `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
   explicit non-zero `runAsUser` runs the process as that user.
+
+- **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
+  Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,
+  so a failed condition read `12.50 (<= 3)` while Line coverage read `80.0%`. Both now render with a percent
+  sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
+  just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
+  `79.96%` rather than `80.0%`.
+
+- **Project grades say which required checks ran.** The API and worker Project analysis now runs the
+  structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
+  grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
+  structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
+  engine partial, keeps a gate with a condition on that grade from passing, and makes the Project
+  overview and measures report that grade as unavailable (`rating_not_available`); a check that was not
+  requested is listed without changing coverage or the gate. Without a sandbox runner the
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
+  `code_quality` engine that the scan budget stopped or skipped records every required check
+  `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
+  first analysis after upgrade can report the newly checked structural and bug findings as new issues,
+  which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
