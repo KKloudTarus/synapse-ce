@@ -313,7 +313,7 @@ export const EngagementsPage: FC = () => {
       )}
 
       {/* KPI Stat Cards Row */}
-      <MetricStrip ariaLabel="Engagement summary">
+      <MetricStrip ariaLabel="Engagement summary" className="max-sm:grid-cols-2 max-sm:gap-3 max-sm:pb-3">
         <EngagementStatCard
           label="Total"
           value={data ? totalCount : 0}

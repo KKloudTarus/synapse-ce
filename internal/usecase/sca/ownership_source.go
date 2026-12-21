@@ -152,15 +152,26 @@ func (s *Service) ownershipManifestPaths(root string, index ownershipManifestInd
 	return out
 }
 
-func (s *Service) captureImportedOwnershipSource(ctx context.Context, actor string, eng shared.ID, target string) (*ports.OwnershipSourceRecord, error) {
+func (s *Service) captureImportedOwnershipSource(ctx context.Context, actor string, eng shared.ID, target, mode string, job *ports.ScanJob) (*ports.OwnershipSourceRecord, error) {
 	if s.ownershipSources == nil {
 		return nil, nil
 	}
 	if strings.TrimSpace(target) == "" {
 		target = "imported-sbom"
 	}
-	source := ports.OwnershipSourceRecord{ID: s.ids.NewID(), EngagementID: eng, Repository: target, Reason: "imported_sbom_without_source", CreatedBy: actor, CreatedAt: s.clock.Now().UTC()}
+	source := ports.OwnershipSourceRecord{EngagementID: eng, Repository: target, Reason: "imported_sbom_without_source", CreatedBy: actor}
+	licenseJob := mode == ScanModeLicenses && job.ID != ""
+	if licenseJob {
+		// Every delivery of the same license job binds to its original immutable source.
+		source.ID, source.CreatedAt = shared.ID(job.ID), job.StartedAt.UTC()
+	} else {
+		source.ID, source.CreatedAt = s.ids.NewID(), s.clock.Now().UTC()
+	}
 	if err := s.ownershipSources.SaveOwnershipSource(ctx, source); err != nil {
+		// A duplicate save checks the immutable source. A failed lookup can be replayed under the same job ID.
+		if claim, claimed := ports.QueueClaimFrom(ctx); licenseJob && claimed && claim.Fence > 1 {
+			err = importedLicenseReadError(err)
+		}
 		return nil, err
 	}
 	return &source, nil

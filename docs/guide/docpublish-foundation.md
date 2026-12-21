@@ -1,106 +1,102 @@
 # Documentation publishing foundation
 
-Documentation publishing provides the storage and domain contracts for pages that Synapse
-writes to an external system. The current provider, release-control, scheduling, and UI
-flows build on this foundation.
+For destination setup, report release and scheduled PDF delivery, see
+[Governed document publishing](document-publishing.md). This reference
+describes how a publication remains tied to its source and destination when
+work resumes, a report changes or an operator removes it.
 
-For the current governed Confluence publication and scheduled-PDF operation, see
-[Governed document publishing](document-publishing.md).
-
-It sits beside the [ticketing foundation](ticketing-foundation.md) and shares its pure
-`internal/domain/writeintent` state machine, but it is a separate bounded context with its
-own tables. It does not use `integration_operations`, integration bindings, the CI scheduler
-or a notification delivery. Only the integration framework's connection core is reused: an
-intent names an existing `integrations` row.
+Publishing uses the [shared write lifecycle](ticketing-foundation.md#shared-write-lifecycle)
+and an existing integration connection. It owns its own links, commands,
+receipts and schedules. The CI scheduler, `integration_operations`, Project
+bindings and ordinary notification deliveries do not track a publication.
 
 ## Links and intents
 
-A **link** is the current state of one remote page: its page ID, the remote version Synapse
-last wrote, the page URL, the hash of the content it holds, and a `revision` that counts the
-writes applied to the link.
+A **link** tracks the current remote object for one target. It stores the remote
+identity, URL, version or opaque revision token, content hash and a local
+`revision`. The local revision advances when a write changes the link.
 
-An **intent** is one publish or republish attempt. The state machine ends at `done`, and a
-`done` intent is never claimed again, so a page that is republished gets a new intent each
-time. The link is what persists. Completing an intent writes the link in the same
-transaction (PostgreSQL) or critical section (memory); if the link write is refused the
-intent is left exactly as it was.
+An **intent** records a single release, republish or removal command. Completion
+and the link change commit together in a PostgreSQL transaction or memory
+critical section. If the store refuses the link change, completion also fails.
+Each subsequent operation uses a new intent.
 
 ## What a target is
 
-A target is `(integration, source kind, source reference, scope parent, container)` inside
-one tenant. Source references are local to their engagement or project: two parents can
-publish the same reference into the same container without sharing a link.
+The identity within a tenant consists of the integration, source kind, source
+reference, scope parent and container. Different parents never share a link
+even if their source references and containers match.
 
-| Source kind | Scope | Notes |
-|---|---|---|
-| `engagement_report` | engagement | rendered on demand |
-| `assessment_closure_report` | project | stored per cycle, manifest and renderer version |
-| `project_quality_summary` | project | no stored artifact yet |
+| Source kind | Scope | Source reference |
+| --- | --- | --- |
+| `engagement_report` | Engagement | `engagement:<id>` |
+| `assessment_closure_report` | Project | `assessment-cycle:<id>` for a completed cycle with an active closure manifest |
+| `project_quality_summary` | Project | `project:<id>` |
 
-The source kind fixes the scope; both the domain and a database CHECK refuse a link in the
-wrong one. The source reference is a bounded, opaque string that the publisher fills, because
-the three kinds are not stored alike. The container is the remote place the page lives in,
-for example a Confluence space key. The same artifact published to another container is
-another page and another link. A page's parent inside its container is a creation attribute,
-not part of the identity.
+Domain validation and a database constraint reject a source kind in the wrong
+scope. The source reference stays stable across revisions. The stored artifact
+identifies the actual report content. The container identifies the remote
+location, such as a Confluence space. Publishing to another container creates
+a different target. A page parent within that container is a creation attribute.
 
-Scope parents are tenant-scoped composite foreign keys with `ON DELETE RESTRICT`: an
-engagement or project that has published documents cannot be deleted from under them.
+Scope parents use tenant-scoped composite foreign keys with `ON DELETE RESTRICT`.
+A published document prevents deletion of its Engagement or Project.
 
 ## Actions
 
-An intent is `create` or `update`.
+| Action | Effect on the target |
+| --- | --- |
+| `create` | Create the first remote object. The link starts at revision 1 with the intent ID as its ID. |
+| `update` | Write a new version of the linked object. Its remote ID must stay the same. |
+| `purge` | Permanently remove a managed publication and retire its link. A purged target cannot be recreated. |
+| `snapshot` | Publish a new Notion page, retaining earlier snapshots and moving the current link to the new page. |
+| `trash` | Move the current Notion page to recoverable Trash. A later snapshot can reactivate this link. |
 
-- `create` makes a page that does not exist. Opening one for a target that already has a link
-  is a conflict, because the link means the page exists and a second create would make a
-  duplicate page.
-- `update` writes a new version of the page of an existing link and must name that link.
-
-Unpublishing is a different remote write with its own reconciliation rules. It is not
-modelled here and will add its own action with that work.
+The first Notion publication uses `create`. Only the
+[destination-managed snapshot profile](document-publishing.md#configure-notion-destination-managed-snapshots)
+can use `snapshot` and `trash`. Both require the current local link revision.
 
 ## Completion rules
 
-A completed intent carries the remote page ID, URL and version it produced. Against the link
-currently stored for its target:
+Only `create` can complete without an existing link. Other actions must name the
+correct link. The target and access profile must match. Only `snapshot` may
+replace the page ID. Removal preserves the prior page ID, URL and remote
+version or token, records the removal kind and advances the local revision.
 
-- No link and a `create`: the link is created with the intent's ID, revision 1.
-- No link and an `update`: conflict. The link it wrote to no longer exists.
-- A different page ID: conflict. A page's identity is never replaced. A second create that
-  produced another page stays unfinished for a person to resolve.
-- A newer remote version: the link moves forward, with its content hash and `revision + 1`.
-- An older remote version: the intent is done, the link is untouched. A write that finished
-  after a newer one is history, not the current state.
-- The same version with the same content: a replay, nothing changes.
-- The same version with different content: conflict.
+For numeric versions a newer completion advances the link. An older completion
+remains in intent history without changing the current link. Drive, SharePoint,
+OneDrive and S3 use opaque tokens that are compared for exact equality. An
+identical version or token with identical content is a replay. A different hash
+under that same version or token is a conflict. The S3 token is the current
+body ETag. A byte-for-byte restore can have the same ETag even when its
+VersionID differs.
 
 ## Idempotency and uncertainty
 
-Intents are idempotent by `(tenant, integration, request key)`. A replay with the same
-content returns the original intent, also after its link exists. The same key with a
-different payload digest, content hash, target, action or link is a conflict, not a second
-outbound write. The correlation marker derives from the intent ID.
+The [shared lifecycle](ticketing-foundation.md#shared-write-lifecycle) applies
+even when the original command finishes during a replay lookup. The command
+identity covers the target, action, link, payload digest and content hash.
+Workers checkpoint acknowledged steps with their lease and progress revisions.
+A checkpoint can yield an unfinished command for the next worker pass.
 
-An identical replay also returns the original intent when that command completes between
-the replay's initial request-key lookup and its check for an existing link.
-
-An expired in-flight lease leads to `uncertain`, which is never submitted again without
-remote reconciliation: exactly zero marker matches permit `reconcile_absent` back to
-`pending`, exactly one permits `reconcile_found`, and more than one records
-`multiple_matches` and keeps the intent uncertain. A definite provider rejection becomes
-`failed` and needs a bounded error classification; raw provider errors are never accepted.
+For restricted destinations, recovery verifies the remote marker and the
+specific operation's receipts and revision. A 404 alone cannot prove purge.
+A partial purge stays uncertain until verified. An ambiguous Notion mutation
+requires operator review and has no automatic reconciliation or resume.
+See [Release and unpublish](document-publishing.md#release-and-unpublish)
+for provider-specific checks.
 
 ## Listing
 
-`ListLinks` returns the newest links of one scope and requires a limit of 1 to 100. Consumers
-page through a bound, not through an unbounded read.
+`ListLinks` returns the newest links in one scope with a limit of 1 to 100.
 
 ## Storage and rollout
 
-Run the normal migrate-first deployment workflow to install migration `0241` before using the
-PostgreSQL store. It adds two tables, `document_links` and `document_intents`, with
-`synapse_enable_tenant_rls` and tenant-scoped composite foreign keys, and changes nothing that
-exists. Both tables are tenant scoped; every operation requires an explicit tenant.
+Migration `0241` introduced `document_links` and `document_intents` with
+`synapse_enable_tenant_rls` and tenant-scoped composite foreign keys. Every
+operation requires an explicit tenant. Apply the full
+[migration sequence](deployment.md#migration-rollout) before upgrading the
+API and workers, including later release, schedule and snapshot migrations.
 
 An intent has no foreign key to the link it wrote to, so the intent, which is the evidence of
 a remote write, outlives the link.

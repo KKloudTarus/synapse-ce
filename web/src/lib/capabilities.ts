@@ -4,30 +4,29 @@ import { CONFLICTING_REPORT, INCONSISTENT_REPORT, mergeOperation } from './api/c
 import type { Capability, CapabilityOperation, CapabilityOperationKey } from './types'
 
 /**
- * Deployment capability catalog, read once per page load.
+ * Deployment capability catalog, shared until the operator refreshes it.
  *
  * `GET /api/v1/capabilities` (internal/adapter/httpapi/capability_handler.go) reports which
  * optional subsystems this server switched on. A subsystem that is off answers 404 on its routes,
  * which is indistinguishable from a crash, so navigation to it should say "off, set this switch"
  * rather than offer a link that 404s.
  *
- * `null` means the deployment does not report capabilities: an older server, or a build with the
- * catalog unwired. Every caller treats that as "assume everything is on" and keeps today's
- * behaviour, so a dashboard never hides a working subsystem because a probe failed.
+ * A missing route (`null`) preserves legacy behavior. A failed request (`undefined`) preserves
+ * navigation and history, but cannot establish readiness for actions.
  */
-export type CapabilityIndex = Map<string, Capability> | null
+export type CapabilityIndex = Map<string, Capability> | null | undefined
 
 /**
  * One settled catalog read. `failed` is true when the read did not complete (unreachable, an error
- * status other than 404, or a malformed body); `index` is then null like a legacy answer, so
- * navigation still renders, but actions must not treat it as a confirmed legacy server.
+ * status other than 404, or a malformed body), so actions never treat it as a confirmed legacy server.
  */
 export interface CapabilityRead {
   index: CapabilityIndex
   failed: boolean
 }
 
-let pending: Promise<CapabilityRead> | null = null
+let pending: Promise<CapabilityIndex> | null = null
+const refreshListeners = new Set<() => void>()
 
 const OPERATION_KEYS: readonly CapabilityOperationKey[] = ['history', 'verification', 'execution']
 
@@ -61,43 +60,95 @@ export function indexCapabilities(list: Capability[]): Map<string, Capability> {
   return index
 }
 
-/** The catalog read, once per page load. Nothing it can throw escapes. */
-export function loadCapabilityRead(): Promise<CapabilityRead> {
-  pending ??= (async (): Promise<CapabilityRead> => {
+export function loadCapabilities(): Promise<CapabilityIndex> {
+  pending ??= (async (): Promise<CapabilityIndex> => {
     try {
       const list = await api.listCapabilities()
-      return { index: list === null ? null : indexCapabilities(list), failed: false }
+      return list === null ? null : indexCapabilities(list)
     } catch {
-      return { index: null, failed: true }
+      return undefined
     }
   })()
   return pending
 }
 
-export function loadCapabilities(): Promise<CapabilityIndex> {
-  // Navigation must render whatever this probe does: a failed read and a server that reports no
-  // catalog both mean "assume everything is on" here. Actions gate on `loadCapabilityRead` instead.
-  return loadCapabilityRead().then((read) => read.index)
+/** The shared catalog read, with a failed read told apart from a server that reports no catalog. */
+export function loadCapabilityRead(): Promise<CapabilityRead> {
+  return loadCapabilities().then((index) => ({ index, failed: index === undefined }))
 }
 
-/** Test seam: drops the per-page cache so a suite can serve a different catalog. */
+/** The next read fetches a fresh catalog, shared by concurrent readers. */
 export function resetCapabilityCache(): void {
   pending = null
+  for (const refresh of refreshListeners) refresh()
 }
 
 /**
  * The capability that gates a nav target, or null when the deployment reports it enabled, does not
  * report capabilities at all, or does not know the key. All three mean "render the live link".
+ * A delivery worker can be unavailable while the API still serves notification history and settings.
+ * `unknown` keeps the link: the routes exist, only the work behind them is unconfirmed.
  */
 export function disabledCapability(index: CapabilityIndex, key: string | undefined): Capability | null {
   if (!index || !key) return null
   const capability = index.get(key)
-  if (!capability || capability.enabled) return null
+  if (!capability) return null
+  if (capability.enabled && (key === 'notifications' || capability.readiness?.state !== 'unavailable')) return null
   return capability
 }
 
-/** One sentence naming the switch an operator sets, for a tooltip on a disabled nav item. */
+/**
+ * Whether an action that makes the subsystem do work may be offered. Only a reported `available`
+ * state allows it; `unknown` and `unavailable` do not. A server that predates readiness falls back
+ * to `enabled`, and a deployment that reports no catalog keeps today's "assume on" behaviour.
+ */
+export function capabilityActionable(index: CapabilityIndex, key: string): boolean {
+  if (index === null) return true
+  const capability = index?.get(key)
+  if (!capability || !capability.enabled) return false
+  return capability.readiness === undefined || capability.readiness.state === 'available'
+}
+
+/**
+ * Why an action that makes the subsystem do work is not offered, or null when it may be. Every
+ * screen that offers such an action reads this one decision, so they agree with
+ * `capabilityActionable`, including a catalog that is present but leaves the key out.
+ */
+export function capabilityActionBlocked(index: CapabilityIndex, key: string): string | null {
+  if (index === undefined) return 'The capability catalog is unavailable. Refresh to check readiness.'
+  if (capabilityActionable(index, key)) return null
+  const capability = index?.get(key)
+  if (!capability) return `This server's capability catalog does not list ${key}, so actions that start work are not offered.`
+  return capabilityHint(capability)
+}
+
+/** Missing type information leaves all types available. An explicit empty list disables them all. */
+export function notificationChannelTypes(index: CapabilityIndex): string[] | null {
+  const types = index?.get('notifications.channel_types')
+  return types?.enabled ? types.values : null
+}
+
+export const PROVIDERS_DISABLED_SWITCH = 'SYNAPSE_NOTIFICATION_PROVIDERS_DISABLED'
+
+export function disabledChannelTypeReason(type: string, types: string[] | null): string | null {
+  if (!types || types.includes(type)) return null
+  return `The operator disabled ${type} channels for this deployment (${PROVIDERS_DISABLED_SWITCH}), so this channel delivers nothing until it is turned back on.`
+}
+
+/** Observation age is a snapshot, not a clock that keeps ticking on the page. */
 export function capabilityHint(capability: Capability): string {
+  if (capability.enabled && capability.readiness) {
+    const { state, reason, observedAgeSeconds: age } = capability.readiness
+    const name = capability.key === 'notifications' ? 'Notification delivery' : capability.name
+    const status = state === 'available' ? 'is available'
+      : state === 'unavailable' ? 'is switched on but not available'
+        : 'is switched on, but its readiness is unconfirmed'
+    const observed = age == null ? '' : ` Observed ${age} second${age === 1 ? '' : 's'} before this catalog was read.`
+    return `${name} ${status}.${reason ? ` ${reason}` : ''}${observed}`
+  }
+  if (capability.key === 'docpublish' && !capability.planned && !capability.switch) {
+    return 'This deployment needs durable PostgreSQL persistence before documentation publishing is available.'
+  }
   if (capability.planned || !capability.switch) return `${capability.name} is not available in this build yet.`
   const unmet = capability.requires.length > 0 ? ` It also needs: ${capability.requires.join(', ')}.` : ''
   return `${capability.name} is disabled. Set ${capability.switch}=true on the API and restart it.${unmet}`
@@ -114,15 +165,16 @@ export function capabilityOperation(index: CapabilityIndex, key: string, op: Cap
 /**
  * Whether an action may be offered. Only two answers confirm an older server and keep today's
  * behaviour (offer it and let the route answer): no catalog at all (the route answered 404), or a
- * catalog entry for this capability without an operations field. A catalog that does not list the
- * capability, including an empty one, confirms neither and offers nothing. Once the entry reports
- * operations, an action is offered only when its operation is listed as `available`: an omitted,
- * `unknown`, `unavailable`, conflicting or self-contradictory operation never shows a button whose route may not be
- * registered. This describes registration only; the route still enforces the caller's permission.
+ * catalog entry for this capability without an operations field. A failed read, or a catalog that
+ * does not list the capability, including an empty one, confirms neither and offers nothing. Once
+ * the entry reports operations, an action is offered only when its operation is listed as
+ * `available`: an omitted, `unknown`, `unavailable`, conflicting or self-contradictory operation
+ * never shows a button whose route may not be registered. This describes registration only; the
+ * route still enforces the caller's permission.
  */
 export function operationOffered(index: CapabilityIndex, key: string, op: CapabilityOperationKey): boolean {
   if (index === null) return true
-  const capability = index.get(key)
+  const capability = index?.get(key)
   if (!capability) return false
   if (capability.operations === undefined) return true
   return capabilityOperation(index, key, op)?.state === 'available'
@@ -130,7 +182,7 @@ export function operationOffered(index: CapabilityIndex, key: string, op: Capabi
 
 /**
  * Whether recorded history should be shown. Reading never starts work, so only an explicit
- * `unavailable` hides it; `unknown` and unreported keep the history view.
+ * `unavailable` hides it; `unknown`, unreported and a failed catalog read keep the history view.
  */
 export function historyVisible(index: CapabilityIndex, key: string): boolean {
   return capabilityOperation(index, key, 'history')?.state !== 'unavailable'
@@ -158,8 +210,8 @@ export function operationHint(operation: CapabilityOperation | null, label: stri
 }
 
 /**
- * One catalog read as React state. `loading` stays true until the probe settles, so a caller can
- * tell "not known yet" from a settled `index` of null. `failed` then tells a read that did not
+ * One catalog read as React state. `loading` stays true until the first probe settles, so a caller
+ * can tell "not known yet" from a settled `index` of null. `failed` then tells a read that did not
  * complete from a deployment that reports no catalog.
  */
 export interface CapabilityCatalog {
@@ -171,20 +223,22 @@ export interface CapabilityCatalog {
 export function useCapabilityCatalog(): CapabilityCatalog {
   const [catalog, setCatalog] = useState<CapabilityCatalog>({ loading: true, index: null, failed: false })
   useEffect(() => {
-    let live = true
-    loadCapabilityRead().then((read) => {
-      if (live) setCatalog({ loading: false, index: read.index, failed: read.failed })
-    })
-    return () => {
-      live = false
+    function refresh() {
+      const request = loadCapabilities()
+      request.then((next) => {
+        if (request === pending && refreshListeners.has(refresh)) setCatalog({ loading: false, index: next, failed: next === undefined })
+      })
     }
+    refreshListeners.add(refresh)
+    refresh()
+    return () => { refreshListeners.delete(refresh) }
   }, [])
   return catalog
 }
 
 /**
- * The catalog index alone. While the probe is pending it is null, which callers read as "assume
- * on"; that suits navigation, never an action. Gate actions with `catalogOperationOffered`.
+ * The catalog index alone. While the first probe is pending it is null, which callers read as
+ * "assume on"; that suits navigation, never an action. Gate actions with `catalogOperationOffered`.
  */
 export function useCapabilities(): CapabilityIndex {
   return useCapabilityCatalog().index

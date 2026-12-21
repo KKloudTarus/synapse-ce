@@ -17,6 +17,8 @@ const scanPagerContentVersion = "v2"
 
 const reportGeneratedContentVersion = "v2"
 
+const engagementCreatedContentVersion = "v2"
+
 // Catalog is an immutable built-in template catalog. It returns copies because callers may use a
 // returned field map while rendering and must not be able to mutate the catalog for other sends.
 type Catalog struct {
@@ -85,6 +87,9 @@ func (c *Catalog) add(event notification.EventType, family notification.Template
 }
 
 func assetVersion(event notification.EventType, family notification.TemplateFamily) string {
+	if event == notification.EventEngagementCreated && (family == notification.FamilyChat || family == notification.FamilyEmail) {
+		return engagementCreatedContentVersion
+	}
 	if event == notification.EventScanCompleted && family == notification.FamilyPager {
 		return scanPagerContentVersion
 	}
@@ -185,7 +190,7 @@ func copyFor(event notification.EventType, locale tenancy.Locale) (string, strin
 			}
 			return title, "Mức độ: {{.severity}}\nMức: {{.tier}}\nHết hạn: {{.expires_at}}{{if .lead_time_hours}}\nCòn lại: {{.lead_time_hours}} giờ{{end}}\nThời gian: {{.occurred_at}}{{if .finding_title}}\nPhát hiện: {{.finding_title}}{{end}}"
 		case notification.EventEngagementCreated:
-			return "Đợt đánh giá mới", "Trạng thái: {{.status}}\nĐược phép từ: {{.authorized_from}}\nĐến: {{.authorized_to}}{{if .timezone}}\nMúi giờ: {{.timezone}}{{end}}{{if .engagement_name}}\nĐợt đánh giá: {{.engagement_name}}{{end}}{{if .actor}}\nNgười thực hiện: {{.actor}}{{end}}"
+			return "Đợt đánh giá mới", "Trạng thái: {{.status}}{{if .authorized_from}}\nĐược phép từ: {{.authorized_from}}{{end}}{{if .authorized_to}}\nĐến: {{.authorized_to}}{{end}}{{if .timezone}}\nMúi giờ: {{.timezone}}{{end}}{{if .engagement_name}}\nĐợt đánh giá: {{.engagement_name}}{{end}}{{if .actor}}\nNgười thực hiện: {{.actor}}{{end}}"
 		case notification.EventEngagementStatusChanged:
 			return "Trạng thái đợt đánh giá đã đổi", "{{.from_status}} → {{.to_status}}{{if .status}}\nTrạng thái: {{.status}}{{end}}\nThời gian: {{.occurred_at}}{{if .engagement_name}}\nĐợt đánh giá: {{.engagement_name}}{{end}}{{if .actor}}\nNgười thực hiện: {{.actor}}{{end}}"
 		case notification.EventEngagementWindowStarting, notification.EventEngagementWindowEnding:
@@ -250,7 +255,7 @@ func copyFor(event notification.EventType, locale tenancy.Locale) (string, strin
 		}
 		return title, "Severity: {{.severity}}\nTier: {{.tier}}\nExpires: {{.expires_at}}{{if .lead_time_hours}}\nTime remaining: {{.lead_time_hours}} hours{{end}}\nOccurred: {{.occurred_at}}{{if .finding_title}}\nFinding: {{.finding_title}}{{end}}"
 	case notification.EventEngagementCreated:
-		return "Engagement created", "Status: {{.status}}\nAuthorized from: {{.authorized_from}}\nAuthorized to: {{.authorized_to}}{{if .timezone}}\nTime zone: {{.timezone}}{{end}}{{if .engagement_name}}\nEngagement: {{.engagement_name}}{{end}}{{if .actor}}\nCreated by: {{.actor}}{{end}}"
+		return "Engagement created", "Status: {{.status}}{{if .authorized_from}}\nAuthorized from: {{.authorized_from}}{{end}}{{if .authorized_to}}\nAuthorized to: {{.authorized_to}}{{end}}{{if .timezone}}\nTime zone: {{.timezone}}{{end}}{{if .engagement_name}}\nEngagement: {{.engagement_name}}{{end}}{{if .actor}}\nCreated by: {{.actor}}{{end}}"
 	case notification.EventEngagementStatusChanged:
 		return "Engagement status changed", "{{.from_status}} → {{.to_status}}{{if .status}}\nStatus: {{.status}}{{end}}\nOccurred: {{.occurred_at}}{{if .engagement_name}}\nEngagement: {{.engagement_name}}{{end}}{{if .actor}}\nChanged by: {{.actor}}{{end}}"
 	case notification.EventEngagementWindowStarting, notification.EventEngagementWindowEnding:

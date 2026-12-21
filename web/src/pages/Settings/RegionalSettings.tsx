@@ -4,6 +4,7 @@ import { Button, Card, ErrorState, Field, Input, Select, Spinner } from '../../c
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
 import { api, ApiError } from '../../lib/api'
+import { isAdminRole } from '../../lib/roles'
 import type { TenantLocale, TenantSettings } from '../../lib/api'
 
 const LOCALE_LABELS: Record<TenantLocale, string> = {
@@ -48,16 +49,21 @@ function previewTime(zone: string): string | null {
 }
 
 export function RegionalSettings() {
-  const { data: me } = useFetch(() => api.me(), { deps: [] })
-  const canAdmin = me?.role === 'admin' || me?.role === 'owner'
+  const identity = useFetch(() => api.me())
+  const canAdmin = isAdminRole(identity.data?.role)
   const { data, loading, error, refetch } = useFetch(() => api.getTenantSettings(), { deps: [] })
   const [saved, setSaved] = useState<TenantSettings | null>(null)
   // Lives here, not in the form: a 409 reloads the settings, which remounts the form.
   const [saveError, setSaveError] = useState<string | null>(null)
 
   const current = saved ?? data
-  if (loading && !current) return <Spinner label="Loading language and time zone…" />
-  if (error && !current) return <ErrorState message={error} />
+  if (identity.loading || loading) return <Spinner label="Loading language and time zone…" />
+  if (identity.error || error) return (
+    <div className="max-w-3xl space-y-2">
+      <ErrorState message={identity.error || error || 'Unable to load regional settings.'} />
+      <Button variant="secondary" onClick={identity.error ? identity.refetch : refetch}>Retry</Button>
+    </div>
+  )
   if (!current) return null
 
   return (
@@ -67,7 +73,6 @@ export function RegionalSettings() {
       key={current.revision}
       current={current}
       canAdmin={canAdmin}
-      showReadOnlyNote={!canAdmin && !!me}
       saveError={saveError}
       setSaveError={setSaveError}
       onSaved={setSaved}
@@ -82,7 +87,6 @@ export function RegionalSettings() {
 function RegionalSettingsForm({
   current,
   canAdmin,
-  showReadOnlyNote,
   saveError,
   setSaveError,
   onSaved,
@@ -90,7 +94,6 @@ function RegionalSettingsForm({
 }: {
   current: TenantSettings
   canAdmin: boolean
-  showReadOnlyNote: boolean
   saveError: string | null
   setSaveError: (message: string | null) => void
   onSaved: (next: TenantSettings) => void
@@ -124,7 +127,7 @@ function RegionalSettingsForm({
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         onConflict()
-        setSaveError('Another administrator changed these settings. The latest values are loaded; review them and save again.')
+        setSaveError('Another administrator changed these settings. Review the latest values before saving again.')
       } else {
         setSaveError(e instanceof Error ? e.message : 'Failed to save the settings.')
       }
@@ -134,12 +137,12 @@ function RegionalSettingsForm({
   }
 
   return (
-    <Card title="Language and time zone" titleClassName="flex items-center gap-2">
+    <Card title="Language and time zone" className="max-w-3xl" bodyClass="p-4 sm:p-6">
       <p className="text-sm text-secondary">
-        Notification messages and digests for this tenant use this language, and show dates and times
-        in this time zone. Daylight saving follows the zone automatically.
+        Notifications and digests use the tenant’s default language and display dates in this time zone.
+        Daylight saving changes apply automatically.
       </p>
-      {showReadOnlyNote && (
+      {!canAdmin && (
         <p className="mt-3 text-sm text-tertiary">Only tenant administrators can change these settings.</p>
       )}
       <form className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2" onSubmit={submit}>
@@ -156,12 +159,14 @@ function RegionalSettingsForm({
         <Field label="Time zone" hint="An IANA name, for example Asia/Ho_Chi_Minh or Europe/Berlin." htmlFor="tenant-time-zone">
           <Input
             id="tenant-time-zone"
+            aria-describedby="tenant-time-zone-hint tenant-time-preview tenant-schedule-note"
+            aria-invalid={!preview}
             list="tenant-time-zone-options"
             autoComplete="off"
             spellCheck={false}
             value={timeZone}
             disabled={!canAdmin || saving}
-            onChange={(e) => setTimeZone(e.target.value)}
+            onChange={(e) => { setTimeZone(e.target.value); setSaveError(null) }}
           />
         </Field>
         <datalist id="tenant-time-zone-options">
@@ -169,24 +174,30 @@ function RegionalSettingsForm({
             <option key={zone} value={zone} />
           ))}
         </datalist>
-        <p className="flex items-center gap-2 text-sm text-tertiary md:col-span-2" aria-live="polite">
-          <Globe01 className="size-4 shrink-0" aria-hidden />
-          {preview ? `Current time there: ${preview}` : 'Not a known time zone name.'}
-        </p>
+        <div className="space-y-2 text-sm text-secondary md:col-span-2">
+          <p id="tenant-time-preview" className="flex items-center gap-2" aria-live="polite">
+            <Globe01 className="size-4 shrink-0" aria-hidden />
+            {preview ? <span>Current time there: <span className="inline-block">{preview}</span></span> : 'Not a known time zone name.'}
+          </p>
+          <p id="tenant-schedule-note" className="text-tertiary">
+            Hourly and daily digest windows use UTC. New report schedules start in your browser’s time zone.
+            Saved schedules keep their own time zone when this setting changes.
+          </p>
+        </div>
         {saveError && (
           <div className="md:col-span-2">
             <ErrorState message={saveError} />
           </div>
         )}
-        <div className="flex items-center gap-3 md:col-span-2">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-secondary pt-4 md:col-span-2">
+          {current.updatedAt && (
+            <span className="mr-auto text-xs text-tertiary">
+              Last changed {new Date(current.updatedAt).toLocaleString()} (browser time)
+            </span>
+          )}
           <Button type="submit" loading={saving} disabled={!canAdmin || !dirty}>
             Save
           </Button>
-          {current.updatedAt && (
-            <span className="text-xs text-quaternary">
-              Last changed {new Date(current.updatedAt).toLocaleString()}
-            </span>
-          )}
         </div>
       </form>
     </Card>

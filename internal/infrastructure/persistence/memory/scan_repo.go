@@ -32,7 +32,7 @@ func (r *ScanRepository) AdmitInventory(ctx context.Context, engagementID shared
 		return sbom.InventoryAdmission{}, fmt.Errorf("%w: tenant context is required", shared.ErrValidation)
 	}
 	tenantID = shared.TenantOrDefault(tenantID)
-	return r.inventory.admit(sbom.InventoryAdmission{TenantID: tenantID, EngagementID: engagementID, Scope: scope, AdmittedAt: admittedAt.UTC()})
+	return r.inventory.admit(ctx, sbom.InventoryAdmission{TenantID: tenantID, EngagementID: engagementID, Scope: scope, AdmittedAt: admittedAt.UTC()})
 }
 
 func (r *ScanRepository) SaveScan(ctx context.Context, engagementID shared.ID, doc *sbom.SBOM, vulns []vulnerability.Vulnerability, snap ports.ScanSnapshot) (ports.ScanSaveResult, error) {

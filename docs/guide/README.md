@@ -52,8 +52,11 @@ architectural boundaries that keep execution auditable.
 | [Identity cutover](identity-cutover.md) | Roll out shared identity one tenant at a time |
 | [Identity recovery](identity-recovery.md) | Restore organization identity administration when SSO is unavailable |
 | [Finding ownership and team routing](finding-ownership.md) | Trusted CODEOWNERS mapping, policy rollout, triage, recovery, and scale limits |
-| [Notifications and webhooks](notifications.md) | Tenant routing rules, signed webhooks, Slack, email, retry, and delivery history |
-| [Notification channels](notification-channels.md) | Chat and pager providers, tenant SMTP OAuth, recipient policy and rollout |
+| [Notifications](notifications.md) | Choose a task and check access requirements |
+| [Personal notifications](notification-personal.md) | Verify email, link accounts, and set Inbox and digest preferences |
+| [Channels and routing rules](notification-channels.md) | Configure destinations, recipients, and rules |
+| [Templates and translations](notification-content.md) | Find built-in templates, preview drafts, activate versions, and roll back |
+| [Notification operations](notification-operations.md) | Configure workers, investigate failed delivery and recover quarantined events |
 
 ### Integrations
 
@@ -62,10 +65,12 @@ architectural boundaries that keep execution auditable.
 | [CLI](cli.md) | Scanning, code-quality gates, advisory maintenance, imports, and exit contracts |
 | [Scan engine coverage](scan-coverage.md) | Engine outcomes, coverage semantics, CI gating, compatibility, and rollout |
 | [MCP integration](mcp-integration.md) | Read/propose-only tool access scoped to one engagement |
-| [External CI/CD integrations](integrations.md) | Jenkins onboarding, provider-neutral architecture, polling operations, correlation, and security boundaries |
+| [Connect services](integrations.md) | Choose a provider, check permissions and enable a connection |
+| [CI/CD and inbound webhooks](ci-integrations.md) | Set up polling and [Bitbucket Cloud webhooks](ci-integrations.md#bitbucket-cloud-push-and-pull-request-webhooks) |
 | [SIEM streams](siem-stream.md) | Deliver security events to an external SIEM |
 | [Jira ticketing](jira-ticketing.md) | Connect a Jira destination and track finding tickets |
-| [Governed document publishing](document-publishing.md) | Publish stored reports to Confluence, Drive, SharePoint, OneDrive, or S3, and publish PDF snapshots to Notion manually |
+| [Other ticket providers](ticket-providers.md) | Map findings to GitHub, GitLab, Azure Boards, [Linear](ticket-providers.md#linear), or ServiceNow |
+| [Governed document publishing](document-publishing.md) | Publish to Confluence, Drive, SharePoint, OneDrive or S3. [Notion](document-publishing.md#configure-notion-destination-managed-snapshots) supports manual PDF snapshots only. |
 | [Code quality rule authoring](code-quality-rules.md) | Clean-room rule packs, schemas, references, and golden coverage |
 
 ## Benchmarks and evaluation
@@ -77,11 +82,19 @@ architectural boundaries that keep execution auditable.
 | [Reachability benchmark](reachability-benchmark-runbook.md) | Run the corpus and interpret reachability results |
 | [AI triage evaluation](ai-triage-evaluation.md) | Offline datasets, comparison gates, promotion, rollback, and drift detection |
 
+## Integration evidence
+
+Review the [delivery acceptance ledger](notification-delivery-acceptance.md),
+[event validation](notification-events-e2e.md), [lifecycle records](notification-lifecycle-events.md)
+and [Bitbucket webhook checks](bitbucket-webhook-evidence.md) for the scope and limitations of past runs.
+
 ## Architecture and policy
 
 | Guide | What it covers |
 | --- | --- |
 | [Architecture](architecture.md) | Clean-architecture layers, runtime topology, ports, and binaries |
+| [Ticketing foundation](ticketing-foundation.md) | Ticket intents, reconciliation, and duplicate prevention |
+| [Publishing foundation](docpublish-foundation.md) | Report sources, publishing intents, and scheduled delivery |
 | [Security model](security.md) | The safety invariants and their enforcement boundaries |
 | [Telemetry store ADR](repository/telemetry-store-adr.md) | Why fleet telemetry is isolated behind a dedicated store port |
 | [CSPM helper ADR](repository/cspm-helper-adr.md) | Why cloud SDKs and credentials live in an authorized sandbox helper |

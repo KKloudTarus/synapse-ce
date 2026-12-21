@@ -9,8 +9,10 @@ package capabilities
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // Flags carries the resolved values that gate optional subsystems. Most fields mirror a
@@ -53,6 +55,14 @@ type Flags struct {
 	// DAST carries the conditions the composition root uses to register DAST routes. nil means
 	// they were not reported, and every DAST operation is advertised as unknown.
 	DAST *DASTWiring
+	// Observations records what the composition root saw while wiring a subsystem whose readiness
+	// does not follow from its switch, keyed by capability key. A subsystem with no observation
+	// gets its catalog default: wired in this process, or unknown when it depends on a worker, a
+	// helper or a model provider this server does not observe.
+	Observations map[string]Observation
+	// Clock dates readiness. Nil uses the system clock. The catalog reads it once at construction
+	// (the startup observation time) and again on every List (the observation age).
+	Clock ports.Clock
 }
 
 // Capability describes one optional subsystem to a client. Key is stable API: a dashboard keys its
@@ -66,6 +76,8 @@ type Flags struct {
 // availability comes from composition-root wiring rather than an operator-controlled switch.
 // Operations, when present, splits the subsystem into history, verification and execution, each
 // with its own availability, so a configured subsystem never implies that every action is served.
+// Readiness is the separate, observed answer to "can it do work now": a switched-on capability is
+// not confirmed ready unless this server observed it.
 type Capability struct {
 	Key        string
 	Name       string
@@ -75,11 +87,21 @@ type Capability struct {
 	Values     []string
 	Planned    bool
 	Derived    bool
+	Readiness  Readiness
 	Operations []Operation
 }
 
 // Service serves the immutable capability catalog resolved at startup.
-type Service struct{ catalog []Capability }
+type Service struct {
+	catalog      []Capability
+	observations map[string]Observation
+	startedAt    time.Time
+	clock        ports.Clock
+}
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now() }
 
 // NewService resolves the catalog from the deployment's flags. It rejects a catalog with a
 // duplicate or incomplete entry, so a future edit cannot ship an ambiguous key or a capability that
@@ -89,7 +111,18 @@ func NewService(flags Flags) (*Service, error) {
 	if err := validate(catalog); err != nil {
 		return nil, err
 	}
-	return &Service{catalog: catalog}, nil
+	if err := validateObservations(catalog, flags.Observations); err != nil {
+		return nil, err
+	}
+	clock := flags.Clock
+	if clock == nil {
+		clock = systemClock{}
+	}
+	observations := make(map[string]Observation, len(flags.Observations))
+	for key, observation := range flags.Observations {
+		observations[key] = observation
+	}
+	return &Service{catalog: catalog, observations: observations, startedAt: clock.Now(), clock: clock}, nil
 }
 
 // validate rejects a catalog with a blank field, a duplicate key, or a dependency on a capability
@@ -129,9 +162,11 @@ func validate(catalog []Capability) error {
 	return nil
 }
 
-// List returns the catalog in a stable order. The slice is copied so a caller cannot mutate the
-// startup-resolved answer. It reads no I/O, so it takes no context.
+// List returns the catalog in a stable order, with each capability's readiness projected at the
+// current time. The slice is copied so a caller cannot mutate the startup-resolved answer. It reads
+// no I/O, so it takes no context.
 func (s *Service) List() []Capability {
+	now := s.clock.Now()
 	out := make([]Capability, len(s.catalog))
 	copy(out, s.catalog)
 	for i := range out {
@@ -140,8 +175,29 @@ func (s *Service) List() []Capability {
 		if len(out[i].Operations) > 0 {
 			out[i].Operations = append([]Operation(nil), out[i].Operations...)
 		}
+		var observation *Observation
+		if o, ok := s.observations[out[i].Key]; ok {
+			observation = &o
+		}
+		out[i].Readiness = project(out[i], readinessClassFor(out[i].Key), observation, s.startedAt, now)
 	}
 	return out
+}
+
+// readinessClassFor is the default readiness of an enabled capability the composition root did not
+// observe. Work that runs on synapse-worker, through a sandboxed helper, or against a model provider
+// is unknown, because this server records nothing about those. Everything else is served by routes
+// this process wired after its constructors succeeded, so the running process is the evidence.
+func readinessClassFor(key string) readinessClass {
+	switch key {
+	case "cspm", "sandbox", "dast", "notifications", "ticketing", "docpublish":
+		return runsOnWorker
+	case "agent", "ai_triage":
+		return callsModel
+	case "taint":
+		return callsHelper
+	}
+	return wiredInProcess
 }
 
 func cloneStrings(in []string) []string {
@@ -229,8 +285,7 @@ func build(f Flags) []Capability {
 			Enabled: f.Notifications, Switch: "SYNAPSE_NOTIFICATIONS_ENABLED",
 			Requires: []string{"notifications"}, Values: notificationChannelTypes(f),
 		},
-		// Ticketing is operator-controlled. Documentation publishing is available only when the
-		// durable PostgreSQL wiring below exists, so it has no boolean environment switch.
+		// Ticketing has a switch. Durable route wiring enables document publishing.
 		{Key: "ticketing", Name: "Ticketing", Enabled: f.Ticketing, Switch: "SYNAPSE_TICKETING_ENABLED"},
 		{Key: "docpublish", Name: "Documentation publishing", Enabled: f.DocumentPublishing, Derived: true},
 	}

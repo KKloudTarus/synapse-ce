@@ -1,9 +1,13 @@
 # report.generated evidence (#1410)
 
-`payloads/` holds exactly what each destination receives for one `report.generated` event, in
-English and Vietnamese, produced by the shipped template for the channel's family and the channel's
-own formatter. `go test ./test/notifylive` regenerates them with `-update-captures` and fails when
-they drift, so they stay the bytes the code actually sends.
+The [October 25–26, 2026 delivery record](#native-functional-run) identifies
+the destinations that received a message. The [payloads](payloads/) show what the channel
+formatter produced for one `report.generated` event in English and Vietnamese.
+
+From the repository root, compare the fixtures offline with
+`go test ./test/notifylive -run '^TestReportGeneratedPayloadCaptures$'`.
+Adding `-update-captures` rewrites the fixtures. Review the changes before
+replacing an earlier baseline.
 
 | File | What it is |
 | --- | --- |
@@ -16,10 +20,9 @@ does; a live run stamps the real time.
 
 ## What these are not
 
-They are payloads, not screenshots. They prove what Synapse sends, not how a client draws it. The
-rendered-message captures the issue requires still come from the clients themselves:
-`go test ./test/notifylive -run TestNotificationLiveClients` posts the same message into configured
-workspaces and logs the file name for each capture.
+The payloads cannot establish delivery or rendering. The separate
+`TestNotificationLiveClients` test sends to configured workspaces. It
+requires authorization for each destination and a dedicated test account.
 
 ## Open observation
 
@@ -28,7 +31,8 @@ composes that line in English at `internal/infrastructure/messageformat/email.go
 no locale, so every non-English email carries it. It predates this event and affects all of them;
 fixing it means threading the locale into the formatters.
 
-
 ## Native functional run
 
-See [native delivery acceptance](live-acceptance.md) for real producer/delivery evidence and its remaining limits. The payload fixtures above remain formatter contract evidence.
+The [live acceptance ledger](live-acceptance.md) separates local transport
+checks from native receipt and link inspection. The [receipt manifest](receipts/manifest.json)
+binds the published captures to their file hashes.

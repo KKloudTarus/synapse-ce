@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"net/http"
+	"strings"
 
 	domain "github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	userdom "github.com/KKloudTarus/synapse-ce/internal/domain/user"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationbrand"
 	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 )
 
@@ -46,6 +49,12 @@ func (rt *Router) previewNotificationTemplate(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		rt.writeTemplateError(w, err)
 		return
+	}
+	// The sandboxed preview has no MIME parts and only permits data images.
+	if formatted := preview.Formatted; preview.Channel.Type == domain.ChannelEmail && formatted != nil {
+		if before, after, ok := strings.Cut(formatted.HTMLBody, `src="cid:`+notificationbrand.LogoCID+`"`); ok {
+			formatted.HTMLBody = before + `src="data:image/png;base64,` + base64.StdEncoding.EncodeToString(notificationbrand.LogoPNG()) + `"` + after
+		}
 	}
 	writeJSON(w, http.StatusOK, preview)
 }

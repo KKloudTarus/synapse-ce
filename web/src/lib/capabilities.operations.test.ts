@@ -129,7 +129,7 @@ describe('capability operations', () => {
   ] as const)('a failed read (%s) offers no action and says the catalog could not be read', async (_name, arrange) => {
     arrange()
     const read = await loadCapabilityRead()
-    expect(read).toEqual({ index: null, failed: true })
+    expect(read).toEqual({ index: undefined, failed: true })
     const catalog = { loading: false, ...read }
     expect(catalogOperationOffered(catalog, 'dast', 'execution')).toBe(false)
     expect(catalogOperationOffered(catalog, 'dast', 'verification')).toBe(false)

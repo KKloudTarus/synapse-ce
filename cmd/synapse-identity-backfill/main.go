@@ -106,6 +106,9 @@ func run(args []string, output io.Writer) error {
 		return err
 	}
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return err
+	}
 	log := logging.New(cfg.LogLevel)
 	if cfg.DBDSN == "" {
 		return errors.New("synapse-identity-backfill requires SYNAPSE_DB_DSN")
