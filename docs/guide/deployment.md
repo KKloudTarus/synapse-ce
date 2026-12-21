@@ -702,53 +702,44 @@ still draining.
 
 ## Upgrading with pending imported SBOM license jobs
 
-For a license-only scan of an imported SBOM, the job is admitted with the digest of the document
-that was active when it was queued. Since #1889 (commit 8daa08d7, in no release tag) the queued job
-carries that digest and the worker refuses it when the active import no longer matches. A job queued
-by a build without #1889 carries no digest at all, and the worker refuses it the same way: a payload
-without the digest cannot prove its input, so the job fails with
-`409 Conflict: admitted SBOM is no longer available for this scan`. An upgrade replaces such a build,
-and every imported SBOM license job still queued when the old workers stop is refused by the new one
-when it is redelivered. The refusal is by design: the worker can only process the document it can
-identify. What is missing is an operator record of which document each pending job was meant to use,
-because no supported interface reports the digest a queued job was admitted with.
+A license-only scan of an imported SBOM is admitted with the digest of the document active when it was
+queued. Since #1889 (commit 8daa08d7, in no release tag) the queued job carries that digest; a build
+without #1889 queues none. The worker only processes a document it can identify, so a job whose
+document it cannot confirm fails with the recorded error
+`conflict: admitted SBOM is no longer available for this scan`.
 
-Who is affected: a deployment upgrading from a build without the admission digest while an imported
-SBOM license job is queued. A job already claimed by an old worker either finishes under the old
-build's own checks or is redelivered, and its outcome after the upgrade is recorded under its job ID
-like any other; if the new worker refuses it for the same reason, reconcile it the same way. A job
-that finished before the upgrade needs nothing. The evidence below covers queued work before claim
-only, not in-flight jobs, the standalone worker's recovery timing, or production recovery windows
-measured under load.
+An upgrade replaces such a build. An imported SBOM license job still queued when the old workers stop
+fails this way when the new worker redelivers it. A job already claimed by an old worker either
+finishes under the old build's checks or is redelivered. Its outcome is recorded under its job ID like
+any other; if the new worker refuses it, reconcile it the same way. A job that finished before the
+upgrade needs nothing. No supported interface reports the digest a queued job was admitted with, so
+record the intended document before upgrading. The evidence covers queued work before claim only, not
+in-flight jobs, the standalone worker's recovery timing, or production recovery windows under load.
 
 ### Before the upgrade
 
-Pause new license scans. There is no supported admission switch, so stop the clients and pipelines
-that submit scans; stopping the API stops new submissions too, but workers claim queued jobs from the
-durable queue directly, so stop or drain the workers as well to bound the queued work. Wait for
-running jobs to reach a terminal status. Do not use the engagement's authorization window as a pause:
-`PUT /api/v1/engagements/{id}/authorization-window` only controls whether new scans are admitted at
-all, and it does not preserve queued work.
-
-For each engagement with an active imported SBOM, record before the workers stop:
-
-- the engagement ID;
-- the job ID of every non-terminal license job, from your submission record, verified on
-  `GET /api/v1/sca/scans/{jobId}` (`GET /api/v1/engagements/{id}/scan-status` shows only the latest
-  job);
-- the SHA-256 of the intended document, computed from the artifact file itself with `sha256sum`, not
-  read back from the server.
-
-`GET /api/v1/engagements/{id}/sbom` reports the active import's `sha256`, but an import queued after
-recording can replace the active document, so the artifact digest is the only value you control.
+1. Stop the clients and pipelines that submit scans. There is no supported admission switch. Stopping
+   the API stops new submissions too, but workers claim queued jobs from the durable queue directly.
+2. Leave the workers running and wait for the jobs that are already running to reach a terminal
+   status where you can. A job that is only queued also shows the status `running`: the status covers
+   both queued and claimed jobs, so it cannot tell a queued job from a claimed one.
+3. For each engagement with an active imported SBOM, record every job that is still not terminal:
+   - the engagement ID;
+   - the job ID of every non-terminal license job, from your submission record, verified on
+     `GET /api/v1/sca/scans/{id}` (`GET /api/v1/engagements/{id}/scan-status` shows only the latest
+     job);
+   - the SHA-256 of the intended document, computed from the artifact file itself with `sha256sum`,
+     not read back from the server. A later import replaces the active document, so compute the
+     digest from your artifact.
+4. Stop or drain the workers and run the upgrade.
 
 ### After the upgrade
 
-Reconcile each recorded job ID through `GET /api/v1/sca/scans/{jobId}`:
+Reconcile each recorded job ID through `GET /api/v1/sca/scans/{id}`:
 
-- `running` is not evidence of progress. A queued job stays `running` until a delivery reaches a
-  terminal status; after the upgrade, a job still queued is claimed by the new worker, whose refusal
-  is recorded as `failed` once it processes the payload. Poll until the status is terminal.
+- `running` is not evidence of progress. After the upgrade, a job still queued is claimed by the new
+  worker, whose refusal is recorded as `failed` once it processes the payload. Poll until the status
+  is terminal.
 - `failed` with `admitted SBOM is no longer available for this scan` is the recorded refusal this
   note exists for. The job keeps its ID and its failure; it never resumes.
 - `succeeded` needs no action.
@@ -760,7 +751,7 @@ Three states are easy to confuse and are not interchangeable:
   readable on `GET /api/v1/engagements/{id}/scan-runs`, but a sealed run under a failed job is
   recorded evidence of an interrupted publication, not a completed scan;
 - a **terminal job** is a job whose `status` is `succeeded` or `failed` on
-  `GET /api/v1/sca/scans/{jobId}`. Only a terminal status settles what happened to the request;
+  `GET /api/v1/sca/scans/{id}`. Only a terminal status settles what happened to the request;
 - a **finalized snapshot** is the assessment-lifecycle record a completed scan (or the lifecycle
   shadow coordinator) writes. A snapshot can exist for any sealed run; a resumed delivery can
   project a snapshot after finishing publication, so a snapshot alone does not prove that the
@@ -773,23 +764,25 @@ For each engagement, compare the active import with the intended document:
 1. `GET /api/v1/engagements/{id}/sbom` and read its `sha256`.
 2. Compare with the digest you recorded from the artifact. If the document is unknown or differs,
    stop: re-import the intended document (which becomes the new active import) or resolve which
-   document should be scanned before submitting anything. Submitting against whichever import is
-   newest is how the wrong inventory gets licensed.
+   document should be scanned before submitting anything.
 
 When the digests match, submit a new license-only scan with an empty target through
 `POST /api/v1/sca/scans` (`engagement_id` set, `mode` set to `licenses`); the server uses the active
 import. Keep the old and new job IDs together: the failed job is the record that the original request
-existed, and the new job is the one to wait on. Poll `GET /api/v1/sca/scans/{newJobId}` until the
-status is terminal, then check coverage separately — a successful job is not a complete one; read
-`engine_coverage` on the job before claiming license coverage.
+existed, and the new job is the one to wait on. Poll `GET /api/v1/sca/scans/{id}` (the new job's ID)
+until the status is terminal, then read `engine_coverage` on the job before claiming license
+coverage.
 
-An automatic snapshot written during the new scan does not prove that the original request finished.
-If the assessment lifecycle needs an explicit record, read the default version first with
+With the assessment lifecycle enabled for the tenant (the snapshot and lifecycle read settings in
+[configuration](configuration.md#finding-ownership-and-assessment-lifecycle)) and the engagement in
+an open assessment cycle, an explicit record can be finalized. Read the default version first with
 `GET /api/v1/engagements/{id}/snapshots` (its `default_version`, echoed in the `ETag` header), then
 finalize with `POST /api/v1/engagements/{id}/snapshots/finalize`, a body naming the runs to include
 (`{"selected_runs":[{"run_id":"<run-id>"}]}`), an `Idempotency-Key` header and that version in an
 `If-Match` header, so a finalize nobody expected is refused instead of superseding a snapshot another
-reviewer chose.
+reviewer chose. A scan in a lifecycle-enabled deployment can already add a snapshot on completion, so
+send the version the read returns. Without the lifecycle the engagement has no cycle, and the
+snapshot routes are absent or disabled.
 
 Never: edit queue rows by hand (the scan's evidence is chained to them), forge or "correct" a digest
 to make an old job runnable, or submit a scan against whichever import is newest without checking it
