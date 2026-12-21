@@ -22,7 +22,8 @@ if os.environ.get("FAKE_ENV_OUT"):
     with open(os.environ["FAKE_ENV_OUT"], "a", encoding="utf-8") as sink:
         # Only the variables the runner controls; ambient toolchain settings such as GOPATH vary by host.
         env = {{k: v for k, v in os.environ.items() if k.startswith("SYNAPSE_") or k in {runtime!r}}}
-        sink.write(json.dumps({{"argv": sys.argv[1:], "env": env}}) + "\\n")
+        go_env = {{k: v for k, v in os.environ.items() if k in {gocommand!r} or k in {gotoolchain!r}}}
+        sink.write(json.dumps({{"argv": sys.argv[1:], "env": env, "go_env": go_env}}) + "\\n")
 if os.environ.get("FAKE_KILL_AT"):
     counter = os.environ["FAKE_COUNTER"]
     calls = (int(open(counter).read()) if os.path.exists(counter) else 0) + 1
@@ -50,7 +51,7 @@ class FullScopeCostTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.cli = self.root / "fake-cli"
-        self.cli.write_text(FAKE_CLI.format(python=sys.executable, runtime=cost.GO_RUNTIME_ENV), encoding="utf-8")
+        self.cli.write_text(FAKE_CLI.format(python=sys.executable, runtime=cost.GO_RUNTIME_ENV, gocommand=cost.GO_COMMAND_ENV, gotoolchain=cost.GO_TOOLCHAIN_ENV), encoding="utf-8")
         self.cli.chmod(self.cli.stat().st_mode | stat.S_IXUSR)
         for name in ("original", "panel"):
             pkg = self.root / name / "pkg"
@@ -199,6 +200,69 @@ class FullScopeCostTest(unittest.TestCase):
         for child in seen:
             self.assertEqual(child["env"], {"SYNAPSE_SCAN_CACHE_ENABLED": "false", "GOMAXPROCS": "2"})
         self.assertEqual(sessions[0]["environment"]["go_runtime"], {"GOMAXPROCS": "2"})
+
+    def test_ambient_go_command_settings_never_reach_the_child_and_toolchain_paths_are_recorded(self):
+        env_out = self.root / "env.jsonl"
+        gobin = self.root / "gobin"
+        gobin.mkdir()
+        fake_go = gobin / "go"
+        # Answers `go env -json` with what it was given, so the record shows the pinned environment.
+        fake_go.write_text("#!/bin/sh\nprintf '{\"GOMODCACHE\":\"%s\",\"GOFIPS140\":\"%s\"}' \"$GOMODCACHE\" \"$GOFIPS140\"\n", encoding="utf-8")
+        fake_go.chmod(fake_go.stat().st_mode | stat.S_IXUSR)
+        caller = {
+            "GOFIPS140": "bogus",
+            "GOEXPERIMENT": "bogus",
+            "GO111MODULE": "off",
+            "GOFLAGS": "-mod=vendor",
+            "GOWORK": "/elsewhere/go.work",
+            "GOTOOLCHAIN": "go1.99.0",
+            "GOENV": "/elsewhere/env",
+            "GOROOT": "/opt/go-ambient",
+            "GOPATH": "/home/ambient/go",
+            "GOMODCACHE": "/home/ambient/go/pkg/mod",
+            "PATH": str(gobin) + os.pathsep + os.environ.get("PATH", ""),
+        }
+        settings = {"FAKE_MODE": "ok", "FAKE_ENV_OUT": str(env_out), "GOFLAGS": "-mod=readonly"}
+        with mock.patch.dict(os.environ, caller):
+            sessions, _, summary = self.run_and_summarize(self.manifest(settings=settings))
+        self.assertTrue(summary["complete"], summary["problems"])
+        seen = [json.loads(line) for line in env_out.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(seen), 6)
+        for child in seen:
+            # Ambient go-command settings are stripped; the manifest's own value still applies.
+            self.assertEqual(child["go_env"], {
+                "GOFLAGS": "-mod=readonly",
+                "GOROOT": "/opt/go-ambient",
+                "GOPATH": "/home/ambient/go",
+                "GOMODCACHE": "/home/ambient/go/pkg/mod",
+            })
+        environment = sessions[0]["environment"]
+        self.assertEqual(environment["go_command"], {"GOFLAGS": "-mod=readonly"})
+        toolchain = environment["go_toolchain"]
+        self.assertEqual(toolchain["GOROOT"], "/opt/go-ambient")
+        self.assertEqual(toolchain["GOPATH"], "/home/ambient/go")
+        self.assertEqual(toolchain["GOMODCACHE"], "/home/ambient/go/pkg/mod")
+        self.assertEqual(toolchain["go_executable"], str(fake_go))
+        self.assertEqual(toolchain["go_executable_sha256"], cost.sha256_file(fake_go))
+        self.assertEqual(toolchain["go_env"], {"GOMODCACHE": "/home/ambient/go/pkg/mod", "GOFIPS140": ""})
+
+    def test_the_configured_go_binary_is_the_one_recorded(self):
+        gobin = self.root / "gobin"
+        gobin.mkdir()
+        for name in ("go", "go-pinned"):
+            (gobin / name).write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+            (gobin / name).chmod((gobin / name).stat().st_mode | stat.S_IXUSR)
+        with mock.patch.dict(os.environ, {"PATH": str(gobin)}):
+            record = cost.go_toolchain_record(cost.child_environment({"settings": {"SYNAPSE_GO_BIN": str(gobin / "go-pinned")}}))
+        self.assertEqual(record["go_executable"], str(gobin / "go-pinned"))
+        self.assertTrue(record["go_env"].startswith("unavailable: "), record["go_env"])
+
+    def test_unset_toolchain_paths_and_a_missing_go_are_recorded_as_such(self):
+        clean = {key: value for key, value in os.environ.items() if key not in cost.GO_TOOLCHAIN_ENV}
+        clean["PATH"] = str(self.root / "no-such-dir")
+        with mock.patch.dict(os.environ, clean, clear=True):
+            record = cost.go_toolchain_record(cost.child_environment({"settings": {}}))
+        self.assertEqual(record, {"GOROOT": "unset", "GOPATH": "unset", "GOMODCACHE": "unset", "go_executable": "not found"})
 
     def test_arguments_reach_the_cli_without_a_shell(self):
         env_out = self.root / "env.jsonl"
