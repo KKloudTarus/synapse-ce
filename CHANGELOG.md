@@ -441,6 +441,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
   a record stored before the rows existed gains none.
 
+- **HTML and DOCX summaries say “dependency confidence” (#2176).** The executive summary of the HTML and
+  DOCX reports labelled the scan's dependency completeness “analysis confidence”, while the PDF already
+  labels it “Dependency confidence”, so a reader of the summary could take the stored flag for a verdict
+  on the whole assessment. The sentence now reads “(dependency confidence: confident)” or “(dependency
+  confidence: preliminary)”, still driven by the same stored flag. Counts, coverage, the import warning
+  and the posture line are unchanged, and repeat exports of fixed inputs stay byte-identical.
+
 - **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
   safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
   evidence as a separate write. When the receipt write failed, the approval stayed consumed without a
@@ -693,6 +700,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   known executable root and any root left without a usable kind (a builder that records no kinds, such as
   govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
   unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
+
+- **A read-only Terraform validation of the staging stack works on Linux (#2177).** The staging
+  dependency lockfile recorded package hashes for Windows but none for Linux, so on a Linux host
+  `terraform init -backend=false -input=false -lockfile=readonly` succeeded and the subsequent
+  `validate` and `test` rejected the cached AWS and TLS providers. The lockfile now also carries
+  the `linux_amd64` and `linux_arm64` hashes Terraform derived from the pinned AWS 6.61.0 and
+  TLS 4.3.0 packages after verifying them against HashiCorp's signed checksums, and every
+  previously recorded hash, version and constraint is intact.
 
 - **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
   The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
