@@ -401,6 +401,9 @@ Rules that apply to `--platform`:
   every platform: `3` if any platform could not be scanned (a missing platform outranks a gate result,
   because part of the image was never analyzed), else `1` if any platform failed the gate, else `0`. A tag
   that is not an index is scanned once.
+- An index entry that is itself an index is not followed. It is listed as not scanned, in the report, in
+  `source_warnings` and in `image.unscanned_platforms`, and under `all` the run exits 3 after scanning the
+  other platforms, with an error that names it as a nested image index not followed.
 - With `--server` and `--engagement`, `all` records each platform's findings as a separate ingest.
 - `all` scans at most 32 platforms. An index that lists more is refused with exit 3, and a list of
   platforms in a report or error stops after 32 entries with a `+N more` item.

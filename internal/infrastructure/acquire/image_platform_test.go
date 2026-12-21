@@ -509,6 +509,82 @@ func TestAcquireImageIndexEntryWithoutPlatform(t *testing.T) {
 	}
 }
 
+// An index entry that is itself an index is not followed. A default pull scans the runnable entry and
+// names the nested index as not scanned; the platform listing behind --platform all reports it so the
+// run cannot pass; an index holding only a nested index is refused with the reason.
+func TestImageIndexWithNestedIndex(t *testing.T) {
+	regHost := newTestRegistry(t)
+	amd64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512)
+	arm64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "arm64"}, 512)
+	nested := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{
+		Add: arm64, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+	})
+	nestedDigest, err := nested.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd64Digest, err := amd64.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := func(repo string, adds ...mutate.IndexAddendum) string {
+		ref, err := name.ParseReference(regHost + "/synapse/" + repo + ":1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), adds...)
+		if err := remote.WriteIndex(ref, idx, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+			t.Fatalf("push index: %v", err)
+		}
+		return ref.Name()
+	}
+	nestedAdd := mutate.IndexAddendum{Add: nested, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}}}
+	mixed := push("nested", mutate.IndexAddendum{Add: amd64, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}}}, nestedAdd)
+	onlyNested := push("onlynested", nestedAdd)
+	label := "linux/arm64 (nested image index " + nestedDigest.String() + " not followed)"
+	acq := New()
+	acq.allowInternalHosts = true
+
+	ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: mixed})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer func() { _ = ws.Cleanup() }()
+	if got := pulledDigest(t, ws.Dir); got != amd64Digest {
+		t.Fatalf("pulled %v, want the amd64 image %v", got, amd64Digest)
+	}
+	if ws.Image == nil || !reflect.DeepEqual(ws.Image.UnscannedPlatforms, []string{label}) {
+		t.Fatalf("unscanned platforms = %+v, want [%s]", ws.Image, label)
+	}
+
+	set, err := acq.ImagePlatforms(context.Background(), mixed)
+	if err != nil {
+		t.Fatalf("image platforms: %v", err)
+	}
+	if want := []ImagePlatformEntry{{Platform: "linux/amd64", Digest: amd64Digest.String()}}; !reflect.DeepEqual(set.Entries, want) || !reflect.DeepEqual(set.Nested, []string{label}) {
+		t.Fatalf("platform set = %+v, want entries %v and nested [%s]", set, want, label)
+	}
+	// The pinned pull --platform all makes for the runnable entry names the nested index too.
+	pinned, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: mixed, ImagePin: ports.ImagePin{Digest: set.Digest, Manifest: amd64Digest.String()}})
+	if err != nil {
+		t.Fatalf("pinned acquire: %v", err)
+	}
+	defer func() { _ = pinned.Cleanup() }()
+	if pinned.Image == nil || !reflect.DeepEqual(pinned.Image.UnscannedPlatforms, []string{label}) {
+		t.Fatalf("pinned unscanned platforms = %+v, want [%s]", pinned.Image, label)
+	}
+
+	if _, err := acq.ImagePlatforms(context.Background(), onlyNested); err == nil || !strings.Contains(err.Error(), "no runnable platform; "+label) {
+		t.Fatalf("image platforms of an index holding only a nested index: err = %v", err)
+	}
+	if ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: onlyNested}); err == nil {
+		_ = ws.Cleanup()
+		t.Fatal("acquire of an index holding only a nested index succeeded")
+	} else if !strings.Contains(err.Error(), label) {
+		t.Fatalf("acquire err = %v, want it to name %s", err, label)
+	}
+}
+
 func TestImagePlatforms(t *testing.T) {
 	regHost := newTestRegistry(t)
 	fx := pushMultiArchIndex(t, regHost, 1024)

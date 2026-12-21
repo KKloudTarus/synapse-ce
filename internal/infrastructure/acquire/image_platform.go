@@ -107,6 +107,44 @@ func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 	return out
 }
 
+// nestedIndexLabels names the index entries that are themselves image indexes, in index order, once
+// per digest. The pull does not follow them, so they are reported as not scanned instead of being
+// dropped: a run must not read as full coverage while the images under a nested index were never
+// pulled. Past maxListedPlatforms the remainder is summarized as one "+N more" item.
+func nestedIndexLabels(manifests []v1.Descriptor) []string {
+	var out []string
+	seen := make(map[v1.Hash]bool)
+	extra := 0
+	for _, d := range manifests {
+		if !d.MediaType.IsIndex() || d.Annotations["vnd.docker.reference.type"] == attestationReferenceType || seen[d.Digest] {
+			continue
+		}
+		seen[d.Digest] = true
+		if len(out) == maxListedPlatforms {
+			extra++
+			continue
+		}
+		label := "nested image index " + d.Digest.String() + " not followed"
+		if d.Platform != nil {
+			label = platformString(*d.Platform) + " (" + label + ")"
+		}
+		out = append(out, label)
+	}
+	if extra > 0 {
+		out = append(out, fmt.Sprintf("+%d more", extra))
+	}
+	return out
+}
+
+// noRunnablePlatformError refuses an index without a runnable image entry, naming any nested index
+// it holds so the refusal says why.
+func noRunnablePlatformError(manifests []v1.Descriptor) error {
+	if nested := nestedIndexLabels(manifests); len(nested) > 0 {
+		return fmt.Errorf("%w: image index lists no runnable platform; %s", shared.ErrValidation, strings.Join(nested, ", "))
+	}
+	return fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+}
+
 // isImageManifest reports whether a media type is a single-platform image manifest. An empty media
 // type is accepted because some registries omit it on index entries.
 func isImageManifest(mt types.MediaType) bool {
@@ -176,11 +214,14 @@ type ImagePlatformEntry struct {
 
 // ImagePlatformSet is one resolution of an image reference. Digest is what the reference named at
 // that moment: an image index when IsIndex, otherwise a single-platform manifest. Entries lists the
-// index's runnable entries in index order. The zero set means a local archive.
+// index's runnable entries in index order. Nested names the entries that are themselves indexes; they
+// are not followed, so a run that lists any did not cover the whole image. The zero set means a local
+// archive.
 type ImagePlatformSet struct {
 	Digest  string
 	IsIndex bool
 	Entries []ImagePlatformEntry
+	Nested  []string
 }
 
 // platformEntries maps runnable index entries to their digest identity and display form.

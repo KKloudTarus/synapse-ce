@@ -121,6 +121,20 @@ func TestScanAllPlatforms(t *testing.T) {
 			wantDigest:  indexDigest,
 		},
 		{
+			// A nested index is not followed: the runnable entries are scanned, but the run cannot pass.
+			name: "a nested index fails the run after the runnable entries are scanned",
+			list: func(context.Context, string) (acquire.ImagePlatformSet, error) {
+				return acquire.ImagePlatformSet{Digest: indexDigest, IsIndex: true,
+					Entries: []acquire.ImagePlatformEntry{{Platform: "linux/amd64", Digest: "sha256:linux/amd64"}},
+					Nested:  []string{"linux/arm64 (nested image index sha256:nested not followed)"},
+				}, nil
+			},
+			wantScanned: []string{"sha256:linux/amd64"},
+			wantDigest:  indexDigest,
+			wantCode:    exitRuntime,
+			wantMsg:     []string{"1 of 2 platform(s) could not be scanned", "linux/arm64 (nested image index sha256:nested not followed)"},
+		},
+		{
 			name: "single image scans once, pinned to its manifest",
 			list: func(context.Context, string) (acquire.ImagePlatformSet, error) {
 				return acquire.ImagePlatformSet{Digest: "sha256:single"}, nil

@@ -954,7 +954,7 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 		if err != nil {
 			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 		}
-		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: append(platformStrings(runnable, chosen.Digest), nestedIndexLabels(manifest.Manifests)...)}, nil
 	}
 	chosen, ok := selectPlatform(runnable, want)
 	if !ok && !explicit && len(runnable) == 1 {
@@ -965,7 +965,7 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	if !ok {
 		available := platformStrings(runnable, v1.Hash{})
 		if len(available) == 0 {
-			return resolvedImage{}, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+			return resolvedImage{}, noRunnablePlatformError(manifest.Manifests)
 		}
 		return resolvedImage{}, fmt.Errorf("%w: image index has no %s image; it lists %s", shared.ErrValidation, platformString(want), strings.Join(available, ", "))
 	}
@@ -973,7 +973,7 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	if err != nil {
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
-	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: platformStrings(runnable, chosen.Digest)}, nil
+	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: append(platformStrings(runnable, chosen.Digest), nestedIndexLabels(manifest.Manifests)...)}, nil
 }
 
 // ImagePlatforms resolves a registry image reference once, through the same validation and
@@ -1012,12 +1012,13 @@ func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (ImagePlatfor
 	runnable := runnableManifests(manifest.Manifests)
 	switch {
 	case len(runnable) == 0:
-		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)
+		return ImagePlatformSet{}, noRunnablePlatformError(manifest.Manifests)
 	case len(runnable) > maxListedPlatforms:
 		// One scan per platform; an index this wide is not a real multi-arch image.
 		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists %d runnable platforms, more than the %d one run scans", shared.ErrValidation, len(runnable), maxListedPlatforms)
 	}
 	set.Entries = platformEntries(runnable)
+	set.Nested = nestedIndexLabels(manifest.Manifests)
 	return set, nil
 }
 

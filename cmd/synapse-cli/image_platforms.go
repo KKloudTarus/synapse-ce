@@ -64,6 +64,10 @@ func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string,
 		names = append(names, e.Platform)
 	}
 	_, _ = fmt.Fprintf(stderr, "synapse-cli: scanning %d platform(s) of index %s: %s\n", len(set.Entries), set.Digest, strings.Join(names, ", "))
+	if len(set.Nested) > 0 {
+		_, _ = fmt.Fprintf(stderr, "synapse-cli: not scanning %d nested image index entr(ies): %s\n", len(set.Nested), strings.Join(set.Nested, ", "))
+	}
+	total := len(set.Entries) + len(set.Nested)
 	var runtimeFailures, gateFailures []string
 	var firstRuntime error
 	for _, e := range set.Entries {
@@ -82,9 +86,11 @@ func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string,
 			firstRuntime = err
 		}
 	}
+	// A nested index is not followed, so the images under it were never analyzed: a runtime failure.
+	runtimeFailures = append(runtimeFailures, set.Nested...)
 	switch {
 	case len(runtimeFailures) > 0:
-		msg := fmt.Sprintf("%d of %d platform(s) could not be scanned: %s", len(runtimeFailures), len(set.Entries), strings.Join(runtimeFailures, "; "))
+		msg := fmt.Sprintf("%d of %d platform(s) could not be scanned: %s", len(runtimeFailures), total, strings.Join(runtimeFailures, "; "))
 		if len(gateFailures) > 0 {
 			msg += fmt.Sprintf("; %d platform(s) failed the gate: %s", len(gateFailures), strings.Join(gateFailures, "; "))
 		}
@@ -95,7 +101,7 @@ func scanAllPlatforms(ctx context.Context, stdout, stderr io.Writer, ref string,
 		}
 		return errors.New(msg)
 	case len(gateFailures) > 0:
-		return gateFailed("%d of %d platform(s) failed the gate: %s", len(gateFailures), len(set.Entries), strings.Join(gateFailures, "; "))
+		return gateFailed("%d of %d platform(s) failed the gate: %s", len(gateFailures), total, strings.Join(gateFailures, "; "))
 	}
 	return nil
 }
