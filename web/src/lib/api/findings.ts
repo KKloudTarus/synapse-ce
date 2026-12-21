@@ -63,6 +63,7 @@ export function mapFinding(r: any): Finding {
   const sources = Array.isArray(r.Sources)
     ? r.Sources.filter((source: unknown): source is string => typeof source === 'string')
     : []
+  const source = r.SourceLocation
 
   return {
     id: r.ID,
@@ -102,6 +103,9 @@ export function mapFinding(r: any): Finding {
     fixedVersion: r.FixedVersion ?? '',
     detectionState: r.DetectionState ?? '',
     evaluatedAt: r.EvaluatedAt ?? null,
+    sourceLocation: typeof source?.file === 'string' && source.file !== '' && Number.isSafeInteger(source.start_line) && source.start_line > 0
+      ? { file: source.file, startLine: source.start_line, origin: typeof source.origin === 'string' ? source.origin : undefined }
+      : undefined,
   }
 }
 
