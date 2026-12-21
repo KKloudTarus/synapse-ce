@@ -173,6 +173,36 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
 		},
 		{
+			name: "class template member whose return type is qualified keeps its own qualifier",
+			body: "namespace ns { struct Result { using T = x::One; }; }\nusing T = y::Two;\ntemplate<class X> struct S { ns::Result go(); };\ntemplate<class X> ns::Result S<X>::go(){ T t; t.run(); return {}; }",
+			want: []string{"y::Two::run"}, forbid: []string{"x::One::run"},
+		},
+		{
+			name: "class template member returning a qualified pointer keeps its own qualifier",
+			body: "namespace ns { struct Result { using T = x::One; }; }\nusing T = y::Two;\ntemplate<class X> struct S { ns::Result* go(); };\ntemplate<class X> ns::Result* S<X>::go(){ T t; t.run(); return nullptr; }",
+			want: []string{"y::Two::run"}, forbid: []string{"x::One::run"},
+		},
+		{
+			name: "class template member returning a template type keeps its own qualifier",
+			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; std::vector<X> go(); };\ntemplate<class X> std::vector<X> S<X>::go(){ T t; t.run(); return {}; }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "class template member sees its class alias",
+			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<class X> void S<X>::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "specialization qualifier with one nested template level sees its class alias",
+			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<> void S<std::vector<int>>::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name:   "specialization qualifier nested deeper than one level withholds",
+			body:   "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<> void S<std::map<int, std::pair<a, b>>>::f(){ T t; t.run(); }",
+			forbid: []string{"y::Two::run", "x::One::run"},
+		},
+		{
 			name: "template class head names the class, not the parameter",
 			body: "template <class T> struct S { using U = ns::X; void f(){ U u; u.go(); } };",
 			want: []string{"ns::X::go"},

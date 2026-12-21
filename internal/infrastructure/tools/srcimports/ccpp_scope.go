@@ -56,6 +56,9 @@ var (
 	cppTemplateHeadRE = regexp.MustCompile(`^\s*template\s*<`)
 	// The `inline` keyword of a nested inline namespace (`namespace a::inline v1`).
 	cppInlineRE = regexp.MustCompile(`\binline\s+`)
+	// cppMemberHeadRE with template arguments nested at most one level (`S<std::vector<X>>::`), so an argument
+	// list cannot run across the return type into the qualifier (`ns::Box<X> S<X>::go(`).
+	cppMemberQualsRE = regexp.MustCompile(`^[^(]*?((?:[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()<>]*(?:<[^()<>]*>[^()<>]*)*>)?\s*::\s*)+)` + cppMemberNameRE)
 	// `inline namespace v1 {`, whose members are visible in the enclosing namespace.
 	cppInlineNamespaceRE = regexp.MustCompile(`\binline\s+namespace\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\[[^\]]*\]\]\s*)?$`)
 )
@@ -219,7 +222,11 @@ func cppClassifyBlock(body string, open int) (kind int, name string, quals []str
 		return cppBlockClass, "", nil, cppHasBaseClause(head)
 	}
 	if quals, ok := cppMemberHead(head); ok {
-		return cppBlockMember, quals[len(quals)-1], quals, false
+		name := ""
+		if len(quals) > 0 {
+			name = quals[len(quals)-1]
+		}
+		return cppBlockMember, name, quals, false
 	}
 	return cppBlockPlain, "", nil, false
 }
@@ -234,14 +241,35 @@ func cppHasBaseClause(rest string) bool {
 	return false
 }
 
-// cppMemberHead matches an out-of-line definition head and returns its qualifiers. The head must end with the
-// parameter list, its specifiers or a constructor's member initializers: a lambda passed to a qualified call
-// (`ns::run([&]{`) or a call followed by another declarator (`auto a = ns::make(1), b{`) is not a definition.
+// cppMemberHead matches an out-of-line definition head and returns its qualifiers, after any leading template
+// parameter lists. Template arguments in a qualifier are read to one nested level (`S<std::vector<X>>::`). A
+// head that only the looser cppMemberHeadRE matches, such as one with deeper template arguments, is still a
+// definition, but with no qualifiers, so its body withholds every name it does not declare.
 func cppMemberHead(head string) ([]string, bool) {
-	m := cppMemberHeadRE.FindStringSubmatchIndex(head)
-	if m == nil {
-		return nil, false
+	for {
+		loc := cppTemplateHeadRE.FindStringIndex(head)
+		if loc == nil {
+			break
+		}
+		head = cppSkipTemplateHead(head, loc[1]-1)
 	}
+	if m := cppMemberQualsRE.FindStringSubmatchIndex(head); m != nil {
+		if !cppDefinitionHead(head, m) {
+			return nil, false
+		}
+		quals := cppQualifiers(head[m[2]:m[3]])
+		return quals, len(quals) > 0
+	}
+	if m := cppMemberHeadRE.FindStringSubmatchIndex(head); m != nil && cppDefinitionHead(head, m) {
+		return nil, true
+	}
+	return nil, false
+}
+
+// cppDefinitionHead reports whether a member-head match m ends the head as a definition does: with the parameter
+// list, its specifiers or a constructor's member initializers. A lambda passed to a qualified call
+// (`ns::run([&]{`) or a call followed by another declarator (`auto a = ns::make(1), b{`) is not a definition.
+func cppDefinitionHead(head string, m []int) bool {
 	depth, end := 0, -1
 	for i := m[1] - 1; i < len(head) && end < 0; i++ {
 		switch head[i] {
@@ -254,13 +282,13 @@ func cppMemberHead(head string) ([]string, bool) {
 		}
 	}
 	if end < 0 {
-		return nil, false
+		return false
 	}
 	// A `case` label or a conditional operator before the name makes it an expression (`case ns::kind(): {`,
 	// `c ? ns::pick() : [&]{`).
 	prefix := head[:m[2]]
 	if strings.IndexByte(prefix, '?') >= 0 || slices.Contains(strings.Fields(prefix), "case") {
-		return nil, false
+		return false
 	}
 	rest := head[end+1:]
 	depth, parens := 0, 0
@@ -285,15 +313,11 @@ scan:
 			}
 		case ',', '=', '?':
 			if depth == 0 {
-				return nil, false
+				return false
 			}
 		}
 	}
-	if parens > 0 {
-		return nil, false // a call still open, as in `ns::async(job).then([&]{`
-	}
-	quals := cppQualifiers(head[m[2]:m[3]])
-	return quals, len(quals) > 0
+	return parens <= 0 // a call still open, as in `ns::async(job).then([&]{`, is not a definition
 }
 
 // cppQualifiers returns the names of a qualifier spelling such as `ns::S<T>::`, without template arguments.
@@ -587,6 +611,9 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 	case cppBlockMember:
 		if a, ok := latest(own); ok {
 			return a, true, false
+		}
+		if len(blk.quals) == 0 {
+			return cppAlias{}, false, true // a definition whose qualifiers were not read
 		}
 		// The qualifiers are searched innermost first (`void A::B::f()` looks in B, then A), each as every class
 		// or namespace of that name; a class with a base clause stops the lookup, and so does a scope of that

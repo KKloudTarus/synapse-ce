@@ -543,9 +543,14 @@ const cppMaxScopeHead = 512
 
 var (
 	cppClassHeadRE = regexp.MustCompile(`\b(?:class|struct|union)\b`)
-	// An out-of-line definition head `R S::go(`, `S::~S(` or `R ns::S::operator+(`, capturing the qualifiers.
-	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?((?:[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()]*>)?\s*::\s*)+)(?:~?[A-Za-z_][A-Za-z0-9_]*|operator\s*(?:\(\s*\)|\[\s*\]|[^\sA-Za-z0-9_(][^\s(]*|[A-Za-z_][A-Za-z0-9_:<>*& ]*?))\s*\(`)
+	// An out-of-line definition head `R S::go(`, `S::~S(` or `R ns::S::operator+(`, read loosely: a template
+	// argument list may span anything but a parenthesis. cppMemberQualsRE reads the qualifiers themselves.
+	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?((?:[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()]*>)?\s*::\s*)+)` + cppMemberNameRE)
 )
+
+// cppMemberNameRE is the defined name of an out-of-line definition head and its opening parenthesis: `go(`,
+// `~S(`, `operator+(`, `operator()(`, `operator bool(`.
+const cppMemberNameRE = `(?:~?[A-Za-z_][A-Za-z0-9_]*|operator\s*(?:\(\s*\)|\[\s*\]|[^\sA-Za-z0-9_(][^\s(]*|[A-Za-z_][A-Za-z0-9_:<>*& ]*?))\s*\(`
 
 // cppOpaqueScope reports whether the brace at open starts a class body or an out-of-line member function
 // body (`void S::go() {`). A head longer than cppMaxScopeHead counts as opaque, which only withholds
