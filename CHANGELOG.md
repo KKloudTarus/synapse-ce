@@ -124,6 +124,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
+  the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
+  disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the
+  same as a working one. The helper now stores a state token for each header line and a
+  `samesite=<class>`, never the value. A completed scan returns `policy_status` and seals it as
+  `dast_policy_status` evidence: per endpoint, `supported`, `weak`, `absent`, `malformed`,
+  `conflicting`, `not_applicable` (HSTS over plain HTTP), `not_captured` or `unassessable` (older
+  records). The passive checks fire exactly as before.
+
 - **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
   `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
   "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the
