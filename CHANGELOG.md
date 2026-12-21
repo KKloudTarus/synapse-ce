@@ -150,6 +150,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   so every tagged release was reported as vulnerable. The open start is now an unbounded lower
   bound. An explicit zero release such as `0.0.0` stays an ordinary version.
 
+- **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
+  build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
+  Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
+  as `2.0+cpu` against `2.0+cu118`, stays affected and is counted as unmatchable, including when a later
+  interval of the same range has closed below the version. Bounds without a local segment behave as
+  before.
+
 - **Recon results show the recorded HTTP status and certificate trust separately (#2024).** A
   recon run's results were only lines in its live log, where an `httpx` result read `200 · Title`
   and said nothing about the certificate. The new **Recorded results** panel and

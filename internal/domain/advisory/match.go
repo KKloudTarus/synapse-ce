@@ -83,14 +83,45 @@ func Affected(ecosystem, version string, ranges []Range, versions []string) bool
 // RangesEvaluable reports whether every range has a sound comparator for the
 // ecosystem and the supplied version is valid for that comparator. Explicit
 // versions remain independently matchable when ranges are not evaluable.
+//
+// A range is also not evaluable when the version relates to one of its bounds in a way the scheme does not
+// support, such as a PyPI local build compared with a bound that names a different local build
+// (pep440_local.go). The match still runs, conservatively, but the caller records the input as unresolved.
 func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	for _, current := range ranges {
 		sc, ok := schemeFor(ecosystem, current.Type)
 		if !ok || !sc.valid(version) {
 			return false
 		}
+		if sc.relate == nil {
+			continue
+		}
+		for _, e := range current.Events {
+			bound := eventBound(e)
+			if bound == "" || !sc.valid(bound) {
+				continue
+			}
+			if _, resolved := sc.relate(version, bound); !resolved {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+// eventBound returns the version an event names, or "" for none, including the open start.
+func eventBound(e Event) string {
+	switch {
+	case isOpenIntroduced(e.Introduced):
+		return ""
+	case e.Introduced != "":
+		return e.Introduced
+	case e.Fixed != "":
+		return e.Fixed
+	case e.LastAffected != "":
+		return e.LastAffected
+	}
+	return e.Limit
 }
 
 // AffectedVersionList reports whether version is in an OSV `affected[].versions` explicit enumeration –
@@ -136,11 +167,30 @@ func AffectedSemver(version string, ranges []Range) bool {
 type scheme struct {
 	compare func(a, b string) int
 	valid   func(string) bool
+	// order, when set, sorts range bounds; it must be a total order that refines compare. Nil means compare.
+	order func(a, b string) int
+	// relate, when set, relates an installed version to one range bound and reports whether the relation is
+	// supported. Nil means compare, always supported.
+	relate func(version, bound string) (int, bool)
+}
+
+func (sc scheme) sortOrder(a, b string) int {
+	if sc.order != nil {
+		return sc.order(a, b)
+	}
+	return sc.compare(a, b)
+}
+
+func (sc scheme) relation(version, bound string) (int, bool) {
+	if sc.relate != nil {
+		return sc.relate(version, bound)
+	}
+	return sc.compare(version, bound), true
 }
 
 var (
 	semverScheme = scheme{compare: CompareSemver, valid: validCore}
-	pep440Scheme = scheme{compare: comparePEP440, valid: validPEP440}
+	pep440Scheme = scheme{compare: comparePEP440, valid: validPEP440, order: comparePEP440Total, relate: pep440BoundRelation}
 )
 
 // schemeFor picks the ordering for a range. A SEMVER-type range is strict SemVer for ANY ecosystem (that is
@@ -213,7 +263,10 @@ func affectedRanges(ecosystem, version string, ranges []Range) bool {
 // affectedInRange walks one range's events in version order. OSV semantics: events partition the version
 // line into alternating not-affected / affected intervals; "introduced" opens an affected interval, "fixed"
 // closes it (exclusive), "last_affected" closes it (inclusive). A version is affected iff the most recent
-// boundary at or before it is an "introduced".
+// boundary at or before it is an "introduced", or an earlier interval ended at a close the scheme could not
+// place against the version while that interval held it. The verdict for one range with several
+// non-overlapping intervals therefore matches the same intervals given as separate ranges. Overlapping
+// intervals, and bounds at one version listed out of timeline order, keep the plain event-walk result.
 func affectedInRange(version string, events []Event, sc scheme) bool {
 	type bound struct {
 		v    string
@@ -260,16 +313,38 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 		if bounds[i].open || bounds[j].open {
 			return bounds[i].open && !bounds[j].open
 		}
-		return sc.compare(bounds[i].v, bounds[j].v) < 0
+		return sc.sortOrder(bounds[i].v, bounds[j].v) < 0
 	})
-	affected := false
+	// affected is the state of the interval the walk is in. held records an interval that already ended
+	// with the version inside it, so a later interval cannot erase that interval's share of the union.
+	affected, held := false, false
 	for _, b := range bounds {
-		cmp := 1 // every version lies above the open start
+		cmp, resolved := 1, true // every version lies above the open start, which has no version to relate
 		if !b.open {
-			cmp = sc.compare(version, b.v)
+			cmp, resolved = sc.relation(version, b.v)
+		}
+		if !resolved {
+			// The scheme cannot place the version against this bound. Take the reading that keeps the
+			// version affected: an opening bound counts as reached, and a closing bound (fixed, limit or
+			// last_affected) keeps the version inside the interval it closes. RangesEvaluable reports the same
+			// input as unresolved.
+			switch b.kind {
+			case 0:
+				cmp = 0
+			default:
+				// The open interval, if any, still holds the version at its close. Keep that result and
+				// start the next interval clear, as it would be in a range of its own.
+				held = held || affected
+				affected = false
+				continue
+			}
 		}
 		if cmp < 0 {
-			break // all remaining boundaries are above the version
+			// This bound is above the version. A later bound can still be unresolved at the same public
+			// version (an opening that names another build tag), and that opening counts as reached, so
+			// the walk continues instead of stopping here. Resolved relations follow the sort order, so a
+			// later resolved bound is above the version too and changes nothing.
+			continue
 		}
 		switch b.kind {
 		case 0: // introduced: affected from here on (until a close)
@@ -278,7 +353,10 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 			affected = false
 		case 2: // last_affected (inclusive): affected up to and INCLUDING this version
 			affected = cmp <= 0
+			// A public PyPI bound matches every local build of its release but sorts below them, so later
+			// bounds of those builds can still close an interval the version has passed. Keep this match.
+			held = held || (cmp == 0 && sc.sortOrder(version, b.v) > 0)
 		}
 	}
-	return affected
+	return held || affected
 }
