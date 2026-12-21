@@ -96,7 +96,7 @@ func seedReportFindings(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r
 		}
 		// Upsert derives source_location only from a data flow; a stored location
 		// without a trace (e.g. an authored overlay location) is written directly,
-		// exactly the raw stored value #2249 lets a row carry.
+		// exactly the raw stored value the source_location column lets a row carry.
 		location, err := json.Marshal(*f.sourceLocation)
 		if err != nil {
 			t.Fatalf("marshal source location for %s: %v", f.id, err)
@@ -281,7 +281,7 @@ var reportParityCases = []struct {
 		name: "stored source location with origin and no data flow",
 		rows: []reportFindingFixture{
 			// An authored overlay location without a trace: the stored
-			// source_location column (added by #2249) must decode and compare
+			// source_location column must decode and compare
 			// equal on both reads, Origin included.
 			{id: "rl-1", title: "Overlay located", kind: finding.KindMisconfig, status: finding.StatusOpen,
 				sourceLocation: &finding.SourceLocation{File: "overlay/job-patch.yaml", StartLine: 11, EndLine: 11, Origin: "field"}, dedup: "d-1"},

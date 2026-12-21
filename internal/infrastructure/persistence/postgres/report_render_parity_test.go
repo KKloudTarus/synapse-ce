@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -114,6 +116,18 @@ func TestReportFindingRenderParity(t *testing.T) {
 			severity: shared.SeverityMedium, priority: 3, riskScore: 2, class: finding.ClassFirstParty, dedup: "d-7"},
 	})
 
+	// Give every column the report read leaves out a non-default value, so a
+	// renderer that starts reading one of them makes the two paths differ here.
+	if err := WithContextTenant(ectx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ectx, `UPDATE findings SET confidence='high', scope='runtime', reachability='reachable',
+			impact='data exposure', assignee='analyst@acme.test', advisory_id='GHSA-aaaa-bbbb-cccc',
+			component_fingerprint='pkg:npm/left-pad@1.0.0', fixed_version='1.0.1', detection_state='active',
+			evaluated_at=$2, pager_episode=3, version=4 WHERE engagement_id=$1`, eid.String(), at)
+		return err
+	}); err != nil {
+		t.Fatalf("populate columns the report read omits: %v", err)
+	}
+
 	// Latest retests for two findings: one still vulnerable, one remediated.
 	for _, rt := range []struct {
 		id, findingID shared.ID
@@ -184,6 +198,9 @@ func TestReportFindingRenderParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(reportFindingIDs(orderedFull), reportFindingIDs(orderedNarrow)) {
 		t.Fatalf("ordered IDs differ: full=%v narrow=%v", reportFindingIDs(orderedFull), reportFindingIDs(orderedNarrow))
+	}
+	if orderedFull[0].Confidence != "high" || orderedNarrow[0].Confidence != "" {
+		t.Fatalf("omitted columns not populated: full confidence %q, narrow %q", orderedFull[0].Confidence, orderedNarrow[0].Confidence)
 	}
 	for i := range orderedFull {
 		if !sameReportFinding(orderedFull[i], orderedNarrow[i]) {
@@ -289,6 +306,33 @@ func TestReportFindingRenderParity(t *testing.T) {
 		t.Fatalf("create empty engagement: %v", err)
 	}
 	cleanupReportFixture(t, pool, "shared", emptyID)
+
+	// An engagement with no findings renders the same bytes on both paths.
+	emptyPDFN, _, err := narrowSvc.Generate(ectx, "shared", emptyID)
+	if err != nil {
+		t.Fatalf("narrow Generate without findings: %v", err)
+	}
+	emptyPDFF, _, err := fullSvc.Generate(ectx, "shared", emptyID)
+	if err != nil {
+		t.Fatalf("full Generate without findings: %v", err)
+	}
+	if len(emptyPDFN) == 0 || !bytes.Equal(emptyPDFN, emptyPDFF) {
+		t.Fatalf("PDF without findings differs: narrow %d bytes, full %d bytes", len(emptyPDFN), len(emptyPDFF))
+	}
+	for _, format := range []string{report.FormatHTML, report.FormatDOCX} {
+		dataN, _, _, err := narrowSvc.Render(ectx, "shared", emptyID, report.Options{Format: format})
+		if err != nil {
+			t.Fatalf("narrow %s without findings: %v", format, err)
+		}
+		dataF, _, _, err := fullSvc.Render(ectx, "shared", emptyID, report.Options{Format: format})
+		if err != nil {
+			t.Fatalf("full %s without findings: %v", format, err)
+		}
+		if len(dataN) == 0 || !bytes.Equal(dataN, dataF) {
+			t.Fatalf("%s without findings differs: narrow %d bytes, full %d bytes", format, len(dataN), len(dataF))
+		}
+	}
+
 	failed := ports.ReportInsight{EvidenceIntact: false}
 	narrowBad := newService(narrowRepo, failed)
 	fullBad := newService(fullRepo, failed)
