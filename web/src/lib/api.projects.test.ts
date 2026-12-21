@@ -130,6 +130,19 @@ describe('Projects API', () => {
     }
   })
 
+  it('accepts new-code quality-gate metrics in both failure shapes', () => {
+    for (const metric of ['new_duplication', 'new_coverage', 'security_hotspots_reviewed', 'new_security_hotspots_reviewed']) {
+      const raw = overviewAnalyzedWire()
+      raw.gate.failed_conditions = [{ metric, operator: '<=', threshold: 3, actual: 50 }]
+      const parsed = mapProjectOverviewResponse(raw).gate?.failedConditions[0]
+      expect(parsed).toMatchObject({ metric, operator: '<=', threshold: 3, actual: 50, unmeasured: false })
+
+      const unmeasured = overviewAnalyzedWire()
+      unmeasured.gate.failed_conditions = [{ metric, operator: '<=', threshold: 3, actual: 0, unmeasured: true }]
+      expect(mapProjectOverviewResponse(unmeasured).gate?.failedConditions[0]).toMatchObject({ metric, unmeasured: true })
+    }
+  })
+
   it('parses an incomplete project overview gate without failed conditions', () => {
     const raw = overviewAnalyzedWire()
     raw.gate.status = 'incomplete'
