@@ -5,11 +5,11 @@ import { useRequestIdempotency } from '../../../hooks/useRequestIdempotency'
 import { useRetestSource } from '../../../hooks/useRetestSource'
 import { RetestSourceChoice } from '../../../components/synapse/RetestSourceChoice'
 import { kindLabel } from '../../../lib/format'
-import { CREATE_SCOPE_KINDS, PROCESS_SCOPE_HINT } from '../../../lib/scopeTargets'
+import { formatFileSize, isSourceArchiveName, isSourceArchiveSizeAllowed } from '../../../lib/sourceArchive'
+import { CREATE_SCOPE_KINDS, PROCESS_SCOPE_HINT, SERVER_PATH_HINT } from '../../../lib/scopeTargets'
 import type { AssessmentCycleSummary, BusinessAsset, Engagement, Project, ScopeTarget } from '../../../lib/types'
 import { Select } from '../../../components/ui'
 
-const MAX_SOURCE_BYTES = 512 * 1024 * 1024
 type SourceMode = 'linked' | 'upload'
 type CreationKind = SourceMode | 'retest'
 
@@ -164,12 +164,12 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
 
   function chooseSource(file: File | undefined) {
     if (!file) return
-    if (!/\.(zip|tar|tar\.gz|tgz)$/i.test(file.name)) {
+    if (!isSourceArchiveName(file.name)) {
       setSourceFile(null)
       setError('Choose a .zip, .tar, .tar.gz, or .tgz source package.')
       return
     }
-    if (file.size <= 0 || file.size > MAX_SOURCE_BYTES) {
+    if (!isSourceArchiveSizeAllowed(file.size)) {
       setSourceFile(null)
       setError('Source package must be non-empty and 512 MiB or smaller.')
       return
@@ -395,7 +395,8 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
                 />
                 <span>
                   <span className="flex items-center gap-2 text-sm font-semibold text-primary"><Link01 className="size-4" /> Linked target</span>
-                  <span className="mt-1 block text-xs text-tertiary">Use a repository URL, server path, domain, or other scoped target.</span>
+                  <span className="mt-1 block text-xs text-tertiary">Use a repository URL, domain, or other scoped target.</span>
+                  <span className="mt-1 block text-xs text-tertiary">{SERVER_PATH_HINT}</span>
                 </span>
               </label>
               <label className="flex cursor-pointer gap-3 rounded-xl border border-secondary bg-secondary/30 p-4 transition hover:border-brand/50">
@@ -485,7 +486,7 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
                 <p className="mt-2 text-sm font-semibold text-primary">
                   {sourceFile ? sourceFile.name : 'Choose a source package'}
                 </p>
-                {sourceFile && <p className="mt-1 text-xs text-tertiary">{(sourceFile.size / 1024 / 1024).toFixed(1)} MiB</p>}
+                {sourceFile && <p className="mt-1 text-xs text-tertiary">{formatFileSize(sourceFile.size)}</p>}
                 <label
                   htmlFor="engagement-source-package"
                   className="mt-3 inline-flex cursor-pointer items-center justify-center rounded-lg border border-secondary bg-primary px-3 py-2 text-xs font-semibold text-secondary shadow-xs transition hover:border-brand/50 hover:text-primary focus-within:ring-2 focus-within:ring-brand/30"
