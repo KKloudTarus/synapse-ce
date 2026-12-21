@@ -806,6 +806,17 @@ func builtinRules() []rule {
 			skipFn: skipShellQuotedCommand,
 		},
 		{
+			id: "python-quoted-option-injection", cwe: "CWE-88", severity: shared.SeverityMedium, title: "Shell-quoted value can still be read as an option",
+			desc: "A non-constant value passed through shlex.quote, shlex.join or pipes.quote reaches a command argument that the program still parses as an option. Quoting stops the shell from splitting the value, but `--upload-pack=...` still reaches git as one option. Put `--` before the operand or give it a fixed `./` prefix, and validate it against an allowlist.",
+			re:   quotedOptionSinkRe,
+			// The command-injection skip above treats a quoted operand as safe from the shell. It is
+			// not safe from the program: after the shell removes the quotes, a value starting with a
+			// dash is parsed as an option. quotedOptionInjection reports only that position, and
+			// leaves any line generic-command-injection-sink reports to that rule.
+			skipFn: skipUnlessQuotedOption,
+			exts:   pyExts,
+		},
+		{
 			id: "go-command-dynamic", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Go command execution receives dynamic input",
 			desc: "exec.Command/CommandContext appears to receive request-derived or dynamically built arguments. Use fixed argv templates and strict allowlists.",
 			// A trailing "any identifier" alternative used to fire on a word INSIDE the argument
