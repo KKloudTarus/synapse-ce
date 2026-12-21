@@ -2,6 +2,7 @@ import { BarChart01, CheckCircle, Clock, ShieldTick, ShieldZap, Target04 } from 
 import { type ComponentType, type ReactNode } from 'react'
 import { Card, cn } from '../../../components/ui'
 import type { ScanJob, ScanResult } from '../../../lib/types'
+import { scanExecutionOf } from '../../../lib/scanExecution'
 import { fmtDuration } from '../VulnsTab'
 
 export function HealthStat({
@@ -41,8 +42,11 @@ export function HealthStat({
 
 export function ScanHealth({ scan, job }: { scan: ScanResult; job: ScanJob | null }) {
   const status = job?.status ?? 'succeeded'
-  const statusLabelText = status === 'running' ? 'Running' : status === 'failed' ? 'Failed' : 'Finished'
-  const statusTone = status === 'running' ? 'brand' : status === 'failed' ? 'critical' : 'accent'
+  // A running job no worker has picked up must not read as executing beside the scan panel's waiting state.
+  const execution = scanExecutionOf(job?.status, job?.stage)
+  const statusLabelText = execution === 'queued' ? 'Queued' : execution === 'unknown' ? 'Submitted' : status === 'running' ? 'Running' : status === 'failed' ? 'Failed' : 'Finished'
+  const statusTone = execution === 'executing' ? 'brand' : execution ? undefined : status === 'failed' ? 'critical' : 'accent'
+  const durationText = execution === 'executing' ? 'in progress' : execution === 'queued' ? 'not started' : execution ? 'not reported' : fmtDuration(job?.startedAt ?? null, job?.finishedAt ?? null)
   // A current job owns its coverage. A cached result cannot describe a newer job.
   const coverage = (job ? job.engineCoverage : scan.engineCoverage) ?? { status: 'unknown' as const, required: 0, completed: 0 }
   const coverageTone = coverage.status === 'complete' ? 'accent' : coverage.status === 'partial' ? 'medium' : 'critical'
@@ -59,7 +63,7 @@ export function ScanHealth({ scan, job }: { scan: ScanResult; job: ScanJob | nul
         <HealthStat
           icon={Clock}
           label="Duration"
-          value={status === 'running' ? 'in progress' : fmtDuration(job?.startedAt ?? null, job?.finishedAt ?? null)}
+          value={durationText}
         />
         <HealthStat
           icon={BarChart01}
