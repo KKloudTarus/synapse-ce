@@ -356,6 +356,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
 		Unreadable:       unreadable.Paths,
 		UnreadableTotal:  unreadable.Total,
+
+		UnresolvedRequiredSelection: notes.hasMissingRequiredSelection(),
 	}, nil
 }
 

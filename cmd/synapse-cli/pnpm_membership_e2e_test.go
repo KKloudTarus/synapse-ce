@@ -574,9 +574,7 @@ const missingSnapshotNote = "pnpm dependency zz@9.9.9 has no matching snapshot, 
 //   - a genuinely empty importer and a legacy lock with no importer field produce no root and no
 //     missing-declaration note.
 //
-// The CycloneDX run of the missing-snapshot fixture prints no note today: the run records complete
-// coverage, and the export closes with a diagnostic only when coverage is incomplete. This test does not
-// pin that silence; it checks only that the export does not fabricate the missing package.
+// The CycloneDX run of the missing-snapshot fixture is checked only for not fabricating the missing package.
 func TestCLIPnpmMembershipControls(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")

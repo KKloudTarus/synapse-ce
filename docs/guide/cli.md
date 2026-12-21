@@ -415,6 +415,14 @@ Rules that apply to `--platform`:
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
 
+When a pnpm lock's own project declares a direct, nonoptional external package whose exact alias and
+peer snapshot the lock does not hold, the inventory keeps the packages it could read but
+`dependency_resolution` reports `partial` with `dependency_unresolved`, even when every retained
+version is pinned. The per-generation flag is independent of warning text, so rewording a warning
+cannot change coverage; optional-only declarations, local workspace links and misses owned only by
+another importer do not trigger it. `--require-complete` then exits 1, while the default gate and the
+retained license decisions stay unchanged.
+
 ### Push results to the console
 
 Without `--server`, `synapse-cli scan` is a self-contained gate: it prints a report, sets the exit
