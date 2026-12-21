@@ -85,12 +85,13 @@ func (s *Service) ownershipFindingContext(ctx context.Context, source *ports.Own
 
 type ownershipManifestIndex struct {
 	doc           *sbom.SBOM
+	graph         *sbom.DependencyIndex
 	components    map[string][]sbom.Component
 	byNameVersion map[string][]string
 }
 
 func newOwnershipManifestIndex(doc *sbom.SBOM) ownershipManifestIndex {
-	index := ownershipManifestIndex{doc: doc, components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}}
+	index := ownershipManifestIndex{doc: doc, graph: sbom.NewDependencyIndex(doc.Dependencies), components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}}
 	for _, component := range doc.Components {
 		id := sbom.ComponentID(component.Name, component.Version, component.PURL)
 		index.components[id] = append(index.components[id], component)
@@ -118,7 +119,7 @@ func (s *Service) ownershipManifestPaths(root string, index ownershipManifestInd
 		return out
 	}
 	for _, id := range targets {
-		introducers := sbom.IntroducedBy(index.doc.Dependencies, id)
+		introducers := index.graph.IntroducedBy(id)
 		ids := append([]string{id}, introducers...)
 		slices.Sort(ids)
 		for _, reference := range slices.Compact(ids) {

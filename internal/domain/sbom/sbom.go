@@ -511,70 +511,14 @@ type DependencyDeclaration struct {
 // single-element path means target is itself a direct/top-level dependency;
 // nil means target is not in the graph. Cycle-safe via a visited set.
 func PathToRoot(deps []Dependency, target string) []string {
-	dependents := map[string][]string{} // who depends on X
-	hasDependent := map[string]bool{}
-	inGraph := map[string]bool{}
-	for _, d := range deps {
-		inGraph[d.Ref] = true
-		for _, on := range d.DependsOn {
-			dependents[on] = append(dependents[on], d.Ref)
-			hasDependent[on] = true
-			inGraph[on] = true
-		}
-	}
-	if !inGraph[target] {
-		return nil
-	}
-	if !hasDependent[target] {
-		return []string{target} // already a root (direct dependency)
-	}
-	visited := map[string]bool{target: true}
-	type node struct {
-		id   string
-		path []string
-	}
-	queue := []node{{target, []string{target}}}
-	for len(queue) > 0 {
-		n := queue[0]
-		queue = queue[1:]
-		for _, p := range dependents[n.id] {
-			if visited[p] {
-				continue
-			}
-			visited[p] = true
-			np := append([]string{p}, n.path...)
-			if !hasDependent[p] {
-				return np // reached a root
-			}
-			queue = append(queue, node{p, np})
-		}
-	}
-	return []string{target} // only reachable via a cycle; report the package itself
+	return NewDependencyIndex(deps).PathToRoot(target)
 }
 
 // IsDirect honors an explicit declaration even when another component also needs
 // the target. Otherwise retain the legacy rule for rootless and imported graphs:
 // the target must appear in the graph with no component depending on it.
 func IsDirect(deps []Dependency, componentIDs map[string]bool, target string) bool {
-	inGraph := false
-	hasComponentDependent := false
-	for _, d := range deps {
-		if d.Ref == target {
-			inGraph = true
-		}
-		for _, on := range d.DependsOn {
-			if on == target {
-				if d.ProjectRoot && d.Ref != "" {
-					return true
-				}
-				inGraph = true
-				if componentIDs[d.Ref] {
-					hasComponentDependent = true
-				}
-			}
-		}
-	}
-	return inGraph && !hasComponentDependent
+	return NewDependencyIndex(deps).IsDirect(componentIDs, target)
 }
 
 // IntroducedBy returns the COMPLETE set of direct (top-level) dependencies through which target is reachable
@@ -586,50 +530,7 @@ func IsDirect(deps []Dependency, componentIDs map[string]bool, target string) bo
 // above it); returns [target] when target is itself a direct/top-level dependency. Cycle-safe via a visited
 // set.
 func IntroducedBy(deps []Dependency, target string) []string {
-	dependents := map[string][]string{} // who depends on X
-	hasDependent := map[string]bool{}
-	inGraph := map[string]bool{}
-	for _, d := range deps {
-		inGraph[d.Ref] = true
-		for _, on := range d.DependsOn {
-			dependents[on] = append(dependents[on], d.Ref)
-			hasDependent[on] = true
-			inGraph[on] = true
-		}
-	}
-	if !inGraph[target] {
-		return nil
-	}
-	if !hasDependent[target] {
-		return []string{target} // already a root (direct dependency)
-	}
-	roots := map[string]bool{}
-	visited := map[string]bool{target: true}
-	queue := []string{target}
-	for len(queue) > 0 {
-		n := queue[0]
-		queue = queue[1:]
-		for _, p := range dependents[n] {
-			if visited[p] {
-				continue
-			}
-			visited[p] = true
-			if hasDependent[p] {
-				queue = append(queue, p) // keep walking up toward the roots
-			} else {
-				roots[p] = true // a top-level dependency that introduces target
-			}
-		}
-	}
-	if len(roots) == 0 {
-		return nil // reachable only via a cycle: no clean introducer
-	}
-	out := make([]string, 0, len(roots))
-	for r := range roots {
-		out = append(out, r)
-	}
-	sort.Strings(out)
-	return out
+	return NewDependencyIndex(deps).IntroducedBy(target)
 }
 
 // Dependency-scope risk ranks. A path's effective scope is the MOST restrictive scope on it (Maven scope
