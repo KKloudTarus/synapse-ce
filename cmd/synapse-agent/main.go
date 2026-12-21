@@ -372,6 +372,9 @@ type runner struct {
 	responseObserver  responseObservationRunner
 	cfg               config
 	store             *fleetclient.CredentialStore
+	// telemetryDelivery measures first-send wait, request duration and retries for
+	// the telemetry shipper. Nil disables the measurements.
+	telemetryDelivery *telemetryDeliveryMetrics
 }
 
 func (r *runner) run(ctx context.Context) error {
