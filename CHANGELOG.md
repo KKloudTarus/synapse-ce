@@ -36,6 +36,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   runs the replay on a `synapse-sast-panel-replay-v1` document and writes a `synapse-sast-panel-report-v1`
   report. The input is refused when a member name repeats, differs only in case, or is followed by trailing
   data, so one document cannot be read two ways. See `docs/guide/sast-post-triage-benchmark.md`.
+- **Recorded fleet delivery trials can be reconciled per client.** A new `internal/domain/deliverytrial`
+  package reduces each trial by client identity: scheduled and achieved rate, timely acknowledgements over
+  offered IDs, retries and repeated acknowledgements, latency percentiles, and one exclusive final status
+  per event after drain. It pairs dedicated and shared trials only when their workloads match, reports
+  paired differences with medians and ranges, and evaluates frozen criteria as met, not met or
+  inconclusive. A client arm with no acknowledgement contributes no latency, so its zero P95 never reads
+  as the fastest result. It reconciles recorded evidence and runs nothing. See
+  `docs/guide/fleet-blue-team.md`.
+- **Paired fleet delivery trials run from a frozen protocol.** A new `internal/usecase/fleet/deliverybench`
+  runner freezes each peer's schedule, batch size, retry policy, warm-up, observation interval, drain
+  deadline, pair count and criteria, then drives the same peers through a dedicated and a shared ingress in
+  a counterbalanced order. It records every send attempt and the stored identities after drain in the
+  `deliverytrial` format, keeps failed trials with their evidence, and records an optional single-peer
+  calibration apart from the pairs. Its tests replay the protocol against an in-process fake; delivery
+  measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
+- **`scripts/cli_fullscope_cost.py` records the full-scope cost of a stock `synapse-cli` run.** It times
+  repeated runs on a pinned dependency input and a separate panel under one frozen manifest, records wall
+  time, CPU, peak memory and output bytes per attempt with the build, settings, cgroup limits and cache
+  state, keeps failed attempts with their reasons, and reports median and range only when the input,
+  normalized output and coverage reconcile across repetitions. CPU profiles are read separately and
+  cumulative shares are never summed. See `docs/guide/cli-fullscope-cost.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
@@ -254,6 +275,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
   package identity rather than its copies. It now reads the introducers of every copy, including split
   introducers, and routes to their manifests. Packages with a single node resolve as before.
+- **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
+  scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
+  `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
+  and types named through `using T = ns::T` or `typedef` raised nothing. It now reports `ns::T::method` when
+  the receiver's qualified type is declared in an enclosing scope of the same file, and expands aliases and
+  using-declarations. On a two-file C++ panel it finds 14 of 14 compiler-resolved references, up from 2, and
+  reports none of 13 negative controls. String literals are now blanked before scanning, so `"ns::f("` no
+  longer counts as a call. A raw string (`R"(...)"`) is blanked to its own delimiter, and a digit separator
+  (`1'000`, `0xFF'FF`) opens no literal, so a call later on the same line is still read. A function the file
+  defines under a using-declared name (`void init() {}`) is not reported as a call to it. Receivers of
+  unknown type, names only `using namespace` could resolve, fields reached through another member and bare
+  declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
+  receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
+  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
+  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
+  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
+  minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
+  whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or

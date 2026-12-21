@@ -24,7 +24,7 @@ const findingCols = `id, engagement_id, title, description, severity, cvss_vecto
 	`reachability, impact, priority, kind, assignee, version, proposed_by, class_reachability, rule_key, ` +
 	`COALESCE(advisory_id, ''), COALESCE(occurrence_id, ''), COALESCE(component_fingerprint, ''), ` +
 	`COALESCE(fixed_version, ''), COALESCE(detection_state, ''), COALESCE(risk_assessment_id, ''), evaluated_at, data_flow, ` +
-	`COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0), assignee_user_id, pager_episode`
+	`COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0), assignee_user_id, pager_episode, source_location`
 
 // FindingRepository persists findings to PostgreSQL, deduped per engagement.
 type FindingRepository struct{ pool *pgxpool.Pool }
@@ -148,9 +148,13 @@ func (r *FindingRepository) Upsert(ctx context.Context, findings []finding.Findi
 			if err != nil {
 				return fmt.Errorf("encode finding data flow: %w", err)
 			}
+			location, err := findingSourceLocationJSON(f.SourceLocation)
+			if err != nil {
+				return fmt.Errorf("encode finding source location: %w", err)
+			}
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO findings (id, tenant_id, engagement_id, title, description, severity, cvss_vector, cwe, status, evidence_score, dedup_key, kev, risk_score, created_at, updated_at, sources, confidence, class, scope, reachability, impact, priority, kind, assignee, version, proposed_by, class_reachability, rule_key, advisory_id, occurrence_id, component_fingerprint, fixed_version, detection_state, risk_assessment_id, evaluated_at, data_flow, direct_bumps, public_exploit, epss_percentile)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39)
+				`INSERT INTO findings (id, tenant_id, engagement_id, title, description, severity, cvss_vector, cwe, status, evidence_score, dedup_key, kev, risk_score, created_at, updated_at, sources, confidence, class, scope, reachability, impact, priority, kind, assignee, version, proposed_by, class_reachability, rule_key, advisory_id, occurrence_id, component_fingerprint, fixed_version, detection_state, risk_assessment_id, evaluated_at, data_flow, direct_bumps, public_exploit, epss_percentile, source_location)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40)
 			 ON CONFLICT (engagement_id, dedup_key) WHERE dedup_key IS NOT NULL
 			 DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description,
 				               severity = EXCLUDED.severity, cvss_vector = EXCLUDED.cvss_vector, kev = EXCLUDED.kev, risk_score = EXCLUDED.risk_score,
@@ -161,6 +165,7 @@ func (r *FindingRepository) Upsert(ctx context.Context, findings []finding.Findi
 				               component_fingerprint = EXCLUDED.component_fingerprint, fixed_version = EXCLUDED.fixed_version,
 				               detection_state = EXCLUDED.detection_state, risk_assessment_id = EXCLUDED.risk_assessment_id,
 			               evaluated_at = EXCLUDED.evaluated_at, data_flow = EXCLUDED.data_flow,
+			               source_location = COALESCE(EXCLUDED.source_location, findings.source_location),
 			               direct_bumps = CASE WHEN EXCLUDED.direct_bumps <> '' THEN EXCLUDED.direct_bumps ELSE findings.direct_bumps END,
 			               public_exploit = findings.public_exploit OR EXCLUDED.public_exploit,
 			               epss_percentile = GREATEST(findings.epss_percentile, EXCLUDED.epss_percentile),
@@ -188,6 +193,7 @@ func (r *FindingRepository) Upsert(ctx context.Context, findings []finding.Findi
 				    OR findings.risk_assessment_id IS DISTINCT FROM EXCLUDED.risk_assessment_id
 				    OR findings.evaluated_at IS DISTINCT FROM EXCLUDED.evaluated_at
 				    OR findings.data_flow IS DISTINCT FROM EXCLUDED.data_flow
+			    OR (EXCLUDED.source_location IS NOT NULL AND findings.source_location IS DISTINCT FROM EXCLUDED.source_location)
 				    OR (EXCLUDED.direct_bumps <> '' AND findings.direct_bumps IS DISTINCT FROM EXCLUDED.direct_bumps)
 				    OR (EXCLUDED.public_exploit AND NOT findings.public_exploit)
 				    OR EXCLUDED.epss_percentile > findings.epss_percentile`,
@@ -197,7 +203,7 @@ func (r *FindingRepository) Upsert(ctx context.Context, findings []finding.Findi
 				scopeOrDefault(f.Scope), reachOrDefault(f.Reachability), f.Impact, priorityOrDefault(f.Priority), kindOrDefault(string(f.Kind)),
 				f.Assignee, versionOrDefault(f.Version), f.ProposedBy, f.ClassReachability, f.RuleKey,
 				f.AdvisoryID, nullableFindingID(f.OccurrenceID), f.ComponentFingerprint, f.FixedVersion, f.DetectionState,
-				nullableFindingID(f.RiskAssessmentID), f.EvaluatedAt, dataFlow, strings.Join(f.DirectBumps, "\n"), f.PublicExploit, f.EPSSPercentile); err != nil {
+				nullableFindingID(f.RiskAssessmentID), f.EvaluatedAt, dataFlow, strings.Join(f.DirectBumps, "\n"), f.PublicExploit, f.EPSSPercentile, location); err != nil {
 				return fmt.Errorf("upsert finding: %w", err)
 			}
 			if batch, ok := ports.OwnershipSourceFrom(ctx); ok {
@@ -440,14 +446,14 @@ func scanFinding(row rowScanner) (finding.Finding, error) {
 		id, eid, sev, status, dedup, sources, kind                                                     string
 		advisoryID, occurrenceID, componentFingerprint, fixedVersion, detectionState, riskAssessmentID string
 		directBumps                                                                                    string
-		dataFlowJSON                                                                                   []byte
+		dataFlowJSON, sourceLocationJSON                                                               []byte
 		canonicalAssignee                                                                              *string
 	)
 	if err := row.Scan(&id, &eid, &f.Title, &f.Description, &sev, &f.CVSSVector, &f.CWE,
 		&status, &f.EvidenceScore, &dedup, &f.KEV, &f.RiskScore, &f.Audit.CreatedAt, &f.Audit.UpdatedAt,
 		&sources, &f.Confidence, &f.Class, &f.Scope, &f.Reachability, &f.Impact, &f.Priority, &kind,
 		&f.Assignee, &f.Version, &f.ProposedBy, &f.ClassReachability, &f.RuleKey,
-		&advisoryID, &occurrenceID, &componentFingerprint, &fixedVersion, &detectionState, &riskAssessmentID, &f.EvaluatedAt, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile, &canonicalAssignee, &f.PagerEpisode); err != nil {
+		&advisoryID, &occurrenceID, &componentFingerprint, &fixedVersion, &detectionState, &riskAssessmentID, &f.EvaluatedAt, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile, &canonicalAssignee, &f.PagerEpisode, &sourceLocationJSON); err != nil {
 		return finding.Finding{}, err
 	}
 	if canonicalAssignee != nil {
@@ -484,7 +490,27 @@ func scanFinding(row rowScanner) (finding.Finding, error) {
 		sink := trace.Sink
 		f.SourceLocation = &sink
 	}
+	if len(sourceLocationJSON) > 0 && f.SourceLocation == nil {
+		var location finding.SourceLocation
+		if err := json.Unmarshal(sourceLocationJSON, &location); err != nil {
+			return finding.Finding{}, fmt.Errorf("decode finding source location: %w", err)
+		}
+		if err := location.Validate(); err != nil {
+			return finding.Finding{}, fmt.Errorf("validate finding source location: %w", err)
+		}
+		f.SourceLocation = &location
+	}
 	return f, nil
+}
+
+func findingSourceLocationJSON(location *finding.SourceLocation) (any, error) {
+	if location == nil {
+		return nil, nil
+	}
+	if err := location.Validate(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(location)
 }
 
 func findingDataFlowJSON(trace *finding.DataFlowTrace) (any, error) {
