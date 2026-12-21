@@ -302,7 +302,7 @@ func jsonScanWithPush(t *testing.T, push func(server string) pushTarget, respond
 	defer srv.Close()
 
 	stdout, stderr, err := captureOutput(t, func() error {
-		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", "", false, false, false, true, true, false, "", false, false, false, false, push(srv.URL))
+		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", "", false, false, false, "", ports.ImagePin{}, true, true, false, "", false, false, false, false, push(srv.URL))
 	})
 	if err != nil {
 		t.Fatalf("run: %v\nstderr:\n%s", err, stderr)

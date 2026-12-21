@@ -1656,6 +1656,22 @@ type AcquireRequest struct {
 	BaseRef                   string // optional validated Git comparison base ref
 	BaseCommit                string // optional immutable base commit from a previous analysis
 	RequireCodeQualityHistory bool   // optional hint to clone bounded history for code-quality behavioral hotspots
+	Platform                  string // image targets only: os/arch[/variant] such as "linux/arm64"; empty selects linux/amd64
+	// ImagePin applies to image targets only: the manifests a caller already resolved. The zero value
+	// resolves the reference.
+	ImagePin ImagePin
+}
+
+// ImagePin binds a registry image pull to manifests the caller resolved earlier, so a tag that moves
+// between two pulls of one run cannot mix images from two pushes. Both fields are digests
+// (sha256:<hex>). The pull fetches Digest instead of resolving the reference again, and the registry
+// response is checked against it.
+type ImagePin struct {
+	// Digest is what the reference resolved to: an image index or a single-platform manifest.
+	Digest string
+	// Manifest, with an index Digest, is the index entry to pull. It selects by digest, so two entries
+	// whose platforms render alike are never confused.
+	Manifest string
 }
 
 // ProjectSourceSelection binds a local Project subtree to the server-owned
