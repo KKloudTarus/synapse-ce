@@ -149,6 +149,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Java queries built from string constants are no longer reported as SQL injection.**
+  `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
+  `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
+  reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
+  literal or a `static final String` field initialised from literals, directly or through a local assigned
+  such an expression in the same method. A parameter, request value, non-final field, method call, a
+  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
