@@ -142,6 +142,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
+  finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
+  had to hunt for the repeated key. `python-duplicate-dict-key` now reports the line of the later key and its
+  exact range. `synapse-cli quality --sarif` writes that range as `startColumn`/`endColumn` in UTF-16 code
+  units, read from the scanned file; a record from an older sidecar, or a line the exporter cannot read,
+  keeps a line-only region. A multiline dictionary whose repeated key is on a later line now reports that
+  line, so its finding identity moves from the opening line to the key's line once.
+  Because findings are reported at the repeated key's line, a repeated key in a nested dictionary on the
+  same line as a repeated outer key now merges into one finding, and dictionaries that open on one line with
+  repeats on different lines can now produce separate findings.
+
 - **A pnpm project link keeps the version the project requested (#2146).** Each direct link from a
   pnpm project now lists its importer declarations with the declared name, manifest group, resolved target
   and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
