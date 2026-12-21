@@ -45,7 +45,10 @@ func TestKubernetesRunAsRootResolvesPodInheritance(t *testing.T) {
 		{name: "pod root, container overrides both", podSC: "    runAsUser: 0\n    runAsNonRoot: false\n", ctnSC: "        runAsUser: 10001\n        runAsNonRoot: true\n", wantRoot: false},
 		{name: "pod non-root, container overrides to root", podSC: "    runAsUser: 10001\n    runAsNonRoot: true\n", ctnSC: "        runAsUser: 0\n", wantRoot: true, wantLine: 14},
 		{name: "pod runAsUser 0, container sets non-zero user only", podSC: "    runAsUser: 0\n", ctnSC: "        runAsUser: 10001\n", wantRoot: false},
-		{name: "pod runAsNonRoot false, container sets non-zero user", podSC: "    runAsNonRoot: false\n", ctnSC: "        runAsUser: 10001\n", wantRoot: true, wantLine: 10},
+		{name: "pod runAsNonRoot false, container sets non-zero user", podSC: "    runAsNonRoot: false\n", ctnSC: "        runAsUser: 10001\n", wantRoot: false},
+		{name: "container runAsNonRoot false with a non-zero user", ctnSC: "        runAsNonRoot: false\n        runAsUser: 10001\n", wantRoot: false},
+		{name: "pod runAsNonRoot false and non-zero user", podSC: "    runAsNonRoot: false\n    runAsUser: 10001\n", wantRoot: false},
+		{name: "container runAsNonRoot false, pod non-zero user", podSC: "    runAsUser: 10001\n", ctnSC: "        runAsNonRoot: false\n", wantRoot: false},
 		{name: "pod non-root", podSC: "    runAsUser: 10001\n    runAsNonRoot: true\n", wantRoot: false},
 		{name: "no securityContext anywhere", wantRoot: false},
 	}
@@ -135,6 +138,9 @@ func TestRootUser(t *testing.T) {
 		{name: "container user 0 and pod nonroot false", sc: &ctnSecCtx{RunAsUser: i(0)}, pod: &podSecCtx{RunAsNonRoot: b(false)}, root: true, inherited: false},
 		{name: "container nonroot false overrides pod true", sc: &ctnSecCtx{RunAsNonRoot: b(false)}, pod: &podSecCtx{RunAsNonRoot: b(true)}, root: true, inherited: false},
 		{name: "pod non-root", pod: &podSecCtx{RunAsUser: i(10001), RunAsNonRoot: b(true)}, root: false},
+		{name: "container nonroot false with non-zero user", sc: &ctnSecCtx{RunAsNonRoot: b(false), RunAsUser: i(10001)}, root: false},
+		{name: "pod nonroot false, container non-zero user", sc: &ctnSecCtx{RunAsUser: i(10001)}, pod: &podSecCtx{RunAsNonRoot: b(false)}, root: false},
+		{name: "container nonroot false, pod user 0", sc: &ctnSecCtx{RunAsNonRoot: b(false)}, pod: &podSecCtx{RunAsUser: i(0)}, root: true, inherited: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

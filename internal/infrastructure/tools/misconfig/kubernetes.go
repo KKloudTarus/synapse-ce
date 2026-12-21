@@ -1023,8 +1023,8 @@ func dropsAllCaps(sc *ctnSecCtx) bool {
 	return false
 }
 
-// rootUser reports an EXPLICIT root configuration only (runAsUser 0, or runAsNonRoot false); a setting
-// nobody wrote is left to the missing-hardening rule. Each field is read from the container's
+// rootUser reports an EXPLICIT root configuration only (runAsUser 0, or runAsNonRoot false with no
+// runAsUser on either level); a setting nobody wrote is left to the missing-hardening rule. Each field is read from the container's
 // securityContext, or from the pod's when the container leaves it unset, because Kubernetes applies the
 // pod value to every container that does not override it. inherited is true when every field that made
 // the container root came from the pod.
@@ -1042,7 +1042,9 @@ func rootUser(sc *ctnSecCtx, pod *podSecCtx) (root, inherited bool) {
 		nonRoot, nonRootFromPod = pod.RunAsNonRoot, true
 	}
 	userRoot := user != nil && *user == 0
-	nonRootOff := nonRoot != nil && !*nonRoot
+	// runAsNonRoot: false only permits root. When an explicit non-zero runAsUser applies, the process
+	// runs as that user, so the permission alone is not a root configuration.
+	nonRootOff := nonRoot != nil && !*nonRoot && user == nil
 	if !userRoot && !nonRootOff {
 		return false, false
 	}

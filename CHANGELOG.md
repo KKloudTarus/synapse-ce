@@ -155,6 +155,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   finding. The rule now resolves `runAsUser` and `runAsNonRoot` per container, the container value
   overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
   entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
+  `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
+  explicit non-zero `runAsUser` runs the process as that user.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
