@@ -4871,7 +4871,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		sourceWarnings = append(sourceWarnings, "OS-package cataloging was incomplete; scan results may under-report OS vulnerabilities")
 	}
 	var provenanceWarnings []string
-	grypeDB, provenanceWarnings = recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities(), toolVersions)
+	// Matching runs only over a generated SBOM; OS packages cataloged after a producer failure were never matched.
+	grypeDB, provenanceWarnings = recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities() && sbomGenErr == nil, toolVersions)
 	sourceWarnings = append(sourceWarnings, provenanceWarnings...)
 	snap := ports.ScanSnapshot{
 		ToolVersions:   toolVersions,

@@ -154,7 +154,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
   already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
   asked for. The warning now follows stage selection on both the local and the imported-inventory result
-  paths. Full and vulnerability scans keep the warning and the partial matching outcome unchanged.
+  paths, and an image scan whose SBOM producer failed reports that failure instead of blaming a detector that
+  matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
+  unchanged.
 
 - **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.

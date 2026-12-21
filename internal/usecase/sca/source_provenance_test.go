@@ -2,6 +2,7 @@ package sca
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -110,8 +111,75 @@ func TestLicenseOnlyRunAttributesNoWarningToAnUnselectedDetector(t *testing.T) {
 		if lic == nil || full == nil {
 			continue
 		}
-		if len(lic.Licenses) != 1 || len(lic.Licenses) != len(full.Licenses) || lic.Licenses[0].License != full.Licenses[0].License {
-			t.Fatalf("%s: license results differ between modes: %+v vs %+v", path, lic.Licenses, full.Licenses)
+		if len(lic.Licenses) != 1 || !reflect.DeepEqual(lic.Licenses, full.Licenses) {
+			t.Fatalf("%s: license results and verdicts differ between modes: %+v vs %+v", path, lic.Licenses, full.Licenses)
 		}
+		if lic.LicenseCoverage.Total == 0 || lic.LicenseCoverage != full.LicenseCoverage || !reflect.DeepEqual(lic.ComponentLicenses, full.ComponentLicenses) {
+			t.Fatalf("%s: license coverage differs between modes: %+v vs %+v", path, lic.LicenseCoverage, full.LicenseCoverage)
+		}
+	}
+}
+
+// An imported license-only run over an incomplete inventory keeps its own gaps: the unresolved component
+// leaves the inventory partial, and the component without license evidence stays unknown. The inactive
+// detector adds no warning and fills no gap.
+func TestImportedLicenseOnlyRunKeepsInventoryAndLicenseGaps(t *testing.T) {
+	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+	svc.sources = []ports.DetectionSource{unavailableProvenanceSource{}}
+	svc.licScan = staticLic{findings: []ports.LicenseFinding{{License: "MIT", Category: sbom.LicensePermissive, Verdict: ports.LicenseAllow, Components: []string{"licensed"}}}}
+	doc := &sbom.SBOM{TargetRef: "myrepo", Components: []sbom.Component{
+		{Name: "licensed", Version: "1.0.0", PURL: "pkg:npm/licensed@1.0.0", Licenses: []sbom.License{{SPDXID: "MIT"}}},
+		{Name: "unlicensed", Version: "latest", PURL: "pkg:npm/unlicensed"},
+	}}
+	result, err := svc.runImportedSBOMPipeline(context.Background(), "operator", "e1", time.Now(), importedsbom.Record{}, doc, ScanOptions{Mode: ScanModeLicenses}, func(string, int, []ports.ScanDebugEvent) {}, &ports.ScanJob{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countDetectorNotRunWarnings(result.SourceWarnings); got != 0 {
+		t.Fatalf("license-only run warned about an unselected detector: %q", result.SourceWarnings)
+	}
+	if sca, _ := result.engineOutcome("sca"); sca.Execution != scanrun.EngineNotRun {
+		t.Fatalf("matching stage = %+v, want not_run", sca)
+	}
+	inventory, _ := result.engineOutcome("inventory")
+	if result.Completeness.Confident || result.Completeness.Warning == "" || inventory.Coverage != scanrun.CoveragePartial || inventory.Reason != scanrun.ReasonAnalysisIncomplete {
+		t.Fatalf("incomplete inventory lost its gap: completeness=%+v inventory=%+v", result.Completeness, inventory)
+	}
+	if result.LicenseCoverage.Total != 2 || result.LicenseCoverage.Detected != 1 || result.LicenseCoverage.Unknown != 1 {
+		t.Fatalf("license coverage = %+v, want the unlicensed component unknown", result.LicenseCoverage)
+	}
+}
+
+type staticOSPackageCataloger struct{ components []sbom.Component }
+
+func (c staticOSPackageCataloger) Catalog(context.Context, string) (ports.OSPackageResult, error) {
+	return ports.OSPackageResult{Components: c.components, DistroResolved: true}, nil
+}
+
+// When the SBOM producer fails, matching does not run even though the OS cataloger still adds packages from
+// the image root filesystem. The run reports the producer failure, not a detector that "did not run".
+func TestFailedSBOMProducerDoesNotBlameAnUnattemptedDetector(t *testing.T) {
+	for _, mode := range []string{ScanModeFull, ScanModeVulnerabilities} {
+		t.Run(mode, func(t *testing.T) {
+			rootfs := t.TempDir()
+			svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir(), rootfs: rootfs, image: &sbom.ImageInfo{}}, &fakeAudit{}, &fakeDetector{})
+			svc.sbomGen = erroringSBOM{}
+			svc.sources = []ports.DetectionSource{unavailableProvenanceSource{}}
+			svc.SetOSPackageCataloger(staticOSPackageCataloger{components: []sbom.Component{{Name: "openssl", Version: "3.0.2-0ubuntu1", PURL: "pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1?distro=ubuntu-22.04"}}})
+			result, err := svc.ScanWithOptions(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"}, ScanOptions{Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.SBOM.Components) == 0 {
+				t.Fatal("OS cataloger added no component; the case does not exercise a nonempty SBOM")
+			}
+			if got := countDetectorNotRunWarnings(result.SourceWarnings); got != 0 {
+				t.Fatalf("unattempted matching blamed a detector: %q", result.SourceWarnings)
+			}
+			sca, _ := result.engineOutcome("sca")
+			if sca.Execution != scanrun.EngineNotRun || sca.Reason != scanrun.ReasonUpstreamFailure || result.EngineCoverage.Complete() {
+				t.Fatalf("matching stage = %+v coverage=%+v, want not_run/upstream_failure and incomplete", sca, result.EngineCoverage)
+			}
+		})
 	}
 }
