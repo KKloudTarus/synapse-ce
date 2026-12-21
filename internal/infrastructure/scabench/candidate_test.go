@@ -1012,6 +1012,9 @@ func candidateTarBytes(t *testing.T, entries []candidateTarEntry) []byte {
 
 func candidateTestSource(t *testing.T) (sourceRoot, corpusRoot, commit string) {
 	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to resolve the checked-out source commit")
+	}
 	rootOutput, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -1028,6 +1031,9 @@ func candidateTestSource(t *testing.T) (sourceRoot, corpusRoot, commit string) {
 
 func candidateSnapshotCheckout(t *testing.T) (string, string) {
 	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to build the snapshot fixture")
+	}
 	root := t.TempDir()
 	for path, body := range map[string][]byte{
 		"go.mod":                        []byte("module example.test/benchmark\n\ngo 1.27.0\n"),
@@ -1051,6 +1057,9 @@ func candidateSnapshotCheckout(t *testing.T) (string, string) {
 		{"commit", "-m", "candidate snapshot fixture"},
 	} {
 		command := exec.Command("git", append([]string{"-C", root}, arguments...)...)
+		// Without the developer's global and system configuration: a machine-level
+		// core.hooksPath or commit template would otherwise reject the fixture commit.
+		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v\n%s", strings.Join(arguments, " "), err, output)
 		}

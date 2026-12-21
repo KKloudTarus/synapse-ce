@@ -533,3 +533,20 @@ func TestSwiftDictionaryLookupDedupeAndRepositoryCap(t *testing.T) {
 		t.Fatalf("repository dictionary lookup findings=%d truncated=%t, want %d and true", count, quality.Truncated, maxSwiftPerRule)
 	}
 }
+
+func TestSwiftRegexLiteralAcceptsRawStringPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{`#"^[A-Z]+$"#`, true},
+		{` #"\d+"# `, true},
+		{`"^[A-Z]+$"`, true},
+		{`userPattern`, false},
+		{`#"^[A-Z]+$"`, false},
+	} {
+		if got := swiftRegexLiteral(tc.value); got != tc.want {
+			t.Errorf("swiftRegexLiteral(%q) = %t, want %t", tc.value, got, tc.want)
+		}
+	}
+}
