@@ -167,6 +167,24 @@ func TestReduceRefusesInconsistentRecords(t *testing.T) {
 		{"stored row under another client", func(tr *Trial) {
 			tr.Stored = append(tr.Stored, StoredEvent{Client: "agent-repeat", EventID: "c1", StoredAt: at(ms)})
 		}},
+		{"attempt without client", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{EventIDs: []string{"c1"}, SentAt: at(ms), RespondedAt: at(2 * ms), Outcome: OutcomeFailed})
+		}},
+		{"attempt without events", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", SentAt: at(ms), RespondedAt: at(2 * ms), Outcome: OutcomeFailed})
+		}},
+		{"event listed twice in one attempt", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", EventIDs: []string{"c1", "c1"}, SentAt: at(ms), RespondedAt: at(2 * ms), Outcome: OutcomeAccepted})
+		}},
+		{"unknown outcome", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", EventIDs: []string{"c1"}, SentAt: at(ms), RespondedAt: at(2 * ms), Outcome: "timeout"})
+		}},
+		{"accepted attempt without response time", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", EventIDs: []string{"c1"}, SentAt: at(ms), Outcome: OutcomeAccepted})
+		}},
+		{"response before send", func(tr *Trial) {
+			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", EventIDs: []string{"c1"}, SentAt: at(5 * ms), RespondedAt: at(ms), Outcome: OutcomeRateLimited})
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,5 +338,70 @@ func TestEvaluateTreatsFailureEvidenceAsInconclusive(t *testing.T) {
 	}
 	if len(cmp.Aggregate.Failures) != 1 || cmp.Aggregate.Failures[0] != "dedicated-1: driver exited 2 before drain" {
 		t.Fatalf("failures = %v", cmp.Aggregate.Failures)
+	}
+}
+
+// A retry sent later can be answered before an earlier, slower send. The event's first
+// acknowledgement is the earliest response, so its latency and timeliness follow that one.
+func TestReduceTakesTheEarliestResponseAsTheFirstAcknowledgement(t *testing.T) {
+	tr := Trial{
+		ID: "shared-x", Order: 1, Pair: 1, Arm: ArmShared, Workload: "w-1",
+		Start: at(0), ObservationEnd: at(10 * time.Second), DrainDeadline: at(30 * time.Second),
+		Offered: []OfferedEvent{{Client: "agent-a", EventID: "e1", ScheduledAt: at(0)}},
+		Attempts: []Attempt{
+			{Client: "agent-a", EventIDs: []string{"e1"}, SentAt: at(100 * ms), RespondedAt: at(12 * time.Second), Outcome: OutcomeAccepted},
+			{Client: "agent-a", EventIDs: []string{"e1"}, SentAt: at(200 * ms), RespondedAt: at(300 * ms), Outcome: OutcomeAccepted},
+		},
+		Stored: []StoredEvent{{Client: "agent-a", EventID: "e1", StoredAt: at(400 * ms)}},
+	}
+	res, err := Reduce(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Clients[0]
+	if c.Latency.P50 != 300*ms || c.TimelyAcks != 1 || c.RepeatedAcks != 1 || res.Statuses["e1"] != StatusTimely {
+		t.Fatalf("latency=%v timely=%d repeated=%d status=%s, want 300ms, 1, 1, timely", c.Latency.P50, c.TimelyAcks, c.RepeatedAcks, res.Statuses["e1"])
+	}
+}
+
+// A client with no acknowledgement in one arm has no latency there. Its zero P95 must not
+// enter the spreads or the paired difference as if it were the fastest result.
+func TestCompareLeavesOutLatencyFromArmsWithoutAcknowledgements(t *testing.T) {
+	rs := reducedPairs(t, 3)
+	silent := func(r *TrialResult, client string) {
+		for i := range r.Clients {
+			if r.Clients[i].Client == client {
+				r.Clients[i].Latency = Latency{}
+			}
+		}
+	}
+	// In pair 2 the shared arm of the control client recorded no acknowledgement.
+	for i := range rs {
+		if rs[i].Pair == 2 && rs[i].Arm == ArmShared {
+			silent(&rs[i], "agent-control")
+		}
+	}
+	cmp, err := Compare(rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mp := range cmp.Pairs {
+		for _, pc := range mp.Clients {
+			if pc.Client == "agent-control" && mp.Pair == 2 && (pc.P95Comparable || pc.P95Diff != 0) {
+				t.Fatalf("pair 2 control: comparable=%t diff=%v, want not comparable", pc.P95Comparable, pc.P95Diff)
+			}
+		}
+	}
+	var control ClientSummary
+	for _, cs := range cmp.Clients {
+		if cs.Client == "agent-control" {
+			control = cs
+		}
+	}
+	if control.SharedP95Pairs != 2 || control.DedicatedP95Pairs != 3 || control.P95DiffPairs != 2 {
+		t.Fatalf("latency pairs shared=%d dedicated=%d diff=%d, want 2, 3, 2", control.SharedP95Pairs, control.DedicatedP95Pairs, control.P95DiffPairs)
+	}
+	if control.SharedP95.Min != 200*ms {
+		t.Fatalf("shared p95 min = %v, want 200ms with the silent arm left out", control.SharedP95.Min)
 	}
 }
