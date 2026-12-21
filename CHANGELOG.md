@@ -595,15 +595,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   walk meets first does not decide it. The digest is what the lockfile declares and was not checked
   against the package contents. The owned producer is now `ownsbom/0.22.0`, so an SBOM cached under
   0.21.0, which has no checksum on any Bun package, is regenerated.
-- **Ruby and PHP symbol provenance scans spend less CPU on masked text that cannot match (#2160).** The
+- **Ruby and PHP symbol provenance scans skip regex work on masked text that cannot match (#2160).** The
   provenance passes ran their declaration, assignment, qualified-call and bare-call regexes over every
-  masked byte of every file, including comment and blank padding, so benchmark scans of 64 padded files
-  spent most of their CPU in backtracking regexes. The passes now skip that work when the masked text
-  lacks a literal the pattern needs (`function`, `def`, `=`, a namespace or member separator, or an
-  opening parenthesis), trim trailing blank lines from the masked view before the second pass, and return
-  argument masking unchanged when no parenthesis remains. References, declaration paths and lines are
-  unchanged; paired fresh-process benchmark rounds showed 26-57% less CPU per scan on the padded
-  64-file workloads and 26-41% less on denser files.
+  masked byte of every file, including comment and blank padding, and a measured share of that CPU went
+  to backtracking regexes. The passes now skip that work when the masked text lacks a literal the pattern
+  needs (`function`, `def`, `=`, a namespace or member separator, or an opening parenthesis), trim
+  trailing blank lines from the masked view before the second pass, and return argument masking unchanged
+  when no parenthesis remains. References, declaration paths and lines are unchanged; paired fresh-process
+  benchmark rounds measured less CPU per scan on padded and dense 64-file workloads for both languages.
+
 - **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
   singular label when one row is displayed, both alone and in the filtered-total form, which reads
   “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.

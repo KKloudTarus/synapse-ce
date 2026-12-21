@@ -221,11 +221,11 @@ func scanRubyLocalSymbolRefs(ctx context.Context, dir string, limits scanLimits)
 		if strings.Contains(body, "::") && strings.Contains(body, ".") {
 			for _, m := range rubyQualifiedCallRE.FindAllStringSubmatch(body, -1) {
 				if m[2] == "new" {
-					refs[m[1]] = true // Foo::Bar.new -> reference to the class Foo::Bar
+					refs[strings.Clone(m[1])] = true // Foo::Bar.new -> reference to the class Foo::Bar
 					continue
 				}
 				if !rubyDynamicNames[m[2]] {
-					refs[m[1]+"#"+m[2]] = true // aliases the masked body
+					refs[m[1]+"#"+m[2]] = true
 				}
 			}
 		}
@@ -236,7 +236,7 @@ func scanRubyLocalSymbolRefs(ctx context.Context, dir string, limits scanLimits)
 		}
 		if strings.Contains(body, "=") {
 			for _, assignment := range rubyAssignmentRE.FindAllStringSubmatch(body, -1) {
-				assigned[assignment[1]] = true // aliases the masked body
+				assigned[strings.Clone(assignment[1])] = true
 			}
 		}
 	})
@@ -309,7 +309,7 @@ func resolveRubyLocalCalls(
 				if declarationStarts[nameStart] || !isBareRubyCall(body, nameStart) {
 					continue
 				}
-				name := body[nameStart:match[3]] // aliases the masked body
+				name := body[nameStart:match[3]]
 				if !assigned[name] {
 					if declarations := metadata.declarations[name]; len(declarations) == 1 && declarations[0].path == filePath {
 						seen[declarations[0]] = true
@@ -330,7 +330,7 @@ func resolveRubyLocalCalls(
 			// rubyBareCallLineRE cannot match a blank or whitespace-only masked line, so skip its work there.
 			if strings.IndexFunc(body[lineStart:lineEnd], func(r rune) bool { return r != ' ' && r != '\t' && r != '\r' }) >= 0 {
 				if match := rubyBareCallLineRE.FindStringSubmatchIndex(body[lineStart:lineEnd]); match != nil {
-					name := body[lineStart+match[2] : lineStart+match[3]] // aliases the masked body
+					name := body[lineStart+match[2] : lineStart+match[3]]
 					if !assigned[name] {
 						if declarations := metadata.declarations[name]; len(declarations) == 1 && declarations[0].path == filePath {
 							seen[declarations[0]] = true

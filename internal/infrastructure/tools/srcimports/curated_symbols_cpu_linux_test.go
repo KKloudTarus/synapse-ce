@@ -23,6 +23,7 @@ func benchmarkScannerCPUPerScan(
 	extension, comment string,
 	declarations func(int) string,
 	scan func(context.Context, string) ([]string, []symreach.SymbolReference, error),
+	refsCount, localCount int,
 ) {
 	b.Helper()
 	dir := b.TempDir()
@@ -37,6 +38,15 @@ func benchmarkScannerCPUPerScan(
 	}
 	b.SetBytes(sourceBytes)
 	b.ReportAllocs()
+	// Assert the scan output once so a guard or fixture change that loses matches fails the benchmark
+	// instead of measuring a smaller scan.
+	refs, local, err := scan(context.Background(), dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if len(refs) != refsCount || len(local) != localCount {
+		b.Fatalf("scan counts = %d refs, %d local, want %d refs, %d local", len(refs), len(local), refsCount, localCount)
+	}
 	for range 2 { // warm-up and calibration outside the measured window
 		if _, _, err := scan(context.Background(), dir); err != nil {
 			b.Fatal(err)
@@ -65,19 +75,19 @@ func benchmarkScannerCPUPerScan(
 func BenchmarkCPUPHPSymbolScannerProvenance(b *testing.B) {
 	benchmarkScannerCPUPerScan(b, ".php", "//", func(index int) string {
 		return fmt.Sprintf("function target_%d(): void {}\ntarget_%d();\n", index, index)
-	}, NewPHPSymbolScanner().ScanSymbolRefsWithProvenance)
+	}, NewPHPSymbolScanner().ScanSymbolRefsWithProvenance, 0, 64)
 }
 
 func BenchmarkCPURubySymbolScannerProvenance(b *testing.B) {
 	benchmarkScannerCPUPerScan(b, ".rb", "#", func(index int) string {
 		return fmt.Sprintf("def target_%d; end\ntarget_%d\n", index, index)
-	}, NewRubySymbolScanner().ScanSymbolRefsWithProvenance)
+	}, NewRubySymbolScanner().ScanSymbolRefsWithProvenance, 0, 64)
 }
 
 func BenchmarkCPUPHPSymbolScannerProvenanceDense(b *testing.B) {
-	benchmarkScannerCPUPerScan(b, ".php", "//", densePHPSource, NewPHPSymbolScanner().ScanSymbolRefsWithProvenance)
+	benchmarkScannerCPUPerScan(b, ".php", "//", densePHPSource, NewPHPSymbolScanner().ScanSymbolRefsWithProvenance, 512, 512)
 }
 
 func BenchmarkCPURubySymbolScannerProvenanceDense(b *testing.B) {
-	benchmarkScannerCPUPerScan(b, ".rb", "#", denseRubySource, NewRubySymbolScanner().ScanSymbolRefsWithProvenance)
+	benchmarkScannerCPUPerScan(b, ".rb", "#", denseRubySource, NewRubySymbolScanner().ScanSymbolRefsWithProvenance, 512, 512)
 }

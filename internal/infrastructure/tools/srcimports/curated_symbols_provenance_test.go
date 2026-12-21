@@ -225,7 +225,6 @@ obj = Foo::Bar.new
 Foo::Bar.baz(arg)
 Foo::Bar.ready?
 msg = "Foo::Quoted.method"
-alpha
 alpha()
 ready?
 bang!
