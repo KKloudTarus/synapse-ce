@@ -24,6 +24,9 @@ import (
 
 const membershipSubject = "pkg:npm/fixture@1.0.0"
 
+// workspaceMemberX is the graph node of the packages/x workspace member, named by its manifest path.
+const workspaceMemberX = "synapse:pnpm-workspace:packages%2Fx%2Fpackage.json"
+
 // rootGroup is the scope and optionality a direct child was declared under.
 type rootGroup struct {
 	Scope    string
@@ -217,8 +220,9 @@ func writeMembershipFiles(t *testing.T, dir string, files map[string]string) {
 type membershipReport struct {
 	SBOM *struct {
 		Components []struct {
-			Version string
-			PURL    string
+			Version       string
+			PURL          string
+			DependencyRef string
 		}
 		Dependencies []struct {
 			Ref         string
@@ -253,7 +257,12 @@ func parseJSONMembership(out []byte) (memberGraph, membershipReport, []string) {
 	}
 	var problems []string
 	for _, c := range report.SBOM.Components {
-		g.versions[c.PURL] = c.Version
+		// A workspace member or split package copy is a graph node under its DependencyRef.
+		ref := c.DependencyRef
+		if ref == "" {
+			ref = c.PURL
+		}
+		g.versions[ref] = c.Version
 	}
 	children := map[string]map[string]bool{}
 	for _, row := range report.SBOM.Dependencies {
@@ -614,10 +623,11 @@ snapshots:
   c@1.0.0: {}
 `,
 			},
+			// The member is its own node and owns its declaration; only the root's stays on the subject.
 			want: memberGraph{
-				versions: threeVersions(),
+				versions: map[string]string{pkg("a"): "1.0.0", pkg("b"): "1.0.0", pkg("c"): "1.0.0", workspaceMemberX: "2.0.0"},
 				direct:   map[string][]rootGroup{pkg("a"): {{Scope: "production"}}},
-				pairs:    map[string][]string{pkg("a"): {pkg("b")}},
+				pairs:    map[string][]string{pkg("a"): {pkg("b")}, workspaceMemberX: {pkg("c")}},
 			},
 		},
 		{
