@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +19,6 @@ import (
 )
 
 func TestFindingTableRepeatsLabelsOnlyOnDetailPages(t *testing.T) {
-	pdftotext := findingTableTextTool(t)
 	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
 	for _, count := range []int{0, 1, 50, 500, 1001} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
@@ -37,61 +36,53 @@ func TestFindingTableRepeatsLabelsOnlyOnDetailPages(t *testing.T) {
 			if !bytes.Equal(pdf, render()) {
 				t.Fatal("repeat PDF export changed with fixed inputs")
 			}
-			pages := assertFindingTableLayout(t, pdfWordPositions(t, pdftotext, pdf), findings)
+			pages := assertFindingTableLayout(t, pdf, at, findings)
 			if count == 1 && len(pages) != 1 {
-				t.Errorf("single finding covers %d table pages, want 1", len(pages))
+				t.Errorf("single finding covers table pages %v, want one", pages)
 			}
 			if count >= 50 && len(pages) < 2 {
-				t.Errorf("%d findings cover %d table pages, want a continuation", count, len(pages))
+				t.Errorf("%d findings cover table pages %v, want a continuation", count, pages)
 			}
 		})
 	}
 }
 
-func TestFindingTableStartsOnNextPageWhenFirstRowDoesNotFit(t *testing.T) {
-	pdftotext := findingTableTextTool(t)
-	cfg, err := documentConfig(time.Unix(0, 0).UTC())
+// TestFindingTableKeepsLabelsWithTheNextRowAtPageBreaks moves the table down the
+// page in small steps, so the page break falls before the first row, inside the
+// wrapped second row, and at every point in between.
+func TestFindingTableKeepsLabelsWithTheNextRowAtPageBreaks(t *testing.T) {
+	at := time.Unix(0, 0).UTC()
+	cfg, err := documentConfig(at)
 	if err != nil {
 		t.Fatal(err)
 	}
 	usable := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
-	m := maroto.New(cfg)
-	measure, err := newColumnMeasurer(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Leave room for the title and labels, but not the wrapped first row.
-	m.AddRows(text.NewRow(usable-18, "Previous page content"))
-	findings := findingTableFixture(1)
-	addFindingTable(m, measure, findings)
-	m.AddRows(text.NewRow(usable, "Later section"))
-	doc, err := m.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	words := pdfWordPositions(t, pdftotext, doc.GetBytes())
-	pages := assertFindingTableLayout(t, words, findings)
-	if !slices.Equal(pages, []int{2}) {
-		t.Errorf("table pages = %v, want [2]", pages)
-	}
-	for _, marker := range []struct {
-		word string
-		page int
-	}{{"Previous", 1}, {"Later", 3}} {
-		position, found := wordPosition(words, marker.word)
-		if !found || position.page != marker.page {
-			t.Errorf("%q on page %d, want %d", marker.word, position.page, marker.page)
+	findings := findingTableFixture(12)[10:] // A short row, then a wrapped one.
+	layouts := map[string]bool{}
+	for filler := usable - 50; filler < usable; filler += 0.5 {
+		m := maroto.New(cfg)
+		measure, err := newColumnMeasurer(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.AddRows(text.NewRow(filler, "Previous page content"))
+		addFindingTable(m, measure, findings)
+		m.AddRows(text.NewRow(usable, "Later section"))
+		doc, err := m.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		layouts[fmt.Sprint(assertFindingTableLayout(t, doc.GetBytes(), at, findings))] = true
+		if t.Failed() {
+			t.Fatalf("layout failed with %.1fmm before the table", filler)
 		}
 	}
-}
-
-func findingTableTextTool(t *testing.T) string {
-	t.Helper()
-	path, err := exec.LookPath("pdftotext")
-	if err != nil {
-		t.Skip("pdftotext is not installed")
+	// The table starts on the first page, splits across both, or moves whole.
+	for _, want := range []string{"[1]", "[1 2]", "[2]"} {
+		if !layouts[want] {
+			t.Errorf("no step produced table pages %s; got %v", want, layouts)
+		}
 	}
-	return path
 }
 
 func findingTableFixture(count int) []finding.Finding {
@@ -111,82 +102,104 @@ func findingTableFixture(count int) []finding.Finding {
 	return findings
 }
 
-func assertFindingTableLayout(t *testing.T, words []pdfWord, findings []finding.Finding) []int {
+// assertFindingTableLayout reads the page content streams and checks that each
+// page with detail rows has exactly one label set directly above its first row,
+// other pages have none, no text leaves the page body, and every row appears
+// once in order with its values. It returns the pages that hold detail rows.
+func assertFindingTableLayout(t *testing.T, pdf []byte, at time.Time, findings []finding.Finding) []int {
 	t.Helper()
-	labels := []struct {
-		text        string
-		left, right float64
-	}{
-		{"SEVERITY", 28, 118}, {"FINDING", 118, 388}, {"STATUS", 388, 477}, {"RISK", 477, 568},
+	cfg, err := documentConfig(at)
+	if err != nil {
+		t.Fatal(err)
 	}
-	byPage := make(map[int][]pdfWord)
-	var detailPositions []pdfWord
-	for _, word := range words {
-		byPage[word.page] = append(byPage[word.page], word)
-		if strings.HasPrefix(word.text, "FND-") {
-			detailPositions = append(detailPositions, word)
+	const ptPerMM = 72 / 25.4
+	content := cfg.Dimensions.Width - cfg.Margins.Left - cfg.Margins.Right
+	colStart := func(col int) float64 { return (cfg.Margins.Left + content*float64(col)/12) * ptPerMM }
+	near := func(a, b float64) bool { return math.Abs(a-b) < 0.05 }
+	labelCols := map[string]int{"SEVERITY": 0, "FINDING": 2, "STATUS": 8, "RISK": 10}
+	top := (cfg.Dimensions.Height - cfg.Margins.Top) * ptPerMM
+	bottom := cfg.Margins.Bottom * ptPerMM
+
+	runs := pdfPlacedRuns(t, pdf)
+	type rowStart struct {
+		index int
+		run   pdfPlacedRun
+	}
+	var starts []rowStart
+	labels := map[int][]pdfPlacedRun{}
+	for i, r := range runs {
+		if r.y > top+0.05 || r.y < bottom-0.05 {
+			t.Errorf("page %d text %q at %.2fpt is outside the page body", r.page, r.text, r.y)
+		}
+		if col, ok := labelCols[r.text]; ok && r.size == 7 && near(r.x, colStart(col)) {
+			labels[r.page] = append(labels[r.page], r)
+		}
+		if r.size == 8 && near(r.x, colStart(2)) && strings.HasPrefix(r.text, "FND-") {
+			starts = append(starts, rowStart{i, r})
 		}
 	}
-	if len(detailPositions) != len(findings) {
-		t.Fatalf("got %d detail IDs, want %d", len(detailPositions), len(findings))
+	if len(starts) != len(findings) {
+		t.Fatalf("got %d detail rows, want %d", len(starts), len(findings))
 	}
-	var detailPages []int
-	for i, id := range detailPositions {
-		f := findings[i]
-		if id.text != f.ID.String() {
-			t.Fatalf("detail row %d ID = %s, want %s", i, id.text, f.ID)
-		}
-		if i == 0 || id.page != detailPositions[i-1].page {
-			detailPages = append(detailPages, id.page)
-			for _, label := range labels {
-				for _, word := range byPage[id.page] {
-					if word.text == label.text && word.right > label.left && word.right <= label.right && word.bottom > id.y {
-						t.Errorf("page %d label %s overlaps or follows the first detail row", id.page, label.text)
-					}
+	var pages []int
+	var prevLine *pdfPlacedRun
+	for n, s := range starts {
+		f := findings[n]
+		if n == 0 || s.run.page != starts[n-1].run.page {
+			pages = append(pages, s.run.page)
+			got := labels[s.run.page]
+			if len(got) != len(labelCols) {
+				t.Errorf("page %d has %d column labels, want %d", s.run.page, len(got), len(labelCols))
+			}
+			for _, l := range got {
+				// One 6 mm label row just above the first row, leaving no room for other text between.
+				if !near(l.y, got[0].y) || l.y-s.run.y < l.size-0.05 || l.y-s.run.y > 6*ptPerMM+s.run.size {
+					t.Errorf("page %d label %s at %.2fpt is not directly above the first row at %.2fpt", l.page, l.text, l.y, s.run.y)
 				}
 			}
 		}
-		nextY := float64(842 - 28) // A4 points less the 10 mm bottom margin.
-		if i+1 < len(detailPositions) && detailPositions[i+1].page == id.page {
-			nextY = detailPositions[i+1].y
+		end := len(runs)
+		if n+1 < len(starts) {
+			end = starts[n+1].index
 		}
-		var title, values []string
-		for _, word := range byPage[id.page] {
-			if word.y < id.y || word.y >= nextY || word.text == id.text || word.text == "&#8211;" || word.text == "–" {
-				continue
+		var title strings.Builder
+		values := map[string]bool{}
+		// The severity cell is shown just before the title, then status and risk.
+		for _, r := range runs[s.index-1 : end] {
+			if r.page != s.run.page {
+				break
 			}
-			// The title occupies columns 3 through 8 of the twelve-column grid.
-			if word.right > 118 && word.right <= 388 {
-				title = append(title, word.text)
-			} else if word.y == id.y {
-				values = append(values, word.text)
-			}
-		}
-		if got := strings.Join(title, " "); !strings.HasPrefix(got, f.Title) {
-			t.Errorf("%s title = %q, want %q", id.text, got, f.Title)
-		}
-		for _, value := range []string{string(f.Severity), statusText(f.Status), fmt.Sprintf("%.2f", f.RiskScore)} {
-			if !slices.Contains(values, value) {
-				t.Errorf("%s missing %q from row values %v", id.text, value, values)
-			}
-		}
-	}
-	for page, words := range byPage {
-		want := 0
-		if slices.Contains(detailPages, page) {
-			want = 1
-		}
-		for _, label := range labels {
-			count := 0
-			for _, word := range words {
-				if word.text == label.text && word.right > label.left && word.right <= label.right {
-					count++
+			switch {
+			case r.size != 8:
+			case near(r.x, colStart(2)):
+				title.WriteString(strings.ReplaceAll(r.text, " ", ""))
+				// Title lines, within a row and across rows, never overlap.
+				if prevLine != nil && prevLine.page == r.page && prevLine.y-r.y < r.size-0.05 {
+					t.Errorf("page %d title lines %q and %q overlap", r.page, prevLine.text, r.text)
 				}
+				prevLine = &r
+			case !near(r.y, s.run.y):
+			case r.x < colStart(2)-0.05:
+				values["severity "+r.text] = true
+			case r.x > colStart(8)-0.05 && r.x < colStart(10)-0.05:
+				values["status "+r.text] = true
+			case r.x > colStart(10)-0.05:
+				values["risk "+r.text] = true
 			}
-			if count != want {
-				t.Errorf("page %d label %q count = %d, want %d", page, label.text, count, want)
+		}
+		if want := strings.ReplaceAll(f.ID.String()+" – "+f.Title, " ", ""); title.String() != want {
+			t.Errorf("row %d title reads %q, want %q", n, title.String(), want)
+		}
+		for _, want := range []string{"severity " + string(f.Severity), "status " + statusText(f.Status), "risk " + fmt.Sprintf("%.2f", f.RiskScore)} {
+			if !values[want] {
+				t.Errorf("row %s is missing %q, got %v", f.ID, want, values)
 			}
 		}
 	}
-	return detailPages
+	for page := range labels {
+		if !slices.Contains(pages, page) {
+			t.Errorf("page %d has column labels but no detail rows", page)
+		}
+	}
+	return pages
 }
