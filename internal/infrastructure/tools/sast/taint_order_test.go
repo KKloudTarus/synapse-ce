@@ -44,14 +44,13 @@ func TestFirstVariableUseIsDeterministic(t *testing.T) {
 	}
 }
 
-// Two names can start at the same offset only when one is a prefix of the other and the shorter
-// fails the word boundary, so a real tie is impossible for distinct names; the name tie-break still
-// keeps the choice defined if the boundary rule ever changes.
+// Matching folds case, so names that differ only in case start at the same offset; the byte order
+// of the names decides.
 func TestFirstVariableUseTieBreaksByName(t *testing.T) {
-	vars := map[string]taintState{"b": {SourceLine: 1}, "a": {SourceLine: 2}}
+	vars := map[string]taintState{"user": {SourceLine: 1}, "User": {SourceLine: 2}, "USER": {SourceLine: 3}}
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got, _, _ := firstVariableUse(vars, "f(a, b)"); got != "a" {
-			t.Fatalf("run %d: got %q, want a", i, got)
+		if got, st, _ := firstVariableUse(vars, "exec(user)"); got != "USER" || st.SourceLine != 3 {
+			t.Fatalf("run %d: got %q (source line %d), want USER (source line 3)", i, got, st.SourceLine)
 		}
 	}
 }
