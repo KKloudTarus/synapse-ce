@@ -216,7 +216,9 @@ A panel (`synapse-ai-triage-replay-panel-v1`) holds a dataset, a run identity, a
 `scope` statement, one or more rounds of raw proposer and verifier replies per case, and a frozen
 `expected` outcome. Every round must list every case exactly once. A case left out of a round, a case
 listed twice, and a reply for an unknown case are refused before any replay, so a repeated case cannot
-read as additional support. An empty `proposer` reply records that no reply arrived; the evaluator
+read as additional support. An empty `proposer` reply records that no reply arrived. The production
+triager rejects an empty reply, a reply that is not valid JSON and a verdict outside `sound`,
+`refuted` and `uncertain`, so each of these leaves the case without a critique and the evaluator
 scores it as a `missing` decision.
 
 The report (`synapse-ai-triage-replay-report-v1`) lists, per round and case, the label class
@@ -333,8 +335,10 @@ A ratio with a zero denominator is `null`, so a class the model never predicted 
 precision, not zero.
 
 `missing` counts cases with no recorded critique and `invalid` counts recorded critiques whose verdict
-is not one of the three classes. Neither is a prediction, so neither earns credit in any class: only an
-explicit `uncertain` verdict on an `uncertain` label counts as correct uncertainty. Verifier verdicts,
+is not one of the three classes. The production triager rejects a reply that is not valid JSON or whose
+verdict is outside the three classes, so such a reply leaves no critique and counts as `missing`, not
+`invalid`. Neither is a prediction, so neither earns credit in any class: only an explicit
+`uncertain` verdict on an `uncertain` label counts as correct uncertainty. Verifier verdicts,
 `suspected_fp` and gate outcomes do not enter these counts. `majority_class_correct` is the number of
 correct decisions a constant prediction of the most frequent label would make, so `correct` can be read
 against it.

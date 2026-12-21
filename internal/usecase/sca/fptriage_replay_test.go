@@ -340,3 +340,28 @@ func TestReplayAIEvaluationPanelScoresEveryRecordedReply(t *testing.T) {
 		})
 	}
 }
+
+// Each round replays its own replies. A changed decision in the second round must show up in that
+// round only, so a replay that reused another round's replies would be caught.
+func TestReplayAIEvaluationPanelKeepsRoundsSeparate(t *testing.T) {
+	changed := clonePanel(t, loadReplayPanel(t))
+	for r := range changed.Rounds {
+		if changed.Rounds[r].ID != "round-2" {
+			continue
+		}
+		for i, reply := range changed.Rounds[r].Replies {
+			if reply.CaseID == "round-case-3" {
+				changed.Rounds[r].Replies[i].Proposer = strings.Replace(reply.Proposer,
+					`"verdict":"sound","driver":"attacker_controlled"`, `"verdict":"uncertain","driver":"insufficient_context"`, 1)
+			}
+		}
+	}
+	report, _ := replayBytes(t, changed)
+	got := make([]int, 0, len(report.Rounds))
+	for _, round := range report.Rounds {
+		got = append(got, round.Tally.Classes["uncertain"].Correct)
+	}
+	if want := []int{0, 1, 0}; !slices.Equal(got, want) {
+		t.Fatalf("uncertain correct by round = %v, want %v", got, want)
+	}
+}
