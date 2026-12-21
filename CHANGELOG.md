@@ -124,6 +124,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
+  verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
+  a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
+  header claim on a version 2 proof that records no captured headers. These now fail verification
+  with a reason naming the contradiction. A judgment confirmed before this check is held to it on
+  read: `GET /judgments` re-verifies the sealed proof behind each confirmed passive DAST judgment and
+  returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
+  missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
+  sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
+  state stays unknown and they verify as before. A scan no longer emits a body claim that its recorded
+  response cannot carry, such as an excerpt a client kept for a 205 or a 101 upgrade, so it never
+  produces a proof the verifier rejects.
+
 - **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
   the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
   disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the

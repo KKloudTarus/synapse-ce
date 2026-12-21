@@ -164,7 +164,7 @@ export function JudgmentReviewTab({ engagementId }: { engagementId: string }) {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium capitalize text-primary">{judgment.capability.replaceAll('_', ' ')}</span>
-                      <JudgmentStateBadge state={judgment.state} />
+                      <JudgmentStateBadge judgment={judgment} />
                       <Pill>{gated ? 'evidence-gated' : 'human acceptance'}</Pill>
                     </div>
                     <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-tertiary">
