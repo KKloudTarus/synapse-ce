@@ -6837,19 +6837,22 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		idByNV[c.Name+"@"+c.Version] = id
 		componentIDs[id] = true
 	}
+	// One index serves every finding: the reverse edges are read once, and each finding walks only the
+	// ancestors of its own component.
+	graph := sbom.NewDependencyIndex(doc.Dependencies)
 	for i := range vulns {
 		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
 		if id == "" {
 			continue
 		}
-		path := sbom.PathToRoot(doc.Dependencies, id)
+		path := graph.PathToRoot(id)
 		vulns[i].Path = path
-		vulns[i].Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
+		vulns[i].Direct = graph.IsDirect(componentIDs, id) // no COMPONENT depends on it: the one canonical rule
 		// The complete set of direct deps that introduce this component (Path is only one of them), so
 		// remediation lists every parent to bump for a transitive vuln reachable through several. Computed
 		// via the remediation solver (D3.8), the single source of truth for the minimal-upgrade set that
 		// also feeds each finding's DirectBumps; ok=false (not in graph / cycle-only) leaves it empty.
-		if plan, ok := remediation.Solve(doc.Dependencies, id, vulns[i].FixedVersion); ok {
+		if plan, ok := remediation.SolveIndexed(graph, id, vulns[i].FixedVersion); ok {
 			vulns[i].Introducers = plan.DirectBumps
 		} else {
 			vulns[i].Introducers = nil // absent / cycle-only: no clean bump set (mirrors the prior unconditional assign; never a stale value)

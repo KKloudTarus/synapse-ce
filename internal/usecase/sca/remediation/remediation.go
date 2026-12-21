@@ -28,7 +28,12 @@ type Plan struct {
 // of them leaves the paths that run through it, so no smaller set removes the vulnerability; upgrading all of
 // them removes every path. sbom.IntroducedBy computes exactly that set (deduped, sorted, cycle-only -> empty).
 func Solve(deps []sbom.Dependency, vulnerable, fixedVersion string) (Plan, bool) {
-	introducers := sbom.IntroducedBy(deps, vulnerable)
+	return SolveIndexed(sbom.NewDependencyIndex(deps), vulnerable, fixedVersion)
+}
+
+// SolveIndexed is Solve over a dependency index the caller built once for many vulnerable components.
+func SolveIndexed(graph *sbom.DependencyIndex, vulnerable, fixedVersion string) (Plan, bool) {
+	introducers := graph.IntroducedBy(vulnerable)
 	if len(introducers) == 0 {
 		return Plan{}, false
 	}

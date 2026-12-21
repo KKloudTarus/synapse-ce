@@ -100,6 +100,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths. On a 1,900-component, 3,900-edge synthetic graph, explaining
+  every component dropped from about 8.4 s and 2.4 GB allocated to about 0.1 s and 9.6 MB.
+
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
