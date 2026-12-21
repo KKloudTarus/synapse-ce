@@ -57,6 +57,9 @@ func TestCookieAttributesAreParsedNotSearched(t *testing.T) {
 		{"attribute order and spacing", "set-cookie: sid=abc123;SameSite=None;  secure ;HttpOnly", false},
 		{"helper redacted form", "set-cookie: secure;httponly;samesite", false},
 		{"helper redacted form missing secure", "set-cookie: httponly;samesite", true},
+		{"helper status form", "set-cookie: secure;httponly;samesite=lax", false},
+		{"helper status form missing httponly", "set-cookie: secure;samesite=strict", true},
+		{"helper status form samesite only", "set-cookie: samesite=strict", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fired := firedChecks(t, observed("https://app.test/c", 200, true, "", sts, tc.cookie))
@@ -276,5 +279,25 @@ func TestConfiguredAuthMarkerRequiresExactHeaderName(t *testing.T) {
 				t.Fatalf("header %q configured weakness=%v want=%v", tc.header, fired["auth-configured-weakness"], tc.want)
 			}
 		})
+	}
+}
+
+// TestHSTSStatusTokensKeepTheMissingHeaderPredicate pins that the helper's HSTS state tokens
+// change only what a report can read, not when the missing-header check fires.
+func TestHSTSStatusTokensKeepTheMissingHeaderPredicate(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   bool
+	}{
+		{"strict-transport-security: valid", false},
+		{"strict-transport-security: disabled", false},
+		{"strict-transport-security: malformed", false},
+		{"strict-transport-security", false},
+		{"x-frame-options: deny", true},
+	} {
+		fired := firedChecks(t, observed("https://app.test/h", 200, true, "", tc.header))
+		if fired["security-headers"] != tc.want {
+			t.Fatalf("security-headers fired = %v, want %v for %q", fired["security-headers"], tc.want, tc.header)
+		}
 	}
 }

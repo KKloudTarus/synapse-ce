@@ -11,11 +11,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/verdict"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -32,8 +32,11 @@ const (
 	ActionAuthenticatedScan = "dast.authenticated_scan"
 	evidenceKindScanProofs  = EvidenceKindScanProofs
 	evidenceKindScanProof   = "dast_scan_proof"
-	scanProposerIdentity    = "system:dast-engine"
-	scanVerifierIdentity    = "system:dast-verifier"
+	// evidenceKindPolicyStatus holds what the sanitized observations can support about response
+	// policy (HSTS, cookie attributes). It carries states and counts only, never header values.
+	evidenceKindPolicyStatus = "dast_policy_status"
+	scanProposerIdentity     = "system:dast-engine"
+	scanVerifierIdentity     = "system:dast-verifier"
 )
 
 type scanSession interface {
@@ -85,8 +88,11 @@ type ScanResult struct {
 	// Claims states, per proof, whether the claim was confirmed or left for review. Proofs keeps
 	// every sealed record; a proof without structural evidence is listed here as unverified or
 	// unknown and is not promoted to a finding.
-	Claims []ScanClaim       `json:"claims,omitempty"`
-	Active *ActiveScanResult `json:"active,omitempty"`
+	Claims []ScanClaim `json:"claims,omitempty"`
+	// PolicyStatus states, per observed endpoint, whether the stored record supports, contradicts
+	// or cannot support a conclusion about HSTS and cookie attributes. Empty for an incomplete scan.
+	PolicyStatus []dastcheck.PolicyStatus `json:"policy_status,omitempty"`
+	Active       *ActiveScanResult        `json:"active,omitempty"`
 }
 
 // ScanClaim is the reporting eligibility of one passive proof. It carries identifiers and closed
@@ -381,7 +387,17 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindScanProofs, payload, admitted.DecidedBy()); err != nil {
 		return ScanResult{}, fmt.Errorf("seal DAST proofs: %w", err)
 	}
-	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs, Claims: claims}
+	policy := policyStatus(result.Observations)
+	if len(policy) > 0 {
+		policyPayload, err := json.Marshal(policy)
+		if err != nil {
+			return ScanResult{}, fmt.Errorf("marshal DAST policy status: %w", err)
+		}
+		if _, err := s.evidence.Seal(ctx, engagementID, evidenceKindPolicyStatus, policyPayload, admitted.DecidedBy()); err != nil {
+			return ScanResult{}, fmt.Errorf("seal DAST policy status: %w", err)
+		}
+	}
+	out := ScanResult{Digest: encoded, Surface: result.Surface, Coverage: result.Coverage, Proofs: proofs, Claims: claims, PolicyStatus: policy}
 	if config.Active != nil {
 		activeResult, err := s.promoteActive(ctx, engagementID, config.Target, admitted.DecidedBy(), active)
 		if err != nil {
@@ -390,4 +406,15 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		out.Active = &activeResult
 	}
 	return out, nil
+}
+
+// policyStatus interprets each sanitized observation and merges the observations of one endpoint
+// (query string dropped), so a revisited page is listed once and a weak response is not hidden behind
+// a supported one.
+func policyStatus(observations []ports.DASTObservation) []dastcheck.PolicyStatus {
+	var out []dastcheck.PolicyStatus
+	for _, o := range observations {
+		out = append(out, dastcheck.InterpretPolicy(o.URL, o.HeadersCaptured, o.Headers))
+	}
+	return dastcheck.SummarizePolicy(out)
 }

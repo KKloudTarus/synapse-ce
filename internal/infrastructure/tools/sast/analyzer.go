@@ -839,6 +839,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		isScala := scalaExts[ext]
 		isRuby := rubyExts[ext]
 		isVB := vbExts[ext]
+		isSwift := swiftExts[ext]
 		if isScala {
 			matchText = scalaLex.codeOnly(text)
 		} else if isRuby {
@@ -900,6 +901,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				matched = scalaRuleMatches(r, text, matchText)
 			} else if isRuby && strings.HasPrefix(r.id, "rb:") {
 				matched = rubyRuleMatches(r, text, matchText)
+			} else if isSwift && strings.HasPrefix(r.id, "swift-") {
+				matched = swiftRuleMatches(r, text)
 			} else if isVB && strings.HasPrefix(r.id, "vb:") {
 				matched = vbRuleMatches(r, text, matchText)
 			} else if isVB {

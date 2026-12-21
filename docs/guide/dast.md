@@ -37,6 +37,40 @@ that hash is not blank, names a single proof (one check, version and endpoint), 
 consistent `supported` claim. A blank hash, a proof row without its check, version or endpoint, a hash
 two distinct proofs share, or claims that disagree leave the proof `unknown` and unconfirmed.
 
+### Recorded response policy
+
+The helper never stores a `Strict-Transport-Security` or `Set-Cookie` value. It stores a state
+instead:
+
+- `Strict-Transport-Security: valid`, `disabled` (`max-age=0`) or `malformed` (no numeric
+  `max-age`, or a repeated directive), one entry per header line.
+- `Set-Cookie: secure;httponly;samesite=<class>`, keeping only the attributes present. The class is
+  `strict`, `lax`, `none`, `invalid`, or `conflicting` when the cookie repeats `SameSite` with
+  different values. The cookie name, its value and every other attribute are dropped.
+
+A completed scan returns `policy_status` and seals the same list as `dast_policy_status`
+evidence. Each entry names an endpoint (query string, fragment and user info removed) and gives
+one state for `hsts` and one for `cookies`, with `cookie_states` counting each recorded cookie.
+Responses for the same endpoint are merged into one entry: `hsts` keeps the most limiting state and
+the cookie counts are added up. When the recorded URL cannot be parsed or is opaque (`scheme:rest`
+without `//`), `endpoint` is empty, so no part of the raw URL is kept, and that
+response gets its own entry:
+
+| State | Meaning |
+| --- | --- |
+| `supported` | The record shows a protective policy. |
+| `weak` | Present but not protective: HSTS `max-age=0`, a cookie missing an attribute, or `SameSite=None`. |
+| `absent` | Headers were captured and the policy header was not among them. |
+| `malformed` | The recorded policy could not be parsed. |
+| `conflicting` | The record holds contradicting values for the same policy. |
+| `not_applicable` | HSTS on a plain-HTTP response, which browsers ignore. |
+| `not_captured` | The observation recorded no headers. |
+| `unassessable` | The header was present but the record kept too little to judge it. Records written before these states existed kept only the HSTS header name and a bare `samesite`. |
+
+`cookies` reports the most limiting state among the recorded cookies, so a weak cookie is never
+hidden behind a supported one. The states describe the stored record and do not change when the
+passive checks above fire.
+
 ## Active checks
 
 The active suite is selected with the `active` object of the scan request. Each check replaces one
