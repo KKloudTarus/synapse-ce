@@ -585,15 +585,18 @@ trial's start, observation end and drain deadline.
 - acknowledgement latency at p50, p95 and p99, measured from the schedule to the earliest accepted
   response, which may come from a later send than the first one;
 - one exclusive final status per offered ID after drain: `timely`, `late`, `acknowledged_not_stored` or
-  `unresolved`. A stored row written after the drain deadline does not count.
+  `unresolved`. A stored row written after the drain deadline does not count. The store's timestamps
+  are compared with the trial's drain deadline, so the store clock must agree with the runner's clock to
+  well within the drain interval.
 
 `Compare` pairs one dedicated and one shared trial per pair, keeps the original run order and failure
 evidence, and reports per-client paired differences with their median and range. It refuses trials whose
-workload, client set or offered counts differ rather than combining them. Latency spreads use only the
-pairs whose arm recorded an acknowledgement, and the paired latency difference only the pairs where both
-arms did; the summary reports how many pairs each spread used. An attempt without a client or events, with
-an event listed twice, with an unknown outcome, or answered before it was sent is refused, as is an
-accepted attempt without a response time. `Evaluate` applies the criteria
+workload, client set, offered counts or scheduled rates differ, within a pair or across pairs, rather than
+combining them. Latency spreads use only the pairs whose arm recorded an acknowledgement, and the paired
+latency difference only the pairs where both arms did; the summary reports how many pairs each spread
+used. An attempt without a client or events, with
+an event listed twice, with an unknown outcome, sent before an event's schedule, or answered before it
+was sent is refused, as is an accepted attempt without a response time. `Evaluate` applies the criteria
 frozen before the run. A verdict is `inconclusive` when there are too few pairs, when events stay unresolved
 after drain, when a trial carries failure evidence, or when no acknowledgement exists to measure. The
 package reconciles recorded evidence only. It does not run trials, and its results describe the recorded
@@ -611,9 +614,14 @@ or asks the criteria for more pairs than it runs.
 every trial drives the same peers with the same plans. An optional single-peer calibration runs first
 through a dedicated ingress and is recorded apart from the pairs. Each peer ships a batch when its last
 event is due and resends a refused batch before shipping the next, honouring `Retry-After` when the protocol
-says so. The runner reads the store once, after the drain deadline, and keeps only rows for the identities
-the trial offered. A trial whose ingress cannot open or whose store cannot be read stays in the record with
-its failure evidence. `Summarize` hands the paired trials to `Reduce`, `Compare` and `Evaluate`.
+says so. Event identities carry the trial ID and the trial's start, so a rerun of the same protocol never
+reconciles an earlier run's rows. The runner reads the store once, after the drain deadline, and keeps only
+rows for the identities the trial offered. A trial whose ingress cannot open or whose store cannot be read stays in the record with
+its failure evidence. The record carries `ProtocolVersion` and the protocol's SHA-256 `Digest`. `Summarize`
+refuses a record whose protocol no longer matches that digest, such as criteria edited after the run, or
+whose paired trials differ from the plan: a dropped pair, a rewritten run order, an observation or drain
+window that does not follow the protocol, or offered events the protocol does not schedule. Otherwise it
+hands the paired trials to `Reduce`, `Compare` and `Evaluate`.
 
 The transport sits behind `ports.DeliveryArrangement` and the time source behind `ports.DeliveryClock`. The
 package tests drive an in-process fake that throttles per client address, as the fleet entry does, with a

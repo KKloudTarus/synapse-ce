@@ -42,7 +42,11 @@ COVERAGE_KEYS = (
     "iac_unprocessed_inputs",
     "risk_unavailable",
 )
-SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|DSN)", re.IGNORECASE)
+SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|DSN|SEED|PRIVATE)", re.IGNORECASE)
+URL_CREDENTIALS = re.compile(r"://[^/@\s]+@")
+URL_SECRET_QUERY = re.compile(r"[?&][^=&#\s]*(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|SIGNATURE|SIG|AUTH)[^=&#\s]*=", re.IGNORECASE)
+# Go runtime settings change what a run costs, so the child sees only those the manifest sets.
+GO_RUNTIME_ENV = ("GOMAXPROCS", "GOMEMLIMIT", "GOGC", "GODEBUG", "GOTRACEBACK")
 STDERR_TAIL_BYTES = 2048
 
 
@@ -89,7 +93,7 @@ def load_manifest(path):
     inputs = manifest["inputs"]
     if not isinstance(inputs, list) or not inputs:
         raise ManifestError("manifest inputs must be a non-empty list")
-    names = [entry.get("name") for entry in inputs if isinstance(entry, dict)]
+    names = [entry.get("name") for entry in inputs if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"]]
     if len(names) != len(inputs) or any(not name for name in names) or len(set(names)) != len(names):
         raise ManifestError("each manifest input needs a unique name and a path")
     if manifest.get("order", "interleaved") not in ("interleaved", "blocked"):
@@ -150,7 +154,10 @@ def coverage_record(document):
 
 
 def redacted_settings(settings):
-    return {name: ("<redacted>" if SECRET_NAME.search(name) else value) for name, value in sorted(settings.items())}
+    return {
+        name: ("<redacted>" if SECRET_NAME.search(name) or URL_CREDENTIALS.search(value) or URL_SECRET_QUERY.search(value) else value)
+        for name, value in sorted(settings.items())
+    }
 
 
 def read_text(path):
@@ -179,6 +186,7 @@ def environment_record(manifest):
         "build": manifest.get("build", {}),
         "cache": cache_state,
         "settings": redacted_settings(manifest.get("settings", {})),
+        "go_runtime": redacted_settings({name: value for name, value in manifest.get("settings", {}).items() if name in GO_RUNTIME_ENV}),
     }
 
 
@@ -206,10 +214,11 @@ def peak_rss_bytes(usage):
     return usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
 
 
-def run_one(manifest, manifest_digest, cli_digest, entry, repetition, position, workdir):
+def run_one(manifest, manifest_digest, cli, cli_digest, entry, repetition, position, workdir):
     path = str(Path(entry["path"]).resolve())
-    argv = [manifest["cli"]] + [arg.replace("{input}", path) for arg in manifest["args"]]
-    env = {key: value for key, value in os.environ.items() if not key.startswith("SYNAPSE_")}
+    # argv[0] is the resolved file that was hashed, so a bare name is never looked up on PATH instead.
+    argv = [cli] + [arg.replace("{input}", path) for arg in manifest["args"]]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SYNAPSE_") and key not in GO_RUNTIME_ENV}
     env.update(manifest.get("settings", {}))
     receipt = {
         "schema": RECEIPT_SCHEMA,
@@ -267,7 +276,7 @@ def run_one(manifest, manifest_digest, cli_digest, entry, repetition, position, 
 
 def command_run(args):
     manifest, manifest_digest = load_manifest(args.manifest)
-    cli = Path(manifest["cli"])
+    cli = Path(manifest["cli"]).resolve()
     if not cli.is_file():
         raise ManifestError(f"cli {cli} does not exist")
     cli_digest = sha256_file(cli)
@@ -278,12 +287,14 @@ def command_run(args):
         "manifest_digest": manifest_digest,
         "cli_digest": cli_digest,
         "normalize": manifest["normalize"],
+        "inputs": sorted(inputs),
+        "repetitions": manifest["repetitions"],
         "environment": environment_record(manifest),
     }
     with tempfile.TemporaryDirectory(prefix="fullscope-") as workdir, open(args.out, "a", encoding="utf-8") as sink:
         sink.write(json.dumps(header, sort_keys=True) + "\n")
         for position, (name, repetition) in enumerate(schedule(manifest), start=1):
-            receipt = run_one(manifest, manifest_digest, cli_digest, inputs[name], repetition, position, workdir)
+            receipt = run_one(manifest, manifest_digest, str(cli), cli_digest, inputs[name], repetition, position, workdir)
             sink.write(json.dumps(receipt, sort_keys=True) + "\n")
             sink.flush()
             print(f"{name} rep {repetition}: {receipt['status']}", file=sys.stderr)
@@ -318,7 +329,12 @@ def summarize(sessions, runs):
     if len(clis) > 1:
         problems.append(f"receipts span {len(clis)} CLI binaries")
     per_input = {}
-    for name in sorted({run["input"] for run in runs}):
+    # Every session schedules its repetitions for each of its inputs; an interrupted session falls short.
+    scheduled = {}
+    for session in sessions:
+        for name in session.get("inputs", []):
+            scheduled[name] = scheduled.get(name, 0) + session.get("repetitions", 0)
+    for name in sorted(set(scheduled) | {run["input"] for run in runs}):
         attempts = [run for run in runs if run["input"] == name]
         ok = [run for run in attempts if run.get("status") == "ok"]
         identities = sorted({run["input_identity"]["digest"] for run in attempts if "input_identity" in run})
@@ -341,6 +357,8 @@ def summarize(sessions, runs):
             "peak_rss_bytes": spread([run["peak_rss_bytes"] for run in ok]),
             "output_bytes": spread([run["output_bytes"] for run in ok]),
         }
+        if len(attempts) != scheduled.get(name, len(attempts)):
+            problems.append(f"{name}: {len(attempts)} of {scheduled[name]} scheduled attempts recorded")
         if len(ok) < MIN_REPETITIONS:
             problems.append(f"{name}: {len(ok)} successful repetitions, need at least {MIN_REPETITIONS}")
         if len(identities) > 1:
@@ -374,7 +392,8 @@ TOP_ROW = re.compile(
     r"^\s*(?P<flat>[0-9.]+)(?P<flat_unit>[a-zµ]*)\s+(?P<flat_pct>[0-9.]+)%\s+(?P<sum_pct>[0-9.]+)%\s+"
     r"(?P<cum>[0-9.]+)(?P<cum_unit>[a-zµ]*)\s+(?P<cum_pct>[0-9.]+)%\s+(?P<name>.+?)\s*$"
 )
-UNIT_SECONDS = {"": 1.0, "s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9, "m": 60.0, "h": 3600.0}
+UNIT_SECONDS = {"": 1.0, "s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9, "m": 60.0, "mins": 60.0,
+                "h": 3600.0, "hrs": 3600.0, "days": 86400.0}
 
 
 def parse_top(text, focus=()):

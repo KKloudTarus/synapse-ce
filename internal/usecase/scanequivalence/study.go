@@ -195,6 +195,10 @@ func Assess(s Study) (Assessment, error) {
 	}
 	seen := map[string]struct{}{}
 	roles := map[string]int{}
+	// originalResults maps each original input's normalized baseline digest to the input, so a panel that
+	// repeats an original input is not counted as a separate one.
+	originalResults := map[string]string{}
+	var panels []InputOutcome
 	for _, in := range s.Inputs {
 		if strings.TrimSpace(in.ID) == "" {
 			return Assessment{}, errors.New("scanequivalence: every input needs an id")
@@ -213,6 +217,14 @@ func Assess(s Study) (Assessment, error) {
 		}
 		out.Inputs = append(out.Inputs, outcome)
 		out.ReducedWork = append(out.ReducedWork, reduced...)
+		if in.Role == RolePanel {
+			panels = append(panels, outcome)
+		}
+		for _, po := range outcome.Pairs {
+			if po.Equivalence != nil && in.Role == RoleOriginal {
+				originalResults[po.Equivalence.BaselineDigest] = in.ID
+			}
+		}
 		if !outcome.CriterionMet {
 			out.Reasons = append(out.Reasons, fmt.Sprintf("input %s: %s", in.ID, strings.Join(outcome.CriterionNotes, "; ")))
 		}
@@ -222,6 +234,17 @@ func Assess(s Study) (Assessment, error) {
 	}
 	if roles[RolePanel] == 0 {
 		out.Reasons = append(out.Reasons, "no separate panel was measured")
+	}
+	for _, panel := range panels {
+		for _, po := range panel.Pairs {
+			if po.Equivalence == nil {
+				continue
+			}
+			if original, same := originalResults[po.Equivalence.BaselineDigest]; same {
+				out.Reasons = append(out.Reasons, fmt.Sprintf("panel %s produced the same normalized result as original input %s, so it is not a separate panel", panel.ID, original))
+				break
+			}
+		}
 	}
 	if len(out.Reasons) > 0 {
 		out.Decision = DecisionUnmeasured
@@ -250,6 +273,11 @@ func assessInput(in Input, p Policy, c Criterion) (InputOutcome, []ReducedWork, 
 			po.Status = PairIncomplete
 			po.Reason = incompleteReason(pair)
 			out.Incomplete++
+		case !measured(pair.Baseline.WallSeconds) || !measured(pair.Candidate.WallSeconds):
+			// A completed run without a positive, finite wall time is a broken measurement, not a speedup.
+			po.Status = PairIncomplete
+			po.Reason = "a run reported no positive, finite wall time"
+			out.Incomplete++
 		default:
 			res, err := Compare(pair.Baseline.Output, pair.Candidate.Output, p)
 			if err != nil {
@@ -259,6 +287,13 @@ func assessInput(in Input, p Policy, c Criterion) (InputOutcome, []ReducedWork, 
 				break
 			}
 			po.Equivalence = &res
+			if !reportsEngineOutcomes(pair.Baseline.Output) {
+				// A result with no engine outcomes shows no work was done, so it cannot carry a speedup.
+				po.Status = PairIncomplete
+				po.Reason = "the baseline result reports no engine outcomes"
+				out.Incomplete++
+				break
+			}
 			if !res.Equivalent {
 				po.Status = PairNotEquivalent
 				out.NotEquivalent++
@@ -318,6 +353,26 @@ func incompleteReason(p Pair) string {
 		return "the candidate run did not complete"
 	}
 }
+
+// reportsEngineOutcomes is true when the result names at least one engine that reported an outcome.
+func reportsEngineOutcomes(raw json.RawMessage) bool {
+	var doc struct {
+		EngineOutcomes []struct {
+			Engine string `json:"engine"`
+		} `json:"engine_outcomes"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	for _, o := range doc.EngineOutcomes {
+		if strings.TrimSpace(o.Engine) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func measured(wall float64) bool { return wall > 0 && !math.IsInf(wall, 0) }
 
 func costOf(o Observation) Cost {
 	return Cost{WallSeconds: o.WallSeconds, CPUSeconds: o.CPUSeconds, PeakRSSBytes: o.PeakRSSBytes, OutputBytes: float64(len(o.Output))}
