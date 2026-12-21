@@ -372,11 +372,11 @@ func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid overall security rating: %w", err)
 	}
-	reliability, err := ratingMetric(analysis.Rating.Reliability)
+	reliability, err := supportedRatingMetric(analysis.Rating, rating.Reliability, analysis.Rating.Reliability)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid overall reliability rating: %w", err)
 	}
-	maintainability, err := ratingMetric(analysis.Rating.Maintainability)
+	maintainability, err := supportedRatingMetric(analysis.Rating, rating.Maintainability, analysis.Rating.Maintainability)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid overall maintainability rating: %w", err)
 	}
@@ -409,13 +409,13 @@ func newCodeLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid new-code security rating: %w", err)
 	}
-	reliability, err := ratingMetric(analysis.NewCode.Rating.Reliability)
+	reliability, err := supportedRatingMetric(analysis.Rating, rating.Reliability, analysis.NewCode.Rating.Reliability)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid new-code reliability rating: %w", err)
 	}
 	maintainability := unavailableRating(ReasonChangedLineMetricsNotAvailable)
 	if analysis.NewCode.Rating.Maintainability != nil {
-		maintainability, err = ratingMetric(*analysis.NewCode.Rating.Maintainability)
+		maintainability, err = supportedRatingMetric(analysis.Rating, rating.Maintainability, *analysis.NewCode.Rating.Maintainability)
 		if err != nil {
 			return OverviewLens{}, fmt.Errorf("invalid new-code maintainability rating: %w", err)
 		}
@@ -454,6 +454,15 @@ func ratingMetric(grade rating.Grade) (RatingMetric, error) {
 	default:
 		return RatingMetric{}, fmt.Errorf("unsupported grade %q", grade)
 	}
+}
+
+// supportedRatingMetric reports grade as unavailable when a check it requires was meant to run and did
+// not, because the grade would otherwise read as a pass the analysis cannot support.
+func supportedRatingMetric(rep rating.Report, dim rating.Dimension, grade rating.Grade) (RatingMetric, error) {
+	if rep.Unsupported(dim) {
+		return unavailableRating(ReasonRatingNotAvailable), nil
+	}
+	return ratingMetric(grade)
 }
 
 func availableRating(grade OverviewGrade) RatingMetric {

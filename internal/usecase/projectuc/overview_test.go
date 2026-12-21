@@ -510,3 +510,53 @@ func TestOverviewGateCarriesUnmeasured(t *testing.T) {
 		t.Fatalf("a condition that failed on a value must not read as unmeasured: %+v", high)
 	}
 }
+
+// A grade whose required check was meant to run and did not must not read as an available pass.
+func TestOverviewHidesGradesTheAnalysisCannotSupport(t *testing.T) {
+	gaps := []rating.Gap{
+		{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{{Check: "structural", Status: rating.CheckNotRequested}}},
+		{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{{Check: "bugs", Status: rating.CheckUnavailable, Reason: "confined_tool_runner_unavailable"}}},
+	}
+	analysis := projectanalysis.Analysis{
+		ID: "analysis-1", ProjectID: "p1", CreatedAt: time.Unix(1, 0),
+		Rating:      rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA, Gaps: gaps},
+		NewCode:     projectanalysis.NewCode{Rating: projectanalysis.NewCodeRating{Security: rating.GradeA, Reliability: rating.GradeA}},
+		Coverage:    &measure.CoverageReport{},
+		Duplication: measure.DuplicationReport{},
+		Gate:        qualitygate.Result{Incomplete: true},
+	}
+	got, err := analyzedOverview(overviewTestProject(), analysis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRatingUnavailable(t, got.Overall.Reliability, ReasonRatingNotAvailable)
+	assertRatingUnavailable(t, got.NewCode.Reliability, ReasonRatingNotAvailable)
+	for name, metric := range map[string]RatingMetric{"security": got.Overall.Security, "maintainability": got.Overall.Maintainability, "new security": got.NewCode.Security} {
+		if metric.Availability != MetricAvailable || metric.Grade == nil || *metric.Grade != OverviewGradeA {
+			t.Fatalf("%s rating=%+v, want available A", name, metric)
+		}
+	}
+
+	measures := mapDomainMeasures(&measure.Node{Kind: measure.NodeProject}, map[string]bool{"ratings": true}, &analysis)
+	if r := measures.Ratings.Reliability; r.Availability != AvailabilityUnavailable || r.Grade != nil || r.Reason == nil || *r.Reason != "rating_not_available" {
+		t.Fatalf("measures reliability=%+v", r)
+	}
+	if r := measures.Ratings.Maintainability; r.Availability != AvailabilityAvailable || r.Grade == nil || *r.Grade != "A" {
+		t.Fatalf("measures maintainability=%+v", r)
+	}
+
+	// An unavailable structural check leaves maintainability unsupported as well.
+	newMaintainability := rating.GradeA
+	analysis.Rating.Gaps = []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{{Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"}}}}
+	analysis.NewCode.Rating.Maintainability = &newMaintainability
+	got, err = analyzedOverview(overviewTestProject(), analysis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRatingUnavailable(t, got.Overall.Maintainability, ReasonRatingNotAvailable)
+	assertRatingUnavailable(t, got.NewCode.Maintainability, ReasonRatingNotAvailable)
+	measures = mapDomainMeasures(&measure.Node{Kind: measure.NodeProject}, map[string]bool{"ratings": true}, &analysis)
+	if r := measures.Ratings.Maintainability; r.Availability != AvailabilityUnavailable || r.Grade != nil || r.Reason == nil || *r.Reason != "rating_not_available" {
+		t.Fatalf("measures maintainability=%+v", r)
+	}
+}

@@ -14,8 +14,12 @@ type PairedClient struct {
 	Shared    ClientResult
 	// TimelyFractionDiff is shared minus dedicated.
 	TimelyFractionDiff float64
-	// P95Diff is shared minus dedicated acknowledgement latency at the 95th percentile.
+	// P95Diff is shared minus dedicated acknowledgement latency at the 95th percentile. It is
+	// only meaningful when P95Comparable is true.
 	P95Diff time.Duration
+	// P95Comparable is true when both arms recorded at least one acknowledgement for this
+	// client. A side with none has no latency, and its zero P95 is not a fast result.
+	P95Comparable bool
 }
 
 // MatchedPair is one dedicated trial and one shared trial of the same workload.
@@ -45,9 +49,14 @@ type ClientSummary struct {
 	SharedTimelyFraction    Spread[float64]
 	TimelyFractionDiff      Spread[float64]
 
-	DedicatedP95 Spread[time.Duration]
-	SharedP95    Spread[time.Duration]
-	P95Diff      Spread[time.Duration]
+	// The latency spreads use only the pairs whose arm recorded an acknowledgement, and
+	// P95Diff only the pairs where both arms did. The counts say how many pairs each used.
+	DedicatedP95      Spread[time.Duration]
+	SharedP95         Spread[time.Duration]
+	P95Diff           Spread[time.Duration]
+	DedicatedP95Pairs int
+	SharedP95Pairs    int
+	P95DiffPairs      int
 
 	// Unresolved counts events still unresolved or acknowledged but not stored after drain,
 	// per arm, summed over pairs.
@@ -155,11 +164,15 @@ func matchPair(id int, trials []TrialResult) (MatchedPair, error) {
 }
 
 func paired(client string, d, s ClientResult) PairedClient {
-	return PairedClient{
+	pc := PairedClient{
 		Client: client, Dedicated: d, Shared: s,
 		TimelyFractionDiff: s.TimelyFraction - d.TimelyFraction,
-		P95Diff:            s.Latency.P95 - d.Latency.P95,
+		P95Comparable:      d.Latency.Samples > 0 && s.Latency.Samples > 0,
 	}
+	if pc.P95Comparable {
+		pc.P95Diff = s.Latency.P95 - d.Latency.P95
+	}
+	return pc
 }
 
 func sameClients(want []string, got []PairedClient) bool {
@@ -182,18 +195,24 @@ func summarizeClient(client string, pcs []PairedClient, pairs []MatchedPair) Cli
 		dFrac = append(dFrac, pc.Dedicated.TimelyFraction)
 		sFrac = append(sFrac, pc.Shared.TimelyFraction)
 		diffFrac = append(diffFrac, pc.TimelyFractionDiff)
-		dP95 = append(dP95, pc.Dedicated.Latency.P95)
-		sP95 = append(sP95, pc.Shared.Latency.P95)
-		diffP95 = append(diffP95, pc.P95Diff)
+		if pc.Dedicated.Latency.Samples > 0 {
+			dP95 = append(dP95, pc.Dedicated.Latency.P95)
+		}
+		if pc.Shared.Latency.Samples > 0 {
+			sP95 = append(sP95, pc.Shared.Latency.P95)
+		}
+		if pc.P95Comparable {
+			diffP95 = append(diffP95, pc.P95Diff)
+		}
 		cs.DedicatedUnresolved += unresolved(pc.Dedicated)
 		cs.SharedUnresolved += unresolved(pc.Shared)
 	}
 	cs.DedicatedTimelyFraction = spread(dFrac)
 	cs.SharedTimelyFraction = spread(sFrac)
 	cs.TimelyFractionDiff = spread(diffFrac)
-	cs.DedicatedP95 = spread(dP95)
-	cs.SharedP95 = spread(sP95)
-	cs.P95Diff = spread(diffP95)
+	cs.DedicatedP95, cs.DedicatedP95Pairs = spread(dP95), len(dP95)
+	cs.SharedP95, cs.SharedP95Pairs = spread(sP95), len(sP95)
+	cs.P95Diff, cs.P95DiffPairs = spread(diffP95), len(diffP95)
 	for _, mp := range pairs {
 		for _, t := range runOrder(mp) {
 			if t.Failure != "" {

@@ -207,6 +207,9 @@ func Reduce(t Trial) (TrialResult, error) {
 		clientStats(o.Client).Offered++
 	}
 	for _, a := range attempts {
+		if err := validAttempt(t.ID, a); err != nil {
+			return TrialResult{}, err
+		}
 		s := clientStats(a.Client)
 		resend := false
 		for _, id := range a.EventIDs {
@@ -234,6 +237,11 @@ func Reduce(t Trial) (TrialResult, error) {
 			ev := events[id]
 			if ev.acked {
 				s.RepeatedAcks++
+				// Attempts are ordered by send time, but a later send can be answered first.
+				// The first acknowledgement is the earliest response, whichever attempt it was.
+				if a.RespondedAt.Before(ev.firstAck) {
+					ev.firstAck = a.RespondedAt
+				}
 				continue
 			}
 			ev.acked = true
@@ -309,6 +317,34 @@ func Reduce(t Trial) (TrialResult, error) {
 	finishRates(&out.Aggregate, window)
 	out.Aggregate.Latency = summarize(all)
 	return out, nil
+}
+
+// validAttempt refuses an attempt that cannot be attributed or timed: no client, no event,
+// an event listed twice, an unknown outcome, an accepted attempt without a response time, or a
+// response recorded before the send.
+func validAttempt(trialID string, a Attempt) error {
+	if a.Client == "" || len(a.EventIDs) == 0 {
+		return fmt.Errorf("%w: trial %s has an attempt without client or events", ErrInvalidTrial, trialID)
+	}
+	seen := make(map[string]struct{}, len(a.EventIDs))
+	for _, id := range a.EventIDs {
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("%w: trial %s: one attempt by %s lists event %s twice", ErrInvalidTrial, trialID, a.Client, id)
+		}
+		seen[id] = struct{}{}
+	}
+	switch a.Outcome {
+	case OutcomeAccepted, OutcomeRateLimited, OutcomeFailed:
+	default:
+		return fmt.Errorf("%w: trial %s: attempt by %s has outcome %q", ErrInvalidTrial, trialID, a.Client, a.Outcome)
+	}
+	if a.Outcome == OutcomeAccepted && a.RespondedAt.IsZero() {
+		return fmt.Errorf("%w: trial %s: accepted attempt by %s has no response time", ErrInvalidTrial, trialID, a.Client)
+	}
+	if !a.RespondedAt.IsZero() && a.RespondedAt.Before(a.SentAt) {
+		return fmt.Errorf("%w: trial %s: attempt by %s was answered before it was sent", ErrInvalidTrial, trialID, a.Client)
+	}
+	return nil
 }
 
 func finalStatus(ev *eventState, timely bool) EventStatus {
