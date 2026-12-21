@@ -39,8 +39,8 @@ const (
 	// remaining file match every rule. Past the default ten-minute stage budget the stage is cut and reports a
 	// lower bound anyway, which is worse than an honest 500 with the truncation stated. A higher cap needs the
 	// matcher to get cheaper first, not a bigger number.
-	maxFindings        = 500
-	maxFindingsPerFile = 50 // per-file share of the budget so one huge file can't consume it all
+	maxFindings        = ports.DefaultSASTMaxFindings
+	maxFindingsPerFile = ports.DefaultSASTMaxFindingsPerFile // per-file share of the budget so one huge file can't consume it all
 
 	// maxWalkEntries bounds the tree entries the walk visits, matching the misconfig scanner's maxEntries.
 	// The retained-source caps stop holding files, but without this the walk kept visiting and counting
@@ -303,6 +303,22 @@ type Analyzer struct {
 	byID  map[string]*rule
 	// sourceBudget is the bytes of source retained for cross-file context analysis. Zero means the default.
 	sourceBudget int64
+	// findingBudget is the whole-report and per-file finding cap. The zero value means the defaults.
+	findingBudget ports.SASTFindingBudget
+	// scope, when set, limits the findings the report keeps and the budget counts to the lines a caller can
+	// act on. Nil means the whole tree.
+	scope FindingScope
+}
+
+// FindingScope restricts an analysis to part of the tree, such as the lines a change introduced. The whole
+// tree is still walked, so cross-file context is unchanged; only findings inside the scope are kept and
+// counted against the finding budget, and only a cap that could hide an in-scope finding marks the report
+// truncated.
+type FindingScope interface {
+	// IncludesFile reports whether any finding in the file can be inside the scope. It may over-include.
+	IncludesFile(rel string) bool
+	// IncludesLine reports whether a finding at rel:line is inside the scope.
+	IncludesLine(rel string, line int) bool
 }
 
 type sourceFile struct {
@@ -333,6 +349,39 @@ func (a *Analyzer) WithSourceBudget(bytes int64) *Analyzer {
 		a.sourceBudget = bytes
 	}
 	return a
+}
+
+// WithFindingBudget sets the whole-report and per-file finding cap. A budget outside the bounds of
+// ports.SASTFindingBudget.Validate is refused, because a cap of nothing would silently report nothing and an
+// unbounded one makes every remaining file match every rule.
+func (a *Analyzer) WithFindingBudget(b ports.SASTFindingBudget) (*Analyzer, error) {
+	if err := b.Validate(); err != nil {
+		return nil, err
+	}
+	a.findingBudget = b
+	return a, nil
+}
+
+// WithScope returns a copy of the analyzer that keeps and counts only findings inside scope. The receiver
+// is unchanged, so one analyzer can serve scoped and unscoped callers.
+func (a *Analyzer) WithScope(scope FindingScope) *Analyzer {
+	scoped := *a
+	scoped.scope = scope
+	return &scoped
+}
+
+// findings is the finding budget, falling back to the defaults for a zero-valued Analyzer.
+func (a *Analyzer) findings() ports.SASTFindingBudget {
+	if a.findingBudget.Total > 0 && a.findingBudget.PerFile > 0 {
+		return a.findingBudget
+	}
+	return ports.DefaultSASTFindingBudget()
+}
+
+func (a *Analyzer) fileInScope(rel string) bool { return a.scope == nil || a.scope.IncludesFile(rel) }
+
+func (a *Analyzer) lineInScope(rel string, line int) bool {
+	return a.scope == nil || a.scope.IncludesLine(rel, line)
 }
 
 var (
@@ -399,7 +448,9 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			// unable to judge how much was missed: a 2.1 GB monorepo holds 163 MiB of source against a
 			// 64 MiB budget, so roughly 60% of it went unscanned and every rule reported nothing there.
 			// Counting the dropped files turns that into a number the reader can act on.
-			truncated = true
+			// A file outside the caller's scope cannot hold a finding it would keep, so dropping it is
+			// counted but does not make the in-scope result a lower bound.
+			truncated = truncated || a.fileInScope(file.Rel)
 			unscannedFiles++
 			return false
 		}
@@ -545,6 +596,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	// the quality bucket is trimmed at the end, and only once security has taken what it needs.
 	// Pre-allocated to the old cap rather than the new one: almost every repository stays far below it, and
 	// reserving 10,000 slots per scan would cost more than the growth it saves.
+	budget := a.findings()
 	security := make([]ports.SASTRawFinding, 0, maxFindings)
 	quality := make([]ports.SASTRawFinding, 0, maxFindings)
 	seen := make(map[string]bool, maxFindings)
@@ -557,9 +609,13 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		if err := ctx.Err(); err != nil {
 			return ports.SASTSourceReport{}, err
 		}
+		if !a.fileInScope(file.Rel) {
+			// Retained for cross-file context only: nothing in it can be kept, so it spends no budget.
+			continue
+		}
 		// The per-file cap is applied BEFORE the tree-wide one so a single generated or vendored file
 		// that matches thousands of times cannot spend the whole report budget on itself.
-		limit := min(maxFindingsPerFile, maxFindings-len(security))
+		limit := min(budget.PerFile, budget.Total-len(security))
 		if limit <= 0 {
 			// Security alone has filled the report. Anything further would be dropped, so stop rather
 			// than pay to scan it, and say the result is a lower bound.
@@ -588,7 +644,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				security = append(security, hit)
 				continue
 			}
-			if len(quality) < maxFindings {
+			if len(quality) < budget.Total {
 				quality = append(quality, hit)
 			} else {
 				droppedQuality = true
@@ -604,7 +660,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		return ports.SASTSourceReport{}, err
 	}
 	out := security
-	if room := maxFindings - len(out); room > 0 {
+	if room := budget.Total - len(out); room > 0 {
 		if room < len(quality) {
 			droppedQuality = true
 			omitted += len(quality) - room
@@ -724,6 +780,11 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	// keeps going, because the security rules below it must still get their chance; only a full security
 	// bucket ends the file.
 	add := func(h ports.SASTRawFinding) bool {
+		if !a.lineInScope(h.File, h.Line) {
+			// Outside the caller's scope: neither kept nor counted, so a backlog outside a change cannot
+			// spend the budget the change's own findings need.
+			return true
+		}
 		key := findingIdentity(h)
 		if seen[key] {
 			return true
@@ -795,7 +856,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			matchText = phpViews[i].code
 		}
 		if len(text) > maxLineBytes {
-			status.lineLimitReached = true
+			// Only a skipped line inside the scope can hide a finding the caller would keep.
+			status.lineLimitReached = status.lineLimitReached || a.lineInScope(rel, line)
 			continue // advance lexer state; callers mark the bounded scan incomplete
 		}
 		insideGoExitFunc := isGo && goExitFunc.advance(text)
