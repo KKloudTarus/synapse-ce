@@ -2,6 +2,7 @@ package srcimports
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -255,15 +256,25 @@ func cppMemberHead(head string) ([]string, bool) {
 	if end < 0 {
 		return nil, false
 	}
+	// A `case` label or a conditional operator before the name makes it an expression (`case ns::kind(): {`,
+	// `c ? ns::pick() : [&]{`).
+	prefix := head[:m[2]]
+	if strings.IndexByte(prefix, '?') >= 0 || slices.Contains(strings.Fields(prefix), "case") {
+		return nil, false
+	}
 	rest := head[end+1:]
-	depth = 0
+	depth, parens := 0, 0
 scan:
 	for i := 0; i < len(rest); i++ {
 		switch rest[i] {
-		case '(', '<':
+		case '(':
+			depth++
+			parens++
+		case '<':
 			depth++
 		case ')':
 			depth--
+			parens--
 		case '>':
 			if i == 0 || rest[i-1] != '-' {
 				depth--
@@ -272,11 +283,14 @@ scan:
 			if depth == 0 && (i == 0 || rest[i-1] != ':') && (i+1 == len(rest) || rest[i+1] != ':') {
 				break scan // member initializers follow
 			}
-		case ',', '=':
+		case ',', '=', '?':
 			if depth == 0 {
 				return nil, false
 			}
 		}
+	}
+	if parens > 0 {
+		return nil, false // a call still open, as in `ns::async(job).then([&]{`
 	}
 	quals := cppQualifiers(head[m[2]:m[3]])
 	return quals, len(quals) > 0
@@ -575,7 +589,8 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 			return a, true, false
 		}
 		// The qualifiers are searched innermost first (`void A::B::f()` looks in B, then A), each as every class
-		// or namespace of that name; a class with a base clause stops the lookup.
+		// or namespace of that name; a class with a base clause stops the lookup, and so does a scope of that
+		// name that is not directly inside the next qualifier out, which may be an unrelated one.
 		for i := len(blk.quals) - 1; i >= 0; i-- {
 			q := blk.quals[i]
 			var out cppAlias
@@ -587,6 +602,9 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 				scope := n.blocks[a.block]
 				if scope.name != q || scope.kind != cppBlockClass && scope.kind != cppBlockNamespace {
 					continue
+				}
+				if i > 0 && !n.nestedIn(scope, blk.quals[i-1]) {
+					return cppAlias{}, false, true
 				}
 				if found && strings.Join(out.segs, "::") != strings.Join(a.segs, "::") {
 					return cppAlias{}, false, true // two scopes of that name disagree
@@ -605,6 +623,18 @@ func (n cppNames) lookupIn(decls []cppAlias, b int, space bool, pos int) (cppAli
 		a, ok := latest(own)
 		return a, ok, false
 	}
+}
+
+// nestedIn reports whether a class or namespace scope sits directly inside a class or namespace named outer.
+func (n cppNames) nestedIn(scope cppBlock, outer string) bool {
+	if scope.kind == cppBlockNamespace {
+		return strings.HasSuffix(strings.TrimSuffix(scope.key, "::"+scope.name), "::"+outer)
+	}
+	if scope.parent < 0 {
+		return false
+	}
+	p := n.blocks[scope.parent]
+	return p.name == outer && (p.kind == cppBlockClass || p.kind == cppBlockNamespace)
 }
 
 // resolveAt expands a namespace alias or a bound leading name as it applies at pos and reports the qualified

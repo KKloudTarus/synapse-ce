@@ -143,6 +143,36 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
 		},
 		{
+			name: "lambda passed to a member call on a qualified call result is not a member definition",
+			body: "namespace ns { using T = x::One; namespace ce = curl::easy; }\nusing T = y::Two;\nvoid f(){ ns::async(job).then([&]{ T t; t.a(); ce::perform(); }); }",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a", "curl::easy::perform"},
+		},
+		{
+			name: "lambda passed through a qualified call's arrow or call result is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(){ ns::get(x)->on([&]{ T t; t.a(); }); ns::run(1)([&]{ T u; u.b(); }); ns::Thread(cfg).start([&](int e){ T v; v.c(); }); }",
+			want: []string{"y::Two::a", "y::Two::b", "y::Two::c"}, forbid: []string{"x::One::a", "x::One::b", "x::One::c"},
+		},
+		{
+			name: "case label with a qualified call is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(int k){ switch (k) { case ns::kind(): { T t; t.a(); } case ns::other(): if (k) { T u; u.b(); } } }",
+			want: []string{"y::Two::a", "y::Two::b"}, forbid: []string{"x::One::a", "x::One::b"},
+		},
+		{
+			name: "conditional operator before a qualified call is not a member definition",
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(bool c){ auto l = c ? ns::pick() : [&](int a){ T t; t.a(); }; }",
+			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+		},
+		{
+			name:   "nested qualifier does not borrow an unrelated top-level class of the inner name",
+			body:   "using T = y::Two;\nstruct B { using T = x::One; };\nstruct A { struct B { void f(); }; };\nvoid A::B::f(){ T t; t.run(); }",
+			forbid: []string{"x::One::run"},
+		},
+		{
+			name: "nested namespace path qualifies a member definition",
+			body: "using T = y::Two;\nnamespace a::b { using T = x::One; struct S { void go(); }; }\nvoid a::b::S::go(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
 			name: "template class head names the class, not the parameter",
 			body: "template <class T> struct S { using U = ns::X; void f(){ U u; u.go(); } };",
 			want: []string{"ns::X::go"},
