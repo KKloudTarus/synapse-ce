@@ -315,4 +315,13 @@ func TestTelemetryDeliveryMetricsLabelShutdownCancellationSeparately(t *testing.
 	if got := series(telemetryOutcomeCanceled); got != 1 {
 		t.Fatalf("canceled requests = %d, want 1", got)
 	}
+	// A later send of the same batch is a retry: the cut-short request
+	// already observed the batch's first-send wait.
+	api.err = errors.New("post telemetry: connection reset")
+	_, _, _ = sendTelemetryPendingBatch(t.Context(), nil, api, fleetclient.Credential{}, nil, &state, metrics)
+	wait := gatherHistogram(t, metrics, "synapse_agent_telemetry_first_send_queue_wait_seconds",
+		map[string]string{"priority": lane.String(), "class": "file"})
+	if wait.count != 1 {
+		t.Fatalf("first-send waits after a resend = %d, want 1", wait.count)
+	}
 }
