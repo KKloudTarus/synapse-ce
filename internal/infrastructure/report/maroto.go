@@ -158,8 +158,13 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		m.AddAutoRow(text.NewCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
 	}
 
-	// Severity summary.
-	section(m, "Findings by severity")
+	// Severity summary. The table keeps every current record, including closed
+	// ones, so the disposition history stays reconcilable next to the open-only
+	// executive summary; the label and note say which population is counted.
+	section(m, "Findings by severity (including closed findings)")
+	m.AddAutoRow(text.NewCol(12,
+		"Includes closed findings (remediated or false positive) and excludes first-party historical advisories. The executive summary counts open findings only.",
+		props.Text{Size: 8, Color: gray()}))
 	counts := severityCounts(current)
 	if len(counts) == 0 {
 		m.AddRow(5, text.NewCol(12, "No current findings are included in this report.", props.Text{Size: 9, Color: gray()}))
