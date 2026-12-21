@@ -280,8 +280,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ### Fixed
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
-  showed `#"^[A-Z]+$"#`, a raw string that failed the catalog's own syntax check on Linux ARM64.
-  The example is now `"^[A-Z]+$"`, which parses on every platform and still passes a literal pattern.
+  showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
+  CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
+  `"^[A-Z]+$"`, which does not depend on raw-string parsing and still passes a literal pattern.
 - **A shell-quoted value that a program still reads as an option is reported as argument injection.**
   `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
   still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
