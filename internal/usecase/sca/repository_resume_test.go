@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -355,6 +356,36 @@ func TestRepositoryScanResumeKeepsNewerCachedResult(t *testing.T) {
 	cached, err := f.results.LatestResult(f.ctx, f.eng.ID)
 	if err != nil || string(cached) != string(marker) {
 		t.Fatalf("resume replaced the newer cached result: %s, err=%v", cached, err)
+	}
+}
+
+// The first delivery already re-applied the stored VEX decisions. A resumed delivery
+// must not apply them again over an operator edit made since.
+func TestRepositoryScanResumeKeepsOperatorEditAfterVEXReapply(t *testing.T) {
+	f := newRepositoryScanFixture(t)
+	f.svc.SetVEXReapplier(storedReviewDecision{f.findings})
+	row := finding.Finding{ID: "review", EngagementID: f.eng.ID, DedupKey: "unrelated", Status: finding.StatusOpen}
+	if err := f.findings.Upsert(f.ctx, []finding.Finding{row}); err != nil {
+		t.Fatal(err)
+	}
+	job := f.start(t)
+	if got := f.deliver(t, job.ID, delivery{interrupt: true}); got.Status != ports.ScanRunning {
+		t.Fatalf("interrupted job = %s, want running", got.Status)
+	}
+	applied, err := f.findings.GetByEngagementAndDedupKey(f.ctx, f.eng.ID, row.DedupKey)
+	if err != nil || applied.Status != finding.StatusTriage {
+		t.Fatalf("first delivery = %s, err=%v; want the stored decision applied", applied.Status, err)
+	}
+	edited, err := f.findings.UpdateStatus(f.ctx, f.eng.ID, row.ID, finding.StatusConfirmed, applied.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+		t.Fatalf("resumed job = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	got, err := f.findings.GetByEngagementAndDedupKey(f.ctx, f.eng.ID, row.DedupKey)
+	if err != nil || got.Status != edited.Status || got.Version != edited.Version {
+		t.Fatalf("operator edit = %s v%d, after resume = %s v%d, err=%v", edited.Status, edited.Version, got.Status, got.Version, err)
 	}
 }
 

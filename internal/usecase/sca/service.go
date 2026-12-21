@@ -5820,8 +5820,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 		// A rescan's Upsert reset these findings to open; re-apply the engagement's persisted imported VEX
 		// so a prior not_affected/fixed decision survives the rescan (#1064). Best-effort and safe: a failure
-		// leaves findings un-suppressed.
-		s.reapplyPersistedVEX(ctx, engagementID)
+		// leaves findings un-suppressed. A resumed delivery skips it: the first delivery
+		// already applied them, and applying again would undo an operator edit made since.
+		if !resumed {
+			s.reapplyPersistedVEX(ctx, engagementID)
+		}
 	}
 	if s.aiReviews != nil {
 		if err := s.aiReviews.RecordScan(ctx, engagementID, evidenceRef, result.Findings, result.AITriage); err != nil {

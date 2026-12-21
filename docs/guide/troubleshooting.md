@@ -183,8 +183,10 @@ the assessment, the lane target (including the evaluated commit or digest), and 
 manifest and evidence hashes all match what this delivery computes. It then republishes the
 remaining steps and completes the job once, with no second evidence link and no second run. A
 resumed delivery does not update the latest result cache, so it never overwrites a cached result
-from a newer job. Its findings and run history still record the scan. An interruption before the
-run commits re-runs the scan as a fresh delivery.
+from a newer job. Its findings and run history still record the scan. It also does not re-apply
+stored VEX decisions, so a finding status an operator changed after the first delivery is kept. A
+finding that only the resumed delivery wrote gets those decisions on the next scan. An interruption
+before the run commits re-runs the scan as a fresh delivery.
 
 Two failure reasons name this path:
 

@@ -727,7 +727,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   hashes match the rerun, and republishes findings and the lifecycle projection without a second
   evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
   refused instead of resumed. A resumed delivery leaves the cached result alone, so a newer result
-  is never overwritten. A mismatch, such as a repository that moved to another commit, fails the
+  is never overwritten, and does not re-apply stored VEX decisions, so an operator edit made after
+  the first delivery is kept. A mismatch, such as a repository that moved to another commit, fails the
   job with the check that failed. When retries run out, the dead-letter hook names this case for
   any async scan whose native run is sealed, including an imported SBOM scan outside license mode.
   Both reasons tell the operator to start a new scan. The stale-scan sweeper still reads runs only
