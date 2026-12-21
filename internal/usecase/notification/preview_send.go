@@ -68,6 +68,7 @@ func previewTemplateSnapshot(preview TemplatePreview) *domain.TemplateVersion {
 		source = &domain.TemplateVersion{TemplateID: "fallback", Version: 1}
 	}
 	snapshot := *source
+	snapshot.RenderLocale = preview.prepared.locale
 	snapshot.Fields = clonePreviewFields(source.Fields)
 	return &snapshot
 }

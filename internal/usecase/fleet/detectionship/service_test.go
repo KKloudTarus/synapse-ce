@@ -58,6 +58,10 @@ type memorySpool struct {
 	peeks        []ports.PeekSpoolRequest
 }
 
+func (*memorySpool) HasQueuedTelemetry(context.Context, map[shared.ID]struct{}) (bool, error) {
+	return false, nil
+}
+
 func (s *memorySpool) Enqueue(context.Context, ports.SpoolItem) (fleetagent.StreamPosition, error) {
 	return fleetagent.StreamPosition{}, errors.New("unused")
 }

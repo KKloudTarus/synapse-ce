@@ -39,7 +39,12 @@ func (s *sourceFixture) ListCoverageGapFacts(context.Context, ports.CoverageGapQ
 	return append([]ports.CoverageGapFact(nil), s.gaps...), s.gapErr
 }
 
+func (s *windowStore) WithCoverageHost(ctx context.Context, _ shared.ID, fn func(context.Context, ports.CoverageComposition) error) error {
+	return fn(ctx, s)
+}
+
 type windowStore struct {
+	ports.CoverageComposition
 	windows []sensorstate.CoverageWindow
 }
 

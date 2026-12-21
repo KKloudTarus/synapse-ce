@@ -51,11 +51,15 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			continue
 		}
 		scopeCtx := shared.WithTenant(ctx, scope.TenantID)
-		// A confirmed promotion can only be applied after its verdict audit outbox is
-		// delivered. Do this recovery first and skip the mutating reconciler on failure.
 		if r.governance != nil {
-			if err := r.governance.Reconcile(scopeCtx, scope.EngagementID); err != nil {
+			ready, err := r.governance.Reconcile(scopeCtx, scope.EngagementID)
+			if err != nil {
 				r.log.Error("governance reconciliation failed", "tenant", scope.TenantID, "engagement", scope.EngagementID, "err", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !ready {
 				continue
 			}
 		}

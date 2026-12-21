@@ -10,6 +10,7 @@ import (
 
 	domain "github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/tenancy"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -86,6 +87,8 @@ func (s *Service) ListPreviewEvents(ctx context.Context, eventType domain.EventT
 //   - Fields previews unsaved text: alone it is a new template for the event type and the
 //     channel's family, with TemplateID it is an unsaved edit of that template.
 type PreviewInput struct {
+	// Locale applies to unsaved fields only. Saved templates own their locale.
+	Locale     tenancy.Locale    `json:"locale,omitempty"`
 	ChannelID  shared.ID         `json:"channel_id"`
 	EventType  domain.EventType  `json:"event_type"`
 	EventID    shared.ID         `json:"event_id,omitempty"`
@@ -141,6 +144,7 @@ type TemplatePreview struct {
 // PreviewMessage is the safe, channel-neutral rendered content. It intentionally exposes the
 // rendered result, but not the source event, template source, or channel credentials.
 type PreviewMessage struct {
+	Locale      tenancy.Locale    `json:"locale,omitempty"`
 	Fields      map[string]string `json:"fields,omitempty"`
 	Links       []PreviewLink     `json:"links,omitempty"`
 	TemplateRef string            `json:"template_ref,omitempty"`
@@ -156,6 +160,7 @@ type PreviewLink struct {
 // PreviewFormatted is the safe formatted payload the configured channel formatter produced.
 // Body fields are strings rather than []byte so JSON never base64-encodes a preview.
 type PreviewFormatted struct {
+	Truncated   bool   `json:"truncated,omitempty"`
 	ContentType string `json:"content_type"`
 	Body        string `json:"body"`
 	HTMLBody    string `json:"html_body,omitempty"`
@@ -170,6 +175,7 @@ type PreviewWebhookBody struct {
 }
 
 type preparedPreview struct {
+	locale  tenancy.Locale
 	channel domain.Channel
 	event   domain.Event
 	draft   *domain.TemplateVersion
@@ -190,6 +196,9 @@ func (s *Service) PreviewTemplate(ctx context.Context, in PreviewInput) (Templat
 	}
 	if in.Version < 0 {
 		return TemplatePreview{}, fmt.Errorf("%w: version must not be negative", shared.ErrValidation)
+	}
+	if in.Locale != "" && in.Locale != domain.AnyLocale && !in.Locale.Valid() {
+		return TemplatePreview{}, fmt.Errorf("%w: unsupported template locale", shared.ErrValidation)
 	}
 	if in.Version > 0 && in.TemplateID.IsZero() {
 		return TemplatePreview{}, fmt.Errorf("%w: version needs a template_id", shared.ErrValidation)
@@ -241,6 +250,7 @@ func (s *Service) PreviewTemplate(ctx context.Context, in PreviewInput) (Templat
 	if err != nil {
 		return TemplatePreview{}, err
 	}
+	out.prepared.locale = rendered.Message.Locale
 	if out.Draft == nil {
 		// The rendered version is authoritative for metadata and the queued test snapshot.
 		// Resolving separately could race a template activation between the two reads.
@@ -255,9 +265,10 @@ func (s *Service) PreviewTemplate(ctx context.Context, in PreviewInput) (Templat
 	}
 	out.Rendered, out.Suppressed, out.Class, out.Fallback = true, rendered.Suppressed, rendered.Class, rendered.Fallback || rendered.Message.TemplateRef == refFallback
 	if !rendered.Suppressed {
-		out.Message = &PreviewMessage{Fields: rendered.Message.Fields, Links: previewLinks(rendered.Message.Links), TemplateRef: rendered.Message.TemplateRef, Severity: rendered.Message.Severity}
+		display := displayMessage(rendered.Message, out.Channel.Family)
+		out.Message = &PreviewMessage{Fields: display.Fields, Links: previewLinks(display.Links), TemplateRef: display.TemplateRef, Severity: display.Severity, Locale: display.Locale}
 		if rendered.Formatted != nil {
-			out.Formatted = &PreviewFormatted{ContentType: rendered.Formatted.ContentType, Body: string(rendered.Formatted.Body), HTMLBody: string(rendered.Formatted.HTMLBody), Subject: rendered.Formatted.Subject}
+			out.Formatted = &PreviewFormatted{ContentType: rendered.Formatted.ContentType, Body: string(rendered.Formatted.Body), HTMLBody: string(rendered.Formatted.HTMLBody), Subject: rendered.Formatted.Subject, Truncated: rendered.Formatted.Truncated}
 		}
 		if len(rendered.CustomBody) != 0 {
 			out.Webhook = &PreviewWebhookBody{ContentType: "application/json", Body: string(rendered.CustomBody), Custom: true}
@@ -367,6 +378,9 @@ func (s *Service) fixtureEvent(tenant shared.ID, eventType domain.EventType) (do
 // channel's family and cover the event type, as a binding would require.
 func (s *Service) previewDraft(ctx context.Context, tenant shared.ID, in PreviewInput, family domain.TemplateFamily) (domain.TemplateVersion, PreviewDraft, error) {
 	key := domain.TemplateKey{EventType: in.EventType, Family: family, Locale: domain.AnyLocale}
+	if in.TemplateID.IsZero() && in.Locale.Valid() {
+		key.Locale = in.Locale
+	}
 	var version domain.TemplateVersion
 	named := PreviewDraft{Unsaved: in.Fields != nil}
 	if !in.TemplateID.IsZero() {
@@ -391,6 +405,7 @@ func (s *Service) previewDraft(ctx context.Context, tenant shared.ID, in Preview
 				return domain.TemplateVersion{}, PreviewDraft{}, err
 			}
 			named.Version = version.Version
+			version.RenderLocale = key.Locale
 			return version, named, nil
 		}
 	}
@@ -399,5 +414,5 @@ func (s *Service) previewDraft(ctx context.Context, tenant shared.ID, in Preview
 	if err := validateTemplateContent(key, in.Fields); err != nil {
 		return domain.TemplateVersion{}, PreviewDraft{}, err
 	}
-	return domain.TemplateVersion{TenantID: tenant, TemplateID: in.TemplateID, Fields: in.Fields}, named, nil
+	return domain.TemplateVersion{TenantID: tenant, TemplateID: in.TemplateID, Fields: in.Fields, RenderLocale: key.Locale}, named, nil
 }
