@@ -1163,14 +1163,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
   security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
   bound tenant.
-- **The database enforces the tenant of every recon run (#2076).** Migration 0293 is the contract step
+- **The database enforces the tenant of every recon run (#2076).** Migration 0294 is the contract step
   for 0289: `recon_runs.tenant_id` becomes NOT NULL and the table gets forced row-level security with the
   standard tenant policy, so a query that forgets its tenant predicate reads nothing instead of every
   tenant's run history. A run 0289 left without a tenant, because the engagement bridge had lost its row,
-  takes the tenant of its engagement. A run whose engagement no tenant owns is deleted, with a notice. The
-  composite engagement key stays NOT VALID, as it does for `scan_runs`. Upgrade order: deploy the release
-  that carries migration 0289 first, then this one. A binary from before 0289 reads `recon_runs` with no
-  tenant bound and would see no runs.
+  takes the tenant of its engagement. A run whose engagement still sits on the legacy empty tenant, which
+  row-level security denies, is deleted, with a notice. The composite engagement key stays NOT VALID, as
+  it does for `scan_runs`. Upgrade order: deploy the release that carries migration 0289 first, then this
+  one. A binary from before 0289 reads `recon_runs` with no tenant bound and would see no runs.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

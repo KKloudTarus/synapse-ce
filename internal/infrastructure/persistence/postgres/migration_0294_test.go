@@ -13,11 +13,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestMigration0293EnforcesReconRunsTenantRLS: after the contract migration, recon_runs carries a
+// TestMigration0294EnforcesReconRunsTenantRLS: after the contract migration, recon_runs carries a
 // NOT NULL tenant and forced row-level security. A run 0289 left without a tenant, because the 0144
 // bridge had lost its engagement's row, takes the tenant of that engagement. The database itself then
 // refuses a read or write outside the bound tenant, and the store keeps working inside it.
-func TestMigration0293EnforcesReconRunsTenantRLS(t *testing.T) {
+func TestMigration0294EnforcesReconRunsTenantRLS(t *testing.T) {
 	const (
 		tenantA, tenantB = "recon-rls-a", "recon-rls-b"
 		engA, engB, engX = "recon-rls-eng-a", "recon-rls-eng-b", "recon-rls-eng-x"
