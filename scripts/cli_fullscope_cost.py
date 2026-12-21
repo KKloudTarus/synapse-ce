@@ -53,9 +53,11 @@ GO_RUNTIME_ENV = ("GOMAXPROCS", "GOMEMLIMIT", "GOGC", "GODEBUG", "GOTRACEBACK")
 # pass through and decide which toolchain and module cache answer, so every session records them.
 GO_TOOLCHAIN_ENV = ("GOROOT", "GOPATH", "GOMODCACHE")
 # Ambient values of these fail or redirect the go command (an unknown GOEXPERIMENT exits 2,
-# GO111MODULE=off exits 1), so the child sees them only when the manifest sets them. Current CLI
-# builds also pin them; stripping them keeps a run of an older build comparable.
-GO_COMMAND_ENV = ("GOEXPERIMENT", "GO111MODULE", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOENV")
+# GO111MODULE=off exits 1, an invalid GOFIPS140 or architecture level exits 2), so the child sees
+# them only when the manifest sets them. Current CLI builds also pin them; stripping them keeps a
+# run of an older build comparable.
+GO_COMMAND_ENV = ("GOEXPERIMENT", "GO111MODULE", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOENV",
+                  "GOFIPS140", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM")
 STDERR_TAIL_BYTES = 2048
 
 
@@ -184,16 +186,24 @@ def child_environment(manifest):
 
 
 def go_toolchain_record(env):
-    """Records the Go toolchain the CLI's metadata step will run: the go executable found on the
-    child's PATH (path and SHA-256) and the pass-through paths. Values are paths, recorded as set."""
+    """Records the Go toolchain the CLI's metadata step will run: the go executable it resolves
+    (SYNAPSE_GO_BIN, default go on the child's PATH; path and SHA-256), the pass-through paths as
+    set, and what that go resolves them to. Values are paths."""
     record = {name: env.get(name, "unset") for name in GO_TOOLCHAIN_ENV}
-    go = shutil.which("go", path=env.get("PATH", ""))
+    go = shutil.which(env.get("SYNAPSE_GO_BIN") or "go", path=env.get("PATH", ""))
     record["go_executable"] = go or "not found"
     if go:
         try:
             record["go_executable_sha256"] = sha256_file(Path(go).resolve())
         except OSError as error:
             record["go_executable_sha256"] = f"unreadable: {error}"
+        # Unset GOPATH and GOMODCACHE default from the home directory, and GOROOT from the executable.
+        pinned = {**env, **{name: "" for name in GO_COMMAND_ENV}, "GOENV": "off", "GOTOOLCHAIN": "local"}
+        try:
+            result = subprocess.run([go, "env", "-json", *GO_TOOLCHAIN_ENV], env=pinned, capture_output=True, timeout=60, check=True)
+            record["go_env"] = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["go_env"] = f"unavailable: {error}"
     return record
 
 

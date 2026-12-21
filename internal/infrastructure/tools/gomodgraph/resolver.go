@@ -232,8 +232,11 @@ func (r *Resolver) run(ctx context.Context, dir string, command ...string) ([]by
 	// enclosing workspaces, and prevent both VCS lookups and toolchain switches.
 	// GOEXPERIMENT and GO111MODULE are pinned because an ambient value fails the
 	// command outright (an unknown experiment exits 2, module mode off exits 1).
+	// go also validates GOFIPS140 and the architecture levels at startup, even for
+	// metadata commands that never build, so those are cleared to their defaults.
 	// These entries come after os.Environ, and exec keeps the last value per key.
-	env := []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOVCS=*:off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTELEMETRY=off", "GOEXPERIMENT=", "GO111MODULE=on"}
+	env := []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOVCS=*:off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTELEMETRY=off", "GOEXPERIMENT=", "GO111MODULE=on",
+		"GOFIPS140=", "GO386=", "GOAMD64=", "GOARM=", "GOARM64=", "GOMIPS=", "GOMIPS64=", "GOPPC64=", "GORISCV64=", "GOWASM="}
 	runner := r.runner
 	if runner == nil {
 		runner = toolrunner.NewExecRunner(0, 0)

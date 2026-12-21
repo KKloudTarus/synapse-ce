@@ -206,9 +206,11 @@ class FullScopeCostTest(unittest.TestCase):
         gobin = self.root / "gobin"
         gobin.mkdir()
         fake_go = gobin / "go"
-        fake_go.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        # Answers `go env -json` with what it was given, so the record shows the pinned environment.
+        fake_go.write_text("#!/bin/sh\nprintf '{\"GOMODCACHE\":\"%s\",\"GOFIPS140\":\"%s\"}' \"$GOMODCACHE\" \"$GOFIPS140\"\n", encoding="utf-8")
         fake_go.chmod(fake_go.stat().st_mode | stat.S_IXUSR)
         caller = {
+            "GOFIPS140": "bogus",
             "GOEXPERIMENT": "bogus",
             "GO111MODULE": "off",
             "GOFLAGS": "-mod=vendor",
@@ -242,6 +244,18 @@ class FullScopeCostTest(unittest.TestCase):
         self.assertEqual(toolchain["GOMODCACHE"], "/home/ambient/go/pkg/mod")
         self.assertEqual(toolchain["go_executable"], str(fake_go))
         self.assertEqual(toolchain["go_executable_sha256"], cost.sha256_file(fake_go))
+        self.assertEqual(toolchain["go_env"], {"GOMODCACHE": "/home/ambient/go/pkg/mod", "GOFIPS140": ""})
+
+    def test_the_configured_go_binary_is_the_one_recorded(self):
+        gobin = self.root / "gobin"
+        gobin.mkdir()
+        for name in ("go", "go-pinned"):
+            (gobin / name).write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+            (gobin / name).chmod((gobin / name).stat().st_mode | stat.S_IXUSR)
+        with mock.patch.dict(os.environ, {"PATH": str(gobin)}):
+            record = cost.go_toolchain_record(cost.child_environment({"settings": {"SYNAPSE_GO_BIN": str(gobin / "go-pinned")}}))
+        self.assertEqual(record["go_executable"], str(gobin / "go-pinned"))
+        self.assertTrue(record["go_env"].startswith("unavailable: "), record["go_env"])
 
     def test_unset_toolchain_paths_and_a_missing_go_are_recorded_as_such(self):
         clean = {key: value for key, value in os.environ.items() if key not in cost.GO_TOOLCHAIN_ENV}

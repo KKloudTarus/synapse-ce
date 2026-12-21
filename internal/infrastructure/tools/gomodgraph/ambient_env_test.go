@@ -85,6 +85,8 @@ func TestAmbientGoSettingsCannotChangeTheGraph(t *testing.T) {
 		{"known experiment", map[string]string{"GOEXPERIMENT": "nocoverageredesign"}},
 		{"module mode off", map[string]string{"GO111MODULE": "off"}},
 		{"vendor flag", map[string]string{"GOFLAGS": "-mod=vendor"}},
+		{"unknown FIPS module", map[string]string{"GOFIPS140": "bogus"}},
+		{"invalid architecture levels", map[string]string{"GOARM64": "bogus", "GOWASM": "bogus", "GOPPC64": "bogus", "GORISCV64": "bogus", "GOMIPS": "bogus"}},
 		{"all at once", map[string]string{"GOEXPERIMENT": "bogus", "GO111MODULE": "off", "GOFLAGS": "-mod=mod"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

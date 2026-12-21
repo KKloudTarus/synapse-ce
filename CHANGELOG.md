@@ -279,7 +279,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE`, so an ambient `GOEXPERIMENT=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips ambient `GOEXPERIMENT`, `GO111MODULE`, `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV` from the measured child, and each session records `GOROOT`, `GOPATH`, `GOMODCACHE` and the `go` executable's path and digest.
+- Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
 
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
