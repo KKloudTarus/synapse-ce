@@ -120,7 +120,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
   a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
-  (`scan` also before connecting to the database). A
+  (`scan` also before connecting to the database). `gate` and `rating` now also exit `2` when any boolean,
+  duration or integer `SYNAPSE_*` setting does not parse, so a malformed budget no longer runs on the default. A
   scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
   whose verdict findings outside the change could still change is open: a passed `total_critical <= 0`, for
   example. The gate then exits `3` unless another condition has already failed, which exits `1`. A failed

@@ -668,8 +668,12 @@ func requireReadable(analyzer string, u ports.UnreadablePaths) error {
 }
 
 // sastAnalyzer builds the pattern SAST analyzer from the SAST settings: the retained-source budget and the
-// finding budget. An out-of-range finding budget is an invalid invocation, so nothing is analyzed.
+// finding budget. A malformed typed setting (Load would keep the default, so a malformed budget would run
+// unnoticed) and an out-of-range finding budget are invalid invocations, so nothing is analyzed.
 func sastAnalyzer(cfg config.Config) (*sast.Analyzer, error) {
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return nil, usageFailed("%v", err)
+	}
 	if err := cfg.ValidateSASTFindingBudget(); err != nil {
 		return nil, usageFailed("%v", err)
 	}

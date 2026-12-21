@@ -284,22 +284,40 @@ func TestNewCodeGateWithholdsWholeTreeTotals(t *testing.T) {
 	}
 }
 
-// TestInvalidFindingBudgetIsUsageBeforeTheTarget: an out-of-range finding budget is an invalid invocation
-// (exit 2) even when the target does not exist, because the budget is checked before the target is read.
+// TestInvalidFindingBudgetIsUsageBeforeTheTarget: an out-of-range finding budget and a malformed typed
+// setting are invalid invocations (exit 2) even when the target does not exist, because both are checked
+// before the target is read. Each case sets only one invalid value, so the two checks are exercised
+// separately; a malformed budget would otherwise run on the default.
 func TestInvalidFindingBudgetIsUsageBeforeTheTarget(t *testing.T) {
-	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", "-1")
-	t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
+	cases := []struct {
+		name, budget, leaderTerm string
+		want                     []string
+	}{
+		{name: "out-of-range finding budget", budget: "-1", want: []string{"whole-report finding budget"}},
+		{name: "malformed finding budget", budget: "lots", want: []string{"malformed setting", "SYNAPSE_SAST_MAX_FINDINGS"}},
+		{name: "malformed typed setting", leaderTerm: "soon", want: []string{"malformed setting", "SYNAPSE_LEADER_TERM"}},
+	}
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	for name, cmd := range map[string]func() error{
-		"gate":   func() error { return runGate([]string{missing}) },
-		"rating": func() error { return runRating([]string{missing}) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := captureStdout(t, cmd)
-			if err == nil || exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), "whole-report finding budget") {
-				t.Fatalf("%s err=%v (exit %d), want usage exit %d about the budget", name, err, exitCodeFor(err), exitUsage)
-			}
-		})
+	for _, tc := range cases {
+		for name, cmd := range map[string]func() error{
+			"gate":   func() error { return runGate([]string{missing}) },
+			"rating": func() error { return runRating([]string{missing}) },
+		} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Setenv("SYNAPSE_SAST_MAX_FINDINGS", tc.budget)
+				t.Setenv("SYNAPSE_SAST_MAX_FINDINGS_PER_FILE", "")
+				t.Setenv("SYNAPSE_LEADER_TERM", tc.leaderTerm)
+				_, err := captureStdout(t, cmd)
+				if err == nil || exitCodeFor(err) != exitUsage {
+					t.Fatalf("%s err=%v (exit %d), want usage exit %d", name, err, exitCodeFor(err), exitUsage)
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("%s err=%q, want it to mention %q", name, err, w)
+					}
+				}
+			})
+		}
 	}
 }
 
