@@ -89,38 +89,58 @@ type cppNames struct {
 }
 
 // cppBraceHead returns the text between the previous `;`, `{` or `}` and the brace at open, and whether that
-// text is longer than cppMaxScopeHead (in which case the returned head is truncated). A `;`, `{` or `}` inside
-// parentheses (a lambda in a member initializer) and the braces of a member initializer (`F::F() : b_{1} {`)
-// belong to the head.
+// text is longer than cppMaxScopeHead (in which case the returned head is truncated). For a constructor body,
+// the head ends where its member initializers start (`F::F()` for `F::F() : b_{1} {`).
 func cppBraceHead(body string, open int) (string, bool) {
-	depth := 0
-	for start := open; start > 0; start-- {
+	if colon := cppInitListColon(body, open); colon >= 0 {
+		open = colon
+	}
+	start := open
+	for start > 0 && body[start-1] != ';' && body[start-1] != '{' && body[start-1] != '}' {
 		if open-start >= cppMaxScopeHead {
 			return body[start:open], true
 		}
-		switch body[start-1] {
-		case ')':
+		start--
+	}
+	return body[start:open], false
+}
+
+// cppInitListColon returns the `:` that starts the member initializers before the constructor body brace at
+// open (`F::F() : b_{1}, c_([]{ return 2; }()) {`), or -1. The walk back crosses only initializers: what is
+// inside parentheses and each initializer's braces are skipped, and anything else that ends a statement
+// stops it, so the regular expressions that classify a head never see the initializers.
+func cppInitListColon(body string, open int) int {
+	p := cppPrevByte(body, open)
+	if p < 0 || body[p] != ')' && body[p] != '}' {
+		return -1
+	}
+	depth := 0
+	for i := p; i >= 0 && open-i < cppMaxScopeHead; i-- {
+		switch c := body[i]; {
+		case c == ')':
 			depth++
-		case '(':
-			if depth > 0 {
-				depth--
-			}
-		case ';', '{':
+		case c == '(':
 			if depth == 0 {
-				return body[start:open], false
+				return -1
 			}
-		case '}':
-			if depth > 0 {
-				continue
-			}
-			lb := cppInitializerOpen(body, start-1, open)
+			depth--
+		case depth > 0:
+		case c == '}':
+			lb := cppInitializerOpen(body, i, open)
 			if lb < 0 {
-				return body[start:open], false
+				return -1
 			}
-			start = lb + 1
+			i = lb
+		case c == ';' || c == '{':
+			return -1
+		case c == ':' && (i == 0 || body[i-1] != ':') && (i+1 == len(body) || body[i+1] != ':'):
+			if cppStartsInitList(body, i) {
+				return i
+			}
+			return -1
 		}
 	}
-	return body[:open], false
+	return -1
 }
 
 // cppInitializerOpen returns the opening brace of the member initializer (`: b_{1}`, `, Base<T>{x}`) that the
@@ -455,20 +475,12 @@ func collectCppNames(body string) cppNames {
 // before it, or follows a member initializer, so a run of bare punctuation (`{{{`, `}{`) skips the head
 // classification.
 func containsWordBefore(body string, open int) bool {
-	depth := 0 // a `;`, `{` or `}` inside parentheses belongs to the head, as in cppBraceHead
 	for i := open - 1; i >= 0 && open-i <= cppMaxScopeHead; i-- {
 		switch c := body[i]; {
 		case cppIdentByte(c):
 			return true
-		case c == ')':
-			depth++
-		case c == '(':
-			if depth > 0 {
-				depth--
-			}
-		case depth > 0:
 		case c == '}':
-			return cppInitializerOpen(body, i, open) >= 0
+			return cppInitListColon(body, open) >= 0
 		case c == ';' || c == '{':
 			return false
 		}
