@@ -114,6 +114,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
   The call graph, ordered calls, coverage gaps and completeness are unchanged.
 
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
 - **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
   memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
   the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
