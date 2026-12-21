@@ -124,6 +124,33 @@ func TestRunScanReportsStoppedPassiveCrawl(t *testing.T) {
 	}
 }
 
+func TestStoredActiveSummaryLinksItsPassiveRecord(t *testing.T) {
+	ctx := context.Background()
+	wf, _ := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
+	passiveID, err := wf.sealPassiveIncomplete(ctx, "eng-1", dastcrawl.Result{Incomplete: true, Reason: "wall_clock"}, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := wf.promoteActive(ctx, "eng-1", "https://fixture.invalid", "reviewer", passiveID, ports.DASTActiveOutcome{Incomplete: true, Reason: "request_budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := wf.evidence.List(ctx, "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passiveID == "" || active.PassiveEvidenceID != passiveID || len(items) != 2 || items[0].ID != passiveID || items[1].Kind != EvidenceKindActiveSet {
+		t.Fatalf("unexpected phase records: %v", items)
+	}
+	var reopened ActiveScanResult
+	if err := json.Unmarshal(items[1].Content, &reopened); err != nil {
+		t.Fatal(err)
+	}
+	if reopened.PassiveEvidenceID != passiveID || !reopened.Incomplete || reopened.Reason != "request_budget" {
+		t.Fatalf("stored active summary does not describe its phases: %+v", reopened)
+	}
+}
+
 func TestRunScanReportsStoppedCrawlCertificateReason(t *testing.T) {
 	_, records, _, _ := runPassiveScan(t, stoppedCrawl("certificate_untrusted"))
 	phases, omitted := ReportPhases(records)
