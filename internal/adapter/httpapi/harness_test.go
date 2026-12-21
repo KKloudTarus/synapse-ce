@@ -1414,10 +1414,10 @@ func TestHostileHarness(t *testing.T) {
 var harnessGlobalReferencePaths = map[string]string{
 	"/api/v1/rules/{": "the rule catalog: getRule (rule_handler.go) asks rules.Service.Get for the key alone, and the " +
 		"catalog is built into the binary, with no tenant in it",
-	"/api/v1/vulnerability/advisories/{": "public advisories: getVulnerabilityAdvisory and the two revision reads " +
-		"(vulnerability_read_handler.go) load the advisory with no tenant (vulnerabilityinteluc.Service.GetAdvisory " +
-		"via advisories.GetCanonical, ListAdvisoryRevisions); only the occurrence summary is per tenant, and it is " +
-		"computed for the caller's own tenant. The reconcile action under the same prefix runs for the tenant in " +
+	"/api/v1/vulnerability/advisories/{": "tenants share the same advisory records. " +
+		"vulnerabilityinteluc.Service reads public details and revisions in the caller's tenant context. " +
+		"Occurrence, risk, action and coverage summaries and sync run provenance are specific to that tenant. " +
+		"The reconcile action under the same prefix runs for the tenant in " +
 		"the caller's context (vulnerabilityreconciliation.Service.Start)",
 	"/api/v1/vulnerability/sources/{": "deployment-wide feed configuration: vulnerabilitysource.Source has no tenant, " +
 		"vulnerabilitysourceuc.Service.Get reads a source by id alone, and every route under the prefix is for the " +
