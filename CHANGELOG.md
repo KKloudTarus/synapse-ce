@@ -254,6 +254,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
   package identity rather than its copies. It now reads the introducers of every copy, including split
   introducers, and routes to their manifests. Packages with a single node resolve as before.
+- **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
+  scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
+  `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
+  and types named through `using T = ns::T` or `typedef` raised nothing. It now reports `ns::T::method` when
+  the receiver's qualified type is declared in an enclosing scope of the same file, and expands aliases and
+  using-declarations. On a two-file C++ panel it finds 14 of 14 compiler-resolved references, up from 2, and
+  reports none of 13 negative controls. String literals are now blanked before scanning, so `"ns::f("` no
+  longer counts as a call. A raw string (`R"(...)"`) is blanked to its own delimiter, and a digit separator
+  (`1'000`, `0xFF'FF`) opens no literal, so a call later on the same line is still read. A function the file
+  defines under a using-declared name (`void init() {}`) is not reported as a call to it. Receivers of
+  unknown type, names only `using namespace` could resolve, fields reached through another member and bare
+  declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
+  receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
+  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
+  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
+  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
+  minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
+  whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
