@@ -2629,7 +2629,7 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 	if p.DeferredAdmission {
 		terminal, err := s.admitQueuedScanJob(ctx, p)
 		if err != nil || terminal {
-			return err
+			return s.expireTemporaryRead(ctx, p.Job, err)
 		}
 		// A webhook can wait behind another scan. Recheck current scope and
 		// authorization before executing rather than trusting the enqueue time.
@@ -2638,11 +2638,15 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 		}
 	}
 	err = s.runScanJob(ctx, p.Actor, shared.ID(p.EngagementID), p.Now, p.Req, opts, p.Job)
-	// A delayed first claim can retry a temporary read. Subsequent reads share the admission deadline.
+	return s.expireTemporaryRead(ctx, p.Job, err)
+}
+
+// A delayed first claim can retry a temporary read. Subsequent reads share the admission deadline.
+func (s *Service) expireTemporaryRead(ctx context.Context, job ports.ScanJob, err error) error {
 	var read temporaryLicenseRead
 	if errors.As(err, &read) {
-		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(p.Job.StartedAt)) {
-			return fmt.Errorf("scan %s read recovery window expired: %w", p.Job.ID, read.error)
+		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(job.StartedAt)) {
+			return fmt.Errorf("scan %s read recovery window expired: %w", job.ID, read.error)
 		}
 	}
 	return err
@@ -2752,10 +2756,10 @@ func (s *Service) FailStrandedScanJob(ctx context.Context, payload []byte, cause
 		cause = errors.New("scan job dead-lettered after exhausting retries")
 	}
 	reason := truncateErr(cause)
-	if s.strandedScanReason(ctx, tenantID, job) == strandedScanReasonSealedRun {
+	if sealed := s.strandedScanReason(ctx, tenantID, job); sealed != strandedScanReasonDefault {
 		// Retries ran out after the native run was sealed. Keep the documented
 		// recovery action rather than the last delivery's error.
-		reason = strandedScanReasonSealedRun
+		reason = sealed
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2860,7 +2864,14 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 					defer cancelRun()
 				}
 			}
-			reason, sealedAt, readErr := readStrandedScanReason(runCtx, reader, staleJob.TenantID, job)
+			// Only a license candidate reads its run here, so a stalled run store cannot
+			// delay sweeping other jobs. Those keep the default reason.
+			reason := strandedScanReasonDefault
+			var sealedAt *time.Time
+			var readErr error
+			if licenseCandidate {
+				reason, sealedAt, readErr = readStrandedScanReason(runCtx, reader, staleJob.TenantID, job)
+			}
 			if readErr != nil && licenseCandidate && readCtx.Err() == nil && errors.Is(importedLicenseReadError(readErr), ports.ErrRetryable) {
 				if err := s.checkLicenseSweep(readCtx, header, job, fin, readErr); err != nil {
 					return false, fmt.Errorf("read scan run for stranded job %s: %w", job.ID, err)
@@ -2906,6 +2917,8 @@ const (
 	// An imported license job whose deliveries kept failing after its native run was
 	// sealed. The run stays as recorded evidence; a new scan republishes the results.
 	strandedScanReasonSealedRun = "imported license publication was interrupted after its native run was sealed and did not resume; start a new license scan"
+	// Any other async scan whose deliveries kept failing after its native run was sealed.
+	strandedScanReasonSealedScanRun = "scan publication was interrupted after its native run was sealed and did not resume; start a new scan"
 )
 
 // A temporary read can release the run lock before the first native seal.
@@ -2950,9 +2963,11 @@ func (s *Service) checkLicenseSweep(ctx context.Context, reader ports.NativeScan
 	return nil
 }
 
-// Only an imported license-only run has the documented recovery action.
+// strandedScanReason names a dead-lettered job's failure. A sealed license-only
+// import gets the license-specific recovery action. Any other async scan whose
+// native run is sealed gets the generic one.
 func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
-	if !importedLicenseCandidate(job) || s.runProvenance == nil {
+	if s.runProvenance == nil {
 		return strandedScanReasonDefault
 	}
 	// Guidance is optional. Reserve time to save the original delivery failure.
@@ -2973,8 +2988,10 @@ func importedLicenseCandidate(job ports.ScanJob) bool {
 	})
 }
 
+// readStrandedScanReason returns the seal time only for a license-only import,
+// the one kind whose sweep waits for a late first claim.
 func readStrandedScanReason(ctx context.Context, reader ports.AssessmentSnapshotRunReader, tenantID shared.ID, job ports.ScanJob) (string, *time.Time, error) {
-	if !importedLicenseCandidate(job) || reader == nil {
+	if reader == nil {
 		return strandedScanReasonDefault, nil, nil
 	}
 	run, err := reader.GetScanRun(ctx, tenantID, job.ID)
@@ -2985,29 +3002,43 @@ func readStrandedScanReason(ctx context.Context, reader ports.AssessmentSnapshot
 		run.Provenance != scanrun.ProvenanceNative || !run.IsSealed() {
 		return strandedScanReasonDefault, nil, nil
 	}
-	license := false
-	for _, lane := range run.Lanes {
+	if isLicenseOnlyImport(job, run.Lanes) {
+		return strandedScanReasonSealedRun, run.SealedAt, nil
+	}
+	return strandedScanReasonSealedScanRun, nil, nil
+}
+
+func isLicenseOnlyImport(job ports.ScanJob, lanes []scanrun.Lane) bool {
+	requiredSCA := func(o scanrun.EngineOutcome) bool {
+		return o.Engine == "sca" && o.Required
+	}
+	if !importedLicenseCandidate(job) {
+		return false
+	}
+	var license, inventory bool
+	for _, lane := range lanes {
 		if lane.LaneKey != lane.Producer || lane.SealedAt == nil || lane.SealedAt.IsZero() {
-			return strandedScanReasonDefault, nil, nil
+			return false
 		}
 		switch lane.Producer {
 		case "license":
+			if license || slices.ContainsFunc(lane.EngineOutcomes, requiredSCA) {
+				return false
+			}
 			license = true
 		case "sca":
 			// License-only imports also record inventory in the sca lane.
-			if len(lane.EngineOutcomes) == 0 || slices.ContainsFunc(lane.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+			if inventory || len(lane.EngineOutcomes) == 0 || slices.ContainsFunc(lane.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
 				return o.Engine != "inventory" && o.Engine != "dependency_resolution"
 			}) {
-				return strandedScanReasonDefault, nil, nil
+				return false
 			}
+			inventory = true
 		default:
-			return strandedScanReasonDefault, nil, nil
+			return false
 		}
 	}
-	if license {
-		return strandedScanReasonSealedRun, run.SealedAt, nil
-	}
-	return strandedScanReasonDefault, nil, nil
+	return license
 }
 
 // LatestJob returns the engagement's most recent scan job (for the status poll).
@@ -3284,9 +3315,28 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 			return fmt.Errorf("%w: invalid stored imported license job status", shared.ErrValidation)
 		}
 	} else if s.jobs != nil {
-		if latest, err := s.jobs.LatestForEngagement(ctx, engagementID); err == nil &&
-			latest.ID == job.ID && (latest.Status == ports.ScanSucceeded || latest.Status == ports.ScanFailed) {
-			return nil
+		// Idempotency (audit): the durable queue is at-least-once, so a redelivery can
+		// re-invoke a scan a prior delivery already finished, or one the sweeper or the
+		// dead-letter hook already failed. Re-running would write progress over the terminal
+		// record, recover a sealed run into a success that drops the recorded reason, and
+		// project the lifecycle again. The guard reads the delivered job by its own id, so a
+		// newer scan for the same engagement cannot hide it, and a terminal job is skipped
+		// unchanged – the worker then Completes the delivery. A claimed delivery whose job
+		// read fails temporarily is released without spending an attempt, within the
+		// recovery window; a missing, denied or invalid record spends one. With no stored
+		// record there is nothing to protect and the scan runs.
+		current, err := s.readDeliveryJob(ctx, job.ID)
+		switch {
+		case err == nil:
+			if current.Status == ports.ScanSucceeded || current.Status == ports.ScanFailed {
+				return nil
+			}
+		case errors.Is(err, shared.ErrNotFound):
+			// No stored record to protect: run the scan.
+		default:
+			if claimed {
+				return fmt.Errorf("load scan job %s before execution: %w", job.ID, importedLicenseReadError(err))
+			}
 		}
 	}
 	if claimed && s.jobs != nil {
@@ -3736,7 +3786,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	// An imported license redelivery can find the run this job already sealed.
 	// Reuse it only when it verifies against this delivery, then republish the
 	// idempotent steps below.
-	resumed, err := s.resumeSealedAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, importedLicenseRecovery, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
 	}
@@ -5716,9 +5766,25 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		return nil, err
 	}
 	result.ScanID = evidenceRef.String()
-	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, "")
+	// An async redelivery after an interruption can find the run this job already
+	// sealed under its job ID. Reuse it only when it verifies against this delivery,
+	// then republish the steps below. A synchronous scan has no job ID and
+	// always persists a fresh run.
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, scanPipelineRecovery, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {
 		return nil, err
+	}
+	if resumed && s.scans != nil && snap.InventoryAdmission.Generation <= 0 {
+		// SaveScan replays the first delivery's SBOM snapshot by the generation
+		// StartScan admitted and the payload carries. Without one it admits a fresh
+		// generation and writes a second snapshot, so such a payload cannot resume.
+		return nil, fmt.Errorf("%w: run %s: the delivery has no admitted inventory generation: %w", shared.ErrConflict, evidenceID, scanPipelineRecovery.refused)
+	}
+	assessmentRunID := evidenceID
+	if !resumed {
+		if assessmentRunID, err = s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, ""); err != nil {
+			return nil, err
+		}
 	}
 
 	ctx = s.ownershipFindingContext(ctx, ownershipSource, ws.Dir, result)
@@ -5761,8 +5827,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 		// A rescan's Upsert reset these findings to open; re-apply the engagement's persisted imported VEX
 		// so a prior not_affected/fixed decision survives the rescan (#1064). Best-effort and safe: a failure
-		// leaves findings un-suppressed.
-		s.reapplyPersistedVEX(ctx, engagementID)
+		// leaves findings un-suppressed. A resumed delivery skips it: the first delivery
+		// already applied them, and applying again would undo an operator edit made since.
+		if !resumed {
+			s.reapplyPersistedVEX(ctx, engagementID)
+		}
 	}
 	if s.aiReviews != nil {
 		if err := s.aiReviews.RecordScan(ctx, engagementID, evidenceRef, result.Findings, result.AITriage); err != nil {
@@ -5770,8 +5839,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	}
 	// Cache the full result so the UI can re-display it after a reload (best-effort;
-	// a cache-write failure must not fail an otherwise-successful scan).
-	if s.results != nil {
+	// a cache-write failure must not fail an otherwise-successful scan). A resumed
+	// delivery skips the cache: a scan that started after it may already have
+	// written a newer result, and the conditional write is bound to imported SBOMs.
+	if s.results != nil && !resumed {
 		if data, mErr := json.Marshal(result); mErr == nil {
 			_ = s.results.SaveResult(ctx, engagementID, data)
 		}
