@@ -117,6 +117,31 @@ func NewHostCoverage(host shared.ID, reported []ClassCoverage) (HostCoverage, er
 	return out, nil
 }
 
+// ReasonCoverageUnobserved explains a class record derived from a coverage observation that named no
+// class at all. The observation proves the agent looked and could not confirm any class was watching.
+const ReasonCoverageUnobserved = "coverage observation reported no class states; this class is unobserved for the interval starting at the observation time"
+
+// UnobservedCoverage expands a coverage observation that named no class into one explicit gap per
+// class. Every record is StateFailed with ReasonCoverageUnobserved and starts at observedAt, so the
+// missing interval stays visible and no class is ever reported as active.
+func UnobservedCoverage(host shared.ID, observedAt time.Time) ([]ClassCoverage, error) {
+	if host == "" {
+		return nil, fmt.Errorf("%w: unobserved coverage must name a host", shared.ErrValidation)
+	}
+	if observedAt.IsZero() {
+		return nil, fmt.Errorf("%w: unobserved coverage needs an observation time", shared.ErrValidation)
+	}
+	classes := Classes()
+	out := make([]ClassCoverage, 0, len(classes))
+	for _, cls := range classes {
+		out = append(out, ClassCoverage{
+			Class: cls, HostID: host, State: StateFailed,
+			Reason: ReasonCoverageUnobserved, Since: observedAt.UTC(),
+		})
+	}
+	return out, nil
+}
+
 // Gaps returns the classes this host is NOT observing. An empty result means every class is actively
 // observed; anything else is the honest list of where "no detections" cannot be trusted.
 func (h HostCoverage) Gaps() []ClassCoverage {

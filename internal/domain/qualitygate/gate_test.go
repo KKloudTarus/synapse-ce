@@ -136,7 +136,7 @@ func TestMissingMeasurementFailsClosed(t *testing.T) {
 			})
 		}
 	}
-	if !RequiresMeasurement(MetricNewDuplication) || RequiresMeasurement(MetricNewHigh) {
+	if !RequiresMeasurement(MetricNewDuplication) || !RequiresMeasurement(MetricDuplicationPct) || RequiresMeasurement(MetricNewHigh) {
 		t.Error("RequiresMeasurement must cover the measurement metrics and not the counters")
 	}
 }
