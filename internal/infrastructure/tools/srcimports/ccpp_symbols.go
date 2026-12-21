@@ -95,13 +95,29 @@ func stripCppComments(body string) string {
 }
 
 // blankCppLiterals replaces the contents of "..." and '...' literals with spaces, keeping the quotes and
-// newlines so offsets and line numbers are unchanged.
+// newlines so offsets and line numbers are unchanged. A raw string R"d(...)d" is blanked up to its own
+// delimiter, across lines and embedded quotes. An apostrophe inside a number (C++14 digit separators such as
+// 1'000 or 0xFF'FF) opens no literal, so the code after it on the same line stays visible.
 func blankCppLiterals(body string) string {
 	b := []byte(body)
 	for i := 0; i < len(b); i++ {
 		quote := b[i]
 		if quote != '"' && quote != '\'' {
 			continue
+		}
+		if quote == '\'' && cppDigitSeparator(b, i) {
+			continue
+		}
+		if quote == '"' {
+			if end, ok := cppRawStringEnd(b, i); ok {
+				for j := i + 1; j < end; j++ {
+					if b[j] != '\n' {
+						b[j] = ' '
+					}
+				}
+				i = end
+				continue
+			}
 		}
 		for j := i + 1; j < len(b); j++ {
 			if b[j] == '\\' && j+1 < len(b) {
@@ -118,6 +134,61 @@ func blankCppLiterals(body string) string {
 		}
 	}
 	return string(b)
+}
+
+// cppDigitSeparator reports whether the apostrophe at i sits inside a numeric literal: the token before
+// it starts with a digit and a digit or letter follows it. A character literal prefix (u8'a', L'a') starts
+// with a letter, so it still opens a literal.
+func cppDigitSeparator(b []byte, i int) bool {
+	if i+1 >= len(b) || !cppIdentByte(b[i+1]) {
+		return false
+	}
+	start := i
+	for start > 0 && (cppIdentByte(b[start-1]) || b[start-1] == '\'' || b[start-1] == '.') {
+		start--
+	}
+	return start < i && b[start] >= '0' && b[start] <= '9'
+}
+
+// cppRawStringEnd reports, for a '"' at i preceded by a raw-string prefix (R, u8R, uR, UR, LR), the index of
+// the closing quote of )delim". ok is false when i does not open a well-formed raw string.
+func cppRawStringEnd(b []byte, i int) (int, bool) {
+	if i == 0 || b[i-1] != 'R' {
+		return 0, false
+	}
+	p := i - 1 // the R
+	switch {
+	case p >= 2 && b[p-2] == 'u' && b[p-1] == '8':
+		p -= 2
+	case p >= 1 && (b[p-1] == 'u' || b[p-1] == 'U' || b[p-1] == 'L'):
+		p--
+	}
+	if p > 0 && cppIdentByte(b[p-1]) {
+		return 0, false // part of a longer identifier, such as FOOR"x"
+	}
+	open := -1
+	for j := i + 1; j < len(b) && j <= i+17; j++ {
+		if b[j] == '(' {
+			open = j
+			break
+		}
+		if b[j] == ')' || b[j] == '\\' || b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '"' {
+			return 0, false
+		}
+	}
+	if open < 0 {
+		return 0, false
+	}
+	closing := ")" + string(b[i+1:open]) + "\""
+	k := strings.Index(string(b[open+1:]), closing)
+	if k < 0 {
+		return 0, false
+	}
+	return open + 1 + k + len(closing) - 1, true
+}
+
+func cppIdentByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // cppNames holds the file-level name bindings that make an unqualified spelling resolvable.
@@ -195,12 +266,37 @@ func cppFileRefs(body string, add func(string)) {
 	}
 	for _, m := range cppBareCallRE.FindAllStringSubmatchIndex(body, -1) {
 		name := body[m[2]:m[3]]
-		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) {
+		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
 			continue
 		}
 		emit(name)
 	}
 	cppMemberRefs(body, names, add)
+}
+
+// cppCallKeywords may directly precede a call expression. Any other identifier before `name(` makes it a
+// declaration or definition (`void init() {}`), which names a function without calling it.
+var cppCallKeywords = map[string]bool{
+	"return": true, "throw": true, "co_return": true, "co_await": true, "co_yield": true,
+	"case": true, "else": true, "do": true, "sizeof": true, "decltype": true,
+}
+
+// cppDeclaresName reports whether the identifier starting at start is preceded by a type or other
+// identifier that is not a call keyword, as in `void init(` or `int init(`.
+func cppDeclaresName(body string, start int) bool {
+	i := start - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r' || body[i] == '*' || body[i] == '&') {
+		i--
+	}
+	end := i + 1
+	for i >= 0 && cppIdentByte(body[i]) {
+		i--
+	}
+	word := body[i+1 : end]
+	if word == "" || word[0] >= '0' && word[0] <= '9' {
+		return false
+	}
+	return !cppCallKeywords[word]
 }
 
 // cppStandsAlone reports whether the identifier starting at start is not itself reached through another

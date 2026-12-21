@@ -156,8 +156,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the receiver's qualified type is declared in an enclosing scope of the same file, and expands aliases and
   using-declarations. On a two-file C++ panel it finds 14 of 14 compiler-resolved references, up from 2, and
   reports none of 13 negative controls. String literals are now blanked before scanning, so `"ns::f("` no
-  longer counts as a call. Receivers of unknown type, names only `using namespace` could resolve, fields
-  reached through another member and bare declarations stay unresolved. Matching remains raise-only.
+  longer counts as a call. A raw string (`R"(...)"`) is blanked to its own delimiter, and a digit separator
+  (`1'000`, `0xFF'FF`) opens no literal, so a call later on the same line is still read. A function the file
+  defines under a using-declared name (`void init() {}`) is not reported as a call to it. Receivers of
+  unknown type, names only `using namespace` could resolve, fields reached through another member and bare
+  declarations stay unresolved. Matching remains raise-only.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of

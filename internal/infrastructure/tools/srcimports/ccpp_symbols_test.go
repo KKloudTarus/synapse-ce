@@ -208,9 +208,70 @@ func TestBlankCppLiterals(t *testing.T) {
 		{`s = "esc\"aped::f(";`, `s = "             ";`},
 		// An unterminated literal ends at the newline; the next quote opens a new one.
 		{"a(\"x\ny\");", "a(\" \ny\"  "},
+		// Digit separators open no literal, so the rest of the line stays.
+		{`n = 1'000; ns::f(`, `n = 1'000; ns::f(`},
+		{`m = 0xFF'FF'FF; ns::f(`, `m = 0xFF'FF'FF; ns::f(`},
+		{`d = 3.141'592; ns::f(`, `d = 3.141'592; ns::f(`},
+		// A prefixed character literal is still a literal.
+		{`c = u8'a'; d = L'b';`, `c = u8' '; d = L' ';`},
+		// A raw string ends at its own delimiter, across quotes and lines.
+		{`r = R"(a " ns::f( b)"; x`, `r = R"` + strings.Repeat(" ", len(`(a " ns::f( b)`)) + `"; x`},
+		{"r = R\"xy(a\n)\" ns::g()xy\"; ns::f(", "r = R\"    \n            \"; ns::f("},
+		{`r = u8R"(q)"; ns::f(`, `r = u8R"   "; ns::f(`},
+		// FOOR is an identifier, not a raw-string prefix.
+		{`FOOR"x"`, `FOOR" "`},
 	} {
 		if got := blankCppLiterals(tc.in); got != tc.want {
 			t.Errorf("blankCppLiterals(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Literal forms that the blanking must not mistake for an unterminated string: a digit separator or a raw
+// string with an embedded quote must leave the call after it on the same line, and a raw string holding a
+// qualified call must not report it.
+func TestCppSymbolScannerLiteralForms(t *testing.T) {
+	dir := writeTemp(t, "lit.cpp", `void f(void* h) {
+  long n = 1'000; curl::easy::perform(h);
+  auto mask = 0xFF'FF; curl::easy::cleanup(h);
+  auto q = R"(select "x" from t)"; curl::easy::init();
+  auto doc = R"sql(curl::easy::reset(h) {)sql";
+  curl::easy::Session s;
+  s.setopt(1);
+}
+`)
+	refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"curl::easy::perform", "curl::easy::cleanup", "curl::easy::init", "curl::easy::Session::setopt"} {
+		if !contains(refs, want) {
+			t.Errorf("missing %q in %v", want, refs)
+		}
+	}
+	if contains(refs, "curl::easy::reset") {
+		t.Errorf("a call inside a raw string was reported: %v", refs)
+	}
+}
+
+// A using-declared name that the file defines or declares is not a call; the same name called through
+// return, assignment or as a statement still is.
+func TestCppUsingDeclaredNameDefinitionIsNotACall(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"using curl::easy::init;\nnamespace app { void init() { } }\n", false},
+		{"using curl::easy::init;\nnamespace app { int* init(int n); }\n", false},
+		{"using curl::easy::init;\nvoid f() { init(); }\n", true},
+		{"using curl::easy::init;\nvoid f() { return init(); }\n", true},
+		{"using curl::easy::init;\nvoid f() { int x = init(); }\n", true},
+		{"using curl::easy::init;\nvoid f(bool b) { if (b) init(); else init(); }\n", true},
+	} {
+		var got []string
+		cppFileRefs(stripCppSource(tc.body), func(s string) { got = append(got, s) })
+		if contains(got, "curl::easy::init") != tc.want {
+			t.Errorf("%q: refs %v, want call reported = %v", tc.body, got, tc.want)
 		}
 	}
 }
