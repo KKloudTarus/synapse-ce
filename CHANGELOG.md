@@ -107,6 +107,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **HTML and DOCX reports no longer download evidence that can never become an exhibit.** A capture now
+  seals the server's sniff of its bytes (`content_type`) next to the blob digest. Exhibit selection skips the
+  body of an artifact whose sealed type is not PNG, JPEG or GIF, and still reads and re-verifies every
+  artifact it could embed. A ledger with 50 screenshots behind 60 text captures now makes 50 object reads
+  instead of 110, with the same images in the same order. Links captured before this change carry no sealed
+  type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
+  an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
