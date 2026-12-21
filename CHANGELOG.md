@@ -142,6 +142,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
+  scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
+  `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
+  and types named through `using T = ns::T` or `typedef` raised nothing. It now reports `ns::T::method` when
+  the receiver's qualified type is declared in an enclosing scope of the same file, and expands aliases and
+  using-declarations. On a two-file C++ panel it finds 14 of 14 compiler-resolved references, up from 2, and
+  reports none of 13 negative controls. String literals are now blanked before scanning, so `"ns::f("` no
+  longer counts as a call. Receivers of unknown type, names only `using namespace` could resolve, fields
+  reached through another member and bare declarations stay unresolved. Matching remains raise-only.
+
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
   had to hunt for the repeated key. `python-duplicate-dict-key` now reports the line of the later key and its

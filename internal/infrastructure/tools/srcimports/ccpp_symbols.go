@@ -3,16 +3,31 @@ package srcimports
 import (
 	"context"
 	"regexp"
+	"sort"
+	"strings"
 )
 
-// C/C++ curated symbol-reference scanner (EPIC #1042 4.1), the SOURCE track of C/C++ reachability. It
+// C/C++ curated symbol-reference scanner, the SOURCE track of C/C++ reachability. It
 // observes FULLY-QUALIFIED (namespace/class-scoped) symbol references in first-party C/C++ source and returns
 // them for symreach's raise-only tail-match against the curated affected symbols. It is source-only (no
-// build, no DWARF) and captures only what it can prove a qualified reference to (a `ns::Class::method(` call
-// or a `new ns::Class(` instantiation), omitting macros, function pointers, dlopen/dlsym, and unqualified or
-// member (`.`/`->`) calls rather than guessing. That is sound because the consumer is RAISE-ONLY: a missed
-// reference forgoes an urgency raise, it never hides a finding, and the C/C++ proof actors are excluded from
-// the deterministic-reachability set so a verdict here can never become a VEX not_affected.
+// build, no DWARF) and captures only references whose qualified identity the source itself states:
+//
+//   - a scope-qualified call or instantiation (`ns::Class::method(`, `ns::func<T>(`, `new ns::Class`);
+//   - the same through a namespace alias (`namespace ce = curl::easy; ce::perform(`) or a using-declaration
+//     (`using curl::easy::perform; perform(`);
+//   - a member call whose receiver is a variable declared in an enclosing scope of the same file with a
+//     qualified type (`curl::easy::Session s; s.setopt(` reports `curl::easy::Session::setopt`), including a
+//     parameter, a pointer or reference, `auto p = new ns::Class`, `auto v = ns::Class{}`, a
+//     `std::unique_ptr`/`std::shared_ptr` of the type, and a type named by a using-declaration, an alias
+//     declaration or a typedef.
+//
+// Everything else stays unresolved and is omitted rather than guessed: macros, function pointers,
+// dlopen/dlsym, string literals, an unqualified call that only `using namespace` could resolve, a member call
+// whose receiver type is not declared in scope (`auto x = make(); x.close()`), a field reached through
+// another member (`a.b.close()`), and a bare declaration (`ns::Options o;`), which names a type without
+// calling it. That is sound because the consumer is RAISE-ONLY: a missed reference forgoes an urgency raise,
+// it never hides a finding, and the C/C++ proof actors are excluded from the deterministic-reachability set
+// so a verdict here can never become a VEX not_affected.
 var (
 	// A scope-qualified call `ns::Class::method(` or `ns::func(` (>=2 `::` segments), tolerating an optional
 	// template argument list before the paren (`ns::func<int>(`). The template args are bounded by
@@ -20,7 +35,34 @@ var (
 	cppQualifiedCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;{}()]*>)?\s*\(`)
 	// A scope-qualified instantiation `new ns::Class` (paren- or brace-initialized), captured by name.
 	cppNewRE = regexp.MustCompile(`\bnew\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)`)
+	// An unqualified instantiation `new Class`, resolved only through a using-declaration or type alias.
+	cppNewBareRE = regexp.MustCompile(`\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	// An unqualified call `name(`, resolved only through a using-declaration.
+	cppBareCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;{}()]*>)?\s*\(`)
+
+	// `namespace ce = curl::easy;`
+	cppNamespaceAliasRE = regexp.MustCompile(`\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*;`)
+	// `using curl::easy::perform;` (a using-declaration; `using namespace x;` does not match).
+	cppUsingDeclRE = regexp.MustCompile(`\busing\s+(?:typename\s+)?(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*;`)
+	// `using Pool = sql::Pool;`
+	cppUsingAliasRE = regexp.MustCompile(`\busing\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:typename\s+)?(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;]*>)?\s*;`)
+	// `typedef sql::Result Res;`
+	cppTypedefRE = regexp.MustCompile(`\btypedef\s+(?:(?:const|struct|class)\s+)*(?:::)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;]*>)?\s*[*&]*\s*([A-Za-z_][A-Za-z0-9_]*)\s*;`)
+
+	// A variable or parameter declaration `Type name` followed by its terminator. The type may be qualified,
+	// templated, const, a pointer or a reference. Unqualified types bind only when an alias resolves them.
+	cppDeclRE = regexp.MustCompile(`((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]*>)?\s*(?:const\s*)?[*&]*\s*\b([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[])`)
+	// `auto name = new Type`, `auto name = Type{` or `auto name = std::make_unique<Type>(`.
+	cppAutoDeclRE = regexp.MustCompile(`\bauto\s*[*&]*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(new\s+)?((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]*>)?\s*([({])`)
+	// A member call `recv.method(` or `recv->method(`.
+	cppMemberCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\.|->)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;{}()]*>)?\s*\(`)
 )
+
+// cppSmartPointers are the owning wrappers whose single template argument names the receiver's type.
+var cppSmartPointers = map[string]bool{"std::unique_ptr": true, "std::shared_ptr": true}
+
+// cppMakeHelpers are the factories whose single template argument names the constructed type.
+var cppMakeHelpers = map[string]bool{"std::make_unique": true, "std::make_shared": true}
 
 // cppSkipDir are build-output, dependency, and tooling directories that hold no first-party source.
 var cppSkipDir = map[string]bool{
@@ -38,17 +80,289 @@ func NewCppSymbolScanner() *CppSymbolScanner { return &CppSymbolScanner{limits: 
 // ScanSymbolRefs walks dir and returns the scope-qualified C/C++ symbol references it observed.
 func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
 	exts := []string{".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tcc"}
-	return scanQualifiedRefs(ctx, dir, s.limits, exts, cppSkipDir, stripCppComments, func(body string, add func(string)) {
-		for _, m := range cppQualifiedCallRE.FindAllStringSubmatch(body, -1) {
-			add(m[1])
-		}
-		for _, m := range cppNewRE.FindAllStringSubmatch(body, -1) {
-			add(m[1])
-		}
-	})
+	return scanQualifiedRefs(ctx, dir, s.limits, exts, cppSkipDir, stripCppSource, cppFileRefs)
+}
+
+// stripCppSource removes C/C++ `//` line and `/* */` block comments, then blanks string and character
+// literals so a quoted name (`dlsym(h, "SSL_read")`, `"ns::f("`) is never read as a reference.
+func stripCppSource(body string) string {
+	return blankCppLiterals(stripCppComments(body))
 }
 
 // stripCppComments removes C/C++ `//` line and `/* */` block comments (identical grammar to .NET/C#).
 func stripCppComments(body string) string {
 	return stripRustBlockComments(stripLineComments(body, "//"))
+}
+
+// blankCppLiterals replaces the contents of "..." and '...' literals with spaces, keeping the quotes and
+// newlines so offsets and line numbers are unchanged.
+func blankCppLiterals(body string) string {
+	b := []byte(body)
+	for i := 0; i < len(b); i++ {
+		quote := b[i]
+		if quote != '"' && quote != '\'' {
+			continue
+		}
+		for j := i + 1; j < len(b); j++ {
+			if b[j] == '\\' && j+1 < len(b) {
+				b[j], b[j+1] = ' ', ' '
+				j++
+				continue
+			}
+			if b[j] == quote || b[j] == '\n' {
+				i = j
+				break
+			}
+			b[j] = ' '
+			i = j
+		}
+	}
+	return string(b)
+}
+
+// cppNames holds the file-level name bindings that make an unqualified spelling resolvable.
+type cppNames struct {
+	namespaces map[string][]string // namespace alias -> target segments
+	names      map[string][]string // using-declared name, alias declaration or typedef -> qualified segments
+	types      map[string]bool     // qualified targets of alias declarations and typedefs, which name types
+}
+
+func collectCppNames(body string) cppNames {
+	n := cppNames{namespaces: map[string][]string{}, names: map[string][]string{}, types: map[string]bool{}}
+	for _, m := range cppNamespaceAliasRE.FindAllStringSubmatch(body, -1) {
+		n.namespaces[m[1]] = splitCppName(m[2])
+	}
+	for _, m := range cppUsingDeclRE.FindAllStringSubmatch(body, -1) {
+		segs := splitCppName(m[1])
+		n.names[segs[len(segs)-1]] = segs
+	}
+	for _, m := range cppUsingAliasRE.FindAllStringSubmatch(body, -1) {
+		n.names[m[1]] = splitCppName(m[2])
+		n.types[strings.Join(splitCppName(m[2]), "::")] = true
+	}
+	for _, m := range cppTypedefRE.FindAllStringSubmatch(body, -1) {
+		n.names[m[2]] = splitCppName(m[1])
+		n.types[strings.Join(splitCppName(m[1]), "::")] = true
+	}
+	return n
+}
+
+// resolve expands a namespace alias or a using-declared leading name and reports the qualified spelling.
+// ok is false when the result still has fewer than two segments.
+func (n cppNames) resolve(name string) (string, bool) {
+	segs := splitCppName(name)
+	if len(segs) == 0 {
+		return "", false
+	}
+	if target, ok := n.namespaces[segs[0]]; ok && len(segs) > 1 {
+		segs = append(append([]string(nil), target...), segs[1:]...)
+	} else if target, ok := n.names[segs[0]]; ok {
+		segs = append(append([]string(nil), target...), segs[1:]...)
+	}
+	if len(segs) < 2 {
+		return "", false
+	}
+	return strings.Join(segs, "::"), true
+}
+
+func splitCppName(name string) []string {
+	name = strings.TrimPrefix(strings.Join(strings.Fields(name), ""), "::")
+	if name == "" {
+		return nil
+	}
+	return strings.Split(name, "::")
+}
+
+// cppFileRefs reports the qualified references one translation unit states. Name bindings are per file, so
+// the result does not depend on the order files are walked in.
+func cppFileRefs(body string, add func(string)) {
+	names := collectCppNames(body)
+	emit := func(name string) {
+		if q, ok := names.resolve(name); ok {
+			add(q)
+		}
+	}
+	for _, m := range cppQualifiedCallRE.FindAllStringSubmatch(body, -1) {
+		emit(m[1])
+	}
+	for _, m := range cppNewRE.FindAllStringSubmatch(body, -1) {
+		emit(m[1])
+	}
+	for _, m := range cppNewBareRE.FindAllStringSubmatch(body, -1) {
+		if _, ok := names.names[m[1]]; ok {
+			emit(m[1])
+		}
+	}
+	for _, m := range cppBareCallRE.FindAllStringSubmatchIndex(body, -1) {
+		name := body[m[2]:m[3]]
+		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) {
+			continue
+		}
+		emit(name)
+	}
+	cppMemberRefs(body, names, add)
+}
+
+// cppStandsAlone reports whether the identifier starting at start is not itself reached through another
+// expression (`a.b`, `a->b`, `ns::b`), so its name is the whole receiver or callee.
+func cppStandsAlone(body string, start int) bool {
+	i := start - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i--
+	}
+	if i < 0 {
+		return true
+	}
+	switch body[i] {
+	case '.', ':', ')', ']':
+		return false
+	case '>':
+		return i == 0 || body[i-1] != '-'
+	}
+	return true
+}
+
+// cppEvent is one ordered step of the member-call scope walk.
+type cppEvent struct {
+	pos      int
+	kind     int // cppOpen, cppClose, cppEnd, cppDecl, cppCall
+	name     string
+	typ      string
+	param    bool
+	receiver string
+	method   string
+}
+
+const (
+	cppOpen = iota
+	cppClose
+	cppEnd
+	cppDecl
+	cppCall
+)
+
+// cppMemberRefs walks the file in order, tracking the declared type of each variable by brace scope, and
+// reports `Type::method` for a member call whose receiver is bound in an enclosing scope. A parameter
+// (a declaration ended by `,` or `)`) is bound only inside the body that follows it.
+func cppMemberRefs(body string, names cppNames, add func(string)) {
+	known := cppKnownTypes(body, names)
+	var events []cppEvent
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{':
+			events = append(events, cppEvent{pos: i, kind: cppOpen})
+		case '}':
+			events = append(events, cppEvent{pos: i, kind: cppClose})
+		case ';':
+			events = append(events, cppEvent{pos: i, kind: cppEnd})
+		}
+	}
+	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		typ, ok := cppDeclaredType(body, m, names)
+		if !ok {
+			continue
+		}
+		term := body[m[8]:m[9]]
+		events = append(events, cppEvent{pos: m[6], kind: cppDecl, name: body[m[6]:m[7]], typ: typ, param: term == "," || term == ")"})
+	}
+	for _, m := range cppAutoDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		typ, ok := cppAutoType(body, m, names, known)
+		if !ok {
+			continue
+		}
+		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], typ: typ})
+	}
+	for _, m := range cppMemberCallRE.FindAllStringSubmatchIndex(body, -1) {
+		if !cppStandsAlone(body, m[2]) {
+			continue
+		}
+		events = append(events, cppEvent{pos: m[2], kind: cppCall, receiver: body[m[2]:m[3]], method: body[m[4]:m[5]]})
+	}
+	sort.SliceStable(events, func(a, b int) bool { return events[a].pos < events[b].pos })
+
+	scopes := []map[string]string{{}}
+	pending := map[string]string{}
+	for _, ev := range events {
+		switch ev.kind {
+		case cppOpen:
+			scopes = append(scopes, pending)
+			pending = map[string]string{}
+		case cppClose:
+			if len(scopes) > 1 {
+				scopes = scopes[:len(scopes)-1]
+			}
+		case cppEnd:
+			pending = map[string]string{}
+		case cppDecl:
+			if ev.param {
+				pending[ev.name] = ev.typ
+			} else {
+				scopes[len(scopes)-1][ev.name] = ev.typ
+			}
+		case cppCall:
+			for i := len(scopes) - 1; i >= 0; i-- {
+				if typ, ok := scopes[i][ev.receiver]; ok {
+					add(typ + "::" + ev.method)
+					break
+				}
+			}
+		}
+	}
+}
+
+// cppDeclaredType resolves the type of a cppDeclRE match. A smart pointer binds its template argument; an
+// unqualified type binds only through an alias.
+func cppDeclaredType(body string, m []int, names cppNames) (string, bool) {
+	raw := body[m[2]:m[3]]
+	typ, ok := names.resolve(raw)
+	if !ok {
+		return "", false
+	}
+	if cppSmartPointers[typ] {
+		if m[4] < 0 {
+			return "", false
+		}
+		return names.resolve(strings.TrimSpace(strings.Trim(body[m[4]:m[5]], "<>")))
+	}
+	return typ, true
+}
+
+// cppAutoType resolves the type an `auto` declaration constructs. `new T`, `T{...}` and
+// `std::make_unique<T>(...)` name a type directly; `T(...)` binds only when T is a type the file declares
+// elsewhere, since it is otherwise indistinguishable from a function call returning an unknown type.
+func cppAutoType(body string, m []int, names cppNames, known map[string]bool) (string, bool) {
+	typ, ok := names.resolve(body[m[6]:m[7]])
+	if !ok {
+		return "", false
+	}
+	if cppMakeHelpers[typ] {
+		if m[8] < 0 {
+			return "", false
+		}
+		return names.resolve(strings.TrimSpace(strings.Trim(body[m[8]:m[9]], "<>")))
+	}
+	if m[4] >= 0 || body[m[10]:m[11]] == "{" || known[typ] {
+		return typ, true
+	}
+	return "", false
+}
+
+// cppKnownTypes is the set of qualified types the file declares a variable of, instantiates with new, or
+// names in an alias declaration or typedef. A using-declaration may name a function, so it does not count.
+func cppKnownTypes(body string, names cppNames) map[string]bool {
+	known := map[string]bool{}
+	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		if typ, ok := cppDeclaredType(body, m, names); ok {
+			known[typ] = true
+		}
+	}
+	for _, m := range cppNewRE.FindAllStringSubmatch(body, -1) {
+		if typ, ok := names.resolve(m[1]); ok {
+			known[typ] = true
+		}
+	}
+	for typ := range names.types {
+		known[typ] = true
+	}
+	return known
 }
