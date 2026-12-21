@@ -170,7 +170,7 @@ var ssrfFetchCallRe = regexp.MustCompile(`(?i)(?:(?:^|[^.\w])fetch|axios\.(?:get
 // (Go func, including a method receiver; Python def; JavaScript function and generator; Kotlin fun;
 // Swift func; Rust fn) or, for a class method, leading modifiers such as async or static. Group 1 is
 // everything before the name, so a replacement can rename the declaration and keep the rest.
-var fetchDeclarationRe = regexp.MustCompile(`(?i)(\b(?:func(?:\s*\([^)]*\))?|def|function\s*\*?|fun|fn)\s+|^\s*(?:(?:export|default|async|static|public|private|protected|override|readonly)\s+)+)fetch\b`)
+var fetchDeclarationRe = regexp.MustCompile(`(?i)(\b(?:func(?:\s*\([^)]*\))?|def|function\s*\*?|fun|fn)\s+|^\s*(?:(?:export|async|static|public|private|protected|override|readonly)\s+)+)fetch\b`)
 
 // skipFetchDeclaration keeps ssrf-fetch-user-url on fetch CALLS. `func fetch(url string)` declares a
 // function and fetches nothing, but its parameter list matches the sink shape. Every declared

@@ -79,6 +79,7 @@ func TestSkipSSRFDeclarationLines(t *testing.T) {
 		{skipFetchDeclaration, "function load(u) { return fetch(u); }", false},
 		{skipFetchDeclaration, "function fetch(u) { return fetch(u); }", false},
 		{skipFetchDeclaration, "const fetcher = fetch(url)", false},
+		{skipFetchDeclaration, "export default fetch(target);", false},
 		{skipSSRFSinkDeclaration, "function file_get_contents($url) {", true},
 		{skipSSRFSinkDeclaration, "def URI.open(url)", true},
 		{skipSSRFSinkDeclaration, "$b = file_get_contents($_GET['u']);", false},
