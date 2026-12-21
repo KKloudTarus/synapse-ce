@@ -76,6 +76,13 @@ func TestRunScanSealsStoppedPassiveCrawl(t *testing.T) {
 		{"request budget", "page_or_request_limit", "page_or_request_limit"},
 		{"session lost", "session_lost", "session_lost"},
 		{"wall clock", "wall_clock", "wall_clock"},
+		{"login response missed its signal", "authentication_failed", "authentication_failed"},
+		{"login request failed in transport", "login_request_failed", "login_request_failed"},
+		{"expired certificate", "certificate_expired", "certificate_expired"},
+		{"certificate not valid yet", "certificate_not_yet_valid", "certificate_not_yet_valid"},
+		{"certificate names another host", "certificate_mismatched", "certificate_mismatched"},
+		{"certificate from an unknown issuer", "certificate_untrusted", "certificate_untrusted"},
+		{"raw x509 text is not a category", "x509: certificate has expired or is not yet valid", "unrecognized"},
 		{"no reason", "", "unknown"},
 		{"reason outside the closed set", "dial tcp 10.0.0.5:443: refused", "unrecognized"},
 	} {
@@ -114,6 +121,41 @@ func TestRunScanReportsStoppedPassiveCrawl(t *testing.T) {
 	want := ports.ReportDASTPhase{EvidenceID: records[0].ID.String(), Phase: "passive", State: "incomplete", Reason: "page_or_request_limit", HasRequestCounts: true, Requests: 2, Skipped: 3}
 	if omitted != 0 || len(phases) != 1 || !reflect.DeepEqual(phases[0], want) {
 		t.Fatalf("ReportPhases=%+v omitted=%d, want %+v", phases, omitted, want)
+	}
+}
+
+func TestStoredActiveSummaryLinksItsPassiveRecord(t *testing.T) {
+	ctx := context.Background()
+	wf, _ := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
+	passiveID, err := wf.sealPassiveIncomplete(ctx, "eng-1", dastcrawl.Result{Incomplete: true, Reason: "wall_clock"}, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := wf.promoteActive(ctx, "eng-1", "https://fixture.invalid", "reviewer", passiveID, ports.DASTActiveOutcome{Incomplete: true, Reason: "request_budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := wf.evidence.List(ctx, "eng-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passiveID == "" || active.PassiveEvidenceID != passiveID || len(items) != 2 || items[0].ID != passiveID || items[1].Kind != EvidenceKindActiveSet {
+		t.Fatalf("unexpected phase records: %v", items)
+	}
+	var reopened ActiveScanResult
+	if err := json.Unmarshal(items[1].Content, &reopened); err != nil {
+		t.Fatal(err)
+	}
+	if reopened.PassiveEvidenceID != passiveID || !reopened.Incomplete || reopened.Reason != "request_budget" {
+		t.Fatalf("stored active summary does not describe its phases: %+v", reopened)
+	}
+}
+
+func TestRunScanReportsStoppedCrawlCertificateReason(t *testing.T) {
+	_, records, _, _ := runPassiveScan(t, stoppedCrawl("certificate_untrusted"))
+	phases, omitted := ReportPhases(records)
+	if omitted != 0 || len(phases) != 1 || phases[0].State != "incomplete" || phases[0].Reason != "certificate_untrusted" {
+		t.Fatalf("ReportPhases=%+v omitted=%d, want one incomplete phase with certificate_untrusted", phases, omitted)
 	}
 }
 
@@ -175,7 +217,9 @@ func (f *cancellingScanSession) CrawlWithRate(context.Context, safety.AdmittedAc
 }
 
 // cancellationAwareEvidenceStore refuses Head and Append once their context is done, as a
-// database-backed store does. It records whether each append ran under a deadline.
+// database-backed store does. It records whether the stopped-crawl record ran under a deadline;
+// writes made on the caller's live context before the cancellation, such as the approval
+// receipt, legitimately carry none.
 type cancellationAwareEvidenceStore struct {
 	inner          ports.EvidenceStore
 	appends        int
@@ -187,7 +231,11 @@ func (s *cancellationAwareEvidenceStore) Append(ctx context.Context, items []evd
 		return err
 	}
 	if _, ok := ctx.Deadline(); !ok {
-		s.unboundedWrite = true
+		for _, item := range items {
+			if item.Kind == EvidenceKindStoppedCrawl {
+				s.unboundedWrite = true
+			}
+		}
 	}
 	s.appends++
 	return s.inner.Append(ctx, items)

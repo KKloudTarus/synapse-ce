@@ -42,7 +42,6 @@ import (
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
-	"github.com/KKloudTarus/synapse-ce/internal/usecase/sca/remediation"
 )
 
 // Service orchestrates the SCA pipeline over swappable ports.
@@ -1111,7 +1110,7 @@ func mergeResolvedJVM(doc *sbom.SBOM, resolved []sbom.Component, completeScopes 
 }
 
 // mergeResolvedDeps replaces the generator's dependency edges with a resolver's authoritative tree, so
-// PathToRoot / IsDirect / IntroducedBy / remediation.Solve run over the resolved graph rather than the
+// PathToRoot / IsDirect / IntroducedBy / PackageGraph.Reach run over the resolved graph rather than the
 // generator's (which for a manifest-only scan has no transitive edges at all). The resolver owns every
 // PURL type it emitted an edge for; edges of any other ecosystem are kept. No-op on an empty resolved
 // edge set, so a components-only resolver leaves the graph untouched.
@@ -3626,27 +3625,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		toolVersions["imported-sbom-generator"] = doc.GeneratorVersion
 	}
 	toolVersions["imported-sbom"] = record.SpecVersion
-	grypeDB := ""
-	var sourceWarnings []string
-	for _, src := range s.sources {
-		p, ok := src.(ports.SourceProvenance)
-		if !ok {
-			continue
-		}
-		ver, db := p.Provenance()
-		if ver != "" {
-			toolVersions[src.Name()] = ver
-		}
-		if db != "" {
-			toolVersions[src.Name()+"-db"] = db
-			if src.Name() == "grype" {
-				grypeDB = db
-			}
-		}
-		if ver == "" && db == "" && len(doc.Components) > 0 {
-			sourceWarnings = append(sourceWarnings, fmt.Sprintf("detection source %q did not run (tool/DB missing or errored) – its vulnerabilities are NOT included", src.Name()))
-		}
-	}
+	grypeDB, sourceWarnings := recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities(), toolVersions)
 	admission, _ := inventoryAdmissionFrom(ctx)
 	snap := ports.ScanSnapshot{ToolVersions: toolVersions, VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now), GrypeDBVersion: grypeDB,
 		InventoryAdmission: admission, InventoryCompleteness: inventoryCompletenessState(inventoryCompleteness.Confident),
@@ -4253,6 +4232,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if doc != nil && !cacheHit {
 		producerWarnings = append(producerWarnings, doc.Warnings...)
 	}
+	if doc != nil {
+		if diagnostic := doc.BunPeers.Diagnostic(); diagnostic != "" {
+			producerWarnings = append(producerWarnings, diagnostic)
+		}
+	}
 	if sbomGenErr == nil {
 		trace.succeed(step, "SBOM generated", map[string]int{"components": countComponents(doc), "dependencies": len(doc.Dependencies), "cache_hit": boolToInt(cacheHit)})
 	}
@@ -4682,7 +4666,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if inventoryUnreadable {
 			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
 		}
-		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 {
+		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			attempt.completeEngine("dependency_resolution")
@@ -4890,32 +4874,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if osCatalogFailed {
 		sourceWarnings = append(sourceWarnings, "OS-package cataloging was incomplete; scan results may under-report OS vulnerabilities")
 	}
-	for _, src := range s.sources {
-		p, ok := src.(ports.SourceProvenance)
-		if !ok {
-			continue
-		}
-		ver, db := p.Provenance()
-		if ver != "" {
-			toolVersions[src.Name()] = ver
-		}
-		if db != "" {
-			toolVersions[src.Name()+"-db"] = db
-			if src.Name() == "grype" {
-				grypeDB = db
-			}
-		}
-		// A source that EXPOSES provenance but reports it empty after a scan over a non-empty
-		// SBOM did not run (today only Grype degrades silently this way – its binary/DB missing;
-		// OSV + the owned store fail the scan loudly instead, so they need no such flag). Surface
-		// it so a silently-degraded source can't read as "0 vulns / clean" – a real "missing
-		// vulns" cause. Grype resets its provenance every scan, so this can't false-negative on a
-		// stale prior success.
-		if ver == "" && db == "" && len(doc.Components) > 0 {
-			sourceWarnings = append(sourceWarnings, fmt.Sprintf(
-				"detection source %q did not run (tool/DB missing or errored) – its vulnerabilities are NOT included", src.Name()))
-		}
-	}
+	var provenanceWarnings []string
+	// Matching runs only over a generated SBOM; OS packages cataloged after a producer failure were never matched.
+	grypeDB, provenanceWarnings = recordSourceProvenance(s.sources, len(doc.Components), opts.scansVulnerabilities() && sbomGenErr == nil, toolVersions)
+	sourceWarnings = append(sourceWarnings, provenanceWarnings...)
 	snap := ports.ScanSnapshot{
 		ToolVersions:   toolVersions,
 		VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now),
@@ -4967,7 +4929,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	} else {
 		result.completeEngine("inventory")
-		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) {
+		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() {
 			result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			result.completeEngine("dependency_resolution")
@@ -5426,6 +5388,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				return result, fmt.Errorf("analyze code quality: %w", qerr)
 			case report.Truncated || report.Unreadable.Total > 0:
 				result.partialEngine("code_quality", scanrun.ReasonTruncated, nil)
+			case codeQualityChecksMissing(report.Rating):
+				result.partialEngine("code_quality", scanrun.ReasonUnavailable, nil)
 			default:
 				result.completeEngine("code_quality")
 			}
@@ -6832,50 +6796,25 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 	if len(doc.Dependencies) == 0 {
 		return
 	}
-	idsByNV := make(map[string][]string, len(doc.Components))
-	componentIDs := make(map[string]bool, len(doc.Components))
-	snapshotPURLs := make(map[string]string)
+	idByNV := make(map[string]string, len(doc.Components))
 	for _, c := range doc.Components {
-		id := c.DependencyID()
-		key := c.Name + "\x00" + c.Version
-		if !slices.Contains(idsByNV[key], id) {
-			idsByNV[key] = append(idsByNV[key], id)
-		}
-		componentIDs[id] = true
-		if strings.HasPrefix(id, sbom.PnpmSnapshotRefPrefix) {
-			snapshotPURLs[id] = c.PURL
-		}
+		idByNV[c.Name+"@"+c.Version] = sbom.ComponentID(c.Name, c.Version, c.PURL)
 	}
+	// A parser can split one package version into several graph nodes; the facts combine every copy and
+	// name each node by its package. One index serves every finding: the reverse edges are read once, and
+	// each finding walks only the ancestors of its own component.
+	graph := sbom.NewPackageGraph(doc.Components)
+	index := sbom.NewDependencyIndex(doc.Dependencies)
 	for i := range vulns {
-		v := &vulns[i]
-		ids := idsByNV[v.Component+"\x00"+v.Version]
-		if len(ids) == 0 {
+		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
+		if id == "" {
 			continue
 		}
-		v.Path, v.Direct, v.Introducers = nil, false, nil
-		for _, id := range ids {
-			path := sbom.PathToRoot(doc.Dependencies, id)
-			for j, ref := range path {
-				if purl := snapshotPURLs[ref]; purl != "" {
-					path[j] = purl
-				}
-			}
-			if len(path) != 0 && (len(v.Path) == 0 || len(path) < len(v.Path) || (len(path) == len(v.Path) && slices.Compare(path, v.Path) < 0)) {
-				v.Path = path
-			}
-			v.Direct = v.Direct || sbom.IsDirect(doc.Dependencies, componentIDs, id)
-			// Traverse each exact snapshot before combining the reported package coordinates.
-			if plan, ok := remediation.Solve(doc.Dependencies, id, v.FixedVersion); ok {
-				for _, ref := range plan.DirectBumps {
-					if purl := snapshotPURLs[ref]; purl != "" {
-						ref = purl
-					}
-					v.Introducers = append(v.Introducers, ref)
-				}
-			}
-		}
-		slices.Sort(v.Introducers)
-		v.Introducers = slices.Compact(v.Introducers)
+		// Direct: no COMPONENT depends on it, the one canonical rule. Introducers: the complete set of direct
+		// deps that introduce this component (Path is only one of them), so remediation lists every parent to
+		// bump for a transitive vuln reachable through several, combined across split copies, empty
+		// when the component is absent or only in a cycle.
+		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = graph.ReachIndexed(index, id)
 	}
 }
 

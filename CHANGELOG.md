@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
+  The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
+  record that waited behind another batch's retries from one whose own request was slow. Four histograms on
+  the private agent metrics listener now cover queue wait at first send, request duration by attempt and
+  outcome, retries and retry wait. A record observes its first send once, so retransmissions do not inflate
+  first attempts, and a retry is attributed to the batch that retried. Scheduling, retry policy and ingress
+  budgets are unchanged. See `docs/guide/fleet-blue-team.md`.
 - **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
   The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
   multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and
@@ -100,6 +107,54 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths and the union over split package copies
+  (`PackageGraph.ReachIndexed`). On a 1,900-package synthetic inventory with split copies, explaining every
+  package went from a median 6.6 s and 2.9 GB allocated to 88 ms and 16.7 MB (six runs, GOMAXPROCS=2).
+
+- **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
+  An ACK now retires only the acknowledged run of records, found by binary search in the lane's
+  (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
+  live records. Draining N records in batches of B goes from about N x N/B record visits to about N.
+  ACK results, persistence order, gap accounting and P3 eviction are unchanged.
+
+- **The JavaScript call-graph resolver allocates less while it builds its indexes.** Calls grouped by scope
+  and child symbols grouped by parent and name now share one backing array each, sized by a counting or
+  sorting pass, so a group no longer grows by repeated appends and the maps are created at their final size.
+  On the 8,192-call callback document `Resolve` allocates 29.3 MB instead of 31.7 MB (99,379 allocations
+  instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
+  The call graph, ordered calls, coverage gaps and completeness are unchanged.
+
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
+- **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
+  memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
+  the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
+  neither. The lookup now holds all ten lists at the pinned OWASP/Top10 revision `3a31f353`, and a CWE in
+  two lists carries both categories. One finding per published CWE now reports 10 categories observed,
+  196 mapped findings and 197 control memberships. New rollups record mapping version `owasp-2021-v2`.
+  Stored rollups keep the version and counts they were created with. The category summary in the CLI
+  report, HTML, DOCX and PDF now also prints the findings mapped and the category memberships, so a
+  finding in two lists is no longer read as two findings. PCI DSS, ISO 27001 and CIS assignments are
+  unchanged, and so is the AppSec Baseline.
+
+- **HTML and DOCX reports no longer download evidence that can never become an exhibit.** A capture now
+  seals the server's sniff of its bytes (`content_type`) next to the blob digest. Exhibit selection skips the
+  body of an artifact whose sealed type is not PNG, JPEG or GIF, and still reads and re-verifies every
+  artifact it could embed. A ledger with 50 screenshots behind 60 text captures now makes 50 object reads
+  instead of 110, with the same images in the same order. Links captured before this change carry no sealed
+  type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
+  an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
@@ -141,6 +196,119 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **A container that inherits a root user from its pod is reported as running as root.**
+  `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
+  `runAsNonRoot: false` that a container did not override ran every container as root without a
+  finding. The rule now resolves `runAsUser` and `runAsNonRoot` per container, the container value
+  overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
+  entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
+  `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
+  explicit non-zero `runAsUser` runs the process as that user. A `windowsOptions.runAsUserName` other than
+  `ContainerAdministrator` counts as such a user for a Windows container.
+
+- **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
+  Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,
+  so a failed condition read `12.50 (<= 3)` while Line coverage read `80.0%`. Both now render with a percent
+  sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
+  just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
+  `79.96%` rather than `80.0%`.
+
+- **Project grades say which required checks ran.** The API and worker Project analysis now runs the
+  structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
+  grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
+  structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
+  engine partial, keeps a gate with a condition on that grade from passing, and makes the Project
+  overview and measures report that grade as unavailable (`rating_not_available`); a check that was not
+  requested is listed without changing coverage or the gate. Without a sandbox runner the
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
+  `code_quality` engine that the scan budget stopped or skipped records every required check
+  `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
+  first analysis after upgrade can report the newly checked structural and bug findings as new issues,
+  which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
+
+- **Bun peer gaps are reported as required, optional or workspace-supplied (#2174).** One counter for every
+  unresolved peer, and a warning CycloneDX output dropped, made an absent required peer look like an absent
+  optional one, and neither failed `--require-complete`. A peer now counts as missing when its selected slot is
+  absent or holds no version that satisfies the declared range, and as workspace-supplied when a compatible
+  local workspace provides it, without a fabricated registry component. A missing required peer marks
+  dependency resolution partial. Text and JSON output list the three counts, and a CycloneDX export prints
+  them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
+  `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
+
+- **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
+  copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
+  `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
+  both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
+  gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each
+  component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
+  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.26.0`, so a graph cached under 0.25.0
+  is regenerated.
+
+- **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
+  Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
+  findings mapped to controls, which categories they shared, or that partial mapping cannot certify
+  compliance. The PDF now renders the same section from the same builder: the OWASP-2021 category
+  summary with its mapping version and source revision, the FAILED and NOT ASSESSED rules, the
+  no-certification warning, and the per-framework table. An empty history and a single unclassified
+  finding both state that compliance is undetermined. The export dialog now lists what the PDF
+  includes and notes that evidence exhibits appear only in HTML and DOCX.
+
+- **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
+  license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
+  and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
+  already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
+  asked for. The warning now follows stage selection on both the local and the imported-inventory result
+  paths, and an image scan whose SBOM producer failed reports that failure instead of blaming a detector that
+  matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
+  unchanged.
+
+- **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
+  that failed before a response, including a TLS certificate the client rejected, was stored as
+  `authentication_failed`. The helper now records `certificate_expired`, `certificate_not_yet_valid`,
+  `certificate_mismatched` or `certificate_untrusted` from the verifier's error type,
+  `login_request_failed` for other transport failures, and `authentication_failed` only when a login response missed its success signal. The
+  session check and crawl requests keep the certificate category too, instead of `session_lost` or
+  `request_failed`. The stopped-crawl record and the report carry the category; a record without a
+  cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
+  verification policy is unchanged.
+
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
+
+- **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
+  packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
+  The guidance now says the host appears after its first inventory and that package results follow
+  from that scan, so a new host can show a queued scan first.
+
+- **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
+  project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
+  document could not tell a failed inventory from a project with no dependencies. When a required engine did
+  not complete, stderr now gets the `--json` engine-coverage summary (for example `inventory failed`,
+  `dependency_resolution not_run`, `licenses not_run`). It reads the recorded engine outcomes, not the
+  component count, so a complete export prints nothing. Stdout stays a single CycloneDX object, and the exit
+  code is unchanged: only `--require-complete` makes incomplete coverage exit `1`.
+
+- **A selected source package no longer reads as `0.0 MiB` when creating an Assessment (#2153).**
+  The creation form rounded every size to one decimal place in MiB, so any archive up to 52,428
+  bytes showed `0.0 MiB`. Creation and Re-test now share one size formatter (whole KiB below
+  1 MiB, MiB above) and one set of archive checks, so both forms show the same non-zero size and
+  apply the same 512 MiB limit. The linked target hint no longer offers a server path without
+  qualification: it says the operator must enable local targets and the path must sit inside an
+  allowed directory. The server still makes that decision.
+
+- **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
+  The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
+  from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now
+  titled "Latest local scan outcome". A verified history with imported scan summaries and no local outcome
+  says how many imported summaries the chain holds and that no local outcome is available, with no verdict
+  or counts. An empty engagement or one with only unrelated notes makes no claim about imports, a later import
+  leaves the latest local outcome visible, and an unverified chain or unreadable local record is handled as
+  before.
 
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer

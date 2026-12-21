@@ -466,7 +466,17 @@ type exhibitSelection struct {
 	omitted []string
 }
 
-// Eligibility depends on verified bytes, even for artifacts past the embed limits.
+// Eligibility depends on verified bytes, even for artifacts past the embed limits. The report
+// reads and re-verifies every artifact it could embed. An artifact whose server-sniffed content
+// type is sealed in the chain and is not an allowed raster type can never be embedded, so its
+// body is not fetched: the sealed type comes from the same leading bytes rasterMIME inspects. A
+// link without a sealed type (captured before the field existed) is read and classified as before.
+//
+// Availability contract: an export fails when an artifact it could show is missing or does not
+// match its digest. It does not check the body of an artifact it can never show: one above
+// maxExhibitBytes, or one whose sealed sniff is not a raster type. Ledger verification is separate
+// and does not read bodies, so a lost non-image body leaves both the export and the chain verdict
+// unchanged.
 func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.ReportEvidenceProvider) (exhibitSelection, error) {
 	arts, err := provider.ListArtifacts(ctx, engagementID)
 	if err != nil {
@@ -480,6 +490,11 @@ func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.Re
 		}
 		if a.Size > maxExhibitBytes {
 			continue
+		}
+		if a.ContentType != "" {
+			if _, ok := rasterType(a.ContentType); !ok {
+				continue
+			}
 		}
 		data, err := provider.ArtifactBytes(ctx, engagementID, a.SHA256)
 		if err != nil {
@@ -513,7 +528,12 @@ func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.Re
 // URI). http.DetectContentType returns image/png|jpeg|gif for these; SVG sniffs as
 // text/xml and is rejected.
 func rasterMIME(data []byte) (string, bool) {
-	switch http.DetectContentType(data) {
+	return rasterType(http.DetectContentType(data))
+}
+
+// rasterType maps a sniffed content type to an allowed embed MIME.
+func rasterType(contentType string) (string, bool) {
+	switch contentType {
 	case "image/png":
 		return "image/png", true
 	case "image/jpeg":
@@ -845,25 +865,7 @@ func complianceLabel(cwe, ruleKey string) string {
 // Synapse never asserts a control PASS. Only the curated frameworks are assessed; interpretive frameworks
 // (NIST 800-53, HIPAA, SOC 2, full PCI DSS) are deliberately excluded. An empty OWASP row states the evidence limit.
 func complianceSection(findings []finding.Finding) ports.ReportSection {
-	rollup := compliance.Rollup(findings)
-	tbl := &ports.ReportTable{Headers: []string{"Framework", "Controls Failed", "Assessable Controls", "Findings Mapped"}}
-	for _, fc := range rollup {
-		tbl.Rows = append(tbl.Rows, []string{
-			fc.Framework,
-			fmt.Sprintf("%d", fc.Failed),
-			fmt.Sprintf("%d", fc.Assessable),
-			fmt.Sprintf("%d", fc.Findings),
-		})
-	}
-	return ports.ReportSection{
-		Heading: "Compliance Control Mapping",
-		Paragraphs: []string{
-			"Mapping applied at report generation to stored findings. " + narrative.CategorySummary(rollup),
-			"Each framework below is assessed by mapping findings to specific published controls. A control is either FAILED (a finding maps to it) or NOT ASSESSED (no finding maps, or Synapse does not evaluate it); Synapse never asserts that a control PASSES.",
-			"\"Controls Failed\" is counted against the assessable-control denominator only. This is a partial control mapping for the listed weakness classes, NOT a certification, attestation, or statement of full-framework compliance. Interpretive frameworks (NIST 800-53, HIPAA, SOC 2, and PCI DSS beyond requirement 6.2.4) are deliberately not assessed.",
-		},
-		Table: tbl,
-	}
+	return narrative.ComplianceSection(findings)
 }
 
 func scanSection(insight ports.ReportInsight) (ports.ReportSection, bool) {

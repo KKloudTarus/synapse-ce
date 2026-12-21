@@ -8,10 +8,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/johnfercher/maroto/v2"
+	"github.com/johnfercher/maroto/v2/pkg/components/text"
+	"github.com/johnfercher/maroto/v2/pkg/props"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -68,6 +73,182 @@ func TestRenderEmptyFindings(t *testing.T) {
 	}
 	if !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		t.Fatal("output is not a PDF")
+	}
+}
+
+func TestPDFSectionStartPageBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining float64
+		groupPage int
+	}{
+		{"below", 15.99, 1},
+		{"exact", 16, 0},
+		{"above", 16.01, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := documentConfig(time.Unix(0, 0).UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+			m := maroto.New(cfg)
+			m.AddRows(text.NewRow(usableHeight-tc.remaining, "Previous content"))
+			sectionWithFirstValue(m, "Heading", text.NewCol(12, "First value", props.Text{Size: 9}))
+			m.AddRows(text.NewRow(5, "Later value"))
+			pages := m.GetStructure().GetNexts()
+			if len(pages) != 2 {
+				t.Fatalf("expected two pages, got %d", len(pages))
+			}
+			for i, page := range pages {
+				groups := 0
+				for _, r := range page.GetNexts() {
+					if r.GetData().Type == "section start" {
+						groups++
+					}
+				}
+				want := 0
+				if i == tc.groupPage {
+					want = 1
+				}
+				if groups != want {
+					t.Errorf("page %d has %d section starts, want %d", i+1, groups, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
+	insight := ports.ReportInsight{
+		HasScan:        true,
+		EvidenceIntact: true,
+		ReproScore:     50,
+		PinnedInputs:   []string{"scanner version"},
+		UnpinnedInputs: []string{"vulnerability data"},
+	}
+	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	cfg, err := documentConfig(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomMargin := cfg.Margins.Bottom * 72 / 25.4
+	renderer := NewRenderer()
+	// Counts past 24 also cover a page break where the PDF cursor ends just past the break line.
+	for count := 0; count <= 50; count++ {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			findings := make([]finding.Finding, count)
+			for i := range findings {
+				findings[i] = finding.Finding{Title: fmt.Sprintf("Finding %02d", i+1), Kind: finding.KindManual, Severity: shared.SeverityMedium, Status: finding.StatusConfirmed}
+			}
+			pdf, err := renderer.Render(context.Background(), sampleEngagement(), findings, insight, at, "v1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := renderer.Render(context.Background(), sampleEngagement(), findings, insight, at, "v1")
+			if err != nil || !bytes.Equal(pdf, again) {
+				t.Fatalf("repeat export changed: %v", err)
+			}
+			runs := pdfPlacedRuns(t, pdf)
+			if pages, last := bytes.Count(pdf, []byte("/Type /Page\n")), runs[len(runs)-1].page; pages != last {
+				t.Errorf("PDF has %d pages, but text ends on page %d", pages, last)
+			}
+			for _, run := range runs {
+				if run.text != "" && run.y < bottomMargin {
+					t.Errorf("%+v is below the %.2fpt bottom margin", run, bottomMargin)
+				}
+			}
+			previous := -1
+			for _, section := range []struct{ heading, first string }{
+				{"Compliance Control Mapping", "Mapping applied"},
+				{"License summary", "Coverage: 0%"},
+				{"Scan completeness", "Required-engine coverage:"},
+				{"Evidence integrity", "no evidence recorded"},
+				{"Reproducibility", "Reproducibility score:"},
+			} {
+				headings := 0
+				for i, run := range runs {
+					if run.text != section.heading {
+						continue
+					}
+					headings++
+					if i < previous {
+						t.Errorf("heading %q moved before the previous section", section.heading)
+					}
+					previous = i
+					if i+1 == len(runs) || runs[i+1].page != run.page || !strings.HasPrefix(runs[i+1].text, section.first) {
+						t.Errorf("page %d has heading %q without its first value %q", run.page, section.heading, section.first)
+					}
+				}
+				if headings != 1 {
+					t.Errorf("heading %q appeared %d times", section.heading, headings)
+				}
+			}
+		})
+	}
+}
+
+func TestPDFSectionStartsKeepTheNextPageBreak(t *testing.T) {
+	cfg, err := documentConfig(time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+	m := maroto.New(cfg)
+	const starts = 6
+	for i := range starts {
+		sectionWithFirstValue(m, fmt.Sprintf("Heading %d", i), text.NewCol(12, "First value", props.Text{Size: 9}))
+	}
+	// Each single-line start takes 4 + 7 + 5 mm; leave 2 mm so the next row must break.
+	m.AddRows(text.NewRow(usableHeight-starts*16-2, "Filler"))
+	m.AddRows(text.NewRow(5, "Next page"))
+	doc, err := m.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := pdfPlacedRuns(t, doc.GetBytes())
+	i := slices.IndexFunc(runs, func(r pdfPlacedRun) bool { return r.text == "Next page" })
+	if i < 0 || runs[i].page != 2 {
+		t.Fatalf("got index %d in %+v, want the next row on page 2", i, runs)
+	}
+}
+
+func TestPDFSectionStartWithWrappedFirstValue(t *testing.T) {
+	cfg, err := documentConfig(time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+	m := maroto.New(cfg)
+	m.AddRows(text.NewRow(usableHeight-16, "Previous content"))
+	sectionWithFirstValue(m, "Heading", text.NewCol(12, "Beginning "+strings.Repeat("wrapped value ", 24)+"Ending", props.Text{Size: 9}))
+	m.AddRows(text.NewRow(5, "Following", props.Text{Size: 9}))
+	doc, err := m.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := pdfPlacedRuns(t, doc.GetBytes())
+	var lines []pdfPlacedRun
+	for _, match := range []func(string) bool{
+		func(s string) bool { return s == "Heading" },
+		func(s string) bool { return strings.HasPrefix(s, "Beginning") },
+		func(s string) bool { return strings.HasSuffix(s, "Ending") },
+		func(s string) bool { return s == "Following" },
+	} {
+		i := slices.IndexFunc(runs, func(r pdfPlacedRun) bool { return match(r.text) })
+		if i < 0 || runs[i].page != 2 {
+			t.Fatalf("line %d: got index %d in %+v, want it on page 2", len(lines), i, runs)
+		}
+		lines = append(lines, runs[i])
+	}
+	if lines[1].y == lines[2].y {
+		t.Fatalf("first value did not wrap: %+v", lines[1])
+	}
+	// Baselines grow upward; each line must clear the next line's font size.
+	for i := 1; i < len(lines); i++ {
+		if lines[i-1].y-lines[i].y < lines[i].size {
+			t.Errorf("%+v overlaps %+v", lines[i-1], lines[i])
+		}
 	}
 }
 

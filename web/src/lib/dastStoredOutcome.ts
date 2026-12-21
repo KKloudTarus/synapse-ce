@@ -5,11 +5,43 @@ import type { EvidenceItem, EvidenceLedger } from './types'
 // budget-limited (incomplete) run and its reason.
 export const DAST_PASSIVE_KIND = 'dast_scan_proofs'
 export const DAST_ACTIVE_KIND = 'dast_active_proofs'
+export const DAST_STOPPED_KIND = 'dast_passive_incomplete'
 
 // A stored reason is shown, never trusted to be short.
 export const MAX_REASON_CHARS = 240
 
 export type DastPhase = 'passive' | 'active'
+
+export interface DastPhaseStatus {
+  // not_requested comes only from a live result; stored history cannot tell it from unknown.
+  state: 'complete' | 'incomplete' | 'unknown' | 'not_requested'
+  reason: string
+}
+
+export type DastPhaseStatuses = Record<DastPhase, DastPhaseStatus>
+
+const PHASES = ['passive', 'active'] as const
+const UNKNOWN_PHASE: DastPhaseStatus = { state: 'unknown', reason: '' }
+
+export function phaseLabel(phase: DastPhase): string {
+  return phase === 'active' ? 'Active checks' : 'Passive checks'
+}
+
+export function phaseStatus(incomplete: unknown, reason: unknown): DastPhaseStatus {
+  if (typeof incomplete !== 'boolean') return UNKNOWN_PHASE
+  return { state: incomplete ? 'incomplete' : 'complete', reason: incomplete && typeof reason === 'string' ? boundReason(reason) : '' }
+}
+
+export function scanCompletion(phases: DastPhaseStatuses): string {
+  const incomplete = PHASES.filter((phase) => phases[phase].state === 'incomplete')
+  const unknown = PHASES.filter((phase) => phases[phase].state === 'unknown')
+  const unrecorded = unknown.length === 0 ? '' : ` No status was recorded for ${unknown.map((phase) => phaseLabel(phase).toLowerCase()).join(' or ')}.`
+  if (incomplete.length > 0) {
+    const details = incomplete.map((phase) => `${phaseLabel(phase)}: ${phases[phase].reason || 'no reason was recorded'}`)
+    return `Scan incomplete. ${details.join('. ')}.${unrecorded}`
+  }
+  return unknown.length === 0 ? 'Scan complete.' : `Scan completion unknown.${unrecorded}`
+}
 
 export interface StoredDastOutcome {
   phase: DastPhase
@@ -30,9 +62,20 @@ export interface StoredDastOutcome {
 
 export type StoredDastView =
   | { state: 'empty' }
+  // A verified chain with no outcome sealed here, holding scan summaries that arrived in an
+  // imported engagement bundle. They are another instance's history: the card names them and
+  // shows no local verdict or counts.
+  | { state: 'imported'; importedSummaries: number }
   | { state: 'unverified'; reason: string }
   | { state: 'unreadable'; evidenceId: string }
-  | { state: 'record'; outcome: StoredDastOutcome }
+  | { state: 'record'; outcome: StoredDastOutcome; linkedPassive?: StoredDastOutcome }
+
+export function storedPhaseStatuses(outcome: StoredDastOutcome, linkedPassive?: StoredDastOutcome): DastPhaseStatuses {
+  const phases = { passive: UNKNOWN_PHASE, active: UNKNOWN_PHASE }
+  phases[outcome.phase] = phaseStatus(outcome.incomplete, outcome.reason)
+  if (linkedPassive) phases.passive = phaseStatus(linkedPassive.incomplete, linkedPassive.reason)
+  return phases
+}
 
 export function boundReason(reason: string): string {
   const trimmed = reason.trim()
@@ -116,13 +159,38 @@ function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
   return { phase: 'passive', incomplete: false, reason: '', requests: null, insertionPoints: null, skipped: null, proofs, confirmed: null }
 }
 
+function readStopped(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
+  if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
+  const c = content as Record<string, unknown>
+  const requests = measured(c.requests)
+  const skipped = measured(c.skipped)
+  if (c.incomplete !== true || requests === undefined || skipped === undefined) return null
+  const reason = typeof c.reason === 'string' ? boundReason(c.reason) : ''
+  return { phase: 'passive', incomplete: true, reason, requests, insertionPoints: null, skipped, proofs: null, confirmed: null }
+}
+
+function attachEvidence(item: EvidenceItem, outcome: Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'>): StoredDastOutcome {
+  return { ...outcome, evidenceId: item.id, hash: item.hash, sealedAt: item.createdAt }
+}
+
+function readLinkedPassive(item: EvidenceItem): StoredDastOutcome | undefined {
+  try {
+    const content = decodeContent(item)
+    const projected = item.kind === DAST_STOPPED_KIND ? readStopped(content) : readPassive(content)
+    return projected ? attachEvidence(item, projected) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Projects the latest stored DAST scan outcome from the engagement's evidence ledger.
  *
  * Only summaries sealed on this instance count: an operator-captured artifact always carries a
  * blob storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome, and
  * a link that arrived in an imported bundle is another instance's history, not a scan run here.
- * Nothing is shown unless the server reported the chain as verified with an explicit true. A
+ * When no local outcome exists but imported summaries do, the view says so instead of reporting an
+ * empty history. Nothing is shown unless the server reported the chain as verified with an explicit true. A
  * record that cannot be decoded, or that the server's report would also reject, is reported as
  * unreadable with its evidence id rather than guessed at.
  */
@@ -135,18 +203,32 @@ export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView 
         : 'The evidence chain failed verification.'
     return { state: 'unverified', reason: boundReason(ledger.error || fallback) }
   }
-  let latest: EvidenceItem | null = null
+  const records: EvidenceItem[] = []
+  let importedSummaries = 0
   for (const item of ledger.items) {
-    if ((item.kind === DAST_PASSIVE_KIND || item.kind === DAST_ACTIVE_KIND) && item.storageRef === '' && !item.imported) latest = item
+    if ((item.kind !== DAST_PASSIVE_KIND && item.kind !== DAST_ACTIVE_KIND && item.kind !== DAST_STOPPED_KIND) || item.storageRef !== '') continue
+    if (item.imported) importedSummaries++
+    else records.push(item)
   }
-  if (!latest) return { state: 'empty' }
+  const latest = records.pop()
+  if (!latest) return importedSummaries > 0 ? { state: 'imported', importedSummaries } : { state: 'empty' }
   let content: unknown
   try {
     content = decodeContent(latest)
   } catch {
     return { state: 'unreadable', evidenceId: latest.id }
   }
-  const projected = latest.kind === DAST_ACTIVE_KIND ? readActive(content) : readPassive(content)
+  const projected = latest.kind === DAST_ACTIVE_KIND ? readActive(content) : latest.kind === DAST_STOPPED_KIND ? readStopped(content) : readPassive(content)
   if (!projected) return { state: 'unreadable', evidenceId: latest.id }
-  return { state: 'record', outcome: { ...projected, evidenceId: latest.id, hash: latest.hash, sealedAt: latest.createdAt } }
+  const outcome = attachEvidence(latest, projected)
+  if (outcome.phase === 'active') {
+    const passiveID = (content as Record<string, unknown>).passive_evidence_id
+    // Only a link in the sealed active record associates an earlier passive record with this run.
+    const passive = typeof passiveID === 'string' && passiveID !== ''
+      ? records.find((item) => item.id === passiveID && item.kind !== DAST_ACTIVE_KIND)
+      : undefined
+    const linkedPassive = passive && readLinkedPassive(passive)
+    if (linkedPassive) return { state: 'record', outcome, linkedPassive }
+  }
+  return { state: 'record', outcome }
 }
