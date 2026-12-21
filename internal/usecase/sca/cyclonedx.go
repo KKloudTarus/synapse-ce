@@ -229,6 +229,9 @@ func cdxBindEvidenceTools(c *cdxOutComponent, refs map[string]string) {
 
 // A distinct PURL is its own reference. Other nodes need a document-local key.
 func cdxBOMRef(c sbom.Component, i int) string {
+	if strings.HasPrefix(c.DependencyRef, sbom.PnpmSnapshotRefPrefix) {
+		return c.DependencyRef
+	}
 	if c.PURL != "" && c.DependencyRef == "" {
 		return c.PURL
 	}

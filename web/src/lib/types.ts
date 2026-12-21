@@ -827,6 +827,7 @@ export interface Finding {
   fixedVersion?: string
   detectionState?: string
   evaluatedAt?: string | null
+  sourceLocation?: { file: string; startLine: number; origin?: string }
 }
 
 export type SLATier = 'emergency' | 'critical' | 'high' | 'medium' | 'low' | 'exception'
@@ -1824,6 +1825,23 @@ export interface DuplicationSummary {
 
 export type Grade = 'A' | 'B' | 'C' | 'D' | 'E' | '?'
 
+export type RatingDimension = 'security' | 'reliability' | 'maintainability'
+
+export type RatingCheckStatus = 'completed' | 'unavailable' | 'failed' | 'not_requested'
+
+/** One required check behind a grade that did not complete. Reason is a stable code, never provider text. */
+export interface RatingCheckOutcome {
+  check: string
+  status: RatingCheckStatus
+  reason: string
+}
+
+/** A grade that rests on checks which did not run, so it is a lower bound rather than an unqualified pass. */
+export interface RatingGap {
+  dimension: RatingDimension
+  missing: RatingCheckOutcome[]
+}
+
 export interface CodeRating {
   security: Grade
   reliability: Grade
@@ -1831,6 +1849,8 @@ export interface CodeRating {
   techDebtMinutes: number
   debtRatioPct: number
   linesOfCode: number
+  /** Empty when every required check ran, and for analyses recorded before check outcomes existed. */
+  gaps?: RatingGap[]
 }
 
 export interface CodeQualityReport {
@@ -1862,6 +1882,8 @@ export interface ProjectGateCondition {
 
 export interface ProjectGateResult {
   passed: boolean
+  /** The gate could not pass because the analysis was incomplete: truncated, or a graded check did not run. */
+  incomplete?: boolean
   results: ProjectGateCondition[]
 }
 

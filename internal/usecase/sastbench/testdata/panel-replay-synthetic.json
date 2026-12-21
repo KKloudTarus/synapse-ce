@@ -1,0 +1,45 @@
+{
+  "schema": "synapse-sast-panel-replay-v1",
+  "panels": [
+    {
+      "language": "python",
+      "label_source": "synthetic fixture: each positive case has an unsanitized source-to-sink flow, each negative a sanitized or constant input",
+      "cases": [
+        {"id": "py-01", "property": "CWE-78", "label": "positive"},
+        {"id": "py-02", "property": "CWE-78", "label": "positive"},
+        {"id": "py-03", "property": "CWE-78", "label": "negative"},
+        {"id": "py-04", "property": "CWE-89", "label": "positive"},
+        {"id": "py-05", "property": "CWE-89", "label": "negative"},
+        {"id": "py-06", "property": "CWE-89", "label": "positive"},
+        {"id": "py-07", "property": "CWE-22", "label": "negative"}
+      ],
+      "decisions": [
+        {"case_id": "py-01", "decision": "flagged"},
+        {"case_id": "py-02", "decision": "not_flagged"},
+        {"case_id": "py-03", "decision": "flagged"},
+        {"case_id": "py-04", "decision": "flagged"},
+        {"case_id": "py-05", "decision": "not_flagged"},
+        {"case_id": "py-07", "decision": "unsupported"},
+        {"case_id": "py-01", "decision": "flagged"}
+      ]
+    },
+    {
+      "language": "java",
+      "label_source": "synthetic fixture: each positive case has an unsanitized source-to-sink flow, each negative a sanitized or constant input",
+      "cases": [
+        {"id": "j-01", "property": "CWE-79", "label": "positive"},
+        {"id": "j-02", "property": "CWE-79", "label": "negative"},
+        {"id": "j-03", "property": "CWE-79", "label": "negative"},
+        {"id": "j-04", "property": "CWE-90", "label": "positive"},
+        {"id": "j-05", "property": "CWE-90", "label": "negative"}
+      ],
+      "decisions": [
+        {"case_id": "j-01", "decision": "flagged"},
+        {"case_id": "j-02", "decision": "flagged"},
+        {"case_id": "j-03", "decision": "flagged"},
+        {"case_id": "j-04", "decision": "unsupported"},
+        {"case_id": "j-05", "decision": "not_flagged"}
+      ]
+    }
+  ]
+}

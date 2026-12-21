@@ -113,6 +113,57 @@ func TestResolveEngagementOwner(t *testing.T) {
 	}
 }
 
+// resolverFake answers the bounded owner lookup and records whether the per-tenant loop ran.
+type resolverFake struct {
+	ownerFake
+	owner    shared.ID
+	err      error
+	resolved int
+}
+
+func (f *resolverFake) ResolveEngagementOwner(context.Context, shared.ID) (shared.ID, error) {
+	f.resolved++
+	return f.owner, f.err
+}
+
+func TestResolveEngagementOwnerPrefersTheBoundedLookup(t *testing.T) {
+	const eng = shared.ID("eng-1")
+	backend := errors.New("dial tcp: connection refused")
+	for _, tc := range []struct {
+		name    string
+		repo    *resolverFake
+		want    shared.ID
+		wantErr error
+	}{
+		{name: "owner returned", repo: &resolverFake{owner: "beta"}, want: "beta"},
+		{name: "not found", repo: &resolverFake{err: shared.ErrNotFound}, wantErr: shared.ErrNotFound},
+		{name: "store unavailable", repo: &resolverFake{err: backend}, wantErr: backend},
+		{name: "empty owner without error fails closed", repo: &resolverFake{}, wantErr: shared.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The embedded per-tenant reader would answer "alpha"; it must not be consulted.
+			tc.repo.tenants = []shared.ID{"alpha"}
+			tc.repo.rows = map[shared.ID]*engagement.Engagement{"alpha": {ID: eng, TenantID: "alpha"}}
+			got, err := resolveEngagementOwner(context.Background(), tc.repo, eng)
+			if tc.repo.resolved != 1 {
+				t.Fatalf("bounded lookup ran %d times, want 1", tc.repo.resolved)
+			}
+			if len(tc.repo.asked) != 0 {
+				t.Fatalf("per-tenant reads ran for %v despite the bounded lookup", tc.repo.asked)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || got != "" {
+					t.Fatalf("owner = %q, err = %v, want %v", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("owner = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckLockPoolSize(t *testing.T) {
 	for _, tc := range []struct {
 		maxConns int32

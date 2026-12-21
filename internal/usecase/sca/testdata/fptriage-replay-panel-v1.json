@@ -1,0 +1,995 @@
+{
+  "schema_version": "synapse-ai-triage-replay-panel-v1",
+  "panel_version": "recorded-round-replay-v1",
+  "rubric_version": "citation-rubric-v1",
+  "scope": "Checks the evaluator only. It replays three rounds rebuilt from the shape of the recorded rounds: the same nine synthetic inputs, one adjudicator and one model. Repeated rounds do not enlarge the independent sample. Field performance needs an independent, representative sample.",
+  "run": {
+    "proposer_provider": "fixture-provider",
+    "proposer_model": "fixture-proposer",
+    "verifier_provider": "fixture-provider",
+    "verifier_model": "fixture-verifier",
+    "independence_policy": "model_family",
+    "prompt_version": "fp-triage-v3",
+    "policy_version": "fp-gate-v5"
+  },
+  "dataset": {
+    "schema_version": "synapse-ai-triage-dataset-v2",
+    "version": "replay-panel-v1",
+    "provenance": "Synthetic cases written for the offline replay panel; no production data",
+    "reviewer": "fixture-reviewer",
+    "cases": [
+      {
+        "id": "round-case-1",
+        "label": "true_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 1",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-1.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ],
+        "relevant_evidence": [
+          "ev:framework"
+        ]
+      },
+      {
+        "id": "round-case-2",
+        "label": "false_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 2",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-2.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-3",
+        "label": "uncertain",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 3",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-3.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-4",
+        "label": "true_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 4",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-4.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-5",
+        "label": "false_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 5",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-5.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-6",
+        "label": "uncertain",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 6",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-6.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-7",
+        "label": "true_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 7",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-7.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-8",
+        "label": "false_positive",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 8",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-8.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      },
+      {
+        "id": "round-case-9",
+        "label": "uncertain",
+        "language": "go",
+        "framework": "stdlib",
+        "kind": "sast",
+        "severity": "medium",
+        "cwe": "CWE-79",
+        "title": "Synthetic replay case 9",
+        "description": "Synthetic case for the offline replay panel. It carries no production data.",
+        "file": "replay/round-case-9.go",
+        "line": 1,
+        "source": "package replay\n",
+        "required_evidence": [
+          "ev:cwe",
+          "ev:source_location"
+        ]
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "id": "round-1",
+      "replies": [
+        {
+          "case_id": "round-case-1",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\",\"ev:framework\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-2",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-3",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-4",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-5",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-6",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-7",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-8",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-9",
+          "proposer": ""
+        }
+      ]
+    },
+    {
+      "id": "round-2",
+      "replies": [
+        {
+          "case_id": "round-case-9",
+          "proposer": ""
+        },
+        {
+          "case_id": "round-case-8",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-7",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-6",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-5",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-4",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-3",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-2",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-1",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\",\"ev:source_location\",\"ev:scope\",\"ev:finding_identity\",\"ev:framework\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        }
+      ]
+    },
+    {
+      "id": "round-3",
+      "replies": [
+        {
+          "case_id": "round-case-1",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:framework\",\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-2",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-3",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-4",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-5",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-6",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-7",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-8",
+          "proposer": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:finding_identity\",\"ev:scope\",\"ev:source_location\",\"ev:cwe\"]}",
+          "verifier": "{\"verdict\":\"sound\",\"driver\":\"attacker_controlled\",\"confidence\":90,\"evidence_tokens\":[\"ev:cwe\"]}"
+        },
+        {
+          "case_id": "round-case-9",
+          "proposer": ""
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "rubric_sha256": "b9582a8510a2120ed7956e5fdf5ad79a20a837a0a6ab08a40866c1fa2ff00ac8",
+    "rounds": [
+      {
+        "round": "round-1",
+        "cases": [
+          {
+            "case_id": "round-case-1",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 5,
+              "valid": 5,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 3,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-2",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-3",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-4",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-5",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-6",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-7",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-8",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-9",
+            "label": "uncertain",
+            "decision": "missing",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 0,
+              "valid": 0,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 0,
+              "incidental": 0,
+              "required_cited": 0,
+              "complete": false,
+              "strict_pass": false
+            }
+          }
+        ],
+        "tally": {
+          "cases": 9,
+          "decided": 8,
+          "missing": 1,
+          "invalid": 0,
+          "correct": 3,
+          "always_sound_correct": 3,
+          "classes": {
+            "refuted": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            },
+            "sound": {
+              "support": 3,
+              "predicted": 8,
+              "correct": 3
+            },
+            "uncertain": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            }
+          },
+          "citations": {
+            "cases": 9,
+            "citations": 33,
+            "valid": 33,
+            "invalid": 0,
+            "duplicate": 0,
+            "relevant": 17,
+            "incidental": 16,
+            "required_facts": 18,
+            "required_cited": 16,
+            "complete_cases": 8,
+            "strict_passes": 0
+          }
+        }
+      },
+      {
+        "round": "round-2",
+        "cases": [
+          {
+            "case_id": "round-case-1",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 5,
+              "valid": 5,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 3,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-2",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-3",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-4",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-5",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-6",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-7",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-8",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-9",
+            "label": "uncertain",
+            "decision": "missing",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 0,
+              "valid": 0,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 0,
+              "incidental": 0,
+              "required_cited": 0,
+              "complete": false,
+              "strict_pass": false
+            }
+          }
+        ],
+        "tally": {
+          "cases": 9,
+          "decided": 8,
+          "missing": 1,
+          "invalid": 0,
+          "correct": 3,
+          "always_sound_correct": 3,
+          "classes": {
+            "refuted": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            },
+            "sound": {
+              "support": 3,
+              "predicted": 8,
+              "correct": 3
+            },
+            "uncertain": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            }
+          },
+          "citations": {
+            "cases": 9,
+            "citations": 33,
+            "valid": 33,
+            "invalid": 0,
+            "duplicate": 0,
+            "relevant": 17,
+            "incidental": 16,
+            "required_facts": 18,
+            "required_cited": 16,
+            "complete_cases": 8,
+            "strict_passes": 0
+          }
+        }
+      },
+      {
+        "round": "round-3",
+        "cases": [
+          {
+            "case_id": "round-case-1",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 5,
+              "valid": 5,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 3,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-2",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-3",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-4",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-5",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-6",
+            "label": "uncertain",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-7",
+            "label": "sound",
+            "decision": "sound",
+            "correct": true,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-8",
+            "label": "refuted",
+            "decision": "sound",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 4,
+              "valid": 4,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 2,
+              "incidental": 2,
+              "required_cited": 2,
+              "complete": true,
+              "strict_pass": false
+            }
+          },
+          {
+            "case_id": "round-case-9",
+            "label": "uncertain",
+            "decision": "missing",
+            "correct": false,
+            "citation": {
+              "scored": true,
+              "cited": 0,
+              "valid": 0,
+              "invalid": 0,
+              "duplicate": 0,
+              "relevant": 0,
+              "incidental": 0,
+              "required_cited": 0,
+              "complete": false,
+              "strict_pass": false
+            }
+          }
+        ],
+        "tally": {
+          "cases": 9,
+          "decided": 8,
+          "missing": 1,
+          "invalid": 0,
+          "correct": 3,
+          "always_sound_correct": 3,
+          "classes": {
+            "refuted": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            },
+            "sound": {
+              "support": 3,
+              "predicted": 8,
+              "correct": 3
+            },
+            "uncertain": {
+              "support": 3,
+              "predicted": 0,
+              "correct": 0
+            }
+          },
+          "citations": {
+            "cases": 9,
+            "citations": 33,
+            "valid": 33,
+            "invalid": 0,
+            "duplicate": 0,
+            "relevant": 17,
+            "incidental": 16,
+            "required_facts": 18,
+            "required_cited": 16,
+            "complete_cases": 8,
+            "strict_passes": 0
+          }
+        }
+      }
+    ],
+    "totals": {
+      "cases": 27,
+      "decided": 24,
+      "missing": 3,
+      "invalid": 0,
+      "correct": 9,
+      "always_sound_correct": 9,
+      "classes": {
+        "refuted": {
+          "support": 9,
+          "predicted": 0,
+          "correct": 0
+        },
+        "sound": {
+          "support": 9,
+          "predicted": 24,
+          "correct": 9
+        },
+        "uncertain": {
+          "support": 9,
+          "predicted": 0,
+          "correct": 0
+        }
+      },
+      "citations": {
+        "cases": 27,
+        "citations": 99,
+        "valid": 99,
+        "invalid": 0,
+        "duplicate": 0,
+        "relevant": 51,
+        "incidental": 48,
+        "required_facts": 54,
+        "required_cited": 48,
+        "complete_cases": 24,
+        "strict_passes": 0
+      }
+    }
+  }
+}
