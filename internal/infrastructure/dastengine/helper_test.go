@@ -133,6 +133,37 @@ func TestRunHelperWrongCredentialsAndReauthExhaustion(t *testing.T) {
 	}
 }
 
+// The helper process stores the certificate category for a login whose certificate the client
+// rejected, keeps authentication_failed for a login response that missed its signal, and records
+// neither the host nor the verifier text.
+func TestRunHelperRecordsLoginFailureCategory(t *testing.T) {
+	denied := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "denied", http.StatusUnauthorized)
+	})
+	for _, tc := range []struct {
+		name  string
+		start func(http.Handler) *httptest.Server
+		want  string
+	}{
+		{"certificate from an unknown issuer", httptest.NewTLSServer, "certificate_untrusted"},
+		{"login response missed its signal", httptest.NewServer, "authentication_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := tc.start(denied)
+			defer server.Close()
+			plan := testPlan(server.URL, dastsession.SchemeBearer)
+			plan.Session.Success = dastsession.SuccessSignal{StatusCode: 200}
+			outcome, raw := runHelper(t, plan, map[string]string{"credential": "plain-secret-must-not-leak"}, func(ports.DASTRequest) bool { return true })
+			if !outcome.Incomplete || outcome.Reason != tc.want {
+				t.Fatalf("outcome=%#v, want incomplete with reason %q", outcome, tc.want)
+			}
+			if strings.Contains(raw, "x509") || strings.Contains(raw, "127.0.0.1") || strings.Contains(raw, "plain-secret-must-not-leak") {
+				t.Fatalf("helper output carries connection detail or a secret: %s", raw)
+			}
+		})
+	}
+}
+
 func TestRunHelperAvoidsLogoutAndSeparatelyAuthorizesRedirect(t *testing.T) {
 	var mu sync.Mutex
 	var logoutCalls, redirectCalls int

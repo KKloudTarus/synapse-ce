@@ -127,6 +127,42 @@ func cycloneDXLicensePairs(t *testing.T, out []byte) []string {
 	return pairs
 }
 
+const detectorNotRunText = "did not run (tool/DB missing or errored)"
+
+// assertMatchingNotSelected checks a license-only --json report: the matching stage is recorded as not
+// selected rather than attempted, and no output blames a detection source for work that was not requested.
+func assertMatchingNotSelected(t *testing.T, sources string, out []byte, stderr string) {
+	t.Helper()
+	var report struct {
+		SourceWarnings []string `json:"source_warnings"`
+		EngineOutcomes []struct {
+			Engine    string `json:"engine"`
+			Execution string `json:"execution"`
+			Reason    string `json:"reason"`
+		} `json:"engine_outcomes"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatalf("decode --json report: %v", err)
+	}
+	sca := -1
+	for i, o := range report.EngineOutcomes {
+		if o.Engine == "sca" {
+			sca = i
+		}
+	}
+	if sca < 0 || report.EngineOutcomes[sca].Execution != "not_run" || report.EngineOutcomes[sca].Reason != "not_selected" {
+		t.Fatalf("sources=%q matching stage = %+v, want not_run/not_selected", sources, report.EngineOutcomes)
+	}
+	for _, w := range report.SourceWarnings {
+		if strings.Contains(w, detectorNotRunText) {
+			t.Fatalf("sources=%q license-only report warned about an unselected detector: %q", sources, report.SourceWarnings)
+		}
+	}
+	if strings.Contains(stderr, detectorNotRunText) {
+		t.Fatalf("sources=%q license-only stderr warned about an unselected detector: %.2000s", sources, stderr)
+	}
+}
+
 // TestOfflineLicenseScanNeedsNoDetectionSource runs the real CLI for a license-only inventory with no
 // database and no detection source configured. Before #1968 the empty detection-source check ran first, so
 // both formats exited 3 with no output, although license-only mode matches no vulnerability. An explicit,
@@ -149,6 +185,7 @@ func TestOfflineLicenseScanNeedsNoDetectionSource(t *testing.T) {
 		if got := jsonLicensePairs(t, out); !slices.Equal(got, wantLicensePairs) {
 			t.Fatalf("sources=%q --json pairs = %v, want %v", sources, got, wantLicensePairs)
 		}
+		assertMatchingNotSelected(t, sources, out, stderr)
 
 		out, stderr, code = runOfflineLicenseScan(t, bin, work, project, sources, "--sbom")
 		if code != 0 || len(out) == 0 {
@@ -156,6 +193,9 @@ func TestOfflineLicenseScanNeedsNoDetectionSource(t *testing.T) {
 		}
 		if got := cycloneDXLicensePairs(t, out); !slices.Equal(got, wantLicensePairs) {
 			t.Fatalf("sources=%q --sbom pairs = %v, want %v", sources, got, wantLicensePairs)
+		}
+		if strings.Contains(string(out), detectorNotRunText) || strings.Contains(string(out), "source_warnings") || strings.Contains(stderr, detectorNotRunText) {
+			t.Fatalf("sources=%q --sbom carried a detector diagnostic\nstdout: %.2000s\nstderr: %.2000s", sources, out, stderr)
 		}
 	}
 
