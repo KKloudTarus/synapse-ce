@@ -115,7 +115,15 @@ quality gate with a condition on that grade reports the analysis incomplete inst
 `failed` check still fails the engine, as before. A check that was deliberately not requested leaves
 engine coverage and the gate unchanged. The API and
 worker run the structural and bug checks through the same confined `synapse-ast` runner as complexity;
-complexity stays metrics-only there, so it adds no maintainability findings.
+complexity stays metrics-only there, so it adds no maintainability findings. A `code_quality` engine
+that the scan time budget stopped (`deadline_exceeded`) or skipped (`budget_exhausted`) ran none of its
+checks, so the analysis lists duplication, structural and bugs as `unavailable` with that reason, and a
+gate with a condition on the maintainability or reliability grade reports the analysis incomplete.
+
+The first analysis after upgrading to a release with these checks can report structural and bug findings
+that earlier analyses never looked for. They have no match in the previous analysis, so they count as new
+issues once and can fail new-code gate conditions such as `new_high`. No automatic baseline exists for
+newly enabled checks; triage those findings through the issue statuses above.
 
 A metric is reported as unavailable rather than guessed when its analyzer could not run. Complexity and
 structural metrics need the `synapse-ast` sidecar; without it they degrade to Go-only counts instead of

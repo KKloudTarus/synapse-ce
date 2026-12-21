@@ -45,3 +45,36 @@ func TestCodeQualityUnavailableCheckMakesSelectedEnginePartial(t *testing.T) {
 		t.Fatalf("code quality outcome=%+v", outcome)
 	}
 }
+
+// The Project analysis reads these two outcomes to qualify the grades of a code-quality engine that ran
+// none of its checks; keep their shape stable.
+func TestCodeQualityDeadlineOutcomes(t *testing.T) {
+	opts := ScanOptions{Mode: ScanModeFull, CodeQuality: true}
+	t.Run("timed out", func(t *testing.T) {
+		svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+		svc.SetCodeQuality(&countingCodeQuality{err: context.DeadlineExceeded})
+		result, err := svc.ScanWithOptions(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, opts)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		outcome, _ := result.engineOutcome("code_quality")
+		if outcome.Execution != scanrun.EngineTimedOut || outcome.Reason != scanrun.ReasonDeadlineExceeded || outcome.Coverage != scanrun.CoveragePartial {
+			t.Fatalf("code quality outcome=%+v", outcome)
+		}
+	})
+	t.Run("skipped", func(t *testing.T) {
+		svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+		quality := &countingCodeQuality{}
+		svc.SetSASTAnalyzer(&deadlineSAST{})
+		svc.SetCodeQuality(quality)
+		svc.timeout = scanBudgetForDeadlineTests
+		result, err := svc.ScanWithOptions(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, opts)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		outcome, _ := result.engineOutcome("code_quality")
+		if quality.calls != 0 || outcome.Execution != scanrun.EngineNotRun || outcome.Reason != scanrun.ReasonBudgetExhausted || outcome.Coverage == scanrun.CoverageComplete {
+			t.Fatalf("calls=%d code quality outcome=%+v", quality.calls, outcome)
+		}
+	})
+}

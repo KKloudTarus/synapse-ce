@@ -148,7 +148,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
   engine partial and keeps a gate with a condition on that grade from passing; a check that was not
   requested is listed without changing coverage or the gate. Without a sandbox runner the
-  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped.
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
+  `code_quality` engine that the scan budget stopped or skipped records every required check
+  `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
+  first analysis after upgrade can report the newly checked structural and bug findings as new issues,
+  which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
 
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer

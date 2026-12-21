@@ -49,6 +49,25 @@ func TestQualifyRecordsGradesWithoutRequiredChecks(t *testing.T) {
 			unsupported: map[Dimension]bool{Reliability: true},
 		},
 		{
+			name: "scan budget stopped every check",
+			outcomes: []CheckOutcome{
+				{Check: "duplication", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+				{Check: "structural", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+				{Check: "bugs", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+			},
+			want: []Gap{
+				{Dimension: Maintainability, Missing: []CheckOutcome{
+					{Check: "duplication", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+					{Check: "structural", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+				}},
+				{Dimension: Reliability, Missing: []CheckOutcome{
+					{Check: "bugs", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+					{Check: "structural", Status: CheckUnavailable, Reason: "deadline_exceeded"},
+				}},
+			},
+			unsupported: map[Dimension]bool{Maintainability: true, Reliability: true},
+		},
+		{
 			name:     "no outcomes counts every required check as not requested",
 			outcomes: nil,
 			want: []Gap{
