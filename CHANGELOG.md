@@ -149,6 +149,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Bun peer gaps are reported as required, optional or workspace-supplied (#2174).** One counter for every
+  unresolved peer, and a warning CycloneDX output dropped, made an absent required peer look like an absent
+  optional one, and neither failed `--require-complete`. A peer now counts as missing when its selected slot is
+  absent or holds no version that satisfies the declared range, and as workspace-supplied when a compatible
+  local workspace provides it, without a fabricated registry component. A missing required peer marks
+  dependency resolution partial. Text and JSON output list the three counts, and a CycloneDX export prints
+  them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
+  `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
+
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
   `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach

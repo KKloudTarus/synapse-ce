@@ -144,8 +144,67 @@ func TestBunPeerUsesSelectedWorkspaceVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(links) != 0 || len(components) != 2 || notes.bunPeers != tc.want {
-			t.Fatalf("manifest %s: %d components, %d links, coverage %+v, want %+v", tc.manifest, len(components), len(links), notes.bunPeers, tc.want)
+		if len(links) != 0 || len(components) != 2 || notes.bunPeers != tc.want || len(notes.lines()) != 0 {
+			t.Fatalf("manifest %s: %d components, %d links, coverage %+v, notes %v, want %+v", tc.manifest, len(components), len(links), notes.bunPeers, notes.lines(), tc.want)
 		}
+	}
+}
+
+// TestBunPeerCoverageSkipsThePreviousCacheEntry pins the producer bump that goes with recording Bun peer
+// coverage. An SBOM cached under the previous identity has no peer coverage, so a missing required peer
+// would not mark dependency resolution partial on a cache hit.
+func TestBunPeerCoverageSkipsThePreviousCacheEntry(t *testing.T) {
+	const previousBunProducer = "ownsbom/0.26.0"
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "bun.lock"), `{"packages":{"consumer":["consumer@1.0.0","",{"peerDependencies":{"helper":"^1.0.0"}}]}}`)
+	id, cacheable, err := registry.SBOMProducerIdentity(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == previousBunProducer || id != ownsbomVersion || !cacheable {
+		t.Fatalf("identity %q cacheable=%v, want %q, which differs from %q", id, cacheable, ownsbomVersion, previousBunProducer)
+	}
+}
+
+// TestBunIncompatiblePeerKeepsTheInstalledEdge covers a peer whose selected slot holds an incompatible registry
+// version. The copy still loads that package, so the edge stays and copies that load different versions stay
+// apart, while the peer counts as a required gap.
+func TestBunIncompatiblePeerKeepsTheInstalledEdge(t *testing.T) {
+	const lock = `{
+		"packages": {
+			"a": ["a@1.0.0","",{"dependencies":{"consumer":"1.0.0"}}],
+			"a/consumer": ["consumer@1.0.0","",{"peerDependencies":{"helper":"^1.0.0"}}],
+			"a/helper": ["helper@2.0.0"],
+			"consumer": ["consumer@1.0.0","",{"peerDependencies":{"helper":"^1.0.0"}}],
+			"helper": ["helper@3.0.0"]
+		}
+	}`
+	notes := &producerNotes{}
+	components, deps, err := Bun{}.Parse(withProducerNotes(context.Background(), notes), ParseInput{Path: "bun.lock", Content: []byte(lock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers, targets := 0, map[string]bool{}
+	for _, c := range components {
+		if c.Name == "consumer" {
+			consumers++
+		}
+	}
+	for _, d := range deps {
+		if d.Scope == "peer" {
+			for _, to := range d.DependsOn {
+				targets[to] = true
+			}
+		}
+	}
+	if consumers != 2 || len(targets) != 2 || !targets["pkg:npm/helper@2.0.0"] || !targets["pkg:npm/helper@3.0.0"] {
+		t.Fatalf("consumer copies %d, peer targets %v; deps %+v", consumers, targets, deps)
+	}
+	if want := (sbom.BunPeerCoverage{MissingRequired: 2}); notes.bunPeers != want || len(notes.lines()) != 0 {
+		t.Fatalf("coverage %+v notes %v, want %+v and no unresolved note", notes.bunPeers, notes.lines(), want)
 	}
 }

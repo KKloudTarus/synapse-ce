@@ -106,7 +106,8 @@ type SBOM struct {
 	Audit shared.Audit
 }
 
-// BunPeerCoverage counts peer declarations across the scanned Bun locks.
+// BunPeerCoverage counts peer declarations across the scanned Bun locks, once per installed copy. A peer is
+// missing when the slot it resolves to is absent or holds no compatible version.
 type BunPeerCoverage struct {
 	MissingRequired int
 	MissingOptional int
@@ -123,7 +124,7 @@ func (c *BunPeerCoverage) Diagnostic() string {
 	if c == nil || *c == (BunPeerCoverage{}) {
 		return ""
 	}
-	return fmt.Sprintf("Bun peer dependencies: %d missing required, %d missing optional, %d supplied by a local workspace", c.MissingRequired, c.MissingOptional, c.Workspace)
+	return fmt.Sprintf("Bun peer dependencies: %d required and %d optional without a compatible package, %d supplied by a local workspace", c.MissingRequired, c.MissingOptional, c.Workspace)
 }
 
 const (

@@ -204,9 +204,9 @@ type bunRequest struct {
 
 // resolveBunRequests follows each request of the copy installed at key to the nearest visible slot: its
 // own children first, then each ancestor's, ending at the hoisted root. A request Bun marks unresolved, or
-// one that reaches no versioned slot, is counted and left out. A peer request is kept only when the slot it
-// reaches supplies a compatible version; otherwise it counts as a missing required or optional peer, and a
-// compatible local workspace counts as workspace-supplied without becoming an edge.
+// one that reaches no versioned slot, is counted and left out. A peer request whose slot supplies no compatible
+// version also counts as a missing required or optional peer, and a compatible local workspace counts as
+// workspace-supplied without becoming an edge.
 func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map[string]string, purls map[string]string, providers map[string]bunProvider, unresolved *[4]int, peers *sbom.BunPeerCoverage) ([]bunRequest, error) {
 	// Index the visible levels once per copy so a long path is never copied for every request.
 	var levels []map[string]string
@@ -248,17 +248,21 @@ func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map
 				}
 			}
 			if kind >= lockedPeer {
-				switch provider := providers[target]; {
-				case !bunPeerMatches(name, declared[name], provider):
+				matches := bunPeerMatches(name, declared[name], providers[target])
+				switch {
+				case matches && providers[target].workspace:
+					peers.Workspace++
+					continue
+				case !matches:
 					if kind == lockedPeer {
 						peers.MissingRequired++
 					} else {
 						peers.MissingOptional++
 					}
-					continue
-				case provider.workspace:
-					peers.Workspace++
-					continue
+					// An incompatible registry package is still the copy this one loads, so its edge stays.
+					if purls[target] == "" {
+						continue
+					}
 				}
 			}
 			if purls[target] == "" {
