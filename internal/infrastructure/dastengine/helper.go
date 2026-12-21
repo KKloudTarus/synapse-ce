@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
@@ -483,25 +484,17 @@ func redactHeaders(headers http.Header) []string {
 	for name, values := range headers {
 		switch {
 		case strings.EqualFold(name, "Set-Cookie"):
+			// Only the attribute vocabulary survives: the cookie name, value and other attributes are
+			// dropped (dastcheck.SanitizeSetCookie).
 			for _, value := range values {
-				flags := map[string]bool{}
-				for _, part := range strings.Split(value, ";")[1:] {
-					name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(part)), "=")
-					switch name {
-					case "secure", "httponly", "samesite":
-						flags[name] = true
-					}
-				}
-				var names []string
-				for _, name := range []string{"secure", "httponly", "samesite"} {
-					if flags[name] {
-						names = append(names, name)
-					}
-				}
-				out = append(out, "Set-Cookie: "+strings.Join(names, ";"))
+				out = append(out, "Set-Cookie: "+dastcheck.SanitizeSetCookie(value))
 			}
 		case strings.EqualFold(name, "Strict-Transport-Security"):
-			out = append(out, "Strict-Transport-Security")
+			// A state token replaces the value, so a report can tell a disabled or malformed policy
+			// from a working one without storing the header (dastcheck.ClassifyHSTS).
+			for _, value := range values {
+				out = append(out, "Strict-Transport-Security: "+dastcheck.ClassifyHSTS(value))
+			}
 		case strings.EqualFold(name, "X-Synapse-Auth-Weakness"):
 			out = append(out, "X-Synapse-Auth-Weakness")
 		}

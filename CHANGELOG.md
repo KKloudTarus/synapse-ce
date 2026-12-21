@@ -140,6 +140,59 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   keys, because the key includes the line, the render and the resource. Two overlays over one base
   keep one stored finding each even when both point at the same base line.
 
+- **A `/.well-known/` keyword match no longer confirms a sensitive public artifact.** The passive DAST
+  check proposed a `sensitive-public-artifact` claim for any served `/.well-known/` document whose body
+  contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose
+  document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
+  documents were then reported as established exposure. A claim is now confirmed only when its stored
+  proof records structural evidence (`source_map_document`). The source-map shape also requires the
+  body to be a JSON object with a `version` key and a string `mappings` value, so an HTML fallback page
+  or a JSON error body at a `.map` path is no longer reported. Keyword matches stay proposed as
+  `unverified`, and artifact proofs stored as version 1 or 2 read as `unknown`. A version 3 proof
+  stored by an earlier release was made with the looser shape check and still reads as `supported`;
+  the proof version is unchanged because its hash is the finding's dedup fingerprint. Every proof is
+  still sealed with its judgment. The scan response lists the eligibility of each proof under
+  `claims`, without response content, and the console's API client maps it onto each proof. Findings
+  confirmed before this change are not reclassified.
+
+- **Red Hat EUS, AUS, TUS and E4S advisories bind to their release (#1989).** The CSAF importer
+  accepted only `enterprise_linux` platform CPEs, so a RHEL 9.4 EUS document
+  (`cpe:/o:redhat:rhel_eus:9.4::baseos`) produced no package binding at all. Release-stream platforms
+  now key to their exact minor release (`Red Hat:9.4`) and never to the major-wide `Red Hat:9` key, so
+  a neighbouring stream or the main 9.x line does not inherit an EUS fix. `sync-advisories --csaf`
+  prints a warning for every Red Hat package binding it read but could not associate (a stream without
+  one minor release, an unsupported platform family, a modular package, a release that contradicts its
+  platform), counted once per binding however often documents repeat it. When the warning hits its
+  bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
+  in any document order. An advisory identical to the latest delivery of its id is ingested once, so
+  identical copies across documents add no count. Revisions of one id that differ (a changed title, for
+  example) are each delivered in lexical path order, and the last revision the writer accepts is the
+  current one; a later revision the writer skips as conflicting leaves the earlier one current. The
+  import prints the delivery count, the distinct advisory ids, and the records persisted and skipped
+  separately, and counts the ids whose last delivered revision was skipped.
+
+- **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
+  verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
+  a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
+  header claim on a version 2 proof that records no captured headers. These now fail verification
+  with a reason naming the contradiction. A judgment confirmed before this check is held to it on
+  read: `GET /judgments` re-verifies the sealed proof behind each confirmed passive DAST judgment and
+  returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
+  missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
+  sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
+  state stays unknown and they verify as before. A scan no longer emits a body claim that its recorded
+  response cannot carry, such as an excerpt a client kept for a 205 or a 101 upgrade, so it never
+  produces a proof the verifier rejects.
+
+- **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
+  the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
+  disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the
+  same as a working one. The helper now stores a state token for each header line and a
+  `samesite=<class>`, never the value. A completed scan returns `policy_status` and seals it as
+  `dast_policy_status` evidence: per endpoint, `supported`, `weak`, `absent`, `malformed`,
+  `conflicting`, `not_applicable` (HSTS over plain HTTP), `not_captured` or `unassessable` (older
+  records). The passive checks fire exactly as before.
+
 - **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
   `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
   "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the

@@ -1562,16 +1562,18 @@ func syncAdvisories(args []string) error {
 	if err := postgres.CheckMigrationsReady(ctx, pool); err != nil {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
-	writerSkipped := 0
+	// Only the CSAF summary reports per-id outcomes; other feeds keep scalar totals.
+	csafFeed, isCSAF := feed.(*ownadvisory.CSAFDirFeed)
+	outcomes := newAdvisoryOutcomes(isCSAF)
 	onSkip := func(a advisory.Advisory, cause error) {
-		writerSkipped++
+		outcomes.markSkipped()
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
-	ingest, err := advisoryingest.NewService(feed, writer)
+	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
 	if err != nil {
 		return err
 	}
@@ -1579,8 +1581,57 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Println(advisorySyncSummary(stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src))
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, src))
+	if isCSAF {
+		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
+		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
+	}
 	return nil
+}
+
+// writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
+// advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
+// more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
+// revision of an id is the last one the writer accepted, which need not be the last one in path order. A
+// second line names the ids whose last delivered revision was skipped.
+func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n",
+		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
+	keptEarlier, noneAccepted := outcomes.finalSkipped()
+	if keptEarlier+noneAccepted == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d had no revision accepted in this run\n",
+		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
+}
+
+// writeCSAFCoverageWarning prints one warning line per Red Hat platform stream (or package class) whose
+// bindings a CSAF import read but could not associate, so an unresolved stream is visible instead of reading
+// as a complete catalog. It prints nothing when every binding was associated.
+func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
+	if coverage.Empty() {
+		return
+	}
+	total := strconv.Itoa(coverage.BindingCount())
+	if coverage.Truncated() {
+		// A capped entry or an omitted platform means the retained rows undercount the input.
+		total = "at least " + total
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s Red Hat package bindings in the CSAF input were not associated with a package:\n", total)
+	for _, entry := range coverage.Unresolved {
+		count := strconv.Itoa(entry.Bindings)
+		if entry.AtBound {
+			count = "at least " + count
+		}
+		platform := entry.PlatformID
+		if entry.PlatformCPE != "" {
+			platform += " (" + entry.PlatformCPE + ")"
+		}
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", platform, entry.Reason, count)
+	}
+	if coverage.EntriesTruncated {
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   further platform entries were not itemised; their bindings are not in the total\n")
+	}
 }
 
 // stderrAudit keeps scan actions attributable without a database
