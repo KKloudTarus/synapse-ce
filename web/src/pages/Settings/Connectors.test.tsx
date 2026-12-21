@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import { Connectors } from './Connectors'
 
 vi.mock('../../lib/api', () => ({
@@ -43,11 +43,81 @@ describe('Connectors', () => {
     expect(screen.queryByRole('button', { name: /Remove connector/ })).not.toBeInTheDocument()
   })
 
-  it('stops the loading spinner when the list cannot be loaded', async () => {
-    vi.mocked(api.listConnectors).mockRejectedValue(new Error('insufficient permissions: this action requires the administer capability'))
+  it('waits for identity and skips the connector API for read-only users', async () => {
+    let finish!: (me: Awaited<ReturnType<typeof api.me>>) => void
+    vi.mocked(api.me).mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    vi.mocked(api.listConnectors).mockResolvedValue([])
     render(<Connectors />)
-    expect(await screen.findByText(/insufficient permissions/)).toBeInTheDocument()
+    expect(screen.getByText('Loading connectors…')).toBeInTheDocument()
+    expect(api.listConnectors).not.toHaveBeenCalled()
+    await act(async () => { finish({ id: 'viewer', name: 'Reader', role: 'readonly' }) })
+    expect(await screen.findByText('Administrator access required')).toBeInTheDocument()
+    expect(api.listConnectors).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Personal access token')).not.toBeInTheDocument()
+  })
+
+  it('keeps a server permission refusal out of the recovery flow', async () => {
+    vi.mocked(api.listConnectors).mockRejectedValue(new ApiError(403, 'forbidden'))
+    render(<Connectors />)
+    expect(await screen.findByText('Administrator access required')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Personal access token')).not.toBeInTheDocument()
+  })
+
+  it('recovers from a permission lookup failure before loading the list', async () => {
+    vi.mocked(api.me).mockRejectedValueOnce(new Error('Session unavailable'))
+    vi.mocked(api.listConnectors).mockResolvedValue([])
+    render(<Connectors />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Session unavailable')
+    expect(api.listConnectors).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No connectors yet')).toBeInTheDocument()
+  })
+
+  it('offers retry for a failed list request', async () => {
+    vi.mocked(api.listConnectors).mockRejectedValueOnce(new ApiError(503, 'Store unavailable')).mockResolvedValue(CONNECTORS as never)
+    render(<Connectors />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Store unavailable')
     expect(screen.queryByText('Loading connectors…')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Production GitHub')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['github', 'GitHub', 'github.com', 'x-access-token', false],
+    ['gitlab', 'GitLab', 'gitlab.com', 'oauth2', false],
+    ['bitbucket', 'Bitbucket', 'bitbucket.org', 'Repository username', true],
+    ['azure-devops', 'Azure DevOps', 'dev.azure.com', 'pat', false],
+    ['generic', 'Generic', 'git.example.com', 'Repository username', true],
+  ] as const)('uses provider-specific examples and username requirements for %s', async (slug, provider, host, username, required) => {
+    vi.mocked(api.listConnectors).mockResolvedValue([])
+    render(<Connectors />)
+    await screen.findByLabelText('Connector provider')
+    fireEvent.change(document.querySelector('select')!, { target: { value: slug } })
+    expect(screen.getByLabelText('Name')).toHaveAttribute('placeholder', 'Production ' + provider)
+    expect(screen.getByLabelText('Host')).toHaveAttribute('placeholder', host)
+    expect(screen.getByLabelText('Username')).toHaveAttribute('placeholder', username)
+    expect(screen.getByLabelText('Username')).toHaveProperty('required', required)
+    expect(screen.getByLabelText('Personal access token').getAttribute('placeholder')).toContain(provider)
+  })
+
+  it('clears the host, username, API base and visible token when the provider changes', async () => {
+    vi.mocked(api.listConnectors).mockResolvedValue([])
+    render(<Connectors />)
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Work' } })
+    fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'git.example.com' } })
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'reader' } })
+    fireEvent.change(screen.getByLabelText('API base URL'), { target: { value: 'https://git.example.com/api/v3' } })
+    fireEvent.change(screen.getByLabelText('Personal access token'), { target: { value: 'fixture' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show token' }))
+    fireEvent.change(document.querySelector('select')!, { target: { value: 'gitlab' } })
+    for (const label of ['Host', 'Username', 'API base URL', 'Personal access token']) {
+      expect(screen.getByLabelText(label)).toHaveValue('')
+    }
+    expect(screen.getByLabelText('Personal access token')).toHaveAttribute('type', 'password')
+    expect(screen.getByRole('button', { name: 'Add connector' })).toBeDisabled()
+    expect(screen.getByLabelText('Name')).toHaveValue('Work')
   })
 
   it('lists connectors with provider and host, never a token', async () => {
@@ -124,7 +194,6 @@ describe('Connectors', () => {
 
   it('shows a server refusal of the API base', async () => {
     vi.mocked(api.listConnectors).mockResolvedValue([] as never)
-    const { ApiError } = await import('../../lib/api')
     vi.mocked(api.createConnector).mockRejectedValue(new ApiError(400, 'integration host "ghe.example.com" is not on the operator\'s allowlist'))
     render(<Connectors />)
     await screen.findByText('No connectors yet')

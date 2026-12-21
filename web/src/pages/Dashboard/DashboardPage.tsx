@@ -168,7 +168,7 @@ export const DashboardPage: FC = () => {
           <section className="flex flex-col rounded-xl border border-secondary bg-primary shadow-xs lg:col-span-1">
             <header className="flex items-center justify-between gap-3 border-b border-secondary px-5 py-3.5">
               <h3 className="text-sm font-semibold text-primary">Priority Assets</h3>
-              <LinkArrow to="/assets" label="View All" />
+              <LinkArrow to="/assets" label="View all assets" />
             </header>
             <div className="flex-1">
               <PriorityAssetsTable assets={priorityAssets} hasTotalAssets={data.assets.length > 0} />
@@ -181,7 +181,7 @@ export const DashboardPage: FC = () => {
       <section className="flex flex-col rounded-xl border border-secondary bg-primary shadow-xs">
         <header className="flex items-center justify-between gap-3 border-b border-secondary px-5 py-3.5">
           <h3 className="text-sm font-semibold text-primary">Assessment Activity</h3>
-          <LinkArrow to="/engagements" label="View All" />
+          <LinkArrow to="/engagements" label="View all engagements" />
         </header>
         <div className="flex-1">
           <AssessmentActivityTable engagements={assessmentQueue} assetNames={assetNames} />
@@ -195,9 +195,10 @@ function LinkArrow({ to, label }: { to: string; label: string }) {
   return (
     <Link
       to={to}
-      className="inline-flex items-center gap-1 text-xs font-semibold text-brand-secondary hover:text-brand-primary"
+      aria-label={label}
+      className="inline-flex min-h-10 min-w-10 items-center justify-center gap-1 text-xs font-semibold text-brand-secondary hover:text-brand-primary sm:min-h-6"
     >
-      <span className="hidden sm:inline">{label}</span>
+      <span className="hidden sm:inline">View All</span>
       <ArrowRight className="size-3.5" aria-hidden="true" />
     </Link>
   )

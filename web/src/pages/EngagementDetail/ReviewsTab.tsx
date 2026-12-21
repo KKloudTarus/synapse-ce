@@ -127,7 +127,8 @@ export function JudgmentReviewTab({ engagementId }: { engagementId: string }) {
       {notice && <p role="status" className="text-sm text-accent">{notice}</p>}
       {!ledger?.intact && (
         <p role="alert" className="flex items-center gap-2 text-sm text-critical">
-          <AlertTriangle className="size-4" /> Evidence chain integrity check failed.
+          <AlertTriangle className="size-4" />{' '}
+          {ledger?.intactReported === false ? 'Evidence chain integrity was not reported.' : 'Evidence chain integrity check failed.'}
         </p>
       )}
       <ul role="list" className="space-y-3">

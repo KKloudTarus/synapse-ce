@@ -28,7 +28,7 @@ func TestSelfHostedFormattersRenderTrustedCanonicalMarkdownAndLinks(t *testing.T
 		if err := json.Unmarshal(out.Body, &payload); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"**Critical**: /api", "**Rule**: `CWE-89`", "\n\n- Host: api.example.com", "\n- Status: _open_", "[Open finding](https://console.example/findings/%281%29)"} {
+		for _, want := range []string{"**Critical: /api**\n_Synapse_", "**Rule**: `CWE-89`", "\n\n- Host: api.example.com", "\n- Status: _open_", "[Open finding](https://console.example/findings/%281%29)"} {
 			if !strings.Contains(payload.Text, want) {
 				t.Errorf("%T lacks %q: %q", formatter, want, payload.Text)
 			}
@@ -116,7 +116,7 @@ func TestSelfHostedFormattersKeepHostileBlockMarkersLiteralAtBodyStart(t *testin
 				if _, rocket := formatter.(RocketChatFormatter); rocket {
 					want = "`" + value + "`"
 				}
-				if payload.Text != want {
+				if payload.Text != "_Synapse_\n\n"+want {
 					t.Errorf("%T rendered block marker %q as %q", formatter, value, payload.Text)
 				}
 			}
@@ -136,7 +136,7 @@ func TestRocketChatKeepsOrdinaryAmpersandsVisible(t *testing.T) {
 	if err := json.Unmarshal(out.Body, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Text != "React & Go" {
+	if payload.Text != "_Synapse_\n\nReact & Go" {
 		t.Fatalf("ordinary text = %q", payload.Text)
 	}
 }
@@ -158,7 +158,7 @@ func TestSelfHostedFormattersKeepNumberedEventLinesLiteral(t *testing.T) {
 		if _, rocket := formatter.(RocketChatFormatter); rocket {
 			want = "`1. forged`\n`2. second`\nVersion 1.2 is ready."
 		}
-		if payload.Text != want {
+		if payload.Text != "_Synapse_\n\n"+want {
 			t.Errorf("%T rendered numbered event lines as %q, want %q", formatter, payload.Text, want)
 		}
 	}

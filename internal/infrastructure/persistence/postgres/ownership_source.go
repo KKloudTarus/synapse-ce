@@ -28,9 +28,30 @@ func (r *OwnershipRepository) SaveOwnershipSource(ctx context.Context, source po
 	}
 	return r.within(ctx, func(tx pgx.Tx, tenant shared.ID) error {
 		txCtx := context.WithValue(ctx, tenantTransactionKey{}, tenantTransaction{tenantID: tenant.String(), tx: tx})
-		_, err := tx.Exec(ctx, `INSERT INTO ownership_sources(tenant_id,engagement_id,id,repository,source_revision,base_revision,reason,created_by,created_at,base_required) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, tenant, source.EngagementID, source.ID, source.Repository, source.Revision, source.BaseRevision, source.Reason, source.CreatedBy, source.CreatedAt, source.BaseRequired)
+		args := []any{tenant, source.EngagementID, source.ID, source.Repository, source.Revision, source.BaseRevision, source.Reason, source.CreatedBy, source.CreatedAt, source.BaseRequired}
+		tag, err := tx.Exec(ctx, `INSERT INTO ownership_sources(tenant_id,engagement_id,id,repository,source_revision,base_revision,reason,created_by,created_at,base_required)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (tenant_id,engagement_id,id) DO NOTHING`, args...)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			if source.Reason != "imported_sbom_without_source" || len(source.Snapshots) != 0 {
+				return shared.ErrConflict
+			}
+			// A separate statement sees a concurrent insert that won the unique key.
+			var matches bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ownership_sources
+				WHERE tenant_id=$1 AND engagement_id=$2 AND id=$3 AND repository=$4
+				AND source_revision=$5 AND base_revision=$6 AND reason=$7 AND created_by=$8
+				AND created_at=$9 AND base_required=$10 AND NOT EXISTS (
+					SELECT 1 FROM ownership_source_snapshots WHERE tenant_id=$1 AND engagement_id=$2 AND source_id=$3))`, args...).Scan(&matches)
+			if err != nil {
+				return err
+			}
+			if !matches {
+				return shared.ErrConflict
+			}
+			return nil
 		}
 		for _, snapshot := range source.Snapshots {
 			if snapshot.TenantID != tenant || snapshot.EngagementID != source.EngagementID || snapshot.Repository != source.Repository || snapshot.Trust != "untrusted" || snapshot.ApprovedBy != "" || snapshot.Revision != source.Revision && snapshot.Revision != source.BaseRevision {

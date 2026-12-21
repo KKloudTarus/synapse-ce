@@ -12,6 +12,7 @@ export interface Column<T> {
 /** A windowed table that renders only the visible rows – for SBOMs / vuln lists
  *  that can run to thousands of rows (docs/04-ui-ux.md: virtualize > 50 rows). */
 export function VirtualTable<T>({
+  ariaLabel,
   columns,
   items,
   rowKey,
@@ -24,6 +25,7 @@ export function VirtualTable<T>({
   onRowClick,
   rowAriaLabel,
 }: {
+  ariaLabel?: string
   columns: Column<T>[]
   items: T[]
   rowKey: (item: T, index: number) => string
@@ -62,14 +64,17 @@ export function VirtualTable<T>({
         })
   const totalSize =
     v.getTotalSize() || items.reduce((sum, _item, index) => sum + estimateSize(index), 0)
+  const rowsLabel = `${items.length.toLocaleString()} ${items.length === 1 ? 'row' : 'rows'}`
 
   return (
     <div
       ref={parentRef}
       role="table"
+      aria-label={ariaLabel}
+      tabIndex={ariaLabel ? 0 : undefined}
       data-testid="virtual-table"
       aria-rowcount={items.length + 1}
-      className={cn('overflow-auto', maxHeightClass)}
+      className={cn('overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand', maxHeightClass)}
     >
       <div className={tableMinWidthClass}>
         <div role="rowgroup">
@@ -128,8 +133,8 @@ export function VirtualTable<T>({
         </div>
         <div className="border-t border-border px-4 py-2 text-xs text-mutedfg tabular-nums">
           {totalItems === undefined
-            ? `${items.length.toLocaleString()} rows`
-            : `${items.length.toLocaleString()} rows shown · ${totalItems.toLocaleString()} total after current filters`}
+            ? rowsLabel
+            : `${rowsLabel} shown · ${totalItems.toLocaleString()} total after current filters`}
         </div>
       </div>
     </div>

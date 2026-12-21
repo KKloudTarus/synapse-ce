@@ -96,10 +96,12 @@ export function RetestPanel({
   finding,
   engagementId,
   onUpdated,
+  readOnly,
 }: {
   finding: Finding
   engagementId: string
   onUpdated: (f: Finding) => void
+  readOnly: boolean
 }) {
   const [list, setList] = useState<Retest[]>([])
   const [outcome, setOutcome] = useState<RetestOutcome>('remediated')
@@ -121,6 +123,7 @@ export function RetestPanel({
   )
 
   async function submit() {
+    if (readOnly || busy) return
     setBusy(true)
     setErr(null)
     try {
@@ -158,30 +161,32 @@ export function RetestPanel({
         </ul>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          value={outcome}
-          onValueChange={(v) => setOutcome(v as RetestOutcome)}
-          ariaLabel="Retest outcome"
-          size="sm"
-          options={RETEST_OUTCOMES.map((o) => ({ value: o.value, label: o.label }))}
-        />
-        <Input
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="note (optional)"
-          className="h-8 flex-1 text-xs"
-        />
-        <Button loading={busy} onClick={submit} className="h-8 px-3 text-xs font-semibold">
-          Record
-        </Button>
-      </div>
-      {err && <p className="text-xs text-error-primary">{err}</p>}
+      {!readOnly && <>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={outcome}
+            onValueChange={(v) => setOutcome(v as RetestOutcome)}
+            ariaLabel="Retest outcome"
+            size="sm"
+            options={RETEST_OUTCOMES.map((o) => ({ value: o.value, label: o.label }))}
+          />
+          <Input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="note (optional)"
+            className="h-8 flex-1 text-xs"
+          />
+          <Button loading={busy} onClick={submit} className="h-8 px-3 text-xs font-semibold">
+            Record
+          </Button>
+        </div>
+        {err && <p className="text-xs text-error-primary">{err}</p>}
+      </>}
     </div>
   )
 }
 
-export function CommentsPanel({ engagementId, findingId }: { engagementId: string; findingId: string }) {
+export function CommentsPanel({ engagementId, findingId, readOnly = false }: { engagementId: string; findingId: string; readOnly?: boolean }) {
   const requestGeneration = useRef(0)
   const [savedComments, setSavedComments] = useState<FindingComment[]>([])
   const [body, setBody] = useState('')
@@ -208,7 +213,7 @@ export function CommentsPanel({ engagementId, findingId }: { engagementId: strin
   ]
 
   async function add() {
-    if (!body.trim() || busy) return
+    if (readOnly || !body.trim() || busy) return
     const generation = requestGeneration.current
     setBusy(true)
     setErr(null)
@@ -257,24 +262,26 @@ export function CommentsPanel({ engagementId, findingId }: { engagementId: strin
         <p>Could not load comments: {loadError}</p>
         <button type="button" onClick={reload} className="mt-1 font-semibold underline">Retry loading comments</button>
       </div>}
-      <div className="flex items-center gap-2">
-        <Input
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy) add()
-          }}
-          placeholder="Add a comment..."
-          aria-label="New comment"
-          disabled={busy}
-          className="h-8 flex-1 text-xs"
-        />
-        <Button loading={busy} onClick={add} variant="secondary" className="h-8 px-3 text-xs font-semibold">
-          Post
-        </Button>
-      </div>
-      <CommentMentionPicker selected={mentions} onChange={setMentions} disabled={busy} />
-      {err && <p role="alert" className="mt-1 text-xs text-error-primary">{err}</p>}
+      {!readOnly && <>
+        <div className="flex items-center gap-2">
+          <Input
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy) add()
+            }}
+            placeholder="Add a comment..."
+            aria-label="New comment"
+            disabled={busy}
+            className="h-8 flex-1 text-xs"
+          />
+          <Button loading={busy} onClick={add} variant="secondary" className="h-8 px-3 text-xs font-semibold">
+            Post
+          </Button>
+        </div>
+        <CommentMentionPicker selected={mentions} onChange={setMentions} disabled={busy} />
+        {err && <p role="alert" className="mt-1 text-xs text-error-primary">{err}</p>}
+      </>}
     </div>
   )
 }

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -18,7 +19,10 @@ const detectionStateFile = "detection-transport.json"
 
 // DetectionStore persists the signing private key and crash-recovery batch coordinate under the
 // service-owned state directory.
-type DetectionStore struct{ path string }
+type DetectionStore struct {
+	path       string
+	unresolved sync.Mutex
+}
 
 // NewDetectionStore constructs a store rooted at the agent state directory.
 func NewDetectionStore(dir string) *DetectionStore {

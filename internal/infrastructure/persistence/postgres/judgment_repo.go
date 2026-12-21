@@ -165,7 +165,7 @@ func (r *JudgmentRepository) setScoreState(ctx context.Context, engagementID, id
 	return out, err
 }
 
-// classifyJudgmentMiss distinguishes ErrConflict (the judgment exists but its version moved)
+// classifyJudgmentMiss distinguishes ErrConflict (the judgment exists but its version or state differs)
 // from ErrNotFound. Runs inside the caller's transaction.
 func classifyJudgmentMiss(ctx context.Context, tx pgx.Tx, engagementID, id shared.ID) error {
 	var exists bool
@@ -279,9 +279,60 @@ func (r *JudgmentRepository) SetVerdictStateWithAudit(ctx context.Context, engag
 	return out, err
 }
 
+// SetAcceptedStateWithAudit commits a human acceptance and its immutable pending audit
+// entry atomically. The acceptance shares the transition outbox with verdicts: both
+// are keyed by the committed judgment version, which is unique per judgment, and
+// ListPendingJudgmentAudits tells them apart by the stored action. Verdict
+// provenance (verified_by, verdict_rationale) is left untouched.
+func (r *JudgmentRepository) SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry ports.AuditEntry) (out judgment.Judgment, err error) {
+	if entry.Action != ports.JudgmentAcceptedAction {
+		return out, fmt.Errorf("%w: acceptance audit action must be %q, got %q", shared.ErrValidation, ports.JudgmentAcceptedAction, entry.Action)
+	}
+	metadata, err := json.Marshal(entry.Metadata)
+	if err != nil {
+		return out, fmt.Errorf("marshal acceptance audit metadata: %w", err)
+	}
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		out, err = scanJudgment(tx.QueryRow(ctx, `UPDATE judgments SET evidence_score=$1, state=$2, version=version+1, updated_at=now()
+			WHERE id=$3 AND engagement_id=$4 AND version=$5 AND state=$6 RETURNING `+judgmentCols,
+			score, string(state), id.String(), engagementID.String(), expectedVersion, string(judgment.StateProposed)))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return classifyJudgmentMiss(ctx, tx, engagementID, id)
+		}
+		if err != nil {
+			return fmt.Errorf("set judgment acceptance state: %w", err)
+		}
+		tenantID, _ := shared.TenantFrom(ctx)
+		if _, err := tx.Exec(ctx, `INSERT INTO judgment_verdict_audit_status (tenant_id, judgment_id, version, engagement_id, actor, action, target, metadata, occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, tenantID.String(), id.String(), out.Version, engagementID.String(), entry.Actor, entry.Action, entry.Target, metadata, entry.At); err != nil {
+			return fmt.Errorf("insert judgment acceptance audit status: %w", err)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// AcceptanceAudit returns the original human acceptance even after its delivery is acknowledged.
+func (r *JudgmentRepository) AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (entry ports.AuditEntry, pending bool, err error) {
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		scanErr := tx.QueryRow(ctx, `SELECT actor, action, target, metadata, occurred_at, completed_at IS NULL
+			FROM judgment_verdict_audit_status
+			WHERE tenant_id=synapse_current_tenant() AND engagement_id=$1 AND judgment_id=$2 AND version=$3 AND action=$4`,
+			engagementID.String(), id.String(), version, ports.JudgmentAcceptedAction).
+			Scan(&entry.Actor, &entry.Action, &entry.Target, &entry.Metadata, &entry.At, &pending)
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if scanErr != nil {
+			return fmt.Errorf("get judgment acceptance audit: %w", scanErr)
+		}
+		return nil
+	})
+	return entry, pending, err
+}
+
 func (r *JudgmentRepository) ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) (out []ports.PendingJudgmentAudit, err error) {
 	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT 'proposal', judgment_id, 1, engagement_id, actor, action, target, metadata, occurred_at FROM judgment_proposal_audit_status WHERE engagement_id=$1 AND completed_at IS NULL UNION ALL SELECT 'verdict', judgment_id, version, engagement_id, actor, action, target, metadata, occurred_at FROM judgment_verdict_audit_status WHERE engagement_id=$1 AND completed_at IS NULL ORDER BY 1,3,2`, engagementID.String())
+		rows, err := tx.Query(ctx, `SELECT 'proposal', judgment_id, 1, engagement_id, actor, action, target, metadata, occurred_at FROM judgment_proposal_audit_status WHERE engagement_id=$1 AND completed_at IS NULL UNION ALL SELECT CASE WHEN action=$2 THEN 'acceptance' ELSE 'verdict' END, judgment_id, version, engagement_id, actor, action, target, metadata, occurred_at FROM judgment_verdict_audit_status WHERE engagement_id=$1 AND completed_at IS NULL ORDER BY 1,3,2`, engagementID.String(), ports.JudgmentAcceptedAction)
 		if err != nil {
 			return fmt.Errorf("list pending judgment audits: %w", err)
 		}
@@ -313,7 +364,9 @@ func (r *JudgmentRepository) AcknowledgeJudgmentAudit(ctx context.Context, kind 
 		case ports.JudgmentProposalAudit:
 			query, args = `UPDATE judgment_proposal_audit_status SET completed_at=COALESCE(completed_at,now()) WHERE judgment_id=$1`, []any{judgmentID.String()}
 		case ports.JudgmentVerdictAudit:
-			query, args = `UPDATE judgment_verdict_audit_status SET completed_at=COALESCE(completed_at,now()) WHERE judgment_id=$1 AND version=$2`, []any{judgmentID.String(), version}
+			query, args = `UPDATE judgment_verdict_audit_status SET completed_at=COALESCE(completed_at,now()) WHERE judgment_id=$1 AND version=$2 AND action<>$3`, []any{judgmentID.String(), version, ports.JudgmentAcceptedAction}
+		case ports.JudgmentAcceptanceAudit:
+			query, args = `UPDATE judgment_verdict_audit_status SET completed_at=COALESCE(completed_at,now()) WHERE judgment_id=$1 AND version=$2 AND action=$3`, []any{judgmentID.String(), version, ports.JudgmentAcceptedAction}
 		default:
 			return fmt.Errorf("%w: unknown judgment audit kind %q", shared.ErrValidation, kind)
 		}

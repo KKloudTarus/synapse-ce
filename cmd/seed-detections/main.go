@@ -1,13 +1,12 @@
-// Command seed-detections enrols a fleet agent, registers a detection signing key, and ships a few
-// SIGNED detection batches (real v2 wire contract) so the incident/fleet flow can be demonstrated with
-// data. It reuses the production fleetclient + fleetagent signing, so what it sends is what a real agent
-// sends. Dev/seed only.
+// Command seed-detections submits synthetic batches without raw telemetry.
+// Use seed-fleet-detections to demonstrate confirmed records and incidents.
 package main
 
 import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/fleetclient"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 func main() {
@@ -56,7 +56,7 @@ func main() {
 	assets := []string{"host-web-01", "host-db-01", "host-worker-01"}
 	digest := strings.Repeat("a", 64)
 	var seq uint64
-	total := 0
+	confirmed, pending := 0, 0
 	for ai, asset := range assets {
 		var items []fleetagent.DetectionBatchItemV2
 		var refs []fleetagent.DetectionRefV2
@@ -81,11 +81,17 @@ func main() {
 			Detections: refs,
 		}
 		batch.Signature = fleetagent.SignBatchV2(priv, batch)
-		must(cli.SendDetectionBatchV2(ctx, er.Token, batch, items), "send batch "+asset)
-		total += len(items)
-		fmt.Printf("shipped %d detections for asset=%s\n", len(items), asset)
+		err := cli.SendDetectionBatchV2(ctx, er.Token, batch, items)
+		if errors.Is(err, ports.ErrDetectionPending) {
+			pending++
+			fmt.Printf("batch pending raw telemetry for asset=%s\n", asset)
+			continue
+		}
+		must(err, "send batch "+asset)
+		confirmed += len(items)
+		fmt.Printf("confirmed %d detections for asset=%s\n", len(items), asset)
 	}
-	fmt.Printf("DONE: %d detections across %d assets\n", total, len(assets))
+	fmt.Printf("confirmed detections=%d pending batches=%d assets=%d\n", confirmed, pending, len(assets))
 }
 
 // detectionMix builds a small, varied set of valid detections for one asset.

@@ -550,8 +550,10 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 		for _, osvRange := range current.Ranges {
 			converted := advisory.Range{Type: strings.ToUpper(strings.TrimSpace(osvRange.Type))}
 			for _, event := range osvRange.Events {
+				// A "limit" caps the range: without it a fix at or past the cap reads as still affected and is
+				// rejected. The limit itself is a range bound, never a fix, so only "fixed" becomes a candidate.
 				converted.Events = append(converted.Events, advisory.Event{
-					Introduced: event["introduced"], Fixed: event["fixed"], LastAffected: event["last_affected"],
+					Introduced: event["introduced"], Fixed: event["fixed"], LastAffected: event["last_affected"], Limit: event["limit"],
 				})
 				candidates = append(candidates, event["fixed"])
 			}

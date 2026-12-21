@@ -114,6 +114,30 @@ describe('App shell', () => {
     expect(document.getElementById('main-content')?.tagName).toBe('MAIN')
   })
 
+  it('reveals a focused field covered by the keyboard without following an off-screen field', async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
+    vi.stubGlobal('visualViewport', viewport)
+    try {
+      renderAt('/dashboard')
+      const main = await screen.findByRole('main')
+      const field = document.createElement('input')
+      field.scrollIntoView = vi.fn()
+      field.getBoundingClientRect = () => new DOMRect(16, 780, 210, 44)
+      main.append(field)
+      field.focus()
+      viewport.height = 504
+      viewport.dispatchEvent(new Event('resize'))
+      expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+      viewport.height = 480
+      viewport.dispatchEvent(new Event('resize'))
+      viewport.height = 844
+      viewport.dispatchEvent(new Event('resize'))
+      expect(field.scrollIntoView).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('isolates break-glass recovery access from the normal shell and dashboard requests', async () => {
     authNotice.currentUser = { id: 'recovery-1', name: 'Recovery operator', role: 'admin', credentialKind: 'break_glass', tenantId: 'tenant-recovery' }
     authNotice.error = 'Could not end the server session. Try signing out again.'

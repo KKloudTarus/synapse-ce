@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { User } from '../../lib/types'
 import { ToastProvider } from '../../components/synapse/Toast'
 import { Team } from './Team'
@@ -40,6 +40,40 @@ describe('Team administration', () => {
     expect(screen.getByText('disabled')).toBeInTheDocument()
   })
 
+  it('uses the same role name in the member list, role picker and creation confirmation', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    vi.mocked(api.listUsers).mockResolvedValue([{ ...alice, role: 'integration_admin' }])
+    vi.mocked(api.createUser).mockResolvedValue({ user: { ...bob, role: 'integration_admin' }, apiKey: 'fixture' })
+    renderTeam()
+    expect(await screen.findByText('Alice')).toBeInTheDocument()
+    expect(screen.getByText('Integration admin', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText(/Integration admins can/)).toHaveTextContent(/cannot triage findings/)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bob' } })
+    fireEvent.click(screen.getByRole('combobox', { name: 'Role' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Integration admin' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText(/Bob added as Integration admin/)).toBeInTheDocument()
+    expect(api.createUser).toHaveBeenCalledWith('Bob', 'integration_admin')
+    expect(screen.queryByText(/integration_admin/)).not.toBeInTheDocument()
+  })
+
+  it('directs members to their tenant administrator when the member list is restricted', async () => {
+    vi.mocked(api.listUsers).mockRejectedValueOnce(new ApiError(403, 'forbidden'))
+    renderTeam()
+    expect(await screen.findByText('Admin only')).toBeVisible()
+    expect(screen.getByText(/Only tenant administrators can view the member list or change roles/))
+      .toHaveTextContent('Contact your tenant administrator to request a change.')
+  })
+
+  it('recovers from a roster failure before offering member changes', async () => {
+    vi.mocked(api.listUsers).mockRejectedValueOnce(new Error('Roster unavailable'))
+    renderTeam()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Roster unavailable')
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Alice')).toBeInTheDocument()
+  })
+
   // The server has always accepted a role change; the dashboard could not express one, so an
   // operator could add a person to the tenant but never adjust what they can do.
   it('changes a member role only after an explicit save', async () => {
@@ -71,6 +105,7 @@ describe('Team administration', () => {
     fireEvent.click(within(editor).getByRole('button', { name: 'Save role' }))
 
     await waitFor(() => expect(api.updateUser).toHaveBeenCalledWith('u-1', 'integration_admin'))
+    expect(await screen.findByText('Alice is now Integration admin.')).toBeInTheDocument()
   })
 
   it('offers every role the server accepts, not just admin and member', async () => {
@@ -184,7 +219,7 @@ describe('Team administration', () => {
     await waitFor(() =>
       expect(within(editor).getByRole('button', { name: 'Save role' })).toBeDisabled(),
     )
-    expect(screen.getByText(/was moved to admin elsewhere/)).toBeInTheDocument()
+    expect(screen.getByText(/was moved to Admin elsewhere/)).toBeInTheDocument()
     expect(api.updateUser).not.toHaveBeenCalled()
   })
 

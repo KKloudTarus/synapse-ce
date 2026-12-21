@@ -47,6 +47,11 @@ type Graph struct {
 	// BlindSymbols narrows a bounded opaque edge to the symbols it may reach. Unlike BlindConstructs, an
 	// entry here taints only that symbol's result, so an independently disjoint negative remains usable.
 	BlindSymbols map[string][]string
+	// RootKinds is an OPTIONAL side table: an entrypoint → why it is a root (program main, initializer,
+	// route handler, exported library symbol). Entrypoints stays the conservative library-view root set; the
+	// kinds let a consumer limit an executable claim to executable entry evidence. A builder that
+	// omits it yields ExecutableViewUnclassified, never an executable claim. Reachable/PathTo never read it.
+	RootKinds map[string]RootKind
 }
 
 // adjacency builds the caller -> callees map once, for the multi-target queries to share. Empty node
@@ -101,17 +106,22 @@ func (g Graph) Reachable() map[string]bool {
 // When several shortest paths exist, the one via the earliest entrypoint then earliest edge order wins –
 // deterministic for a fixed Graph (golden tests + the human-facing reachability proof depend on this).
 func (g Graph) PathTo(target string) []string {
+	return pathFrom(g.adjacency(), g.Entrypoints, target)
+}
+
+// pathFrom is the shared BFS behind PathTo and ExecutablePathTo: a shortest path from the first of roots (in
+// the given order) that reaches target, or nil. Empty and repeated roots are skipped.
+func pathFrom(adj map[string][]string, roots []string, target string) []string {
 	if target == "" {
 		return nil
 	}
-	adj := g.adjacency()
 	seen := map[string]bool{}
 	type node struct {
 		id   string
 		path []string
 	}
 	var queue []node
-	for _, e := range g.Entrypoints {
+	for _, e := range roots {
 		if e == "" || seen[e] {
 			continue
 		}

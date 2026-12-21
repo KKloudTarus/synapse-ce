@@ -7,12 +7,36 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 )
 
+// Decision is the overall quality-gate verdict rendered in a Markdown summary.
+type Decision string
+
+const (
+	DecisionPassed    Decision = "passed"
+	DecisionFailed    Decision = "failed"
+	DecisionNoVerdict Decision = "no_verdict"
+)
+
 // RenderMarkdown renders a deterministic, credential-free quality-gate summary suitable for a PR/MR
 // comment. The scope is display text supplied by the caller (for example "new code vs main").
 func RenderMarkdown(scope string, rep rating.Report, dupDensity float64, coverage string, result Result) string {
-	status := "✅ **Quality gate passed**"
+	decision := DecisionPassed
 	if !result.Passed {
-		status = "❌ **Quality gate failed**"
+		decision = DecisionFailed
+	}
+	return RenderMarkdownWithDecision(scope, rep, dupDensity, coverage, result, decision)
+}
+
+// RenderMarkdownWithDecision renders a quality-gate summary using the caller's overall gate decision
+// so an incomplete input with no settled failure can be distinguished from a settled failure.
+func RenderMarkdownWithDecision(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, decision Decision) string {
+	status := "❌ **Quality gate failed**"
+	switch decision {
+	case DecisionPassed:
+		if result.Passed {
+			status = "✅ **Quality gate passed**"
+		}
+	case DecisionNoVerdict:
+		status = "❌ **Quality gate has no verdict**"
 	}
 
 	var out strings.Builder

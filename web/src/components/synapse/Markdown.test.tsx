@@ -10,6 +10,11 @@ describe('Markdown literal punctuation', () => {
     expect(container.querySelector('em, a, script')).toBeNull()
   })
 
+  it('closes bold text immediately after an escaped asterisk', () => {
+    render(<Markdown>{'**Cổng \\*QA\\***'}</Markdown>)
+    expect(screen.getByText('Cổng *QA*', { selector: 'strong' })).toBeVisible()
+  })
+
   it('does not close emphasis at an escaped delimiter or unescape code spans', () => {
     render(<Markdown>{'*one\\*two* `a\\_b`'}</Markdown>)
     expect(screen.getByText('one*two', { selector: 'em' })).toBeInTheDocument()

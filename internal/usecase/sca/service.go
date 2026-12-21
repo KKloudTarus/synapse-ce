@@ -38,6 +38,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -146,6 +147,7 @@ type Service struct {
 		RecordProjectAnalysis(context.Context, shared.ID, string, time.Time, *ScanResult) error
 	}
 	sourceArtifacts     ports.ProjectSourceArtifactStore
+	admissionTx         ports.TenantTransactionRunner
 	completionTx        ports.TenantTransactionRunner
 	leasedCompleter     ports.LeasedJobCompleter
 	comparisonSource    ports.ProjectComparisonSource
@@ -214,6 +216,12 @@ func (s *Service) SetProjectAnalysisRecorder(r interface {
 	RecordProjectAnalysis(context.Context, shared.ID, string, time.Time, *ScanResult) error
 }) {
 	s.projectAnalysisRecorder = r
+}
+
+// SetScanAdmissionTransactions binds the running slot and inventory generation
+// even on an API that only dispatches jobs and never writes native snapshots.
+func (s *Service) SetScanAdmissionTransactions(tx ports.TenantTransactionRunner) {
+	s.admissionTx = tx
 }
 
 // SetAtomicCompletion makes a queued scan commit its terminal state, its Project analysis and the queue
@@ -1241,6 +1249,7 @@ type ScanResult struct {
 	// notificationSummary is captured before cache composition. The terminal scan
 	// job must describe this execution, never findings inherited from LatestResult.
 	notificationSummary notification.ScanSummary
+	licenseFactsSHA256  string
 	// Assigned by the durable worker, never decoded from imported results.
 	WebhookContext *projectanalysis.CIContext `json:"-"`
 	// Fork metadata is used for the baseline but cannot trigger forge writes.
@@ -1286,6 +1295,16 @@ type ScanResult struct {
 	// binary/DB is missing), so a silently-degraded source can't masquerade as "0 vulns / clean".
 	SourceWarnings     []string             `json:"source_warnings,omitempty"`
 	UnreadableCoverage []UnreadableCoverage `json:"unreadable_coverage,omitempty"`
+	// IaCUnprocessedInputs names each Helm chart and Kustomize overlay the scan's renderer did not process,
+	// with the reason recorded at scan time. It is stored with the result, so reopening the result after a
+	// helper is installed or removed still shows the original coverage. Capped at
+	// ports.MaxMisconfigUnprocessedInputs; the iac engine outcome counts stay the exact totals.
+	IaCUnprocessedInputs []ports.MisconfigUnprocessedInput `json:"iac_unprocessed_inputs,omitempty"`
+	// ScanID is the sealed evidence link of the run that produced this result. An async scan seals under its
+	// job ID, so a reader can tell whether a cached result belongs to the job it is showing; a failed
+	// best-effort cache write would otherwise leave an older run's result beside a newer job. It is set after
+	// sealing and is not part of the sealed content.
+	ScanID string `json:"scan_id,omitempty"`
 	// RiskUnavailable names each risk feed the scan needed but could not read, with the cause class
 	// ("kev": "http 403"). Absent when every needed feed was read, so a consumer can tell "the catalogue
 	// had no match" (risk_matches.kev == 0) from "the catalogue was never consulted".
@@ -1293,6 +1312,13 @@ type ScanResult struct {
 	// AnalysisCoverage makes semantic-analysis negative-proof coverage explicit. A partial analyzer can
 	// still produce positive witnesses, but an empty result must not be interpreted as clean.
 	AnalysisCoverage []ports.AnalysisCoverage `json:"analysis_coverage,omitempty"`
+	// ResultAccounting says, per bounded engine, how much input was evaluated and how many results were
+	// retained or omitted, so a capped result is never read as the whole answer.
+	ResultAccounting []ResultAccounting `json:"result_accounting,omitempty"`
+	// SASTLanguageCoverage separates file admission from property evaluation per source language. A
+	// language whose files were admitted but that no language-specific security rule evaluated reads as
+	// unsupported, so a zero-finding result there is never mistaken for a completed evaluation.
+	SASTLanguageCoverage []ports.SASTLanguageCoverage `json:"sast_language_coverage,omitempty"`
 	// SuppressedFindings marks findings accepted by the repo's .synapseignore policy. The findings REMAIN in
 	// Findings (reported, persisted, evidence-sealed – never hidden); this is only an accepted-risk
 	// annotation a CI --fail-on gate consults to exempt them. Acceptance suppresses the GATE, not visibility.
@@ -1538,8 +1564,10 @@ const (
 )
 
 type ScanOptions struct {
-	// Admission sets the digest from the stored artifact before dispatch.
+	// The digest verifies the input bytes. The ID distinguishes identical
+	// uploads when publishing a stored license job's cache.
 	ImportedSBOMSHA256 string `json:"imported_sbom_sha256,omitempty"`
+	importedSBOMID     shared.ID
 	// Authenticated SCM metadata persisted through the internal queue.
 	WebhookContext *projectanalysis.CIContext `json:"webhook_context,omitempty"`
 	Mode           string                     `json:"mode"`
@@ -2389,15 +2417,13 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 	target := req.Value
 	kind := kindOrLocal(req.Kind)
 	opts.ImportedSBOMSHA256 = imported.SHA256
+	opts.importedSBOMID = ""
 	if useImported {
 		target, kind = importedJobIdentity(imported)
+		if opts.Mode == ScanModeLicenses {
+			opts.importedSBOMID = imported.ID
+		}
 	}
-	admissionTarget := target
-	admissionCtx, err := s.withInventoryAdmission(ctx, engagementID, admissionTarget, now)
-	if err != nil {
-		return ports.ScanJob{}, err
-	}
-	admission, _ := inventoryAdmissionFrom(admissionCtx)
 	job := ports.ScanJob{
 		SourcePackage:  publicSourcePackage(req.SourcePackage),
 		ID:             s.ids.NewID().String(),
@@ -2414,9 +2440,22 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 		job.Purpose = ports.ScanPurposeProjectSource
 	}
 	job.EngineCoverage = scanrun.ComputeEngineCoverage(job.EngineOutcomes)
-	if s.jobs != nil && !deferredAdmission {
-		if err := s.jobs.CreateRunning(ctx, job); err != nil {
-			return ports.ScanJob{}, fmt.Errorf("create scan job: %w", err)
+	var admission sbom.InventoryAdmission
+	if useImported && !deferredAdmission && s.scans != nil {
+		admission, err = s.admitImportedScan(ctx, job)
+		if err != nil {
+			return ports.ScanJob{}, err
+		}
+	} else {
+		admissionCtx, err := s.withInventoryAdmission(ctx, engagementID, target, now)
+		if err != nil {
+			return ports.ScanJob{}, err
+		}
+		admission, _ = inventoryAdmissionFrom(admissionCtx)
+		if !deferredAdmission {
+			if err := s.jobs.CreateRunning(ctx, job); err != nil {
+				return ports.ScanJob{}, fmt.Errorf("create scan job: %w", err)
+			}
 		}
 	}
 	// defer to the durable queue when configured (an in-process or separate worker
@@ -2428,11 +2467,20 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 			return ports.ScanJob{}, fmt.Errorf("%w: tenant context is required for scan job", shared.ErrValidation)
 		}
 		tenant := tenantID.String()
-		payload, mErr := json.Marshal(scaJobPayload{Actor: actor, TenantID: &tenant, EngagementID: engagementID.String(), Now: now, Req: req, Options: opts, Job: job, InventoryAdmission: admission, DeferredAdmission: deferredAdmission})
+		payload, mErr := json.Marshal(scaJobPayload{
+			Actor: actor, TenantID: &tenant, EngagementID: engagementID.String(), Now: now,
+			Req: req, Options: opts, Job: job, InventoryAdmission: admission,
+			DeferredAdmission: deferredAdmission, ImportedSBOMID: opts.importedSBOMID,
+		})
 		if mErr != nil {
 			return ports.ScanJob{}, fmt.Errorf("marshal scan job: %w", mErr)
 		}
-		if _, err := s.jobQueue.Enqueue(ctx, ScanJobKind, payload); err != nil {
+		if queue, ok := s.jobQueue.(ports.ImportedLicenseQueue); ok && useImported && opts.Mode == ScanModeLicenses {
+			_, err = queue.EnqueueImportedLicense(ctx, job.ID, payload)
+		} else {
+			_, err = s.jobQueue.Enqueue(ctx, ScanJobKind, payload)
+		}
+		if err != nil {
 			fin := s.clock.Now()
 			job.Status, job.Stage, job.Error, job.FinishedAt = ports.ScanFailed, "enqueue", truncateErr(err), &fin
 			_ = s.jobs.Save(context.WithoutCancel(ctx), job)
@@ -2467,7 +2515,9 @@ func (s *Service) startScanWithOptions(ctx context.Context, actor string, engage
 				defer release()
 			}
 		}
-		_ = s.runScanJob(background, actor, engagementID, now, req, opts, job)
+		if err := s.runScanJob(background, actor, engagementID, now, req, opts, job); err != nil {
+			s.logger().Error("inline scan stopped before completion", "job_id", job.ID)
+		}
 	}()
 	return job, nil
 }
@@ -2477,6 +2527,7 @@ const ScanJobKind = "sca"
 
 // scaJobPayload is the durable-queue payload for one SCA scan run.
 type scaJobPayload struct {
+	ImportedSBOMID     shared.ID               `json:"imported_sbom_id,omitempty"`
 	DeferredAdmission  bool                    `json:"deferred_admission,omitempty"`
 	Actor              string                  `json:"actor"`
 	TenantID           *string                 `json:"tenant_id"`
@@ -2547,15 +2598,17 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 		return fmt.Errorf("%w: scan job tenant context is missing or mismatched", shared.ErrValidation)
 	}
 	// single-active-execution lease at the JOB boundary (re-audit fix) – a lock ERROR
-	// returns an error so the queue REDELIVERS (never silently completes a never-run scan);
-	// a held lease means another delivery is running it → complete this one (nil).
+	// returns an error so the queue REDELIVERS (never silently completes a never-run scan).
+	// A held lease completes this delivery only once the scan job is terminal; until then
+	// the delivery is released without consuming an attempt, so an unfinished scan is
+	// redelivered when the lease frees instead of being acknowledged unfinished.
 	if s.runLock != nil {
 		release, ok, lerr := s.runLock.TryLock(ctx, p.Job.ID)
 		if lerr != nil {
 			return fmt.Errorf("run lock unavailable for scan %s (will retry): %w", p.Job.ID, lerr)
 		}
 		if !ok {
-			return nil
+			return s.contendedScanDelivery(ctx, p.Job.ID)
 		}
 		defer release()
 	}
@@ -2563,6 +2616,7 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 	if err != nil {
 		return err
 	}
+	opts.importedSBOMID = p.ImportedSBOMID
 	if p.InventoryAdmission.Generation > 0 {
 		if err := p.InventoryAdmission.Validate(); err != nil {
 			return err
@@ -2583,7 +2637,60 @@ func (s *Service) RunScanJob(ctx context.Context, payload []byte) error {
 			return fmt.Errorf("authorize queued scan execution: %w", err)
 		}
 	}
-	return s.runScanJob(ctx, p.Actor, shared.ID(p.EngagementID), p.Now, p.Req, opts, p.Job)
+	err = s.runScanJob(ctx, p.Actor, shared.ID(p.EngagementID), p.Now, p.Req, opts, p.Job)
+	// A delayed first claim can retry a temporary read. Subsequent reads share the admission deadline.
+	var read temporaryLicenseRead
+	if errors.As(err, &read) {
+		if claim, ok := ports.QueueClaimFrom(ctx); ok && claim.Fence > 1 && !s.clock.Now().Before(s.licenseRecoveryDeadline(p.Job.StartedAt)) {
+			return fmt.Errorf("scan %s read recovery window expired: %w", p.Job.ID, read.error)
+		}
+	}
+	return err
+}
+
+// A healthy worker renews the lease without setting a handler deadline.
+// Limit each status check to the same short read budget as stale-job recovery.
+func (s *Service) jobReadTimeout() time.Duration {
+	return min(completionTimeout(s.projectAnalysisCompletionTimeout), time.Second)
+}
+
+func (s *Service) readDeliveryJob(ctx context.Context, jobID string) (ports.ScanJob, error) {
+	readCtx, cancel := context.WithTimeout(ctx, s.jobReadTimeout())
+	defer cancel()
+	return s.jobs.GetJob(readCtx, jobID)
+}
+
+// contendedScanDelivery decides a delivery whose run lease is held elsewhere. It
+// acknowledges the delivery (nil) only when the stored scan job is already terminal.
+// A running, missing or unreadable job keeps the delivery retryable: ErrRetryable
+// releases the claim without consuming an attempt. A failed read wraps both its cause
+// and ErrRetryable, so a temporary storage error cannot spend the last attempt and
+// dead-letter a scan whose live owner still holds the lease.
+func (s *Service) contendedScanDelivery(ctx context.Context, jobID string) error {
+	if s.jobs == nil {
+		return fmt.Errorf("scan %s is held by another delivery and its status cannot be read: %w", jobID, ports.ErrRetryable)
+	}
+	job, err := s.readDeliveryJob(ctx, jobID)
+	switch {
+	case errors.Is(err, shared.ErrNotFound):
+		return fmt.Errorf("scan %s is held by another delivery and has no stored status: %w", jobID, ports.ErrRetryable)
+	case err != nil:
+		return fmt.Errorf("load contended scan job %s: %w: %w", jobID, err, ports.ErrRetryable)
+	case job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed:
+		return nil
+	default:
+		return fmt.Errorf("scan %s is held by another delivery and is not finished: %w", jobID, ports.ErrRetryable)
+	}
+}
+
+func importedLicenseDelivery(job ports.ScanJob, opts ScanOptions) bool {
+	return (job.Kind == importedSBOMKind || opts.ImportedSBOMSHA256 != "") &&
+		strings.EqualFold(strings.TrimSpace(opts.Mode), ScanModeLicenses)
+}
+
+func matchesImportedLicenseJob(stored, admitted ports.ScanJob, engagementID string) bool {
+	return stored.ID == admitted.ID && stored.EngagementID == engagementID && admitted.EngagementID == engagementID &&
+		stored.Kind == importedSBOMKind && admitted.Kind == stored.Kind && stored.Target == admitted.Target
 }
 
 // FailStrandedScanJob marks the scan job behind a DEAD-LETTERED sca job failed if it has not
@@ -2619,7 +2726,7 @@ func (s *Service) FailStrandedScanJob(ctx context.Context, payload []byte, cause
 	// Load the SPECIFIC dead-lettered job by its id (parity with recon's load-by-runID), so a
 	// newer scan for the same engagement cannot mislead the terminal-guard. A deferred scan
 	// may not have acquired a running slot yet; it still needs a visible failure record.
-	job, err := s.jobs.GetJob(ctx, p.Job.ID)
+	job, err := s.readDeliveryJob(ctx, p.Job.ID)
 	if err != nil {
 		if errors.Is(err, shared.ErrNotFound) && p.DeferredAdmission {
 			job = p.Job
@@ -2632,15 +2739,30 @@ func (s *Service) FailStrandedScanJob(ctx context.Context, payload []byte, cause
 	if p.DeferredAdmission && (job.EngagementID != p.EngagementID || job.Target != p.Job.Target || job.Kind != p.Job.Kind) {
 		return fmt.Errorf("%w: queued scan identity changed", shared.ErrValidation)
 	}
+	// Older dead letters may omit the options. Bind those imports to the
+	// stored job even when the delivery no longer identifies its scan mode.
+	legacyImport := strings.TrimSpace(p.Options.Mode) == "" && (p.Job.Kind == importedSBOMKind || job.Kind == importedSBOMKind)
+	if (legacyImport || importedLicenseDelivery(p.Job, p.Options)) && !matchesImportedLicenseJob(job, p.Job, p.EngagementID) {
+		return fmt.Errorf("%w: imported license job identity changed", shared.ErrValidation)
+	}
 	if job.Status == ports.ScanSucceeded || job.Status == ports.ScanFailed {
 		return nil // already terminal
 	}
 	if cause == nil {
 		cause = errors.New("scan job dead-lettered after exhausting retries")
 	}
+	reason := truncateErr(cause)
+	if s.strandedScanReason(ctx, tenantID, job) == strandedScanReasonSealedRun {
+		// Retries ran out after the native run was sealed. Keep the documented
+		// recovery action rather than the last delivery's error.
+		reason = strandedScanReasonSealedRun
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	fin := s.clock.Now()
 	job.FinishedAt, job.Progress = &fin, 100
-	job.Status, job.Stage, job.Error = ports.ScanFailed, "dead-letter", truncateErr(cause)
+	job.Status, job.Stage, job.Error = ports.ScanFailed, "dead-letter", reason
 	if err := s.jobs.Save(ctx, job); err != nil {
 		return err
 	}
@@ -2666,6 +2788,12 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 	if err != nil {
 		return 0, fmt.Errorf("list stale scans: %w", err)
 	}
+	// The sweep owner may have snapshots disabled while another worker
+	// seals native runs. Read those runs without enabling local native writes.
+	var reader ports.AssessmentSnapshotRunReader = s.runProvenance
+	if reader == nil {
+		reader, _ = s.runs.(ports.AssessmentSnapshotRunReader)
+	}
 	n := 0
 	var failures []error
 	for _, staleJob := range stale {
@@ -2685,9 +2813,20 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 		}
 		reclaimed, candidateErr := func() (bool, error) {
 			defer release()
-			if fresh, gerr := s.jobs.GetJob(ctx, job.ID); gerr == nil && (fresh.Status == ports.ScanSucceeded || fresh.Status == ports.ScanFailed) {
+			// The enumerated copy may be stale: a completion can commit between the
+			// list and the lock. Finalize only from a record read under the lock, and
+			// leave a candidate that cannot be read for the next pass.
+			// A page of 100 serial checks must fit within the five-minute sweep interval.
+			readCtx, cancel := context.WithTimeout(ctx, s.jobReadTimeout())
+			defer cancel()
+			fresh, gerr := s.jobs.GetJob(readCtx, job.ID)
+			if gerr != nil {
+				return false, fmt.Errorf("read stranded scan job %s: %w", job.ID, gerr)
+			}
+			if fresh.Status != ports.ScanRunning {
 				return false, nil
 			}
+			job = fresh
 			if staleJob.TenantID.IsZero() {
 				return false, fmt.Errorf("%w: stranded scan owner tenant is missing", shared.ErrValidation)
 			}
@@ -2699,7 +2838,8 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 			}
 			// Maintenance also recovers hidden project analysis contexts. GetByID
 			// preserves tenant RLS without the public engagement visibility filter.
-			owner, err := s.engagements.GetByID(jobCtx, shared.ID(job.EngagementID))
+			readCtx = shared.WithTenant(readCtx, staleJob.TenantID)
+			owner, err := s.engagements.GetByID(readCtx, shared.ID(job.EngagementID))
 			if err != nil {
 				return false, fmt.Errorf("verify stranded scan owner: %w", err)
 			}
@@ -2707,8 +2847,43 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 				return false, fmt.Errorf("%w: stranded scan engagement tenant mismatch", shared.ErrNotFound)
 			}
 			fin := s.clock.Now()
+			runCtx := readCtx
+			var header ports.NativeScanRunSealReader
+			licenseCandidate := importedLicenseCandidate(job)
+			if licenseCandidate && !fin.Before(s.licenseRecoveryDeadline(job.StartedAt).Add(s.projectAnalysisCompletionTimeout)) {
+				header, _ = reader.(ports.NativeScanRunSealReader)
+				if header != nil {
+					// A slow lane read must leave time to check the original seal.
+					deadline, _ := readCtx.Deadline()
+					var cancelRun context.CancelFunc
+					runCtx, cancelRun = context.WithTimeout(readCtx, time.Until(deadline)*3/4)
+					defer cancelRun()
+				}
+			}
+			reason, sealedAt, readErr := readStrandedScanReason(runCtx, reader, staleJob.TenantID, job)
+			if readErr != nil && licenseCandidate && readCtx.Err() == nil && errors.Is(importedLicenseReadError(readErr), ports.ErrRetryable) {
+				if err := s.checkLicenseSweep(readCtx, header, job, fin, readErr); err != nil {
+					return false, fmt.Errorf("read scan run for stranded job %s: %w", job.ID, err)
+				}
+			}
+			if err := readCtx.Err(); err != nil {
+				return false, fmt.Errorf("read scan run for stranded job %s: %w", job.ID, err)
+			}
+			if licenseCandidate && sealedAt == nil && (s.runProvenance == nil || errors.Is(readErr, shared.ErrNotFound)) {
+				active, err := s.unsealedLicenseDeliveryActive(readCtx, job, fin)
+				if err != nil {
+					return false, fmt.Errorf("check delivery for stranded job %s: %w", job.ID, err)
+				}
+				if active {
+					return false, nil
+				}
+			}
+			// The first claim can arrive late. Redelivery reuses the original seal.
+			if sealedAt != nil && fin.Before(s.licenseSweepDeadline(job.StartedAt, *sealedAt)) {
+				return false, nil
+			}
 			job.FinishedAt, job.Progress = &fin, 100
-			job.Status, job.Stage, job.Error = ports.ScanFailed, "swept", "scan stranded running past staleFor with no live owner – reclaimed by sweeper"
+			job.Status, job.Stage, job.Error = ports.ScanFailed, "swept", reason
 			if err := s.jobs.Save(jobCtx, job); err != nil {
 				return false, fmt.Errorf("save swept scan job %s: %w", job.ID, err)
 			}
@@ -2724,6 +2899,115 @@ func (s *Service) SweepStaleScans(ctx context.Context, staleFor time.Duration) (
 		}
 	}
 	return n, errors.Join(failures...)
+}
+
+const (
+	strandedScanReasonDefault = "scan stranded running past staleFor with no live owner – reclaimed by sweeper"
+	// An imported license job whose deliveries kept failing after its native run was
+	// sealed. The run stays as recorded evidence; a new scan republishes the results.
+	strandedScanReasonSealedRun = "imported license publication was interrupted after its native run was sealed and did not resume; start a new license scan"
+)
+
+// A temporary read can release the run lock before the first native seal.
+// The last refund needs time to become claimable but cannot extend the admission window.
+func (s *Service) unsealedLicenseDeliveryActive(ctx context.Context, job ports.ScanJob, now time.Time) (bool, error) {
+	until := s.licenseRecoveryDeadline(job.StartedAt).Add(ports.RunLockReleaseTimeout + ports.DefaultJobBackoff + ports.DefaultJobPoll)
+	if !now.Before(until) {
+		return false, nil
+	}
+	// The standalone worker only receives the completer. A dispatch-only API only enqueues.
+	reader, ok := s.leasedCompleter.(ports.JobStatusReader)
+	if !ok {
+		reader, ok = s.jobQueue.(ports.JobStatusReader)
+	}
+	if !ok {
+		return false, nil
+	}
+	status, err := reader.JobStatus(ctx, ports.ImportedLicenseQueueID(job.ID))
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if errors.Is(err, shared.ErrNotFound) {
+		return false, nil
+	}
+	return status.Active, err
+}
+
+func (s *Service) checkLicenseSweep(ctx context.Context, reader ports.NativeScanRunSealReader, job ports.ScanJob, now time.Time, readErr error) error {
+	if reader == nil {
+		return readErr
+	}
+	seal, err := reader.NativeScanRunSealedAt(ctx, shared.ID(job.EngagementID), job.ID)
+	if errors.Is(err, shared.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return errors.Join(readErr, err)
+	}
+	if seal.IsZero() || now.Before(s.licenseSweepDeadline(job.StartedAt, seal)) {
+		return readErr
+	}
+	return nil
+}
+
+// Only an imported license-only run has the documented recovery action.
+func (s *Service) strandedScanReason(ctx context.Context, tenantID shared.ID, job ports.ScanJob) string {
+	if !importedLicenseCandidate(job) || s.runProvenance == nil {
+		return strandedScanReasonDefault
+	}
+	// Guidance is optional. Reserve time to save the original delivery failure.
+	budget := s.jobReadTimeout()
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)*3/4)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	reason, _, _ := readStrandedScanReason(readCtx, s.runProvenance, tenantID, job)
+	return reason
+}
+
+// Older jobs may have no outcome plan. A required SCA engine rules out a license-only import.
+func importedLicenseCandidate(job ports.ScanJob) bool {
+	return job.Kind == importedSBOMKind && !slices.ContainsFunc(job.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+		return o.Engine == "sca" && o.Required
+	})
+}
+
+func readStrandedScanReason(ctx context.Context, reader ports.AssessmentSnapshotRunReader, tenantID shared.ID, job ports.ScanJob) (string, *time.Time, error) {
+	if !importedLicenseCandidate(job) || reader == nil {
+		return strandedScanReasonDefault, nil, nil
+	}
+	run, err := reader.GetScanRun(ctx, tenantID, job.ID)
+	if err != nil {
+		return strandedScanReasonDefault, nil, err
+	}
+	if run.TenantID != tenantID || run.ID != job.ID || run.EngagementID.String() != job.EngagementID ||
+		run.Provenance != scanrun.ProvenanceNative || !run.IsSealed() {
+		return strandedScanReasonDefault, nil, nil
+	}
+	license := false
+	for _, lane := range run.Lanes {
+		if lane.LaneKey != lane.Producer || lane.SealedAt == nil || lane.SealedAt.IsZero() {
+			return strandedScanReasonDefault, nil, nil
+		}
+		switch lane.Producer {
+		case "license":
+			license = true
+		case "sca":
+			// License-only imports also record inventory in the sca lane.
+			if len(lane.EngineOutcomes) == 0 || slices.ContainsFunc(lane.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
+				return o.Engine != "inventory" && o.Engine != "dependency_resolution"
+			}) {
+				return strandedScanReasonDefault, nil, nil
+			}
+		default:
+			return strandedScanReasonDefault, nil, nil
+		}
+	}
+	if license {
+		return strandedScanReasonSealedRun, run.SealedAt, nil
+	}
+	return strandedScanReasonDefault, nil, nil
 }
 
 // LatestJob returns the engagement's most recent scan job (for the status poll).
@@ -2881,6 +3165,57 @@ func inventoryAdmissionFrom(ctx context.Context) (sbom.InventoryAdmission, bool)
 	return admission, ok && admission.Generation > 0
 }
 
+// A rejected import must never advance the current job's inventory generation.
+// Reserve the running slot first, then admit inventory in the same tenant transaction.
+func (s *Service) admitImportedScan(ctx context.Context, job ports.ScanJob) (sbom.InventoryAdmission, error) {
+	tenantID, ok := shared.TenantFrom(ctx)
+	if !ok {
+		return sbom.InventoryAdmission{}, fmt.Errorf("%w: tenant context is required for scan job", shared.ErrValidation)
+	}
+	var admission sbom.InventoryAdmission
+	reserved := false
+	admit := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.jobs.CreateRunning(ctx, job); err != nil {
+			return fmt.Errorf("create scan job: %w", err)
+		}
+		reserved = true
+		admissionCtx, err := s.withInventoryAdmission(ctx, shared.ID(job.EngagementID), job.Target, job.StartedAt)
+		if err != nil {
+			return err
+		}
+		admission, _ = inventoryAdmissionFrom(admissionCtx)
+		return ctx.Err()
+	}
+	tx := s.admissionTx
+	if tx == nil {
+		tx = s.scanRunTransactions
+	}
+	if tx == nil {
+		tx = s.completionTx
+	}
+	if tx != nil {
+		err := tx.Run(ctx, tenantID, admit)
+		return admission, err
+	}
+	// Standalone stores cannot roll back the slot. Close only the record
+	// created by this request, even when its caller has already gone away.
+	err := admit(ctx)
+	if err != nil && reserved {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.projectAnalysisCompletionTimeout)
+		defer cancel()
+		finished := s.clock.Now()
+		job.Status, job.Stage, job.Error, job.FinishedAt = ports.ScanFailed, "admission", truncateErr(err), &finished
+		if saveErr := s.jobs.Save(cleanup, job); saveErr != nil {
+			return admission, errors.Join(err, fmt.Errorf("close rejected import: %w", saveErr))
+		}
+		s.observeOutcome("failed")
+	}
+	return admission, err
+}
+
 func (s *Service) withInventoryAdmission(ctx context.Context, engagementID shared.ID, target string, admittedAt time.Time) (context.Context, error) {
 	if s.scans == nil {
 		return ctx, nil
@@ -2910,22 +3245,59 @@ func retryableScanInterruption(ctx context.Context, err error) error {
 }
 
 func (s *Service) runScanJob(ctx context.Context, actor string, engagementID shared.ID, now time.Time, req ports.AcquireRequest, opts ScanOptions, job ports.ScanJob) error {
-	// Idempotency (audit): the durable queue is at-least-once, so a redelivery can
-	// re-invoke a scan a prior delivery already finished. Re-running is read-only (findings
-	// dedup by advisory+component+version) but would seal a DUPLICATE "scan" evidence link
-	// and write a phantom ScanRun row. If this engagement's latest job is THIS job and is
-	// already terminal, skip – the worker then Completes the job. (A newer scan started
-	// between deliveries masks this guard; the only cost there is the duplicate seal.)
-	if s.jobs != nil {
+	// The run lease protects this job, even when a later CI import is now the
+	// engagement's latest job. A terminal delivery must never reopen it.
+	claim, claimed := ports.QueueClaimFrom(ctx)
+	var jobReadErr error
+	importedLicense := importedLicenseDelivery(job, opts)
+	if s.jobs != nil && importedLicense {
+		stored, err := s.readDeliveryJob(ctx, job.ID)
+		if err != nil && !claimed {
+			// Inline jobs have no queue to redeliver them. Recheck only the status
+			// under the lease before recording the original failure.
+			jobReadErr = fmt.Errorf("read imported license job %s: %w", job.ID, err)
+			for _, delay := range [...]time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond} {
+				if err == nil || !errors.Is(importedLicenseReadError(err), ports.ErrRetryable) {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(delay):
+				}
+				stored, err = s.readDeliveryJob(ctx, job.ID)
+			}
+		}
+		if err != nil {
+			if claimed {
+				err = importedLicenseReadError(err)
+			}
+			return fmt.Errorf("read imported license job %s: %w", job.ID, err)
+		}
+		if !matchesImportedLicenseJob(stored, job, engagementID.String()) {
+			return fmt.Errorf("%w: imported license job identity changed", shared.ErrValidation)
+		}
+		if stored.Status == ports.ScanSucceeded || stored.Status == ports.ScanFailed {
+			return nil
+		}
+		if stored.Status != ports.ScanRunning {
+			return fmt.Errorf("%w: invalid stored imported license job status", shared.ErrValidation)
+		}
+	} else if s.jobs != nil {
 		if latest, err := s.jobs.LatestForEngagement(ctx, engagementID); err == nil &&
 			latest.ID == job.ID && (latest.Status == ports.ScanSucceeded || latest.Status == ports.ScanFailed) {
 			return nil
 		}
 	}
-	if _, claimed := ports.QueueClaimFrom(ctx); claimed && s.jobs != nil && (s.completionTx == nil || s.leasedCompleter == nil) {
-		// Refuse before running the pipeline: completing a claimed scan through separate writes would
-		// leave its publication unfenced (#1559 section 2).
-		return errAtomicCompletionUnavailable
+	if claimed && s.jobs != nil {
+		if s.completionTx == nil || s.leasedCompleter == nil {
+			return errAtomicCompletionUnavailable
+		}
+		if importedLicense {
+			if err := s.verifyLicenseClaim(ctx); err != nil {
+				return err
+			}
+		}
 	}
 	if opts.ProjectAnalysis {
 		opts.ProjectAnalysisID = job.ID
@@ -2963,7 +3335,9 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		result *ScanResult
 		err    error
 	)
-	if opts.ProjectAnalysis && s.projectAnalysisRecorder == nil {
+	if jobReadErr != nil {
+		err = jobReadErr
+	} else if opts.ProjectAnalysis && s.projectAnalysisRecorder == nil {
 		// A Project analysis is published by the recorder; success without it would report a scan the
 		// Project never sees (#1559). Fail before running the pipeline rather than skip the publication.
 		err = errProjectAnalysisPublicationUnavailable
@@ -2974,6 +3348,9 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		switch {
 		case loadErr != nil:
 			err = loadErr
+			if claimed && importedLicense {
+				err = importedLicenseReadError(loadErr)
+			}
 		case !ok || opts.ImportedSBOMSHA256 == "" || imported.SHA256 != opts.ImportedSBOMSHA256 || job.Target != target || job.Kind != kind:
 			err = fmt.Errorf("%w: admitted SBOM is no longer available for this scan", shared.ErrConflict)
 		default:
@@ -2981,6 +3358,9 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 		}
 	} else {
 		result, err = s.runPipeline(executionCtx, actor, engagementID, now, req, opts, report, shared.ID(job.ID))
+	}
+	if claimed && importedLicense && (errors.Is(err, ports.ErrStaleLease) || errors.Is(err, ports.ErrRetryable)) {
+		return err
 	}
 	if retryErr := retryableScanInterruption(ctx, err); retryErr != nil {
 		// The worker lost this delivery (lease loss or process shutdown) before the
@@ -2992,7 +3372,7 @@ func (s *Service) runScanJob(ctx context.Context, actor string, engagementID sha
 	}
 
 	fin := s.clock.Now()
-	if claim, ok := ports.QueueClaimFrom(ctx); ok && s.jobs != nil {
+	if claimed && s.jobs != nil {
 		done, completeErr := s.completeAtomically(ctx, engagementID, job, fin, result, err, opts, claim)
 		if done {
 			s.observeSyncTerminal(execStarted, err)
@@ -3063,7 +3443,7 @@ func (s *Service) finishScanJob(job *ports.ScanJob, fin time.Time, result *ScanR
 // risk -> licenses -> findings -> persist). report() advances the progress bar.
 func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, engagementID shared.ID, now time.Time, record importedsbom.Record, doc *sbom.SBOM, opts ScanOptions, report func(stage string, pct int, events []ports.ScanDebugEvent), job *ports.ScanJob) (*ScanResult, error) {
 	evidenceID := shared.ID(job.ID)
-	ownershipSource, err := s.captureImportedOwnershipSource(ctx, actor, engagementID, record.TargetRef)
+	ownershipSource, err := s.captureImportedOwnershipSource(ctx, actor, engagementID, record.TargetRef, opts.Mode, job)
 	if err != nil {
 		return nil, err
 	}
@@ -3291,13 +3671,45 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	}
 	defer cancelPublication()
 	ctx = publicationCtx
+	if opts.Mode == ScanModeLicenses && !evidenceID.IsZero() {
+		// Without the admitted generation, SaveScan would create a fresh snapshot on every delivery.
+		if s.scans != nil && admission.Generation <= 0 {
+			return result, fmt.Errorf("%w: run %s: the delivery has no admitted inventory generation: %w", shared.ErrConflict, evidenceID, errSealedRunResumeRefused)
+		}
+		// The imported bytes and denied keys alone cannot prove enriched inventory or policy decisions.
+		facts, err := json.Marshal(struct {
+			SBOMSHA256        string
+			Scope             string
+			Generation        int64
+			Components        []sbom.Component
+			Licenses          []ports.LicenseFinding
+			ComponentLicenses []ComponentLicenseAudit
+		}{record.SHA256, admission.Scope, admission.Generation, doc.Components, lics, componentLicenses})
+		if err != nil {
+			return result, fmt.Errorf("marshal imported license facts: %w", err)
+		}
+		result.licenseFactsSHA256 = fmt.Sprintf("%x", sha256.Sum256(facts))
+	}
 	assessmentResult := s.copyAssessmentScanResult(result)
 	// Notifications compare admitted jobs. The native run below still identifies the uploaded artifact.
 	result.notificationSummary = notification.NewScanSummary(notificationTargetKey(job.Target, job.Kind), job.Kind, result.EngineCoverage.Complete(), assessmentResult.Findings)
-	if s.results != nil {
-		if previousData, loadErr := s.results.LatestResult(ctx, engagementID); loadErr == nil {
+	// Inline and queued jobs have an ID before publication. Older payloads
+	// lack the admitted artifact ID. They can recover verified evidence, but
+	// cannot prove that the current cache belongs to their upload.
+	claim, claimed := ports.QueueClaimFrom(ctx)
+	storedLicense := opts.Mode == ScanModeLicenses && (claimed || !evidenceID.IsZero())
+	cacheEligible := !storedLicense || (!opts.importedSBOMID.IsZero() && opts.importedSBOMID == record.ID)
+	var previousData []byte
+	var loadErr error
+	if s.results != nil && cacheEligible {
+		previousData, loadErr = s.results.LatestResult(ctx, engagementID)
+		if loadErr == nil {
 			var previous ScanResult
-			if json.Unmarshal(previousData, &previous) == nil {
+			// A source result hashes normalized components. Only the imported file
+			// digest can establish that cached facts belong to this document.
+			if json.Unmarshal(previousData, &previous) == nil && (opts.Mode != ScanModeLicenses ||
+				(record.SHA256 != "" && previous.Manifest.SBOMSHA256 == record.SHA256 &&
+					(previous.SBOM == nil || previous.SBOM.ID.IsZero() || previous.SBOM.ID == record.ID))) {
 				mergeCachedScanResult(result, previous, opts)
 			}
 		}
@@ -3309,13 +3721,39 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	quarantineUnkeyedEntropySecrets(result)
 	s.attachCompliance(result)
 	result.ReproDigest = ReproDigest(result)
+	// A claim can be lost during cache composition, before the first evidence link.
+	if opts.Mode == ScanModeLicenses {
+		if err := s.verifyLicenseClaim(ctx); err != nil {
+			return result, err
+		}
+	}
 	evidenceRef, err := s.sealEvidenceFailClosedWithID(ctx, actor, engagementID, now, result, evidenceID)
 	if err != nil {
 		return result, err
 	}
-	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}, assessmentResult, record.SHA256)
+	result.ScanID = evidenceRef.String()
+	runRequest := ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}
+	// An imported license redelivery can find the run this job already sealed.
+	// Reuse it only when it verifies against this delivery, then republish the
+	// idempotent steps below.
+	resumed, err := s.resumeSealedAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256)
 	if err != nil {
 		return result, err
+	}
+	// A worker can lose its first claim before sealing. Retry refunds the attempt
+	// but the next claim still advances the fence.
+	if resumed || (claimed && opts.Mode == ScanModeLicenses && claim.Fence > 1) {
+		// A lease can expire while reconstructing the result. Recheck before
+		// replaying any publication, and keep the final transaction fenced.
+		if err := s.verifyLicenseClaim(ctx); err != nil {
+			return result, err
+		}
+	}
+	assessmentRunID := evidenceID
+	if !resumed {
+		if assessmentRunID, err = s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, runRequest, assessmentResult, record.SHA256); err != nil {
+			return result, err
+		}
 	}
 	ctx = s.ownershipFindingContext(ctx, ownershipSource, "", result)
 	var inventoryPublication sbom.InventoryPublication
@@ -3344,26 +3782,101 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		if err := s.attributeFindings(ctx, engagementID, strings.TrimSpace(doc.TargetRef), result); err != nil {
 			s.logger().Warn("attribute SCA findings failed (best-effort)", "err", err)
 		}
-		// See runPipeline: re-apply persisted imported VEX after the rescan reset findings to open (#1064).
-		s.reapplyPersistedVEX(ctx, engagementID)
+		// Replaying a sealed license run must preserve decisions edited since the first delivery.
+		if !resumed {
+			s.reapplyPersistedVEX(ctx, engagementID)
+		}
 	}
 	if s.aiReviews != nil {
 		if err := s.aiReviews.RecordScan(ctx, engagementID, evidenceRef, result.Findings, result.AITriage); err != nil {
 			return result, fmt.Errorf("record AI-triage reviews: %w", err)
 		}
 	}
-	if s.results != nil {
-		if data, mErr := json.Marshal(result); mErr == nil {
-			_ = s.results.SaveResult(ctx, engagementID, data)
-		}
+	var admitted *importedsbom.Metadata
+	if storedLicense {
+		meta := record.Metadata()
+		admitted = &meta
+	}
+	if cacheEligible && (admitted == nil || !inventoryPublication.Superseded) {
+		s.publishScanResult(ctx, engagementID, job.ID, admitted, result, previousData, loadErr)
 	}
 	if err := s.ownershipSourceReady(ctx, ownershipSource); err != nil {
 		return result, err
 	}
 	if err := s.notifyAssessmentScanRun(ctx, engagementID, assessmentRunID); err != nil {
+		if job.Kind == importedSBOMKind && opts.Mode == ScanModeLicenses {
+			if claimed && errors.Is(err, ports.ErrAssessmentLifecycleRead) {
+				err = importedLicenseReadError(err)
+			}
+			return result, fmt.Errorf("%s: %w", strandedScanReasonSealedRun, err)
+		}
 		return result, err
 	}
 	return result, nil
+}
+
+// noteIaCUnprocessed records one misconfig pass's unprocessed rendered inputs under scope, keeping the
+// combined list within ports.MaxMisconfigUnprocessedInputs. The engine outcome counts stay exact.
+func (r *ScanResult) noteIaCUnprocessed(scope string, inputs []ports.MisconfigUnprocessedInput) {
+	for _, in := range inputs {
+		if len(r.IaCUnprocessedInputs) >= ports.MaxMisconfigUnprocessedInputs {
+			return
+		}
+		in.Scope = scope
+		r.IaCUnprocessedInputs = append(r.IaCUnprocessedInputs, in)
+	}
+}
+
+func (s *Service) verifyLicenseClaim(ctx context.Context) error {
+	claim, ok := ports.QueueClaimFrom(ctx)
+	if !ok || s.jobs == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, s.jobReadTimeout())
+	defer cancel()
+	if err := s.leasedCompleter.VerifyClaim(readCtx, claim.ID, claim.Fence); err != nil {
+		if errors.Is(err, ports.ErrStaleLease) {
+			return err
+		}
+		return fmt.Errorf("verify imported license claim: %w", temporaryLicenseRead{err})
+	}
+	return nil
+}
+
+func (s *Service) publishScanResult(ctx context.Context, engagementID shared.ID, jobID string, admitted *importedsbom.Metadata, result *ScanResult, expected []byte, readErr error) {
+	if s.results == nil {
+		return
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	if admitted == nil {
+		_ = s.results.SaveResult(ctx, engagementID, data)
+		return
+	}
+	conditional, ok := s.results.(ports.ConditionalScanResultStore)
+	if !ok {
+		return
+	}
+	if readErr != nil && !errors.Is(readErr, shared.ErrNotFound) {
+		return
+	}
+	if admitted.EngagementID != engagementID || !s.isLatestScanJob(ctx, engagementID, jobID) {
+		return
+	}
+	if _, err := conditional.SaveResultIfUnchanged(ctx, *admitted, expected, readErr == nil, data); err != nil {
+		s.logger().Warn("conditional scan result was not published (best-effort cache)", "job_id", jobID, "err", err)
+	}
+}
+
+// isLatestScanJob reports whether jobID is still the assessment's newest scan job.
+func (s *Service) isLatestScanJob(ctx context.Context, engagementID shared.ID, jobID string) bool {
+	if s.jobs == nil {
+		return false
+	}
+	latest, err := s.jobs.LatestForEngagement(ctx, engagementID)
+	return err == nil && latest.ID == jobID
 }
 
 // assessFindingSLAs is an opt-in enrichment after finding persistence (the PostgreSQL SLA schema has
@@ -4495,13 +5008,29 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.partialEngine("sast", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{
 						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
 						scanrun.MeasureFilesUnscanned: int64(report.UnscannedFiles), scanrun.MeasureSourceBudgetBytes: report.SourceBudget,
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
 					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, false))
 				default:
-					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles)})
+					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{
+						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
+					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, true))
 				}
 				sastRaws = report.Findings
+				result.SASTLanguageCoverage = report.Languages
+				result.SourceWarnings = append(result.SourceWarnings, sastLanguageWarnings(report.Languages)...)
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
+				}
+				// The summary follows the accounting verdict, not Truncated alone: an unreadable path or an
+				// unscanned file makes the row incomplete too, and the JSON row and the human line must agree.
+				// The unreadable and unscanned warnings below still name the paths and the budget separately.
+				// A complete row that reached the limit gets no warning: any source warning marks the run
+				// partial, and that row is complete. The CLI prints its line as a note instead.
+				if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" && !result.ResultAccounting[n-1].Complete {
+					result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
 				}
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
@@ -4674,6 +5203,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				var misReport ports.MisconfigScanReport
 				misReport, merr = reporter.ScanConfigsReport(ctx, ws.Dir)
 				misRaws = misReport.Findings
+				result.noteIaCUnprocessed("", misReport.UnprocessedInputs)
 				if misReport.Unreadable.Total > 0 {
 					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
 					result.noteUnreadable("iac", misReport.Unreadable)
@@ -4696,7 +5226,13 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				// manifests behind it were still scanned, so coverage is partial rather than failed, and the
 				// difference between "nothing wrong" and "nothing applied" reaches the caller.
 				if misReport.UnassessedInputs > 0 {
-					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)})
+					// Keep the chart count from the branch above: updateEngine replaces counts, and a scan that
+					// left both charts and overlays unrendered must report both, as its named inputs do.
+					counts := map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)}
+					if misReport.UnrenderedCharts > 0 {
+						counts[scanrun.MeasureUnrenderedCharts] = int64(misReport.UnrenderedCharts)
+					}
+					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, counts)
 					warning := fmt.Sprintf("%d infrastructure-as-code input(s) were NOT evaluated by the capability that owns them",
 						misReport.UnassessedInputs)
 					if len(misReport.UnassessedReasons) > 0 {
@@ -4755,6 +5291,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						rootfsReport.Findings, rerr = s.misconfig.ScanConfigs(ctx, ws.RootFS)
 					}
 					counts := map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(rootfsReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(rootfsReport.UnrenderedCharts)}
+					result.noteIaCUnprocessed(ports.MisconfigScopeImageFilesystem, rootfsReport.UnprocessedInputs)
 					if rootfsReport.UnassessedInputs > 0 {
 						counts[scanrun.MeasureFilesUnscanned] = int64(rootfsReport.UnassessedInputs)
 						warning := fmt.Sprintf("%d image-filesystem infrastructure-as-code input(s) were NOT evaluated by the capability that owns them", rootfsReport.UnassessedInputs)
@@ -5171,6 +5708,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if err != nil {
 		return nil, err
 	}
+	result.ScanID = evidenceRef.String()
 	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {
 		return nil, err
@@ -5386,6 +5924,18 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		current.Findings = mergeFindingsByKind(previous.Findings, current.Findings, true)
 		current.AnalysisCoverage = cloneAnalysisCoverage(previous.AnalysisCoverage)
 		preservedVulnerabilities = len(previous.Vulnerabilities) > 0 || hasFindingKind(previous.Findings, false)
+		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
+			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
+		}
+		// Without findings, carry only stored warnings that match a coverage row.
+		// The broader annotation merge would also restore unrelated warnings.
+		if !preservedVulnerabilities {
+			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
+		}
 		preserved = preservedVulnerabilities
 	}
 	if !opts.scansLicenses() {
@@ -5814,6 +6364,8 @@ type scanPublicationValues struct {
 
 func (c scanPublicationValues) Value(key any) any { return c.values.Value(key) }
 
+const scanPublicationTimeout = 10 * time.Second
+
 // scanPublicationContext ends the service-owned execution budget at the persistence
 // boundary. Its bounded publication window cannot revive caller cancellation.
 func scanPublicationContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
@@ -5828,7 +6380,7 @@ func scanPublicationContext(ctx context.Context) (context.Context, context.Cance
 	if err := parent.Err(); err != nil {
 		return ctx, noop, err
 	}
-	publication, cancel := context.WithTimeout(scanPublicationValues{Context: parent, values: ctx}, 10*time.Second)
+	publication, cancel := context.WithTimeout(scanPublicationValues{Context: parent, values: ctx}, scanPublicationTimeout)
 	return publication, cancel, nil
 }
 
@@ -5863,6 +6415,18 @@ func cloneAnalysisCoverage(items []ports.AnalysisCoverage) []ports.AnalysisCover
 	out := append([]ports.AnalysisCoverage(nil), items...)
 	for i := range out {
 		out[i].Gaps = append([]ports.AnalysisCoverageGap(nil), out[i].Gaps...)
+	}
+	return out
+}
+
+func cloneSASTLanguageCoverage(rows []ports.SASTLanguageCoverage) []ports.SASTLanguageCoverage {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := append([]ports.SASTLanguageCoverage(nil), rows...)
+	for i := range out {
+		out[i].AvailableProperties = append([]string(nil), out[i].AvailableProperties...)
+		out[i].Properties = append([]string(nil), out[i].Properties...)
 	}
 	return out
 }
@@ -6228,6 +6792,16 @@ const resolvedTreeSuffix = "-resolved-tree"
 func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) ports.Completeness {
 	total := 0
 	resolved, osPkgs, appTotal, appResolved := 0, 0, 0, 0
+	// Go build metadata (debug/buildinfo) embedded in an executable lists every module linked into that
+	// binary with the exact version it was built from. For those modules it answers what dependency
+	// resolution asks, which versions shipped, as authoritatively as a lockfile, and it does so whether
+	// or not the image also carries an OS package database. It records no requirement edges, so it
+	// supports versions, not the graph; the notice below says so when the graph is absent.
+	goBuild, goBuildOutsideGraph := 0, 0
+	// uncoveredApp counts, by PURL type, the application components Go build metadata does not vouch
+	// for. Beside a Go binary a lockfile counts only when it resolves each of these ecosystems.
+	uncoveredApp := map[string]int{}
+	linked := dependencyGraphNodes(doc.Dependencies)
 	for _, c := range doc.Components {
 		// A GitHub Action a workflow uses is pinned by tag or commit, not by a lockfile, and a SHA pin is
 		// the safest form there is. Counting it here marked a fully locked repository incomplete because its
@@ -6249,6 +6823,14 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		if pinned {
 			appResolved++
 		}
+		if pinned && len(c.GoBinaryOccurrences) > 0 {
+			goBuild++
+			if !linked[c.DependencyID()] {
+				goBuildOutsideGraph++
+			}
+			continue
+		}
+		uncoveredApp[purlType(c.PURL)]++
 	}
 	c := ports.Completeness{Lockfiles: lockfiles, ComponentsTotal: total, ComponentsResolved: resolved}
 	// Confidence is judged on the APPLICATION (non-OS) components ONLY. OS packages are read
@@ -6264,13 +6846,32 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 	// the resolving source so the scan is not mislabeled "INCOMPLETE – provide a lockfile"
 	// (nonsensical for a container).
 	osScan := osPkgs > 0
-	if osScan { // osPackageDB is synthetic – produced only here, so no need to dedup against lockfiles
-		c.Lockfiles = append(append([]string{}, lockfiles...), osPackageDB)
+	// Both sources are synthetic, produced only here, so there is nothing to dedup against lockfiles.
+	if goBuild > 0 {
+		c.Lockfiles = append(append([]string{}, c.Lockfiles...), goBuildMetadata)
 	}
-	// Confident when a resolving source exists (a manifest lockfile, or the OS DB), the APP
-	// components are well-resolved, and no app build system is left unresolved (Gradle/Maven
-	// without a lockfile under-reports that ecosystem's transitive tree – honesty fix).
-	c.Confident = (len(lockfiles) > 0 || osScan) && appRatio >= 0.8 && len(unresolvedEco) == 0
+	if osScan {
+		c.Lockfiles = append(append([]string{}, c.Lockfiles...), osPackageDB)
+	}
+	// Go build metadata vouches only for the modules it records. It makes the scan's resolving source
+	// only when every application component carries it; a pinned PyPI or npm component beside a Go
+	// binary still needs its own lockfile, so one ecosystem's evidence never stands in for another's.
+	goBuildCoversApp := goBuild > 0 && goBuild == appTotal
+	// The OS package database records installed OS packages only. Beside Go build metadata that leaves an
+	// application component uncovered, it must not stand in for that component: an npm or PyPI component
+	// next to a Go binary needs its own evidence whether or not the image also has a dpkg database. Without
+	// Go build metadata the OS database keeps its existing role for container scans.
+	osResolvesApp := osScan && (goBuild == 0 || goBuildCoversApp)
+	// The same rule binds a manifest lockfile. Without Go build metadata any lockfile keeps its existing
+	// role. Beside it, a go.sum resolves Go modules and says nothing about an npm component, so the
+	// lockfiles present must resolve every ecosystem the build metadata leaves uncovered.
+	missingEco, missingComponents := lockfileMissingEcosystems(lockfiles, uncoveredApp)
+	lockfileResolvesApp := len(lockfiles) > 0 && (goBuild == 0 || goBuildCoversApp || len(missingEco) == 0)
+	// Confident when a resolving source exists (a manifest lockfile for the application ecosystems, the
+	// OS DB, or Go build metadata for every application component), the APP components are
+	// well-resolved, and no app build system is left unresolved (Gradle/Maven without a lockfile
+	// under-reports that ecosystem's transitive tree – honesty fix).
+	c.Confident = (lockfileResolvesApp || osResolvesApp || goBuildCoversApp) && appRatio >= 0.8 && len(unresolvedEco) == 0
 	for _, source := range lockfiles {
 		if eco, ok := strings.CutSuffix(source, resolvedTreeSuffix); ok {
 			c.ResolvedAtScan = append(c.ResolvedAtScan, eco)
@@ -6309,10 +6910,112 @@ func computeCompleteness(doc *sbom.SBOM, lockfiles, unresolvedEco []string) port
 		c.Warning = fmt.Sprintf("No application lockfile found; only %d of %d application components have pinned versions. "+
 			"Those dependencies are unresolved, so this result is INCOMPLETE for the application – a low vulnerability count does "+
 			"NOT mean clean. Provide a lockfile (package-lock.json, yarn.lock, Gemfile.lock, poetry.lock, go.sum, ...) for a complete scan.", appResolved, appTotal)
+	case goBuild > 0 && len(lockfiles) > 0 && !lockfileResolvesApp:
+		// A lockfile is present but records a different ecosystem. Saying "no lockfile" would be false;
+		// naming the ecosystem without one tells the operator which file is missing.
+		c.Warning = fmt.Sprintf("%d application component(s) beside the Go build metadata belong to %s, and no lockfile "+
+			"present records that ecosystem (found: %s), so dependencies they pull in may be under-reported.",
+			missingComponents, strings.Join(missingEco, ", "), strings.Join(lockfiles, ", "))
+	case resolved == total:
+		// Every version is pinned, so none is unresolved. What is missing is a record of how the
+		// application components were resolved, which is what an operator has to supply.
+		c.Warning = fmt.Sprintf("All %d components have pinned versions, but no lockfile, package database or build "+
+			"metadata records how the %d application component(s) were resolved, so dependencies they pull in may be "+
+			"under-reported.", total, appTotal-goBuild)
 	default:
 		c.Warning = fmt.Sprintf("Only %d of %d components have pinned versions; some dependencies are unresolved and may be under-reported.", resolved, total)
 	}
+	if c.Confident && goBuildOutsideGraph > 0 {
+		c.Warning = strings.TrimSpace(c.Warning + " " + goBuildGraphNotice(goBuildOutsideGraph))
+	}
 	return c
+}
+
+// goBuildMetadata is the synthetic resolving source recorded when Go build metadata embedded in a
+// scanned executable supplied module versions.
+const goBuildMetadata = "go-build-metadata"
+
+// lockfileEcosystem returns the PURL type a resolving source covers: a recognised lockfile basename,
+// a synthetic resolver marker, or "<ecosystem>-resolved-tree". It returns "" when the source is not
+// known, so an unknown source never vouches for a component.
+func lockfileEcosystem(source string) string {
+	name := strings.ToLower(strings.TrimSpace(source))
+	switch name {
+	case "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock":
+		return "npm"
+	case "gemfile.lock":
+		return "gem"
+	case "poetry.lock", "pipfile.lock", "uv.lock":
+		return "pypi"
+	case "go.sum":
+		return "golang"
+	case "cargo.lock":
+		return "cargo"
+	case "composer.lock":
+		return "composer"
+	case "gradle.lockfile", "maven-dependency-tree", "gradle-dependency-tree", "maven-local-repository":
+		return "maven"
+	}
+	eco, ok := strings.CutSuffix(name, resolvedTreeSuffix)
+	if !ok || eco == "" {
+		return ""
+	}
+	// Resolver ecosystem names match their PURL type except these two.
+	switch eco {
+	case "rubygems":
+		return "gem"
+	case "go":
+		return "golang"
+	}
+	return eco
+}
+
+// lockfileMissingEcosystems returns, sorted, the ecosystems in want that no source in lockfiles
+// resolves, and how many components they hold. A component with no PURL type is reported as
+// "unknown"; no lockfile resolves it.
+func lockfileMissingEcosystems(lockfiles []string, want map[string]int) ([]string, int) {
+	have := make(map[string]bool, len(lockfiles))
+	for _, source := range lockfiles {
+		if eco := lockfileEcosystem(source); eco != "" {
+			have[eco] = true
+		}
+	}
+	var missing []string
+	components := 0
+	for eco, count := range want {
+		if have[eco] {
+			continue
+		}
+		components += count
+		if eco == "" {
+			eco = "unknown"
+		}
+		missing = append(missing, eco)
+	}
+	sort.Strings(missing)
+	return missing, components
+}
+
+// goBuildGraphNotice says what Go build metadata does not record: which module requires which.
+func goBuildGraphNotice(modules int) string {
+	return fmt.Sprintf("Versions for %d Go module(s) come from build metadata embedded in the scanned executables. "+
+		"It records each linked module and its exact version, not which module requires which, so dependency "+
+		"paths for those modules are not reported.", modules)
+}
+
+// dependencyGraphNodes returns every graph node that appears in an edge, as parent or child.
+func dependencyGraphNodes(deps []sbom.Dependency) map[string]bool {
+	nodes := make(map[string]bool)
+	for _, d := range deps {
+		if len(d.DependsOn) == 0 {
+			continue
+		}
+		nodes[d.Ref] = true
+		for _, child := range d.DependsOn {
+			nodes[child] = true
+		}
+	}
+	return nodes
 }
 
 // osPackageDB is the synthetic "resolving source" recorded for a container/OS scan, where the
@@ -6600,6 +7303,7 @@ func isPinnedVersion(v string) bool {
 var credInErr = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@`)
 
 type scanEvidencePayload struct {
+	LicenseFactsSHA256      string                   `json:"license_facts_sha256,omitempty"`
 	SBOMSHA256              string                   `json:"sbom_sha256"`
 	Findings                []string                 `json:"findings"`
 	Suppressed              []string                 `json:"suppressed,omitempty"`
@@ -6716,6 +7420,7 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 		policyVersion = aiTriagePolicyVersion
 	}
 	return json.Marshal(scanEvidencePayload{
+		LicenseFactsSHA256:      result.licenseFactsSHA256,
 		SBOMSHA256:              result.Manifest.SBOMSHA256,
 		Findings:                keys,
 		Suppressed:              suppressed,
@@ -6757,7 +7462,24 @@ func (s *Service) sealEvidence(ctx context.Context, actor string, engagementID s
 		link, err = s.evidence.SealWithID(ctx, evidenceID, engagementID, "scan", content, actor)
 	}
 	if err != nil {
+		var lookup evidenceuc.ReservedLookupError
+		if _, claimed := ports.QueueClaimFrom(ctx); claimed && result.licenseFactsSHA256 != "" &&
+			errors.As(err, &lookup) && !errors.Is(err, evidence.ErrChainBroken) {
+			err = importedLicenseReadError(err)
+		}
 		return "", fmt.Errorf("seal scan evidence: %w", err)
+	}
+	// A delivery may have committed this link before it could seal the native run.
+	if result.licenseFactsSHA256 != "" {
+		if want := evidence.ComputeHash(link); want == "" || want != link.Hash {
+			return "", fmt.Errorf("%w: run %s: stored scan evidence hash does not verify: %w", shared.ErrConflict, evidenceID, errSealedRunResumeRefused)
+		}
+		var original struct {
+			LicenseFactsSHA256 string `json:"license_facts_sha256"`
+		}
+		if err := json.Unmarshal(link.Content, &original); err != nil || original.LicenseFactsSHA256 != result.licenseFactsSHA256 {
+			return "", fmt.Errorf("%w: run %s: cannot verify the original license facts: %w", shared.ErrConflict, evidenceID, errSealedRunResumeRefused)
+		}
 	}
 	return link.ID, nil
 }
@@ -6823,6 +7545,8 @@ func (s *Service) ReportInsight(ctx context.Context, engagementID shared.ID) (po
 	}
 	ins.VerifiedExhibits = exhibits
 	ins.EvidenceIntact = ev.Intact
+	// DAST phase rows come from the same verified chain, so they cannot drift from it.
+	ins.DASTPhases, ins.DASTPhasesOmitted = dastworkflow.ReportPhases(ev.Items)
 	ins.EvidenceHead = ev.Head
 	ins.EvidenceCount = ev.Verified
 	if ev.Attestation != nil {

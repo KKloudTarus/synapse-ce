@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
@@ -10,14 +11,12 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// JudgmentStore is the in-memory judgment repository (dev/tests). It mirrors the Postgres adapter
-// to come: SetScoreState is the ONLY score/state mover and is guarded by optimistic concurrency
-// (expectedVersion → shared.ErrConflict on mismatch), the same discipline as the finding repo's
-// SetEvidenceScore. The score mover is deliberately not exposed on a broad read port.
+// JudgmentStore keeps judgment transitions and audit obligations under the same lock.
 type JudgmentStore struct {
 	mu           sync.Mutex
 	byEng        map[shared.ID][]judgment.Judgment
 	pendingAudit map[judgmentAuditKey]ports.PendingJudgmentAudit
+	accepted     map[judgmentAuditKey]ports.PendingJudgmentAudit
 }
 
 type judgmentAuditKey struct {
@@ -28,7 +27,7 @@ type judgmentAuditKey struct {
 
 // NewJudgmentStore returns an empty in-memory judgment store.
 func NewJudgmentStore() *JudgmentStore {
-	return &JudgmentStore{byEng: map[shared.ID][]judgment.Judgment{}, pendingAudit: map[judgmentAuditKey]ports.PendingJudgmentAudit{}}
+	return &JudgmentStore{byEng: map[shared.ID][]judgment.Judgment{}, pendingAudit: map[judgmentAuditKey]ports.PendingJudgmentAudit{}, accepted: map[judgmentAuditKey]ports.PendingJudgmentAudit{}}
 }
 
 var (
@@ -160,10 +159,61 @@ func (s *JudgmentStore) SetVerdictStateWithAudit(ctx context.Context, engagement
 		list[i].Version++
 		s.byEng[engagementID] = list
 		key := judgmentAuditKey{kind: ports.JudgmentVerdictAudit, judgmentID: id, version: list[i].Version}
-		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentVerdictAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: entry}
+		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentVerdictAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: cloneAuditEntry(entry)}
 		return list[i], nil
 	}
 	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+}
+
+// SetAcceptedStateWithAudit persists a human acceptance and its immutable pending audit
+// payload together, under the same lock and version check, so a failure can only
+// leave both or neither. Verdict provenance is left untouched.
+func (s *JudgmentStore) SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry ports.AuditEntry) (judgment.Judgment, error) {
+	if err := ctx.Err(); err != nil {
+		return judgment.Judgment{}, err
+	}
+	if entry.Action != ports.JudgmentAcceptedAction {
+		return judgment.Judgment{}, fmt.Errorf("%w: acceptance audit action must be %q, got %q", shared.ErrValidation, ports.JudgmentAcceptedAction, entry.Action)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.byEng[engagementID]
+	for i := range list {
+		if list[i].ID != id {
+			continue
+		}
+		if list[i].State != judgment.StateProposed || list[i].Version != expectedVersion {
+			return judgment.Judgment{}, shared.ErrConflict
+		}
+		list[i].EvidenceScore, list[i].State = score, state
+		list[i].Version++
+		s.byEng[engagementID] = list
+		key := judgmentAuditKey{kind: ports.JudgmentAcceptanceAudit, judgmentID: id, version: list[i].Version}
+		s.pendingAudit[key] = ports.PendingJudgmentAudit{Kind: ports.JudgmentAcceptanceAudit, JudgmentID: id, Version: list[i].Version, EngagementID: engagementID, Entry: cloneAuditEntry(entry)}
+		return list[i], nil
+	}
+	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+}
+
+func (s *JudgmentStore) AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (ports.AuditEntry, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.AuditEntry{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := judgmentAuditKey{kind: ports.JudgmentAcceptanceAudit, judgmentID: id, version: version}
+	item, pending := s.pendingAudit[key]
+	if !pending {
+		var ok bool
+		item, ok = s.accepted[key]
+		if !ok {
+			return ports.AuditEntry{}, false, shared.ErrNotFound
+		}
+	}
+	if item.EngagementID != engagementID {
+		return ports.AuditEntry{}, false, shared.ErrNotFound
+	}
+	return cloneAuditEntry(item.Entry), pending, nil
 }
 
 func (s *JudgmentStore) ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]ports.PendingJudgmentAudit, error) {
@@ -175,6 +225,7 @@ func (s *JudgmentStore) ListPendingJudgmentAudits(ctx context.Context, engagemen
 	out := make([]ports.PendingJudgmentAudit, 0)
 	for _, pending := range s.pendingAudit {
 		if pending.EngagementID == engagementID {
+			pending.Entry = cloneAuditEntry(pending.Entry)
 			out = append(out, pending)
 		}
 	}
@@ -191,6 +242,17 @@ func (s *JudgmentStore) AcknowledgeJudgmentAudit(ctx context.Context, kind ports
 	if _, ok := s.pendingAudit[key]; !ok {
 		return nil
 	}
+	if kind == ports.JudgmentAcceptanceAudit {
+		s.accepted[key] = s.pendingAudit[key]
+	}
 	delete(s.pendingAudit, key)
 	return nil
+}
+
+// cloneAuditEntry copies the entry's metadata map. A pending audit is an immutable payload:
+// neither the caller that wrote it nor a reader of the outbox may change the idempotency key
+// a later retry passes to RecordOnce.
+func cloneAuditEntry(entry ports.AuditEntry) ports.AuditEntry {
+	entry.Metadata = maps.Clone(entry.Metadata)
+	return entry
 }
