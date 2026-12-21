@@ -25,6 +25,20 @@ type DASTApprovalConsumer interface {
 	ConsumeForDASTRun(ctx context.Context, actionID, runID shared.ID) error
 }
 
+// DASTApprovalOwnership is the stored consumption state of the approval a durable run binds to.
+type DASTApprovalOwnership struct {
+	// Consumed reports that the approval is no longer available for use.
+	Consumed bool
+	// ConsumedBy is the durable run the consumption is bound to; zero when the consumption is unbound.
+	ConsumedBy shared.ID
+}
+
+// DASTApprovalOwnershipReader reads an approval's stored consumption state, so a status read can tell
+// a run that never consumed its approval from legacy custody whose receipt has no run-bound id.
+type DASTApprovalOwnershipReader interface {
+	DASTApprovalOwnership(ctx context.Context, actionID shared.ID) (DASTApprovalOwnership, error)
+}
+
 // DASTRunAuthorization contains persisted authority, never requester metadata.
 // The evidence records are targeted indexed reads, not an engagement-wide scan.
 type DASTRunAuthorization struct {
@@ -52,6 +66,18 @@ type DASTRunAuthority interface {
 func DASTConsumptionEvidenceID(runID shared.ID) shared.ID {
 	return shared.ID(runID.String() + "-approval-consumed")
 }
+
+// DASTConsumptionEvidenceKind is the evidence kind of a DAST approval consumption receipt.
+const DASTConsumptionEvidenceKind = "agent_approval_consumed"
+
+// DASTResultEvidenceID is the stable identity of the verdict a durable run seals. Binding the verdict to
+// the run lets a status read find it after a lost reply or a restart without scanning the ledger.
+func DASTResultEvidenceID(runID shared.ID) shared.ID {
+	return shared.ID(runID.String() + "-verifier-result")
+}
+
+// DASTResultEvidenceKind is the evidence kind of a sealed DAST verifier verdict.
+const DASTResultEvidenceKind = "dast_verifier_result"
 
 type DASTApprovalConsumption struct {
 	TenantID     shared.ID `json:"tenant_id"`

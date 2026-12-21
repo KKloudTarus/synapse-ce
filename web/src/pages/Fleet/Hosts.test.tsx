@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { api } from '../../lib/api'
@@ -77,6 +78,14 @@ describe('Hosts', () => {
     expect(screen.getByText(/Last package set recorded/)).toBeInTheDocument()
   })
 
+  it('shows a single host with singular toolbar and footer labels', async () => {
+    vi.mocked(api.listHosts).mockResolvedValue([scanned])
+    renderPage()
+    expect(await screen.findByText('web01')).toBeInTheDocument()
+    expect(screen.getByText('1 host')).toBeInTheDocument()
+    expect(screen.getByText('1 row')).toBeInTheDocument()
+  })
+
   it('shows the worker wait in the list even when the host already has findings', async () => {
     vi.mocked(api.listHosts).mockResolvedValue([{
       ...scanned, lastScan: { ...scanned.lastScan!, status: 'running', stage: 'queued', finishedAt: null },
@@ -109,6 +118,78 @@ describe('Hosts', () => {
     renderPage()
     expect(await screen.findByText('No hosts received yet')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open fleet agents' })).toBeInTheDocument()
+    const search = screen.getByRole('textbox', { name: 'Search hosts' })
+    expect(search).toHaveAttribute('placeholder', 'Search hosts')
+    expect(search).toHaveAccessibleDescription('Matches host, machine ID, agent, OS, and cloud instance.')
+    expect(screen.getByText('Matches host, machine ID, agent, OS, and cloud instance.')).toBeVisible()
+  })
+
+  it('supports keyboard focus across the search input and filters', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.listHosts).mockResolvedValue([])
+    renderPage()
+    await screen.findByText('No hosts received yet')
+
+    const search = screen.getByRole('textbox', { name: 'Search hosts' })
+    const allFilter = screen.getByRole('button', { name: 'All' })
+    const withFindings = screen.getByRole('button', { name: 'With findings' })
+
+    await user.tab()
+    expect(search).toHaveFocus()
+    await user.tab()
+    expect(allFilter).toHaveFocus()
+    await user.tab()
+    expect(withFindings).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(withFindings).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('searches by OS and cloud instance and restores all rows when cleared', async () => {
+    const user = userEvent.setup()
+    const ubuntuHost: HostRow = {
+      ...scanned,
+      asset: {
+        ...scanned.asset,
+        attributes: {
+          ...scanned.asset.attributes,
+          os: 'ubuntu',
+          os_version: '24.04',
+          cloud_instance: 'i-0a1b2c3d4e5f',
+        },
+      },
+    }
+    const alpineHost: HostRow = {
+      ...quiet,
+      asset: {
+        ...quiet.asset,
+        attributes: {
+          ...quiet.asset.attributes,
+          os: 'alpine',
+          os_version: '3.20',
+          cloud_instance: 'gce-998877',
+        },
+      },
+    }
+    vi.mocked(api.listHosts).mockResolvedValue([ubuntuHost, alpineHost])
+    renderPage()
+    await screen.findByText('web01')
+
+    const search = screen.getByRole('textbox', { name: 'Search hosts' })
+    await user.type(search, 'ubuntu 24.04')
+    expect(screen.getByText('web01')).toBeInTheDocument()
+    expect(screen.queryByText('db01')).not.toBeInTheDocument()
+    expect(screen.getByText('1 of 2 hosts')).toBeInTheDocument()
+
+    await user.clear(search)
+    await user.type(search, 'gce-998877')
+    expect(screen.queryByText('web01')).not.toBeInTheDocument()
+    expect(screen.getByText('db01')).toBeInTheDocument()
+    expect(screen.getByText('1 of 2 hosts')).toBeInTheDocument()
+
+    await user.clear(search)
+    expect(screen.getByText('web01')).toBeInTheDocument()
+    expect(screen.getByText('db01')).toBeInTheDocument()
+    expect(screen.getByText('2 hosts')).toBeInTheDocument()
   })
 
   it('explains the disabled feature on a 404', async () => {

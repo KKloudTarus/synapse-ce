@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Play, ShieldZap, Target04 } from '@untitledui/icons'
-import { Button, Card, ErrorState, Field, InfoNote, Input, Pill, Select, cn } from '../../components/ui'
+import { ClockRewind, Play, ShieldZap, Target04 } from '@untitledui/icons'
+import { Button, Card, EmptyState, ErrorState, Field, InfoNote, Input, Pill, Select, Spinner, cn } from '../../components/ui'
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
-import { api } from '../../lib/api'
+import { ApiError, api } from '../../lib/api'
 import type { DastProposal, DastScanInput, DastScanResult, RuntimeVerifyInput, RuntimeVerifyOutcome } from '../../lib/api'
-import type { Judgment } from '../../lib/types'
+import { latestStoredDastOutcome, type StoredDastView } from '../../lib/dastStoredOutcome'
+import type { EvidenceLedger, Judgment } from '../../lib/types'
 
 // Judgment capabilities whose exploitability claim a live probe can confirm or refute.
 const PROBEABLE = new Set(['sast', 'dast', 'reachability'])
@@ -30,6 +31,79 @@ function Stat({ label, value }: { label: string; value: number }) {
       <span className="text-lg font-semibold tabular-nums text-primary">{value.toLocaleString()}</span>
       <span className="text-[11px] uppercase tracking-wide text-quaternary">{label}</span>
     </div>
+  )
+}
+
+const INCOMPLETE_TONE = 'bg-warning-primary/10 text-warning-primary ring-1 ring-inset ring-warning-primary/25'
+const COMPLETE_TONE = 'bg-success-primary/10 text-success-primary ring-1 ring-inset ring-success-primary/25'
+
+// No ledger yet answers 404, which is an honest "nothing stored", not a failed read.
+async function readLedger(engagementId: string): Promise<EvidenceLedger> {
+  try {
+    return await api.evidenceLedger(engagementId)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { items: [], intact: true, head: '', verified: 0 }
+    throw e
+  }
+}
+
+/**
+ * The latest scan outcome stored in the engagement's sealed evidence. It reads history only: it
+ * shows for every role that can view the engagement and whether or not this deployment can start
+ * a new scan, and it never starts work.
+ */
+function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | null; loading: boolean; error: string | null }) {
+  let body
+  if (error) {
+    body = <ErrorState message={`Could not read the stored scan outcome: ${error}`} />
+  } else if (loading || view === null) {
+    body = <Spinner label="Loading the stored scan outcome…" className="py-6" />
+  } else if (view.state === 'empty') {
+    body = <EmptyState icon={ClockRewind} title="No scan outcome is stored for this engagement" hint="A scan's outcome appears here once it has been sealed into the evidence chain." />
+  } else if (view.state === 'unverified') {
+    body = <ErrorState message={`The stored scan outcome is not shown because the evidence chain is not verified: ${view.reason}`} />
+  } else if (view.state === 'unreadable') {
+    body = <ErrorState message={`The latest stored scan record (${view.evidenceId}) could not be read, so its status is unknown.`} />
+  } else {
+    const o = view.outcome
+    body = (
+      <div className="space-y-3" data-testid="stored-scan-outcome">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium text-primary">{o.phase === 'active' ? 'Active checks' : 'Passive checks'}</span>
+          <Pill className={o.incomplete ? INCOMPLETE_TONE : COMPLETE_TONE}>{o.incomplete ? 'incomplete' : 'complete'}</Pill>
+          {o.sealedAt && <span className="text-xs text-tertiary">sealed {new Date(o.sealedAt).toLocaleString()}</span>}
+        </div>
+        {o.incomplete && (
+          <p className="text-sm text-secondary">
+            <span className="text-tertiary">Reason: </span>
+            {o.reason || 'no reason was recorded'}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          {o.requests !== null && <Stat label="Requests" value={o.requests} />}
+          {o.insertionPoints !== null && <Stat label="Insertion points" value={o.insertionPoints} />}
+          {o.skipped !== null && <Stat label="Skipped" value={o.skipped} />}
+          {o.proofs !== null && <Stat label="Proofs" value={o.proofs} />}
+          {o.confirmed !== null && <Stat label="Confirmed" value={o.confirmed} />}
+        </div>
+        <p className="font-mono text-[11px] text-quaternary" title={o.hash}>evidence {o.evidenceId}</p>
+      </div>
+    )
+  }
+  return (
+    <Card
+      title="Latest stored scan"
+      titleClassName="flex items-center gap-2"
+      actions={
+        <InfoNote label="Where this comes from">
+          The most recent scan outcome sealed into this engagement's hash-chained evidence. It is read
+          from the stored record, so it stays visible after the session ends and when new scans cannot
+          be started.
+        </InfoNote>
+      }
+    >
+      {body}
+    </Card>
   )
 }
 
@@ -193,6 +267,12 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagement
                   {outcome.run.verdict && <span className="text-tertiary">verdict {outcome.run.verdict}</span>}
                   {outcome.run.httpStatus > 0 && <span className="text-tertiary">HTTP {outcome.run.httpStatus}</span>}
                   {outcome.run.errorCode && <span className="text-error-primary">{outcome.run.errorCode}</span>}
+                  {outcome.run.outcome && (
+                    <span className="wrap-anywhere text-secondary">
+                      Outcome {outcome.run.outcome.state}
+                      {outcome.run.outcome.reason?.trim() && ` (${outcome.run.outcome.reason})`}
+                    </span>
+                  )}
                   {outcome.run.evidenceId && <span className="font-mono text-[11px] text-quaternary">evidence {outcome.run.evidenceId}</span>}
                   <span className="ml-auto font-mono text-[11px] text-quaternary">run {outcome.run.id}</span>
                 </>
@@ -217,6 +297,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
   const canOperate = me?.role === 'admin' || me?.role === 'consultant' || me?.role === 'member'
   const canReview = me?.role === 'admin' || me?.role === 'reviewer'
   const { notify } = useToast()
+  const stored = useFetch(async () => latestStoredDastOutcome(await readLedger(engagementId)), { deps: [engagementId] })
 
   const [input, setInput] = useState<DastScanInput>({ target: '', maxPages: 50, maxRequests: 200, ratePerSec: 2, wallClock: '30s' })
   const [proposal, setProposal] = useState<DastProposal | null>(null)
@@ -271,6 +352,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
     try {
       const r = await api.runDastScan(engagementId, proposal.actionId, input)
       setResult(r)
+      stored.refetch()
       notify('Scan complete.', 'success')
     } catch (e) {
       const m = e instanceof Error ? e.message : 'The scan failed to run'
@@ -283,6 +365,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
 
   return (
     <div className="space-y-4">
+      <StoredScanOutcome view={stored.data} loading={stored.loading} error={stored.error} />
       <Card
         title="Authenticated DAST scan"
         titleClassName="flex items-center gap-2"

@@ -150,6 +150,10 @@ server refuses startup, because it has no readiness endpoint to withdraw. Readin
 accepts only an applied database migration newer than the binary's embedded maximum, which permits
 that migrate-first overlap while rejecting a missing, down, or divergent required migration.
 
+When upgrading across migration 0288, [drain the fleet ingestion routes](fleet-blue-team.md#switching-coverage-writers)
+before switching API versions. Schema readiness alone cannot tell whether an API can resume a pending
+coverage repair.
+
 With `SYNAPSE_PROJECT_SOURCE_STORE=object`, a worker scan uploads its captured source to the object store
 first. It then commits the analysis, projections, audit entry, scan terminal state and queue terminal state in one tenant transaction that
 requires the current claim fence and an unexpired lease. A worker whose claim was reclaimed cannot

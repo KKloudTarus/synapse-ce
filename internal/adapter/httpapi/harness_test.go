@@ -288,6 +288,13 @@ func (fakeDASTRunner) GetRun(_ context.Context, tenantID, runID shared.ID) (dast
 	}
 	return dastrun.Run{}, fmt.Errorf("%w: DAST run", shared.ErrNotFound)
 }
+func (f fakeDASTRunner) GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (dastrun.Run, dastrun.Outcome, error) {
+	run, err := f.GetRun(ctx, tenantID, runID)
+	if err != nil {
+		return dastrun.Run{}, dastrun.Outcome{}, err
+	}
+	return run, dastrun.ResolveOutcome(run, dastrun.Custody{}), nil
+}
 
 type fakeThreatModel struct{}
 

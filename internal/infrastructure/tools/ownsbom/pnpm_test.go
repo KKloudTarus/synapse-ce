@@ -2,6 +2,7 @@ package ownsbom
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -94,6 +95,10 @@ func TestPnpmSpecNameVersion(t *testing.T) {
 		{"/lodash@4.17.21(react@18)", "lodash", "4.17.21", true},
 		{"/lodash/4.17.21", "lodash", "4.17.21", true},
 		{"/@babel/core/7.23.0", "@babel/core", "7.23.0", true},
+		// a v5 peer suffix may hold '@'; the slash after the name still separates the version
+		{"/plugin/1.0.0_react@18.2.0", "plugin", "1.0.0", true},
+		{"/plugin/1.0.0_react-dom@18.2.0+react@18.2.0", "plugin", "1.0.0", true},
+		{"/@scope/pkg/1.0.0-rc.1_@babel+core@7.23.0", "@scope/pkg", "1.0.0-rc.1", true},
 		{"lodash@", "", "", false},         // empty version
 		{"lodash", "", "", false},          // no version
 		{"@scope/x@latest", "", "", false}, // floating version not resolved
@@ -352,22 +357,137 @@ snapshots:
 }
 
 // A v5-style `_peer` dependency value (whose peer part may contain '@') must never be misread as an alias
-// package id: it is dropped (a safe missed edge), never turned into a wrong edge.
+// package id. Here no package matches its peer context, so it gives no edge (a safe missed edge), never a
+// wrong edge to 1.0.0_react@18.2.0.
 func TestPnpmParseV5PeerValueDropped(t *testing.T) {
-	const lock = `lockfileVersion: '9.0'
+	const head = `lockfileVersion: '9.0'
 packages:
   root@1.0.0:
     resolution: {integrity: sha512-r}
+`
+	for _, tc := range []struct {
+		name, lock string
+		want       bool
+	}{
+		{
+			name: "no matching package",
+			lock: head + `snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0_react@18.2.0
+`,
+		},
+		{
+			// The base coordinate exists but the requested peer context does not. A lock
+			// without importers must not let thing@1.0.0 stand in for it.
+			name: "base coordinate without the peer snapshot",
+			lock: head + `  thing@1.0.0: {}
 snapshots:
   root@1.0.0:
     dependencies:
       thing: 1.0.0_react@18.2.0
-`
-	_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(lock)})
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+  thing@1.0.0: {}
+`,
+		},
+		{
+			// Control: with the peer-qualified snapshot the value resolves and the edge
+			// collapses to the base coordinate.
+			name: "peer snapshot present",
+			lock: head + `  thing@1.0.0: {}
+snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0_react@18.2.0
+  thing@1.0.0(react@18.2.0): {}
+`,
+			want: true,
+		},
+		{
+			// Control: a v9 peer group without its own snapshot still collapses to the
+			// base coordinate; only the legacy v5 value needs the peer snapshot.
+			name: "v9 peer group without the peer snapshot",
+			lock: head + `  thing@1.0.0: {}
+snapshots:
+  root@1.0.0:
+    dependencies:
+      thing: 1.0.0(react@18.2.0)
+  thing@1.0.0: {}
+`,
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(tc.lock)})
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !tc.want {
+				if len(deps) != 0 {
+					t.Errorf("a v5 _peer value with no matching peer snapshot must give no edge, got %+v", deps)
+				}
+				return
+			}
+			if len(deps) != 1 || deps[0].Ref != "pkg:npm/root@1.0.0" || !slices.Equal(deps[0].DependsOn, []string{"pkg:npm/thing@1.0.0"}) {
+				t.Errorf("want one edge root@1.0.0 -> thing@1.0.0, got %+v", deps)
+			}
+		})
 	}
-	if len(deps) != 0 {
-		t.Errorf("a v5 _peer value must be dropped (no wrong edge), got %+v", deps)
+}
+
+// The legacy v5 peer check matches a full version before the underscore, so a package ID whose name
+// starts with a digit and holds an underscore still resolves as an alias.
+func TestPnpmDepKeyTellsLegacyPeerFromPackageID(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{name: "alias", value: "/ms@1.0.0", want: "ms@1.0.0"},
+		{name: "alias", value: "/3d_tool@1.0.0", want: "3d_tool@1.0.0"},
+		{name: "alias", value: "3d_tool@1.0.0", want: "3d_tool@1.0.0"},
+		{name: "alias", value: "/@scope/3d_tool@1.0.0", want: "@scope/3d_tool@1.0.0"},
+		// A slash or npm: prefix marks a package ID even when the name opens with a
+		// full version and an underscore.
+		{name: "alias", value: "/1.0.0_tool@2.0.0", want: "1.0.0_tool@2.0.0"},
+		{name: "alias", value: "npm:1.0.0_tool@2.0.0", want: "1.0.0_tool@2.0.0"},
+		{name: "alias", value: "/1.0.0_tool@2.0.0(react@18.2.0)", want: "1.0.0_tool@2.0.0(react@18.2.0)"},
+		{name: "alias", value: "/@scope/1.0.0_tool@2.0.0", want: "@scope/1.0.0_tool@2.0.0"},
+		// A v5 lock writes the aliased package ID as /name/version.
+		{name: "alias", value: "/safe-execa/0.1.1", want: "safe-execa@0.1.1"},
+		{name: "alias", value: "/@scope/pkg/1.0.0", want: "@scope/pkg@1.0.0"},
+		{name: "alias", value: "/safe-execa", want: ""},
+		// A v5 alias with a peer context resolves to the graph key of its packages row.
+		{name: "alias", value: "/plugin/1.0.0_react@18.2.0", want: "plugin@1.0.0(react@18.2.0)"},
+		{name: "alias", value: "/@scope/pkg/1.0.0_@babel+core@7.23.0", want: "@scope/pkg@1.0.0(@babel+core@7.23.0)"},
+		// A plain v5 value with a peer suffix is the declared package in that peer context.
+		{name: "thing", value: "1.0.0_react@18.2.0", want: "thing@1.0.0(react@18.2.0)"},
+		{name: "thing", value: "1.0.0-rc.1_react@18.2.0", want: "thing@1.0.0-rc.1(react@18.2.0)"},
+		{name: "@scope/thing", value: "1.0.0_react-dom@18.2.0+react@18.2.0", want: "@scope/thing@1.0.0(react-dom@18.2.0+react@18.2.0)"},
+		{name: "thing", value: "1.0.0", want: "thing@1.0.0"},
+	} {
+		if got := pnpmDepKey(tc.name, tc.value); got != tc.want {
+			t.Errorf("pnpmDepKey(%q, %q) = %q, want %q", tc.name, tc.value, got, tc.want)
+		}
+	}
+}
+
+// Only a key read from a legacy v5 peer suffix needs its own peer snapshot in a lock without
+// importers. A v6 or v9 peer group, a v6 alias and a v5 alias without peers keep collapsing to the
+// base coordinate, so the flag must stay false for them.
+func TestPnpmResolveDepKeyMarksOnlyLegacyPeerKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, key string
+		legacyPeer       bool
+	}{
+		{name: "bytes", value: "3.1.2(supports-color@8.1.1)", key: "bytes@3.1.2(supports-color@8.1.1)"},
+		{name: "debug", value: "obug@1.0.2(ms@2.1.3)", key: "obug@1.0.2(ms@2.1.3)"},
+		{name: "debug", value: "/ms@2.1.3", key: "ms@2.1.3"},
+		{name: "execa", value: "/safe-execa/0.1.1", key: "safe-execa@0.1.1"},
+		{name: "thing", value: "1.0.0", key: "thing@1.0.0"},
+		{name: "thing", value: "1.0.0_react@18.2.0", key: "thing@1.0.0(react@18.2.0)", legacyPeer: true},
+		{name: "alias", value: "/plugin/1.0.0_react@18.2.0", key: "plugin@1.0.0(react@18.2.0)", legacyPeer: true},
+	} {
+		key, legacyPeer := pnpmResolveDepKey(tc.name, tc.value)
+		if key != tc.key || legacyPeer != tc.legacyPeer {
+			t.Errorf("pnpmResolveDepKey(%q, %q) = (%q, %v), want (%q, %v)", tc.name, tc.value, key, legacyPeer, tc.key, tc.legacyPeer)
+		}
 	}
 }
