@@ -84,10 +84,6 @@ func (r *findingTableRow) GetHeight(provider core.Provider, cell *entity.Cell) f
 	for _, prefix := range r.prefix {
 		height += prefix.GetHeight(provider, cell)
 	}
-	if len(r.prefix) > 0 {
-		// Round up so float error in the sum cannot make gofpdf break the page before Maroto does.
-		height += 1e-6
-	}
 	return height
 }
 
