@@ -142,6 +142,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
+  An analysis imported with no duplication report now leaves `duplication_density` out of the gate
+  snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as
+  `duplication_density <= 3` then fails closed and is marked `unmeasured`, and the persisted gate fails,
+  instead of passing on a 0 nobody measured. The import itself is still recorded, and Overview and
+  Measures already report the percentage as unavailable. A supplied report is a measured value: 20
+  duplicated lines out of 100 is 20%, and a report that covered no eligible code line is a measured 0,
+  matching the measures snapshot. Gates without an overall duplication condition, and stored analyses
+  and their decisions, are unchanged. To clear the condition, import the analysis again with its
+  duplication report.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
