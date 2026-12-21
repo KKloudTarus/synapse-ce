@@ -76,6 +76,9 @@ type studyCell struct {
 //	STUDY_RUNS           timed starts per arm and position (default 9)
 //	STUDY_CPUS           CPU list for taskset (default "2,3")
 //	STUDY_OUT            path for the JSON result
+//
+// A full study runs well past the default 10-minute test timeout, so pass a larger
+// `go test -timeout`; a timeout panic skips t.Cleanup and leaves the runtime role behind.
 func TestMCPStartupStudy(t *testing.T) {
 	dsns := strings.Split(os.Getenv("STUDY_DSNS"), ",")
 	parent, candidate := os.Getenv("STUDY_PARENT_BIN"), os.Getenv("STUDY_CANDIDATE_BIN")
@@ -164,11 +167,11 @@ func prepareStudyDeployment(t *testing.T, ctx context.Context, dsn string, index
 	// The harness writes append-only evidence and audit rows, so it only touches a database
 	// with no tables yet; a rerun or a misconfigured DSN stops here before any write.
 	var tables int
-	if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`).Scan(&tables); err != nil {
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`).Scan(&tables); err != nil {
 		t.Fatalf("deployment %d inspect: %v", index+1, err)
 	}
 	if tables != 0 {
-		t.Fatalf("deployment %d: database already has %d tables in schema public; STUDY_DSNS must name empty, disposable databases", index+1, tables)
+		t.Fatalf("deployment %d: database already has %d tables; STUDY_DSNS must name empty, disposable databases", index+1, tables)
 	}
 	if err := postgres.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("deployment %d migrate: %v", index+1, err)
