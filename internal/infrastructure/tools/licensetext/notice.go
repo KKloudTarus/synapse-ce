@@ -20,9 +20,9 @@ var nonCodeSuffix = map[string]bool{
 	"3rd-party": true, "3rd_party": true, "3rdparty": true, "notices": true,
 }
 
-// licenseSuffix names a license rather than a bundled part, as in LICENSE-MIT or COPYING.LESSER.
-// Such a file covers the whole package.
-var licenseSuffix = regexp.MustCompile(`^(?:mit|apache|bsd|isc|mpl|lgpl|agpl|gpl|zlib|cc0|0bsd|wtfpl|artistic|epl|cddl|boost|bsl|psf|python|x11|openssl|ofl|unicode|unlicense|public[-_]?domain|lesser|lib|library)(?:[-_.]?v?\d[\w.-]*)?$`)
+// licenseSuffix names a license or a license version rather than a bundled part, as in
+// LICENSE-MIT, COPYING.LESSER or LICENSE-2.0.txt. Such a file covers the whole package.
+var licenseSuffix = regexp.MustCompile(`^(?:v?\d+(?:\.\d+)*|(?:mit|apache|bsd|isc|mpl|lgpl|agpl|gpl|zlib|cc0|0bsd|wtfpl|artistic|epl|cddl|boost|bsl|psf|python|x11|openssl|ofl|unicode|unlicense|public[-_]?domain|lesser|lib|library)(?:[-_.]?v?\d[\w.-]*)?)$`)
 
 // NoticeName classifies a license notice by its file name. ok reports a license text name:
 // LICENSE, LICENCE, COPYING or UNLICENSE, alone, with a text extension, or with a dotted or
