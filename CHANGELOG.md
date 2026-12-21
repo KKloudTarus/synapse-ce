@@ -328,9 +328,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
   security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
   CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
-  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
-  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
-  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The keyword counts only
+  as the call's own argument with the bare value `False` closed by `,` or `)` on the same line: a
+  conditional value (also one continued on the next line), a nested call's keyword, or the text in a
+  string or comment does not exempt it. The same calls with `usedforsecurity=True` or no keyword are
+  still reported, a weak digest nested in the exempt call's arguments or elsewhere on the line is still
+  reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
 - **Java queries built from string constants are no longer reported as SQL injection.**
   `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
   `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
