@@ -229,6 +229,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   results instead of running every regular expression again. On 120 files that each repeat one export line
   30 times, a scan took 772 to 940 ms instead of 2,625 to 2,684 ms. Reports, truncation flags, file counts and
   limits are unchanged, and a file retains at most 4,096 remembered lines.
+- **Ruby and PHP symbol provenance scans skip regex work on masked text that cannot match (#2160).** The
+  provenance passes ran their declaration, assignment, qualified-call and bare-call regexes over every
+  masked byte of every file, including comment and blank padding. They now skip a regex when the masked
+  text lacks a literal it needs (`function`, `def`, `=`, a namespace or member separator, or an opening
+  parenthesis), skip trailing blank space and blank Ruby lines in the second pass, and copy the names they
+  keep, so the results no longer hold a scanned file in memory. References, declaration paths and lines are
+  unchanged. On 64 comment-padded files a scan used about 61% less CPU for PHP and 75% less for Ruby; on
+  files without padding CPU was unchanged within noise, with 20% to 29% more allocations from the copies.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
