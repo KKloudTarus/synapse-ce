@@ -15,7 +15,6 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
-	"github.com/Masterminds/semver/v3"
 )
 
 // Bun reads the text lock's physical package tree. Its keys are install paths,
@@ -384,12 +383,7 @@ func bunPeerMatches(name, request string, target bunProvider) bool {
 			return true
 		}
 	}
-	version, err := semver.StrictNewVersion(target.version)
-	if err != nil {
-		return false
-	}
-	constraint, err := semver.NewConstraint(request)
-	return err == nil && constraint.Check(version)
+	return npmRangeSatisfied(target.version, request)
 }
 
 // bunEntrySpec returns the package spec an entry's first element holds, or "" when it holds none.
