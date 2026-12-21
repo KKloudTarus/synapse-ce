@@ -124,6 +124,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A `/.well-known/` keyword match no longer confirms a sensitive public artifact.** The passive DAST
+  check proposed a `sensitive-public-artifact` claim for any served `/.well-known/` document whose body
+  contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose
+  document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
+  documents were then reported as established exposure. A claim is now confirmed only when its stored
+  proof records structural evidence (`source_map_document`). The source-map shape also requires the
+  body to be a JSON object with a `version` key and a string `mappings` value, so an HTML fallback page
+  or a JSON error body at a `.map` path is no longer reported. Keyword matches stay proposed as
+  `unverified`, and artifact proofs stored as version 1 or 2 read as `unknown`. A version 3 proof
+  stored by an earlier release was made with the looser shape check and still reads as `supported`;
+  the proof version is unchanged because its hash is the finding's dedup fingerprint. Every proof is
+  still sealed with its judgment. The scan response lists the eligibility of each proof under
+  `claims`, without response content, and the console's API client maps it onto each proof. Findings
+  confirmed before this change are not reclassified.
+
 - **Red Hat EUS, AUS, TUS and E4S advisories bind to their release (#1989).** The CSAF importer
   accepted only `enterprise_linux` platform CPEs, so a RHEL 9.4 EUS document
   (`cpe:/o:redhat:rhel_eus:9.4::baseos`) produced no package binding at all. Release-stream platforms
