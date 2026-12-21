@@ -341,7 +341,7 @@ func sastRules() []rule.Rule {
 			Tags:                []string{"sast", "argument-injection", "python"},
 			CWE:                 []string{"CWE-88"},
 			OWASP:               []string{"A03:2021"},
-			Description:         "A non-constant value passed through shlex.quote, shlex.join or pipes.quote is a command argument that the program still parses as an option: it stands alone, comes before any `--`, and is not the value of the option before it.",
+			Description:         "In a file that handles HTTP requests, a non-constant value passed through shlex.quote, shlex.join or pipes.quote is a command argument that the program still parses as an option: it stands alone, comes before any `--`, has no fixed prefix, and is not the value of the option before it. An argument of `echo` is not reported.",
 			Rationale:           "Shell quoting stops the shell from splitting or expanding a value. It does not stop the program from reading it: after the shell removes the quotes, git receives `--upload-pack=touch /tmp/x` as one argument and runs the command it names.\n\nSource: https://cwe.mitre.org/data/definitions/88.html",
 			Remediation:         "Put `--` before positional operands so the program stops reading options, or give the operand a fixed `./` or absolute prefix, and validate it against an allowlist.",
 			CompliantExample:    "os.system(\"git clone -- \" + shlex.quote(url))",

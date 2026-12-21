@@ -13,6 +13,11 @@ var quotedOptionSinkRe = regexp.MustCompile(commandSinkCall + `[^;\n]*\b(?:shlex
 // literalOnlyRe is an expression that is exactly one string literal.
 var literalOnlyRe = regexp.MustCompile(`^\s*("[^"\n]*"|'[^'\n]*')\s*$`)
 
+// fixedPrefixRe is an expression that starts with a constant that cannot begin an option: a non-empty
+// string literal joined with `+`, or an f-string whose text starts before any placeholder. The first
+// character may not be a dash, whitespace or a backslash.
+var fixedPrefixRe = regexp.MustCompile(`^(?:"[^-"\\\s][^"\n]*"|'[^-'\\\s][^'\n]*')\s*\+|^[fF](?:"[^-{"\\\s]|'[^-{'\\\s])`)
+
 // literalSpace stands in for whitespace inside one quoted word, so a constant element such as
 // shlex.quote("a b") stays one word when the command text is split.
 const literalSpace = "\x01"
@@ -181,7 +186,8 @@ func quotedCallWords(join bool, arg string) (string, bool) {
 }
 
 // taintWord turns one quoted value into a command-text word: a string literal becomes its constant text
-// as one word, any other expression becomes the quoted-operand marker. A starred element of unknown
+// as one word, a value with a fixed prefix becomes the marker behind that prefix, and any other
+// expression becomes the quoted-operand marker. A starred element of unknown
 // length cannot be placed, so it is refused.
 func taintWord(expr string) (string, bool) {
 	expr = strings.TrimSpace(expr)
@@ -194,6 +200,9 @@ func taintWord(expr string) (string, bool) {
 			return literalSpace, true
 		}
 		return strings.Join(strings.Fields(body), literalSpace), true
+	}
+	if fixedPrefixRe.MatchString(expr) {
+		return "_" + quotedOperand, true // still a quoted value, but it cannot start with a dash
 	}
 	return quotedOperand, true
 }
