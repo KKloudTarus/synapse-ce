@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -528,5 +529,71 @@ func TestAckInterleavedWithEnqueueAndEvictionMatchesFilter(t *testing.T) {
 	}
 	if acks < 100 || totalEvicted == 0 {
 		t.Fatalf("fixture exercised %d committed ACKs and %d evictions, want both", acks, totalEvicted)
+	}
+}
+
+// TestEvictInterleavedSegmentRemovesOnlyItsRecords recovers two segments of one epoch
+// whose sequences interleave, so neither segment is a contiguous run of the sorted
+// lane. Evicting the first must still retire exactly its own records and gap them.
+func TestEvictInterleavedSegmentRemovesOnlyItsRecords(t *testing.T) {
+	cfg := quotaConfig(t)
+	cfg.MaxBytes = cfg.MaxGapBytes + cfg.SegmentBytes // the two segments overfill the WAL share by less than one segment
+	position := func(sequence uint64) fleetagent.StreamPosition {
+		return fleetagent.StreamPosition{Priority: fleetagent.PriorityP3, Epoch: 1, Sequence: sequence, Session: cfg.Session, Boot: cfg.Boot}
+	}
+	writeSegment := func(start uint64, sequences ...uint64) {
+		var body []byte
+		for _, sequence := range sequences {
+			frame, err := encodeFrame(testItem(fleetagent.PriorityP3, fmt.Sprintf("evt-%d", sequence), 60), position(sequence), testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = append(body, frame...)
+		}
+		if err := os.WriteFile(filepath.Join(cfg.Dir, segmentName(fleetagent.PriorityP3, 1, start)), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSegment(1, 1, 3)
+	writeSegment(2, 2, 4)
+
+	s := mustOpen(t, cfg)
+	requireLaneInvariants(t, s)
+	var first *segment
+	for _, seg := range s.segments {
+		if seg.start == 1 {
+			first = seg
+		}
+	}
+	if first == nil || first.live != 2 || len(s.records[fleetagent.PriorityP3]) != 4 {
+		t.Fatalf("fixture did not recover two interleaved segments: %d segments, %d records", len(s.segments), len(s.records[fleetagent.PriorityP3]))
+	}
+
+	s.mu.Lock()
+	required := s.walMaxBytesLocked() - s.totalBytes + 1
+	if required <= 0 || required > first.size || required > cfg.SegmentBytes {
+		s.mu.Unlock()
+		t.Fatalf("eviction request of %d bytes does not target exactly the first %d-byte segment", required, first.size)
+	}
+	err := s.ensureCapacityLocked(required, fleetagent.PriorityP2)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("evict the first segment: %v", err)
+	}
+
+	requireLaneInvariants(t, s)
+	requireIDs(t, mustPeek(t, s), "evt-2", "evt-4")
+	if s.evictedRecords != 2 {
+		t.Fatalf("evicted %d records, want 2", s.evictedRecords)
+	}
+	gaps := mustGaps(t, s)
+	assertGapCovers(t, gaps, ports.SpoolGapQuotaEviction, 1, 1)
+	assertGapCovers(t, gaps, ports.SpoolGapQuotaEviction, 1, 3)
+	for _, gap := range gaps {
+		for _, queued := range []uint64{2, 4} {
+			if gap.Reason == ports.SpoolGapQuotaEviction && gap.FromSequence <= queued && gap.ToSequence >= queued {
+				t.Fatalf("eviction gap %d..%d covers queued sequence %d", gap.FromSequence, gap.ToSequence, queued)
+			}
+		}
 	}
 }

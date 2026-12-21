@@ -75,12 +75,17 @@ func TestAckPartialDrainReopensWithExactMembership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The fill skips state commits to keep the suite fast; every ACK below
+			// commits the whole state, including the assigned tails, before it retires.
+			persist := s.persistState
+			s.persistState = func(string, *diskState) error { return nil }
 			for i := 1; i <= 3000; i++ {
 				mustEnqueue(t, s, testItem(fleetagent.PriorityP3, fmt.Sprintf("tel-%05d", i), 900))
 				if i%30 == 0 {
 					mustEnqueue(t, s, testItem(fleetagent.PriorityP1, fmt.Sprintf("det-%05d", i), 300))
 				}
 			}
+			s.persistState = persist
 			// Retire about half of each lane, one peek batch at a time.
 			for _, priority := range []fleetagent.DeliveryPriority{fleetagent.PriorityP3, fleetagent.PriorityP1} {
 				lane := priority
