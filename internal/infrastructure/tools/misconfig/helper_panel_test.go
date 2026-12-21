@@ -32,10 +32,8 @@ import (
 const helperPanel = "testdata/helper_panel"
 
 // panelRenders names each render input by its rendered file stem, with the control rule its patch introduces.
-// "benign" and "helm-benign" introduce none. A render with two names accepts either one, and exactly one
-// must fire: the rootuser patch sets runAsUser: 0 at pod level, which kubernetes-run-as-root reports once the
-// rule resolves the pod's user for each container, and which an engine reading only the container context
-// reports as the missing-hardening kubernetes-no-run-as-non-root instead.
+// "benign" and "helm-benign" introduce none. The rootuser patch sets runAsUser: 0 at pod level, which the
+// container inherits, so it must report kubernetes-run-as-root.
 var panelRenders = []struct {
 	stem     string
 	controls []string
@@ -46,7 +44,7 @@ var panelRenders = []struct {
 	{stem: "kustomize-hostnetwork", controls: []string{"kubernetes-host-network"}},
 	{stem: "kustomize-hostpath", controls: []string{"kubernetes-host-path"}},
 	{stem: "kustomize-privileged", controls: []string{"kubernetes-privileged"}},
-	{stem: "kustomize-rootuser", controls: []string{"kubernetes-run-as-root", "kubernetes-no-run-as-non-root"}},
+	{stem: "kustomize-rootuser", controls: []string{"kubernetes-run-as-root"}},
 }
 
 // panelUnprocessed is the coverage a failed render must record: every overlay root and the chart, by directory.
