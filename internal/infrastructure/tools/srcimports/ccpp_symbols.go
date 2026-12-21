@@ -557,7 +557,7 @@ const cppMemberNameRE = `(?:~?[A-Za-z_][A-Za-z0-9_]*|operator\s*(?:\(\s*\)|\[\s*
 // using-declared names.
 func cppOpaqueScope(body string, open int) bool {
 	head, long := cppBraceHead(body, open)
-	return long || cppIsClassHead(head) || cppMemberHeadRE.MatchString(head)
+	return long || cppIsClassHead(head) || cppMemberHeadRE.MatchString(cppBlankLeadingGroups(head))
 }
 
 // cppScopeRefs walks the file in order, tracking the declared type of each variable by brace scope. It reports

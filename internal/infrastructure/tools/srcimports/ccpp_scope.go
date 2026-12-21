@@ -253,6 +253,7 @@ func cppMemberHead(head string) ([]string, bool) {
 		}
 		head = cppSkipTemplateHead(head, loc[1]-1)
 	}
+	head = cppBlankLeadingGroups(head)
 	if m := cppMemberQualsRE.FindStringSubmatchIndex(head); m != nil {
 		if !cppDefinitionHead(head, m) {
 			return nil, false
@@ -264,6 +265,78 @@ func cppMemberHead(head string) ([]string, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+// cppBlankLeadingGroups returns head with each balanced parenthesized group before the parameter list replaced by
+// spaces, offsets kept, so a return type or attribute with parentheses (`decltype(auto) S::get(`,
+// `std::function<void(int)> S::handler(`, `__attribute__((x)) void S::f(`) does not hide the qualifier. The
+// parameter list is the first group that follows a qualified name (`S::get(`, `S::~S(`); nothing from a qualified
+// `::operator` on is blanked, and an unbalanced group stops the blanking. Each byte is visited at most twice.
+func cppBlankLeadingGroups(head string) string {
+	stop := len(head)
+	for from := 0; from < len(head); {
+		k := strings.Index(head[from:], "operator")
+		if k < 0 {
+			break
+		}
+		k += from
+		if q := cppPrevByte(head, k); q >= 1 && head[q] == ':' && head[q-1] == ':' &&
+			(k+8 == len(head) || !cppIdentByte(head[k+8])) {
+			stop = k
+			break
+		}
+		from = k + 8
+	}
+	var b []byte
+	for i := 0; i < stop; i++ {
+		if head[i] != '(' {
+			continue
+		}
+		if cppFollowsQualifiedName(head, i) {
+			break
+		}
+		depth, j := 0, i
+		for ; j < len(head); j++ {
+			if head[j] == '(' {
+				depth++
+			} else if head[j] == ')' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		if j == len(head) {
+			break
+		}
+		if b == nil {
+			b = []byte(head)
+		}
+		for k := i; k <= j; k++ {
+			b[k] = ' '
+		}
+		i = j
+	}
+	if b == nil {
+		return head
+	}
+	return string(b)
+}
+
+// cppFollowsQualifiedName reports whether the parenthesis at open follows a qualified name (`S::get(`, `S::~S(`).
+func cppFollowsQualifiedName(head string, open int) bool {
+	p := cppPrevByte(head, open)
+	s := p
+	for s >= 0 && cppIdentByte(head[s]) {
+		s--
+	}
+	if s == p {
+		return false
+	}
+	q := cppPrevByte(head, s+1)
+	if q >= 0 && head[q] == '~' {
+		q = cppPrevByte(head, q)
+	}
+	return q >= 1 && head[q] == ':' && head[q-1] == ':'
 }
 
 // cppDefinitionHead reports whether a member-head match m ends the head as a definition does: with the parameter

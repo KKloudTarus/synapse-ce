@@ -198,6 +198,36 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
 		},
 		{
+			name: "member with a decltype return type sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\ndecltype(x) S::h(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "member with a decltype(auto) return type sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\ndecltype(auto) S::get(){ T t; t.run(); return 0; }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "member returning a function type sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\nstd::function<void(int)> S::handler(){ T t; t.run(); return {}; }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "member after a parenthesized attribute sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\n__attribute__((visibility(\"default\"))) void S::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "class template member with a decltype ternary return type sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\ntemplate<class X> decltype(c ? a : b) S<X>::h(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
+			name: "operator with a decltype(auto) return type sees its class alias",
+			body: "using T = y::Two;\nstruct S { using T = x::One; };\ndecltype(auto) S::operator+(const S& o){ T t; t.run(); return o; }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
 			name: "specialization qualifier with one nested template level sees its class alias",
 			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<> void S<std::vector<int>>::f(){ T t; t.run(); }",
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
