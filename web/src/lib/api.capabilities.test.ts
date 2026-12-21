@@ -102,6 +102,21 @@ describe('capabilities API', () => {
     }
   })
 
+  it('rejects when the API is unreachable, so a failed read is not read as an older server', async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError('network down'))
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
+  it('rejects on an error status other than 404', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ error: 'internal' }) } as Response)
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
+  it('rejects a body without a capability list', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ capabilities: 'all' }) } as Response)
+    await expect(api.listCapabilities()).rejects.toThrow()
+  })
+
   it('reads the catalog once per page load', async () => {
     fetchSpy.mockResolvedValue({ ok: true, status: 200, json: async () => wire } as Response)
     const [a, b] = await Promise.all([loadCapabilities(), loadCapabilities()])

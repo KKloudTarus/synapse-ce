@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	accPublic = 0x0001
 	accStatic = 0x0008
 	accNative = 0x0100
 

@@ -235,8 +235,8 @@ func TestGateDecisionHeadingsAndTextParity(t *testing.T) {
 			wantErr:        "quality gate has no verdict",
 			wantMDHeading:  "❌ **Quality gate has no verdict** _(whole codebase)_",
 			forbidMD:       []string{"Quality gate failed", "Quality gate passed"},
-			wantMDRows:     "| `new_issues <= 0` | actual 0 | ✅ |\n",
-			wantTextRows:   "  [PASS, best case] new_issues <= 0 (actual 0)\n",
+			wantMDRows:     "| `new_issues <= 0` | actual 0 | UNRESOLVED |\n",
+			wantTextRows:   "  [UNRESOLVED] new_issues <= 0 (actual 0)\n",
 			wantIncomplete: true,
 			wantDecorGate:  "gate=FAILED",
 		},
@@ -248,8 +248,8 @@ func TestGateDecisionHeadingsAndTextParity(t *testing.T) {
 			wantErr:        "quality gate has no verdict",
 			wantMDHeading:  "❌ **Quality gate has no verdict** _(whole codebase)_",
 			forbidMD:       []string{"Quality gate failed", "Quality gate passed"},
-			wantMDRows:     "| `new_issues >= 1` | actual 0 | ❌ |\n",
-			wantTextRows:   "  [FAIL] new_issues >= 1 (actual 0)\n",
+			wantMDRows:     "| `new_issues >= 1` | actual 0 | UNRESOLVED |\n",
+			wantTextRows:   "  [UNRESOLVED] new_issues >= 1 (actual 0)\n",
 			wantIncomplete: true,
 			wantDecorGate:  "gate=FAILED",
 		},
@@ -261,8 +261,8 @@ func TestGateDecisionHeadingsAndTextParity(t *testing.T) {
 			wantErr:        "quality gate FAILED: 1 condition(s) not met",
 			wantMDHeading:  "❌ **Quality gate failed** _(whole codebase)_",
 			forbidMD:       []string{"Quality gate has no verdict", "Quality gate passed"},
-			wantMDRows:     "| `coverage >= 80` | no data | ❌ |\n| `new_issues >= 1` | actual 0 | ❌ |\n",
-			wantTextRows:   "  [FAIL] coverage >= 80 (no data)\n  [FAIL] new_issues >= 1 (actual 0)\n",
+			wantMDRows:     "| `coverage >= 80` | no data | ❌ |\n| `new_issues >= 1` | actual 0 | UNRESOLVED |\n",
+			wantTextRows:   "  [FAIL] coverage >= 80 (no data)\n  [UNRESOLVED] new_issues >= 1 (actual 0)\n",
 			wantIncomplete: true,
 			wantDecorGate:  "gate=FAILED",
 		},
@@ -274,8 +274,8 @@ func TestGateDecisionHeadingsAndTextParity(t *testing.T) {
 			wantErr:        "quality gate FAILED: 1 condition(s) not met",
 			wantMDHeading:  "❌ **Quality gate failed** _(whole codebase)_",
 			forbidMD:       []string{"Quality gate has no verdict", "Quality gate passed"},
-			wantMDRows:     "| `new_issues <= 0` | actual 0 | ✅ |\n| `coverage >= 80` | no data | ❌ |\n",
-			wantTextRows:   "  [PASS, best case] new_issues <= 0 (actual 0)\n  [FAIL] coverage >= 80 (no data)\n",
+			wantMDRows:     "| `new_issues <= 0` | actual 0 | UNRESOLVED |\n| `coverage >= 80` | no data | ❌ |\n",
+			wantTextRows:   "  [UNRESOLVED] new_issues <= 0 (actual 0)\n  [FAIL] coverage >= 80 (no data)\n",
 			wantIncomplete: true,
 			wantDecorGate:  "gate=FAILED",
 		},
@@ -466,6 +466,111 @@ func TestSnapshotCountsWholeTreeCriticals(t *testing.T) {
 				t.Fatalf("capped analysis: verdict %+v, want one settled failure", capped)
 			case tc.wantPassed && !capped.noVerdict():
 				t.Fatalf("capped analysis: a pass the missed findings could undo must have no verdict, got %+v", capped)
+			}
+		})
+	}
+}
+
+// A new-code-scoped analysis without a cap leaves only whole-codebase conditions open: the new_* counts
+// are defined over the change and exact, while total_critical misses everything outside it.
+func TestAssessGateScopedToNewCode(t *testing.T) {
+	cond := func(metric string, actual float64, passed bool) qualitygate.ConditionResult {
+		return qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: metric, Op: qualitygate.OpLE, Threshold: 0}, Actual: actual, Passed: passed}
+	}
+	cases := []struct {
+		name        string
+		results     []qualitygate.ConditionResult
+		wantOpen    int
+		wantSettled int
+		wantNoVerd  bool
+	}{
+		{name: "a passed new_critical is settled", results: []qualitygate.ConditionResult{cond(qualitygate.MetricNewCritical, 0, true)}},
+		{name: "a passed total_critical is open", results: []qualitygate.ConditionResult{cond(qualitygate.MetricTotalCritical, 0, true)},
+			wantOpen: 1, wantNoVerd: true},
+		{name: "a failed total_critical is settled", results: []qualitygate.ConditionResult{cond(qualitygate.MetricTotalCritical, 1, false)},
+			wantSettled: 1},
+		{name: "a failed new_critical decides over an open total", results: []qualitygate.ConditionResult{
+			cond(qualitygate.MetricNewCritical, 1, false), cond(qualitygate.MetricTotalCritical, 0, true)}, wantOpen: 1, wantSettled: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := assessGate(qualitygate.Result{Results: tc.results}, false, true)
+			if len(v.unsettled) != tc.wantOpen || v.settledFailures != tc.wantSettled || v.noVerdict() != tc.wantNoVerd {
+				t.Fatalf("verdict %+v, want %d open, %d settled failures, no verdict %v", v, tc.wantOpen, tc.wantSettled, tc.wantNoVerd)
+			}
+			if v.noVerdict() && !strings.Contains(cappedGateNoVerdict(v).Error(), "without --new-code-only") {
+				t.Fatalf("no-verdict error does not point at the scope: %v", cappedGateNoVerdict(v))
+			}
+		})
+	}
+}
+
+// A capped and new-code-scoped analysis with an open whole-codebase condition needs both recovery actions:
+// completing the analysis decides the capped new_* conditions, and only a run without --new-code-only
+// decides total_critical. Without an open whole-codebase condition, the scope action is not offered.
+func TestCappedScopedNoVerdictNamesBothActions(t *testing.T) {
+	cond := func(metric string) qualitygate.ConditionResult {
+		return qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: metric, Op: qualitygate.OpLE, Threshold: 0}, Passed: true}
+	}
+	cases := []struct {
+		name      string
+		results   []qualitygate.ConditionResult
+		wantScope bool
+	}{
+		{name: "open total_critical", results: []qualitygate.ConditionResult{
+			cond(qualitygate.MetricNewCritical), cond(qualitygate.MetricTotalCritical)}, wantScope: true},
+		{name: "only new-code conditions open", results: []qualitygate.ConditionResult{cond(qualitygate.MetricNewCritical)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := assessGate(qualitygate.Result{Results: tc.results}, true, true)
+			if !v.noVerdict() {
+				t.Fatalf("verdict %+v, want no verdict", v)
+			}
+			msg := cappedGateNoVerdict(v).Error()
+			if !strings.Contains(msg, "SYNAPSE_SAST_SOURCE_BUDGET_BYTES") {
+				t.Fatalf("no-verdict error lacks the cap action: %s", msg)
+			}
+			if got := strings.Contains(msg, "without --new-code-only"); got != tc.wantScope {
+				t.Fatalf("scope action offered = %v, want %v: %s", got, tc.wantScope, msg)
+			}
+			if tc.wantScope && !strings.Contains(msg, "(total_critical <= 0)") {
+				t.Fatalf("no-verdict error does not name the whole-codebase condition: %s", msg)
+			}
+		})
+	}
+}
+
+func TestGateReportUnresolvedConditions(t *testing.T) {
+	openFail := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricTotalCritical, Op: qualitygate.OpGE, Threshold: 1}}
+	openPass := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricTotalCritical, Op: qualitygate.OpLE}, Passed: true}
+	settled := qualitygate.ConditionResult{Condition: qualitygate.Condition{Metric: qualitygate.MetricNewCritical, Op: qualitygate.OpLE}, Actual: 1}
+	for _, tc := range []struct {
+		name         string
+		rows         []qualitygate.ConditionResult
+		wantFailures int
+	}{
+		{"provisional failure", []qualitygate.ConditionResult{openFail}, 0},
+		{"provisional pass", []qualitygate.ConditionResult{openPass}, 0},
+		{"one conclusive failure", []qualitygate.ConditionResult{openFail, settled}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := qualitygate.Result{Results: tc.rows}
+			v := assessGate(result, false, true)
+			if got := v.conditionMark(tc.rows[0]); got != "UNRESOLVED" {
+				t.Errorf("condition mark = %q, want UNRESOLVED", got)
+			}
+			md := qualitygate.RenderMarkdownWithUnresolved("changed lines", rating.Report{}, 0, "n/a", result, qualitygate.DecisionNoVerdict, v.conditionOpen)
+			if got := strings.Count(md, "| ❌ |"); got != tc.wantFailures || !strings.Contains(md, "| `"+tc.rows[0].Condition.String()+"` | actual 0 | UNRESOLVED |") {
+				t.Errorf("want the open condition unresolved and %d failed rows, got %s", tc.wantFailures, md)
+			}
+			err := v.failure()
+			if tc.wantFailures == 0 {
+				if exitCodeFor(err) != exitRuntime || !strings.Contains(err.Error(), "no verdict") {
+					t.Errorf("want no verdict with exit 3, got %v", err)
+				}
+			} else if exitCodeFor(err) != exitGate || err.Error() != "quality gate FAILED: 1 condition(s) not met" {
+				t.Errorf("want one failure with exit 1, got %v", err)
 			}
 		})
 	}
