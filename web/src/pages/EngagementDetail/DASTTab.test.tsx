@@ -379,6 +379,17 @@ describe('DASTTab', () => {
       expect(screen.queryByText('evidence ev-imp-1')).not.toBeInTheDocument()
     })
 
+    it('titles the card as local history and names a single imported summary', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(
+        { ...sealed('ev-imp-1', 'dast_scan_proofs', []), imported: true },
+      ) as never)
+      renderTab()
+      const card = await screen.findByTestId('stored-scan-imported')
+      expect(screen.getByText('Latest local scan outcome')).toBeInTheDocument()
+      expect(card).toHaveTextContent('1 imported scan summary from another instance')
+    })
+
     it('makes no imported claim for a ledger holding only unrelated notes', async () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(
