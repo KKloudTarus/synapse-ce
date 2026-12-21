@@ -173,6 +173,12 @@ Two failure messages can appear after sealing.
 In both cases the sealed run stays as recorded evidence. Re-import the SBOM if it changed, then
 start a new license-only scan. The new job gets its own run ID.
 
+A job that was queued before an upgrade of the server binary can fail with
+`admitted SBOM is no longer available for this scan` when the build that queued it did not record the
+admitted document digest. That refusal is not an interruption; see
+[Upgrading with pending imported SBOM license jobs](deployment.md#upgrading-with-pending-imported-sbom-license-jobs)
+for how to reconcile the recorded jobs.
+
 ### An async scan fails after an interruption
 
 A queued repository, image or source scan seals its scan evidence and its native scan run under
