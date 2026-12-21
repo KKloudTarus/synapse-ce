@@ -100,6 +100,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
+  An ACK now retires only the acknowledged run of records, found by binary search in the lane's
+  (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
+  live records. Draining N records in batches of B goes from about N x N/B record visits to about N.
+  ACK results, persistence order, gap accounting and P3 eviction are unchanged.
+
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
