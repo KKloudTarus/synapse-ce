@@ -153,6 +153,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   same line as a repeated outer key now merges into one finding, and dictionaries that open on one line with
   repeats on different lines can now produce separate findings.
 
+- **A pnpm project link keeps the version the project requested (#2146).** Each direct link from a
+  pnpm project now lists its importer declarations with the declared name, manifest group, resolved target
+  and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
+  select one version. Two declarations of one package stay separate, and `RequestedRanges` names a target
+  only when they agree. Local paths, git and tarball URLs and hosted shorthands still resolve but carry no
+  request. The producer identity moves to `ownsbom/0.25.0`, so a pnpm graph cached before this change is
+  regenerated. The CycloneDX dependency row is unchanged and carries only its endpoints.
+
 - **Engagement scans waiting for a worker no longer read as running (#2168).** The engagement list now
   carries `last_scan_stage`. A running job still at the admission stage `queued` shows **Waiting for
   worker** in the list, and its time reads as the submission time. The detail action reads **Queued…**,
@@ -837,6 +845,29 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   readback but leaves the aggregate as it was, so a halt with only such a command still answers 200. A
   halt journal write that fails keeps its record uncertain in both places: an interrupted dispatch is
   listed as pending, and an issued attempt reports `verification_known: false`.
+
+- **An async repository scan resumes after an interruption that followed its native seal (#2117).**
+  A queued scan interrupted after its native scan run committed left the job running, and the
+  redelivery failed with `scan run ... already exists`, so a finished scan ended as failed. The
+  redelivery now reuses the committed run when its tenant, assessment, lane target and stored
+  hashes match the rerun, and republishes findings and the lifecycle projection without a second
+  evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
+  refused instead of resumed. A resumed delivery leaves the cached result alone, so a newer result
+  is never overwritten, and does not re-apply stored VEX decisions, so an operator edit made after
+  the first delivery is kept. A mismatch, such as a repository that moved to another commit, fails the
+  job with the check that failed. When retries run out, the dead-letter hook names this case for
+  any async scan whose native run is sealed, including an imported SBOM scan outside license mode.
+  Both reasons tell the operator to start a new scan. The stale-scan sweeper still reads runs only
+  for imported SBOM jobs that may be license-only: a sealed license-only run gets the license
+  reason, any other sealed run the generic sealed-scan reason, and every other job keeps the
+  sweeper's default reason. A scan whose terminal write does not commit is released for retry
+  within its recovery window, as an imported license job is, instead of being left for the sweeper.
+  A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
+  hook already failed stays failed with its reason, even after a newer scan started for the same
+  assessment. A claimed delivery whose job read fails temporarily is released without spending an
+  attempt until the recovery window closes. That includes a deferred webhook delivery, which reads
+  its job earlier, during worker admission. A missing, denied or undecodable job record spends the
+  attempt, and a changed identity or an unknown stored state still fails the delivery as invalid.
 
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so

@@ -49,6 +49,25 @@ inputs bypass both cache lookup and storage; generation still runs. With a sandb
 runner, use an absolute Syft path to identify its executable rather than assuming
 the host and sandbox resolve a bare PATH name identically.
 
+## Declared requests on dependency links
+
+A dependency row records the version a parent requested for each target beside the
+resolved version. `RequestedRanges` maps each target to its declared request, and a
+pnpm project row adds `Declarations`: one entry per importer declaration, with the
+declared name, the manifest group (`dependencies`, `devDependencies`,
+`optionalDependencies`), the resolved target and the literal request. Two declarations
+that select one package, such as an alias beside the package's own name, stay separate
+entries. `RequestedRanges` names a target only when all its declarations agree.
+
+Only version requests are exported: ranges, exact versions, dist-tags and `npm:`
+registry aliases. A `link:`, `file:` or `workspace:` path, a git or tarball URL and a
+hosted shorthand still resolve to their target, but the declaration carries no request,
+so a local path or a URL holding credentials never reaches an export. A declaration
+whose lock records no specifier carries no request either.
+
+The CycloneDX dependency row carries only its endpoints (`ref` and `dependsOn`).
+Requests and declarations are in the native JSON result only.
+
 ## Maven profiles, version ranges and mirrors
 
 The owned Maven parser evaluates `<profiles>` as Maven 3 does for a build. Active

@@ -1,0 +1,160 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
+	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/worker"
+)
+
+// An async repository scan interrupted before or after its native run commits must
+// finish through durable redelivery with one sealed run, one scan evidence link and
+// one terminal success. The PostgreSQL store still rejects a second insert of the
+// same run ID, so the redelivery has to reuse the committed run.
+func TestPostgresRepositoryScanJobResumesAcrossNativeSeal(t *testing.T) {
+	ctx, pool := setupScanRunTestDB(t)
+	for _, tc := range []struct {
+		name       string
+		beforeSeal bool
+		saves      int
+		projected  int
+	}{
+		{name: "before native seal", beforeSeal: true, saves: 2, projected: 1},
+		{name: "after native seal", beforeSeal: false, saves: 1, projected: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantID := shared.ID("repo-resume-" + randHex(t)[:10])
+			if _, err := pool.Exec(ctx, `INSERT INTO tenants (id, name) VALUES ($1, $1)`, tenantID.String()); err != nil {
+				t.Fatal(err)
+			}
+			tenantCtx := shared.WithTenant(ctx, tenantID)
+			target := t.TempDir()
+			engagements := NewEngagementRepository(pool)
+			eng, err := engagement.New(shared.ID("repo-resume-"+randHex(t)[:10]), tenantID, "Repository scan", "", time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.SetScope([]engagement.Target{{Kind: engagement.TargetRepo, Value: target}}, nil, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if err := engagements.Create(tenantCtx, eng); err != nil {
+				t.Fatal(err)
+			}
+			ids, audit, clock := idgen.RandomID{}, NewAuditLog(pool), pipelineTestClock{}
+			sealer, err := evidenceuc.NewService(NewEvidenceStore(pool), nil, audit, clock, ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs, queue, tx := NewScanJobStore(pool), NewJobQueue(pool, ids), NewTenantTransactionRunner(pool)
+			interrupter := &resumeInterrupter{beforeSeal: tc.beforeSeal}
+			runs := interruptibleRunStore{ScanRunStore: NewScanRunStore(pool), interrupter: interrupter}
+			svc := sca.NewService(engagements, nil, NewScanRepository(pool), NewScanResultStore(pool), jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityInfo, 0,
+				pipelineTestAcquirer{target: target}, pipelineTestDetector{}, pipelineTestSBOM{}, []ports.DetectionSource{pipelineTestSource{}}, nil, pipelineTestLicenses{}, nil)
+			svc.SetScanRunProvenance(runs, tx)
+			svc.SetQueue(queue)
+			svc.SetAtomicCompletion(tx, queue)
+			svc.SetScanRunObserver(interrupter)
+			scanLinks := func() int {
+				t.Helper()
+				var n int
+				if err := WithTenant(ctx, pool, tenantID.String(), func(q pgx.Tx) error {
+					return q.QueryRow(ctx, `SELECT count(*) FROM evidence WHERE engagement_id=$1 AND kind='scan'`, eng.ID.String()).Scan(&n)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			// inventory counts SBOM snapshot rows and admitted generations, so the test
+			// proves the resumed delivery replays the first snapshot.
+			inventory := func() (sboms, generations int) {
+				t.Helper()
+				if err := WithTenant(ctx, pool, tenantID.String(), func(q pgx.Tx) error {
+					if err := q.QueryRow(ctx, `SELECT count(*) FROM sboms WHERE engagement_id=$1`, eng.ID.String()).Scan(&sboms); err != nil {
+						return err
+					}
+					return q.QueryRow(ctx, `SELECT COALESCE(sum(latest_admitted_generation),0) FROM vulnerability_inventory_scopes WHERE engagement_id=$1`, eng.ID.String()).Scan(&generations)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return sboms, generations
+			}
+			baseline := scanLinks()
+			job, err := svc.StartScan(tenantCtx, "operator", eng.ID, ports.AcquireRequest{Kind: ports.TargetLocal, Value: target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// StartScan admitted the job's generation; no delivery may admit another.
+			startSBOMs, startGenerations := inventory()
+
+			stopCtx, stop := context.WithTimeout(tenantCtx, 30*time.Second)
+			defer stop()
+			var deliveries int
+			var deliveryErrs []error
+			handler := worker.HandlerFunc(func(ctx context.Context, queued ports.QueuedJob) error {
+				runCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				interrupter.mu.Lock()
+				deliveries++
+				if deliveries == 1 {
+					interrupter.cancel = cancel
+				}
+				interrupter.mu.Unlock()
+				err := svc.RunScanJob(runCtx, queued.Payload)
+				interrupter.mu.Lock()
+				deliveryErrs = append(deliveryErrs, err)
+				interrupter.mu.Unlock()
+				if current, getErr := jobs.GetJob(tenantCtx, job.ID); getErr == nil && current.Status != ports.ScanRunning {
+					stop()
+				}
+				return err
+			})
+			w := worker.New(queue, map[string]worker.Handler{sca.ScanJobKind: handler}, worker.Config{DrainTimeout: time.Second, Backoff: 10 * time.Millisecond, Poll: 10 * time.Millisecond, MaxAttempts: 5}, nil)
+			if err := w.Run(stopCtx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("worker exit = %v after deliveries %v", err, deliveryErrs)
+			}
+
+			done, err := jobs.GetJob(tenantCtx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.Error != "" {
+				t.Fatalf("job = %s (%q) after deliveries %v", done.Status, done.Error, deliveryErrs)
+			}
+			if deliveries != 2 || deliveryErrs[0] == nil || !errors.Is(deliveryErrs[0], ports.ErrRetryable) || deliveryErrs[1] != nil {
+				t.Fatalf("deliveries = %d with %v, want one interrupted and one completed", deliveries, deliveryErrs)
+			}
+			sealed, err := runs.ListScanRuns(tenantCtx, tenantID, eng.ID)
+			if err != nil || len(sealed) != 1 || sealed[0].ID != job.ID || !sealed[0].IsSealed() {
+				t.Fatalf("native runs = %+v, err=%v", sealed, err)
+			}
+			if hash, hashErr := scanrun.ComputeRunManifestHash(sealed[0].Lanes); hashErr != nil || hash != sealed[0].ManifestHash {
+				t.Fatalf("sealed manifest hash = %s, recomputed %s (%v)", sealed[0].ManifestHash, hash, hashErr)
+			}
+			if got := scanLinks(); got != baseline+1 {
+				t.Fatalf("scan evidence links = %d, want %d", got, baseline+1)
+			}
+			if sboms, generations := inventory(); sboms != startSBOMs+1 || generations != startGenerations {
+				t.Fatalf("sboms = %d, admitted generations = %d; want %d and %d (one snapshot, no new admission)", sboms, generations, startSBOMs+1, startGenerations)
+			}
+			if interrupter.saves != tc.saves || len(interrupter.projected) != tc.projected {
+				t.Fatalf("native saves = %d, projections = %v; want %d and %d", interrupter.saves, interrupter.projected, tc.saves, tc.projected)
+			}
+			for _, runID := range interrupter.projected {
+				if runID.String() != job.ID {
+					t.Fatalf("projected run %s, want %s", runID, job.ID)
+				}
+			}
+		})
+	}
+}
