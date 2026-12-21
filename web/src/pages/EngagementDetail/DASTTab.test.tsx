@@ -37,7 +37,7 @@ function sealed(id: string, kind: string, content: unknown, storageRef = '') {
 
 const INCOMPLETE_ACTIVE = { requests: 40, insertion_points: 12, skipped: 3, incomplete: true, reason: 'request budget exhausted', proofs: [], findings: [], rejected: 0 }
 
-function ledgerWith(...items: ReturnType<typeof sealed>[]) {
+function ledgerWith(...items: Array<ReturnType<typeof sealed> & { imported?: boolean }>) {
   return { items, intact: true, head: '', verified: items.length, error: '' }
 }
 
@@ -344,7 +344,7 @@ describe('DASTTab', () => {
       vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never)
       renderTab()
       expect(await screen.findByText(/Starting a DAST scan is not available here: the judgment lifecycle is off/)).toBeInTheDocument()
-      expect(screen.queryByText('Latest stored scan')).not.toBeInTheDocument()
+      expect(screen.queryByText('Latest local scan outcome')).not.toBeInTheDocument()
     })
 
     it('shows the loading state while the stored record is read', async () => {
@@ -361,7 +361,55 @@ describe('DASTTab', () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       arrange()
       renderTab()
-      expect(await screen.findByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+      expect(await screen.findByText('No local scan outcome is stored for this engagement')).toBeInTheDocument()
+    })
+
+    it('names imported scan evidence when no local outcome is stored', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(
+        { ...sealed('ev-imp-1', 'dast_active_proofs', INCOMPLETE_ACTIVE), imported: true },
+        { ...sealed('ev-imp-2', 'dast_scan_proofs', []), imported: true },
+      ) as never)
+      renderTab()
+      const card = await screen.findByTestId('stored-scan-imported')
+      expect(card).toHaveTextContent('No local scan outcome is stored for this engagement')
+      expect(card).toHaveTextContent('2 imported scan summaries from another instance')
+      expect(screen.queryByTestId('stored-scan-outcome')).not.toBeInTheDocument()
+      expect(screen.queryByText(/request budget exhausted/)).not.toBeInTheDocument()
+      expect(screen.queryByText('evidence ev-imp-1')).not.toBeInTheDocument()
+    })
+
+    it('makes no imported claim for a ledger holding only unrelated notes', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(
+        sealed('ev-note', 'operator_note', { text: 'kickoff' }),
+        { ...sealed('ev-imp-note', 'operator_note', { text: 'from bundle' }), imported: true },
+      ) as never)
+      renderTab()
+      expect(await screen.findByText('No local scan outcome is stored for this engagement')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-imported')).not.toBeInTheDocument()
+      expect(screen.queryByText(/imported scan/)).not.toBeInTheDocument()
+    })
+
+    it('keeps the latest local outcome visible after a later import', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(
+        sealed('ev-local', 'dast_active_proofs', INCOMPLETE_ACTIVE),
+        { ...sealed('ev-imp', 'dast_scan_proofs', []), imported: true },
+      ) as never)
+      renderTab()
+      const outcome = await screen.findByTestId('stored-scan-outcome')
+      expect(outcome).toHaveTextContent('evidence ev-local')
+      expect(outcome).toHaveTextContent('request budget exhausted')
+      expect(screen.queryByTestId('stored-scan-imported')).not.toBeInTheDocument()
+    })
+
+    it('withholds an imported-only history when the chain is not verified', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue({ ...ledgerWith({ ...sealed('ev-imp', 'dast_scan_proofs', []), imported: true }), intact: false, error: 'link 1 hash mismatch' } as never)
+      renderTab()
+      expect(await screen.findByText('The stored scan outcome is not shown because the evidence chain is not verified: link 1 hash mismatch')).toBeInTheDocument()
+      expect(screen.queryByTestId('stored-scan-imported')).not.toBeInTheDocument()
     })
 
     it('reports a failed read as an error, not as an empty history', async () => {
@@ -369,7 +417,7 @@ describe('DASTTab', () => {
       vi.mocked(api.evidenceLedger).mockRejectedValue(new ApiError(500, 'internal error'))
       renderTab()
       expect(await screen.findByText('Could not read the stored scan outcome: internal error')).toBeInTheDocument()
-      expect(screen.queryByText('No scan outcome is stored for this engagement')).not.toBeInTheDocument()
+      expect(screen.queryByText('No local scan outcome is stored for this engagement')).not.toBeInTheDocument()
     })
 
     it('withholds the record when the evidence chain failed verification', async () => {
@@ -415,11 +463,11 @@ describe('DASTTab', () => {
       const view = renderTab()
       await waitFor(() => expect(finishOld).toBeTypeOf('function'))
       view.rerender(<ToastProvider><DASTTab engagementId="eng-other" /></ToastProvider>)
-      expect(await screen.findByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+      expect(await screen.findByText('No local scan outcome is stored for this engagement')).toBeInTheDocument()
       await act(async () => { finishOld(ledgerWith(sealed('ev-old', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never) })
       expect(screen.queryByText(/request budget exhausted/)).not.toBeInTheDocument()
       expect(screen.queryByText('evidence ev-old')).not.toBeInTheDocument()
-      expect(screen.getByText('No scan outcome is stored for this engagement')).toBeInTheDocument()
+      expect(screen.getByText('No local scan outcome is stored for this engagement')).toBeInTheDocument()
     })
 
     it('rereads the stored record after a scan runs', async () => {

@@ -142,6 +142,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
+  The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
+  from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now
+  titled "Latest local scan outcome". A verified history with imported scan summaries and no local outcome
+  says how many imported summaries the chain holds and that no local outcome is available, with no verdict
+  or counts. An empty engagement or one with only unrelated notes makes no claim about imports, a later import
+  leaves the latest local outcome visible, and an unverified chain or unreadable local record is handled as
+  before.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
