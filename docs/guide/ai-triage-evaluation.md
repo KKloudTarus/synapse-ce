@@ -322,6 +322,31 @@ Citation scores are measurements. They do not enter the gate policy, the promoti
 exemption decision. A dataset without any rubric produces no `citation` or `citations` fields, so its
 report bytes and `run_id` are unchanged.
 
+### Decision classes
+
+The report-level `decisions` block replays each case's native proposer verdict against its reviewed
+label. A `true_positive` label agrees with `sound`, `false_positive` with `refuted`, and `uncertain`
+with `uncertain`. For each class it reports `support` (cases with that label), `predicted` (proposer
+verdicts of that class), `correct`, `precision` (correct/predicted) and `recall` (correct/support).
+A ratio with a zero denominator is `null`, so a class the model never predicted reads as undefined
+precision, not zero.
+
+`missing` counts cases with no recorded critique and `invalid` counts recorded critiques whose verdict
+is not one of the three classes. Neither is a prediction, so neither earns credit in any class: only an
+explicit `uncertain` verdict on an `uncertain` label counts as correct uncertainty. Verifier verdicts,
+`suspected_fp` and gate outcomes do not enter these counts. `majority_class_correct` is the number of
+correct decisions a constant prediction of the most frequent label would make, so `correct` can be read
+against it.
+
+For example, nine cases with three labels per class, eight `sound` verdicts and one missing reply give
+`correct` 3, `majority_class_correct` 3, `sound` precision 3/8 and recall 3/3, and `refuted` and
+`uncertain` recall 0/3 with `null` precision. Each report scores one run, so separate recorded rounds
+stay separate reports.
+
+Decision metrics are measurements. They do not change the binary false-positive ratios, the gate
+policy, or the promotion boundary. Report validation recomputes the block and rejects one that does not
+match its results. A report written before the block existed omits it and still validates.
+
 The report is evidence for PM/Security threshold approval; it does not approve a model automatically.
 Keep `SYNAPSE_FP_TRIAGE_MODE=shadow` until the threshold and dataset are approved for canary rollout.
 

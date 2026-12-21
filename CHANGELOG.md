@@ -9,14 +9,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI triage evaluation reports native decisions by class.** The report counted only
+  verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
+  three of nine labels looked no different from always answering sound. A new `decisions` block replays
+  each proposer verdict against its reviewed label and reports, for `sound`, `refuted` and `uncertain`,
+  support, predicted, correct, precision and recall, with `null` for a ratio that has no denominator.
+  Missing and invalid replies are counted on their own and never earn uncertainty credit, and
+  `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
+  promotion checks are unchanged, and a report without the block still validates.
 - **`synapse-fptriage-eval --replay` reconciles a frozen triage panel offline.** The class and citation
   scores of the recorded triage rounds could only be checked with a live model. A replay panel now holds
   raw recorded replies per round and case, a rubric version, a scope statement and a frozen outcome. The
   command runs them through the production parser and evaluator without a provider, reports each case's
   label class, decision and citation outcome with per-class and citation totals and the always-`sound`
-  baseline, and exits `1` on any difference. A case left out of a round or listed twice is refused,
-  reordering the panel leaves the report unchanged, and a changed rubric is reported. The committed panel
-  checks the evaluator, not field performance. See `docs/guide/ai-triage-evaluation.md`.
+  baseline, checks that its class counts equal the evaluation's `decisions` block, and exits `1` on any
+  difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
+  report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
+  performance. See `docs/guide/ai-triage-evaluation.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
@@ -156,6 +165,50 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
+  copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
+  `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
+  both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
+  gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each
+  component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
+  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.26.0`, so a graph cached under 0.25.0
+  is regenerated.
+
+- **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
+  Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
+  findings mapped to controls, which categories they shared, or that partial mapping cannot certify
+  compliance. The PDF now renders the same section from the same builder: the OWASP-2021 category
+  summary with its mapping version and source revision, the FAILED and NOT ASSESSED rules, the
+  no-certification warning, and the per-framework table. An empty history and a single unclassified
+  finding both state that compliance is undetermined. The export dialog now lists what the PDF
+  includes and notes that evidence exhibits appear only in HTML and DOCX.
+
+- **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
+  license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
+  and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
+  already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
+  asked for. The warning now follows stage selection on both the local and the imported-inventory result
+  paths, and an image scan whose SBOM producer failed reports that failure instead of blaming a detector that
+  matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
+  unchanged.
+
+- **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
+  that failed before a response, including a TLS certificate the client rejected, was stored as
+  `authentication_failed`. The helper now records `certificate_expired`, `certificate_not_yet_valid`,
+  `certificate_mismatched` or `certificate_untrusted` from the verifier's error type,
+  `login_request_failed` for other transport failures, and `authentication_failed` only when a login response missed its success signal. The
+  session check and crawl requests keep the certificate category too, instead of `session_lost` or
+  `request_failed`. The stopped-crawl record and the report carry the category; a record without a
+  cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
+  verification policy is unchanged.
+
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
 
 - **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
