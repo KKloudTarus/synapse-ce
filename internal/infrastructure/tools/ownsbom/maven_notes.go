@@ -6,16 +6,19 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
 // producerNotes collects what one Generate call could not resolve or could only resolve conditionally. It is
 // created per Generate and travels to the parsers in the context, so one scan's notes never reach another
 // scan's report: the registry outlives a scan in a long-running server.
 type producerNotes struct {
-	mu      sync.Mutex
-	seen    map[string]struct{}
-	list    []string
-	dropped int
+	mu       sync.Mutex
+	seen     map[string]struct{}
+	list     []string
+	dropped  int
+	bunPeers sbom.BunPeerCoverage
 }
 
 // maxProducerNotes bounds the notes of one scan. A pathological tree must not turn the report into a list.

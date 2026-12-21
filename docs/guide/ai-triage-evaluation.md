@@ -201,6 +201,48 @@ finding plus source context, so the proposer verdict cannot anchor its assessmen
 temperature zero. A provider failure, invalid response, missing identity, missing verifier, or incomplete
 consensus remains covered as a non-exemption; no error path grants gate authority.
 
+## Replay a frozen panel offline
+
+`--replay` replays a sanitized panel of recorded model replies through the production reply parser,
+triager and evaluator. It calls no provider and needs no model variables:
+
+```bash
+go run ./cmd/synapse-fptriage-eval \
+  --replay internal/usecase/sca/testdata/fptriage-replay-panel-v1.json \
+  --output ai-triage-replay.json
+```
+
+A panel (`synapse-ai-triage-replay-panel-v1`) holds a dataset, a run identity, a `rubric_version`, a
+`scope` statement, one or more rounds of raw proposer and verifier replies per case, and a frozen
+`expected` outcome. Every round must list every case exactly once. A case left out of a round, a case
+listed twice, and a reply for an unknown case are refused before any replay, so a repeated case cannot
+read as additional support. An empty `proposer` reply records that no reply arrived. The production
+triager rejects an empty reply, a reply that is not valid JSON and a verdict outside `sound`,
+`refuted` and `uncertain`, so each of these leaves the case without a critique and the evaluator
+scores it as a `missing` decision.
+
+The report (`synapse-ai-triage-replay-report-v1`) lists, per round and case, the label class
+(`sound`, `refuted`, `uncertain`), the proposer decision (one of those, `missing` or `invalid`) and
+the citation outcome. Each round and the totals carry exact counters: decided, missing, invalid and
+correct cases, per-class support, predictions and correct predictions, the citation totals, and
+`always_sound_correct`, the score of a baseline that answers `sound` for every case. The per-case
+citation counts must add up to the evaluator's own `citations` block, and the class counts must match
+the evaluator's `decisions` block class by class, or the replay fails. Critique rationale and
+remediation text are not copied into the report.
+
+Rounds and cases are sorted by identifier, so reordering the panel leaves the report bytes
+unchanged. The replay then compares itself with `expected` by round and case identifier and lists
+each difference in `mismatches`. A changed rubric changes `rubric_sha256` and is listed first. The
+command writes the report either way and exits `1` when `reconciled` is false.
+
+The committed panel replays three rounds over nine synthetic cases, three per label, with one
+adjudicator and one model. Each round has eight `sound` decisions and one missing reply: 3 correct,
+the same as the always-`sound` baseline, with 33 valid citations, 17 relevant and 16 incidental,
+eight complete cases and no strict pass. It checks the evaluator. Repeating the same inputs does not
+enlarge the independent sample, so it says nothing about field performance; that needs an
+independent, representative sample. `make ai-triage-verify` runs the replay with the existing
+offline checks.
+
 ## Report contract
 
 The `synapse-ai-triage-evaluation-v4` JSON report identifies the dataset, proposer/verifier providers and model families, independence
@@ -282,6 +324,33 @@ citation source.
 Citation scores are measurements. They do not enter the gate policy, the promotion boundary, or any
 exemption decision. A dataset without any rubric produces no `citation` or `citations` fields, so its
 report bytes and `run_id` are unchanged.
+
+### Decision classes
+
+The report-level `decisions` block replays each case's native proposer verdict against its reviewed
+label. A `true_positive` label agrees with `sound`, `false_positive` with `refuted`, and `uncertain`
+with `uncertain`. For each class it reports `support` (cases with that label), `predicted` (proposer
+verdicts of that class), `correct`, `precision` (correct/predicted) and `recall` (correct/support).
+A ratio with a zero denominator is `null`, so a class the model never predicted reads as undefined
+precision, not zero.
+
+`missing` counts cases with no recorded critique and `invalid` counts recorded critiques whose verdict
+is not one of the three classes. The production triager rejects a reply that is not valid JSON or whose
+verdict is outside the three classes, so such a reply leaves no critique and counts as `missing`, not
+`invalid`. Neither is a prediction, so neither earns credit in any class: only an explicit
+`uncertain` verdict on an `uncertain` label counts as correct uncertainty. Verifier verdicts,
+`suspected_fp` and gate outcomes do not enter these counts. `majority_class_correct` is the number of
+correct decisions a constant prediction of the most frequent label would make, so `correct` can be read
+against it.
+
+For example, nine cases with three labels per class, eight `sound` verdicts and one missing reply give
+`correct` 3, `majority_class_correct` 3, `sound` precision 3/8 and recall 3/3, and `refuted` and
+`uncertain` recall 0/3 with `null` precision. Each report scores one run, so separate recorded rounds
+stay separate reports.
+
+Decision metrics are measurements. They do not change the binary false-positive ratios, the gate
+policy, or the promotion boundary. Report validation recomputes the block and rejects one that does not
+match its results. A report written before the block existed omits it and still validates.
 
 The report is evidence for PM/Security threshold approval; it does not approve a model automatically.
 Keep `SYNAPSE_FP_TRIAGE_MODE=shadow` until the threshold and dataset are approved for canary rollout.

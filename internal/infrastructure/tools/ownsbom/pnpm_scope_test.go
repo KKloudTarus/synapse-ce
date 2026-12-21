@@ -67,7 +67,8 @@ snapshots:
 		}
 		got := map[string]string{}
 		for _, c := range comps {
-			got[c.Name+"@"+c.Version] = c.Scope
+			key := c.Name + "@" + c.Version
+			got[key] = sbom.MergeScope(got[key], c.Scope)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("scopes = %v, want %v", got, want)
@@ -77,9 +78,17 @@ snapshots:
 		}
 		previous = deps
 		targets := map[string]string{}
+		snapshotNames := map[string]string{}
+		for _, key := range []string{"plugin@1.0.0(peer@1.0.0)", "plugin@1.0.0(peer@2.0.0)"} {
+			snapshotNames[pnpmSnapshotRef("pnpm-lock.yaml", key)] = key
+		}
 		for _, d := range deps {
 			for _, target := range d.DependsOn {
-				key := strings.TrimPrefix(d.Ref, "pkg:npm/") + " -> " + strings.TrimPrefix(target, "pkg:npm/")
+				ref := strings.TrimPrefix(d.Ref, "pkg:npm/")
+				if name := snapshotNames[d.Ref]; name != "" {
+					ref = name
+				}
+				key := ref + " -> " + strings.TrimPrefix(target, "pkg:npm/")
 				targets[key] = d.Scope
 				if d.Optional {
 					targets[key] += " optional"
@@ -87,15 +96,16 @@ snapshots:
 			}
 		}
 		expected := map[string]string{
-			"plugin@1.0.0 -> connector@1.0.0": "production optional",
-			"plugin@1.0.0 -> peer@1.0.0":      "production",
-			"plugin@1.0.0 -> peer@2.0.0":      "development",
-			"plugin@1.0.0 -> extra@1.0.0":     "development optional",
-			"peer@1.0.0 -> shared@1.0.0":      "production",
-			"peer@2.0.0 -> helper@1.0.0":      "development",
-			"helper@1.0.0 -> peer@2.0.0":      "development",
-			"helper@1.0.0 -> shared@1.0.0":    "development",
-			"connector@1.0.0 -> addon@1.0.0":  "production optional",
+			"plugin@1.0.0(peer@1.0.0) -> connector@1.0.0": "production optional",
+			"plugin@1.0.0(peer@2.0.0) -> connector@1.0.0": "development",
+			"plugin@1.0.0(peer@1.0.0) -> peer@1.0.0":      "production",
+			"plugin@1.0.0(peer@2.0.0) -> peer@2.0.0":      "development",
+			"plugin@1.0.0(peer@2.0.0) -> extra@1.0.0":     "development optional",
+			"peer@1.0.0 -> shared@1.0.0":                  "production",
+			"peer@2.0.0 -> helper@1.0.0":                  "development",
+			"helper@1.0.0 -> peer@2.0.0":                  "development",
+			"helper@1.0.0 -> shared@1.0.0":                "development",
+			"connector@1.0.0 -> addon@1.0.0":              "production optional",
 		}
 		if !reflect.DeepEqual(targets, expected) {
 			t.Errorf("edges = %v, want %v", targets, expected)

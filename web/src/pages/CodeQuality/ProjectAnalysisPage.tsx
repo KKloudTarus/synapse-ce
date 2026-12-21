@@ -15,8 +15,8 @@ import { useSearchParams } from 'react-router-dom'
 import { FindingExplorer } from '../../components/codequality/FindingExplorer'
 import { ProjectAnalysisFocusController } from '../../components/codequality/ProjectAnalysisFocusController'
 import { ProjectCoverageDetail } from '../../components/codequality/ProjectCoverageDetail'
-import { GateEvidence } from '../../components/codequality/qualityPresentation'
-import { Button, Card, ErrorState, Pill, cn } from '../../components/ui'
+import { GateEvidence, describeRatingGap, ratingGapFailed } from '../../components/codequality/qualityPresentation'
+import { Button, Card, ErrorState, InfoNote, Pill, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useFetch } from '../../hooks'
 import {
@@ -27,7 +27,7 @@ import {
 } from '../../lib/projectAnalysisNavigation'
 import { formatOverviewPercentage } from '../../lib/projectOverviewPresentation'
 import type { RatedFindingDimension } from '../../lib/ratedFindingDimensions'
-import type { LatestProjectAnalysis } from '../../lib/types'
+import type { LatestProjectAnalysis, RatingGap } from '../../lib/types'
 import { ProjectRouteEmpty, useProjectRouteContext } from './CodeQualityProject'
 
 const LANGUAGE_COLORS = [
@@ -203,9 +203,9 @@ function LatestAnalysisView({
               Overall code ratings
             </div>
             <div className="flex flex-wrap gap-4">
-              <GradeBadgeItem label="Security" grade={snapshot.rating.security} />
-              <GradeBadgeItem label="Reliability" grade={snapshot.rating.reliability} />
-              <GradeBadgeItem label="Maintainability" grade={snapshot.rating.maintainability} />
+              <GradeBadgeItem label="Security" grade={snapshot.rating.security} gap={ratingGap(snapshot.rating.gaps, 'security')} />
+              <GradeBadgeItem label="Reliability" grade={snapshot.rating.reliability} gap={ratingGap(snapshot.rating.gaps, 'reliability')} />
+              <GradeBadgeItem label="Maintainability" grade={snapshot.rating.maintainability} gap={ratingGap(snapshot.rating.gaps, 'maintainability')} />
             </div>
           </div>
           <div className="rounded-xl border border-secondary bg-primary p-3 shadow-2xs">
@@ -376,7 +376,11 @@ function MetricCell({
   )
 }
 
-function GradeBadgeItem({ label, grade }: { label: string; grade: string | null }) {
+function ratingGap(gaps: RatingGap[] | undefined, dimension: RatingGap['dimension']): RatingGap | undefined {
+  return gaps?.find((gap) => gap.dimension === dimension)
+}
+
+function GradeBadgeItem({ label, grade, gap }: { label: string; grade: string | null; gap?: RatingGap }) {
   const g = (grade || '?').toUpperCase()
   const colorMap: Record<string, string> = {
     A: 'bg-success-primary/15 text-success-primary border-success-primary/35',
@@ -397,6 +401,14 @@ function GradeBadgeItem({ label, grade }: { label: string; grade: string | null 
         {g}
       </span>
       <span className="text-xs font-semibold text-primary">{label}</span>
+      {gap && (
+        <span className="inline-flex items-center gap-0.5">
+          <span className={cn('text-xs font-medium', ratingGapFailed(gap) ? 'text-warning-primary' : 'text-tertiary')}>
+            {ratingGapFailed(gap) ? 'incomplete' : 'partial'}
+          </span>
+          <InfoNote label={`${label} grade is qualified`}>{describeRatingGap(gap)}</InfoNote>
+        </span>
+      )}
     </div>
   )
 }
