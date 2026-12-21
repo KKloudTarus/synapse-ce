@@ -6774,9 +6774,11 @@ func classifyVulns(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {
 	prodReach := sbom.ProductionReachable(doc.Dependencies)
 	graphProdReachByCV := make(map[string]*bool, len(doc.Components))
 	for _, c := range doc.Components {
-		if r, ok := prodReach[sbom.ComponentID(c.Name, c.Version, c.PURL)]; ok {
-			reachable := r
-			graphProdReachByCV[c.Name+"\x00"+c.Version] = &reachable
+		if r, ok := prodReach[c.DependencyID()]; ok {
+			key := c.Name + "\x00" + c.Version
+			if existing := graphProdReachByCV[key]; existing == nil || r {
+				graphProdReachByCV[key] = new(r)
+			}
 		}
 	}
 	for i := range vulns {
@@ -6830,30 +6832,50 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 	if len(doc.Dependencies) == 0 {
 		return
 	}
-	idByNV := make(map[string]string, len(doc.Components))
+	idsByNV := make(map[string][]string, len(doc.Components))
 	componentIDs := make(map[string]bool, len(doc.Components))
+	snapshotPURLs := make(map[string]string)
 	for _, c := range doc.Components {
-		id := sbom.ComponentID(c.Name, c.Version, c.PURL)
-		idByNV[c.Name+"@"+c.Version] = id
+		id := c.DependencyID()
+		key := c.Name + "\x00" + c.Version
+		if !slices.Contains(idsByNV[key], id) {
+			idsByNV[key] = append(idsByNV[key], id)
+		}
 		componentIDs[id] = true
+		if strings.HasPrefix(id, sbom.PnpmSnapshotRefPrefix) {
+			snapshotPURLs[id] = c.PURL
+		}
 	}
 	for i := range vulns {
-		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
-		if id == "" {
+		v := &vulns[i]
+		ids := idsByNV[v.Component+"\x00"+v.Version]
+		if len(ids) == 0 {
 			continue
 		}
-		path := sbom.PathToRoot(doc.Dependencies, id)
-		vulns[i].Path = path
-		vulns[i].Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
-		// The complete set of direct deps that introduce this component (Path is only one of them), so
-		// remediation lists every parent to bump for a transitive vuln reachable through several. Computed
-		// via the remediation solver (D3.8), the single source of truth for the minimal-upgrade set that
-		// also feeds each finding's DirectBumps; ok=false (not in graph / cycle-only) leaves it empty.
-		if plan, ok := remediation.Solve(doc.Dependencies, id, vulns[i].FixedVersion); ok {
-			vulns[i].Introducers = plan.DirectBumps
-		} else {
-			vulns[i].Introducers = nil // absent / cycle-only: no clean bump set (mirrors the prior unconditional assign; never a stale value)
+		v.Path, v.Direct, v.Introducers = nil, false, nil
+		for _, id := range ids {
+			path := sbom.PathToRoot(doc.Dependencies, id)
+			for j, ref := range path {
+				if purl := snapshotPURLs[ref]; purl != "" {
+					path[j] = purl
+				}
+			}
+			if len(path) != 0 && (len(v.Path) == 0 || len(path) < len(v.Path) || (len(path) == len(v.Path) && slices.Compare(path, v.Path) < 0)) {
+				v.Path = path
+			}
+			v.Direct = v.Direct || sbom.IsDirect(doc.Dependencies, componentIDs, id)
+			// Traverse each exact snapshot before combining the reported package coordinates.
+			if plan, ok := remediation.Solve(doc.Dependencies, id, v.FixedVersion); ok {
+				for _, ref := range plan.DirectBumps {
+					if purl := snapshotPURLs[ref]; purl != "" {
+						ref = purl
+					}
+					v.Introducers = append(v.Introducers, ref)
+				}
+			}
 		}
+		slices.Sort(v.Introducers)
+		v.Introducers = slices.Compact(v.Introducers)
 	}
 }
 
