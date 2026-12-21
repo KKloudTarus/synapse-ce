@@ -22,6 +22,17 @@ describe('metricValue', () => {
   })
 
   it.each([
+    [79.96, 80, '79.96%'],
+    [3.04, 3, '3.04%'],
+    [99.96, undefined, '99.96%'],
+    [0.04, undefined, '0.04%'],
+    [100, undefined, '100.0%'],
+    [80, 80, '80.0%'],
+  ])('formats %s against threshold %s as %s', (value, threshold, want) => {
+    expect(metricValue('new_coverage', value, threshold)).toBe(want)
+  })
+
+  it.each([
     ['new_issues', 4, '4'],
     ['new_critical', 0, '0'],
     ['total_critical', 1200, (1200).toLocaleString()],
@@ -53,6 +64,17 @@ describe('GateEvidence', () => {
     expect(screen.getByText('12.5%')).toBeInTheDocument()
     expect(screen.getByText('(<= 3.0%)')).toBeInTheDocument()
     expect(screen.getByText('90.0%')).toBeInTheDocument()
+    expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
+  })
+
+  it('does not round a failed value onto its threshold', () => {
+    const gate: ProjectGateResult = {
+      passed: false,
+      results: [{ condition: { metric: 'new_coverage', op: '>=', threshold: 80 }, actual: 79.96, passed: false }],
+    }
+    render(<GateEvidence gate={gate} info={{ key: 'default', name: 'Default gate', source: 'default' }} />)
+
+    expect(screen.getByText('79.96%')).toBeInTheDocument()
     expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
   })
 

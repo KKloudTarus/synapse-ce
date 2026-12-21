@@ -150,9 +150,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ### Fixed
 
 - **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
-  Project Analysis, Activity and Overview pages printed `new_coverage` and `new_duplication` as bare numbers,
+  Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,
   so a failed condition read `12.50 (<= 3)` while Line coverage read `80.0%`. Both now render with a percent
-  sign for the actual value and the threshold, the same as the other share-of-lines metrics.
+  sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
+  just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
+  `79.96%` rather than `80.0%`.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of

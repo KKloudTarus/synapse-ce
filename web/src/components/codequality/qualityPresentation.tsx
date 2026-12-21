@@ -34,9 +34,15 @@ export function isPercentMetric(metric: string) {
   return percentMetrics.has(metric) || metric.endsWith('_reviewed')
 }
 
-export function metricValue(metric: string, value: number) {
+export function metricValue(metric: string, value: number, threshold?: number) {
   if (isPercentMetric(metric)) {
-    return `${value.toFixed(1)}%`
+    // Add decimals until a value is not shown as its threshold, 0% or 100% when it is none of them.
+    const anchors = threshold === undefined ? [0, 100] : [0, 100, threshold]
+    let digits = 1
+    while (digits < 4 && anchors.some((anchor) => anchor !== value && anchor.toFixed(digits) === value.toFixed(digits))) {
+      digits++
+    }
+    return `${value.toFixed(digits)}%`
   }
   if (metric.endsWith('_rating')) {
     return gradeFromNumber(value)
@@ -142,7 +148,7 @@ export function GateEvidence({
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.map((result, index) => {
           const isPassed = result.passed
-          const actualFormatted = result.unmeasured ? 'no data' : metricValue(result.condition.metric, result.actual)
+          const actualFormatted = result.unmeasured ? 'no data' : metricValue(result.condition.metric, result.actual, result.condition.threshold)
           const thresholdFormatted = metricValue(result.condition.metric, result.condition.threshold)
 
           return (
