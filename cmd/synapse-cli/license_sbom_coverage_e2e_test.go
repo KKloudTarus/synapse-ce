@@ -49,7 +49,8 @@ func cycloneDXComponentCount(t *testing.T, out []byte) int {
 // valid empty project and a valid four-package project, each with and without --require-complete. A
 // truncated lockfile used to export the same metadata-only document as an empty project with nothing on
 // stderr. The failed inventory must now be named on stderr under the default gate too, while stdout stays
-// one CycloneDX object and the empty and nonempty projects print no failure.
+// one CycloneDX object and the empty and nonempty projects print no failure. An unknown license declaration
+// is missing evidence, not a failed step, and a denied license still trips the --fail-on gate.
 func TestOfflineLicenseSBOMDisclosesFailedInventory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
@@ -66,7 +67,7 @@ func TestOfflineLicenseSBOMDisclosesFailedInventory(t *testing.T) {
 		`{"name":"inventory-example","version":"1.0.0","private":true,"license":"MIT","dependencies":{}}`,
 		`{"name":"inventory-example","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"inventory-example","version":"1.0.0","license":"MIT"}}}`)
 	full := filepath.Join(work, "full")
-	writeLicenseProject(t, full, "ISC")
+	writeLicenseProject(t, full, "SEE LICENSE IN LICENSE.txt")
 
 	for _, tc := range []struct {
 		name           string
@@ -106,6 +107,19 @@ func TestOfflineLicenseSBOMDisclosesFailedInventory(t *testing.T) {
 				t.Fatalf("a complete export printed a coverage line\nstderr: %.2000s", stderr)
 			}
 		})
+	}
+
+	denied := filepath.Join(work, "denied")
+	writeLicenseProject(t, denied, "AGPL-3.0-only")
+	out, stderr, code := runOfflineLicenseScan(t, bin, work, denied, "", "--sbom", "--fail-on", "medium")
+	if code != exitGate {
+		t.Fatalf("copyleft dependency with --sbom: exit %d, want the gate exit %d\nstderr: %.2000s", code, exitGate, stderr)
+	}
+	if got := cycloneDXComponentCount(t, out); got != 4 {
+		t.Fatalf("copyleft dependency with --sbom: components = %d, want 4", got)
+	}
+	if strings.Contains(stderr, "engine coverage") {
+		t.Fatalf("a denied but complete export printed a coverage line\nstderr: %.2000s", stderr)
 	}
 }
 
