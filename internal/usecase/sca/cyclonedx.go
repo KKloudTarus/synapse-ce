@@ -104,7 +104,7 @@ func (s *Service) CycloneDX(ctx context.Context, engagementID shared.ID) ([]byte
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
-	doc := buildCycloneDX(res.SBOM, res.Target, res.scanTime())
+	doc := buildCycloneDXWithImage(res.SBOM, res.Target, res.scanTime(), res.Image)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal cyclonedx: %w", err)
@@ -113,6 +113,10 @@ func (s *Service) CycloneDX(ctx context.Context, engagementID shared.ID) ([]byte
 }
 
 func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc {
+	return buildCycloneDXWithImage(doc, target, created, nil)
+}
+
+func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, img *sbom.ImageInfo) cdxOutDoc {
 	name := target
 	if name == "" {
 		name = "synapse-sbom"
@@ -128,7 +132,12 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 		},
 	}
 	if doc == nil {
+		annotateCycloneDXImage(&out, true, img)
 		return out
+	}
+	defaultRoot := true
+	if doc.DeclaredSubject != nil {
+		defaultRoot = false
 	}
 	toolRefs := make(map[string]string, len(doc.DeclaredTools)+len(doc.DeclaredToolRefs))
 	for i, tool := range doc.DeclaredTools {
@@ -182,6 +191,7 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 			cc.Name = strings.TrimPrefix(c.Name, c.DeclaredGroup+":")
 		}
 		if c.MetadataSubject {
+			defaultRoot = false
 			cc.BOMRef = out.Metadata.Component.BOMRef
 			out.Metadata.Component = new(cc)
 		} else {
@@ -200,8 +210,42 @@ func buildCycloneDX(doc *sbom.SBOM, target string, created time.Time) cdxOutDoc 
 			cdxBindEvidenceTools(&out.Components[i], toolRefs)
 		}
 	}
+	annotateCycloneDXImage(&out, defaultRoot, img)
 	out.Dependencies = cdxDependencies(doc.Dependencies, refs, out.Metadata.Component.BOMRef)
 	return out
+}
+
+// annotateCycloneDXImage attributes the BOM root to the scanned image manifest.
+// An explicit imported subject keeps its declared component type.
+func annotateCycloneDXImage(out *cdxOutDoc, defaultRoot bool, img *sbom.ImageInfo) {
+	if img == nil || out.Metadata.Component == nil {
+		return
+	}
+	c := out.Metadata.Component
+	if defaultRoot {
+		c.Type = "container"
+	}
+	if digest, ok := strings.CutPrefix(img.Digest, "sha256:"); ok && digest != "" {
+		h := cdxHash{Alg: "SHA-256", Content: digest}
+		if !slices.Contains(c.Hashes, h) {
+			c.Hashes = append(c.Hashes, h)
+		}
+	}
+	values := map[string]string{
+		"synapse:image:digest":       img.Digest,
+		"synapse:image:index_digest": img.IndexDigest,
+		"synapse:image:platform":     img.PlatformString(),
+	}
+	names := make([]string, 0, len(values))
+	for name, value := range values {
+		if value != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		c.Properties = append(c.Properties, cdxOutProperty{Name: name, Value: values[name]})
+	}
 }
 
 // A tool can point forward to another package. Bind after every bom-ref is
@@ -438,7 +482,13 @@ func cdxHashes(c sbom.Component) []cdxHash {
 // would not trust to describe our own release has no business describing theirs, and a separate
 // release-only SBOM path would let the two drift without anyone noticing.
 func MarshalCycloneDX(doc *sbom.SBOM, target string, created time.Time) ([]byte, error) {
-	out, err := json.MarshalIndent(buildCycloneDX(doc, target, created), "", "  ")
+	return MarshalCycloneDXForImage(doc, target, created, nil)
+}
+
+// MarshalCycloneDXForImage renders one SBOM as CycloneDX JSON and, for an image
+// scan, attributes the root component to the scanned image manifest.
+func MarshalCycloneDXForImage(doc *sbom.SBOM, target string, created time.Time, img *sbom.ImageInfo) ([]byte, error) {
+	out, err := json.MarshalIndent(buildCycloneDXWithImage(doc, target, created, img), "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal cyclonedx: %w", err)
 	}

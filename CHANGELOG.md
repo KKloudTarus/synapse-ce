@@ -295,6 +295,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **`synapse-cli --push-sbom` sends CycloneDX and image SBOMs name their platform and digests (#1987).**
+  `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
+  CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
+  scan's `metadata.component` is a `container` with the manifest SHA-256 and `synapse:image:platform`,
+  `synapse:image:digest` and `synapse:image:index_digest` properties. `--platform all` with `--push-sbom` is
+  refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
+  no longer tells the operator to pass `--platform`.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now

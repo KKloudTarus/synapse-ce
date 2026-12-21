@@ -1,0 +1,167 @@
+package sca
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+)
+
+func TestImageInfoPlatformString(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		img  *sbom.ImageInfo
+		want string
+	}{
+		{name: "nil"},
+		{name: "no os", img: &sbom.ImageInfo{Architecture: "amd64"}},
+		{name: "no architecture", img: &sbom.ImageInfo{OS: "linux"}},
+		{name: "os and architecture", img: &sbom.ImageInfo{OS: "linux", Architecture: "amd64"}, want: "linux/amd64"},
+		{name: "variant", img: &sbom.ImageInfo{OS: "linux", Architecture: "arm64", Variant: "v8"}, want: "linux/arm64/v8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.img.PlatformString(); got != tc.want {
+				t.Fatalf("PlatformString = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func imageAttributionFixture() *sbom.ImageInfo {
+	return &sbom.ImageInfo{
+		Reference:    "registry.example/app:1",
+		OS:           "linux",
+		Architecture: "arm64",
+		Variant:      "v8",
+		Digest:       "sha256:" + strings.Repeat("b", 64),
+		IndexDigest:  "sha256:" + strings.Repeat("9", 64),
+	}
+}
+
+func metadataProperties(t *testing.T, c *cdxOutComponent) map[string]string {
+	t.Helper()
+	props := map[string]string{}
+	for _, p := range c.Properties {
+		props[p.Name] = p.Value
+	}
+	return props
+}
+
+func TestCycloneDXImageAttribution(t *testing.T) {
+	created := time.Unix(0, 0).UTC()
+	img := imageAttributionFixture()
+
+	out, err := MarshalCycloneDXForImage(cdxFixtureSBOM(), img.Reference, created, img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc cdxOutDoc
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Metadata.Component == nil || doc.Metadata.Component.Type != "container" {
+		t.Fatalf("metadata.component = %+v, want a container", doc.Metadata.Component)
+	}
+	wantHash := cdxHash{Alg: "SHA-256", Content: strings.Repeat("b", 64)}
+	found := false
+	for _, h := range doc.Metadata.Component.Hashes {
+		if h == wantHash {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("metadata.component hashes = %+v, want %+v", doc.Metadata.Component.Hashes, wantHash)
+	}
+	props := metadataProperties(t, doc.Metadata.Component)
+	for name, want := range map[string]string{
+		"synapse:image:platform":     "linux/arm64/v8",
+		"synapse:image:digest":       img.Digest,
+		"synapse:image:index_digest": img.IndexDigest,
+	} {
+		if props[name] != want {
+			t.Fatalf("property %s = %q, want %q (all %+v)", name, props[name], want, props)
+		}
+	}
+
+	// The document must remain readable by the import parser that the server uses.
+	parsed, err := parseCycloneDX(out)
+	if err != nil {
+		t.Fatalf("image SBOM does not import: %v", err)
+	}
+	if parsed.TargetRef != img.Reference || len(parsed.Components) != len(cdxFixtureSBOM().Components) {
+		t.Fatalf("round trip target %q, components %d", parsed.TargetRef, len(parsed.Components))
+	}
+}
+
+func TestCycloneDXWithoutImageIsUnchanged(t *testing.T) {
+	created := time.Unix(0, 0).UTC()
+	plain, err := MarshalCycloneDX(cdxFixtureSBOM(), "registry.example/app:1", created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withNilImage, err := MarshalCycloneDXForImage(cdxFixtureSBOM(), "registry.example/app:1", created, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plain, withNilImage) {
+		t.Fatalf("nil image changed the export:\nplain: %s\nnil:   %s", plain, withNilImage)
+	}
+	var doc cdxOutDoc
+	if err := json.Unmarshal(plain, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Metadata.Component.Type != "application" || len(doc.Metadata.Component.Properties) != 0 {
+		t.Fatalf("non-image root = %+v", doc.Metadata.Component)
+	}
+}
+
+func TestCycloneDXImageKeepsDeclaredSubjectType(t *testing.T) {
+	doc := &sbom.SBOM{DeclaredSubject: &sbom.Component{Name: "imported-app", DeclaredType: "application"}}
+	out, err := MarshalCycloneDXForImage(doc, "target", time.Unix(0, 0).UTC(), imageAttributionFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got cdxOutDoc
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Metadata.Component.Type != "application" {
+		t.Fatalf("declared subject type = %q, want application", got.Metadata.Component.Type)
+	}
+}
+
+func TestServiceCycloneDXPassesImageAttribution(t *testing.T) {
+	ctx := t.Context()
+	s := newCycloneDXImportService(t)
+	img := imageAttributionFixture()
+	data, err := json.Marshal(ScanResult{
+		Target:         img.Reference,
+		SBOM:           cdxFixtureSBOM(),
+		Image:          img,
+		VulnDBSnapshot: "test@2026-01-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.results.SaveResult(ctx, "e1", data); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.CycloneDX(ctx, "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc cdxOutDoc
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Metadata.Component.Type != "container" {
+		t.Fatalf("service export type = %q, want container", doc.Metadata.Component.Type)
+	}
+	props := metadataProperties(t, doc.Metadata.Component)
+	if props["synapse:image:platform"] != "linux/arm64/v8" || props["synapse:image:digest"] != img.Digest || props["synapse:image:index_digest"] != img.IndexDigest {
+		t.Fatalf("service export properties = %+v", props)
+	}
+}
