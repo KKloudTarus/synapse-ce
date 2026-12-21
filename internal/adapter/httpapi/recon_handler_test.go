@@ -3,14 +3,17 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	engdom "github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/logstream"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
@@ -25,6 +28,18 @@ type syncDispatcher struct{}
 func (syncDispatcher) Submit(task func(context.Context)) error {
 	task(context.Background())
 	return nil
+}
+
+type reconSeqIDs struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (g *reconSeqIDs) NewID() shared.ID {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.n++
+	return shared.ID(fmt.Sprintf("recon-id-%d", g.n))
 }
 
 type fakeReconRunner struct{ out string }
@@ -67,12 +82,14 @@ func newReconRouter(t *testing.T, liveRecon bool) *Router {
 	if err != nil {
 		t.Fatalf("guard: %v", err)
 	}
-	ev, err := evidenceuc.NewService(memory.NewEvidenceStore(), blob.NewMemory(), audit, clock, engIDs{})
+	// Distinct ids: a run seals its containment profile and its tool output as two evidence links.
+	ids := &reconSeqIDs{}
+	ev, err := evidenceuc.NewService(memory.NewEvidenceStore(), blob.NewMemory(), audit, clock, ids)
 	if err != nil {
 		t.Fatalf("evidence: %v", err)
 	}
 	broker := logstream.NewBroker(0)
-	svc, err := reconuc.NewService(guard, fakeReconRunner{out: "ignored-by-fake-parse"}, memory.NewReconRunRepository(), ev, engRepo, broker, syncDispatcher{}, clock, engIDs{}, map[string]ports.ReconTool{"subfinder": fakeReconTool{}}, time.Minute, 1<<20, false)
+	svc, err := reconuc.NewService(guard, fakeReconRunner{out: "ignored-by-fake-parse"}, memory.NewReconRunRepository(), ev, engRepo, broker, syncDispatcher{}, clock, ids, map[string]ports.ReconTool{"subfinder": fakeReconTool{}}, time.Minute, 1<<20, false)
 	if err != nil {
 		t.Fatalf("recon service: %v", err)
 	}
@@ -199,5 +216,55 @@ func TestListReconTools(t *testing.T) {
 	}
 	if len(tools) != 1 || tools[0].Name != "subfinder" {
 		t.Errorf("tools = %+v", tools)
+	}
+}
+
+func resultsReq(engagement, runID string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/engagements/"+engagement+"/recon/runs/"+runID+"/results", nil)
+	req.SetPathValue("id", engagement)
+	req.SetPathValue("rid", runID)
+	return req
+}
+
+func TestGetReconRunResultsReadsSealedOutput(t *testing.T) {
+	rt := newReconRouter(t, true)
+	startRec := httptest.NewRecorder()
+	rt.startReconRun(startRec, startReq(`{"tool":"subfinder","target":"example.com"}`))
+	var run recon.Run
+	_ = json.Unmarshal(startRec.Body.Bytes(), &run)
+
+	rec := httptest.NewRecorder()
+	rt.getReconRunResults(rec, resultsReq("e1", run.ID.String()))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got reconuc.RunResults
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !got.Available || len(got.Results) != 1 || got.Results[0].Value != "www.example.com" {
+		t.Fatalf("results = %+v, want the one in-scope result read from sealed output", got)
+	}
+	if !strings.Contains(rec.Body.String(), `"available":true`) {
+		t.Errorf("body = %s, want available spelled out", rec.Body.String())
+	}
+}
+
+func TestGetReconRunResultsCrossEngagement404(t *testing.T) {
+	rt := newReconRouter(t, true)
+	startRec := httptest.NewRecorder()
+	rt.startReconRun(startRec, startReq(`{"tool":"subfinder","target":"example.com"}`))
+	var run recon.Run
+	_ = json.Unmarshal(startRec.Body.Bytes(), &run)
+
+	rec := httptest.NewRecorder()
+	rt.getReconRunResults(rec, resultsReq("other", run.ID.String()))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-engagement results read = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	rt.getReconRunResults(rec, resultsReq("e1", "no-such-run"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown run results read = %d, want 404", rec.Code)
 	}
 }

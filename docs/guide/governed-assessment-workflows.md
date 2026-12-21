@@ -205,6 +205,15 @@ Every claim is a typed judgment with a propose, verify, confirm lifecycle. A gat
 only on a distinct verifier's sealed verdict above the evidence threshold: the verifier may not be the
 proposer, and the acceptor may not be the proposer. A machine identity can never confirm its own claim.
 
+`GET /judgments` returns each stored judgment unchanged plus `presented_state`, the state a reader
+should show. For a confirmed passive DAST judgment the server re-reads the sealed proof on every list
+and re-runs the proof verifier. When that proof is missing from the chain, does not decode, fails the
+verifier or no longer matches the claim fingerprint, `presented_state` is `unsupported` and
+`presentation_reason` names why (`proof_unavailable`, `proof_unreadable`, `proof_inconsistent`). The
+stored `State` stays `confirmed` and the sealed proof is never rewritten, so a confirmation recorded
+before a verifier check existed is held to that check on read. A field an older proof version does
+not record, such as header capture on a version 1 proof, stays unknown and does not fail the review.
+
 Runtime verification can confirm a SAST hypothesis with a safe probe, but only inside scope and window,
 only with kernel-enforced egress confinement, and only after explicit human approval.
 

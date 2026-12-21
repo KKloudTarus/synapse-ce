@@ -216,7 +216,7 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview, offered, unava
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="Judgment">
-              <Select ariaLabel="Judgment to verify" value={judgmentId} onValueChange={setJudgmentId} placeholder="select a judgment" options={probeable.map((j) => ({ value: j.id, label: `${j.capability} · ${j.id.slice(0, 8)}` }))} />
+              <Select ariaLabel="Judgment to verify" value={judgmentId} onValueChange={setJudgmentId} placeholder="select a judgment" options={probeable.map((j) => ({ value: j.id, label: j.presentedState === 'unsupported' ? `${j.capability} · ${j.id.slice(0, 8)} · unsupported` : `${j.capability} · ${j.id.slice(0, 8)}` }))} />
             </Field>
             <Field label="Probe URL">
               <Input value={input.url} onChange={(e) => patch({ url: e.target.value })} placeholder="https://target/path" className="font-mono" aria-label="Probe URL" />

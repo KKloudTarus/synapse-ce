@@ -1279,7 +1279,7 @@ func usageTo(w io.Writer) {
 	out := func(line string) { _, _ = fmt.Fprintln(w, line) }
 	out("usage:")
 	out("  synapse-cli doctor [path] [--json]       # offline pre-scan readiness: toolchain, markers, and dimension coverage")
-	out("  synapse-cli scan <path|image-ref> [--image] [--offline] [--json] [--sarif] [--sarif-out FILE] [--mode full|vulnerabilities|licenses] [--fail-on critical|high|medium|low|info] [--require-complete] [--min-confidence low|medium|high|very_high] [--base REF] [--include-test] [--verify-secrets] [--ignore-unfixed] [--detection-priority comprehensive|precise] [--server URL (--project KEY | --engagement ID) [--coverage FILE] [--push-source] [--push-sbom] [--asset ID] [--branch REF] [--run-url URL] [--ci-provider NAME] [--insecure-http]]")
+	out("  synapse-cli scan <path|image-ref> [--image [--platform OS/ARCH[/VARIANT]|all]] [--offline] [--json] [--sarif] [--sarif-out FILE] [--mode full|vulnerabilities|licenses] [--fail-on critical|high|medium|low|info] [--require-complete] [--min-confidence low|medium|high|very_high] [--base REF] [--include-test] [--verify-secrets] [--ignore-unfixed] [--detection-priority comprehensive|precise] [--server URL (--project KEY | --engagement ID) [--coverage FILE] [--push-source] [--push-sbom] [--asset ID] [--branch REF] [--run-url URL] [--ci-provider NAME] [--insecure-http]]")
 	out("      --server   record the result on a Synapse server (token from SYNAPSE_API_TOKEN); needs --project, --engagement, or both")
 	out("      --project KEY     record a project analysis: history, trend and the managed gate in the console pick it up (source scans only)")
 	out("      --engagement ID   record the security findings on an engagement, where they appear under its Imported tab; works for an --image scan too")
@@ -1292,6 +1292,7 @@ func usageTo(w io.Writer) {
 	out("      --require-complete  fail after writing the report unless every required scan engine completed with complete coverage")
 	out("      --sarif-out FILE  write the SARIF report to FILE and keep the human report on stdout, so a CI log still shows what was found; combines with --json or --sbom")
 	out("      --image    treat the argument as a container image reference (pulled daemonlessly, in-process) instead of a local path")
+	out("      --platform OS/ARCH[/VARIANT]|all  with --image: scan this platform of a multi-platform image (default linux/amd64); all scans every runnable platform, one report and gate each")
 	out("      --offline  no network egress: skip live OSV, every registry resolver (npm/composer/poetry/bundler/maven/gradle), KEV/EPSS, online NVD, license metadata and AI triage; detect with the local sources only – the owned advisory store, plus Grype's pre-synced DB when SYNAPSE_DETECTION_SOURCES lists it (air-gapped / fast)")
 	out("      --include-test  also fail the gate on findings in test/fixture/example paths (default: reported but exempt)")
 	out("      --verify-secrets  actively confirm each detected credential is live via one read-only provider call (opt-in; sends the secret to its issuing provider; default off)")
@@ -1327,6 +1328,7 @@ func runScan() {
 	priority := ""
 	ignoreUnfixed := false
 	image := false
+	platform := ""
 	offline := false
 	jsonOut := false
 	sarifOut := false
@@ -1407,6 +1409,9 @@ func runScan() {
 			ignoreUnfixed = true
 		case os.Args[i] == "--image":
 			image = true
+		case os.Args[i] == "--platform" && i+1 < len(os.Args):
+			platform = os.Args[i+1]
+			i++
 		case os.Args[i] == "--offline":
 			offline = true
 		case os.Args[i] == "--json":
@@ -1479,7 +1484,23 @@ func runScan() {
 		fmt.Fprintln(os.Stderr, "synapse-cli: choose only one of --json, --sarif or --sbom; --sarif-out FILE combines with --json or --sbom")
 		os.Exit(2)
 	}
-	if err := run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, push); err != nil {
+	if err := validatePlatformFlag(platform, image, jsonOut, sarifOut, sbomOut); err != nil {
+		fmt.Fprintf(os.Stderr, "synapse-cli: %v\n", err)
+		os.Exit(2)
+	}
+	scanOne := func(p string, pin ports.ImagePin) error {
+		return run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, p, pin, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, push)
+	}
+	var err error
+	if platform == acquire.ImagePlatformAll {
+		lister := acquire.New().WithMaxWorkspaceBytes(config.Load().MaxWorkspaceBytes)
+		err = scanAllPlatforms(context.Background(), os.Stdout, os.Stderr, os.Args[2], lister.ImagePlatforms, func(pin ports.ImagePin) error {
+			return scanOne("", pin)
+		})
+	} else {
+		err = scanOne(platform, ports.ImagePin{})
+	}
+	if err != nil {
 		fail(err)
 	}
 }
@@ -1562,16 +1583,18 @@ func syncAdvisories(args []string) error {
 	if err := postgres.CheckMigrationsReady(ctx, pool); err != nil {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
-	writerSkipped := 0
+	// Only the CSAF summary reports per-id outcomes; other feeds keep scalar totals.
+	csafFeed, isCSAF := feed.(*ownadvisory.CSAFDirFeed)
+	outcomes := newAdvisoryOutcomes(isCSAF)
 	onSkip := func(a advisory.Advisory, cause error) {
-		writerSkipped++
+		outcomes.markSkipped()
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
-	ingest, err := advisoryingest.NewService(feed, writer)
+	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
 	if err != nil {
 		return err
 	}
@@ -1579,8 +1602,57 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Println(advisorySyncSummary(stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src))
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, src))
+	if isCSAF {
+		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
+		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
+	}
 	return nil
+}
+
+// writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
+// advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
+// more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
+// revision of an id is the last one the writer accepted, which need not be the last one in path order. A
+// second line names the ids whose last delivered revision was skipped.
+func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n",
+		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
+	keptEarlier, noneAccepted := outcomes.finalSkipped()
+	if keptEarlier+noneAccepted == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d had no revision accepted in this run\n",
+		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
+}
+
+// writeCSAFCoverageWarning prints one warning line per Red Hat platform stream (or package class) whose
+// bindings a CSAF import read but could not associate, so an unresolved stream is visible instead of reading
+// as a complete catalog. It prints nothing when every binding was associated.
+func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
+	if coverage.Empty() {
+		return
+	}
+	total := strconv.Itoa(coverage.BindingCount())
+	if coverage.Truncated() {
+		// A capped entry or an omitted platform means the retained rows undercount the input.
+		total = "at least " + total
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s Red Hat package bindings in the CSAF input were not associated with a package:\n", total)
+	for _, entry := range coverage.Unresolved {
+		count := strconv.Itoa(entry.Bindings)
+		if entry.AtBound {
+			count = "at least " + count
+		}
+		platform := entry.PlatformID
+		if entry.PlatformCPE != "" {
+			platform += " (" + entry.PlatformCPE + ")"
+		}
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", platform, entry.Reason, count)
+	}
+	if coverage.EntriesTruncated {
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   further platform entries were not itemised; their bindings are not in the total\n")
+	}
 }
 
 // stderrAudit keeps scan actions attributable without a database
@@ -1730,7 +1802,7 @@ func selectSBOMGenerator(cfg config.Config) (ports.SBOMGenerator, error) {
 	return reg, nil
 }
 
-func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete bool, push pushTarget) error {
+func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image bool, platform string, pin ports.ImagePin, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete bool, push pushTarget) error {
 	// An image target is an OCI reference (acquired in-process into an OCI layout); a local
 	// target is a filesystem path that must be absolute for the scope check.
 	target := strings.TrimSpace(path)
@@ -2102,7 +2174,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			scanOpts.LineCoverage = &report
 		}
 	}
-	res, err := sca.ScanWithOptions(ctx, "synapse-cli", eng.ID, ports.AcquireRequest{Kind: acqKind, Value: target}, scanOpts)
+	res, err := sca.ScanWithOptions(ctx, "synapse-cli", eng.ID, ports.AcquireRequest{Kind: acqKind, Value: target, Platform: platform, ImagePin: pin}, scanOpts)
 	if err != nil {
 		return fmt.Errorf("scan: %w", err)
 	}
@@ -2492,7 +2564,14 @@ func printReport(target string, res *scauc.ScanResult) {
 		if img.Digest != "" {
 			fmt.Printf(" @ %s", img.Digest)
 		}
-		fmt.Printf(" (%s/%s)\n", img.OS, img.Architecture)
+		platform := img.OS + "/" + img.Architecture
+		if img.Variant != "" {
+			platform += "/" + img.Variant
+		}
+		fmt.Printf(" (%s)\n", platform)
+		if img.IndexDigest != "" {
+			fmt.Printf("    index: %s, not scanned: %s (use --platform to pick one, or --platform all)\n", img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "))
+		}
 		fmt.Printf("    layers: %d total – %d base (estimated OS/distro), %d application\n",
 			len(img.Layers), img.BaseLayerCount, len(img.Layers)-img.BaseLayerCount)
 	}

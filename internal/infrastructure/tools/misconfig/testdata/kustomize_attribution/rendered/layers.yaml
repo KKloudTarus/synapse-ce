@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: team-api
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+      - image: registry.example/api:1.0
+        name: api
+        securityContext:
+          allowPrivilegeEscalation: true
+          privileged: true
+          runAsNonRoot: true
+          runAsUser: 0
