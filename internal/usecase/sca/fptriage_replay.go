@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fptriage"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -22,9 +23,9 @@ const (
 	// rounds; more is a malformed fixture, not a larger sample.
 	maxAIEvaluationReplayRounds = 32
 
-	aiEvaluationClassSound     = "sound"
-	aiEvaluationClassRefuted   = "refuted"
-	aiEvaluationClassUncertain = "uncertain"
+	aiEvaluationClassSound     = string(judgment.CritiqueSound)
+	aiEvaluationClassRefuted   = string(judgment.CritiqueRefuted)
+	aiEvaluationClassUncertain = string(judgment.CritiqueUncertain)
 	aiEvaluationDecisionMissed = "missing"
 	aiEvaluationDecisionBad    = "invalid"
 )
@@ -275,6 +276,9 @@ func ReplayAIEvaluationPanel(ctx context.Context, panel AIEvaluationReplayPanel)
 		if err := checkReplayCitations(outcome.Tally.Citations, evaluation.Citations); err != nil {
 			return AIEvaluationReplayReport{}, fmt.Errorf("replay round %q: %w", round.ID, err)
 		}
+		if err := checkReplayDecisions(outcome.Tally, evaluation.Decisions); err != nil {
+			return AIEvaluationReplayReport{}, fmt.Errorf("replay round %q: %w", round.ID, err)
+		}
 		digest := ""
 		if evaluation.Citations != nil {
 			digest = evaluation.Citations.RubricSHA256
@@ -337,27 +341,23 @@ func (l replayLLM) Chat(_ context.Context, req ports.ChatRequest) (ports.ChatRes
 	return ports.ChatResponse{Content: match, FinishReason: "stop"}, nil
 }
 
+// replayLabelClass and replayDecision use the same label and verdict mapping as the evaluation
+// report's decisions block, so a replayed case is classified exactly as the evaluator counts it. A
+// validated dataset carries only the three labels, so the empty class is unreachable.
 func replayLabelClass(label AIEvaluationLabel) string {
-	switch label {
-	case AIEvaluationTruePositive:
-		return aiEvaluationClassSound
-	case AIEvaluationFalsePositive:
-		return aiEvaluationClassRefuted
-	default:
-		return aiEvaluationClassUncertain
-	}
+	class, _ := decisionClassForLabel(label)
+	return string(class)
 }
 
 func replayDecision(r AIEvaluationResult) string {
 	if !r.Covered {
 		return aiEvaluationDecisionMissed
 	}
-	switch v := strings.TrimSpace(r.Critique.Verdict); v {
-	case aiEvaluationClassSound, aiEvaluationClassRefuted, aiEvaluationClassUncertain:
-		return v
-	default:
+	class, ok := decisionClassForVerdict(r.Critique.Verdict)
+	if !ok {
 		return aiEvaluationDecisionBad
 	}
+	return string(class)
 }
 
 func replayRoundOutcome(roundID string, results []AIEvaluationResult) AIEvaluationReplayRoundOutcome {
@@ -481,6 +481,33 @@ func checkReplayCitations(t AIEvaluationReplayCitationTally, m *AIEvaluationCita
 	want := [...]int{m.Cases, m.Citations, m.Valid, m.Invalid, m.Duplicate, m.Relevant, m.Incidental, m.RequiredFacts, m.RequiredCited, m.CompleteCases, m.StrictPasses}
 	if got != want {
 		return fmt.Errorf("replayed citation outcomes %v do not add up to the evaluator metrics %v", got, want)
+	}
+	return nil
+}
+
+// checkReplayDecisions confirms the per-case outcomes add up to the evaluator's own decisions block,
+// class by class, so the replay and the evaluation report cannot disagree about what was predicted.
+func checkReplayDecisions(t AIEvaluationReplayTally, d *AIEvaluationDecisionMetrics) error {
+	if d == nil {
+		return fmt.Errorf("the evaluation report has no decisions block to reconcile against")
+	}
+	got := [...]int{t.Cases, t.Decided, t.Missing, t.Invalid, t.Correct}
+	want := [...]int{d.Total, d.Decided, d.Missing, d.Invalid, d.Correct}
+	if got != want {
+		return fmt.Errorf("replayed cases, decided, missing, invalid and correct %v do not match the evaluator decisions %v", got, want)
+	}
+	if len(t.Classes) != len(d.Classes) {
+		return fmt.Errorf("replayed classes %d do not match the evaluator decision classes %d", len(t.Classes), len(d.Classes))
+	}
+	for class, c := range t.Classes {
+		e, ok := d.Classes[class]
+		if !ok {
+			return fmt.Errorf("replayed class %q is not in the evaluator decisions", class)
+		}
+		if c.Support != e.Support || c.Predicted != e.Predicted || c.Correct != e.Correct {
+			return fmt.Errorf("replayed class %q support, predicted and correct %d/%d/%d do not match the evaluator decisions %d/%d/%d",
+				class, c.Support, c.Predicted, c.Correct, e.Support, e.Predicted, e.Correct)
+		}
 	}
 	return nil
 }

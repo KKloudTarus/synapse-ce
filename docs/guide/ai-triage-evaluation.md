@@ -224,8 +224,9 @@ The report (`synapse-ai-triage-replay-report-v1`) lists, per round and case, the
 the citation outcome. Each round and the totals carry exact counters: decided, missing, invalid and
 correct cases, per-class support, predictions and correct predictions, the citation totals, and
 `always_sound_correct`, the score of a baseline that answers `sound` for every case. The per-case
-citation counts must add up to the evaluator's own `citations` block, or the replay fails. Critique
-rationale and remediation text are not copied into the report.
+citation counts must add up to the evaluator's own `citations` block, and the class counts must match
+the evaluator's `decisions` block class by class, or the replay fails. Critique rationale and
+remediation text are not copied into the report.
 
 Rounds and cases are sorted by identifier, so reordering the panel leaves the report bytes
 unchanged. The replay then compares itself with `expected` by round and case identifier and lists

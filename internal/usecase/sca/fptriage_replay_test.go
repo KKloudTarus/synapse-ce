@@ -208,3 +208,74 @@ func TestReplayAIEvaluationPanelNamesAChangedDecision(t *testing.T) {
 		t.Fatalf("uncertain tally after the change = %+v, want one correct prediction", got)
 	}
 }
+
+// TestReplayRoundsMatchTheEvaluatorDecisions reruns each recorded round through the evaluator and
+// checks the replay's class counts against the report's own decisions block, so the two views of the
+// same verdicts cannot drift. It also pins the issue's round shape: three labels per class, eight
+// sound predictions and one missing reply.
+func TestReplayRoundsMatchTheEvaluatorDecisions(t *testing.T) {
+	panel := loadReplayPanel(t)
+	for _, round := range panel.Rounds {
+		evaluation, err := EvaluateFPTriage(context.Background(), panel.Dataset, panel.Run, replayTriager(panel, round))
+		if err != nil {
+			t.Fatalf("round %s: %v", round.ID, err)
+		}
+		outcome := replayRoundOutcome(round.ID, evaluation.Results)
+		if err := checkReplayDecisions(outcome.Tally, evaluation.Decisions); err != nil {
+			t.Fatalf("round %s: %v", round.ID, err)
+		}
+		d := evaluation.Decisions
+		if d.Total != 9 || d.Decided != 8 || d.Missing != 1 || d.Correct != 3 || d.MajorityClassCorrect != outcome.Tally.AlwaysSoundCorrect {
+			t.Fatalf("round %s decisions = %+v, always-sound %d", round.ID, d, outcome.Tally.AlwaysSoundCorrect)
+		}
+		for _, class := range []string{aiEvaluationClassSound, aiEvaluationClassRefuted, aiEvaluationClassUncertain} {
+			if d.Classes[class].Support != 3 {
+				t.Fatalf("round %s class %s support = %d, want 3", round.ID, class, d.Classes[class].Support)
+			}
+		}
+		if d.Classes[aiEvaluationClassSound].Predicted != 8 {
+			t.Fatalf("round %s sound predicted = %d, want 8", round.ID, d.Classes[aiEvaluationClassSound].Predicted)
+		}
+	}
+}
+
+// TestCheckReplayDecisionsRejectsADrift changes one counter at a time and confirms each difference
+// between the replay tally and the evaluator's decisions block is refused, as is a missing block.
+func TestCheckReplayDecisionsRejectsADrift(t *testing.T) {
+	panel := loadReplayPanel(t)
+	evaluation, err := EvaluateFPTriage(context.Background(), panel.Dataset, panel.Run, replayTriager(panel, panel.Rounds[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tally := replayRoundOutcome(panel.Rounds[0].ID, evaluation.Results).Tally
+	if err := checkReplayDecisions(tally, evaluation.Decisions); err != nil {
+		t.Fatalf("matching tally refused: %v", err)
+	}
+	if err := checkReplayDecisions(tally, nil); err == nil {
+		t.Fatal("a report without a decisions block must not reconcile")
+	}
+	mutations := map[string]func(*AIEvaluationReplayTally){
+		"correct": func(x *AIEvaluationReplayTally) { x.Correct++ },
+		"missing": func(x *AIEvaluationReplayTally) { x.Missing++ },
+		"invalid": func(x *AIEvaluationReplayTally) { x.Invalid++ },
+		"predicted": func(x *AIEvaluationReplayTally) {
+			c := x.Classes[aiEvaluationClassRefuted]
+			c.Predicted++
+			x.Classes[aiEvaluationClassRefuted] = c
+		},
+		"extra class": func(x *AIEvaluationReplayTally) { x.Classes["bogus"] = AIEvaluationReplayClassTally{} },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			changed := tally
+			changed.Classes = make(map[string]AIEvaluationReplayClassTally, len(tally.Classes))
+			for k, v := range tally.Classes {
+				changed.Classes[k] = v
+			}
+			mutate(&changed)
+			if err := checkReplayDecisions(changed, evaluation.Decisions); err == nil {
+				t.Fatalf("drift in %s was not refused", name)
+			}
+		})
+	}
+}
