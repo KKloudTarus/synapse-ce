@@ -177,6 +177,30 @@ type astFailure struct {
 func (e astFailure) Error() string { return e.dimension + " analysis failed" }
 func (e astFailure) Unwrap() error { return e.cause }
 
+// OnlyCheckFailures reports whether err carries nothing but failed structural, complexity or bug
+// checks. BuildReport returns such an error alongside a report whose other findings, coverage and
+// qualified grades are still valid, so a caller can keep that report and record the checks as failed.
+// Any other error, including a cancellation, returns false.
+func OnlyCheckFailures(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return false
+		}
+		for _, part := range parts {
+			if !OnlyCheckFailures(part) {
+				return false
+			}
+		}
+		return true
+	}
+	_, ok := err.(astFailure)
+	return ok
+}
+
 func (g *analysisGaps) recordAST(dimension string, available bool, err error) bool {
 	outcome := ASTOutcome{Dimension: dimension, Status: "completed"}
 	switch {

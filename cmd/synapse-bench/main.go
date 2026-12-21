@@ -17,12 +17,13 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/benchmark"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/enginecompare"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachbench"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sastbench"
 )
 
 func main() {
 	inputPath := flag.String("input", "", "versioned benchmark input JSON")
 	outputPath := flag.String("output", "", "output benchmark report JSON (default: stdout)")
-	mode := flag.String("mode", "throughput", "mode: throughput, accuracy, sca-owned, reachability, reachability-osv, reachability-semgrep-ce, reachability-snyk-sample, or compare")
+	mode := flag.String("mode", "throughput", "mode: throughput, accuracy, sca-owned, reachability, reachability-osv, reachability-semgrep-ce, reachability-snyk-sample, sast-panel-replay, or compare")
 	language := flag.String("language", "", "restrict a reachability baseline to one corpus language (e.g. go, python), so its report matches the owned report's language subset and corpus digest")
 	flag.Parse()
 	if flag.NArg() != 0 {
@@ -157,6 +158,18 @@ func run(mode, inputPath, outputPath, language string, stdin io.Reader, stdout i
 			return fmt.Errorf("evaluate Snyk sample reachability baseline: %w", err)
 		}
 		encode = func(w io.Writer) error { return reachbench.EncodeReport(w, report) }
+	case "sast-panel-replay":
+		// Replay recorded SAST decisions against adjudicated labels, one language panel at a time. Like the
+		// reachability mode it reduces supplied evidence only; it never runs the engine.
+		replay, err := sastbench.LoadPanelReplay(inputReader)
+		if err != nil {
+			return err
+		}
+		panels, err := sastbench.ReplayPanels(replay)
+		if err != nil {
+			return fmt.Errorf("replay sast panels: %w", err)
+		}
+		encode = func(w io.Writer) error { return sastbench.EncodePanelReport(w, panels) }
 	case "compare":
 		// Reduce two engines' finding sets (owned candidate vs a competitor baseline, e.g. Grype) over the
 		// same target into an honest differential: what the owned engine found that the baseline missed, and
@@ -207,7 +220,7 @@ func run(mode, inputPath, outputPath, language string, stdin io.Reader, stdout i
 			return enc.Encode(report)
 		}
 	default:
-		return fmt.Errorf("unknown mode %q (want throughput, accuracy, sca-owned, reachability, reachability-osv, reachability-semgrep-ce, reachability-snyk-sample or compare)", mode)
+		return fmt.Errorf("unknown mode %q (want throughput, accuracy, sca-owned, reachability, reachability-osv, reachability-semgrep-ce, reachability-snyk-sample, sast-panel-replay or compare)", mode)
 	}
 
 	outputWriter := stdout

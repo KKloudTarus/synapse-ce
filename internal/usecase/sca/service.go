@@ -5383,13 +5383,20 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			case errors.Is(qerr, context.Canceled):
 				result.updateEngine("code_quality", scanrun.EngineCancelled, scanrun.CoverageUnknown, scanrun.ReasonCancelled, nil)
 				return result, qerr
+			case codequality.OnlyCheckFailures(qerr):
+				// A structural, complexity or bug check failed; the rule engine, duplication and every other
+				// check still produced findings, and the grades that need the failed check are qualified as
+				// failed. Keep that report and record the engine as partial instead of discarding the scan.
+				qerr = nil
+				result.partialEngine("code_quality", scanrun.ReasonEngineError, nil)
+				result.SourceWarnings = append(result.SourceWarnings, codeQualityCheckFailureWarning(report.ASTCoverage))
 			case qerr != nil:
 				result.failEngine("code_quality", scanrun.ReasonEngineError)
 				return result, fmt.Errorf("analyze code quality: %w", qerr)
 			case report.Truncated || report.Unreadable.Total > 0:
 				result.partialEngine("code_quality", scanrun.ReasonTruncated, nil)
 			case codeQualityChecksMissing(report.Rating):
-				result.partialEngine("code_quality", scanrun.ReasonUnavailable, nil)
+				result.partialEngine("code_quality", codeQualityChecksReason(report.Rating), nil)
 			default:
 				result.completeEngine("code_quality")
 			}
@@ -6738,9 +6745,11 @@ func classifyVulns(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {
 	prodReach := sbom.ProductionReachable(doc.Dependencies)
 	graphProdReachByCV := make(map[string]*bool, len(doc.Components))
 	for _, c := range doc.Components {
-		if r, ok := prodReach[sbom.ComponentID(c.Name, c.Version, c.PURL)]; ok {
-			reachable := r
-			graphProdReachByCV[c.Name+"\x00"+c.Version] = &reachable
+		if r, ok := prodReach[c.DependencyID()]; ok {
+			key := c.Name + "\x00" + c.Version
+			if existing := graphProdReachByCV[key]; existing == nil || r {
+				graphProdReachByCV[key] = new(r)
+			}
 		}
 	}
 	for i := range vulns {
