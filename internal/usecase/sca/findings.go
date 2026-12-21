@@ -583,6 +583,10 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 			dedup += ":" + mr.Rendered + ":" + mr.Resource
 		}
 		scope := rootRelativeFileScope(mr.File)
+		location := sourceLocation(mr.File, mr.Line)
+		if location != nil {
+			location.Origin = mr.Location
+		}
 		out = append(out, finding.Finding{
 			ID:           findingID(engagementID, dedup),
 			EngagementID: engagementID,
@@ -601,7 +605,7 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 			Kind:           finding.KindMisconfig,
 			RuleKey:        mr.RuleID,
 			DedupKey:       dedup,
-			SourceLocation: sourceLocation(mr.File, mr.Line),
+			SourceLocation: location,
 			Audit:          shared.Audit{CreatedAt: now, UpdatedAt: now},
 		})
 	}

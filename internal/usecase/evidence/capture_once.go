@@ -202,12 +202,13 @@ func (s *Service) CaptureArtifactOnce(ctx context.Context, engagementID shared.I
 		return evdom.Evidence{}, false, captureStopped(callerCtx, ctx, fmt.Errorf("store artifact: %w", err))
 	}
 	payload, err := json.Marshal(artifactPayload{
-		Kind:       kind,
-		Filename:   filename,
-		Note:       note,
-		BlobSHA256: blobSHA,
-		Size:       len(data),
-		CapturedAt: s.clock.Now().UTC().Format(time.RFC3339),
+		Kind:        kind,
+		Filename:    filename,
+		Note:        note,
+		BlobSHA256:  blobSHA,
+		Size:        len(data),
+		CapturedAt:  s.clock.Now().UTC().Format(time.RFC3339),
+		ContentType: sniffContentType(data),
 	})
 	if err != nil {
 		return evdom.Evidence{}, false, fmt.Errorf("marshal artifact payload: %w", err)

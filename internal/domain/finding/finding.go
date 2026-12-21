@@ -113,6 +113,16 @@ type SourceLocation struct {
 	EndLine     int    `json:"end_line"`
 	StartColumn *int   `json:"start_column,omitempty"`
 	EndColumn   *int   `json:"end_column,omitempty"`
+	// Origin qualifies source attribution for rendered configuration findings.
+	Origin string `json:"origin,omitempty"`
+}
+
+// EqualSourceLocation compares both the range and its attribution.
+func EqualSourceLocation(left, right *SourceLocation) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return sameSourceLocation(*left, *right) && left.Origin == right.Origin
 }
 
 // Validate rejects ambiguous, unsafe, and non-canonical source ranges.

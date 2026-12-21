@@ -680,13 +680,15 @@ func builtinRules() []rule {
 	core := []rule{
 		{
 			id: "weak-hash-md5", cwe: "CWE-327", severity: shared.SeverityMedium, title: "Weak hash: MD5",
-			desc: "MD5 is cryptographically broken; use SHA-256+ for integrity/signatures and a salted KDF (bcrypt/scrypt/argon2) for passwords.",
-			re:   regexp.MustCompile(`(?i)(crypto/md5|hashlib\.md5\(|md5\.new\(|MessageDigest\.getInstance\(\s*"MD5"|CryptoJS\.MD5)`),
+			desc:   "MD5 is cryptographically broken; use SHA-256+ for integrity/signatures and a salted KDF (bcrypt/scrypt/argon2) for passwords.",
+			re:     regexp.MustCompile(`(?i)(crypto/md5|hashlib\.md5\(|md5\.new\(|MessageDigest\.getInstance\(\s*"MD5"|CryptoJS\.MD5)`),
+			skipFn: skipNonSecurityHash, // hashlib.md5(..., usedforsecurity=False) declares a non-security digest
 		},
 		{
 			id: "weak-hash-sha1", cwe: "CWE-327", severity: shared.SeverityMedium, title: "Weak hash: SHA-1",
-			desc: "SHA-1 is collision-vulnerable; use SHA-256 or stronger.",
-			re:   regexp.MustCompile(`(?i)(crypto/sha1|hashlib\.sha1\(|sha1\.new\(|MessageDigest\.getInstance\(\s*"SHA-?1")`),
+			desc:   "SHA-1 is collision-vulnerable; use SHA-256 or stronger.",
+			re:     regexp.MustCompile(`(?i)(crypto/sha1|hashlib\.sha1\(|sha1\.new\(|MessageDigest\.getInstance\(\s*"SHA-?1")`),
+			skipFn: skipNonSecurityHash,
 		},
 		{
 			id: "weak-cipher", cwe: "CWE-327", severity: shared.SeverityHigh, title: "Weak cipher: DES/3DES/RC4",
@@ -795,9 +797,13 @@ func builtinRules() []rule {
 		},
 		{
 			id: "generic-command-injection-sink", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Command execution sink receives dynamic input",
-			desc:   "A command execution API appears to receive request/user-controlled or dynamically concatenated input. Avoid shell execution; use argv arrays and strict allowlists.",
-			re:     regexp.MustCompile(`(?i)(os\.system|subprocess\.(run|Popen|call|check_output)|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|system|shell_exec|passthru)\s*\([^;\n]*(\+|%|\$\{|f["']|request\.|req\.|params\[|\$_(GET|POST|REQUEST)|shell\s*=\s*True)`),
-			skipFn: commentOnlyLine,
+			desc: "A command execution API appears to receive request/user-controlled or dynamically concatenated input. Avoid shell execution; use argv arrays and strict allowlists.",
+			re:   genericCommandInjectionRe,
+			// A value passed through shlex.quote, shlex.join or pipes.quote is one shell token the
+			// shell cannot split or expand, so a command built only from literals and quoted
+			// operands is not injection. skipShellQuotedCommand removes the quoted operands and
+			// re-checks the shape, so an unquoted operand on the same line is still reported.
+			skipFn: skipShellQuotedCommand,
 		},
 		{
 			id: "go-command-dynamic", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Go command execution receives dynamic input",

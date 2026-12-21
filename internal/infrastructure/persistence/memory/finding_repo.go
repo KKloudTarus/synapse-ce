@@ -166,6 +166,9 @@ func (r *FindingRepository) Upsert(ctx context.Context, findings []finding.Findi
 			if len(f.DirectBumps) == 0 {
 				f.DirectBumps = existing.DirectBumps
 			}
+			if f.SourceLocation == nil {
+				f.SourceLocation = existing.SourceLocation
+			}
 			// PublicExploit (D1.3) is OR-merged (monotonic any-true, mirroring the domain's any-source-KEV
 			// merge and the postgres OR): a producer that does not compute it must not clear a stored true.
 			f.PublicExploit = f.PublicExploit || existing.PublicExploit
@@ -224,6 +227,7 @@ func findingMachineProjectionChanged(existing, incoming finding.Finding) bool {
 		existing.DetectionState != incoming.DetectionState ||
 		existing.RiskAssessmentID != incoming.RiskAssessmentID ||
 		!finding.EqualDataFlowTrace(existing.DataFlow, incoming.DataFlow) ||
+		!finding.EqualSourceLocation(existing.SourceLocation, incoming.SourceLocation) ||
 		!sameFindingTime(existing.EvaluatedAt, incoming.EvaluatedAt)
 }
 
