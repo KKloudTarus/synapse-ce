@@ -152,6 +152,7 @@ func (r *Resolver) selection(ctx context.Context, dir string) (map[string]select
 }
 
 func selectedContentSum(sums map[string]string, name string, sel selectedModule) (h1, contentModule string) {
+	// Same rule as gosum.Lookup, applied to go list's authoritative replace instead of the parsed go.mod.
 	if !sel.replaced {
 		return sums[name+"@"+sel.version], ""
 	}
