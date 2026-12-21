@@ -471,6 +471,12 @@ type exhibitSelection struct {
 // type is sealed in the chain and is not an allowed raster type can never be embedded, so its
 // body is not fetched: the sealed type comes from the same leading bytes rasterMIME inspects. A
 // link without a sealed type (captured before the field existed) is read and classified as before.
+//
+// Availability contract: an export fails when an artifact it could show is missing or does not
+// match its digest. It does not check the body of an artifact it can never show: one above
+// maxExhibitBytes, or one whose sealed sniff is not a raster type. Ledger verification is separate
+// and does not read bodies, so a lost non-image body leaves both the export and the chain verdict
+// unchanged.
 func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.ReportEvidenceProvider) (exhibitSelection, error) {
 	arts, err := provider.ListArtifacts(ctx, engagementID)
 	if err != nil {
