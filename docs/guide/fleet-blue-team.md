@@ -614,7 +614,10 @@ through a dedicated ingress and is recorded apart from the pairs. Each peer ship
 event is due and resends a refused batch before shipping the next, honouring `Retry-After` when the protocol
 says so. The runner reads the store once, after the drain deadline, and keeps only rows for the identities
 the trial offered. A trial whose ingress cannot open or whose store cannot be read stays in the record with
-its failure evidence. `Summarize` hands the paired trials to `Reduce`, `Compare` and `Evaluate`.
+its failure evidence. The record carries `ProtocolVersion` and the protocol's SHA-256 `Digest`. `Summarize`
+refuses a record whose protocol no longer matches that digest, such as criteria edited after the run, or
+whose paired trials differ from the plan, such as a dropped pair or a rewritten run order. Otherwise it
+hands the paired trials to `Reduce`, `Compare` and `Evaluate`.
 
 The transport sits behind `ports.DeliveryArrangement` and the time source behind `ports.DeliveryClock`. The
 package tests drive an in-process fake that throttles per client address, as the fleet entry does, with a

@@ -14,6 +14,9 @@
 package deliverybench
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -26,6 +29,13 @@ const MinPairs = 3
 
 // ErrInvalidProtocol reports a protocol that cannot be frozen as written.
 var ErrInvalidProtocol = errors.New("invalid delivery protocol")
+
+// ErrProtocolMismatch reports a record that no longer matches the protocol it was frozen under.
+var ErrProtocolMismatch = errors.New("delivery record does not match its frozen protocol")
+
+// ProtocolVersion names the protocol layout that Digest hashes. Change it when a Protocol field is
+// added or changes meaning, so a record frozen under the old layout is never read as the new one.
+const ProtocolVersion = "synapse-delivery-protocol-v1"
 
 // ClientPlan is one peer's offered schedule. Event k (0-based) is scheduled at
 // trial start + Warmup + k*Interval. The peer ships a batch once its last event is due, and it
@@ -122,6 +132,17 @@ func (p Protocol) Validate() error {
 		return fmt.Errorf("%w: calibration client %s is not in the protocol", ErrInvalidProtocol, p.Calibration)
 	}
 	return nil
+}
+
+// Digest returns the hex SHA-256 of ProtocolVersion and the protocol's JSON encoding. Any change
+// to the workload, schedules, retry policy, intervals, pair count, criteria or calibration changes it.
+func (p Protocol) Digest() (string, error) {
+	body, err := json.Marshal(p)
+	if err != nil {
+		return "", fmt.Errorf("%w: encode protocol: %w", ErrInvalidProtocol, err)
+	}
+	sum := sha256.Sum256(append([]byte(ProtocolVersion+"\n"), body...))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Plan returns the paired trials in run order. Pairs alternate which arm runs first, so a drift

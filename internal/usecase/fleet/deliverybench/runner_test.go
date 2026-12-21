@@ -516,3 +516,49 @@ func TestSummarizeLeavesTheCalibrationOut(t *testing.T) {
 		t.Fatalf("calibration pair = %d, want 0", cal.Pair)
 	}
 }
+
+// TestSummarizeRefusesARecordThatLeftItsFrozenProtocol edits a recorded study after the run. Each
+// edit would change the comparison or the verdicts, so Summarize must refuse it.
+func TestSummarizeRefusesARecordThatLeftItsFrozenProtocol(t *testing.T) {
+	r, _, _, _ := newFixture(3, 2)
+	p := baseProtocol()
+	frozen, err := r.Run(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := p.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frozen.ProtocolVersion != ProtocolVersion || frozen.ProtocolDigest != want {
+		t.Fatalf("record frozen as %q %q, want %q %q", frozen.ProtocolVersion, frozen.ProtocolDigest, ProtocolVersion, want)
+	}
+	if _, _, err := Summarize(frozen); err != nil {
+		t.Fatalf("Summarize(unchanged record) = %v", err)
+	}
+
+	cases := []struct {
+		name string
+		edit func(*Record)
+	}{
+		{"criteria loosened", func(rec *Record) { rec.Protocol.Criteria.MinTimelyFraction = 0.5 }},
+		{"latency bound raised", func(rec *Record) { rec.Protocol.Criteria.MaxP95 = time.Hour }},
+		{"drain lengthened", func(rec *Record) { rec.Protocol.Drain = time.Hour }},
+		{"retry policy changed", func(rec *Record) { rec.Protocol.Retry.MaxAttempts = 1 }},
+		{"no digest", func(rec *Record) { rec.ProtocolDigest = "" }},
+		{"other version", func(rec *Record) { rec.ProtocolVersion = "synapse-delivery-protocol-v0" }},
+		{"pair dropped", func(rec *Record) { rec.Trials = rec.Trials[:4] }},
+		{"run order rewritten", func(rec *Record) { rec.Trials[0].Order, rec.Trials[1].Order = 2, 1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := frozen
+			rec.Protocol.Clients = append([]ClientPlan(nil), frozen.Protocol.Clients...)
+			rec.Trials = append([]deliverytrial.Trial(nil), frozen.Trials...)
+			tc.edit(&rec)
+			if _, _, err := Summarize(rec); !errors.Is(err, ErrProtocolMismatch) {
+				t.Fatalf("Summarize() = %v, want ErrProtocolMismatch", err)
+			}
+		})
+	}
+}
