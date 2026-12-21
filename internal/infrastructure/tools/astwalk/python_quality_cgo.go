@@ -551,7 +551,15 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) 
 		if signed {
 			return "", false // +/-'a' raises TypeError in Python; never a replaced key
 		}
-		return canonicalPythonStringKey(n, src)
+		if canonical, ok := canonicalPythonStringKey(n, src); ok {
+			return canonical, true
+		}
+		return canonicalPythonStringSourceKey(n, src)
+	case "concatenated_string":
+		if signed {
+			return "", false
+		}
+		return canonicalPythonStringSourceKey(n, src)
 	case "integer", "float":
 		text := strings.TrimSpace(n.Content(src))
 		if neg {
@@ -587,9 +595,10 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) 
 
 // canonicalPythonStringKey decodes a supported text literal key: no prefix or one of r/R/u/U, with
 // matching single, double, triple-single or triple-double quotes, decoded the same way either way.
-// Bytes, f-strings, interpolation and adjacent literals stay unclassified. Unlike
-// decodeSimplePyString in python_facts_cgo.go (deliberately conservative for field sensitivity),
-// this decoder evaluates dictionary keys and must not be unified with it.
+// Bytes, f-strings and interpolation stay unclassified; undecodable text falls back to
+// canonicalPythonStringSourceKey. Unlike decodeSimplePyString in python_facts_cgo.go (deliberately
+// conservative for field sensitivity), this decoder evaluates dictionary keys and must not be
+// unified with it.
 func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 	var start, end *sitter.Node
 	for i := 0; i < int(n.NamedChildCount()); i++ {
@@ -652,6 +661,58 @@ func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 		}
 	}
 	return "string:" + b.String(), true
+}
+
+// canonicalPythonStringSourceKey keeps the exact source spelling of a text key that cannot be decoded
+// (malformed or unsupported escapes, or adjacent text literals) when the source starts and ends with
+// the same quote character, as canonicalLiteralKey accepted before evaluation. It uses a separate
+// namespace, so identical spellings still match while a source key never equals a decoded text key.
+// Signed text, bytes, prefixed forms with unknown or f prefixes, and interpolated parts stay unclassified.
+func canonicalPythonStringSourceKey(n *sitter.Node, src []byte) (string, bool) {
+	text := strings.TrimSpace(n.Content(src))
+	if len(text) < 2 || (text[0] != '\'' && text[0] != '"') || text[len(text)-1] != text[0] {
+		return "", false
+	}
+	if pythonStringHasNonTextPart(n, src) {
+		return "", false
+	}
+	return "source:" + text, true
+}
+
+// pythonStringHasNonTextPart reports a nested interpolation, format specifier or string part whose
+// prefix is not a supported text prefix (for example an f-string or bytes inside adjacent literals).
+func pythonStringHasNonTextPart(n *sitter.Node, src []byte) bool {
+	stack := []*sitter.Node{n}
+	for len(stack) > 0 {
+		c := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch c.Type() {
+		case "interpolation", "format_specifier":
+			return true
+		case "string_start":
+			start := c.Content(src)
+			if len(start) == 0 {
+				return true
+			}
+			quote := start[len(start)-1]
+			if quote != '\'' && quote != '"' {
+				return true
+			}
+			quoteLen := 1
+			if len(start) >= 3 && start[len(start)-2] == quote && start[len(start)-3] == quote {
+				quoteLen = 3
+			}
+			switch start[:len(start)-quoteLen] {
+			case "", "r", "R", "u", "U":
+			default:
+				return true
+			}
+		}
+		for i := 0; i < int(c.ChildCount()); i++ {
+			stack = append(stack, c.Child(i))
+		}
+	}
+	return false
 }
 
 // decodePythonStringEscapes decodes the common Python string escapes in one non-raw string content.

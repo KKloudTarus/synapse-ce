@@ -80,8 +80,8 @@ func TestPythonDictKeyEquivalentSpellings(t *testing.T) {
 
 // TestPythonDictKeySpellingEdges covers the focused cases around the panel: nested signs, signed
 // bools, raw versus decoded text, non-ASCII escapes, malformed or unsupported literals,
-// text/bytes/number separation and repeated dynamic keys. Unsupported spellings stay unclassified,
-// so they never report a duplicate.
+// text/bytes/number separation and repeated dynamic keys. Undecodable text keys match only the
+// exact source spelling, in a namespace separate from decoded text, so they never equal another form.
 func TestPythonDictKeySpellingEdges(t *testing.T) {
 	for _, tc := range []struct {
 		name, left, right string
@@ -102,15 +102,21 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 		{"wide octal escape", `'\400'`, "'Ā'", true},
 		{"wide unicode escape", `'\U0001F600'`, "'😀'", true},
 		{"unicode escape consumes exactly eight digits", `'\U000000611'`, "'a1'", true},
-		{"named escape is unsupported", `'\N{BULLET}'`, `'\N{BULLET}'`, false},
-		{"malformed hex escape", `'\xZZ'`, `'\xZZ'`, false},
-		{"malformed hex escape with underscore", `'\x6_1'`, `'\x6_1'`, false},
-		{"short unicode escape", `'\u061'`, `'\u061'`, false},
-		{"short wide unicode escape", `'\U000061'`, `'\U000061'`, false},
+		{"identical named escape matches source spelling", `'\N{BULLET}'`, `'\N{BULLET}'`, true},
+		{"named escape and raw text stay distinct", `'\N{BULLET}'`, `r'\N{BULLET}'`, false},
+		{"different named escapes stay distinct", `'\N{BULLET}'`, `'\N{DAGGER}'`, false},
+		{"identical surrogate escape matches source spelling", `'\ud800'`, `'\ud800'`, true},
+		{"identical malformed hex escape matches source spelling", `'\xZZ'`, `'\xZZ'`, true},
+		{"identical malformed hex escape with underscore matches source spelling", `'\x6_1'`, `'\x6_1'`, true},
+		{"identical short unicode escape matches source spelling", `'\u061'`, `'\u061'`, true},
+		{"identical short wide unicode escape matches source spelling", `'\U000061'`, `'\U000061'`, true},
 		{"triple quoted text equals single quoted text", `'''abc'''`, "'abc'", true},
 		{"double triple quoted text equals single quoted text", `"""abc"""`, "'abc'", true},
 		{"triple quoted text control", `'''abc'''`, "'abd'", false},
-		{"adjacent text is unsupported", `'a' 'b'`, "'ab'", false},
+		{"identical adjacent text matches source spelling", `'a' 'b'`, `'a' 'b'`, true},
+		{"different adjacent text stays distinct", `'a' 'b'`, `'a' 'c'`, false},
+		{"adjacent text is not decoded text", `'a' 'b'`, "'ab'", false},
+		{"adjacent text with an f-string part is unsupported", `'a' f'{x}' 'b'`, `'a' f'{x}' 'b'`, false},
 		{"interpolated text is unsupported", "f'{x}'", "f'{x}'", false},
 		{"bytes are unsupported", `b'\x61'`, `b'a'`, false},
 		{"bytes and text stay distinct", `b'\x61'`, "'a'", false},
