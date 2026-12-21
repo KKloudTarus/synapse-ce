@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -129,6 +130,25 @@ type artifactPayload struct {
 	BlobSHA256 string `json:"blob_sha256"`
 	Size       int    `json:"size"`
 	CapturedAt string `json:"captured_at"`
+	// ContentType is the server's sniff of the stored bytes at capture (sniffContentType), never
+	// the client's filename or MIME header. It is sealed with the blob digest, so a reader can trust
+	// it without fetching the blob. Links captured before it existed leave it empty.
+	ContentType string `json:"content_type,omitempty"`
+}
+
+// sealedContentType returns the payload's sealed content type, or "" when the payload does not
+// bind it to the referenced blob (a legacy link, or a payload whose digest disagrees).
+func sealedContentType(p artifactPayload, storageRef string) string {
+	if p.BlobSHA256 != storageRef || p.Size <= 0 {
+		return ""
+	}
+	return p.ContentType
+}
+
+// sniffContentType classifies artifact bytes the way the report's exhibit filter does: it uses
+// only the leading bytes, so the sealed value equals what a full read would conclude.
+func sniffContentType(data []byte) string {
+	return http.DetectContentType(data)
 }
 
 // Seal appends one sealed link (kind + canonical content) bound to the chain head.
@@ -417,12 +437,13 @@ func (s *Service) CaptureArtifact(ctx context.Context, engagementID shared.ID, a
 		return evdom.Evidence{}, fmt.Errorf("store artifact: %w", err)
 	}
 	payload, err := json.Marshal(artifactPayload{
-		Kind:       kind,
-		Filename:   filename,
-		Note:       note,
-		BlobSHA256: blobSHA,
-		Size:       len(data),
-		CapturedAt: s.clock.Now().UTC().Format(time.RFC3339),
+		Kind:        kind,
+		Filename:    filename,
+		Note:        note,
+		BlobSHA256:  blobSHA,
+		Size:        len(data),
+		CapturedAt:  s.clock.Now().UTC().Format(time.RFC3339),
+		ContentType: sniffContentType(data),
 	})
 	if err != nil {
 		return evdom.Evidence{}, fmt.Errorf("marshal artifact payload: %w", err)
@@ -631,6 +652,8 @@ func artifactMetadata(items []evdom.Evidence) []ports.EvidenceArtifact {
 			Note:     p.Note,
 			SHA256:   it.StorageRef,
 			Size:     p.Size,
+			// Trust the sealed type only when the payload names the same blob the link references.
+			ContentType: sealedContentType(p, it.StorageRef),
 		})
 	}
 	return out
