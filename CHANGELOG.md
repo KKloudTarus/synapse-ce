@@ -9,6 +9,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
+  chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
+  it was. The stored result now lists up to 200 inputs in `iac_unprocessed_inputs`. Each entry gives the
+  directory, kind, reason recorded at scan time, and an `image_filesystem` scope for inputs inside a container
+  image. The scan panel shows the list and each engine's counts, so an incomplete scan with no findings
+  reads differently from a complete one. The CLI prints up to 20 names and includes the full stored list
+  in `--json`. At 200 stored names, the panel and CLI show `200+`. The `unrendered_charts` count can
+  include Helm charts beyond the list. The `files_unscanned` count combines unrendered overlays with other
+  inputs, such as skipped Terraform files. Both displays report exact totals only when a single `iac`
+  outcome accounts for every named chart and `files_unscanned` equals the number of named overlays.
+  Otherwise they show a lower bound. For example, 200 named overlays and 230 unscanned files mean at
+  least 200 overlays went unrendered. The result also carries `scan_id`, its sealed evidence link, and the
+  panel shows the names beside a job only when that job produced the stored result. A
+  stored result keeps the coverage of the run that produced it after a renderer is installed or removed.
+  A Helm refusal the scanner does not recognise is stored as a fixed sentence, so helm's own text, which can
+  name the checkout path, never reaches the reason. A chart or overlay at the scan root is named `.`.
+
 - **The offline AI-triage evaluation scores evidence citations against a frozen rubric.** A golden
   dataset case can carry `required_evidence` and `relevant_evidence`, the evidence IDs a reviewer fixes
   before scoring. Each scored result gets a `citation` record that sorts every cited ID into invalid,
@@ -94,6 +111,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **The `iac` engine outcome keeps its unrendered chart count when overlays were also left unrendered.** A scan
+  that left both a Helm chart and a Kustomize overlay unrendered recorded `files_unscanned` and dropped
+  `unrendered_charts`, because the second outcome update replaced the first one's counts. The outcome now
+  carries both, so its counts agree with the inputs the result names.
 
 - **Encoded secrets in git history collapse to one finding per credential (#2057).** The secret
   decode pass, which finds a credential wrapped in base64 or hex, left the finding's fingerprint
