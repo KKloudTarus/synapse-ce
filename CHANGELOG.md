@@ -329,23 +329,41 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
   as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
   `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
-  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
-  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+  `shell=True`. The quoted value must be an argument of a plain command. It is still reported when it
+  is the command word (also after `VAR=value`, a redirection such as `2>&1`, or `!`, `{`, `if`, `while`,
+  `until`, `then`, `do`, `else`, `time` or `coproc`), the value of a `VAR=` prefix, or wrapped in further
+  quotes or a substitution, and when it goes to `.`/`source`, a shell, an interpreter or a program that
+  runs its input (`sh`, `bash`, `python`, `perl`, `node`, `awk`, `gdb`, `crontab`, `at`, ...), also
+  through a pipe or a process substitution and through a runner such as `env sh` or `sudo bash`, to a
+  code-running option (`find -exec`, `rsync -e` or `-avze`, `tar -I`, `--checkpoint-action`,
+  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), to a runner such as `eval`,
+  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`, or to a shell builtin that stores or
+  evaluates a value (`export`, `readonly`, `declare`, `typeset`, `local`, `trap`, `let`, `alias`,
+  `mapfile`, `readarray`, `enable`, `[[`). A quoted
+  operand never hides an unquoted one on the same line, and constant `shell=True` commands and the
+  `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A
   `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
   `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
   security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
   CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
-  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
-  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
-  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The keyword counts only
+  as the call's own argument with the bare value `False` closed by `,` or `)` on the same line: a
+  conditional value (also one continued on the next line), a nested call's keyword, or the text in a
+  string or comment does not exempt it. The same calls with `usedforsecurity=True` or no keyword are
+  still reported, a weak digest nested in the exempt call's arguments or elsewhere on the line is still
+  reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
 - **Java queries built from string constants are no longer reported as SQL injection.**
   `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
   `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
   reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
-  literal or a `static final String` field initialised from literals, directly or through a local assigned
-  such an expression in the same method. A parameter, request value, non-final field, method call, a
-  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+  literal without `\u` escapes or a `static final String` field initialised from literals, directly or
+  through a local declared as `String` or `var` with such an expression in a block that encloses the call
+  and assigned nowhere else in that block, the query line included, with no `\u` escape in that range.
+  Every SQL execution call on the line, with or without a receiver, must be decided this way, and a call
+  whose own parenthesis does not close on the line keeps its finding. A parameter, request value,
+  non-final field, method call, a constant initialised from a call, a parameter or lambda parameter of
+  any type that shadows the constant, or any later assignment of the local still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
