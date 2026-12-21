@@ -124,6 +124,14 @@ func TestRunScanReportsStoppedPassiveCrawl(t *testing.T) {
 	}
 }
 
+func TestRunScanReportsStoppedCrawlCertificateReason(t *testing.T) {
+	_, records, _, _ := runPassiveScan(t, stoppedCrawl("certificate_untrusted"))
+	phases, omitted := ReportPhases(records)
+	if omitted != 0 || len(phases) != 1 || phases[0].State != "incomplete" || phases[0].Reason != "certificate_untrusted" {
+		t.Fatalf("ReportPhases=%+v omitted=%d, want one incomplete phase with certificate_untrusted", phases, omitted)
+	}
+}
+
 func TestRunScanCompletePassiveCrawlSealsNoIncompleteRecord(t *testing.T) {
 	target := validScanConfig().Target
 	_, records, judgments, _ := runPassiveScan(t, dastcrawl.Result{Observations: []ports.DASTObservation{{Method: "GET", URL: target, Status: 200}}})

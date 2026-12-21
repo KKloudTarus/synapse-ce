@@ -1,6 +1,7 @@
 package dastengine
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"time"
@@ -62,6 +63,12 @@ func certificateFailureReason(err error) string {
 	}
 	var unknown x509.UnknownAuthorityError
 	if errors.As(err, &unknown) {
+		return reasonCertificateUntrusted
+	}
+	// Any other failure the verifier reported, such as an unhandled critical extension or missing
+	// system roots, is still a certificate the client did not trust.
+	var verification *tls.CertificateVerificationError
+	if errors.As(err, &verification) {
 		return reasonCertificateUntrusted
 	}
 	return ""

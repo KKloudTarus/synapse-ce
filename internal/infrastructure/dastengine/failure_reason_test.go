@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -42,6 +43,11 @@ func TestCertificateFailureReason(t *testing.T) {
 		{"hostname mismatch", wrap(hostname), reasonCertificateMismatched},
 		{"unknown issuer", wrap(unknown), reasonCertificateUntrusted},
 		{"other invalid certificate", wrap(notAuthorized), reasonCertificateUntrusted},
+		{"other verifier failure", wrap(x509.UnhandledCriticalExtension{}), reasonCertificateUntrusted},
+		{"missing system roots", wrap(x509.SystemRootsError{}), reasonCertificateUntrusted},
+		{"protocol version refused", &url.Error{Op: "Get", URL: "https://app.example.test", Err: tls.AlertError(70)}, ""},
+		{"client certificate required", &url.Error{Op: "Get", URL: "https://app.example.test", Err: tls.AlertError(116)}, ""},
+		{"plain http behind https", &url.Error{Op: "Get", URL: "https://app.example.test", Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}}, ""},
 		{"connection refused", &url.Error{Op: "Get", URL: "https://app.example.test", Err: errors.New("dial tcp: connection refused")}, ""},
 		{"session signal", errSessionSignal, ""},
 		{"sanitized rejection from send", certificateRejection{reason: reasonCertificateMismatched}, reasonCertificateMismatched},
@@ -66,6 +72,7 @@ func TestLoginAndRequestFailureReasons(t *testing.T) {
 		{"response missed the success signal", errSessionSignal, reasonAuthenticationFailed, reasonRequestFailed},
 		{"rejected certificate", cert, reasonCertificateExpired, reasonCertificateExpired},
 		{"transport failure without a cause", transport, reasonLoginRequestFailed, reasonRequestFailed},
+		{"plain http behind https", &url.Error{Op: "Post", URL: "https://app.example.test/login", Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}}, reasonLoginRequestFailed, reasonRequestFailed},
 		{"authorization denied", errAuthorizationDenied, reasonRequestNotAuthorized, reasonRequestNotAuthorized},
 		{"unreadable session body", fmt.Errorf("read session response: %w", errors.New("unexpected EOF")), reasonLoginRequestFailed, reasonRequestFailed},
 	} {
@@ -140,5 +147,24 @@ func TestLoginOverRejectedCertificateKeepsItsCategory(t *testing.T) {
 	trusted.session.LoginRequest.Path = "/me"
 	if err := trusted.authenticate(context.Background()); err != nil {
 		t.Fatalf("trusted login that met its signal failed: %v", err)
+	}
+}
+
+// A session check whose certificate the client rejects after a trusted login keeps the certificate
+// category instead of reading as a lost session.
+func TestSessionCheckOverRejectedCertificateKeepsItsCategory(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	runner := tlsLoginRunner(t, server.URL, server.Client())
+	if err := runner.authenticate(context.Background()); err != nil {
+		t.Fatalf("trusted login failed: %v", err)
+	}
+	// From here on the client no longer trusts the test CA, so the next handshake is rejected.
+	runner.client.Transport = &http.Transport{}
+	_, incomplete, reason := runner.runCandidate(context.Background(), dastsurface.Request{Method: http.MethodGet, URL: server.URL + "/page"})
+	if !incomplete || reason != reasonCertificateUntrusted {
+		t.Fatalf("session check over a rejected certificate: incomplete=%v reason=%q, want %q", incomplete, reason, reasonCertificateUntrusted)
 	}
 }
