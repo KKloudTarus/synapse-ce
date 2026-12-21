@@ -142,6 +142,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An empty sensor coverage observation no longer blocks later health reports (#2142).** The agent
+  refused to build a report from a coverage record with no classes, so that record and every health
+  record queued behind it stayed in the P0 spool while heartbeats kept succeeding. Delivery now ships an
+  empty or null observation under its original report ID and observation time as one `failed` gap per
+  class with an explicit unobserved reason, so the missing interval is recorded and no class reads as
+  active. Records already queued before the upgrade are delivered the same way. Malformed records still
+  stop delivery with the WAL retained.
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
