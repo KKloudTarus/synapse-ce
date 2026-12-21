@@ -119,6 +119,23 @@ describe('DASTTab', () => {
     expect(api.runDastScan).toHaveBeenCalledTimes(1)
   })
 
+  it('reports a passive-only scan as complete while its reopened history leaves active checks unknown', async () => {
+    vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+    vi.mocked(api.proposeDastScan).mockResolvedValue({ ...PROPOSAL_PENDING, decisionState: 'approved' })
+    vi.mocked(api.runDastScan).mockResolvedValue({ digest: 'stored-fixture', incomplete: false, reason: '', phases: { passive: { state: 'complete', reason: '' }, active: { state: 'not_requested', reason: '' } }, requestCount: 2, coverageCount: 0, proofs: [] })
+    vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-passive', 'dast_scan_proofs', [])))
+    renderTab()
+    fireEvent.change(await screen.findByLabelText('DAST target URL'), { target: { value: 'https://fixture.invalid' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Propose scan/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /Propose scan/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Run scan/ }))
+    expect(await screen.findByText('Scan complete.')).toBeInTheDocument()
+    const result = within(await screen.findByRole('list', { name: 'Scan result phases' }))
+    expect(result.getByText('Active checks').closest('li')).toHaveTextContent('not requested')
+    const stored = within(await screen.findByRole('list', { name: 'Stored scan phases' }))
+    expect(stored.getByText('Active checks').closest('li')).toHaveTextContent('unknown')
+  })
+
   it('hides propose from a read-only user', async () => {
     vi.mocked(api.me).mockResolvedValue({ id: 'u2', name: 'Ro', role: 'readonly' } as never)
     renderTab()

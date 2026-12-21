@@ -49,7 +49,7 @@ function ScanPhases({ label, phases }: { label: string; phases: DastPhaseStatuse
         return (
           <li key={phase} className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-primary">{phaseLabel(phase)}</span>
-            <Pill className={status.state === 'complete' ? COMPLETE_TONE : status.state === 'incomplete' ? INCOMPLETE_TONE : undefined}>{status.state}</Pill>
+            <Pill className={status.state === 'complete' ? COMPLETE_TONE : status.state === 'incomplete' ? INCOMPLETE_TONE : undefined}>{status.state === 'not_requested' ? 'not requested' : status.state}</Pill>
             {status.state === 'incomplete' && <span className="text-sm text-secondary">Reason: {status.reason || 'no reason was recorded'}</span>}
           </li>
         )
@@ -395,7 +395,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
       const r = await api.runDastScan(engagementId, proposal.actionId, input)
       setResult(r)
       stored.refetch()
-      const complete = r.phases.passive.state === 'complete' && r.phases.active.state === 'complete'
+      const complete = Object.values(r.phases).every((phase) => phase.state === 'complete' || phase.state === 'not_requested')
       notify(scanCompletion(r.phases), complete ? 'success' : 'info')
     } catch (e) {
       const m = e instanceof Error ? e.message : 'The scan failed to run'

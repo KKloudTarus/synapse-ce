@@ -13,7 +13,8 @@ export const MAX_REASON_CHARS = 240
 export type DastPhase = 'passive' | 'active'
 
 export interface DastPhaseStatus {
-  state: 'complete' | 'incomplete' | 'unknown'
+  // not_requested comes only from a live result; stored history cannot tell it from unknown.
+  state: 'complete' | 'incomplete' | 'unknown' | 'not_requested'
   reason: string
 }
 

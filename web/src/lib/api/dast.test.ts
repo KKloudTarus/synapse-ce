@@ -41,6 +41,8 @@ describe('dast adapters', () => {
     respond({ incomplete: true, reason: 'request_budget', phase_status: { passive: { state: 'complete' }, active: { state: 'incomplete', reason: 'request_budget' } } })
     const result = await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })
     expect(result.phases).toEqual({ passive: { state: 'complete', reason: '' }, active: { state: 'incomplete', reason: 'request_budget' } })
+    respond({ phase_status: { passive: { state: 'complete' }, active: { state: 'not_requested' } } })
+    expect((await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })).phases.active).toEqual({ state: 'not_requested', reason: '' })
     respond({ config_sha256: 'legacy' })
     const legacy = await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })
     expect(legacy.phases.passive.state).toBe('unknown')

@@ -38,7 +38,7 @@ func TestDASTScanResultProjectsBothRecordedPhases(t *testing.T) {
 		{"both complete", "complete", "complete", "", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{}}},
 		{"passive incomplete", "incomplete", "complete", "wall_clock", dastworkflowuc.ScanResult{Incomplete: true, Reason: "wall_clock", Active: &dastworkflowuc.ActiveScanResult{}}},
 		{"active incomplete", "complete", "incomplete", "request_budget", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{Incomplete: true, Reason: "request_budget"}}},
-		{"active absent", "complete", "unknown", "", dastworkflowuc.ScanResult{}},
+		{"active not requested", "complete", "not_requested", "", dastworkflowuc.ScanResult{}},
 		{"unrecognized detail", "complete", "incomplete", "unrecognized", dastworkflowuc.ScanResult{Active: &dastworkflowuc.ActiveScanResult{Incomplete: true, Reason: strings.Repeat("detail", 100)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

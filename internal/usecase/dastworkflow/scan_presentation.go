@@ -23,7 +23,8 @@ type ScanPresentation struct {
 func (result ScanResult) Presentation() ScanPresentation {
 	out := ScanPresentation{ScanResult: result}
 	out.PhaseStatus.Passive.State = "complete"
-	out.PhaseStatus.Active.State = "unknown"
+	// RunScan returns an active outcome whenever active checks were requested.
+	out.PhaseStatus.Active.State = "not_requested"
 	if result.Incomplete {
 		reason := passiveStopReason(result.Reason)
 		out.PhaseStatus.Passive = scanPhaseStatus{State: "incomplete", Reason: reason}

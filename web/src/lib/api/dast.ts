@@ -171,6 +171,7 @@ function mapScanResult(raw: any): DastScanResult {
 }
 
 function mapPhaseStatus(raw: any): DastPhaseStatus {
+  if (raw?.state === 'not_requested') return { state: 'not_requested', reason: '' }
   const incomplete = raw?.state === 'incomplete' ? true : raw?.state === 'complete' ? false : undefined
   return phaseStatus(incomplete, raw?.reason)
 }
