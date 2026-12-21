@@ -1197,8 +1197,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   line endings. Unsupported expressions and bare bytes or f-string literals stay unclassified. A
   text key whose escapes cannot be decoded, or adjacent literals with such a part or a bytes or
   f-string part, still matches only its identical source spelling, kept apart from decoded text;
-  only an interpolated part keeps such a key unclassified. In a file that declares a source encoding
-  other than UTF-8, a text key with non-ASCII characters also matches only its identical spelling.
+  only an interpolated part keeps such a key unclassified. In a file whose PEP 263 declaration names
+  an encoding other than UTF-8, text keys match only an identical spelling.
 
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default

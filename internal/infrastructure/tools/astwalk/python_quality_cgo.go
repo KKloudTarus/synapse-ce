@@ -519,10 +519,9 @@ func canonicalLiteralKey(s string) (string, bool) {
 // so they stay unclassified; unsupported or malformed expressions are never guessed.
 func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
 	canonical, ok := pythonKeyNode(n, src, false, false)
-	// Literal text bytes are read as UTF-8, so a file declaring another encoding compares non-ASCII
-	// text keys by exact spelling only.
-	if ok && strings.HasPrefix(canonical, "string:") &&
-		strings.ContainsFunc(canonical, func(r rune) bool { return r >= 0x80 }) && pythonDeclaresNonUTF8(src) {
+	// Literal text bytes are read as UTF-8, so a file declaring another encoding compares text keys
+	// by exact spelling only.
+	if ok && strings.HasPrefix(canonical, "string:") && pythonDeclaresNonUTF8(src) {
 		return canonicalPythonStringSourceKey(n, src)
 	}
 	return canonical, ok
