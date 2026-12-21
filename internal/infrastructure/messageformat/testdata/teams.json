@@ -5,6 +5,7 @@
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "actions": [
           {
+            "style": "positive",
             "title": "Open finding",
             "type": "Action.OpenUrl",
             "url": "https://synapse.example.com/engagements/e1/findings/f1"
@@ -12,15 +13,33 @@
         ],
         "body": [
           {
-            "inlines": [
+            "items": [
               {
-                "size": "Medium",
-                "text": "Critical finding in payments-api",
-                "type": "TextRun",
-                "weight": "Bolder"
+                "inlines": [
+                  {
+                    "size": "Large",
+                    "text": "Critical finding in payments-api",
+                    "type": "TextRun",
+                    "weight": "Bolder"
+                  }
+                ],
+                "type": "RichTextBlock"
+              },
+              {
+                "inlines": [
+                  {
+                    "color": "Accent",
+                    "size": "Small",
+                    "text": "Synapse",
+                    "type": "TextRun",
+                    "weight": "Bolder"
+                  }
+                ],
+                "spacing": "Small",
+                "type": "RichTextBlock"
               }
             ],
-            "type": "RichTextBlock"
+            "type": "Container"
           },
           {
             "inlines": [

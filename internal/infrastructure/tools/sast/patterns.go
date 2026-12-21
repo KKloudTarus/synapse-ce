@@ -163,6 +163,50 @@ func commentOnlyLine(line string) bool {
 		strings.HasPrefix(l, "/*") || strings.HasPrefix(l, "--")
 }
 
+// ssrfFetchCallRe is the ssrf-fetch-user-url sink: the global fetch or an axios request whose first
+// argument is a variable, a url, or a request field.
+var ssrfFetchCallRe = regexp.MustCompile(`(?i)(?:(?:^|[^.\w])fetch|axios\.(?:get|post|put|request))\s*\(\s*([A-Za-z_$][\w$]*|url\b|req\.(body|query|params)|.*\burl\b)`)
+
+// fetchDeclarationRe matches a function or method DECLARED with the name fetch: a declaration keyword
+// (Go func, including a method receiver; Python def; JavaScript function and generator; Kotlin fun;
+// Swift func; Rust fn) or, for a class method, leading modifiers such as async or static. Group 1 is
+// everything before the name, so a replacement can rename the declaration and keep the rest.
+var fetchDeclarationRe = regexp.MustCompile(`(?i)(\b(?:func(?:\s*\([^)]*\))?|def|function\s*\*?|fun|fn)\s+|^\s*(?:(?:export|async|static|public|private|protected|override|readonly)\s+)+)fetch\b`)
+
+// skipFetchDeclaration keeps ssrf-fetch-user-url on fetch CALLS. `func fetch(url string)` declares a
+// function and fetches nothing, but its parameter list matches the sink shape. Every declared
+// fetch on the line is renamed, and the line is skipped only when no call remains, so a declaration
+// that also calls fetch in its one-line body is still reported.
+func skipFetchDeclaration(line string) bool {
+	if commentOnlyLine(line) {
+		return true
+	}
+	if !fetchDeclarationRe.MatchString(line) {
+		return false
+	}
+	return !ssrfFetchCallRe.MatchString(fetchDeclarationRe.ReplaceAllString(line, "${1}declared_fetch"))
+}
+
+// genericSSRFRequestRe is the generic-ssrf-request-url sink: an outbound request API whose argument
+// list carries request-controlled URL data.
+var genericSSRFRequestRe = regexp.MustCompile(`(?i)(requests\.(get|post|put|request)|http\.Get|http\.Post|RestTemplate\.(getFor|exchange|postFor)|file_get_contents|curl_exec|URI\.open)\s*\([^;\n]*(request\.|req\.|params\[|r\.URL\.Query|c\.Query|\$_(GET|POST|REQUEST)|url)`)
+
+// ssrfSinkDeclarationRe matches a declaration that reuses a generic SSRF sink name: a PHP function
+// (namespaced code may redeclare file_get_contents or curl_exec) or a Ruby singleton method.
+var ssrfSinkDeclarationRe = regexp.MustCompile(`(?i)(\b(?:function|def)\s+(?:self\.)?)(file_get_contents|curl_exec|URI\.open)\b`)
+
+// skipSSRFSinkDeclaration keeps generic-ssrf-request-url on calls, the same way
+// skipFetchDeclaration does for fetch.
+func skipSSRFSinkDeclaration(line string) bool {
+	if commentOnlyLine(line) {
+		return true
+	}
+	if !ssrfSinkDeclarationRe.MatchString(line) {
+		return false
+	}
+	return !genericSSRFRequestRe.MatchString(ssrfSinkDeclarationRe.ReplaceAllString(line, "${1}declared_sink"))
+}
+
 // skipUnlessStringPrefix keeps a literal-prefix rule (u"", f"", b"", r"") on actual prefixes. The
 // regex alone matches the letter wherever it sits, including as the last character INSIDE a
 // literal, which reported `subprocess.run(["date", "-u"])` as a redundant u prefix (#1638). This
@@ -799,14 +843,18 @@ func builtinRules() []rule {
 			// Hash#fetch, so every `user_map.fetch(key)` was reported as SSRF. The rule stays
 			// language-agnostic (server-side JS runs under several extensions) and the browser
 			// gate in the scan loop drops DOM-context files.
-			re:     regexp.MustCompile(`(?i)(?:(?:^|[^.\w])fetch|axios\.(?:get|post|put|request))\s*\(\s*([A-Za-z_$][\w$]*|url\b|req\.(body|query|params)|.*\burl\b)`),
-			skipFn: commentOnlyLine,
+			// A declaration named fetch (`func fetch(url string)`, `def fetch(url):`) satisfies the
+			// same shape, so skipFetchDeclaration drops a line whose only match is a declaration.
+			re:     ssrfFetchCallRe,
+			skipFn: skipFetchDeclaration,
 		},
 		{
 			id: "generic-ssrf-request-url", cwe: "CWE-918", severity: shared.SeverityHigh, title: "Server-side request uses request-controlled URL",
-			desc:   "An outbound HTTP/file fetch appears to use request-controlled URL data. Apply URL allowlists, private-network blocking, and redirect controls.",
-			re:     regexp.MustCompile(`(?i)(requests\.(get|post|put|request)|http\.Get|http\.Post|RestTemplate\.(getFor|exchange|postFor)|file_get_contents|curl_exec|URI\.open)\s*\([^;\n]*(request\.|req\.|params\[|r\.URL\.Query|c\.Query|\$_(GET|POST|REQUEST)|url)`),
-			skipFn: commentOnlyLine,
+			desc: "An outbound HTTP/file fetch appears to use request-controlled URL data. Apply URL allowlists, private-network blocking, and redirect controls.",
+			// A PHP wrapper declared as `function file_get_contents($url)` (legal inside a namespace)
+			// or a Ruby `def URI.open(url)` names the sink without calling it.
+			re:     genericSSRFRequestRe,
+			skipFn: skipSSRFSinkDeclaration,
 		},
 		{
 			id: "go-ssrf-dynamic-url", cwe: "CWE-918", severity: shared.SeverityHigh, title: "Go server-side request uses dynamic URL",

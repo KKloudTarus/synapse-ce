@@ -1,6 +1,27 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { EngagementTabNav } from './EngagementTabNav'
+import { getGroupForTab, type Tab } from './tabs'
+
+it('shows the current nested view and navigates directly to Settings from the compact selector', () => {
+  const onSelectTab = vi.fn()
+  const nav = (tab: Tab) => (
+    <EngagementTabNav tab={tab} activeGroup={getGroupForTab(tab)} onSelectTab={onSelectTab}
+      counts={{ findings: 2, components: undefined, vulns: undefined, licenses: undefined }} />
+  )
+  const { rerender } = render(nav('scanruns'))
+  const picker = screen.getByRole('combobox', { name: 'Engagement view' })
+  expect(picker).toHaveDisplayValue('Scan Runs')
+  expect(screen.getByRole('option', { name: 'All Findings (2)' })).toBeInTheDocument()
+  fireEvent.change(picker, { target: { value: 'settings' } })
+  expect(onSelectTab).toHaveBeenCalledWith('settings')
+  rerender(nav('settings'))
+  expect(picker).toHaveDisplayValue('Settings')
+  rerender(nav('scanruns'))
+  expect(picker).toHaveDisplayValue('Scan Runs')
+})
 
 /**
  * A sticky bar must paint an opaque background, or page content scrolls through it. The bug this

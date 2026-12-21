@@ -202,9 +202,25 @@ def emit_catalog(specs):
     lines += ["\t}", "}"]
     return "\n".join(lines) + "\n"
 
+def write_to_dir(specs, out_dir):
+    """Write both generated files, unformatted, into out_dir and touch nothing else.
+
+    The drift guard (rulecatalog/langpack_generator_drift_test.go) formats them with go/format
+    and compares the result to the committed Go, so a hand edit of generated code fails CI.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    for name, text in (("patterns_langpack.go", emit_engine_v2(specs)), ("langpacks.go", emit_catalog(specs))):
+        with open(os.path.join(out_dir, name), "w", newline="\n") as f:
+            f.write(text)
+
 if __name__ == "__main__":
     specs = normalize_specs(load_specs())
     n = validate(specs)
+    if len(sys.argv) == 3 and sys.argv[1] == "--out-dir":
+        write_to_dir(specs, sys.argv[2])
+        sys.exit(0)
+    if len(sys.argv) != 1:
+        sys.exit("usage: genrules.py [--out-dir DIR]")
     engine_path = os.path.join(ROOT, "internal/infrastructure/tools/sast/patterns_langpack.go")
     catalog_path = os.path.join(ROOT, "internal/infrastructure/rulecatalog/langpacks.go")
     open(engine_path, "w").write(emit_engine_v2(specs))

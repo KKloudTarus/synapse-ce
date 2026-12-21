@@ -17,7 +17,6 @@ export function ownershipError(error: unknown): string {
   if (error instanceof ApiError && error.status === 503) return 'Routing is unavailable. Check the ownership worker and try again.'
   return error instanceof Error ? error.message : 'The request failed. Try again.'
 }
-export const canTriage = (user: CurrentUser | null) => !!user && ['admin', 'consultant', 'member', 'reviewer'].includes(user.role)
 export function OwnershipBoundary({ children, admin = false }: { children: (cap: OwnershipCapability, user: CurrentUser) => ReactNode; admin?: boolean }) {
   const state = useFetch(async (signal) => {
     const [cap, user] = await Promise.all([api.ownershipCapability(signal), api.me()])

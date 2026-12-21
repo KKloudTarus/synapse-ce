@@ -27,6 +27,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition/exportcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/scacompose"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -57,7 +58,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/githistory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gomodgraph"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gradleresolve"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/grype"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ignorefile"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jarchecksum"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jarhash"
@@ -76,7 +76,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/npmresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/nvd"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ospkg"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/osv"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownadvisory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/qualityprofile"
@@ -564,9 +563,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		codequality.WithTestScopedSmells(includeTestSmells),
 		codequality.WithCoupling(coupling.New(jsimports.New())),
 	)
-	qualityReport, err := svc.BuildReport(context.Background(), dir)
-	if err != nil {
-		return fmt.Errorf("quality: %w", err)
+	qualityReport, analysisErr := svc.BuildReport(context.Background(), dir)
+	if analysisErr != nil && len(qualityReport.ASTCoverage) == 0 {
+		return fmt.Errorf("quality: %w", analysisErr)
 	}
 	if err := requireReadable("code analysis", qualityReport.Unreadable); err != nil {
 		return fmt.Errorf("quality: %w", err)
@@ -578,7 +577,11 @@ func runQualityTo(w io.Writer, args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), exportuc.SARIFOptions{RuleMeta: ruleMeta})
+		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta}
+		if len(qualityReport.ASTCoverage) > 0 {
+			opts.RunProperties = map[string]any{"synapse.astCoverage": qualityReport.ASTCoverage}
+		}
+		out, merr := exportuc.MarshalSARIF(findings, buildinfo.App(), opts)
 		if merr != nil {
 			return fmt.Errorf("encode sarif: %w", merr)
 		}
@@ -593,6 +596,13 @@ func runQualityTo(w io.Writer, args []string) error {
 		var rep bytes.Buffer
 		fmt.Fprintf(&rep, "\nSynapse code quality – %s\n", dir)
 		fmt.Fprintf(&rep, "  findings: %d (quality: %d, reliability: %d, sast: %d)\n", len(findings), byKind[finding.KindQuality], byKind[finding.KindReliability], byKind[finding.KindSAST])
+		for _, outcome := range qualityReport.ASTCoverage {
+			fmt.Fprintf(&rep, "  AST %s: %s", outcome.Dimension, outcome.Status)
+			if outcome.Reason != "" {
+				fmt.Fprintf(&rep, " (%s)", outcome.Reason)
+			}
+			fmt.Fprintln(&rep)
+		}
 		if qualityReport.Coupling != nil {
 			if ce, ok := qualityReport.Coupling.MaxEfferent(); ok {
 				instability, instabilityOK := qualityReport.Coupling.MaxInstability()
@@ -616,6 +626,9 @@ func runQualityTo(w io.Writer, args []string) error {
 		}
 	}
 
+	if analysisErr != nil {
+		return fmt.Errorf("quality: %w", analysisErr)
+	}
 	// Gate LAST, on purpose: the report above is already out, so a non-zero exit never costs the caller
 	// the findings it is exiting over.
 	if failOn != "" {
@@ -726,16 +739,28 @@ func runRating(args []string) error {
 	}
 
 	rep := rating.Compute(findings, loc)
+	// A capped analysis reported a lower bound of findings, so the security grade is a best case unless it
+	// is already the worst grade.
+	securityBestCase := sastReport.Truncated && !securityGradeSettled(rep)
 
 	if jsonOut {
+		out := ratingOutput{Report: rep, SecurityBestCase: securityBestCase}
+		if securityBestCase {
+			out.Incomplete = "static_analysis_capped"
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
+		if err := enc.Encode(out); err != nil {
 			return fmt.Errorf("encode json: %w", err)
 		}
 	} else {
 		fmt.Printf("\nSynapse code health – %s\n", dir)
-		fmt.Printf("  security:        %s\n", rep.Security)
+		if securityBestCase {
+			fmt.Printf("  ! %s\n", cappedSASTNote)
+			fmt.Printf("  security:        %s or worse\n", rep.Security)
+		} else {
+			fmt.Printf("  security:        %s\n", rep.Security)
+		}
 		fmt.Printf("  reliability:     %s\n", rep.Reliability)
 		fmt.Printf("  maintainability: %s\n", rep.Maintainability)
 		fmt.Printf("  technical debt:  %dh %dm (ratio %.1f%% of ~%d code lines)\n", rep.TechDebtMinutes/60, rep.TechDebtMinutes%60, rep.DebtRatioPct, rep.LinesOfCode)
@@ -754,7 +779,15 @@ func runRating(args []string) error {
 			}
 		}
 		if worst > threshold {
+			// Findings a capped analysis missed can only lower a grade, so a grade already below the bar
+			// fails whatever they were.
 			return gateFailed("a health grade is below %s (security %s, reliability %s, maintainability %s)", failBelow, rep.Security, rep.Reliability, rep.Maintainability)
+		}
+		// The printed grade stays a best case, but the bar is decided whenever no reachable grade falls
+		// below it: missed findings can only move security toward E, and no grade lies below E.
+		if securityBestCase && threshold < worstGradeValue {
+			return fmt.Errorf("no verdict for --fail-below %s: %s, so security %s may still fall below it; narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
+				failBelow, cappedSASTNote, rep.Security)
 		}
 	}
 	return nil
@@ -914,7 +947,7 @@ func runGate(args []string) error {
 	}
 
 	// 6. Build the snapshot + evaluate the gate.
-	snap := buildSnapshot(scoped, rep, dupRep.Density())
+	snap := buildSnapshot(findings, scoped, rep, dupRep.Density())
 	if qualityReport.Coupling != nil {
 		if value, ok := qualityReport.Coupling.MaxEfferent(); ok {
 			snap[qualitygate.MetricMaxEfferentCoupling] = float64(value)
@@ -937,6 +970,23 @@ func runGate(args []string) error {
 		gate = qualitygate.Default()
 	}
 	result := qualitygate.Evaluate(gate, snap)
+	// A capped static analysis reported a lower bound of findings. A failure that more findings cannot undo
+	// still stands, while an undecided gate renders a no-verdict heading and still blocks check decoration
+	// as failed so neither the summary nor the PR check reads green.
+	var capped cappedGateVerdict
+	if sastReport.Truncated {
+		capped = assessCappedGate(result)
+		if capped.noVerdict() {
+			result.Passed = false
+		}
+	}
+	decision := qualitygate.DecisionPassed
+	switch {
+	case capped.noVerdict():
+		decision = qualitygate.DecisionNoVerdict
+	case !result.Passed:
+		decision = qualitygate.DecisionFailed
+	}
 
 	scopeLabel := "whole codebase"
 	if newCodeOnly {
@@ -946,16 +996,25 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdown(scopeLabel, rep, dupRep.Density(), covLabel, result)
+	summary := qualitygate.RenderMarkdownWithDecision(scopeLabel, rep, dupRep.Density(), covLabel, result, decision)
+	if sastReport.Truncated {
+		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
+	}
 	if markdown {
 		fmt.Print(summary)
 	} else {
 		fmt.Printf("\nSynapse quality gate – %s (%s)\n", dir, scopeLabel)
+		if sastReport.Truncated {
+			fmt.Printf("  ! %s\n", cappedSASTNote)
+		}
 		fmt.Printf("  ratings: security %s · reliability %s · maintainability %s · duplication %.1f%% · coverage %s\n", rep.Security, rep.Reliability, rep.Maintainability, dupRep.Density(), covLabel)
 		for _, cr := range result.Results {
 			mark := "PASS"
-			if !cr.Passed {
+			switch {
+			case !cr.Passed:
 				mark = "FAIL"
+			case sastReport.Truncated && !conditionSettledUnderCap(cr):
+				mark = "PASS, best case"
 			}
 			fmt.Printf("  [%s] %s (%s)\n", mark, cr.Condition, conditionActual(cr))
 		}
@@ -966,8 +1025,15 @@ func runGate(args []string) error {
 		fmt.Fprintf(os.Stderr, "warning: PR decoration is not configured; the quality gate result is unchanged: %v\n", decErr)
 	}
 	triggerGateDecorationFromEnv(ctx, decorator, result, summary, scoped)
+	if capped.noVerdict() {
+		return cappedGateNoVerdict(capped)
+	}
 	if !result.Passed {
-		return gateFailed("quality gate FAILED: %d condition(s) not met", len(result.Failures()))
+		failures := len(result.Failures())
+		if sastReport.Truncated {
+			failures = capped.settledFailures
+		}
+		return gateFailed("quality gate FAILED: %d condition(s) not met", failures)
 	}
 	if !markdown {
 		fmt.Println("  quality gate PASSED")
@@ -1102,9 +1168,18 @@ func goModulePath(dir string) string {
 	return modfile.ModulePath(data)
 }
 
-// buildSnapshot turns the scoped findings + ratings + duplication into gate metrics.
-func buildSnapshot(scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
+// buildSnapshot turns the scoped findings + ratings + duplication into gate metrics. The new_* counters
+// come from the scoped findings; total_critical is whole-codebase by definition, so it counts every
+// finding the analysis produced, scoped or not. It is always set, because the gate reads an absent counter
+// as 0 and a critical finding left out of the snapshot would let `total_critical <= 0` pass.
+func buildSnapshot(all, scoped []finding.Finding, rep rating.Report, dupDensity float64) qualitygate.Snapshot {
 	s := qualitygate.Snapshot{}
+	s[qualitygate.MetricTotalCritical] = 0
+	for _, f := range all {
+		if f.Severity == shared.SeverityCritical {
+			s[qualitygate.MetricTotalCritical]++
+		}
+	}
 	securityKind := map[finding.Kind]bool{
 		finding.KindSCA: true, finding.KindSAST: true, finding.KindSecret: true,
 		finding.KindMisconfig: true, finding.KindExploitation: true, finding.KindDAST: true,
@@ -1377,6 +1452,9 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("unsigned local OVAL cannot be imported into durable advisory storage; configure an API-managed OVAL source with a pinned OpenPGP key, trusted provider metadata, or the exact SUSE HTTPS-origin option")
 	}
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return usageFailed("%v", err)
+	}
 	if cfg.DBDSN == "" {
 		return fmt.Errorf("SYNAPSE_DB_DSN is required: ingesting into an ephemeral in-memory store does nothing")
 	}
@@ -1438,9 +1516,9 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("database migrations are not current; run synapse-migrate: %w", err)
 	}
 	writerSkipped := 0
-	onSkip := func(id string, cause error) {
+	onSkip := func(a advisory.Advisory, cause error) {
 		writerSkipped++
-		fmt.Fprintf(os.Stderr, "synapse-cli: skipped advisory %s: %v\n", id, cause)
+		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
 	if err != nil {
@@ -1454,7 +1532,7 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Printf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s)\n", stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src)
+	fmt.Println(advisorySyncSummary(stats.Ingested-writerSkipped, stats.Skipped, writerSkipped, src))
 	return nil
 }
 
@@ -1620,6 +1698,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// single-tenant dogfood path, so bind the default tenant, same as the other CLI commands.
 	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return usageFailed("%v", err)
+	}
 	if verifySecrets { // --verify-secrets opts this run into active secret verification (default-off)
 		cfg.SecretVerifyEnabled = true
 	}
@@ -1655,30 +1736,13 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// policy allows it) plus the owned advisory store, which is the primary source; Grype is NOT in the
 	// default and joins only when an operator lists it explicitly
 	// (SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store) as a distro cross-check.
-	var osvSrc ports.DetectionSource
-	if egress.OSV {
-		prov.VulnDBSource = "osv.dev"
-		osvSrc = osv.New(cfg.OSVBaseURL, nil)
-	}
-	// advisory-store is Synapse's OWNED matcher over its own advisory corpus; it is available when a
-	// populated Postgres corpus is configured (SYNAPSE_DB_DSN, synced via `synapse-cli sync-advisories`).
-	// Without it the candidate stays nil and a request for it is skipped, so an owned-only scan needs
-	// the corpus present. This is what lets the CLI run first-party (SYNAPSE_DETECTION_SOURCES=advisory-store).
-	var advStore ports.DetectionSource
-	if cfg.DBDSN != "" {
-		pool, perr := postgres.Connect(ctx, cfg.DBDSN)
-		if perr != nil {
-			return fmt.Errorf("connect owned advisory store: %w", perr)
-		}
-		advStore = ownadvisory.New(postgres.NewAdvisoryRepository(pool))
-	}
-	detectionSources, detErr := scacompose.ResolveDetectionSources(cfg, scacompose.DetectionCandidates{
-		Grype:         grype.New(cfg.GrypeBin, cfg.GrypeDBDir),
-		OSV:           osvSrc,
-		AdvisoryStore: advStore,
-	}, nil)
+	// --mode licenses matches nothing, so it builds no source and needs no advisory database.
+	detectionSources, detErr := resolveCLIDetectionSources(ctx, cfg, mode, egress.OSV, defaultDetectionDeps())
 	if detErr != nil {
-		return fmt.Errorf("resolve detection sources: %w", detErr)
+		return detErr
+	}
+	if egress.OSV && modeMatchesVulnerabilities(mode) {
+		prov.VulnDBSource = "osv.dev"
 	}
 	if egress.offline() {
 		// Make the reduced-coverage mode visible: the operator chose lower recall for no egress. Leaving
@@ -2456,6 +2520,10 @@ func printReport(target string, res *scauc.ScanResult) {
 	}
 	for _, w := range res.SourceWarnings {
 		fmt.Printf("  ! %s\n", w)
+	}
+	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs, res.EngineOutcomes)
+	for _, note := range resultLimitNotes(res) {
+		fmt.Printf("  note: %s\n", note)
 	}
 	if n := len(res.SuppressedFindings); n > 0 {
 		fmt.Printf("  accepted-risk via .synapseignore: %d (still reported + evidence-sealed; exempt from --fail-on)\n", n)

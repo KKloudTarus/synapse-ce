@@ -4699,7 +4699,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("cs-hardcoded-symmetric-key"), Name: "Symmetric key from a hard-coded literal", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-798"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("cs-hardcoded-symmetric-key"), Name: "Symmetric key from a hard-coded literal", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-798"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A SymmetricSecurityKey is built from a hard-coded string literal.",
 			Rationale:           "A signing/encryption key embedded in source is exposed to anyone with the binary (CWE-798).\n\nSource: https://cwe.mitre.org/data/definitions/798.html",
 			Remediation:         "Load the key from a secret store / configuration, not source.",
@@ -4762,7 +4762,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("cs-viewstate-mac-disabled"), Name: "ViewState MAC disabled", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-807"}, OWASP: []string{"A08:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("cs-viewstate-mac-disabled"), Name: "ViewState MAC disabled", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-807"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "EnableViewStateMac is set to false, removing the integrity check on ViewState.",
 			Rationale:           "Without the MAC, ViewState can be tampered with and (with ObjectStateFormatter) exploited for RCE (CWE-807).\n\nSource: https://cwe.mitre.org/data/definitions/807.html",
 			Remediation:         "Leave EnableViewStateMac enabled (the default).",
@@ -5356,7 +5356,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("cs-wcf-exception-detail"), Name: "WCF IncludeExceptionDetailInFaults enabled", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-209"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("cs-wcf-exception-detail"), Name: "WCF IncludeExceptionDetailInFaults enabled", Language: "C#", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "csharp"}, CWE: []string{"CWE-209"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A service behavior sets IncludeExceptionDetailInFaults to true.",
 			Rationale:           "Returning exception details in faults leaks stack traces and internals to clients (CWE-209).\n\nSource: https://cwe.mitre.org/data/definitions/209.html",
 			Remediation:         "Set IncludeExceptionDetailInFaults=false and return sanitized faults.",
@@ -5464,7 +5464,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("dart-bad-certificate-callback"), Name: "TLS certificate validation overridden", Language: "Dart", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "dart"}, CWE: []string{"CWE-295"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("dart-bad-certificate-callback"), Name: "TLS certificate validation overridden", Language: "Dart", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "dart"}, CWE: []string{"CWE-295"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "badCertificateCallback is assigned on an HttpClient, which replaces the platform's certificate check with the app's own decision.",
 			Rationale:           "The callback decides whether to accept a certificate the platform already rejected, and the shape it is almost always written in returns true for every host, which accepts any certificate including an attacker's and removes the protection TLS provides (CWE-295). A build that needs a self-signed certificate should pin that certificate through SecurityContext instead, so only the one expected certificate is trusted.\n\nSource: https://cwe.mitre.org/data/definitions/295.html",
 			Remediation:         "Remove the callback and trust the platform store, or pin the expected certificate with SecurityContext.setTrustedCertificates. Never return true unconditionally.",
@@ -6319,7 +6319,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-spring-frame-options-disable"), Name: "X-Frame-Options disabled", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-1021"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-spring-frame-options-disable"), Name: "X-Frame-Options disabled", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-1021"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Disabling frame options removes clickjacking protection.",
 			Rationale:           "frameOptions().disable() lets the app be framed, enabling clickjacking.\n\nSource: https://cwe.mitre.org/data/definitions/1021.html",
 			Remediation:         "Keep frame options (sameOrigin/deny).",
@@ -6400,7 +6400,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-hsts-disable"), Name: "HSTS disabled", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-hsts-disable"), Name: "HSTS disabled", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Disabling HSTS lets browsers connect over plaintext HTTP.",
 			Rationale:           "Turning off HTTP Strict Transport Security permits protocol downgrade.\n\nSource: https://cwe.mitre.org/data/definitions/319.html",
 			Remediation:         "Keep HSTS enabled with an appropriate max-age.",
@@ -6841,7 +6841,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-android-mixed-content"), Name: "WebView allows mixed content", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-android-mixed-content"), Name: "WebView allows mixed content", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "MIXED_CONTENT_ALWAYS_ALLOW loads HTTP content on HTTPS pages.",
 			Rationale:           "Allowing mixed content lets plaintext HTTP resources load into a secure page.\n\nSource: https://cwe.mitre.org/data/definitions/319.html",
 			Remediation:         "Use MIXED_CONTENT_NEVER_ALLOW.",
@@ -6886,7 +6886,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-android-device-id"), Name: "Reading the device IMEI", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-android-device-id"), Name: "Reading the device IMEI", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "getDeviceId returns a persistent hardware identifier.",
 			Rationale:           "Device IDs (IMEI) are sensitive persistent identifiers restricted on modern Android.\n\nSource: https://cwe.mitre.org/data/definitions/359.html",
 			Remediation:         "Use a resettable identifier (ANDROID_ID / an app-generated UUID).",
@@ -6895,7 +6895,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-android-sim-serial"), Name: "Reading the SIM serial number", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-android-sim-serial"), Name: "Reading the SIM serial number", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "getSimSerialNumber returns a persistent identifier.",
 			Rationale:           "The SIM serial is a sensitive identifier restricted on modern Android.\n\nSource: https://cwe.mitre.org/data/definitions/359.html",
 			Remediation:         "Do not use hardware identifiers for tracking.",
@@ -6904,7 +6904,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-android-line1-number"), Name: "Reading the phone number", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-android-line1-number"), Name: "Reading the phone number", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-359"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "getLine1Number exposes the device phone number.",
 			Rationale:           "The phone number is sensitive PII restricted on modern Android.\n\nSource: https://cwe.mitre.org/data/definitions/359.html",
 			Remediation:         "Avoid reading the phone number; ask the user if needed.",
@@ -6922,7 +6922,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-android-save-password"), Name: "WebView setSavePassword(true)", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-522"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-android-save-password"), Name: "WebView setSavePassword(true)", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-522"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Saving passwords in the WebView stores them insecurely.",
 			Rationale:           "setSavePassword persists credentials in plaintext and is deprecated.\n\nSource: https://cwe.mitre.org/data/definitions/522.html",
 			Remediation:         "Disable password saving; use a secure credential store.",
@@ -6931,7 +6931,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("java-response-exception-message"), Name: "Exception message written to output", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-209"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("java-response-exception-message"), Name: "Exception message written to output", Language: "Java", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "java", "security"}, CWE: []string{"CWE-209"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Writing an exception message can leak internal details.",
 			Rationale:           "Exposing exception messages to responses can disclose stack/internal information.\n\nSource: https://cwe.mitre.org/data/definitions/209.html",
 			Remediation:         "Log the detail server-side and return a generic message to the client.",
@@ -9793,7 +9793,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("js-cookie-samesite-none"), Name: "Cookie SameSite=None", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("js-cookie-samesite-none"), Name: "Cookie SameSite=None", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "SameSite=None sends the cookie on cross-site requests.",
 			Rationale:           "SameSite=None weakens CSRF defense and must be paired with Secure and clear intent.\n\nSource: https://cwe.mitre.org/data/definitions/1275.html",
 			Remediation:         "Use SameSite=Lax or Strict unless cross-site delivery is truly required.",
@@ -9820,7 +9820,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("js-document-domain-write"), Name: "Assignment to document.domain", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-346"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("js-document-domain-write"), Name: "Assignment to document.domain", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-346"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Setting document.domain relaxes the same-origin policy.",
 			Rationale:           "Lowering document.domain lets sibling subdomains script the page, widening attack surface.\n\nSource: https://cwe.mitre.org/data/definitions/346.html",
 			Remediation:         "Avoid document.domain; use postMessage with origin checks for cross-frame messaging.",
@@ -9883,7 +9883,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("js-sessionstorage-sensitive"), Name: "Sensitive data in sessionStorage", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-522"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("js-sessionstorage-sensitive"), Name: "Sensitive data in sessionStorage", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-522"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Storing tokens/secrets in sessionStorage exposes them to any script (XSS).",
 			Rationale:           "Web storage is readable by any JavaScript on the origin, so a token there is XSS-exfiltratable.\n\nSource: https://cwe.mitre.org/data/definitions/522.html",
 			Remediation:         "Keep session tokens in HttpOnly cookies, not web storage.",
@@ -12331,7 +12331,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("js-helmet-csp-disabled"), Name: "Helmet CSP disabled", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-1021"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("js-helmet-csp-disabled"), Name: "Helmet CSP disabled", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "javascript", "security"}, CWE: []string{"CWE-1021"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "contentSecurityPolicy: false turns off the Content-Security-Policy header.",
 			Rationale:           "Disabling CSP removes a key XSS/clickjacking mitigation.\n\nSource: https://cwe.mitre.org/data/definitions/1021.html",
 			Remediation:         "Configure a Content Security Policy instead of disabling it.",
@@ -14203,7 +14203,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-cors-reflect-origin"), Name: "CORS reflecting any origin", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-346"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-cors-reflect-origin"), Name: "CORS reflecting any origin", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-346"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "cors({ origin: true }) reflects the caller's Origin, allowing any site.",
 			Rationale:           "origin:true echoes back the request Origin, so every website can make credentialed cross-origin requests to the API.\n\nSource: https://cwe.mitre.org/data/definitions/346.html",
 			Remediation:         "Set origin to an explicit allow-list of trusted origins.",
@@ -14212,7 +14212,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-set-insecure-cookie-samesite-none"), Name: "SameSite=None cookie", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-set-insecure-cookie-samesite-none"), Name: "SameSite=None cookie", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "SameSite=None sends the cookie on cross-site requests (CSRF surface).",
 			Rationale:           "SameSite=None attaches the cookie to cross-site requests, widening CSRF exposure unless strictly required and paired with Secure.\n\nSource: https://cwe.mitre.org/data/definitions/1275.html",
 			Remediation:         "Use SameSite=Lax or Strict unless a cross-site cookie is genuinely required.",
@@ -14266,7 +14266,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-jwt-decode-no-verify"), Name: "jwt.decode without verification", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-347"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-jwt-decode-no-verify"), Name: "jwt.decode without verification", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-347"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "jwt.decode reads claims without checking the signature.",
 			Rationale:           "decode() does not validate the signature, so an attacker can forge claims; trusting its output is an authentication bypass.\n\nSource: https://cwe.mitre.org/data/definitions/347.html",
 			Remediation:         "Use jwt.verify with the expected key and algorithms.",
@@ -14293,7 +14293,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-error-stack-in-response"), Name: "Error stack sent in a response", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-209"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-error-stack-in-response"), Name: "Error stack sent in a response", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-209"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "Returning err.stack to the client leaks internal paths and logic.",
 			Rationale:           "A stack trace in the HTTP response discloses file paths, dependencies, and code structure that aid an attacker.\n\nSource: https://cwe.mitre.org/data/definitions/209.html",
 			Remediation:         "Return a generic message and log the stack server-side.",
@@ -14401,7 +14401,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-process-umask-zero"), Name: "process.umask(0)", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-266"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-process-umask-zero"), Name: "process.umask(0)", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-266"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "umask(0) makes newly created files world-writable by default.",
 			Rationale:           "A zero umask removes all default permission masking, so files/dirs are created world-readable/writable.\n\nSource: https://cwe.mitre.org/data/definitions/266.html",
 			Remediation:         "Set a restrictive umask (e.g. 0o077) or omit the call.",
@@ -14437,7 +14437,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-csp-unsafe-inline"), Name: "CSP allows unsafe-inline", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-79"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-csp-unsafe-inline"), Name: "CSP allows unsafe-inline", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-79"}, OWASP: []string{"A03:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A Content-Security-Policy with 'unsafe-inline' permits inline scripts/styles, weakening XSS defense.",
 			Rationale:           "unsafe-inline lets inline scripts run, which largely defeats the XSS mitigation a CSP is meant to provide.\n\nSource: https://cwe.mitre.org/data/definitions/79.html",
 			Remediation:         "Remove unsafe-inline; use nonces or hashes for the scripts you need.",
@@ -14446,7 +14446,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-csp-unsafe-eval"), Name: "CSP allows unsafe-eval", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-95"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-csp-unsafe-eval"), Name: "CSP allows unsafe-eval", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "node"}, CWE: []string{"CWE-95"}, OWASP: []string{"A03:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A CSP with 'unsafe-eval' permits eval()/new Function, re-enabling a code-injection sink.",
 			Rationale:           "unsafe-eval allows string-to-code execution, undermining the CSP's protection against injected code.\n\nSource: https://cwe.mitre.org/data/definitions/95.html",
 			Remediation:         "Remove unsafe-eval and avoid runtime code evaluation.",
@@ -14482,7 +14482,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-cookie-domain-leading-dot"), Name: "Cookie scoped to a parent domain", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-cookie-domain-leading-dot"), Name: "Cookie scoped to a parent domain", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-1275"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A leading-dot cookie domain shares the cookie with all subdomains.",
 			Rationale:           "A parent-domain cookie is sent to every subdomain, widening exposure if any subdomain is compromised.\n\nSource: https://cwe.mitre.org/data/definitions/1275.html",
 			Remediation:         "Scope the cookie to the specific host that needs it.",
@@ -14500,7 +14500,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("node-static-dotfiles-allow"), Name: "Static server allows dotfiles", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-548"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("node-static-dotfiles-allow"), Name: "Static server allows dotfiles", Language: "JavaScript/TypeScript", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "node"}, CWE: []string{"CWE-548"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "dotfiles:'allow' serves .env, .git, and other hidden files.",
 			Rationale:           "Serving dotfiles can expose secrets and VCS metadata (.env, .git/config) to anyone.\n\nSource: https://cwe.mitre.org/data/definitions/548.html",
 			Remediation:         "Use dotfiles:'ignore' (the default) or 'deny'.",
@@ -16381,7 +16381,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("python-flask-wtf-csrf-disabled"), Name: "Flask-WTF CSRF disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-352"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("python-flask-wtf-csrf-disabled"), Name: "Flask-WTF CSRF disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-352"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "WTF_CSRF_ENABLED = False turns off CSRF protection.",
 			Rationale:           "Disabling CSRF lets a third-party site forge authenticated form submissions.\n\nSource: https://cwe.mitre.org/data/definitions/352.html",
 			Remediation:         "Leave WTF_CSRF_ENABLED = True.",
@@ -16453,7 +16453,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("python-django-allowed-hosts-wildcard"), Name: "Wildcard ALLOWED_HOSTS", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-346"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("python-django-allowed-hosts-wildcard"), Name: "Wildcard ALLOWED_HOSTS", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-346"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "ALLOWED_HOSTS = [\"*\"] accepts any Host header.",
 			Rationale:           "A wildcard host allowlist enables Host-header poisoning (cache, password-reset links).\n\nSource: https://cwe.mitre.org/data/definitions/346.html",
 			Remediation:         "List the exact hostnames the site serves.",
@@ -16507,7 +16507,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("python-flask-bind-all"), Name: "Flask bound to all interfaces", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-668"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("python-flask-bind-all"), Name: "Flask bound to all interfaces", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityLow, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-668"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
 			Description:         "host=\"0.0.0.0\" exposes the dev server on every network interface.",
 			Rationale:           "Binding to 0.0.0.0 makes the app reachable beyond localhost, often unintentionally.\n\nSource: https://cwe.mitre.org/data/definitions/668.html",
 			Remediation:         "Bind to 127.0.0.1 for local use, or front the app with a hardened server.",
@@ -16615,7 +16615,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("python-django-ssl-redirect-off"), Name: "Django SECURE_SSL_REDIRECT disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("python-django-ssl-redirect-off"), Name: "Django SECURE_SSL_REDIRECT disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "SECURE_SSL_REDIRECT = False allows plaintext HTTP.",
 			Rationale:           "Without an HTTPS redirect, requests can be served (and credentials sent) over plaintext HTTP.\n\nSource: https://cwe.mitre.org/data/definitions/319.html",
 			Remediation:         "Set SECURE_SSL_REDIRECT = True in production settings.",
@@ -16732,7 +16732,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   15,
 		},
 		{
-			Key: rule.Key("python-django-hsts-zero"), Name: "Django HSTS disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A05:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("python-django-hsts-zero"), Name: "Django HSTS disabled", Language: "Python", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityMedium, Tags: []string{"sast", "python", "security"}, CWE: []string{"CWE-319"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
 			Description:         "SECURE_HSTS_SECONDS = 0 disables HTTP Strict Transport Security.",
 			Rationale:           "Without HSTS, browsers may connect over plaintext HTTP and be downgraded.\n\nSource: https://cwe.mitre.org/data/definitions/319.html",
 			Remediation:         "Set SECURE_HSTS_SECONDS to a positive value (e.g. 31536000) once HTTPS is stable.",
@@ -18658,7 +18658,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("rb:mass-assignment"), Name: "Active Record mass assignment uses raw params", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "inj"}, CWE: []string{"CWE-915"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("rb:mass-assignment"), Name: "Active Record mass assignment uses raw params", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "inj"}, CWE: []string{"CWE-915"}, OWASP: []string{"A08:2021"}, Detection: rule.DetectionPattern,
 			Description:         "An Active Record create, update, or constructor call receives raw params instead of an explicit permitted set.",
 			Rationale:           "Raw parameter mass assignment can modify protected attributes such as roles, ownership, or approval state.\n\nSource: https://guides.rubyonrails.org/action_controller_overview.html#strong-parameters",
 			Remediation:         "Use a dedicated strong-parameters method that permits only the fields allowed for this operation.",
@@ -18721,7 +18721,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("rb:permit-all-params"), Name: "Strong parameters permit every attribute", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "authz"}, CWE: []string{"CWE-915"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("rb:permit-all-params"), Name: "Strong parameters permit every attribute", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "authz"}, CWE: []string{"CWE-915"}, OWASP: []string{"A08:2021"}, Detection: rule.DetectionPattern,
 			Description:         "params.permit! marks the complete request parameter tree as permitted.",
 			Rationale:           "Permitting every attribute defeats strong-parameter allowlisting and can expose ownership, role, or administrative fields to mass assignment.\n\nSource: https://guides.rubyonrails.org/action_controller_overview.html#strong-parameters",
 			Remediation:         "Permit an explicit field list for each operation and nested object.",
@@ -18766,7 +18766,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("rb:ssl-verify-none"), Name: "TLS peer verification is disabled", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "hotspot"}, CWE: []string{"CWE-295"}, OWASP: []string{"A02:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("rb:ssl-verify-none"), Name: "TLS peer verification is disabled", Language: "Ruby", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "ruby", "hotspot"}, CWE: []string{"CWE-295"}, OWASP: []string{"A07:2021"}, Detection: rule.DetectionPattern,
 			Description:         "OpenSSL verification is set to VERIFY_NONE or numeric zero.",
 			Rationale:           "Disabling certificate verification permits machine-in-the-middle interception and endpoint impersonation.\n\nSource: https://ruby-doc.org/stdlib/libdoc/openssl/rdoc/OpenSSL/SSL/SSLContext.html",
 			Remediation:         "Use VERIFY_PEER with a trusted CA store and hostname verification.",
@@ -20881,7 +20881,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("vb:principal-permission-unrestricted"), Name: "PrincipalPermission demand is unrestricted", Language: "VB.NET", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("vb:principal-permission-unrestricted"), Name: "PrincipalPermission demand is unrestricted", Language: "VB.NET", Type: rule.TypeSecurityHotspot, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A PrincipalPermission attribute declares Unrestricted := True.",
 			Rationale:           "An unrestricted demand does not constrain which principal may invoke the member.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Require a named role or replace legacy declarative checks with an explicit authorization policy.",
@@ -20890,7 +20890,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("vb:request-admin-role-grant"), Name: "Request value is granted the Administrator role", Language: "VB.NET", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-269"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("vb:request-admin-role-grant"), Name: "Request value is granted the Administrator role", Language: "VB.NET", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-269"}, OWASP: []string{"A04:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A role API adds a request-derived user value to the Administrator role.",
 			Rationale:           "Binding a privileged role grant directly to request data can let callers elevate an unintended account.\n\nSource: https://cwe.mitre.org/data/definitions/269.html",
 			Remediation:         "Authorize the acting administrator, resolve the target account, and validate a fixed role allowlist.",
@@ -20899,7 +20899,7 @@ func langPackCatalog() []rule.Rule {
 			RemediationEffort:   30,
 		},
 		{
-			Key: rule.Key("vb:request-role-assignment"), Name: "Request value controls an assigned role", Language: "VB.NET", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-915"}, OWASP: []string{"A01:2021"}, Detection: rule.DetectionPattern,
+			Key: rule.Key("vb:request-role-assignment"), Name: "Request value controls an assigned role", Language: "VB.NET", Type: rule.TypeVulnerability, Qualities: []rule.Quality{rule.QualitySecurity}, DefaultSeverity: shared.SeverityHigh, Tags: []string{"sast", "vbnet", "authz"}, CWE: []string{"CWE-915"}, OWASP: []string{"A08:2021"}, Detection: rule.DetectionPattern,
 			Description:         "A role-assignment API receives a role directly from a request collection.",
 			Rationale:           "A request-controlled role name can grant privileges outside the caller's intended authority.\n\nSource: https://cwe.mitre.org/data/definitions/915.html",
 			Remediation:         "Map approved request choices to a closed role allowlist after authorization.",

@@ -12,7 +12,7 @@ RULES = [
       remediation="Set SESSION_COOKIE_HTTPONLY = True.",
       source="https://cwe.mitre.org/data/definitions/1004.html",
       re=r"SESSION_COOKIE_HTTPONLY\s*=\s*False\b", nc="SESSION_COOKIE_HTTPONLY = False", c="SESSION_COOKIE_HTTPONLY = True"),
-    r(id="python-django-hsts-zero", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A05:2021",
+    r(id="python-django-hsts-zero", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A02:2021",
       title="Django HSTS disabled", desc="SECURE_HSTS_SECONDS = 0 disables HTTP Strict Transport Security.",
       rationale="Without HSTS, browsers may connect over plaintext HTTP and be downgraded.",
       remediation="Set SECURE_HSTS_SECONDS to a positive value (e.g. 31536000) once HTTPS is stable.",

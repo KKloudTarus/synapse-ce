@@ -19,6 +19,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
+// ErrIDInUse identifies a duplicate link ID that rereading the head cannot resolve.
+var ErrIDInUse = fmt.Errorf("evidence id already in use: %w", shared.ErrConflict)
+
 // ErrChainBroken is returned when an evidence chain fails verification.
 var ErrChainBroken = errors.New("evidence chain broken")
 

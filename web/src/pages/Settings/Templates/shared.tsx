@@ -2,12 +2,24 @@ import { Lock01 } from '@untitledui/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { BadgeWithDot } from '../../../components/base/badges/badges'
 import { EmptyState } from '../../../components/ui'
-import { api, ApiError, type NotificationEventSpec, type NotificationTemplateFamily, type NotificationTemplateStatus } from '../../../lib/api'
+import { api, ApiError, type NotificationEventSpec, type NotificationTemplate, type NotificationTemplateFamily, type NotificationTemplateStatus } from '../../../lib/api'
 import type { NotificationEventVariable } from '../../../lib/api/notifications'
 import { capabilityHint, disabledCapability, loadCapabilities } from '../../../lib/capabilities'
 import { canManageIntegrations } from '../../../lib/roles'
 
 export const ANY_EVENT = '*'
+export const SELECT_WIDTH = 'w-full min-w-0 [&>span:first-child]:truncate'
+
+export function renderingVersion(template: NotificationTemplate): number {
+  return template.status === 'active' ? template.active_version : 0
+}
+
+export function versionSummary(template: NotificationTemplate): string {
+  const active = renderingVersion(template)
+  const usage = active > 0 ? `renders v${active}`
+    : template.active_version > 0 ? `Last active v${template.active_version}` : 'never activated'
+  return `Latest v${template.latest_version} · ${usage}`
+}
 
 export const FAMILY_LABEL: Record<NotificationTemplateFamily, string> = {
   chat: 'Chat',
