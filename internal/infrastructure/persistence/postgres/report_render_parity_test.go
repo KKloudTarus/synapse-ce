@@ -116,8 +116,11 @@ func TestReportFindingRenderParity(t *testing.T) {
 			severity: shared.SeverityMedium, priority: 3, riskScore: 2, class: finding.ClassFirstParty, dedup: "d-7"},
 	})
 
-	// Give every column the report read leaves out a non-default value, so a
+	// Give the columns the report read leaves out a non-default value, so a
 	// renderer that starts reading one of them makes the two paths differ here.
+	// occurrence_id, risk_assessment_id and assignee_user_id are references
+	// and stay unset; engagement_id, dedup_key and the timestamps are set by
+	// the seed.
 	if err := WithContextTenant(ectx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ectx, `UPDATE findings SET confidence='high', scope='runtime', reachability='reachable',
 			impact='data exposure', assignee='analyst@acme.test', advisory_id='GHSA-aaaa-bbbb-cccc',

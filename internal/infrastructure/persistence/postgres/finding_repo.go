@@ -350,9 +350,10 @@ func (r *FindingRepository) summarizeByEngagements(ctx context.Context, engageme
 // findingListSource is the shared FROM, predicate and report ordering for
 // ListByEngagement and ListPublishableForReport: priority ASC, KEV DESC, risk
 // DESC, severity CASE DESC, then title, coalesced dedup key and ID ASC, C
-// collation. ORDER BY resolves against the table, so a sort-only column such as
-// dedup_key need not be in a narrow projection; each query selects its own
-// column list over the same FROM.
+// collation. Each query selects its own column list over the same FROM. The
+// projected sort columns carry the same names as the table columns, and the
+// severity CASE and coalesced dedup key expressions read the table, so a
+// narrow projection sorts in the same order.
 const findingListSource = `
 		 FROM findings f WHERE f.engagement_id=$1
 			 AND (f.kind <> 'cloud_posture' OR EXISTS (

@@ -430,8 +430,9 @@ func TestReportFindingParityWrongTenant(t *testing.T) {
 }
 
 // TestReportFindingParityCloudObservation pins the active cloud-observation
-// EXISTS on the narrow read: an inactive cloud_posture finding is withheld,
-// an active one is published, matching the full read.
+// EXISTS on both reads: a cloud_posture finding whose observation was
+// deactivated by a later complete reconcile, and one never observed, are
+// withheld; the still-observed one is published.
 func TestReportFindingParityCloudObservation(t *testing.T) {
 	pool, _ := ownershipTestDatabase(t, 0, nil)
 	repo := NewFindingRepository(pool)
@@ -449,10 +450,25 @@ func TestReportFindingParityCloudObservation(t *testing.T) {
 	seedReportFindings(t, ectx, pool, repo, "shared", eid, []reportFindingFixture{
 		{id: "cl-inactive", title: "Cloud inactive", kind: finding.KindCloudPosture, status: finding.StatusOpen, dedup: "d-1"},
 		{id: "cl-active", title: "Cloud active", kind: finding.KindCloudPosture, status: finding.StatusOpen, dedup: "d-2"},
+		{id: "cl-unobserved", title: "Cloud unobserved", kind: finding.KindCloudPosture, status: finding.StatusOpen, dedup: "d-3"},
 	})
-	// Only the second finding gets an active observation.
-	if err := NewCloudObservationStore(pool).ReconcileCloudObservations(ectx, "shared", eid, "cspm-probe", shared.ID("ev-1"), nil, []shared.ID{"cl-active"}, nil, true); err != nil {
-		t.Fatalf("reconcile cloud observations: %v", err)
+	// The first complete reconcile observes both; the second no longer sees
+	// cl-inactive, so its observation row stays but turns inactive.
+	store := NewCloudObservationStore(pool)
+	for _, observed := range [][]shared.ID{{"cl-inactive", "cl-active"}, {"cl-active"}} {
+		if err := store.ReconcileCloudObservations(ectx, "shared", eid, "cspm-probe", shared.ID("ev-1"), nil, observed, nil, true); err != nil {
+			t.Fatalf("reconcile cloud observations: %v", err)
+		}
+	}
+	var inactiveRows int
+	if err := WithContextTenant(ectx, pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ectx, `SELECT count(*) FROM cspm_observations
+			WHERE engagement_id=$1 AND object_id='cl-inactive' AND NOT active`, eid.String()).Scan(&inactiveRows)
+	}); err != nil {
+		t.Fatalf("count inactive observations: %v", err)
+	}
+	if inactiveRows != 1 {
+		t.Fatalf("cl-inactive has %d inactive observation rows, want 1", inactiveRows)
 	}
 
 	for _, name := range []string{"ListPublishableByEngagement", "ListPublishableForReport"} {
@@ -705,11 +721,17 @@ func TestReportFindingRealRole(t *testing.T) {
 		{id: shared.ID(prefix + "-1"), title: "Owned eligible", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, dedup: "d-1"},
 		{id: shared.ID(prefix + "-2"), title: "Owned withheld", kind: finding.KindExploitation, status: finding.StatusConfirmed, evidenceScore: 10, proposedBy: "agent:r", dedup: "d-2"},
 		{id: shared.ID(prefix + "-3"), title: "Cloud located", kind: finding.KindCloudPosture, status: finding.StatusOpen, dataFlow: reportTieDataFlow(), dedup: "d-3"},
+		{id: shared.ID(prefix + "-4"), title: "Cloud no longer observed", kind: finding.KindCloudPosture, status: finding.StatusOpen, dedup: "d-4"},
 	})
-	// Active observation on the cloud finding only: the cloud_posture EXISTS
-	// applies on both reads.
-	if err := NewCloudObservationStore(adminPool).ReconcileCloudObservations(ectx, tenant, eid, "cspm-probe", shared.ID("ev-"+randHex(t)), nil, []shared.ID{shared.ID(prefix + "-3")}, nil, true); err != nil {
-		t.Fatalf("reconcile cloud observations: %v", err)
+	// Both cloud findings are observed, then a later complete reconcile drops
+	// the fourth, leaving its observation inactive: the cloud_posture EXISTS
+	// must withhold it on both reads.
+	store := NewCloudObservationStore(adminPool)
+	evidenceID := shared.ID("ev-" + randHex(t))
+	for _, observed := range [][]shared.ID{{shared.ID(prefix + "-3"), shared.ID(prefix + "-4")}, {shared.ID(prefix + "-3")}} {
+		if err := store.ReconcileCloudObservations(ectx, tenant, eid, "cspm-probe", evidenceID, nil, observed, nil, true); err != nil {
+			t.Fatalf("reconcile cloud observations: %v", err)
+		}
 	}
 
 	full, err := repo.ListPublishableByEngagement(ectx, eid)
@@ -725,8 +747,7 @@ func TestReportFindingRealRole(t *testing.T) {
 		t.Fatalf("narrow IDs = %v, want %v", reportFindingIDs(narrow), wantIDs)
 	}
 	// Both reads agree with each other and carry the same report-relevant values;
-	// the unpublishable rr-2 is absent from the narrow read as finding.Publishable
-	// leaves it out of the full one.
+	// the unpublishable -2 and the no longer observed -4 are absent from both.
 	if !slices.EqualFunc(full, narrow, sameReportFinding) {
 		t.Fatalf("narrow findings differ from full findings under the runtime role: full=%+v narrow=%+v", full, narrow)
 	}
