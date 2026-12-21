@@ -83,6 +83,9 @@ func (r *runner) startDetectionTransport(
 	// joined before these shippers and the shared spool. Detach only cancellation
 	// while retaining authenticated context values.
 	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	if r.telemetryDelivery == nil {
+		r.telemetryDelivery = newTelemetryDeliveryMetrics(time.Now)
+	}
 	workers := []<-chan struct{}{
 		r.startTelemetryShipper(runCtx, durable, cred),
 		r.startSensorStateShipper(runCtx, durable, cred),
