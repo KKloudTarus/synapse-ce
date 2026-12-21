@@ -31,6 +31,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,7 +181,7 @@ func startS3Counter(t *testing.T, target string) (*s3Counter, string) {
 		c.mu.Lock()
 		kind := r.Method
 		if r.URL.RawQuery != "" && r.Method == http.MethodGet {
-			kind = "GET?" + firstQueryKey(r.URL.RawQuery)
+			kind = "GET?" + queryKeys(r.URL.RawQuery)
 		}
 		c.byMethod[kind]++
 		c.mu.Unlock()
@@ -198,15 +200,19 @@ func startS3Counter(t *testing.T, target string) (*s3Counter, string) {
 	return c, ln.Addr().String()
 }
 
-func firstQueryKey(raw string) string {
+// queryKeys names a request by its sorted query keys, so a listing or location lookup always
+// gets the same label instead of whichever key map iteration yields first.
+func queryKeys(raw string) string {
 	q, err := url.ParseQuery(raw)
-	if err != nil {
+	if err != nil || len(q) == 0 {
 		return "query"
 	}
+	keys := make([]string, 0, len(q))
 	for k := range q {
-		return k
+		keys = append(keys, k)
 	}
-	return "query"
+	sort.Strings(keys)
+	return strings.Join(keys, "&")
 }
 
 func openBlobs(t *testing.T, ctx context.Context, env map[string]string) (*blob.MinIO, *s3Counter) {
@@ -261,4 +267,17 @@ func studyText(i int) []byte {
 
 func tenantCtx() context.Context {
 	return shared.WithTenant(context.Background(), studyTenant)
+}
+
+func TestQueryKeys(t *testing.T) {
+	for raw, want := range map[string]string{
+		"location=":                              "location",
+		"list-type=2&prefix=ev%2F&delimiter=%2F": "delimiter&list-type&prefix",
+		"prefix=ev%2F&delimiter=%2F&list-type=2": "delimiter&list-type&prefix",
+		"%zz":                                    "query",
+	} {
+		if got := queryKeys(raw); got != want {
+			t.Errorf("queryKeys(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }

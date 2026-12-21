@@ -121,8 +121,9 @@ def cmd_summarize(args):
                     g = [r for r in rows if r["ledger"] == l and r["texts"] == t and r["type"] == ty and r["format"] == fo]
                     if not g:
                         continue
-                    gets = [sum(v for k, v in r["s3_requests"].items() if k.startswith("GET")) for r in g]
-                    other = {k for r in g for k in r["s3_requests"] if not k.startswith("GET")}
+                    # object GETs only; listings, location lookups and HEADs are metadata, listed after the count
+                    gets = [r["s3_requests"].get("GET", 0) for r in g]
+                    other = {k for r in g for k in r["s3_requests"] if k != "GET"}
                     lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {}{} | {} | {} |".format(
                         l, t, ty, fo, len(g),
                         fmt([r["wall_ms"] for r in g]),
