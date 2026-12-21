@@ -475,6 +475,20 @@ Azure Pipelines is detected through `TF_BUILD=true`. A credential-free run URL i
 
 Provider-independent overrides are `SYNAPSE_PR_NUMBER`, `SYNAPSE_PR_TARGET_BRANCH`, `SYNAPSE_REPO_SLUG`, and `SYNAPSE_PR_HEAD_SHA`. Decoration is skipped unless all four identity fields are present.
 
+### Required coverage and retained pins
+
+A lockfile can retain a pinned package tree while still declaring a required dependency the inventory
+cannot represent. A `bun.lock` workspace that requires a direct HTTP(S) archive is the common case:
+its package row records a digest but no version, so it is never a component or edge, and the pinned
+registry packages keep their versions, digests, edges and licenses. Dependency resolution is then
+`partial` with `dependency_unresolved`, and `source_warnings` carries
+`bun.lock workspaces omitted required remote archive declarations (count N)`, naming only the lock
+section and a count bounded at `1000+`, never the locator. Optional, peer, local workspace, git and
+registry requests do not count, nor does an archive that a root `overrides` or `resolutions` entry
+replaces with a registry version, and the archive is never fetched. Because required coverage is
+incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
+stderr. The default exit code is unchanged.
+
 ### Engines the CLI does not run
 
 The CLI runs the deterministic engines: SCA, pattern SAST, secret scanning and IaC. The
