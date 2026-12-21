@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
+  The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
+  record that waited behind another batch's retries from one whose own request was slow. Four histograms on
+  the private agent metrics listener now cover queue wait at first send, request duration by attempt and
+  outcome, retries and retry wait. A record observes its first send once, so retransmissions do not inflate
+  first attempts, and a retry is attributed to the batch that retried. Scheduling, retry policy and ingress
+  budgets are unchanged. See `docs/guide/fleet-blue-team.md`.
 - **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
   The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
   multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and
@@ -147,6 +154,80 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
+  copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
+  `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
+  both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
+  gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each
+  component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
+  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.26.0`, so a graph cached under 0.25.0
+  is regenerated.
+
+- **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
+  Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
+  findings mapped to controls, which categories they shared, or that partial mapping cannot certify
+  compliance. The PDF now renders the same section from the same builder: the OWASP-2021 category
+  summary with its mapping version and source revision, the FAILED and NOT ASSESSED rules, the
+  no-certification warning, and the per-framework table. An empty history and a single unclassified
+  finding both state that compliance is undetermined. The export dialog now lists what the PDF
+  includes and notes that evidence exhibits appear only in HTML and DOCX.
+
+- **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
+  license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
+  and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
+  already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
+  asked for. The warning now follows stage selection on both the local and the imported-inventory result
+  paths, and an image scan whose SBOM producer failed reports that failure instead of blaming a detector that
+  matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
+  unchanged.
+
+- **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
+  that failed before a response, including a TLS certificate the client rejected, was stored as
+  `authentication_failed`. The helper now records `certificate_expired`, `certificate_not_yet_valid`,
+  `certificate_mismatched` or `certificate_untrusted` from the verifier's error type,
+  `login_request_failed` for other transport failures, and `authentication_failed` only when a login response missed its success signal. The
+  session check and crawl requests keep the certificate category too, instead of `session_lost` or
+  `request_failed`. The stopped-crawl record and the report carry the category; a record without a
+  cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
+  verification policy is unchanged.
+
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
+
+- **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
+  packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
+  The guidance now says the host appears after its first inventory and that package results follow
+  from that scan, so a new host can show a queued scan first.
+
+- **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
+  project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
+  document could not tell a failed inventory from a project with no dependencies. When a required engine did
+  not complete, stderr now gets the `--json` engine-coverage summary (for example `inventory failed`,
+  `dependency_resolution not_run`, `licenses not_run`). It reads the recorded engine outcomes, not the
+  component count, so a complete export prints nothing. Stdout stays a single CycloneDX object, and the exit
+  code is unchanged: only `--require-complete` makes incomplete coverage exit `1`.
+
+- **A selected source package no longer reads as `0.0 MiB` when creating an Assessment (#2153).**
+  The creation form rounded every size to one decimal place in MiB, so any archive up to 52,428
+  bytes showed `0.0 MiB`. Creation and Re-test now share one size formatter (whole KiB below
+  1 MiB, MiB above) and one set of archive checks, so both forms show the same non-zero size and
+  apply the same 512 MiB limit. The linked target hint no longer offers a server path without
+  qualification: it says the operator must enable local targets and the path must sit inside an
+  allowed directory. The server still makes that decision.
+
+- **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
+  The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
+  from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now
+  titled "Latest local scan outcome". A verified history with imported scan summaries and no local outcome
+  says how many imported summaries the chain holds and that no local outcome is available, with no verdict
+  or counts. An empty engagement or one with only unrelated notes makes no claim about imports, a later import
+  leaves the latest local outcome visible, and an unverified chain or unreadable local record is handled as
+  before.
 
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
