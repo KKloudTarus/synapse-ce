@@ -127,7 +127,9 @@ func cppClassifyBlock(body string, open int) (int, string) {
 		}
 		return cppBlockClass, ""
 	}
-	if m := cppMemberHeadRE.FindStringSubmatch(head); m != nil {
+	// A lambda passed to a qualified call (`ns::run([&]{`) leaves a parenthesis open: its body belongs to the
+	// enclosing function, not to a member of ns.
+	if m := cppMemberHeadRE.FindStringSubmatch(head); m != nil && strings.Count(head, "(") == strings.Count(head, ")") {
 		return cppBlockMember, m[1]
 	}
 	return cppBlockPlain, ""

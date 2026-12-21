@@ -353,7 +353,7 @@ func cppFileRefs(body string, add func(string), miss cppMiss) {
 // by a body (`Foo::Foo() {`) or, for a constructor, by member initializers (`Foo::Foo() : a_(1)`).
 func cppDefinitionName(body string, m []int) bool {
 	if cppDeclaresName(body, m[2]) {
-		return true
+		return !cppMacroBody(body, m[2])
 	}
 	open := m[1] - 1 // the match ends with the opening parenthesis
 	depth, end := 0, -1
@@ -387,6 +387,29 @@ func cppDefinitionName(body string, m []int) bool {
 	}
 	segs := splitCppName(body[m[2]:m[3]])
 	return len(segs) >= 2 && segs[len(segs)-1] == segs[len(segs)-2] // a constructor with member initializers
+}
+
+// cppMacroBody reports whether the word before start is the name a `#define` introduces, so the text at start
+// is the macro's replacement (`#define OPEN ns::open()`), not a function being declared.
+func cppMacroBody(body string, start int) bool {
+	i := start - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t') {
+		i--
+	}
+	for i >= 0 && cppIdentByte(body[i]) {
+		i--
+	}
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t') {
+		i--
+	}
+	if i < 5 || body[i-5:i+1] != "define" {
+		return false
+	}
+	i -= 6
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t') {
+		i--
+	}
+	return i >= 0 && body[i] == '#'
 }
 
 // cppParenKeywords are keywords and operators written like a call (`if (`, `sizeof(`), which name nothing.
@@ -801,7 +824,7 @@ func cppParenKind(body string, open int, code, initList, inExpr bool) uint8 {
 		return cppParenControl
 	}
 	p := cppPrevByte(body, open)
-	if p >= 0 && body[p] == ']' {
+	if p >= 0 && (body[p] == ']' || body[p] == '>' && cppLambdaTemplateHead(body, p)) {
 		return cppParenDecl // lambda parameters
 	}
 	if inExpr || initList {
@@ -821,6 +844,26 @@ func cppParenKind(body string, open int, code, initList, inExpr bool) uint8 {
 		return cppParenDecl
 	}
 	return cppParenExpr
+}
+
+// cppLambdaTemplateHead reports whether the `>` at gt closes a lambda's template parameters (`[]<class T>(`).
+// The walk back stops at a parenthesis, brace or `;`, so it stays within one head.
+func cppLambdaTemplateHead(body string, gt int) bool {
+	depth := 0
+	for i := gt; i >= 0 && gt-i < cppMaxScopeHead; i-- {
+		switch body[i] {
+		case '>':
+			depth++
+		case '<':
+			if depth--; depth == 0 {
+				q := cppPrevByte(body, i)
+				return q >= 0 && body[q] == ']'
+			}
+		case '(', ')', ';', '{', '}':
+			return false
+		}
+	}
+	return false
 }
 
 // cppStartsInitList reports whether the `:` at colon follows a parameter list, directly or after

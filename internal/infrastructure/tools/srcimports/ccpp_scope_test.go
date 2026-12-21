@@ -2,6 +2,7 @@ package srcimports
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,11 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"sql::Pool::acquire"},
 		},
 		{
+			name: "lambda passed to a qualified call is not a member of its qualifier",
+			body: "namespace ns { namespace ce = curl::easy; using T = x::One; }\nusing T = y::Two;\nvoid f(){ ns::run([&]{ ce::perform(); T t; t.go(); }); }",
+			want: []string{"y::Two::go"}, forbid: []string{"curl::easy::perform", "x::One::go"},
+		},
+		{
 			name: "template class head names the class, not the parameter",
 			body: "template <class T> struct S { using U = ns::X; void f(){ U u; u.go(); } };",
 			want: []string{"ns::X::go"},
@@ -157,6 +163,11 @@ func TestCppConstructorOperatorAndArrayShapes(t *testing.T) {
 			forbid: []string{"ns::kRate::close"}, unresolved: []string{"close"},
 		},
 		{
+			name: "template lambda parameter declares",
+			body: "ns::B s;\nvoid f(){ auto l = []<class T>(ns::A s){ s.close(); }; }",
+			want: []string{"ns::A::close"}, forbid: []string{"ns::B::close"},
+		},
+		{
 			name: "lambda parameter inside call arguments still declares",
 			body: "void f(){ run([&](ns::A* p){ p->close(); }); }",
 			want: []string{"ns::A::close"},
@@ -211,6 +222,7 @@ func TestCppDefinitionIsNotAReference(t *testing.T) {
 		{"Foo::Foo() : a_(1) {}\nFoo::Foo(int) {}\nFoo::~Foo() noexcept {}", nil, []string{"Foo::Foo"}},
 		{"void f(bool c){ int x = c ? ns::first() : ns::second(); ns::third(); }", []string{"ns::first", "ns::second", "ns::third"}, nil},
 		{"ns::A f(){ return ns::make(); }", []string{"ns::make"}, nil},
+		{"#define OPEN_SESSION curl::easy::init()\nvoid f(){ OPEN_SESSION; }", []string{"curl::easy::init"}, nil},
 	} {
 		refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "def.cpp", tc.body))
 		if err != nil {
@@ -244,6 +256,27 @@ func TestCppScopedNamesAdversarialInputStaysLinear(t *testing.T) {
 		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
 		if d := time.Since(start); d > 30*time.Second {
 			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
+		}
+	}
+}
+
+// Brace floods inside an alias-declaring namespace, where the scope record is built, must neither allocate per
+// brace nor slow down; a `>(` flood exercises the lambda template-head check.
+func TestCppScopedNamesBraceFloodAllocation(t *testing.T) {
+	const size = 2 << 20
+	for _, unit := range []string{"{", "{}", "a{}", ">("} {
+		in := "namespace n { using T = a::B; " + strings.Repeat(unit, size/len(unit)) + " T t; t.go();"
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		elapsed := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+			t.Errorf("scanning %d bytes of %q allocated %d MiB", len(in), unit, got>>20)
+		}
+		if elapsed > 30*time.Second {
+			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, elapsed)
 		}
 	}
 }
