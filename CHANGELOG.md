@@ -100,6 +100,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-mcp` resolves its engagement owner in one database transaction, whatever the owner's
+  position in the tenant directory.** Startup used to open one tenant-scoped transaction per tenant up to
+  the owner, so an owner late in a directory of 1,002 tenants took about ten times longer to start than one
+  near the front. The lookup now reads the directory and probes each tenant inside a single read-only
+  transaction, rebinding the tenant before each read so row-level security still filters every row, and
+  pipelines 256 tenants per round trip. The answer, the runtime role, the two-connection pool rule and the
+  unresolved-owner and unavailable-store failures are unchanged.
+
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,

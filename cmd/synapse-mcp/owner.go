@@ -16,6 +16,13 @@ type engagementOwnerReader interface {
 	GetByIDInTenant(ctx context.Context, tenantID, id shared.ID) (*engagement.Engagement, error)
 }
 
+// engagementOwnerResolver is implemented by a repository that answers the owner lookup in a fixed
+// number of transactions. The PostgreSQL repository does; the per-tenant loop below remains for
+// readers that do not.
+type engagementOwnerResolver interface {
+	ResolveEngagementOwner(ctx context.Context, id shared.ID) (shared.ID, error)
+}
+
 // resolveEngagementOwner returns the tenant recorded on engagementID. The MCP server takes no
 // tenant from its client, yet every tenant-scoped store reads nothing without one, so the owner is
 // resolved once at startup and bound to each tool call.
@@ -27,6 +34,16 @@ type engagementOwnerReader interface {
 func resolveEngagementOwner(ctx context.Context, engagements engagementOwnerReader, engagementID shared.ID) (shared.ID, error) {
 	if engagements == nil || engagementID.IsZero() {
 		return "", fmt.Errorf("%w: engagement owner lookup needs a repository and an engagement id", shared.ErrValidation)
+	}
+	if resolver, ok := engagements.(engagementOwnerResolver); ok {
+		owner, err := resolver.ResolveEngagementOwner(ctx, engagementID)
+		if err != nil {
+			return "", fmt.Errorf("resolve engagement %s owner: %w", engagementID, err)
+		}
+		if owner.IsZero() {
+			return "", fmt.Errorf("%w: engagement %s is not recorded in any tenant", shared.ErrNotFound, engagementID)
+		}
+		return owner, nil
 	}
 	tenants, err := engagements.ListTenantIDs(ctx)
 	if err != nil {
