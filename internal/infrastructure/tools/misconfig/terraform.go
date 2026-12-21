@@ -52,7 +52,7 @@ var (
 	tfBucketAttr    = regexp.MustCompile(`^bucket\s*=\s*(.+)$`)
 	tfBucketRefName = regexp.MustCompile(`^aws_s3_bucket\.([A-Za-z0-9_-]+)\.(?:id|bucket|arn)$`)
 	tfQuotedValue   = regexp.MustCompile(`^"([^"]*)"$`)
-	tfSubBlockOpen  = regexp.MustCompile(`^(ingress|egress)\b`)
+	tfSubBlockOpen  = regexp.MustCompile(`^(ingress|egress|security_rule)\b`)
 	// The wildcard forms a policy can be written in: JSON string, JSON array, the HCL object syntax
 	// jsonencode takes, and the aws_iam_policy_document attribute. A line-level match is the fallback for a
 	// document terraform_policy.go could not evaluate, so it has to recognise every supported spelling.
@@ -251,7 +251,7 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 		facts = &tfBucketFacts{}
 	}
 	facts.init()
-	// subBlock tracks the innermost ingress/egress sub-block so an open CIDR can be attributed to the
+	// subBlock tracks the innermost ingress/egress/security_rule sub-block so an open CIDR can be attributed to the
 	// right direction; subOpenDepth is the brace depth at which it opened, used to clear it on close.
 	subBlock := ""
 	subOpenDepth := 0
@@ -301,11 +301,14 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 			net = tfNetworkAttribution(lines, braceStack[len(braceStack)-1], trimmed, curType, curName, subBlock)
 		}
 		out = append(out, tfDropStructurallyAssessed(tfLineRules(rel, i+1, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, i+1)...)
-		for n := strings.Count(line, "{"); n > 0; n-- {
-			braceStack = append(braceStack, i)
-		}
-		for n := strings.Count(line, "}"); n > 0 && len(braceStack) > 0; n-- {
-			braceStack = braceStack[:len(braceStack)-1]
+		// Braces apply in line order, so a "}, {" line closes one list object and records the next one.
+		for _, c := range line {
+			switch {
+			case c == '{':
+				braceStack = append(braceStack, i)
+			case c == '}' && len(braceStack) > 0:
+				braceStack = braceStack[:len(braceStack)-1]
+			}
 		}
 		switch {
 		case cidrMatch != nil && strings.Count(trimmed, "[") > strings.Count(trimmed, "]"):
@@ -558,32 +561,44 @@ func tfBlockRules(rel, resType string, line int, body string) []ports.MisconfigR
 // none. It walks only that block: the scan stops at the brace that closes it, so a neighbouring rule's
 // direction can never be read by mistake.
 func tfBlockDirection(lines []string, start int) string {
-	depth := 0
-	for i := start; i < len(lines); i++ {
-		line := stripHCLComment(lines[i])
-		if i > start {
-			trimmed := strings.TrimSpace(line)
-			if m := tfDirectionAttr.FindStringSubmatch(trimmed); m != nil {
-				switch strings.ToLower(m[1]) {
-				case "egress", "outbound":
-					return "egress"
-				case "ingress", "inbound":
-					return "ingress"
-				}
-			}
-			if m := tfEgressBool.FindStringSubmatch(trimmed); m != nil {
-				if strings.EqualFold(m[1], "true") {
-					return "egress"
-				}
+	depth := 1
+	for i := start + 1; i < len(lines) && depth > 0; i++ {
+		var line string
+		line, depth = tfBlockStep(stripHCLComment(lines[i]), depth)
+		trimmed := strings.TrimSpace(line)
+		if m := tfDirectionAttr.FindStringSubmatch(trimmed); m != nil {
+			switch strings.ToLower(m[1]) {
+			case "egress", "outbound":
+				return "egress"
+			case "ingress", "inbound":
 				return "ingress"
 			}
 		}
-		depth += strings.Count(line, "{") - strings.Count(line, "}")
-		if i > start && depth <= 0 {
-			return "" // the block closed without declaring a direction
+		if m := tfEgressBool.FindStringSubmatch(trimmed); m != nil {
+			if strings.EqualFold(m[1], "true") {
+				return "egress"
+			}
+			return "ingress"
 		}
 	}
-	return ""
+	return "" // the block closed without declaring a direction
+}
+
+// tfBlockStep applies line's braces, in order, to the depth of a walk that starts at 1 inside a block. It
+// returns the new depth and the text before the brace that closes the block, so the next list object
+// opened on the same "}, {" line is never read as part of this one.
+func tfBlockStep(line string, depth int) (string, int) {
+	for j, c := range line {
+		switch c {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return line[:j], 0
+			}
+		}
+	}
+	return line, depth
 }
 
 // tfBlockAction returns the allow/deny decision the block opened on line start declares, or "" when it
@@ -591,24 +606,19 @@ func tfBlockDirection(lines []string, start int) string {
 // exposure finding must not be produced from its CIDR. The walk stops at the brace that closes the block,
 // so a neighbouring rule's decision can never be read by mistake.
 func tfBlockAction(lines []string, start int) string {
-	depth := 0
-	for i := start; i < len(lines); i++ {
-		line := stripHCLComment(lines[i])
-		if i > start {
-			trimmed := strings.TrimSpace(line)
-			if m := tfRuleAction.FindStringSubmatch(trimmed); m != nil {
-				return strings.ToLower(m[1])
-			}
-			if m := tfFirewallDecision.FindStringSubmatch(trimmed); m != nil {
-				return strings.ToLower(m[1])
-			}
+	depth := 1
+	for i := start + 1; i < len(lines) && depth > 0; i++ {
+		var line string
+		line, depth = tfBlockStep(stripHCLComment(lines[i]), depth)
+		trimmed := strings.TrimSpace(line)
+		if m := tfRuleAction.FindStringSubmatch(trimmed); m != nil {
+			return strings.ToLower(m[1])
 		}
-		depth += strings.Count(line, "{") - strings.Count(line, "}")
-		if i > start && depth <= 0 {
-			return "" // the block closed without declaring a decision
+		if m := tfFirewallDecision.FindStringSubmatch(trimmed); m != nil {
+			return strings.ToLower(m[1])
 		}
 	}
-	return ""
+	return "" // the block closed without declaring a decision
 }
 
 func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockDir, blockAction string, net *tfNetAttribution) []ports.MisconfigRawFinding {

@@ -424,19 +424,127 @@ func TestTerraformOpenNetworkAttributionNamesInlineAzureRule(t *testing.T) {
 }
 `})
 	for _, tc := range []struct {
-		line     int
-		resource string
-		service  string
+		line        int
+		resource    string
+		attribution string
 	}{
-		{6, "Terraform azurerm_network_security_group.nsg, security_rule block at line 2", "service: SSH."},
-		{13, "Terraform azurerm_network_security_group.nsg, security_rule block at line 9", "service: unclassified: tcp port 443 has no service label."},
+		{6, "Terraform azurerm_network_security_group.nsg, security_rule block at line 2",
+			" Attribution: address family any address (*); allows tcp port 22; service: SSH."},
+		{13, "Terraform azurerm_network_security_group.nsg, security_rule block at line 9",
+			" Attribution: address family any address (*); allows tcp port 443; service: unclassified: tcp port 443 has no service label."},
 	} {
 		f := findingAt(t, fs, "nsg.tf", tc.line)
 		if f.Resource != tc.resource {
 			t.Errorf("line %d Resource = %q, want %q", tc.line, f.Resource, tc.resource)
 		}
-		if !strings.Contains(f.Description, tc.service) {
-			t.Errorf("line %d description lacks %q:\n%s", tc.line, tc.service, f.Description)
+		if !strings.HasSuffix(f.Description, tc.attribution) {
+			t.Errorf("line %d description does not end with %q:\n%s", tc.line, tc.attribution, f.Description)
 		}
+	}
+}
+
+// A rule list of objects can close one object and open the next on the same "}, {" line. Each finding
+// reads only its own object, whichever of the two is the open one, so the private SSH object never lends
+// its port, protocol or service, and the Resource names the line the open object starts on.
+func TestTerraformOpenNetworkAttributionListObjectsStayApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, resource, attribution string
+		line                             int
+	}{
+		{
+			name: "open object first",
+			src: `resource "aws_security_group" "l" {
+  ingress = [{
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    cidr_blocks     = ["0.0.0.0/0"]
+    security_groups = [aws_security_group.o.id]
+  }, {
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    cidr_blocks     = ["10.0.0.0/8"]
+    security_groups = [aws_security_group.o.id]
+  }]
+}
+`,
+			line:        6,
+			resource:    "Terraform aws_security_group.l, ingress block at line 2",
+			attribution: " Attribution: address family IPv4 (0.0.0.0/0); allows tcp port 443; service: unclassified: tcp port 443 has no service label.",
+		},
+		{
+			name: "open object second, without a protocol",
+			src: `resource "aws_security_group" "l" {
+  ingress = [{
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    cidr_blocks     = ["10.0.0.0/8"]
+    security_groups = [aws_security_group.o.id]
+  }, {
+    from_port       = 443
+    to_port         = 443
+    cidr_blocks     = ["0.0.0.0/0"]
+    security_groups = [aws_security_group.o.id]
+  }]
+}
+`,
+			line:        11,
+			resource:    "Terraform aws_security_group.l, ingress block at line 8",
+			attribution: " Attribution: address family IPv4 (0.0.0.0/0); allows protocol not set; service: unclassified: the rule sets no protocol.",
+		},
+		{
+			name: "azure security_rule list, open object first",
+			src: `resource "azurerm_network_security_group" "nsg" {
+  security_rule = [{
+    protocol                                   = "Tcp"
+    destination_port_range                     = "443"
+    source_address_prefix                      = "*"
+    destination_application_security_group_ids = [azurerm_application_security_group.a.id]
+  }, {
+    protocol                                   = "Tcp"
+    destination_port_range                     = "22"
+    source_address_prefix                      = "10.0.0.0/8"
+    destination_application_security_group_ids = [azurerm_application_security_group.a.id]
+  }]
+}
+`,
+			line:        5,
+			resource:    "Terraform azurerm_network_security_group.nsg, security_rule block at line 2",
+			attribution: " Attribution: address family any address (*); allows tcp port 443; service: unclassified: tcp port 443 has no service label.",
+		},
+		{
+			name: "azure security_rule list, open object second after a denying sibling",
+			src: `resource "azurerm_network_security_group" "nsg" {
+  security_rule = [{
+    access                                     = "Deny"
+    protocol                                   = "Tcp"
+    destination_port_range                     = "22"
+    source_address_prefix                      = "10.0.0.0/8"
+    destination_application_security_group_ids = [azurerm_application_security_group.a.id]
+  }, {
+    access                                     = "Allow"
+    protocol                                   = "Tcp"
+    destination_port_range                     = "3389"
+    source_address_prefix                      = "*"
+    destination_application_security_group_ids = [azurerm_application_security_group.a.id]
+  }]
+}
+`,
+			line:        12,
+			resource:    "Terraform azurerm_network_security_group.nsg, security_rule block at line 8",
+			attribution: " Attribution: address family any address (*); allows tcp port 3389; service: RDP.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := findingAt(t, scan(t, map[string]string{"list.tf": tc.src}), "list.tf", tc.line)
+			if f.Resource != tc.resource {
+				t.Errorf("Resource = %q, want %q", f.Resource, tc.resource)
+			}
+			if !strings.HasSuffix(f.Description, tc.attribution) {
+				t.Errorf("description does not end with %q:\n%s", tc.attribution, f.Description)
+			}
+		})
 	}
 }

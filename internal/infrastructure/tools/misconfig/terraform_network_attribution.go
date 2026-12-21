@@ -40,7 +40,6 @@ type tfPortSpec struct {
 var (
 	tfNetAttrLine   = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*,?$`)
 	tfNetAllowOpen  = regexp.MustCompile(`^allow\s*\{`)
-	tfNetRuleBlock  = regexp.MustCompile(`^(security_rule)\s*\{`) // inline Azure NSG rule
 	tfNetQuoted     = regexp.MustCompile(`^"([^"$]*)"$`)
 	tfNetInteger    = regexp.MustCompile(`^-?[0-9]+$`)
 	tfNetListValues = regexp.MustCompile(`"([^"]*)"`)
@@ -77,9 +76,6 @@ func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName,
 			a.resource += "." + resName
 		}
 	}
-	if m := tfNetRuleBlock.FindStringSubmatch(strings.TrimSpace(stripHCLComment(lines[start]))); subBlock == "" && m != nil {
-		subBlock = m[1]
-	}
 	if subBlock != "" {
 		a.resource += fmt.Sprintf(", %s block at line %d", subBlock, start+1)
 	}
@@ -87,27 +83,21 @@ func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName,
 	direct := tfPortSpec{}
 	var allows []tfPortSpec
 	inAllow := -1 // index into allows while inside a GCP allow block
-	depth := 0
-	for i := start; i < len(lines); i++ {
-		line := stripHCLComment(lines[i])
+	depth := 1
+	for i := start + 1; i < len(lines) && depth > 0; i++ {
+		line, next := tfBlockStep(stripHCLComment(lines[i]), depth)
 		trimmed := strings.TrimSpace(line)
-		if i > start {
-			switch {
-			case depth == 1 && tfNetAllowOpen.MatchString(trimmed):
-				allows = append(allows, tfPortSpec{})
-				inAllow = len(allows) - 1
-			case depth == 1:
-				tfNetReadAttr(&direct, trimmed)
-			case depth == 2 && inAllow >= 0:
-				tfNetReadAttr(&allows[inAllow], trimmed)
-			}
+		switch {
+		case depth == 1 && tfNetAllowOpen.MatchString(trimmed):
+			allows = append(allows, tfPortSpec{})
+			inAllow = len(allows) - 1
+		case depth == 1:
+			tfNetReadAttr(&direct, trimmed)
+		case depth == 2 && inAllow >= 0:
+			tfNetReadAttr(&allows[inAllow], trimmed)
 		}
-		depth += strings.Count(line, "{") - strings.Count(line, "}")
-		if inAllow >= 0 && depth <= 1 {
+		if depth = next; inAllow >= 0 && depth <= 1 {
 			inAllow = -1
-		}
-		if i > start && depth <= 0 {
-			break
 		}
 	}
 	if len(allows) > 0 {
