@@ -50,6 +50,11 @@ func TestKubernetesRunAsRootResolvesPodInheritance(t *testing.T) {
 		{name: "pod runAsNonRoot false and non-zero user", podSC: "    runAsNonRoot: false\n    runAsUser: 10001\n", wantRoot: false},
 		{name: "container runAsNonRoot false, pod non-zero user", podSC: "    runAsUser: 10001\n", ctnSC: "        runAsNonRoot: false\n", wantRoot: false},
 		{name: "pod non-root", podSC: "    runAsUser: 10001\n    runAsNonRoot: true\n", wantRoot: false},
+		{name: "pod runAsNonRoot true, no user anywhere", podSC: "    runAsNonRoot: true\n", wantRoot: false},
+		{name: "pod runAsNonRoot false, pod Windows user", podSC: "    runAsNonRoot: false\n    windowsOptions:\n      runAsUserName: ContainerUser\n", wantRoot: false},
+		{name: "pod runAsNonRoot false, container Windows user", podSC: "    runAsNonRoot: false\n", ctnSC: "        windowsOptions:\n          runAsUserName: ContainerUser\n", wantRoot: false},
+		{name: "pod runAsNonRoot false, pod Windows administrator", podSC: "    runAsNonRoot: false\n    windowsOptions:\n      runAsUserName: containeradministrator\n", wantRoot: true, wantLine: 12},
+		{name: "container Windows administrator overrides pod user", podSC: "    runAsNonRoot: false\n    windowsOptions:\n      runAsUserName: ContainerUser\n", ctnSC: "        windowsOptions:\n          runAsUserName: ContainerAdministrator\n", wantRoot: true, wantLine: 12},
 		{name: "no securityContext anywhere", wantRoot: false},
 	}
 	for _, tc := range cases {

@@ -183,7 +183,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
   entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
   `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
-  explicit non-zero `runAsUser` runs the process as that user.
+  explicit non-zero `runAsUser` runs the process as that user. A `windowsOptions.runAsUserName` other than
+  `ContainerAdministrator` counts as such a user for a Windows container.
 
 - **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
   Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,

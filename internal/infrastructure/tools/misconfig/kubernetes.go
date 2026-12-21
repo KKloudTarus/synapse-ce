@@ -142,6 +142,12 @@ type podSecCtx struct {
 	SeccompProfile *struct {
 		Type string `yaml:"type"`
 	} `yaml:"seccompProfile"`
+	WindowsOptions *k8sWindowsOptions `yaml:"windowsOptions"`
+}
+
+// k8sWindowsOptions holds the Windows user a container runs as. A container value overrides the pod value.
+type k8sWindowsOptions struct {
+	RunAsUserName *string `yaml:"runAsUserName"`
 }
 
 type k8sVolume struct {
@@ -205,6 +211,7 @@ type ctnSecCtx struct {
 	SeccompProfile *struct {
 		Type string `yaml:"type"`
 	} `yaml:"seccompProfile"`
+	WindowsOptions *k8sWindowsOptions `yaml:"windowsOptions"`
 }
 
 // podSpec resolves the effective pod spec: CronJobs nest it under jobTemplate.spec.template.spec,
@@ -1024,16 +1031,24 @@ func dropsAllCaps(sc *ctnSecCtx) bool {
 }
 
 // rootUser reports an EXPLICIT root configuration only (runAsUser 0, or runAsNonRoot false with no
-// runAsUser on either level); a setting nobody wrote is left to the missing-hardening rule. Each field is read from the container's
-// securityContext, or from the pod's when the container leaves it unset, because Kubernetes applies the
-// pod value to every container that does not override it. inherited is true when every field that made
+// runAsUser or non-administrator Windows user on either level); a setting nobody wrote is left to the
+// missing-hardening rule. Each field is read from the container's securityContext, or from the pod's when
+// the container leaves it unset, because Kubernetes applies the pod value to every container that does
+// not override it. inherited is true when every field that made
 // the container root came from the pod.
 func rootUser(sc *ctnSecCtx, pod *podSecCtx) (root, inherited bool) {
 	var user *int
 	var nonRoot *bool
+	var winUser *string
 	userFromPod, nonRootFromPod := false, false
 	if sc != nil {
 		user, nonRoot = sc.RunAsUser, sc.RunAsNonRoot
+		if sc.WindowsOptions != nil {
+			winUser = sc.WindowsOptions.RunAsUserName
+		}
+	}
+	if winUser == nil && pod != nil && pod.WindowsOptions != nil {
+		winUser = pod.WindowsOptions.RunAsUserName
 	}
 	if user == nil && pod != nil && pod.RunAsUser != nil {
 		user, userFromPod = pod.RunAsUser, true
@@ -1044,7 +1059,10 @@ func rootUser(sc *ctnSecCtx, pod *podSecCtx) (root, inherited bool) {
 	userRoot := user != nil && *user == 0
 	// runAsNonRoot: false only permits root. When an explicit non-zero runAsUser applies, the process
 	// runs as that user, so the permission alone is not a root configuration.
-	nonRootOff := nonRoot != nil && !*nonRoot && user == nil
+	// A Windows container names its user in windowsOptions.runAsUserName instead, and the kubelet treats only
+	// ContainerAdministrator, in any letter case, as the root identity.
+	winNonAdmin := winUser != nil && *winUser != "" && !strings.EqualFold(*winUser, "ContainerAdministrator")
+	nonRootOff := nonRoot != nil && !*nonRoot && user == nil && !winNonAdmin
 	if !userRoot && !nonRootOff {
 		return false, false
 	}
