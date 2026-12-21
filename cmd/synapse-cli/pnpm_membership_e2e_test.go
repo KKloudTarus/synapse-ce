@@ -149,10 +149,11 @@ snapshots:
 		},
 	},
 	{
-		name:     "scoped",
-		manifest: `{"name":"fixture","version":"1.0.0","dependencies":{"a":"1.0.0"},"devDependencies":{"c":"1.0.0"},"optionalDependencies":{"b":"1.0.0"}}`,
+		name: "scoped",
+		// Each group declares a different request, so a request attached to the wrong child is visible.
+		manifest: `{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"devDependencies":{"c":"1.0.x"},"optionalDependencies":{"b":"~1.0.0"}}`,
 		npmLock: `{"name":"fixture","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{
-"":{"name":"fixture","version":"1.0.0","dependencies":{"a":"1.0.0"},"devDependencies":{"c":"1.0.0"},"optionalDependencies":{"b":"1.0.0"}},
+"":{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"devDependencies":{"c":"1.0.x"},"optionalDependencies":{"b":"~1.0.0"}},
 "node_modules/a":{"version":"1.0.0","dependencies":{"b":"1.0.0"}},
 "node_modules/b":{"version":"1.0.0"},
 "node_modules/c":{"version":"1.0.0","dev":true,"dependencies":{"b":"1.0.0"}}}}`,
@@ -163,15 +164,15 @@ importers:
   .:
     dependencies:
       a:
-        specifier: 1.0.0
+        specifier: ^1.0.0
         version: 1.0.0
     devDependencies:
       c:
-        specifier: 1.0.0
+        specifier: 1.0.x
         version: 1.0.0
     optionalDependencies:
       b:
-        specifier: 1.0.0
+        specifier: ~1.0.0
         version: 1.0.0
 
 ` + pnpmPackagesABC + `
@@ -225,6 +226,8 @@ type membershipReport struct {
 			ProjectRoot bool
 			Scope       string
 			Optional    bool
+			// RequestedRanges maps each child of the row to the request it was declared with.
+			RequestedRanges map[string]string
 		}
 	} `json:"sbom"`
 	EngineOutcomes []struct {
@@ -289,6 +292,40 @@ func parseJSONMembership(out []byte) (memberGraph, membershipReport, []string) {
 		g.pairs[parent] = slices.Sorted(maps.Keys(set))
 	}
 	return g, report, problems
+}
+
+// requestedRangeDiffs checks the metadata of each direct link in the native report: every project-root row
+// carries, for each of its children, exactly the request the manifest declared for that child.
+func requestedRangeDiffs(report membershipReport, manifest string) []string {
+	var declared struct {
+		Dependencies, DevDependencies, OptionalDependencies map[string]string
+	}
+	if err := json.Unmarshal([]byte(manifest), &declared); err != nil {
+		return []string{"decode manifest: " + err.Error()}
+	}
+	requests := map[string]string{}
+	for _, group := range []map[string]string{declared.Dependencies, declared.DevDependencies, declared.OptionalDependencies} {
+		for name, request := range group {
+			requests[pkg(name)] = request
+		}
+	}
+	if report.SBOM == nil {
+		return nil
+	}
+	var diffs []string
+	for _, row := range report.SBOM.Dependencies {
+		if !row.ProjectRoot {
+			continue
+		}
+		want := map[string]string{}
+		for _, child := range row.DependsOn {
+			want[child] = requests[child]
+		}
+		if !maps.Equal(row.RequestedRanges, want) {
+			diffs = append(diffs, fmt.Sprintf("requested ranges of the %s/optional=%t root row = %v, want %v", row.Scope, row.Optional, row.RequestedRanges, want))
+		}
+	}
+	return diffs
 }
 
 // parseCycloneDXMembership reads the exported graph. CycloneDX carries one row per parent with all its
@@ -460,6 +497,9 @@ func TestCLIPnpmAndNpmProjectMembership(t *testing.T) {
 					t.Fatalf("%s --json graph: %v", c.name, problems)
 				}
 				if diffs := diffMembership(got, c.want, true); len(diffs) > 0 {
+					t.Errorf("%s --json: %v", c.name, diffs)
+				}
+				if diffs := requestedRangeDiffs(report, c.manifest); len(diffs) > 0 {
 					t.Errorf("%s --json: %v", c.name, diffs)
 				}
 				assertMatchingUnselected(t, c.name, report)
@@ -664,6 +704,9 @@ packages:
 			if diffs := diffMembership(got, c.want, true); len(diffs) > 0 {
 				t.Errorf("--json: %v", diffs)
 			}
+			if diffs := requestedRangeDiffs(report, c.files["package.json"]); len(diffs) > 0 {
+				t.Errorf("--json: %v", diffs)
+			}
 			// The note must survive into the stored report, not only the terminal: source_warnings is what
 			// a reader of the JSON document (and the server import) sees.
 			stored := 0
@@ -780,6 +823,43 @@ func TestCycloneDXMembershipParserRejectsBrokenDocuments(t *testing.T) {
 	for name, deps := range broken {
 		t.Run(name, func(t *testing.T) {
 			if _, _, problems := parseCycloneDXMembership(doc(deps)); len(problems) == 0 {
+				t.Fatal("broken document not reported")
+			}
+		})
+	}
+}
+
+// TestJSONMembershipParserRejectsBrokenDocuments checks the native report checks themselves: a dangling
+// reference, a project-root row naming another subject, and a direct link whose request was dropped or
+// attached to the wrong child must each be reported.
+func TestJSONMembershipParserRejectsBrokenDocuments(t *testing.T) {
+	const manifest = `{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"optionalDependencies":{"b":"~1.0.0"}}`
+	doc := func(deps string) []byte {
+		return []byte(`{"sbom":{"Components":[{"Version":"1.0.0","PURL":"pkg:npm/a@1.0.0"},{"Version":"1.0.0","PURL":"pkg:npm/b@1.0.0"}],
+"Dependencies":` + deps + `}}`)
+	}
+	check := func(deps string) []string {
+		_, report, problems := parseJSONMembership(doc(deps))
+		return append(problems, requestedRangeDiffs(report, manifest)...)
+	}
+	valid := `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],"RequestedRanges":{"pkg:npm/a@1.0.0":"^1.0.0"}},
+{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","Optional":true,"DependsOn":["pkg:npm/b@1.0.0"],"RequestedRanges":{"pkg:npm/b@1.0.0":"~1.0.0"}},
+{"Ref":"pkg:npm/a@1.0.0","DependsOn":["pkg:npm/b@1.0.0"]}]`
+	if problems := check(valid); len(problems) != 0 {
+		t.Fatalf("valid document reported: %v", problems)
+	}
+	broken := map[string]string{
+		"dangling root child": `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"DependsOn":["pkg:npm/zz@1.0.0"],"RequestedRanges":{"pkg:npm/zz@1.0.0":""}}]`,
+		"dangling parent":     `[{"Ref":"pkg:npm/zz@1.0.0","DependsOn":["pkg:npm/a@1.0.0"]}]`,
+		"dangling child":      `[{"Ref":"pkg:npm/a@1.0.0","DependsOn":["pkg:npm/zz@1.0.0"]}]`,
+		"root row names another subject": `[{"Ref":"pkg:npm/other@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],
+"RequestedRanges":{"pkg:npm/a@1.0.0":"^1.0.0"}}]`,
+		"request dropped":          `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"]}]`,
+		"request on another child": `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],"RequestedRanges":{"pkg:npm/a@1.0.0":"~1.0.0"}}]`,
+	}
+	for name, deps := range broken {
+		t.Run(name, func(t *testing.T) {
+			if problems := check(deps); len(problems) == 0 {
 				t.Fatal("broken document not reported")
 			}
 		})
