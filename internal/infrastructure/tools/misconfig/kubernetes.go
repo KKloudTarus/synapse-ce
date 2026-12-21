@@ -278,9 +278,10 @@ type k8sScanResult struct {
 type k8sOrigin func(doc k8sDoc) (string, int)
 
 // k8sFieldOrigin resolves ONE finding on a rendered document to the authored file and line that supplied the
-// reported field. renderLine is the line the rule computed inside the render stream and rule is its ID. It
-// returns the file, the line inside that file and a ports.MisconfigLocation* value.
-type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule string) (string, int, string)
+// reported field. renderLine is the line the rule computed inside the render stream, and rule and resource are
+// the finding's ID and resource. It returns the file, the line inside that file and a ports.MisconfigLocation*
+// value.
+type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resource string) (string, int, string)
 
 func scanKubernetes(rel string, data []byte) k8sScanResult {
 	return scanKubernetesFrom(rel, data, nil)
@@ -334,7 +335,7 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 		switch {
 		case fields != nil:
 			for i := range found {
-				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID)
+				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID, found[i].Resource)
 				found[i].Rendered = rendered
 			}
 		case docLine > 0:
@@ -350,7 +351,7 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 			}
 			fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), rendered: rendered, resource: resource}
 			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "")
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "", "")
 			}
 			out.workloads = append(out.workloads, fact)
 		}
@@ -374,7 +375,7 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 				roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
 			}
 			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "")
+				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "", "")
 			}
 			out.bindings = append(out.bindings, fact)
 		}

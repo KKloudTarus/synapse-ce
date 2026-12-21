@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -508,7 +509,7 @@ func (a *kustomizeAttribution) origin() k8sOrigin {
 // the line the rule computed inside the render stream; aggRel is the kustomization path a document no file
 // declares is reported against.
 func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
-	return func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule string) (string, int, string) {
+	return func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		r := a.byKey[k8sDocKey(doc)]
 		if r == nil {
 			return aggRel, 1, ports.MisconfigLocationRender
@@ -534,10 +535,33 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			}
 		}
 		baseLine, baseVal, inBase := locatePath(r.decl.node, path, 0)
-		// A mapping or list at the path is a container the base declared when the base has it: a patch that
-		// merges keys into it authors those keys, not the container.
+		// A mapping or list the base declared can also receive keys or items from a patch. The base keeps the
+		// finding when the rule still fires with the block as the base wrote it: a rule about a key the block
+		// lacks, or a value the base set. Otherwise the one patch that wrote into the block caused it.
 		if inBase && leaf != nil && leaf.Kind != yaml.ScalarNode {
-			return r.decl.file, baseLine, ports.MisconfigLocationField
+			var writers []k8sPatchLayer
+			var lines []int
+			for _, p := range r.patches {
+				if line, ok := p.touch(path); ok {
+					writers, lines = append(writers, p), append(lines, line)
+				}
+			}
+			unpinned := false
+			for _, amb := range a.ambiguous {
+				if _, ok := amb.layer.touch(path); ok && (amb.kind == "" || amb.kind == r.kind) {
+					unpinned = true
+				}
+			}
+			if (len(writers) == 0 && !unpinned) || firesWithBlock(rootMap, path, baseVal, rule, resourceName) {
+				return r.decl.file, baseLine, ports.MisconfigLocationField
+			}
+			if len(writers) != 1 || unpinned {
+				return resource()
+			}
+			if p := writers[0]; p.lineless {
+				return p.file, max(p.entryLine, 1), ports.MisconfigLocationPatch
+			}
+			return writers[0].file, lines[0] + writers[0].lineOffset, ports.MisconfigLocationField
 		}
 		if !patchAuthors(path) {
 			if inBase && sameScalar(baseVal, leaf) {
@@ -594,6 +618,60 @@ func sameScalar(a, b *yaml.Node) bool {
 		return true
 	}
 	return a.Value == b.Value
+}
+
+// touch reports whether a patch layer writes at path or anywhere beneath it, and the line that does. A JSON
+// 6902 operation that adds into a block touches the block even though its pointer is longer.
+func (p k8sPatchLayer) touch(path []pathSeg) (int, bool) {
+	if line, _, ok := p.locate(path); ok {
+		return line, true
+	}
+	for i := len(p.ops) - 1; i >= 0; i-- {
+		op := p.ops[i]
+		if len(op.path) <= len(path) {
+			continue
+		}
+		matched := true
+		for j := range path {
+			if !pointerMatches(op.path[j], path[j], nil) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return op.line, true
+		}
+	}
+	return 0, false
+}
+
+// firesWithBlock reports whether rule still fires on resource when the block at path holds value, the block as
+// the base declared it. It works on a copy of the rendered document. A copy that cannot be made or decoded keeps
+// the base answer.
+func firesWithBlock(root *yaml.Node, path []pathSeg, value *yaml.Node, rule, resource string) bool {
+	body, err := yaml.Marshal(root)
+	if err != nil {
+		return true
+	}
+	var cp yaml.Node
+	if yaml.Unmarshal(body, &cp) != nil || len(cp.Content) != 1 {
+		return true
+	}
+	_, at, ok := locatePath(cp.Content[0], path, 0)
+	if !ok || at == nil {
+		return true
+	}
+	*at = *value
+	var doc k8sDoc
+	if cp.Decode(&doc) != nil {
+		return true
+	}
+	for _, f := range checkK8sDoc("", doc, &cp) {
+		if f.RuleID == rule && f.Resource == resource {
+			return true
+		}
+	}
+	return false
 }
 
 // locate finds the path inside one patch layer and returns the line of the key or item that sets it.
@@ -710,19 +788,19 @@ func locatePath(n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool)
 // build` sorts keys, so such a key (image, env) often opens the entry and shares its line with the entry
 // itself, which is where a rule about the container as a whole, or about a key it lacks, is placed. Only
 // these rules read that shared line as the key; every other rule reads it as the entry.
-var itemKeyRules = map[string]string{
-	"kubernetes-image-no-digest":          "image",
-	"kubernetes-image-no-tag":             "image",
-	"kubernetes-image-pull-policy-cached": "image",
-	"kubernetes-secret-in-env":            "env",
-	"kubernetes-secret-env-var":           "env",
+var itemKeyRules = map[string][]string{
+	"kubernetes-image-no-digest":          {"image"},
+	"kubernetes-image-no-tag":             {"image"},
+	"kubernetes-image-pull-policy-cached": {"image"},
+	"kubernetes-secret-in-env":            {"env"},
+	"kubernetes-secret-env-var":           {"env", "envFrom"}, // a Secret reaches the environment through either
 }
 
 // pathAtLine returns the path to the key (or sequence item) that starts on line inside a document, and the
 // value at that path. Block-style output puts one key per line, so the line identifies one path, except the
 // line that opens a list entry: it holds the entry and its first key. That line is the entry unless
-// itemKey names the first key.
-func pathAtLine(n *yaml.Node, line int, itemKey string) ([]pathSeg, *yaml.Node, bool) {
+// itemKeys names the first key.
+func pathAtLine(n *yaml.Node, line int, itemKeys []string) ([]pathSeg, *yaml.Node, bool) {
 	var walk func(n *yaml.Node, prefix []pathSeg, depth int) ([]pathSeg, *yaml.Node, bool)
 	walk = func(n *yaml.Node, prefix []pathSeg, depth int) ([]pathSeg, *yaml.Node, bool) {
 		if n == nil || depth > maxLocatorDepth {
@@ -743,7 +821,7 @@ func pathAtLine(n *yaml.Node, line int, itemKey string) ([]pathSeg, *yaml.Node, 
 		case yaml.SequenceNode:
 			for idx, c := range n.Content {
 				p := append(append([]pathSeg(nil), prefix...), pathSeg{item: true, index: idx, name: scalarChild(c, "name")})
-				if c.Line == line && (c.Kind != yaml.MappingNode || len(c.Content) == 0 || c.Content[0].Value != itemKey) {
+				if c.Line == line && (c.Kind != yaml.MappingNode || len(c.Content) == 0 || !slices.Contains(itemKeys, c.Content[0].Value)) {
 					return p, c, true
 				}
 				if got, val, ok := walk(c, p, depth+1); ok {

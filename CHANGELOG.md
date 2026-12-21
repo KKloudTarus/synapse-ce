@@ -128,9 +128,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   finding on a resource used to name the kind line of the manifest that declared it, so a field an
   overlay patch added was reported against the base file. The location is now the last patch that
   set the field (strategic merge, JSON 6902 or inline literal), or the base line when no patch
-  touched it. Bases referenced as directories are followed through `namePrefix`, `nameSuffix` and
+  touched it. When a patch adds to a block the base declares, such as `env`, `capabilities` or
+  `annotations`, the finding points at the patch only if the base block alone would not trigger it.
+  Bases referenced as directories are followed through `namePrefix`, `nameSuffix` and
   `namespace`. A finding about the resource as a whole, a field a selector-targeted or component
-  patch reaches, or a value a transformer changed keeps the declaration and its description says so.
+  patch reaches, a block two patches write into, or a value a transformer changed keeps the
+  declaration and its description says so.
   A value set by a folded inline patch points at that patch's entry in the kustomization, labelled
   as a patch location. A generated resource is reported against the kustomization and labelled as
   such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup

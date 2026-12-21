@@ -180,6 +180,18 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 		"      resources:\n        limits:\n          memory: 64Mi\n"
 	const limitsRendered = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - image: c:1.0\n    name: c\n" +
 		"    resources:\n      limits:\n        cpu: 100m\n        memory: 64Mi\n"
+	const envBase = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: c:1.0\n" +
+		"      env:\n        - name: LOG\n          value: debug\n"
+	capsBase := func(entry string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: c:1.0\n" +
+			"      securityContext:\n        capabilities:\n          " + entry + "\n"
+	}
+	capsPatch := func(entry string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n" +
+			"      securityContext:\n        capabilities:\n          " + entry + "\n"
+	}
+	const capsRendered = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - image: c:1.0\n    name: c\n" +
+		"    securityContext:\n      capabilities:\n        add:\n        - SYS_ADMIN\n        drop:\n        - ALL\n"
 	cases := []struct {
 		name     string
 		files    map[string]string
@@ -258,6 +270,111 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 				"        secretKeyRef:\n          key: token\n          name: api\n    image: c:1.0\n    name: c\n  hostPID: false\n",
 			rule: "kubernetes-secret-env-var", resource: "Pod/p container=c",
 			file: "env.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "an envFrom a patch adds resolves to the patch when it opens the rendered entry",
+			files: map[string]string{
+				"pod.yaml": base,
+				"ef.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      envFrom:\n" +
+					"        - secretRef:\n            name: api\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: ef.yaml\n",
+			},
+			rendered: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - envFrom:\n    - secretRef:\n        name: api\n" +
+				"    image: c:1.0\n    name: c\n  hostPID: false\n",
+			rule: "kubernetes-secret-env-var", resource: "Pod/p container=c",
+			file: "ef.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a secret env a patch merges into a base env list resolves to the patch",
+			files: map[string]string{
+				"pod.yaml": envBase,
+				"env.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      env:\n" +
+					"        - name: TOKEN\n          valueFrom:\n            secretKeyRef:\n              name: api\n              key: token\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: env.yaml\n",
+			},
+			rendered: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - env:\n    - name: LOG\n      value: debug\n" +
+				"    - name: TOKEN\n      valueFrom:\n        secretKeyRef:\n          key: token\n          name: api\n    image: c:1.0\n    name: c\n",
+			rule: "kubernetes-secret-env-var", resource: "Pod/p container=c",
+			file: "env.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a literal credential a patch merges into a base env list resolves to the patch",
+			files: map[string]string{
+				"pod.yaml": envBase,
+				"env.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      env:\n" +
+					"        - name: DB_PASSWORD\n          value: example\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: env.yaml\n",
+			},
+			rendered: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - env:\n    - name: LOG\n      value: debug\n" +
+				"    - name: DB_PASSWORD\n      value: example\n    image: c:1.0\n    name: c\n",
+			rule: "kubernetes-secret-in-env", resource: "Pod/p container=c",
+			file: "env.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a capability a patch adds to a base capabilities block resolves to the patch",
+			files: map[string]string{
+				"pod.yaml":           capsBase("drop: [ALL]"),
+				"caps.yaml":          capsPatch("add: [SYS_ADMIN]"),
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: caps.yaml\n",
+			},
+			rendered: capsRendered, rule: "kubernetes-dangerous-capability", resource: "Pod/p container=c",
+			file: "caps.yaml", line: 9, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a capability the base added stays with the base when a patch only drops",
+			files: map[string]string{
+				"pod.yaml":           capsBase("add: [SYS_ADMIN]"),
+				"caps.yaml":          capsPatch("drop: [ALL]"),
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: caps.yaml\n",
+			},
+			rendered: capsRendered, rule: "kubernetes-dangerous-capability", resource: "Pod/p container=c",
+			file: "pod.yaml", line: 10, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a block two patches write into keeps the declaration",
+			files: map[string]string{
+				"pod.yaml":           capsBase("drop: [ALL]"),
+				"caps.yaml":          capsPatch("add: [SYS_ADMIN]"),
+				"drop.yaml":          capsPatch("drop: [ALL]"),
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: caps.yaml\n  - path: drop.yaml\n",
+			},
+			rendered: capsRendered, rule: "kubernetes-dangerous-capability", resource: "Pod/p container=c",
+			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
+		},
+		{
+			name: "a JSON 6902 add into a base capabilities block resolves to the operation",
+			files: map[string]string{
+				"pod.yaml":           capsBase("drop: [ALL]"),
+				"caps.yaml":          "- op: add\n  path: /spec/containers/0/securityContext/capabilities/add\n  value: [SYS_ADMIN]\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: caps.yaml\n    target:\n      kind: Pod\n      name: p\n",
+			},
+			rendered: capsRendered, rule: "kubernetes-dangerous-capability", resource: "Pod/p container=c",
+			file: "caps.yaml", line: 1, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a snippet annotation a patch adds next to a base annotation resolves to the patch",
+			files: map[string]string{
+				"ing.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n  annotations:\n" +
+					"    kubernetes.io/ingress.class: nginx\nspec:\n  tls:\n    - secretName: web-tls\n",
+				"snippet.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n  annotations:\n" +
+					"    nginx.ingress.kubernetes.io/server-snippet: return 200;\n",
+				"kustomization.yaml": "resources:\n  - ing.yaml\npatches:\n  - path: snippet.yaml\n",
+			},
+			rendered: "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  annotations:\n    kubernetes.io/ingress.class: nginx\n" +
+				"    nginx.ingress.kubernetes.io/server-snippet: return 200;\n  name: web\nspec:\n  tls:\n  - secretName: web-tls\n",
+			rule: "kubernetes-ingress-annotation-snippet", resource: "Ingress/web",
+			file: "snippet.yaml", line: 5, location: ports.MisconfigLocationField,
+		},
+		{
+			name: "a credential a patch adds to a base ConfigMap resolves to the patch",
+			files: map[string]string{
+				"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  LOG: debug\n",
+				"cred.yaml":          "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  DB_PASSWORD: example\n",
+				"kustomization.yaml": "resources:\n  - cm.yaml\npatches:\n  - path: cred.yaml\n",
+			},
+			rendered: "apiVersion: v1\ndata:\n  DB_PASSWORD: example\n  LOG: debug\nkind: ConfigMap\nmetadata:\n  name: settings\n",
+			rule:     "kubernetes-configmap-credential", resource: "ConfigMap/settings",
+			file: "cred.yaml", line: 5, location: ports.MisconfigLocationField,
 		},
 		{
 			name: "an unpatched base field resolves to its line",
@@ -390,7 +507,7 @@ func TestKustomizeAttributionRefusesASymlinkOutOfRoot(t *testing.T) {
 // TestPathAtLineSplitsAListEntryFromItsFirstKey: the line that opens a list entry also holds its first key.
 // It reads as the key only for a rule that reports that key, and as the entry for every other rule.
 func TestPathAtLineSplitsAListEntryFromItsFirstKey(t *testing.T) {
-	const doc = "spec:\n  containers:\n  - image: c:1.0\n    name: c\n  - name: d\n"
+	const doc = "spec:\n  containers:\n  - image: c:1.0\n    name: c\n  - name: d\n  - envFrom:\n    - secretRef:\n        name: api\n    name: e\n"
 	var node yaml.Node
 	if err := yaml.Unmarshal([]byte(doc), &node); err != nil {
 		t.Fatal(err)
@@ -399,14 +516,15 @@ func TestPathAtLineSplitsAListEntryFromItsFirstKey(t *testing.T) {
 	cases := []struct {
 		name    string
 		line    int
-		itemKey string
+		itemKey []string
 		want    string
 	}{
-		{"an image rule reads the image key", 3, "image", "spec.containers[c].image"},
-		{"any other rule reads the entry", 3, "", "spec.containers[c]"},
-		{"a rule about another key reads the entry", 3, "env", "spec.containers[c]"},
-		{"a later key is unambiguous", 4, "", "spec.containers[c].name"},
-		{"an entry whose first key is name", 5, "", "spec.containers[d]"},
+		{"an image rule reads the image key", 3, []string{"image"}, "spec.containers[c].image"},
+		{"any other rule reads the entry", 3, nil, "spec.containers[c]"},
+		{"a rule about another key reads the entry", 3, []string{"env"}, "spec.containers[c]"},
+		{"a later key is unambiguous", 4, nil, "spec.containers[c].name"},
+		{"an entry whose first key is name", 5, nil, "spec.containers[d]"},
+		{"a secret source rule reads envFrom", 6, []string{"env", "envFrom"}, "spec.containers[e].envFrom"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
