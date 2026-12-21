@@ -21,11 +21,11 @@ import (
 )
 
 type recordRef struct {
-	segment  *segment
-	offset   int64
-	length   int64
-	header   frameHeader
-	observed time.Time
+	segment *segment
+	offset  int64
+	length  int64
+	header  frameHeader
+	eventID shared.ID
 }
 
 type segment struct {
@@ -229,7 +229,7 @@ func (s *Spool) Enqueue(ctx context.Context, item ports.SpoolItem) (fleetagent.S
 	seg.size += int64(len(frame))
 	seg.live++
 	s.totalBytes += int64(len(frame))
-	ref := &recordRef{segment: seg, offset: offset, length: int64(len(frame)), header: unmarshalHeader(frame[:frameHeaderSize]), observed: item.ObservedAt.UTC()}
+	ref := &recordRef{segment: seg, offset: offset, length: int64(len(frame)), header: unmarshalHeader(frame[:frameHeaderSize]), eventID: item.EventID}
 	s.records[priority] = append(s.records[priority], ref)
 	s.state.AssignedThrough[priority] = position.Sequence
 
@@ -257,6 +257,29 @@ func (s *Spool) Enqueue(ctx context.Context, item ports.SpoolItem) (fleetagent.S
 		s.lastSync[priority] = now
 	}
 	return position, nil
+}
+
+// HasQueuedTelemetry checks the in-memory WAL index without reading raw payloads.
+func (s *Spool) HasQueuedTelemetry(ctx context.Context, ids map[shared.ID]struct{}) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureOpenLocked(); err != nil {
+		return false, err
+	}
+	for _, priority := range []fleetagent.DeliveryPriority{fleetagent.PriorityP2, fleetagent.PriorityP3} {
+		for i, ref := range s.records[priority] {
+			if i%1024 == 0 && ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if _, ok := ids[ref.eventID]; ok {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // Peek returns records in strict priority order and sequence order within a
@@ -429,7 +452,7 @@ func (s *Spool) Stats(ctx context.Context) (ports.SpoolStats, error) {
 			lane.Bytes += ref.length
 		}
 		if len(refs) > 0 {
-			lane.OldestUnacked = refs[0].observed
+			lane.OldestUnacked = unixNanoUTC(refs[0].header.ObservedNS)
 		}
 		stats.TotalRecords += lane.Records
 		stats.Priorities = append(stats.Priorities, lane)
@@ -664,4 +687,4 @@ func sortRecords(refs []*recordRef) {
 	})
 }
 
-var _ ports.TelemetrySpool = (*Spool)(nil)
+var _ ports.DetectionSpool = (*Spool)(nil)

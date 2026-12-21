@@ -44,6 +44,9 @@ func main() {
 
 func run(args []string, output io.Writer) error {
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return err
+	}
 	if err := cfg.ValidateAssessmentLifecycleRollout(); err != nil {
 		return err
 	}

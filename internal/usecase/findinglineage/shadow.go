@@ -45,7 +45,7 @@ func (projector *ShadowProjector) AssessmentSnapshotFinalized(ctx context.Contex
 	}
 	items, err := projector.findings.ListByEngagement(ctx, snapshot.AssessmentID)
 	if err != nil {
-		return err
+		return ports.AssessmentLifecycleReadError(err)
 	}
 	for _, item := range items {
 		// Scanner Findings are mutable projections and are not authoritative for a

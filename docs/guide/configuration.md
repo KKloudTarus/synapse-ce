@@ -11,25 +11,64 @@ For tenant relay, provider, threading, and notification test-operation guidance,
 
 Conventions: an empty value means unset, so the built-in default applies. Booleans accept
 `1/0/true/false`. Durations use Go syntax such as `30s`, `10m`, `1h`. Sizes are byte counts.
+Surrounding whitespace is ignored.
+
+Every binary that reads its settings through the shared configuration loader (`config.Load`) checks
+the syntax of those boolean, duration and integer settings at startup, before any other startup check.
+A value that does not parse, such as `2d` for a duration or `yes` for a boolean, stops the process with
+an error that names each such variable and the syntax it accepts. The error never repeats the value.
+Earlier releases ignored such a value and ran on the default. Range checks, such as a minimum interval,
+stay with the setting that needs them. A few agent settings are read outside that loader and keep the
+old behaviour: for example `synapse-cluster-agent` still uses its default for a malformed
+`SYNAPSE_CLUSTER_RESYNC`.
 
 ## Reading the enabled set back
 
 `GET /api/v1/capabilities` reports, for every optional subsystem, a stable key, a human name,
-whether this deployment enables it, and the `SYNAPSE_*` variable that controls it:
+whether this deployment enables it, and the `SYNAPSE_*` variable that controls it, if any.
 
 ```json
 {"capabilities": [
-  {"key": "fleet", "name": "Agent fleet transport", "enabled": false, "switch": "SYNAPSE_FLEET_ENABLED"},
+  {"key": "fleet", "name": "Agent fleet transport", "enabled": false, "switch": "SYNAPSE_FLEET_ENABLED",
+   "readiness": {"state": "unavailable", "source": "configuration",
+                 "reason": "Switched off by configuration."}},
   {"key": "cspm", "name": "Cloud security posture management", "enabled": false,
-   "switch": "SYNAPSE_CSPM_ENABLED", "requires": ["fleet_assets"]}
+   "switch": "SYNAPSE_CSPM_ENABLED", "requires": ["fleet_assets"],
+   "readiness": {"state": "unavailable", "source": "configuration",
+                 "reason": "Switched off, or a capability it requires is off."}}
 ]}
 ```
 
-An optional subsystem registers its routes only when its switch is on, so a disabled subsystem and a
-broken one both answer `404`. Read this endpoint first and render a disabled subsystem as disabled.
-`requires` names the other capabilities a subsystem depends on, which is why an enabled switch can
-still report `enabled: false`. The response carries booleans and variable names, never a configured
-value. Any authenticated role may read it.
+Any authenticated role can read the catalog. It names environment variables without exposing
+their values. `enabled` reflects the effective configuration. If a dependency listed in `requires`
+is off, the subsystem reports `enabled: false` even when its own switch is on.
+
+Check `readiness` before enabling an action. A subsystem can report `enabled: true` even when
+the API could not register its routes, as in this example.
+
+```json
+{"key": "dast", "name": "Governed DAST", "enabled": true,
+ "switch": "SYNAPSE_SANDBOX_ENABLED", "requires": ["sandbox", "judgments"],
+ "readiness": {"state": "unavailable", "source": "this_process",
+   "reason": "DAST routes are not wired: this process has neither enforced sandbox egress nor a durable verifier.",
+   "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `available` | The API has a current observation that the subsystem is ready (`source: this_process`). |
+| `unavailable` | Switched off, missing a required capability, or observed not wired. |
+| `unknown` | Switched on, but the API has no current observation of a required worker, helper or provider. |
+
+`unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
+`SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
+probes from the worker). It also covers `agent`, `ai_triage` and `taint` when the API cannot observe
+the model provider or sandboxed helper.
+
+On PostgreSQL, enabled `notifications`, `ticketing` and `docpublish` depend on `synapse-worker`.
+Without a worker observation they report `unknown` with source `none` and omit both `observed_at`
+and `observed_age_seconds`. A disabled capability reports `unavailable` with source `configuration`.
+Treat only `available` as ready. The fixed `reason` never contains a host path or worker identity.
 
 Some entries carry more than a switch:
 
@@ -43,9 +82,8 @@ Some entries carry more than a switch:
   per mapping, with a minimum confirmed-finding severity; enabling the deployment
   capability alone never enables auto-push. Automatic policies also require PostgreSQL
   and `SYNAPSE_NOTIFICATIONS_ENABLED=true` for their durable finding event source. See [Jira ticketing](jira-ticketing.md).
-- `docpublish` remains a planned capability entry for compatibility, even though a
-  PostgreSQL API process can mount the governed document routes. It has no switch;
-  clients should discover the routes through their normal API compatibility policy.
+- `docpublish` has no dedicated switch. Its `switch` field is empty and `enabled` reflects
+  whether the API has PostgreSQL persistence.
   Scheduled PDF delivery additionally requires notifications and a full
   `synapse-worker`; see [Governed document publishing](document-publishing.md).
 
@@ -76,12 +114,38 @@ effective sharing, including inherited, guest, and anonymous-link access. Synaps
 cannot verify the effective ACL, and a missing Notion `public_url` does not prove a
 page is private. See [Notion destination-managed snapshots](document-publishing.md#configure-notion-destination-managed-snapshots).
 
+This catalog excerpt shows a PostgreSQL deployment where the API can list channel types
+but has no observation of the workers that carry out delivery, ticketing and publishing.
 
 ```json
-{"key": "notifications.channel_types", "name": "Notification channel types", "enabled": true,
- "switch": "SYNAPSE_NOTIFICATIONS_ENABLED", "requires": ["notifications"],
- "values": ["webhook", "slack", "email", "teams", "telegram", "google_chat", "discord", "slack_bot"]}
-{"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED"}
+{"capabilities": [
+  {"key": "notifications.channel_types", "name": "Notification channel types", "enabled": true,
+   "switch": "SYNAPSE_NOTIFICATIONS_ENABLED", "requires": ["notifications"],
+   "values": ["webhook", "slack", "email", "teams", "telegram", "google_chat", "discord", "slack_bot"],
+   "readiness": {"state": "available", "source": "this_process",
+                 "reason": "Wired in this API process at startup.",
+                 "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}},
+  {"key": "notifications", "name": "Tenant notifications", "enabled": true,
+   "switch": "SYNAPSE_NOTIFICATIONS_ENABLED",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}},
+  {"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}},
+  {"key": "docpublish", "name": "Documentation publishing", "enabled": true, "switch": "",
+   "readiness": {"state": "unknown", "source": "none",
+                 "reason": "Work runs on synapse-worker; this server records no worker readiness."}}
+]}
+```
+
+In development with in-memory persistence, the API can report `ticketing` as available when
+it starts the ticket runner in its own process. The observation includes a time and age.
+
+```json
+{"key": "ticketing", "name": "Ticketing", "enabled": true, "switch": "SYNAPSE_TICKETING_ENABLED",
+ "readiness": {"state": "available", "source": "this_process",
+               "reason": "The development ticket runner is wired in this API process.",
+               "observed_at": "2026-12-15T12:02:48Z", "observed_age_seconds": 3}}
 ```
 
 ## Required
@@ -134,8 +198,8 @@ Changing the settings does not declare cutover or enable required SSO for an org
 | `SYNAPSE_LOG_LEVEL` | `info` | Log verbosity. |
 | `SYNAPSE_SINGLE_TENANT` | `true` | Single-tenant mode. |
 | `SYNAPSE_AUP_VERSION` | `1.0` | Acceptable Use Policy version the operator accepts on first run. |
-| `SYNAPSE_AUP_FILE` | `data/aup-accepted.json` | File-backed path, in-memory mode only. |
-| `SYNAPSE_AUDIT_FILE` | `data/audit.jsonl` | File-backed path, in-memory mode only. |
+| `SYNAPSE_AUP_FILE` | `data/aup-accepted.json` | File-backed path, in-memory mode only. A relative path resolves against the working directory; the container images run from the runtime user's home (`/home/synapse`, or `/home/nonroot` for the `api` target). |
+| `SYNAPSE_AUDIT_FILE` | `data/audit.jsonl` | File-backed path, in-memory mode only. Resolves like `SYNAPSE_AUP_FILE`. |
 | `SYNAPSE_MEASURE_CURSOR_SECRET` | Ephemeral in development; required in production | HMAC key for signing Measures pagination cursors; minimum 32 bytes |
 
 ## Inbound provider webhooks (WS10 / #1434)
@@ -386,8 +450,8 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | `SYNAPSE_FP_TRIAGE_MODEL` | `SYNAPSE_LLM_MODEL` | Proposer model for false-positive analysis. |
 | `SYNAPSE_FP_TRIAGE_PROVIDER` | `SYNAPSE_LLM_PROVIDER` | Explicit provider identity for the triage proposer model. |
 | `SYNAPSE_FP_TRIAGE_MODE` | `shadow` | `shadow` records `would_gate_exempt` but always keeps the finding gating. `enforce` permits the verified-consensus policy to set `gate_exempt`. Empty or unknown values fail closed to shadow. |
-| `SYNAPSE_FP_TRIAGE_MAX_FINDINGS` | `100` | Hard per-scan cap on eligible findings sent to AI triage (range `1..1000`). When capped, deterministic policy-impact/severity/risk ordering selects work; skipped findings remain reported and gating, and counts are exposed in `ai_triage_budget`. Invalid values restore the finite default. |
-| `SYNAPSE_FP_TRIAGE_CONCURRENCY` | `6` | Maximum simultaneous AI finding assessments (range `1..32`). A distinct verifier makes at most two provider calls per attempted finding. Invalid values restore the finite default. |
+| `SYNAPSE_FP_TRIAGE_MAX_FINDINGS` | `100` | Hard per-scan cap on eligible findings sent to AI triage (range `1..1000`). When capped, deterministic policy-impact/severity/risk ordering selects work; skipped findings remain reported and gating, and counts are exposed in `ai_triage_budget`. A value that is not an integer stops startup; an integer outside the range restores the finite default. |
+| `SYNAPSE_FP_TRIAGE_CONCURRENCY` | `6` | Maximum simultaneous AI finding assessments (range `1..32`). A distinct verifier makes at most two provider calls per attempted finding. A value that is not an integer stops startup; an integer outside the range restores the finite default. |
 | `SYNAPSE_FP_TRIAGE_MAX_TOKENS` | `1000000` | Conservative per-scan token reservation ceiling. Both proposer/verifier requests are reserved before a finding is scheduled; work that does not fit remains gating. |
 | `SYNAPSE_FP_TRIAGE_MAX_COST_MICRO_USD` | `0` | Optional per-scan cost ceiling in integer micro-USD (`0` disables cost enforcement). When enabled, all active role prices must be configured or triage fails closed without provider calls. |
 | `SYNAPSE_FP_TRIAGE_PROPOSER_INPUT_MICRO_USD_PER_MILLION` | `0` | Proposer input price in micro-USD per million tokens, for deterministic cost reservation and observed-cost metrics. |
@@ -506,16 +570,17 @@ All off by default. The fleet needs PostgreSQL + `synapse-worker`; agents run on
 | `SYNAPSE_FLEET_HOST_INGEST_ENABLED` | `false` | Accept host-inventory from `synapse-agent`. |
 | `SYNAPSE_FLEET_CLUSTER_INGEST_ENABLED` | `false` | Accept Kubernetes inventory from `synapse-cluster-agent`. |
 | `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` | `false` | Accept signed agent telemetry batches (A3, `POST /api/v1/fleet/telemetry`); verified + idempotently sequenced server-side. |
+| `SYNAPSE_TELEMETRY_BATCH_RETENTION` | `720h` | How long the worker keeps an accepted raw telemetry event in `telemetry_batch_events` after the server received it. The `control` worker, or the `all` worker's leader, deletes older events every 15 minutes in steps of 1,000 per tenant. Each step that deletes commits a `telemetry.batch_retention` audit obligation with its counts in the same transaction, delivered to the audit chain afterwards and retried until delivered. It never deletes an event that a detection provenance transition references, whatever the detection's status. `0` turns retention off and the table grows without bound; any other value below `24h` is rejected, because a detection can reach the server after the events it cites. A value that is not a Go duration (for example `365d`; use `8760h`) stops the worker at startup instead of falling back to the default. Surrounding whitespace is trimmed, and a blank value keeps the default. Events stored before the upgrade count from the upgrade. |
 | `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED` | `false` | Accept signed agent detection batches (A4, `POST /api/v1/fleet/detections`); sealed once into the evidence chain. |
 | `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections. |
 | `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. |
 | `SYNAPSE_FLEET_CORRELATION_WINDOW` | `30m` | Session gap for correlation, detections on one (asset, host) more than this apart start a new incident. |
 | `SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS` | `5m` | Delay between maximum observed event time and the monotonic watermark. A newly seen detection behind the previous watermark is isolated with a visible coverage note rather than silently rewriting a finalized session. |
-| `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on detections one incident reflects individually before a storm is suppressed to a single note. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
 | `SYNAPSE_ALERT_WEBHOOK_URL` | (unset) | **Removed in 0.6.0.** `synapse-api` and `synapse-worker` refuse to start while it is set; the error names the replacement and never prints the value. Create an `incident.created` notification rule under Settings > Alerting, then unset this variable. Its companion settings (signing secret, private-network and unsigned opt-ins, severity floor) are no longer read; remove them too. |
@@ -527,6 +592,34 @@ All off by default. The fleet needs PostgreSQL + `synapse-worker`; agents run on
 | `SYNAPSE_NOTIFICATION_SMTP_USERNAME` / `SYNAPSE_NOTIFICATION_SMTP_PASSWORD` | (unset) | Optional SMTP authentication. The password is secret and must not be logged. |
 | `SYNAPSE_NOTIFICATION_SMTP_REQUIRE_TLS` | `true` | Require STARTTLS with certificate verification. Keep enabled in production. |
 | `SYNAPSE_NOTIFICATION_SMTP_ALLOWED_HOSTS` | (unset) | Comma-separated exact DNS names permitted for tenant-managed SMTP relays. Empty permits no tenant relay. Wildcards, URLs, ports, paths, and IP addresses stop startup. |
+
+### Correlation signal limit
+
+`SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` counts candidate signals, not detections. The initial
+signal that creates a session, every detection signal, and every distinct detection–timeline event
+pair share one limit. Timeline signals are keyed per detection and event, so two detections linked
+to the same timeline event produce four candidate signals in a fresh session (two detection signals
+and two timeline signals), even though the incident displays that timeline event once.
+
+Signals are counted in event-time order. Up to the limit they are attached to the incident; beyond
+it they are still written to the assignment ledger as suppressed and are not added to the incident.
+The correlator summarizes suppressed assignments in one comment per affected incident and
+consumption page (`correlation storm: N further signal(s) suppressed from this incident`). The
+detection ledger still retains every detection, whether or not its signal was suppressed.
+
+For example, eight detections whose overlapping evidence windows contain 6, 12, 16, 16, 16, 16, 16
+and 16 timeline references produce 8 detection signals plus 114 distinct detection–timeline pairs,
+or 122 candidate assignments. With the default limit of 100, 100 assignments attach (in that run,
+five detection signals and 95 timeline signals) and 22 are suppressed (three detection signals and
+19 timeline signals). The detection ledger still holds all eight detections, the assignment ledger
+holds all 122 assignments, and the incident view shows only attached members: five detections and
+the 36 distinct timeline events referenced by the 95 attached timeline signals.
+
+`SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
+`SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
+not the incident signal limit: the first caps causal timeline references fetched for one detection,
+and the second caps their total across one source page (and must be at least the per-detection
+cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
 
 Document publication has no separate feature flag. It requires PostgreSQL and the
 current release authority, source policy, legal-hold, evidence, and redaction
@@ -547,7 +640,7 @@ split deployments cannot suppress another profile's maintenance. See
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
 | `SYNAPSE_FLEET_MIN_AGENT_VERSION` | empty | Reject agents below this version (empty = no floor). |
 | `SYNAPSE_FLEET_ENROL_URL` | `SYNAPSE_FLEET_URL` | One-time enrollment API base URL for `synapse-agent`; after enrollment, the agent uses `SYNAPSE_FLEET_URL`. HTTPS is required except for a loopback host. |
-| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty | Enrolment PKI for agent client certificates (never logged). |
+| `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty / empty / `720h` | Enrolment PKI for agent client certificates (never logged). |
 | `SYNAPSE_FLEET_SIGNER_KEY` | empty | Signing key for agent packages/updates (never logged). |
 | `SYNAPSE_RESPONSE_EXECUTION_ENABLED` | `false` | Opt in to live governed response. The API requires fleet transport, assets, host ingest, telemetry ingest, key registration, and the command-signing key. An endpoint agent additionally requires process detection and a pinned command trust bundle. |
 | `SYNAPSE_RESPONSE_COMMAND_SIGNING_KEY_FILE` | empty | Owner-readable Ed25519 response-command private-key document. The API reads it, and so does the control worker under `SYNAPSE_SINGLETON_OWNER=control`, which re-dispatches live attempts; include both when you rotate it. Never mount it into an endpoint agent or an execution worker. |
@@ -997,7 +1090,7 @@ not operator settings and must not be injected manually.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_FLEET_CA_KEY` | empty | Private key for the fleet client-certificate CA. Required with the fleet CA certificate; treat as a production secret. |
-| `SYNAPSE_FLEET_CERT_TTL` | `24h` | Lifetime of issued fleet client certificates. |
+| `SYNAPSE_FLEET_CERT_TTL` | `720h` | Lifetime of fleet client certificates issued from now on (Go duration such as `720h`; no day unit). `notAfter` is issuance time plus this value; `notBefore` is 60 seconds before issuance. Existing certificates keep their encoded expiry. An unparseable value such as `2d` stops startup with an error that names the variable and its syntax; zero or negative stops startup when the fleet CA is set. See [client certificate lifetime](fleet-blue-team.md#client-certificate-lifetime). |
 | `SYNAPSE_FLEET_CLIENT_CERT_HEADER` | empty | Trusted reverse-proxy header carrying the verified client certificate. Enable only behind a proxy that strips all client-supplied copies and sets the header after mTLS verification. Required when fleet is enabled in production. |
 | `SYNAPSE_FLEET_CLIENT_CERT_HOST` | empty | Dedicated mTLS virtual host for post-enrollment fleet transport. Required and distinct from the enrollment host in production. |
 | `SYNAPSE_FLEET_ENROLLMENT_HOST` | empty | Dedicated TLS-only virtual host for one-time bearer enrollment. Required and distinct from the mTLS host in production. |
@@ -1065,6 +1158,9 @@ The token is sealed together with the API base: changing the base in the databas
 ## MCP server (synapse-mcp)
 
 Read and propose only. It never executes. The token and engagement ID are required to start it.
+With `SYNAPSE_DB_DSN` set, it looks up the tenant recorded on the engagement at startup and reads every
+tool call under that tenant. It refuses to start when no tenant owns the engagement, or when the DSN sets
+`pool_max_conns` below 2: the single-instance lock holds one connection for the life of the process.
 
 | Variable | Default | Description |
 | --- | --- | --- |

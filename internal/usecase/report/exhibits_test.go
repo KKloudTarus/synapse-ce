@@ -139,7 +139,7 @@ func TestExhibitsUnreadableArtifactBlocksExport(t *testing.T) {
 			ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{SHA256: "ok", Size: len(tinyPNG)})
 		}
 		ev.artifacts = append(ev.artifacts, ports.EvidenceArtifact{SHA256: "missing"})
-		svc, _ := newServiceFull(ports.ReportInsight{}, nil, nil, ev)
+		svc, _ := newServiceFull(ports.ReportInsight{EvidenceIntact: true}, nil, nil, ev)
 		data, _, seal, err := svc.Render(t.Context(), "", "e1", Options{Format: FormatHTML})
 		if !errors.Is(err, shared.ErrNotFound) || data != nil || seal != "" {
 			t.Errorf("after %d images, got %d report bytes, seal %q, err %v", before, len(data), seal, err)

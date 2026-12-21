@@ -510,7 +510,9 @@ func normalizeAffected(affected AffectedPackage) AffectedPackage {
 			event.Introduced = strings.TrimSpace(event.Introduced)
 			event.Fixed = strings.TrimSpace(event.Fixed)
 			event.LastAffected = strings.TrimSpace(event.LastAffected)
-			if event.Introduced != "" || event.Fixed != "" || event.LastAffected != "" {
+			// Limit caps the range; dropping it here would widen a capped range to every later version.
+			event.Limit = strings.TrimSpace(event.Limit)
+			if event.Introduced != "" || event.Fixed != "" || event.LastAffected != "" || event.Limit != "" {
 				events = append(events, event)
 			}
 		}

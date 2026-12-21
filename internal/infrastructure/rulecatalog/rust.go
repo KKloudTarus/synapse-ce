@@ -152,9 +152,9 @@ func rustRules() []rule.Rule {
 		}
 		owaspSlice := []string{}
 		if s.family == "crypto" {
-			owaspSlice = []string{"A02:2021"}
+			owaspSlice = publishedOWASP2021(s.cwe, "A02:2021")
 		} else if s.family == "injection" {
-			owaspSlice = []string{"A03:2021"}
+			owaspSlice = publishedOWASP2021(s.cwe, "A03:2021")
 		}
 		rules = append(rules, rule.Rule{
 			Key: rule.Key("rust:" + s.key), Name: s.name, Language: "Rust", Type: s.type_, Qualities: []rule.Quality{s.quality}, DefaultSeverity: s.severity,

@@ -84,55 +84,58 @@ func (s *Service) Ingest(ctx context.Context, batch ports.TelemetryBatch) (Inges
 	if err != nil {
 		return report, fmt.Errorf("telemetry last sequence: %w", err)
 	}
-	if batch.Sequence > last+1 {
-		gap := ports.TelemetrySequenceGap{HostID: batch.HostID, Class: batch.Class, Missing: batch.Sequence - last - 1, LastSeen: last, Incoming: batch.Sequence}
-		report.Gap = &gap
-		if err := s.recordGap(ctx, "telemetry.sequence_gap", batch, map[string]string{
-			"last_sequence": fmt.Sprint(last), "incoming_sequence": fmt.Sprint(batch.Sequence), "missing": fmt.Sprint(gap.Missing),
-		}); err != nil {
-			return report, err
-		}
-	}
-
-	accepted := batch
-	events := batch.Events
 	report.Disposition = telemetry.Complete
 	if batch.SampleRate > 1 {
 		report.Disposition = telemetry.Sampled
 	}
-	if len(events) > s.budget {
-		observed, kept := len(events), s.budget
-		dropped := observed - kept
+	observed := len(batch.Events)
+	if observed > s.budget && telemetry.MustNotShed(batch.Class) {
+		return report, fmt.Errorf("%w: telemetry batch for protected class %q exceeds the ingest budget (%d > %d); caller must retain and retry the complete batch",
+			shared.ErrSaturated, batch.Class, observed, s.budget)
+	}
 
-		if telemetry.MustNotShed(batch.Class) {
-			return report, fmt.Errorf("%w: telemetry batch for protected class %q exceeds the ingest budget (%d > %d); caller must retain and retry the complete batch",
-				shared.ErrSaturated, batch.Class, observed, s.budget)
-		}
-
-		droppedTail := batch.Events[kept:]
-		events = events[:kept]
-		report.Dropped = dropped
+	if batch.Sequence-1 > last {
+		report.Gap = &ports.TelemetrySequenceGap{HostID: batch.HostID, Class: batch.Class, Missing: batch.Sequence - last - 1, LastSeen: last, Incoming: batch.Sequence}
+	}
+	var loss *ports.TelemetryLoss
+	if observed > s.budget {
+		report.Dropped = observed - s.budget
 		report.Disposition = telemetry.Truncated
-		dropFrom, dropTo := s.lossSpan(droppedTail)
-		if err := s.store.RecordLoss(ctx, ports.TelemetryLoss{
+		dropFrom, dropTo := s.lossSpan(batch.Events[s.budget:])
+		batch.Events = batch.Events[:s.budget]
+		loss = &ports.TelemetryLoss{
 			HostID: batch.HostID, AssetID: batch.AssetID, Class: batch.Class, Sequence: batch.Sequence, Disposition: telemetry.Truncated,
-			ObservedCount: observed, KeptCount: kept, DroppedCount: dropped, Reason: "ingest budget exceeded",
+			ObservedCount: observed, KeptCount: s.budget, DroppedCount: report.Dropped, Reason: "ingest budget exceeded",
 			FromAt: dropFrom, ToAt: dropTo,
-		}); err != nil {
-			return report, fmt.Errorf("record telemetry truncation: %w", err)
-		}
-		if err := s.recordGap(ctx, "telemetry.overflow", batch, map[string]string{
-			"budget": fmt.Sprint(s.budget), "received": fmt.Sprint(observed), "dropped": fmt.Sprint(dropped),
-			"disposition": string(telemetry.Truncated),
-		}); err != nil {
-			return report, err
 		}
 	}
-	report.Accepted = len(events)
-	accepted.Events = events
-	if err := s.store.Ingest(ctx, accepted); err != nil {
-		return report, fmt.Errorf("telemetry ingest: %w", err)
+	if report.Gap == nil && loss == nil {
+		err = s.store.Ingest(ctx, batch)
+	} else {
+		err = s.store.IngestAudited(ctx, batch, ports.TelemetryCoverage{
+			Loss: loss,
+			Audit: func(ctx context.Context) error {
+				if gap := report.Gap; gap != nil {
+					if err := s.recordGap(ctx, "telemetry.sequence_gap", batch, map[string]string{
+						"last_sequence": fmt.Sprint(gap.LastSeen), "incoming_sequence": fmt.Sprint(gap.Incoming), "missing": fmt.Sprint(gap.Missing),
+					}); err != nil {
+						return err
+					}
+				}
+				if loss == nil {
+					return nil
+				}
+				return s.recordGap(ctx, "telemetry.overflow", batch, map[string]string{
+					"budget": fmt.Sprint(s.budget), "received": fmt.Sprint(observed), "dropped": fmt.Sprint(report.Dropped),
+					"disposition": string(telemetry.Truncated),
+				})
+			},
+		})
 	}
+	if err != nil {
+		return IngestReport{}, fmt.Errorf("telemetry ingest: %w", err)
+	}
+	report.Accepted = len(batch.Events)
 	return report, nil
 }
 
