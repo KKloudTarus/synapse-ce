@@ -88,7 +88,7 @@ func TestResolveEdges(t *testing.T) {
 		if !slices.Equal(s.Args, wantArgs[i]) || !slices.Equal(s.ReadOnlyPaths, []string{dir}) || s.Workdir != "" || s.EgressPolicy != nil || s.HostNetwork {
 			t.Errorf("unexpected confinement: %+v", s)
 		}
-		for _, setting := range []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOVCS=*:off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS="} {
+		for _, setting := range []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOVCS=*:off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOEXPERIMENT=", "GO111MODULE=on"} {
 			if !slices.Contains(s.Env, setting) {
 				t.Errorf("%s missing from %v", setting, s.Env)
 			}
