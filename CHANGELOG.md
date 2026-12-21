@@ -107,6 +107,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **The JavaScript call-graph resolver allocates less while it builds its indexes.** Calls grouped by scope
+  and child symbols grouped by parent and name now share one backing array each, sized by a counting or
+  sorting pass, so a group no longer grows by repeated appends and the maps are created at their final size.
+  On the 8,192-call callback document `Resolve` allocates 29.3 MB instead of 31.7 MB (99,379 allocations
+  instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
+  The call graph, ordered calls, coverage gaps and completeness are unchanged.
+
 - **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
   four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
   16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
