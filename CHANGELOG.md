@@ -835,6 +835,29 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   halt journal write that fails keeps its record uncertain in both places: an interrupted dispatch is
   listed as pending, and an issued attempt reports `verification_known: false`.
 
+- **An async repository scan resumes after an interruption that followed its native seal (#2117).**
+  A queued scan interrupted after its native scan run committed left the job running, and the
+  redelivery failed with `scan run ... already exists`, so a finished scan ended as failed. The
+  redelivery now reuses the committed run when its tenant, assessment, lane target and stored
+  hashes match the rerun, and republishes findings and the lifecycle projection without a second
+  evidence link, run or SBOM snapshot. A queued job without an admitted inventory generation is
+  refused instead of resumed. A resumed delivery leaves the cached result alone, so a newer result
+  is never overwritten, and does not re-apply stored VEX decisions, so an operator edit made after
+  the first delivery is kept. A mismatch, such as a repository that moved to another commit, fails the
+  job with the check that failed. When retries run out, the dead-letter hook names this case for
+  any async scan whose native run is sealed, including an imported SBOM scan outside license mode.
+  Both reasons tell the operator to start a new scan. The stale-scan sweeper still reads runs only
+  for imported SBOM jobs that may be license-only: a sealed license-only run gets the license
+  reason, any other sealed run the generic sealed-scan reason, and every other job keeps the
+  sweeper's default reason. A scan whose terminal write does not commit is released for retry
+  within its recovery window, as an imported license job is, instead of being left for the sweeper.
+  A redelivery checks its own job by id before it runs, so a job the sweeper or the dead-letter
+  hook already failed stays failed with its reason, even after a newer scan started for the same
+  assessment. A claimed delivery whose job read fails temporarily is released without spending an
+  attempt until the recovery window closes. That includes a deferred webhook delivery, which reads
+  its job earlier, during worker admission. A missing, denied or undecodable job record spends the
+  attempt, and a changed identity or an unknown stored state still fails the delivery as invalid.
+
 - **Regenerating the language packs no longer brings back the `u""` prefix false positive (#2066).**
   #1639 fixed `python-redundant-u-prefix` by editing the generated `patterns_langpack.go` by hand, so
   `python3 scripts/langpack/genrules.py` restored the old line skip and the rule fired again on
