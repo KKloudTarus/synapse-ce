@@ -40,6 +40,10 @@ export type ProjectOverviewGateMetric =
   | 'maintainability_rating'
   | 'max_efferent_coupling'
   | 'max_instability'
+  | 'security_hotspots_reviewed'
+  | 'new_security_hotspots_reviewed'
+  | 'new_coverage'
+  | 'new_duplication'
 
 export interface RatingMetric {
   availability: MetricAvailability
@@ -147,6 +151,10 @@ const GATE_METRICS = new Set<ProjectOverviewGateMetric>([
   'maintainability_rating',
   'max_efferent_coupling',
   'max_instability',
+  'security_hotspots_reviewed',
+  'new_security_hotspots_reviewed',
+  'new_coverage',
+  'new_duplication',
 ])
 const RFC3339_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 

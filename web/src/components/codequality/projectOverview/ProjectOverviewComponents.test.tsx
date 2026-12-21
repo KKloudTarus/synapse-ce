@@ -40,6 +40,22 @@ describe('Project Overview components', () => {
     expect(screen.getByText('1 condition failed')).toBeInTheDocument()
   })
 
+  it('renders an unmeasured failed condition as no data rather than a measured zero', () => {
+    render(
+      <QualityGateBanner
+        gate={buildFailedGate({
+          failedConditions: [{ metric: 'new_duplication', operator: '<=', threshold: 3, actual: 0, unmeasured: true }],
+        })}
+      />,
+    )
+    expect(screen.getByText('Quality Gate Failed')).toBeInTheDocument()
+    expect(screen.getByText('New Code duplication')).toBeInTheDocument()
+    expect(screen.getByText('Actual: no data')).toBeInTheDocument()
+    expect(screen.getByText('Target: <= 3%')).toBeInTheDocument()
+    expect(screen.getByText('no data, expected <= 3%')).toBeInTheDocument()
+    expect(screen.queryByText('Actual: 0%')).not.toBeInTheDocument()
+  })
+
   it('renders incomplete gates as inconclusive rather than failed', () => {
     render(<QualityGateBanner gate={{ ...buildPassedGate(), status: 'incomplete' }} />)
     expect(screen.getByText('Quality Gate Incomplete')).toBeInTheDocument()
