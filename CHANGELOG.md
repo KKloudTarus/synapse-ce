@@ -112,6 +112,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
+  `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
+  "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the
+  address family, protocol and ports read from that rule block alone. A service label such as SSH or
+  RDP appears only when the block declares a literal TCP or UDP protocol and a single well-known port;
+  all-protocol rules, port ranges, ICMP, missing fields and unresolved references stay unclassified,
+  with the reason. A rule never takes a service label from a sibling rule. Finding identity is
+  unchanged.
+
 - **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
   never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
   added capability) produced no finding. Ephemeral containers now go through the same container rules,
