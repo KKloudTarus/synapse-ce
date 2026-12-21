@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from '../lib/api'
 import type { CreateAssessmentRetestInput, UploadedSourcePackage } from '../lib/types'
 
-export const MAX_SOURCE_BYTES = 512 * 1024 * 1024
+import { isSourceArchiveName, isSourceArchiveSizeAllowed } from '../lib/sourceArchive'
+
+export { MAX_SOURCE_BYTES } from '../lib/sourceArchive'
 export function sourceArchiveError(file?: File): string {
   if (!file) return 'Choose a source archive to upload.'
-  return /\.(zip|tar|tar\.gz|tgz)$/i.test(file.name) && file.size > 0 && file.size <= MAX_SOURCE_BYTES
+  return isSourceArchiveName(file.name) && isSourceArchiveSizeAllowed(file.size)
     ? '' : 'Choose a non-empty ZIP or TAR source archive up to 512 MiB.'
 }
 

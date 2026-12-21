@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A selected source package no longer reads as `0.0 MiB` when creating an Assessment (#2153).**
+  The creation form rounded every size to one decimal place in MiB, so any archive up to 52,428
+  bytes showed `0.0 MiB`. Creation and Re-test now share one size formatter (whole KiB below
+  1 MiB, MiB above) and one set of archive checks, so both forms show the same non-zero size and
+  apply the same 512 MiB limit. The linked target hint no longer offers a server path without
+  qualification: it says the operator must enable local targets and the path must sit inside an
+  allowed directory. The server still makes that decision.
+
 - **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
   The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
   from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now

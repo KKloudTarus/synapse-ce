@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../../lib/api'
 import type { AssessmentCycleSummary } from '../../../lib/types'
 import { CreateEngagementForm } from './CreateEngagementForm'
+import { MAX_SOURCE_BYTES } from '../../../lib/sourceArchive'
+import { SERVER_PATH_HINT } from '../../../lib/scopeTargets'
 
 vi.mock('../../../lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../lib/api')>(),
@@ -200,5 +202,58 @@ describe('CreateEngagementForm Re-test purpose', () => {
     await waitFor(() => expect(api.createEngagement).toHaveBeenCalledWith(expect.objectContaining({
       inScope: [{ kind: 'process', value: processId }],
     }), expect.anything()))
+  })
+})
+
+function archiveOfSize(name: string, bytes: number): File {
+  const file = new File(['x'], name)
+  Object.defineProperty(file, 'size', { value: bytes })
+  return file
+}
+
+describe('CreateEngagementForm source package size and server path guidance', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.listProjects).mockResolvedValue([])
+    vi.mocked(api.listBusinessAssets).mockResolvedValue({ items: [], total: 0, limit: 200, offset: 0 })
+    vi.mocked(api.listAssessmentCycles).mockResolvedValue({ items: [cycle], nextCursor: '', migrationPending: [], migrationPendingTotal: 0 })
+    vi.mocked(api.uploadedSource).mockResolvedValue({
+      versionId: 'version-current', filename: 'current.zip', size: 1234, sha256: 'a'.repeat(64), target: '', uploadedBy: 'alice', uploadedAt: '2026-09-08T00:00:00Z',
+    })
+  })
+
+  const sizes: Array<[number, string]> = [[1, '1 KiB'], [52_428, '52 KiB'], [52_429, '52 KiB'], [1024 * 1024, '1.0 MiB'], [MAX_SOURCE_BYTES, '512.0 MiB']]
+
+  it.each(sizes)('shows a %i byte package as %s when creating an Assessment', (bytes, label) => {
+    render(<CreateEngagementForm onCreated={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: /Upload package/ }))
+    fireEvent.change(screen.getByLabelText('Source package'), { target: { files: [archiveOfSize('source.zip', bytes)] } })
+    expect(screen.getByText('source.zip')).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.queryByText(/non-empty and 512 MiB or smaller/)).not.toBeInTheDocument()
+  })
+
+  it.each(sizes)('shows a %i byte package as %s when choosing a Re-test source', async (bytes, label) => {
+    render(<CreateEngagementForm assessmentLifecycleEnabled onCreated={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: /Re-test existing assessment/ }))
+    fireEvent.click(await screen.findByRole('radio', { name: /Upload new source/ }))
+    fireEvent.change(screen.getByLabelText('Re-test source archive'), { target: { files: [archiveOfSize('updated.tgz', bytes)] } })
+    expect(await screen.findByText(`${label} · Ready to upload when the Re-test is created`)).toBeInTheDocument()
+  })
+
+  it.each([0, MAX_SOURCE_BYTES + 1])('rejects a %i byte package when creating an Assessment', (bytes) => {
+    render(<CreateEngagementForm onCreated={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: /Upload package/ }))
+    fireEvent.change(screen.getByLabelText('Source package'), { target: { files: [archiveOfSize('source.zip', bytes)] } })
+    expect(screen.getByText('Source package must be non-empty and 512 MiB or smaller.')).toBeInTheDocument()
+    expect(screen.getByText('Choose a source package')).toBeInTheDocument()
+  })
+
+  it('qualifies server paths without promising that any path is available', () => {
+    render(<CreateEngagementForm onCreated={vi.fn()} />)
+    expect(screen.getByText(SERVER_PATH_HINT)).toBeInTheDocument()
+    expect(SERVER_PATH_HINT).toMatch(/operator has enabled local targets/)
+    expect(SERVER_PATH_HINT).toMatch(/inside an allowed directory/)
+    expect(screen.queryByText('Use a repository URL, server path, domain, or other scoped target.')).not.toBeInTheDocument()
   })
 })
