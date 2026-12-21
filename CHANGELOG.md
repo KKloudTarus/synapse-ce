@@ -202,6 +202,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   instead of 110, with the same images in the same order. Links captured before this change carry no sealed
   type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
   an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
+- **The pattern SAST scan reuses rule results for repeated JavaScript lines within a file (#2159).**
+  A line whose raw text and lexed code match an earlier line in the same file now replays that line's rule
+  results instead of running every regular expression again. On 120 files that each repeat one export line
+  30 times, a scan took 772 to 940 ms instead of 2,625 to 2,684 ms. Reports, truncation flags, file counts and
+  limits are unchanged, and a file retains at most 4,096 remembered lines.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
