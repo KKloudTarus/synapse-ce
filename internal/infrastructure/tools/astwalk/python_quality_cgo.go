@@ -3,6 +3,7 @@
 package astwalk
 
 import (
+	"bytes"
 	"math"
 	"math/big"
 	"path/filepath"
@@ -178,6 +179,7 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 	var out []QualityFinding
 	imports := map[string]*sitter.Node{}
 	exported := exportedNames(root, src)
+	nonUTF8 := pythonDeclaresNonUTF8(src)
 	stack := []*sitter.Node{root}
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
@@ -269,7 +271,7 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 				out = append(out, pythonFinding("return-finally", n, rel))
 			}
 		case "dictionary":
-			if key := duplicateLiteralKey(n, src); key != nil {
+			if key := duplicateLiteralKey(n, src, nonUTF8); key != nil {
 				out = append(out, pythonRangeFinding("duplicate-dict", key, rel))
 			}
 		case "assert_statement":
@@ -470,8 +472,8 @@ func controlInFinally(n *sitter.Node, src []byte) bool {
 
 // duplicateLiteralKey returns the first key in dictionary n whose literal value repeats an earlier key, so
 // a finding can point at the entry that overwrites the earlier value. It returns nil when no literal key
-// repeats.
-func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
+// repeats. nonUTF8 reports that the file declares a source encoding other than UTF-8.
+func duplicateLiteralKey(n *sitter.Node, src []byte, nonUTF8 bool) *sitter.Node {
 	seen := map[string]bool{}
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		pair := n.NamedChild(i)
@@ -482,7 +484,7 @@ func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
 		if key == nil {
 			continue
 		}
-		canonical, ok := canonicalLiteralKeyNode(key, src)
+		canonical, ok := canonicalLiteralKeyNode(key, src, nonUTF8)
 		if !ok {
 			continue
 		}
@@ -517,23 +519,23 @@ func canonicalLiteralKey(s string) (string, bool) {
 // numeric signs (tracking minus parity and whether any sign occurred), folds signs into booleans and
 // numbers, and decodes supported text literals. Signed text and signed None raise TypeError in Python,
 // so they stay unclassified; unsupported or malformed expressions are never guessed.
-func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
+func canonicalLiteralKeyNode(n *sitter.Node, src []byte, nonUTF8 bool) (string, bool) {
 	canonical, ok := pythonKeyNode(n, src, false, false)
 	// Literal text bytes are read as UTF-8, so a file declaring another encoding compares text keys
 	// by exact spelling only.
-	if ok && strings.HasPrefix(canonical, "string:") && pythonDeclaresNonUTF8(src) {
+	if ok && nonUTF8 && strings.HasPrefix(canonical, "string:") {
 		return canonicalPythonStringSourceKey(n, src)
 	}
 	return canonical, ok
 }
 
 // pythonDeclaresNonUTF8 reports a PEP 263 encoding declaration on line 1 or 2 naming an encoding
-// other than UTF-8.
-func pythonDeclaresNonUTF8(src []byte) bool {
-	lines := strings.SplitN(string(src), "\n", 3)
+// other than UTF-8. It is a variable so a test can check that each file header is scanned once.
+var pythonDeclaresNonUTF8 = func(src []byte) bool {
+	lines := bytes.SplitN(src, []byte("\n"), 3)
 	for _, line := range lines[:min(2, len(lines))] {
-		if m := pythonCodingRE.FindStringSubmatch(line); m != nil {
-			enc := strings.ReplaceAll(strings.ToLower(m[1]), "_", "-")
+		if m := pythonCodingRE.FindSubmatch(line); m != nil {
+			enc := strings.ReplaceAll(strings.ToLower(string(m[1])), "_", "-")
 			return enc != "utf-8" && enc != "utf8"
 		}
 	}
