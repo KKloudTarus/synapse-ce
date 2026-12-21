@@ -189,8 +189,9 @@ type FleetAgentStore interface {
 	CreateAgent(ctx context.Context, a *fleetagent.Agent) error
 	GetAgent(ctx context.Context, tenantID, id shared.ID) (*fleetagent.Agent, error)
 	Heartbeat(ctx context.Context, tenantID, id shared.ID, platform, osVersion, agentVersion string, capabilities []string, now time.Time) error
-	// SetFingerprint records the SHA-256 of the client certificate issued to the agent from a CSR.
-	SetFingerprint(ctx context.Context, tenantID, id shared.ID, fingerprint string, now time.Time) error
+	// ReplaceFingerprint atomically audits and replaces the current certificate. A missing agent
+	// returns ErrNotFound. A terminal state or changed fingerprint returns ErrConflict.
+	ReplaceFingerprint(ctx context.Context, tenantID, id shared.ID, previous, replacement string, now time.Time, entry AuditEntry) error
 	// Revoke marks the agent revoked with operator attribution and a reason.
 	Revoke(ctx context.Context, tenantID, id, by shared.ID, reason string, now time.Time) error
 	// Decommission marks the agent cleanly decommissioned on its own report (#412). It must NOT
@@ -488,7 +489,9 @@ type HostEngagementLister interface {
 
 // GovernanceReconciler repairs durable governance side effects for one engagement.
 type GovernanceReconciler interface {
-	Reconcile(ctx context.Context, engagementID shared.ID) error
+	// Promotions require every proposal and verdict audit in this sweep to be delivered.
+	// An unrelated acceptance can still need a retry when promotions are ready.
+	Reconcile(ctx context.Context, engagementID shared.ID) (promotionsReady bool, err error)
 }
 
 // JudgmentAuditKind identifies the immutable lifecycle transition whose audit record
@@ -496,13 +499,19 @@ type GovernanceReconciler interface {
 type JudgmentAuditKind string
 
 const (
-	JudgmentProposalAudit JudgmentAuditKind = "proposal"
-	JudgmentVerdictAudit  JudgmentAuditKind = "verdict"
+	JudgmentProposalAudit   JudgmentAuditKind = "proposal"
+	JudgmentVerdictAudit    JudgmentAuditKind = "verdict"
+	JudgmentAcceptanceAudit JudgmentAuditKind = "acceptance"
 )
 
+// JudgmentAcceptedAction is the audit action of a human acceptance. Stores use it to
+// tell an acceptance transition apart from a verdict transition in the shared
+// transition outbox.
+const JudgmentAcceptedAction = "judgment.accepted"
+
 // PendingJudgmentAudit is an immutable audit payload committed with its judgment
-// mutation. Version identifies a verdict transition; proposals use the inserted
-// judgment version.
+// mutation. Version identifies a verdict or acceptance transition; proposals use
+// the inserted judgment version.
 type PendingJudgmentAudit struct {
 	Kind         JudgmentAuditKind
 	JudgmentID   shared.ID
@@ -516,6 +525,13 @@ type PendingJudgmentAudit struct {
 type JudgmentAuditStore interface {
 	SaveWithProposalAudit(ctx context.Context, j judgment.Judgment, entry AuditEntry) error
 	SetVerdictStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, verifiedBy, rationale string, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
+	// SetAcceptedStateWithAudit commits a human acceptance (score and state under
+	// optimistic concurrency, no verdict provenance) together with its immutable
+	// pending audit entry, keyed by the committed judgment version. Either both
+	// persist or neither does.
+	SetAcceptedStateWithAudit(ctx context.Context, engagementID, id shared.ID, score int, state judgment.State, expectedVersion int, entry AuditEntry) (judgment.Judgment, error)
+	// AcceptanceAudit loads the original entry even after delivery. A missing decision returns ErrNotFound.
+	AcceptanceAudit(ctx context.Context, engagementID, id shared.ID, version int) (entry AuditEntry, pending bool, err error)
 	ListPendingJudgmentAudits(ctx context.Context, engagementID shared.ID) ([]PendingJudgmentAudit, error)
 	AcknowledgeJudgmentAudit(ctx context.Context, kind JudgmentAuditKind, judgmentID shared.ID, version int) error
 }
@@ -798,6 +814,12 @@ type SealScanRunCommand struct {
 	SealedAt              time.Time
 }
 
+// NativeScanRunSealReader reads the original seal without loading lanes. It returns
+// shared.ErrNotFound unless the context tenant and engagement own a sealed native run.
+type NativeScanRunSealReader interface {
+	NativeScanRunSealedAt(ctx context.Context, engagementID shared.ID, runID string) (time.Time, error)
+}
+
 // ScanRunProvenanceStore persists tenant-scoped, sealed provenance (Issue #708).
 type ScanRunProvenanceStore interface {
 	SaveScanRun(ctx context.Context, run scanrun.ScanRun) error
@@ -920,6 +942,8 @@ type VulnerabilityOccurrenceReconciliationStore interface {
 }
 
 type VulnerabilityAdvisoryReadStore interface {
+	// GetVulnerabilityAdvisory follows the current alias and reads the saved canonical and revision together.
+	GetVulnerabilityAdvisory(ctx context.Context, advisoryID string) (vulnerabilityintel.AdvisoryItem, error)
 	ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error)
 	ListVulnerabilityAdvisoryRevisions(ctx context.Context, query vulnerabilityintel.AdvisoryRevisionQuery) (vulnerabilityintel.AdvisoryRevisionPage, error)
 	ListVulnerabilitySyncRunRevisions(ctx context.Context, runIDs []shared.ID, limitPerRun int) (map[shared.ID]vulnerabilityintel.AdvisoryRevisionLinkPage, error)
@@ -1096,15 +1120,15 @@ type ScanResultStore interface {
 	LatestResult(ctx context.Context, engagementID shared.ID) ([]byte, error)
 }
 
-// ConditionalScanResultStore publishes a cached result only while the cache still
-// holds the result the caller observed. A delivery that cannot prove it is the
-// newest uses it so a result written after its freshness check is never replaced.
+// ConditionalScanResultStore publishes an imported result only while the same
+// tenant-owned artifact is active and the cache still holds the observed result.
+// Both conditions must hold through the write, including an initially empty cache.
 type ConditionalScanResultStore interface {
 	ScanResultStore
 	// SaveResultIfUnchanged writes result when the engagement's cached result still
 	// equals expected, or is still absent when expectedPresent is false. It reports
 	// whether the write happened; a changed cache is not an error.
-	SaveResultIfUnchanged(ctx context.Context, engagementID shared.ID, expected []byte, expectedPresent bool, result []byte) (bool, error)
+	SaveResultIfUnchanged(ctx context.Context, admitted importedsbom.Metadata, expected []byte, expectedPresent bool, result []byte) (bool, error)
 }
 
 // AITriageReviewFilter is the tenant-scoped review-queue query.
@@ -1496,6 +1520,10 @@ type ReportInsight struct {
 	// path stays LLM-free. Empty unless judgments were accepted.
 	RiskRationales   []RiskRationale
 	CorrelationNotes []CorrelationNote
+	// DASTPhases lists recorded DAST scan phases from the verified chain, oldest first.
+	// DASTPhasesOmitted counts older records left out to bound the report.
+	DASTPhases        []ReportDASTPhase
+	DASTPhasesOmitted int
 }
 
 // RiskRationale is a rendered projection of an ACCEPTED risk-narrative judgment: the closed driver tokens
@@ -2442,6 +2470,79 @@ type SASTSourceReport struct {
 	// Unreadable names the directories and files below the root the analyzer would have scanned but could
 	// not read. Findings there are missing, so a non-zero total makes the report a lower bound.
 	Unreadable UnreadablePaths
+	// Result accounting. Findings is the retained output, bounded by FindingLimit; these fields say how
+	// much input the rules actually evaluated and how many matches were dropped, so a reader can tell an
+	// evaluated-and-clean file from one the rules never reached. Truncated stays the completeness verdict:
+	// a report can hold fewer findings than the limit and still be incomplete.
+	//
+	// RetainedFiles is the number of source units held for the rules. EvaluatedFiles is how many of them
+	// the rules ran over; NotEvaluatedFiles were retained but skipped once the whole-report limit was full.
+	// The per-file share is per finding class: a file keeps at most a fixed number of security findings and
+	// as many quality findings. FileLimitFiles counts evaluated files where either share refused at least
+	// one match; a file whose share holds exactly the limit and refused nothing is not counted. A quality
+	// share that refuses a match drops it and the file keeps being evaluated; StoppedEarlyFiles counts the
+	// files whose security share refused a match, which abandons the file.
+	// OmittedFindings counts matches the analyzer found and dropped. It is exact only when OmissionsExact is
+	// true; otherwise rules stopped early somewhere and further matches were never counted.
+	RetainedFiles     int
+	EvaluatedFiles    int
+	NotEvaluatedFiles int
+	FileLimitFiles    int
+	StoppedEarlyFiles int
+	FindingLimit      int
+	OmittedFindings   int
+	OmissionsExact    bool
+	// Languages records, per admitted source language, how many files the walk admitted and whether
+	// any language-specific security rule evaluated them. Admission alone never establishes property
+	// coverage: a language with admitted files and no language rules reports SASTLanguageUnsupported.
+	Languages []SASTLanguageCoverage
+}
+
+// SASTLanguageStatus is the closed evaluation state of one admitted source language.
+type SASTLanguageStatus string
+
+const (
+	// SASTLanguageEvaluated: language-specific security rules ran over every admitted file. An empty
+	// result for that language is a completed evaluation with zero output.
+	SASTLanguageEvaluated SASTLanguageStatus = "evaluated"
+	// SASTLanguagePartial: evaluation started, but at least one file was missing or incomplete.
+	SASTLanguagePartial SASTLanguageStatus = "partial"
+	// SASTLanguageNotEvaluated: language rules exist, but no admitted file of the language was evaluated.
+	SASTLanguageNotEvaluated SASTLanguageStatus = "not_evaluated"
+	// SASTLanguageUnsupported: the analyzer has no security rule specific to the language. Only
+	// language-agnostic rules ran, so an empty result there is not evidence of absence.
+	SASTLanguageUnsupported SASTLanguageStatus = "unsupported"
+)
+
+// SASTLanguageReason is a closed, non-sensitive explanation for a status other than evaluated.
+type SASTLanguageReason string
+
+const (
+	SASTLanguageReasonNone          SASTLanguageReason = ""
+	SASTLanguageReasonNoRules       SASTLanguageReason = "no_language_rules"
+	SASTLanguageReasonSourceBudget  SASTLanguageReason = "source_budget"
+	SASTLanguageReasonFindingBudget SASTLanguageReason = "finding_budget"
+)
+
+// SASTLanguageCoverage separates file admission from property evaluation for one source language.
+// FilesAdmitted = FilesEvaluated + FilesMissing. FilesPartial counts the subset of FilesEvaluated
+// that started but did not finish. FilesUnsupported counts files reached only by generic rules.
+// AvailableProperties describes the catalogue. Properties reports its CWE identifiers only when
+// at least one file completed evaluation, and makes no claim for the partial files.
+// Every field is closed catalogue metadata or a count: no path, source text or tool output.
+type SASTLanguageCoverage struct {
+	Language            string             `json:"language"`
+	Status              SASTLanguageStatus `json:"status"`
+	Reason              SASTLanguageReason `json:"reason,omitempty"`
+	FilesAdmitted       int                `json:"files_admitted"`
+	FilesEvaluated      int                `json:"files_evaluated"`
+	FilesPartial        int                `json:"files_partial,omitempty"`
+	FilesUnsupported    int                `json:"files_unsupported"`
+	FilesMissing        int                `json:"files_missing"`
+	LanguageRules       int                `json:"language_rules"`
+	GenericRules        int                `json:"generic_rules"`
+	AvailableProperties []string           `json:"available_properties,omitempty"`
+	Properties          []string           `json:"properties,omitempty"`
 }
 
 // SASTSourceReporter is the optional completeness capability of a SASTAnalyzer. It exists so the
@@ -2588,7 +2689,37 @@ type MisconfigScanReport struct {
 	// Unreadable names the directories and files below the root the scanner would have read but could not.
 	// Configuration there was never evaluated, so a non-zero total makes the findings a lower bound.
 	Unreadable UnreadablePaths
+	// UnprocessedInputs names, by repository-relative directory, each Helm chart and Kustomize overlay a
+	// renderer did not process, with the reason. It is capped at MaxMisconfigUnprocessedInputs entries;
+	// UnrenderedCharts and the kustomization share of UnassessedInputs stay the exact totals.
+	UnprocessedInputs []MisconfigUnprocessedInput
 }
+
+// MaxMisconfigUnprocessedInputs bounds MisconfigScanReport.UnprocessedInputs, so a tree with thousands of
+// overlays cannot grow a stored result without limit.
+const MaxMisconfigUnprocessedInputs = 200
+
+// MisconfigUnprocessedInput kinds.
+const (
+	MisconfigInputHelmChart     = "helm_chart"
+	MisconfigInputKustomization = "kustomization"
+)
+
+// MisconfigUnprocessedInput is one rendered input the scan could not evaluate as rendered: its directory
+// relative to the scan root, its kind, and the reason the renderer did not process it. The raw files
+// behind it may still have been scanned, so it marks a coverage gap, never a lost result.
+type MisconfigUnprocessedInput struct {
+	Path   string `json:"path"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	// Scope is empty for the scanned workspace and MisconfigScopeImageFilesystem for an input found in a
+	// container image's root filesystem. The scanner leaves it empty; the caller that scanned the rootfs
+	// sets it.
+	Scope string `json:"scope,omitempty"`
+}
+
+// MisconfigScopeImageFilesystem marks an unprocessed input found in a container image's root filesystem.
+const MisconfigScopeImageFilesystem = "image_filesystem"
 
 // MisconfigReporter is the reporting form of MisconfigScanner: it returns the same findings plus what the
 // scan could NOT evaluate. A scanner that does not implement it is treated as "completeness unknown", which

@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel, NotificationEventSpec, NotificationRule, NotificationRuleFilter } from '../../lib/api'
 import { loadCapabilities, useCapabilities } from '../../lib/capabilities'
-import { Alerting } from './Alerting'
+import { renderAlerting } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -72,7 +72,7 @@ describe('rule event filters', () => {
   it.each(['finding.created', 'finding.status_changed', 'finding.retest_completed', 'sla.breached', 'risk_acceptance.created', 'risk_acceptance.expiring', 'risk_acceptance.expired'])('preserves saved finding recipients for %s', async (event) => {
     vi.mocked(api.listNotificationEventTypes).mockResolvedValue([eventSpec(event, event, [])])
     vi.mocked(api.listNotificationRules).mockResolvedValue([{ ...savedRule, event_type: event, recipient_roles: ['assignee', 'team_member'] }])
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     expect(screen.getByRole('checkbox', { name: "The finding's assignee" })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: "Members of the finding's team" })).toBeChecked()
@@ -82,13 +82,13 @@ describe('rule event filters', () => {
 
   it.each([['finding.retest_completed', 'Retest results (optional)', 'Comma-separated retest results'], ['cspm.run_finished', 'Providers (optional)', 'Comma-separated cloud providers']])('describes %s filter for assistive technology', async (event, label, description) => {
     vi.mocked(api.listNotificationRules).mockResolvedValue([{ ...savedRule, event_type: event }])
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     expect(screen.getByLabelText(label)).toHaveAccessibleDescription(description)
   })
 
   it('preserves supported saved filters and clears them when the event changes', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     expect(screen.getByLabelText('Finding kinds (optional)')).toHaveValue('manual')
     expect(screen.getByLabelText('Finding kinds (optional)')).toHaveAccessibleDescription('Comma-separated finding kinds')
@@ -114,7 +114,7 @@ describe('rule event filters', () => {
   })
   it('preserves the approval kind selector and captured approver role', async () => {
     vi.mocked(api.listNotificationRules).mockResolvedValue([{ ...savedRule, event_type: 'approval.requested', kinds: ['response'], recipient_roles: ['approver'] }])
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     expect(screen.getByLabelText('Approval kinds (optional)')).toHaveValue('response')
     expect(screen.getByRole('checkbox', { name: 'Eligible approvers' })).toBeChecked()
@@ -124,7 +124,7 @@ describe('rule event filters', () => {
 
   it('a mention rule exposes only personal mention recipients', async () => {
     vi.mocked(api.listNotificationRules).mockResolvedValue([{ ...savedRule, event_type: 'finding.mentioned', recipient_roles: ['mentioned_user'] }])
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     expect(screen.getByRole('checkbox', { name: 'The mentioned user' })).toBeChecked()
     expect(screen.queryByRole('checkbox', { name: 'Security webhook' })).not.toBeInTheDocument()

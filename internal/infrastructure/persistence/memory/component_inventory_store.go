@@ -17,13 +17,14 @@ type ComponentInventoryStore struct {
 	mu          sync.RWMutex
 	items       []sbom.ComponentRecord
 	generations map[string]int64
+	reserved    map[string]int64
 	current     map[string]sbom.InventoryPublication
 	published   map[string]sbom.InventoryPublication
 	work        map[string]sbom.InventoryWork
 }
 
 func NewComponentInventoryStore(records ...sbom.ComponentRecord) *ComponentInventoryStore {
-	store := &ComponentInventoryStore{generations: map[string]int64{}, current: map[string]sbom.InventoryPublication{}, published: map[string]sbom.InventoryPublication{}, work: map[string]sbom.InventoryWork{}}
+	store := &ComponentInventoryStore{generations: map[string]int64{}, reserved: map[string]int64{}, current: map[string]sbom.InventoryPublication{}, published: map[string]sbom.InventoryPublication{}, work: map[string]sbom.InventoryWork{}}
 	store.items = append(store.items, records...)
 	return store
 }
@@ -32,15 +33,40 @@ func inventoryScopeKey(tenantID, engagementID shared.ID, scope string) string {
 	return tenantID.String() + "\x00" + engagementID.String() + "\x00" + scope
 }
 
-func (s *ComponentInventoryStore) admit(admission sbom.InventoryAdmission) (sbom.InventoryAdmission, error) {
+func (s *ComponentInventoryStore) admit(ctx context.Context, admission sbom.InventoryAdmission) (sbom.InventoryAdmission, error) {
 	if admission.TenantID.IsZero() || admission.EngagementID.IsZero() || admission.Scope == "" || admission.AdmittedAt.IsZero() {
 		return sbom.InventoryAdmission{}, fmt.Errorf("%w: inventory admission identity is required", shared.ErrValidation)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return sbom.InventoryAdmission{}, err
+	}
 	key := inventoryScopeKey(admission.TenantID, admission.EngagementID, admission.Scope)
-	s.generations[key]++
-	admission.Generation = s.generations[key]
+	// A pending reservation must neither supersede the committed snapshot nor
+	// let an independent admission allocate the same generation.
+	previous := s.reserved[key]
+	generation := max(s.generations[key], previous) + 1
+	admission.Generation = generation
+	finish := func(commit bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if commit {
+			s.generations[key] = max(s.generations[key], generation)
+		}
+		if s.reserved[key] == generation {
+			delete(s.reserved, key)
+			if previous > s.generations[key] {
+				s.reserved[key] = previous
+			}
+		}
+	}
+	if registerTenantCommit(ctx, func() { finish(true) }) {
+		s.reserved[key] = generation
+		registerTenantRollback(ctx, func() { finish(false) })
+	} else {
+		s.generations[key] = generation
+	}
 	return admission, nil
 }
 

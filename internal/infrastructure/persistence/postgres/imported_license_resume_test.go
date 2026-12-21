@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,10 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/notification"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/ownershipcapture"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
+	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/worker"
@@ -70,19 +76,27 @@ func (s interruptibleRunStore) SaveScanRun(ctx context.Context, run scanrun.Scan
 	return s.ScanRunStore.SaveScanRun(ctx, run)
 }
 
+type resumeLicensePolicy struct{ component string }
+
+func (p *resumeLicensePolicy) Scan(context.Context, *sbom.SBOM) ([]ports.LicenseFinding, error) {
+	return []ports.LicenseFinding{{License: "MIT", Verdict: ports.LicenseDeny, Components: []string{p.component}}}, nil
+}
+
 // An imported license job interrupted before or after its native seal must finish
 // through durable redelivery with one sealed run, one scan evidence link and one
-// terminal success.
+// terminal outcome. A changed license result must leave a reviewed row intact.
 func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 	ctx, pool := setupScanRunTestDB(t)
 	for _, tc := range []struct {
-		name       string
-		beforeSeal bool
-		saves      int
-		projected  int
+		name             string
+		beforeSeal       bool
+		changedComponent bool
+		saves            int
+		projected        int
 	}{
 		{name: "before native seal", beforeSeal: true, saves: 2, projected: 1},
 		{name: "after native seal", beforeSeal: false, saves: 1, projected: 2},
+		{name: "changed component after review", changedComponent: true, saves: 1, projected: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tenantID := shared.ID("license-resume-" + randHex(t)[:10])
@@ -106,13 +120,29 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 			jobs, queue, tx := NewScanJobStore(pool), NewJobQueue(pool, ids), NewTenantTransactionRunner(pool)
 			interrupter := &resumeInterrupter{beforeSeal: tc.beforeSeal}
 			runs := interruptibleRunStore{ScanRunStore: NewScanRunStore(pool), interrupter: interrupter}
-			svc := sca.NewService(engagements, nil, NewScanRepository(pool), NewScanResultStore(pool), jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, pipelineTestLicenses{}, nil)
+			findings := NewFindingRepository(pool)
+			policy := &resumeLicensePolicy{component: "sample@1.2.3"}
+			svc := sca.NewService(engagements, findings, NewScanRepository(pool), NewScanResultStore(pool), jobs, runs, sealer, ids, ports.Provenance{}, clock, audit, shared.SeverityHigh, 0, nil, nil, nil, nil, nil, policy, nil)
+			owners, err := NewOwnershipRepository(pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.SetOwnershipSource(ownershipcapture.New(nil), owners); err != nil {
+				t.Fatal(err)
+			}
 			svc.SetImportedSBOMStore(NewImportedSBOMStore(pool))
 			svc.SetScanRunProvenance(runs, tx)
 			svc.SetQueue(queue)
 			svc.SetAtomicCompletion(tx, queue)
 			svc.SetScanRunObserver(interrupter)
-			catalog := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.4","metadata":{"component":{"name":"catalog"}},"components":[{"name":"sample","licenses":[{"license":{"id":"MIT"}}]}]}`)
+			events := NewNotificationRepository(pool)
+			events.SetEventProjector(notificationuc.NewEventBuilders())
+			source := NewNotificationSource(pool, events, time.Minute)
+			if _, err := source.pollTenant(tenantCtx, tenantID, clock.Now(), 10); err != nil {
+				t.Fatal(err)
+			}
+			// Keep one unversioned component so inventory coverage remains partial.
+			catalog := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.4","metadata":{"component":{"name":"catalog"}},"components":[{"name":"unversioned"},{"name":"sample","version":"1.2.3","licenses":[{"license":{"id":"MIT"}}]}]}`)
 			if _, err := svc.ImportSBOMFile(tenantCtx, "operator", tenantID, eng.ID, "catalog.cdx.json", catalog); err != nil {
 				t.Fatal(err)
 			}
@@ -146,21 +176,45 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 				t.Fatal(err)
 			}
 			startSBOMs, startGenerations := inventory()
+			if _, err := svc.StartScanWithOptions(tenantCtx, "operator", eng.ID, ports.AcquireRequest{}, sca.ScanOptions{Mode: sca.ScanModeLicenses}); !errors.Is(err, shared.ErrConflict) {
+				t.Fatalf("duplicate start = %v, want conflict", err)
+			}
+			if sboms, generations := inventory(); sboms != startSBOMs || generations != startGenerations {
+				t.Fatalf("rejected duplicate changed inventory from %d/%d to %d/%d", startSBOMs, startGenerations, sboms, generations)
+			}
 
 			stopCtx, stop := context.WithTimeout(tenantCtx, 30*time.Second)
 			defer stop()
 			var deliveries int
 			var deliveryErrs []error
+			var reviewed finding.Finding
 			handler := worker.HandlerFunc(func(ctx context.Context, queued ports.QueuedJob) error {
 				runCtx, cancel := context.WithCancel(ctx)
 				defer cancel()
 				interrupter.mu.Lock()
 				deliveries++
-				if deliveries == 1 {
+				first := deliveries == 1
+				if first {
 					interrupter.cancel = cancel
 				}
 				interrupter.mu.Unlock()
 				err := svc.RunScanJob(runCtx, queued.Payload)
+				if first && !tc.beforeSeal {
+					// An administrator can review the published row before redelivery.
+					row, reviewErr := findings.GetByEngagementAndDedupKey(tenantCtx, eng.ID, "license:MIT")
+					if reviewErr == nil {
+						row, reviewErr = findings.SetAssignee(tenantCtx, eng.ID, row.ID, "administrator", row.Version)
+					}
+					if reviewErr == nil {
+						reviewed, reviewErr = findings.UpdateStatus(tenantCtx, eng.ID, row.ID, finding.StatusConfirmed, row.Version)
+					}
+					if reviewErr != nil {
+						t.Errorf("review published license before replay: %v", reviewErr)
+					}
+					if tc.changedComponent {
+						policy.component = "replacement@4.5.6"
+					}
+				}
 				interrupter.mu.Lock()
 				deliveryErrs = append(deliveryErrs, err)
 				interrupter.mu.Unlock()
@@ -178,11 +232,28 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.EngineCoverage.Status != scanrun.CoveragePartial {
+			wantEvent := notification.EventScanCompleted
+			if tc.changedComponent {
+				wantEvent = notification.EventScanFailed
+				if done.Status != ports.ScanFailed || done.FinishedAt == nil || !strings.Contains(done.Error, "start a new license scan") {
+					t.Errorf("changed replay = %s (%q), want terminal refusal", done.Status, done.Error)
+				}
+			} else if done.Status != ports.ScanSucceeded || done.FinishedAt == nil || done.EngineCoverage.Status != scanrun.CoveragePartial {
 				t.Fatalf("job = %s (%q) coverage=%+v after deliveries %v", done.Status, done.Error, done.EngineCoverage, deliveryErrs)
 			}
 			if deliveries != 2 || deliveryErrs[0] == nil || !errors.Is(deliveryErrs[0], ports.ErrRetryable) || deliveryErrs[1] != nil {
 				t.Fatalf("deliveries = %d with %v, want one interrupted and one completed", deliveries, deliveryErrs)
+			}
+			rows, err := findings.ListByEngagement(tenantCtx, eng.ID)
+			if err != nil || len(rows) != 1 || rows[0].DedupKey != "license:MIT" {
+				t.Fatalf("license rows = %d, want one license:MIT (%v)", len(rows), err)
+			}
+			row := rows[0]
+			if row.Description != "Policy-denied license used by: sample@1.2.3" {
+				t.Errorf("published license description changed to %q", row.Description)
+			}
+			if !tc.beforeSeal && (row.ID != reviewed.ID || row.Status != finding.StatusConfirmed || row.Assignee != "administrator" || row.Version != reviewed.Version) {
+				t.Errorf("replayed license = %s %s %q v%d, want %s confirmed administrator v%d", row.ID, row.Status, row.Assignee, row.Version, reviewed.ID, reviewed.Version)
 			}
 			sealed, err := runs.ListScanRuns(tenantCtx, tenantID, eng.ID)
 			if err != nil || len(sealed) != 1 || sealed[0].ID != job.ID || !sealed[0].IsSealed() || sealed[0].TerminalStatus != scanrun.StatusPartial {
@@ -196,6 +267,31 @@ func TestPostgresImportedLicenseJobResumesAcrossNativeSeal(t *testing.T) {
 			}
 			if sboms, generations := inventory(); sboms != startSBOMs+1 || generations != startGenerations {
 				t.Fatalf("sboms = %d, admitted generations = %d; want %d and %d (one snapshot, no new admission)", sboms, generations, startSBOMs+1, startGenerations)
+			}
+			var sources, ready, bound int
+			if err := WithTenant(ctx, pool, tenantID.String(), func(q pgx.Tx) error {
+				return q.QueryRow(ctx, `SELECT count(*), count(r.source_id), count(*) FILTER (WHERE s.id=$3 AND s.created_at=$4)
+					FROM ownership_sources s LEFT JOIN ownership_source_readiness r
+					ON (r.tenant_id,r.engagement_id,r.source_id)=(s.tenant_id,s.engagement_id,s.id)
+					WHERE s.tenant_id=$1 AND s.engagement_id=$2`, tenantID, eng.ID, job.ID, job.StartedAt).Scan(&sources, &ready, &bound)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if sources != 1 || ready != 1 || bound != 1 {
+				t.Errorf("ownership sources=%d ready=%d bound to job=%d, want one of each", sources, ready, bound)
+			}
+			var history []string
+			if err := WithTenant(ctx, pool, tenantID.String(), func(q pgx.Tx) error {
+				if _, err := source.pollCaptured(ctx, q, tenantID, "scan_job", clock.Now(), 10); err != nil {
+					return err
+				}
+				return q.QueryRow(ctx, `SELECT array_agg(event_type) FROM notification_events
+					WHERE tenant_id=$1 AND source_kind='scan_job' AND source_id=$2`, tenantID, job.ID).Scan(&history)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(history) != 1 || history[0] != string(wantEvent) {
+				t.Errorf("scan job events = %v, want only %s", history, wantEvent)
 			}
 			if interrupter.saves != tc.saves || len(interrupter.projected) != tc.projected {
 				t.Fatalf("native saves = %d, projections = %v; want %d and %d", interrupter.saves, interrupter.projected, tc.saves, tc.projected)

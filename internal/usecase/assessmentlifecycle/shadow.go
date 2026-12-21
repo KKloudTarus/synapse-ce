@@ -41,44 +41,38 @@ func (coordinator *ShadowCoordinator) AssessmentScanRunSealed(ctx context.Contex
 		return nil
 	}
 	if err != nil {
-		return err
-	}
-	baseline, pointer, err := coordinator.snapshots.GetDefault(ctx, tenantID, assessmentID)
-	if errors.Is(err, shared.ErrNotFound) {
-		baseline, pointer, err = nil, ports.AssessmentSnapshotDefault{}, nil
-	}
-	if err != nil {
-		return err
+		return ports.AssessmentLifecycleReadError(err)
 	}
 	requestKey := "shadow:scan:" + runID.String()
-	expectedVersion := pointer.Version
-	// A callback replayed after its snapshot committed (for example a crash before
-	// the comparison was queued) must present the pointer version that admitted
-	// the snapshot. The current version has already moved past it, and the
-	// finalizer keeps the original precondition in the replay identity.
-	if replay, replayErr := coordinator.snapshots.GetByRequestKey(ctx, tenantID, assessmentID, requestKey); replayErr == nil {
-		expectedVersion = replay.DefaultVersion - 1
-	} else if !errors.Is(replayErr, shared.ErrNotFound) {
-		return replayErr
-	}
-	var current *assessmentsnapshot.Snapshot
-	created := false
+	var current, replay *assessmentsnapshot.Snapshot
+	var baselineID shared.ID
+	var expectedVersion int64
+	var created bool
 	var finalizeErr error
 	for attempt := 0; attempt < 3; attempt++ {
+		replay, err = coordinator.snapshots.GetByRequestKey(ctx, tenantID, assessmentID, requestKey)
+		switch {
+		case err == nil:
+			// Finalize returns the latest pointer version on replay. Keep the
+			// original precondition for both idempotency and predecessor lookup.
+			expectedVersion = replay.DefaultVersion - 1
+		case errors.Is(err, shared.ErrNotFound):
+			_, pointer, err := coordinator.snapshots.GetDefault(ctx, tenantID, assessmentID)
+			if err != nil && !errors.Is(err, shared.ErrNotFound) {
+				return ports.AssessmentLifecycleReadError(err)
+			}
+			expectedVersion, baselineID = pointer.Version, pointer.SnapshotID
+		default:
+			return ports.AssessmentLifecycleReadError(err)
+		}
 		current, created, finalizeErr = coordinator.finalizer.Finalize(ctx, snapshotuc.FinalizeInput{
 			TenantID: tenantID, CycleID: cycle.ID, AssessmentID: assessmentID,
 			SelectedRunIDs: []string{runID.String()}, RequestKey: requestKey,
 			ExpectedDefaultVersion: expectedVersion, Actor: "system:assessment-lifecycle-shadow",
 		})
-		if finalizeErr == nil || !errors.Is(finalizeErr, shared.ErrConflict) {
+		if !errors.Is(finalizeErr, shared.ErrConflict) {
 			break
 		}
-		var refreshErr error
-		baseline, pointer, refreshErr = coordinator.snapshots.GetDefault(ctx, tenantID, assessmentID)
-		if refreshErr != nil {
-			return refreshErr
-		}
-		expectedVersion = pointer.Version
 	}
 	// Exhausted conflict retries surface to the caller instead of reading as a
 	// successful callback with no snapshot and no comparison.
@@ -88,41 +82,39 @@ func (coordinator *ShadowCoordinator) AssessmentScanRunSealed(ctx context.Contex
 	if current == nil {
 		return nil
 	}
-	if !created {
-		// A replay compares against the snapshot that preceded it, never against a
-		// default that moved on after the snapshot committed.
-		baseline = nil
-		items, listErr := snapshotuc.ReadComparisonHistory(ctx, coordinator.snapshots, tenantID, assessmentID)
-		if listErr != nil {
-			return listErr
+	if !created && replay == nil {
+		// A concurrent callback won the same request during finalization.
+		// Its stored precondition can differ from the pointer we read.
+		stored, err := coordinator.snapshots.Get(ctx, tenantID, current.ID)
+		if err != nil {
+			return ports.AssessmentLifecycleReadError(err)
 		}
-		for index := range items {
-			candidate := &items[index]
-			if candidate.SnapshotNumber < current.SnapshotNumber && (baseline == nil || candidate.SnapshotNumber > baseline.SnapshotNumber) {
-				baseline = candidate
-			}
-		}
+		expectedVersion = stored.DefaultVersion - 1
 	}
-	if baseline == nil {
+	if expectedVersion == 0 {
 		member, memberErr := coordinator.cycles.GetMember(ctx, tenantID, cycle.ID, assessmentID)
 		if memberErr != nil {
-			return memberErr
+			return ports.AssessmentLifecycleReadError(memberErr)
 		}
 		if member.PredecessorAssessmentID.IsZero() {
 			return nil
 		}
-		baseline, _, err = coordinator.snapshots.GetDefault(ctx, tenantID, member.PredecessorAssessmentID)
-		if errors.Is(err, shared.ErrNotFound) {
-			return nil
+		// Only the default in effect when the retest was finalized can be its baseline.
+		baselineID, err = coordinator.snapshots.GetDefaultBeforeSnapshot(ctx, tenantID, member.PredecessorAssessmentID, current.ID)
+		if err != nil || baselineID.IsZero() {
+			return ports.AssessmentLifecycleReadError(err)
 		}
+	} else if !created {
+		// Legacy backfills consume snapshot numbers without changing the default.
+		baselineID, err = coordinator.snapshots.GetPredecessorSnapshotID(ctx, tenantID, assessmentID, current.SnapshotNumber, expectedVersion)
 		if err != nil {
-			return err
+			return ports.AssessmentLifecycleReadError(err)
 		}
 	}
-	_, _, _, err = coordinator.comparisons.Queue(ctx, comparisonuc.QueueInput{
-		TenantID: tenantID, BaselineSnapshotID: baseline.ID, CurrentSnapshotID: current.ID,
+	input := comparisonuc.QueueInput{
+		TenantID: tenantID, BaselineSnapshotID: baselineID, CurrentSnapshotID: current.ID,
 		Mode: cmpdom.ModeLifecycle, FingerprintVersion: 1, RiskModelVersion: comparisonuc.RiskModelVersionV1,
 		Actor: "system:assessment-lifecycle-shadow",
-	})
-	return err
+	}
+	return coordinator.comparisons.QueueLifecycleOnce(ctx, cycle.ID, input)
 }

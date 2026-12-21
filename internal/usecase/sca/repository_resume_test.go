@@ -358,14 +358,35 @@ func TestRepositoryScanResumeKeepsNewerCachedResult(t *testing.T) {
 	}
 }
 
-func TestRepositoryScanResumeKeepsResultSavedAfterFreshnessCheck(t *testing.T) {
+// A resumed delivery cannot prove that no newer scan writes the cache after its
+// checks, so it writes nothing there, even while its job is still the newest.
+func TestRepositoryScanResumeLeavesTheResultCache(t *testing.T) {
 	f := newRepositoryScanFixture(t)
 	job := f.start(t)
 	f.deliver(t, job.ID, delivery{interrupt: true})
-	f.resumeAcrossNewerResultSave(t, job.ID)
+	marker := []byte(`{"target":"earlier-result"}`)
+	if err := f.results.SaveResult(f.ctx, f.eng.ID, marker); err != nil {
+		t.Fatal(err)
+	}
+	writes := f.race.writes
+	if done := f.deliver(t, job.ID, delivery{}); done.Status != ports.ScanSucceeded {
+		t.Fatalf("resumed job = %s (%q), want succeeded", done.Status, done.Error)
+	}
+	if latest, err := f.jobs.LatestForEngagement(f.ctx, f.eng.ID); err != nil || latest.ID != job.ID {
+		t.Fatalf("latest job = %q, err=%v; want the resumed job", latest.ID, err)
+	}
+	if f.race.writes != writes {
+		t.Fatalf("resumed delivery wrote the result cache %d times", f.race.writes-writes)
+	}
+	cached, err := f.results.LatestResult(f.ctx, f.eng.ID)
+	if err != nil || string(cached) != string(marker) {
+		t.Fatalf("resumed delivery replaced the cached result: %s, err=%v", cached, err)
+	}
 }
 
-func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
+// The sweeper reads no run for a repository job, so a stalled run store cannot delay
+// the sweep. The swept job keeps the default reason.
+func TestSweptRepositoryScanStaysFailedOnRedelivery(t *testing.T) {
 	f := newRepositoryScanFixture(t)
 	job := f.start(t)
 	f.deliver(t, job.ID, delivery{interrupt: true})
@@ -376,21 +397,21 @@ func TestSweepStaleScansNamesSealedRepositoryRunRecovery(t *testing.T) {
 		t.Fatalf("sweep = %d, %v; want 1 reclaimed", n, err)
 	}
 	swept, err := f.jobs.GetJob(f.ctx, job.ID)
-	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonSealedScanRun {
-		t.Fatalf("swept job = %+v, err=%v; want the sealed-run recovery reason", swept, err)
+	if err != nil || swept.Status != ports.ScanFailed || swept.Error != strandedScanReasonDefault {
+		t.Fatalf("swept job = %+v, err=%v; want the sweeper reason", swept, err)
 	}
 
 	// A newer scan becomes the engagement's latest job, then the swept job's
 	// still-queued payload is delivered. The delivery must find the swept job by its
-	// own id: it stays failed with its recovery reason and projects nothing again.
+	// own id: it stays failed with its reason and projects nothing again.
 	newer := ports.ScanJob{ID: "newer-ci-import", EngagementID: f.eng.ID.String(), Kind: "ci-import", Target: "ci", Status: ports.ScanRunning, StartedAt: time.Unix(400, 0).UTC()}
 	if err := f.jobs.CreateRunning(f.ctx, newer); err != nil {
 		t.Fatal(err)
 	}
 	links := f.scanEvidenceLinks()
 	redelivered := f.deliver(t, job.ID, delivery{})
-	if redelivered.Status != ports.ScanFailed || redelivered.Error != strandedScanReasonSealedScanRun {
-		t.Fatalf("swept job after its redelivery = %s (%q), want failed with the sealed-run recovery reason", redelivered.Status, redelivered.Error)
+	if redelivered.Status != ports.ScanFailed || redelivered.Error != strandedScanReasonDefault {
+		t.Fatalf("swept job after its redelivery = %s (%q), want failed with the sweeper reason", redelivered.Status, redelivered.Error)
 	}
 	if redelivered.FinishedAt == nil || swept.FinishedAt == nil || !redelivered.FinishedAt.Equal(*swept.FinishedAt) {
 		t.Fatalf("redelivery rewrote the swept job's finish time: %v -> %v", swept.FinishedAt, redelivered.FinishedAt)

@@ -79,9 +79,10 @@ func TestMetadataNamespacesExtractsTypeDefNamespaces(t *testing.T) {
 	heap, off := stringsHeap("System.Text.Json", "Amazon.S3", "MyType", "Client")
 	// One Module row (10 bytes: Generation u16 + Name str2 + 3*Guid2) all zero.
 	moduleRow := make([]byte, 2+2+3*2)
-	// Two TypeDef rows (14 bytes: Flags u32 + Name str2 + Namespace str2 + Extends 2 + Field 2 + Method 2).
+	// Two public TypeDef rows (14 bytes: Flags u32 + Name str2 + Namespace str2 + Extends 2 + Field 2 + Method 2).
 	typeDef := func(nameOff, nsOff uint32) []byte {
 		row := make([]byte, 14)
+		binary.LittleEndian.PutUint32(row[0:], visPublic)
 		binary.LittleEndian.PutUint16(row[4:], uint16(nameOff))
 		binary.LittleEndian.PutUint16(row[6:], uint16(nsOff))
 		return row
@@ -183,6 +184,7 @@ func TestExportedNamespacesEndToEndPE(t *testing.T) {
 	heap, off := stringsHeap("Amazon.S3", "Client")
 	moduleRow := make([]byte, 2+2+3*2)
 	row := make([]byte, 14)
+	binary.LittleEndian.PutUint32(row[0:], visPublic)
 	binary.LittleEndian.PutUint16(row[4:], uint16(off["Client"]))
 	binary.LittleEndian.PutUint16(row[6:], uint16(off["Amazon.S3"]))
 	tables := buildTablesStream(uint64(1)<<0x00|uint64(1)<<0x02, map[int]uint32{0x00: 1, 0x02: 1}, append(moduleRow, row...))

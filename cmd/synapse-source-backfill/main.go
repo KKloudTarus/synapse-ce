@@ -81,6 +81,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return err
+	}
 	if cfg.DBDSN == "" {
 		return errors.New("synapse-source-backfill requires SYNAPSE_DB_DSN")
 	}

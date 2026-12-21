@@ -6,27 +6,47 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/importedsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // ScanResultStore is an in-memory cache of the latest scan result per engagement.
 type ScanResultStore struct {
-	mu   sync.RWMutex
-	data map[shared.ID][]byte
+	mu      sync.RWMutex
+	data    map[shared.ID][]byte
+	imports *ImportedSBOMStore
 }
 
-// NewScanResultStore returns an empty in-memory scan-result store.
-func NewScanResultStore() *ScanResultStore { return &ScanResultStore{data: map[shared.ID][]byte{}} }
+// NewScanResultStore returns an empty cache for ordinary results.
+func NewScanResultStore() *ScanResultStore { return NewScanResultStoreWithImports(nil) }
+
+// NewScanResultStoreWithImports pairs the cache with the store publishing its active imports.
+func NewScanResultStoreWithImports(imports *ImportedSBOMStore) *ScanResultStore {
+	return &ScanResultStore{data: map[shared.ID][]byte{}, imports: imports}
+}
 
 var _ ports.ConditionalScanResultStore = (*ScanResultStore)(nil)
 
-// SaveResultIfUnchanged stores result only while the cached entry still equals
-// expected (or is still absent when expectedPresent is false). The comparison and
-// the write happen under one lock.
-func (s *ScanResultStore) SaveResultIfUnchanged(_ context.Context, engagementID shared.ID, expected []byte, expectedPresent bool, result []byte) (bool, error) {
+// Keep the active artifact stable from the identity check through the cache write.
+// Only this operation takes both locks, always import first.
+func (s *ScanResultStore) SaveResultIfUnchanged(ctx context.Context, admitted importedsbom.Metadata, expected []byte, expectedPresent bool, result []byte) (bool, error) {
+	tenantID, ok := shared.TenantFrom(ctx)
+	if !ok || tenantID != admitted.TenantID || admitted.EngagementID.IsZero() || admitted.ID.IsZero() || admitted.SHA256 == "" || s.imports == nil {
+		return false, fmt.Errorf("%w: active imported result identity is required", shared.ErrValidation)
+	}
+	engagementID := admitted.EngagementID
+	s.imports.mu.RLock()
+	defer s.imports.mu.RUnlock()
+	active := s.imports.data[activeSBOMKey(tenantID, engagementID)]
+	if active.ID != admitted.ID || active.SHA256 != admitted.SHA256 {
+		return false, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	current, present := s.data[engagementID]
 	if present != expectedPresent || (present && !bytes.Equal(current, expected)) {
 		return false, nil

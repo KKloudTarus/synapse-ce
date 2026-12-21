@@ -151,6 +151,9 @@ func retire(ctx context.Context, retirer *sourcerelocation.Retirer, opts retireO
 // The pool must enforce row-level security, as the API's does.
 func openDatabase(timeout time.Duration) (context.Context, config.Config, *pgxpool.Pool, func(), error) {
 	cfg := config.Load()
+	if err := cfg.ValidateSettingSyntax(); err != nil {
+		return nil, cfg, nil, nil, err
+	}
 	if cfg.DBDSN == "" {
 		return nil, cfg, nil, nil, errors.New("synapse-source-backfill requires SYNAPSE_DB_DSN")
 	}

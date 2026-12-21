@@ -4,7 +4,7 @@ import { Badge } from '../../../components/base/badges/badges'
 import { ConfirmDialog } from '../../../components/synapse/ConfirmDialog'
 import { Button, ErrorState, InfoNote, Select, Spinner } from '../../../components/ui'
 import type { NotificationTemplateDetail, NotificationTemplateVersion } from '../../../lib/api'
-import { FIELD_LABEL, errorMessage, formatDateTime } from './shared'
+import { FIELD_LABEL, errorMessage, formatDateTime, renderingVersion } from './shared'
 import { diffFields, type DiffLine, type DiffRow, type FieldDiff } from './versionDiff'
 
 export interface VersionHistoryProps {
@@ -20,11 +20,6 @@ export interface VersionHistoryProps {
   /** Reads one saved version that is not in the loaded pages. */
   loadVersion: (version: number) => Promise<NotificationTemplateVersion>
   onRollback: (version: number) => Promise<void>
-}
-
-/** The version that renders now, or 0 when none does (a draft, or an archived template). */
-function renderingVersion(detail: NotificationTemplateDetail): number {
-  return detail.status === 'active' ? detail.active_version : 0
 }
 
 /** The version a version's changes are measured against. Versions are numbered 1, 2, 3… without gaps. */
@@ -113,7 +108,7 @@ export function VersionHistory({ detail, versions, fieldNames, busy, hasOlder, l
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         {/* A long history scrolls inside the card, so the comparison and "Load older" stay in reach. */}
         <ol className="max-h-[36rem] divide-y divide-secondary overflow-y-auto pr-1" aria-label="Template versions">
           {versions.map((version) => {
@@ -123,12 +118,15 @@ export function VersionHistory({ detail, versions, fieldNames, busy, hasOlder, l
             return (
               <li key={version.version} className={`space-y-2 px-2 py-2.5 ${selected ? 'rounded-lg bg-secondary' : ''}`}>
                 <div className="space-y-0.5">
-                  <div className="flex items-center gap-2 text-sm font-medium text-primary">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-primary">
                     v{version.version}
                     {renders && (
                       <Badge type="pill-color" size="sm" color="success">
                         Renders
                       </Badge>
+                    )}
+                    {detail.status === 'archived' && version.version === detail.active_version && (
+                      <Badge type="pill-color" size="sm" color="gray">Last active</Badge>
                     )}
                     {isLatest && (
                       <Badge type="pill-color" size="sm" color="gray">
@@ -136,7 +134,7 @@ export function VersionHistory({ detail, versions, fieldNames, busy, hasOlder, l
                       </Badge>
                     )}
                   </div>
-                  <p className="text-xs text-tertiary">
+                  <p className="wrap-anywhere text-xs text-tertiary">
                     {formatDateTime(version.created_at)} · {version.created_by}
                   </p>
                 </div>
@@ -228,7 +226,11 @@ export function VersionHistory({ detail, versions, fieldNames, busy, hasOlder, l
 }
 
 function versionLabel(detail: NotificationTemplateDetail, version: number): string {
-  const tags = [version === renderingVersion(detail) ? 'renders' : '', version === detail.latest_version ? 'latest' : ''].filter(Boolean)
+  const tags = [
+    version === renderingVersion(detail) ? 'renders' : '',
+    detail.status === 'archived' && version === detail.active_version ? 'last active' : '',
+    version === detail.latest_version ? 'latest' : '',
+  ].filter(Boolean)
   return tags.length > 0 ? `v${version} (${tags.join(', ')})` : `v${version}`
 }
 
@@ -268,6 +270,7 @@ function RollbackSummary({
 function FieldDiffView({ diff, from, to }: { diff: FieldDiff; from: number; to: number }) {
   const label = FIELD_LABEL[diff.field] ?? diff.field
   const viewing = from === to
+  const caption = viewing ? `${label} in v${to}` : `${label}: changes from v${from} to v${to}`
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -285,9 +288,14 @@ function FieldDiffView({ diff, from, to }: { diff: FieldDiff; from: number; to: 
           The same {diff.rows.length === 1 ? 'line' : `${diff.rows.length} lines`} in v{from} and v{to}.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-secondary">
-          <table className="w-full min-w-[36rem] table-fixed border-collapse font-mono text-xs">
-            <caption className="sr-only">{viewing ? `${label} in v${to}` : `${label}: changes from v${from} to v${to}`}</caption>
+        <div
+          role="region"
+          aria-label={caption}
+          tabIndex={0}
+          className="relative overflow-x-auto rounded-lg border border-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+          <table className={`w-full table-fixed border-collapse font-mono text-xs ${viewing ? '' : 'min-w-[36rem]'}`}>
+            <caption className="sr-only">{caption}</caption>
             <thead className="bg-secondary text-left text-[11px] font-semibold text-tertiary">
               <tr>
                 <th scope="col" className="px-3 py-1.5">

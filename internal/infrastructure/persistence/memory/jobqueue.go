@@ -27,7 +27,8 @@ type memJob struct {
 	tenantID     shared.ID
 	kind         string
 	payload      []byte
-	status       string // queued | claimed | done
+	status       string // queued | claimed | done | failed
+	pendingAck   *tenantTransaction
 	attempts     int
 	claimFence   int64
 	availableAt  time.Time
@@ -45,8 +46,20 @@ func NewJobQueue(ids ports.IDGenerator, now func() time.Time) *JobQueue {
 var _ ports.JobQueue = (*JobQueue)(nil)
 var _ ports.JobStatusReader = (*JobQueue)(nil)
 var _ ports.AggregateJobQueueStatsReader = (*JobQueue)(nil)
+var _ ports.ImportedLicenseQueue = (*JobQueue)(nil)
+
+func (q *JobQueue) EnqueueImportedLicense(ctx context.Context, scanID string, payload []byte) (string, error) {
+	if scanID == "" {
+		return "", fmt.Errorf("%w: imported license scan ID is required", shared.ErrValidation)
+	}
+	return q.enqueue(ctx, ports.ImportedLicenseQueueID(scanID), "sca", payload)
+}
 
 func (q *JobQueue) Enqueue(ctx context.Context, kind string, payload []byte) (string, error) {
+	return q.enqueue(ctx, "", kind, payload)
+}
+
+func (q *JobQueue) enqueue(ctx context.Context, id, kind string, payload []byte) (string, error) {
 	if kind == "" {
 		return "", fmt.Errorf("%w: job kind is required", shared.ErrValidation)
 	}
@@ -54,7 +67,23 @@ func (q *JobQueue) Enqueue(ctx context.Context, kind string, payload []byte) (st
 	if !ok {
 		return "", fmt.Errorf("%w: tenant context is required for durable job", shared.ErrValidation)
 	}
-	id := q.ids.NewID().String()
+	if id == "" {
+		id = q.ids.NewID().String()
+	} else {
+		// Reserve a linked ID until commit so a duplicate cannot replace a live claim.
+		q.mu.Lock()
+		if _, exists := q.jobs[id]; exists {
+			q.mu.Unlock()
+			return "", fmt.Errorf("enqueue job: %w", shared.ErrConflict)
+		}
+		q.jobs[id] = nil
+		q.mu.Unlock()
+		registerTenantRollback(ctx, func() {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			delete(q.jobs, id)
+		})
+	}
 	job := &memJob{id: id, tenantID: tenantID, kind: kind, payload: append([]byte(nil), payload...), status: "queued", availableAt: q.now()}
 	publish := func() {
 		q.mu.Lock()
@@ -89,7 +118,7 @@ func (q *JobQueue) Claim(_ context.Context, visibility time.Duration, kinds ...s
 	var ready []*memJob
 	for _, id := range q.order {
 		j := q.jobs[id]
-		if j == nil || j.status == "done" || j.availableAt.After(now) || !kindWanted(j.kind, kinds) {
+		if j == nil || j.pendingAck != nil || j.status == "done" || j.availableAt.After(now) || !kindWanted(j.kind, kinds) {
 			continue
 		}
 		if j.status == "queued" || (j.status == "claimed" && j.claimedUntil.Before(now)) {
@@ -115,7 +144,7 @@ func (q *JobQueue) Heartbeat(_ context.Context, id string, fence int64, extend t
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence {
+	if !j.canTransition(fence) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	j.claimedUntil = q.now().Add(extend)
@@ -129,26 +158,46 @@ func (q *JobQueue) Complete(ctx context.Context, id string, fence int64) error {
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence {
+	if !j.canTransition(fence) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	q.markDoneLocked(ctx, j)
 	return nil
 }
 
-// markDoneLocked acknowledges a claimed job. Inside a tenant transaction the claim is
-// restored when the transaction rolls back, as the Postgres UPDATE would be, so an
-// acknowledgement never outlives the terminal record written beside it. The caller
-// holds q.mu; the restore runs after the mutation has returned and unlocked.
+func (j *memJob) canTransition(fence int64) bool {
+	return j.status == "claimed" && j.claimFence == fence && j.pendingAck == nil
+}
+
+func (j *memJob) statusFor(ctx context.Context) string {
+	if j.pendingAck != nil && ctx.Value(tenantTransactionKey{}) == j.pendingAck {
+		return "done"
+	}
+	return j.status
+}
+
+// Reserve the claim under q.mu until the transaction ends. Invalidation can
+// supersede the reservation without waiting for a caller holding another lock.
 func (q *JobQueue) markDoneLocked(ctx context.Context, j *memJob) {
-	status, claimedUntil := j.status, j.claimedUntil
-	registerTenantRollback(ctx, func() {
+	tx, _ := ctx.Value(tenantTransactionKey{}).(*tenantTransaction)
+	if tx == nil {
+		j.status, j.claimedUntil = "done", time.Time{}
+		return
+	}
+	j.pendingAck = tx
+	finish := func(commit bool) {
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		j.status, j.claimedUntil = status, claimedUntil
-	})
-	j.status = "done"
-	j.claimedUntil = time.Time{}
+		if j.pendingAck != tx {
+			return
+		}
+		j.pendingAck = nil
+		if commit {
+			j.status, j.claimedUntil = "done", time.Time{}
+		}
+	}
+	registerTenantCommit(ctx, func() { finish(true) })
+	registerTenantRollback(ctx, func() { finish(false) })
 }
 
 var _ ports.LeasedJobCompleter = (*JobQueue)(nil)
@@ -161,7 +210,7 @@ func (q *JobQueue) CompleteLeased(ctx context.Context, id string, fence int64) e
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
+	if !j.canTransition(fence) || !j.claimedUntil.After(q.now()) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	q.markDoneLocked(ctx, j)
@@ -169,14 +218,14 @@ func (q *JobQueue) CompleteLeased(ctx context.Context, id string, fence int64) e
 }
 
 // VerifyClaim requires the claim to be current, with an unexpired lease.
-func (q *JobQueue) VerifyClaim(_ context.Context, id string, fence int64) error {
+func (q *JobQueue) VerifyClaim(ctx context.Context, id string, fence int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j := q.jobs[id]
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
+	if j.statusFor(ctx) != "claimed" || j.claimFence != fence || !j.claimedUntil.After(q.now()) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	return nil
@@ -189,7 +238,7 @@ func (q *JobQueue) Deadletter(_ context.Context, id string, fence int64) error {
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence {
+	if !j.canTransition(fence) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	j.status = "failed" // terminal, distinct from done (gave up after MaxAttempts)
@@ -207,6 +256,7 @@ func (q *JobQueue) Invalidate(_ context.Context, id string) error {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
 	if job.status == "queued" || job.status == "claimed" {
+		job.pendingAck = nil
 		job.status = "done"
 		job.claimFence++
 		job.claimedUntil = time.Time{}
@@ -216,7 +266,7 @@ func (q *JobQueue) Invalidate(_ context.Context, id string) error {
 
 // Depth counts not-yet-terminal jobs (queued or claimed); 'done'/'failed' are excluded.
 // Optional kind filter (empty = any). Mirrors the Postgres adapter.
-func (q *JobQueue) Depth(_ context.Context, kinds ...string) (int, error) {
+func (q *JobQueue) Depth(ctx context.Context, kinds ...string) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	n := 0
@@ -224,14 +274,14 @@ func (q *JobQueue) Depth(_ context.Context, kinds ...string) (int, error) {
 		if j == nil || !kindWanted(j.kind, kinds) {
 			continue
 		}
-		if j.status == "queued" || j.status == "claimed" {
+		if status := j.statusFor(ctx); status == "queued" || status == "claimed" {
 			n++
 		}
 	}
 	return n, nil
 }
 
-func (q *JobQueue) Stats(_ context.Context, kinds ...string) (ports.JobStats, error) {
+func (q *JobQueue) Stats(ctx context.Context, kinds ...string) (ports.JobStats, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var stats ports.JobStats
@@ -239,7 +289,8 @@ func (q *JobQueue) Stats(_ context.Context, kinds ...string) (ports.JobStats, er
 		if job == nil || !kindWanted(job.kind, kinds) {
 			continue
 		}
-		switch job.status {
+		status := job.statusFor(ctx)
+		switch status {
 		case "queued":
 			stats.Queued++
 		case "claimed":
@@ -249,7 +300,7 @@ func (q *JobQueue) Stats(_ context.Context, kinds ...string) (ports.JobStats, er
 		case "done":
 			stats.Done++
 		}
-		if job.status == "queued" || job.status == "claimed" {
+		if status == "queued" || status == "claimed" {
 			at := job.availableAt.UTC()
 			if stats.OldestActiveAt == nil || at.Before(*stats.OldestActiveAt) {
 				stats.OldestActiveAt = &at
@@ -270,7 +321,8 @@ func (q *JobQueue) JobStatus(ctx context.Context, id string) (ports.JobStatus, e
 	if job == nil || job.tenantID != shared.TenantOrDefault(tenantID) {
 		return ports.JobStatus{}, fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	return ports.JobStatus{Attempts: job.attempts, DeadLettered: job.status == "failed"}, nil
+	state := job.statusFor(ctx)
+	return ports.JobStatus{Attempts: job.attempts, DeadLettered: state == "failed", Active: state == "queued" || state == "claimed"}, nil
 }
 
 func (q *JobQueue) Fail(_ context.Context, id string, fence int64, retryIn time.Duration) error {
@@ -280,7 +332,7 @@ func (q *JobQueue) Fail(_ context.Context, id string, fence int64, retryIn time.
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence {
+	if !j.canTransition(fence) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	j.status = "queued"
@@ -297,7 +349,7 @@ func (q *JobQueue) Retry(_ context.Context, id string, fence int64, retryIn time
 	if j == nil {
 		return fmt.Errorf("job %s: %w", id, shared.ErrNotFound)
 	}
-	if j.status != "claimed" || j.claimFence != fence {
+	if !j.canTransition(fence) {
 		return fmt.Errorf("job %s fence %d: %w", id, fence, ports.ErrStaleLease)
 	}
 	j.status = "queued"
