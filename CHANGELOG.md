@@ -279,6 +279,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
+  showed `#"^[A-Z]+$"#`, a raw string that failed the catalog's own syntax check on Linux ARM64.
+  The example is now `"^[A-Z]+$"`, which parses on every platform and still passes a literal pattern.
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
