@@ -39,12 +39,12 @@ func languageRow(t *testing.T, rows []ports.SASTLanguageCoverage, lang string) p
 }
 
 // Admission must not establish property coverage. Sanitized fixtures in the three languages from the
-// assessment: an injectable Swift query, a Dart MD5 digest and an Objective-C format-string query. None
-// produces a finding, and only the per-language row tells a reviewer which result was a completed
-// evaluation and which was never evaluated by a language rule.
+// assessment: a Swift query bound with a placeholder, a Dart MD5 digest and an Objective-C format-string
+// query. None produces a finding, and only the per-language row tells a reviewer which result was a
+// completed evaluation and which properties it covered.
 func TestLanguageCoverageSeparatesAdmissionFromEvaluation(t *testing.T) {
 	root := writeSources(t, map[string]string{
-		"ios/Query.swift": "import SQLite3\nfunc find(db: OpaquePointer?, name: String) {\n    let sql = \"SELECT * FROM users WHERE name = '\\(name)'\"\n    sqlite3_exec(db, sql, nil, nil, nil)\n}\n",
+		"ios/Query.swift": "import SQLite3\nfunc find(db: OpaquePointer?, stmt: inout OpaquePointer?, name: String) {\n    sqlite3_prepare_v2(db, \"SELECT * FROM users WHERE name = ?\", -1, &stmt, nil)\n    sqlite3_bind_text(stmt, 1, name, -1, nil)\n}\n",
 		"lib/crypto.dart": "import 'package:crypto/crypto.dart';\nString digest(List<int> data) => md5.convert(data).toString();\n",
 		"ios/Store.m":     "#import <Foundation/Foundation.h>\nNSString *query(NSString *name) {\n    return [NSString stringWithFormat:@\"SELECT * FROM t WHERE n = '%@'\", name];\n}\n",
 		"cmd/main.go":     "package main\n\nfunc main() {}\n",
@@ -65,7 +65,7 @@ func TestLanguageCoverageSeparatesAdmissionFromEvaluation(t *testing.T) {
 		wantProperty    string
 		notWantProperty string
 	}{
-		{lang: "swift", status: ports.SASTLanguageUnsupported, reason: ports.SASTLanguageReasonNoRules, unsupported: 1},
+		{lang: "swift", status: ports.SASTLanguageEvaluated, wantProperty: "CWE-89", notWantProperty: "CWE-918"},
 		{lang: "dart", status: ports.SASTLanguageEvaluated, wantProperty: "CWE-319", notWantProperty: "CWE-327"},
 		{lang: "objective-c", status: ports.SASTLanguageEvaluated, wantProperty: "CWE-676", notWantProperty: "CWE-89"},
 		{lang: "go", status: ports.SASTLanguageEvaluated},
@@ -109,6 +109,51 @@ func TestLanguageCoverageSeparatesAdmissionFromEvaluation(t *testing.T) {
 		return a.Language == b.Language && a.Status == b.Status && a.FilesAdmitted == b.FilesAdmitted && slices.Equal(a.Properties, b.Properties)
 	}) {
 		t.Fatalf("language coverage must be deterministic:\n%+v\n%+v", report.Languages, again.Languages)
+	}
+}
+
+// The injectable Swift query from the assessment is reported by the Swift pack, and its row reads
+// evaluated with the injection property. The same file under an analyzer without that pack is the
+// state a language with no security rule reports: unsupported, with no property claimed.
+func TestLanguageCoverageSwiftPackTurnsUnsupportedIntoEvaluated(t *testing.T) {
+	root := writeSources(t, map[string]string{
+		"ios/Query.swift": "import SQLite3\nfunc find(db: OpaquePointer?, name: String) {\n    let sql = \"SELECT * FROM users WHERE name = '\\(name)'\"\n    sqlite3_exec(db, sql, nil, nil, nil)\n}\n",
+	})
+	report, err := New().AnalyzeSourceReport(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasSASTRule(report.Findings, "swift-sql-interpolation") {
+		t.Fatalf("injectable Swift query must be reported by swift-sql-interpolation, got %+v", report.Findings)
+	}
+	row := languageRow(t, report.Languages, "swift")
+	if row.Status != ports.SASTLanguageEvaluated || row.FilesUnsupported != 0 || !slices.Contains(row.Properties, "CWE-89") {
+		t.Fatalf("swift row %+v, want evaluated with CWE-89 and no unsupported file", row)
+	}
+
+	without := New()
+	kept := make([]rule, 0, len(without.rules))
+	for _, r := range without.rules {
+		if !strings.HasPrefix(r.id, "swift-") {
+			kept = append(kept, r)
+		}
+	}
+	without.rules = kept
+	without.byID = make(map[string]*rule, len(kept))
+	for i := range without.rules {
+		without.byID[without.rules[i].id] = &without.rules[i]
+	}
+	report, err = without.AnalyzeSourceReport(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 0 {
+		t.Fatalf("without the Swift pack the fixture must produce no finding, got %+v", report.Findings)
+	}
+	row = languageRow(t, report.Languages, "swift")
+	if row.Status != ports.SASTLanguageUnsupported || row.Reason != ports.SASTLanguageReasonNoRules ||
+		row.FilesUnsupported != 1 || row.LanguageRules != 0 || len(row.Properties) != 0 || row.GenericRules == 0 {
+		t.Fatalf("swift row without the pack %+v, want unsupported/no_language_rules with one unsupported file", row)
 	}
 }
 

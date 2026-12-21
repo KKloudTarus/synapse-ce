@@ -50,6 +50,21 @@ export interface Capability {
    * before readiness was reported; callers then fall back to `enabled`.
    */
   readiness?: CapabilityReadiness
+  /**
+   * Availability of each kind of work behind the subsystem, from the routes this server registered.
+   * Empty when the server reports none (an older server, or a subsystem without operations).
+   */
+  operations?: CapabilityOperation[]
+}
+
+export type CapabilityOperationKey = 'history' | 'verification' | 'execution'
+export type CapabilityOperationState = 'available' | 'unavailable' | 'unknown'
+
+export interface CapabilityOperation {
+  key: CapabilityOperationKey
+  state: CapabilityOperationState
+  /** Closed-set code from the server; empty when available. */
+  reason: string
 }
 
 /** Wire shape: `readinessView` in internal/adapter/httpapi/capability_handler.go. */
@@ -925,6 +940,9 @@ export interface ComplianceControl {
 // --- E30: AI judgments (read-side "explain & advise"; the agent proposes, a human ratifies) ---
 
 export type JudgmentState = 'proposed' | 'confirmed' | 'refuted'
+// The state a reader is shown. 'unsupported' marks a stored confirmation whose sealed proof no longer
+// supports it; the stored state stays 'confirmed'.
+export type JudgmentPresentedState = JudgmentState | 'unsupported'
 
 // RiskNarrativeClaim (ungated): explains a finding's computed priority via closed driver
 // tokens (never free prose, R8) – e.g. ["kev", "epss>0.5", "reachable"].
@@ -964,6 +982,10 @@ export interface Judgment {
   subjectKind: string
   subjectId: string
   state: JudgmentState
+  // presentedState is what the UI shows. It falls back to state when the server sends none.
+  presentedState?: JudgmentPresentedState
+  // presentationReason is the closed reason for an 'unsupported' presentation, e.g. proof_inconsistent.
+  presentationReason?: string
   evidenceScore: number // 0..100
   proposedBy: string
   version: number

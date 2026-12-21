@@ -9,6 +9,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
+  complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
+  `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
+  interpolation, CryptoKit `Insecure` and CommonCrypto MD5/SHA-1 digests, DES/3DES/RC2/RC4/Blowfish/CAST
+  ciphers and ECB mode, `URLCredential(trust:)` in authentication challenges, `http://` URLs, credentials
+  written to `UserDefaults` or `@AppStorage`, file-URL access in `WKWebView`, JavaScript evaluated from an
+  interpolated string, credentials interpolated into `print`/`NSLog`/`os_log`, `kSecAttrAccessibleAlways`
+  Keychain items, and `sh -c` commands built with interpolation. Swift lines are read through a small
+  lexer: a comment never matches, and a string literal that only names a CommonCrypto, CryptoKit or
+  Keychain token is not reported as a call. Hard-coded secrets in Swift stay with the existing
+  credential rule and secret scanner, so the same line is not reported twice.
+
 - **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
   chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
   it was. The stored result now lists up to 200 inputs in `iac_unprocessed_inputs`. Each entry gives the
@@ -119,6 +131,96 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   results out of scope, or results with the number dropped. Runs stored before this change carry no such
   count and are labelled "outcome not recorded" instead of being read as empty. A failed run shows its stage
   and a one-line reason. The list reads saved records only and starts no work.
+
+- **A `/.well-known/` keyword match no longer confirms a sensitive public artifact.** The passive DAST
+  check proposed a `sensitive-public-artifact` claim for any served `/.well-known/` document whose body
+  contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose
+  document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
+  documents were then reported as established exposure. A claim is now confirmed only when its stored
+  proof records structural evidence (`source_map_document`). The source-map shape also requires the
+  body to be a JSON object with a `version` key and a string `mappings` value, so an HTML fallback page
+  or a JSON error body at a `.map` path is no longer reported. Keyword matches stay proposed as
+  `unverified`, and artifact proofs stored as version 1 or 2 read as `unknown`. A version 3 proof
+  stored by an earlier release was made with the looser shape check and still reads as `supported`;
+  the proof version is unchanged because its hash is the finding's dedup fingerprint. Every proof is
+  still sealed with its judgment. The scan response lists the eligibility of each proof under
+  `claims`, without response content, and the console's API client maps it onto each proof. Findings
+  confirmed before this change are not reclassified.
+
+- **Red Hat EUS, AUS, TUS and E4S advisories bind to their release (#1989).** The CSAF importer
+  accepted only `enterprise_linux` platform CPEs, so a RHEL 9.4 EUS document
+  (`cpe:/o:redhat:rhel_eus:9.4::baseos`) produced no package binding at all. Release-stream platforms
+  now key to their exact minor release (`Red Hat:9.4`) and never to the major-wide `Red Hat:9` key, so
+  a neighbouring stream or the main 9.x line does not inherit an EUS fix. `sync-advisories --csaf`
+  prints a warning for every Red Hat package binding it read but could not associate (a stream without
+  one minor release, an unsupported platform family, a modular package, a release that contradicts its
+  platform), counted once per binding however often documents repeat it. When the warning hits its
+  bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
+  in any document order. An advisory identical to the latest delivery of its id is ingested once, so
+  identical copies across documents add no count. Revisions of one id that differ (a changed title, for
+  example) are each delivered in lexical path order, and the last revision the writer accepts is the
+  current one; a later revision the writer skips as conflicting leaves the earlier one current. The
+  import prints the delivery count, the distinct advisory ids, and the records persisted and skipped
+  separately, and counts the ids whose last delivered revision was skipped.
+
+- **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
+  verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
+  a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
+  header claim on a version 2 proof that records no captured headers. These now fail verification
+  with a reason naming the contradiction. A judgment confirmed before this check is held to it on
+  read: `GET /judgments` re-verifies the sealed proof behind each confirmed passive DAST judgment and
+  returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
+  missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
+  sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
+  state stays unknown and they verify as before. A scan no longer emits a body claim that its recorded
+  response cannot carry, such as an excerpt a client kept for a 205 or a 101 upgrade, so it never
+  produces a proof the verifier rejects.
+
+- **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
+  the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
+  disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the
+  same as a working one. The helper now stores a state token for each header line and a
+  `samesite=<class>`, never the value. A completed scan returns `policy_status` and seals it as
+  `dast_policy_status` evidence: per endpoint, `supported`, `weak`, `absent`, `malformed`,
+  `conflicting`, `not_applicable` (HSTS over plain HTTP), `not_captured` or `unassessable` (older
+  records). The passive checks fire exactly as before.
+
+- **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
+  `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
+  "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the
+  address family, protocol and ports read from that rule block alone. A service label such as SSH or
+  RDP appears only when the block declares a literal TCP or UDP protocol and a single well-known port;
+  all-protocol rules, port ranges, ICMP, missing fields and unresolved references stay unclassified,
+  with the reason. A rule never takes a service label from a sibling rule. Finding identity is
+  unchanged.
+
+- **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
+  never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
+  added capability) produced no finding. Ephemeral containers now go through the same container rules,
+  labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
+  port rules are not evaluated for them because the API rejects those fields. The legacy
+  `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init
+  and Job findings are unchanged.
+
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
+- **The capability catalog reports DAST history, verification and execution separately.** `dast`
+  was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
+  the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
+  registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
+  `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
+  register the routes. The DAST tab disables an action that is not `available` and names the
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`,
+  duplicate rows that disagree in either order, and an `available` row that also carries a reason,
+  offer nothing and say why. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
 
 - **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
   (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
