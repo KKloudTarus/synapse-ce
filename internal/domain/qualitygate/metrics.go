@@ -26,7 +26,7 @@ const (
 
 // knownMetrics is the set a gate condition may reference, so a typo'd metric name is rejected at load
 // time. Most metrics are counters or ratings that every snapshot builder always produces; for those, a
-// name absent from the snapshot reads as 0 (see Evaluate). The three in measuredMetrics are different.
+// name absent from the snapshot reads as 0 (see Evaluate). The ones in measuredMetrics are different.
 var knownMetrics = map[string]bool{
 	MetricNewCritical: true, MetricNewHigh: true, MetricNewMedium: true, MetricNewSecret: true,
 	MetricNewVulnerability: true, MetricNewIssues: true, MetricTotalCritical: true,
@@ -41,16 +41,17 @@ var knownMetrics = map[string]bool{
 func ValidMetric(name string) bool { return knownMetrics[name] }
 
 // measuredMetrics are the metrics that come from a measurement which may simply not exist for an
-// analysis: coverage needs a report, and the two new-code variants additionally need changed lines the
-// report knows about. Coupling limits need a complete first-party dependency graph. When one of these
-// is absent from the snapshot there is no data, not a zero, and Evaluate fails the condition closed
-// and marks it Unmeasured. A counter such as new_critical is deliberately not in this set: a builder
-// that never saw a critical finding leaves the key unset, and reading that as 0 is the truth.
+// analysis: coverage and overall duplication need a report, and the two new-code variants additionally
+// need changed lines the report knows about. Coupling limits need a complete first-party dependency
+// graph. When one of these is absent from the snapshot there is no data, not a zero, and Evaluate fails
+// the condition closed and marks it Unmeasured. A counter such as new_critical is deliberately not in
+// this set: a builder that never saw a critical finding leaves the key unset, and reading that as 0 is
+// the truth.
 //
 // This replaces the earlier arrangement in which all three read 0 when unmeasured, so a `>=` coverage
 // condition failed for the right reason while a `<=` new_duplication condition passed for no reason at all.
 var measuredMetrics = map[string]bool{
-	MetricCoveragePct: true, MetricNewCoverage: true, MetricNewDuplication: true,
+	MetricCoveragePct: true, MetricNewCoverage: true, MetricNewDuplication: true, MetricDuplicationPct: true,
 	MetricMaxEfferentCoupling: true, MetricMaxInstability: true,
 }
 

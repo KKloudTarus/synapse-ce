@@ -14,6 +14,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/toolrunner"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gosum"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -120,6 +121,7 @@ func (r *Resolver) selection(ctx context.Context, dir string) (map[string]string
 
 func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
 	manifest := filepath.Join(dir, "go.mod")
+	sums, replaced := recordedSums(dir)
 	have := make(map[string]int, len(selected))
 	components := doc.Components[:0]
 	for i := range doc.Components {
@@ -134,6 +136,9 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
 				facts = *c.GoModule
 			}
 			facts.Selected = true
+			// The checksum follows the selected version. A declared minimum's checksum describes an older
+			// release, so a raised requirement never keeps it.
+			facts.ContentH1 = gosum.Lookup(sums, replaced, name, resolved)
 			c.GoModule = &facts
 			if version != resolved {
 				c.Version, c.PURL = resolved, goPURL+name+"@"+resolved
@@ -155,10 +160,37 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
 			continue
 		}
 		version := selected[name]
-		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true}}
+		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true, ContentH1: gosum.Lookup(sums, replaced, name, version)}}
 		c.Supplier, c.SupplierSource = sbom.SupplierWithSource("", c.PURL)
 		doc.Components = append(doc.Components, c)
 	}
+}
+
+// maxSumBytes bounds the root go.sum and go.mod reads. Real files are well under a megabyte.
+const maxSumBytes = 64 << 20
+
+// recordedSums reads the root module's go.sum and its replace directives. Both reads are best effort: a
+// missing, irregular or oversized file leaves every checksum unknown and never affects the graph.
+func recordedSums(dir string) (map[string]string, gosum.Replacements) {
+	var sums map[string]string
+	if data, ok := readRegular(filepath.Join(dir, "go.sum")); ok {
+		sums = gosum.ContentSums(data)
+	}
+	var replaced gosum.Replacements
+	if data, ok := readRegular(filepath.Join(dir, "go.mod")); ok {
+		replaced = gosum.ParseReplacements(data)
+	}
+	return sums, replaced
+}
+
+// readRegular reads a regular file under the size cap and never follows a symlink.
+func readRegular(path string) ([]byte, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSumBytes {
+		return nil, false
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed basename under the scanned module root, regular and size-capped
+	return data, err == nil
 }
 
 // Preserve existing dependency rows and add each selected pair only once.

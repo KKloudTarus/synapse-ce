@@ -51,6 +51,10 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		return nil, err
 	}
 	m := maroto.New(cfg)
+	measure, err := newColumnMeasurer(m)
+	if err != nil {
+		return nil, err
+	}
 
 	// Title block.
 	m.AddRow(16, text.NewCol(12, "Security Assessment Report", props.Text{Size: 20, Style: fontstyle.Bold, Align: align.Center}))
@@ -133,10 +137,12 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 			if f.KEV {
 				label += "  [KEV]"
 			}
-			m.AddRow(5,
+			// An auto row grows with the wrapped title, so a multi-line item never runs
+			// into the next item or the following section.
+			m.AddAutoRow(
 				text.NewCol(1, fmt.Sprintf("%d.", i+1), props.Text{Size: 9}),
 				text.NewCol(2, string(f.Severity), props.Text{Size: 9, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-				text.NewCol(9, label, props.Text{Size: 9}))
+				text.NewCol(9, measure.fit(label, 9, 9), props.Text{Size: 9}))
 		}
 	}
 
@@ -193,7 +199,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 			}
 			m.AddAutoRow(
 				text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-				text.NewCol(6, title, props.Text{Size: 8}),
+				text.NewCol(6, measure.fit(title, 6, 8), props.Text{Size: 8}),
 				text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
 				text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}))
 		}
@@ -357,6 +363,63 @@ func addCoverageNotes(m core.Maroto, notes []string) error {
 		}
 	}
 	return nil
+}
+
+// columnMeasurer measures text in the regular report font so a token wider than its column
+// can be split at the column edge. maroto wraps only at spaces, so an unbroken reference such
+// as a long URL or package path would otherwise run past the page edge.
+type columnMeasurer struct {
+	pdf     *gofpdf.Fpdf
+	content float64
+}
+
+func newColumnMeasurer(m core.Maroto) (*columnMeasurer, error) {
+	cfg := m.GetCurrentConfig()
+	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf.AddUTF8FontFromBytes(reportFontFamily, "", reportRegularFont)
+	if err := pdf.Error(); err != nil {
+		return nil, fmt.Errorf("load PDF measuring font: %w", err)
+	}
+	return &columnMeasurer{pdf: pdf, content: cfg.Dimensions.Width - cfg.Margins.Left - cfg.Margins.Right}, nil
+}
+
+// fit returns s with every space-separated word that is wider than a cols-of-12 column split
+// into pieces that each fit, joined by single spaces. Each piece except the last fills the
+// column up to the next glyph, so maroto places every inserted space at a line end: the text
+// gains line breaks only, and no character is dropped or replaced. Words that already fit are
+// left unchanged.
+func (c *columnMeasurer) fit(s string, cols int, size float64) string {
+	c.pdf.SetFont(reportFontFamily, "", size)
+	width := c.content * float64(cols) / 12
+	words := strings.Split(s, " ")
+	changed := false
+	for i, word := range words {
+		if word == "" || c.pdf.GetStringWidth(word) <= width {
+			continue
+		}
+		words[i] = strings.Join(c.splitWord(word, width), " ")
+		changed = true
+	}
+	if !changed {
+		return s
+	}
+	return strings.Join(words, " ")
+}
+
+// splitWord breaks word greedily by rune into pieces no wider than width. A piece always holds
+// at least one rune, so a single glyph wider than the column still advances.
+func (c *columnMeasurer) splitWord(word string, width float64) []string {
+	var pieces []string
+	start := 0
+	for i := 0; i < len(word); {
+		_, n := utf8.DecodeRuneInString(word[i:])
+		if i > start && c.pdf.GetStringWidth(word[start:i+n]) > width {
+			pieces = append(pieces, word[start:i])
+			start = i
+		}
+		i += n
+	}
+	return append(pieces, word[start:])
 }
 
 // pinModDate copies the pinned /CreationDate onto /ModDate. maroto v2 only exposes

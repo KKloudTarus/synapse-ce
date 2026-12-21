@@ -577,7 +577,7 @@ func runQualityTo(w io.Writer, args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta}
+		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta, SourceLine: sarifSourceLines(dir)}
 		if len(qualityReport.ASTCoverage) > 0 {
 			opts.RunProperties = map[string]any{"synapse.astCoverage": qualityReport.ASTCoverage}
 		}

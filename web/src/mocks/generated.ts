@@ -3530,6 +3530,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-001",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
       "name": "Platform Security",
@@ -3586,6 +3587,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-002",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
       "name": "Payments Core",
@@ -3642,6 +3644,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-003",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
       "name": "Edge Delivery",
@@ -4015,6 +4018,12 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "evidence_id": "evidence-001",
     "http_status": 2,
     "id": "id-001",
+    "outcome": {
+      "reason": "queued",
+      "receipt_id": "receipt-001",
+      "result_evidence_id": "result-evidence-001",
+      "state": "pending"
+    },
     "started_at": "2026-10-03T09:00:00Z",
     "status": "succeeded",
     "verdict": "demo"
@@ -4850,6 +4859,44 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     ]
   },
   "GET /api/v1/engagements/{id}/observation-bindings": null,
+  "GET /api/v1/engagements/{id}/recon/runs/{rid}/results": {
+    "available": true,
+    "evidenceId": "demo",
+    "reason": "no_sealed_output",
+    "results": [
+      {
+        "certificate": {
+          "reason": "Seeded playground record, not a real result.",
+          "trust": "verified"
+        },
+        "detail": "demo",
+        "httpStatus": 2,
+        "kind": "subdomain",
+        "value": "demo"
+      },
+      {
+        "certificate": {
+          "reason": "Seeded playground record, not a real result.",
+          "trust": "verified"
+        },
+        "detail": "demo",
+        "httpStatus": 2,
+        "kind": "subdomain",
+        "value": "demo"
+      },
+      {
+        "certificate": {
+          "reason": "Seeded playground record, not a real result.",
+          "trust": "verified"
+        },
+        "detail": "demo",
+        "httpStatus": 2,
+        "kind": "subdomain",
+        "value": "demo"
+      }
+    ],
+    "runId": "demo"
+  },
   "GET /api/v1/engagements/{id}/report.pdf": null,
   "GET /api/v1/engagements/{id}/scan-runs": [
     {
@@ -11612,6 +11659,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
     "name": "Platform Security",
@@ -13125,6 +13173,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
     "name": "Platform Security",
@@ -13226,6 +13275,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-001",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
       "name": "Platform Security",
@@ -15822,6 +15872,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
     "name": "Platform Security",
@@ -15904,6 +15955,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
     "name": "Platform Security",

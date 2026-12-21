@@ -2,6 +2,7 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
+. ./packaging/tests/worker-stubs.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export STATE="$tmp"
@@ -11,6 +12,7 @@ cat >"$tmp/systemctl" <<'SH'
 #!/bin/sh
 set -eu
 case "$1" in
+    --check-exec) exit 0 ;;
     is-enabled)
         if [ -f "$STATE/unreadable" ]; then exit 1; fi
         if [ -f "$STATE/$2" ]; then
@@ -27,6 +29,7 @@ cat >"$tmp/dpkg" <<'SH'
 #!/bin/sh
 set -eu
 case "$1" in
+    --check-exec) exit 0 ;;
     -f|-qp) echo "${PACKAGE_NAME:-synapse-worker}" ;;
     -i|-U)
         # The previously installed version disabled all units, even on upgrade.
@@ -39,6 +42,7 @@ SH
 chmod 0755 "$tmp/systemctl" "$tmp/dpkg"
 ln -s dpkg "$tmp/dpkg-deb"
 ln -s dpkg "$tmp/rpm"
+require_worker_stubs "$tmp/systemctl" "$tmp/dpkg" "$tmp/dpkg-deb" "$tmp/rpm"
 
 for type in deb rpm; do
     for result in 0 42; do

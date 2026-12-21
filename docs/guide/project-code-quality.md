@@ -160,9 +160,9 @@ collection gaps fail closed as unmeasured conditions rather than passing a thres
 Conditions on `new_*` metrics implement Clean as You Code: a legacy codebase can adopt a strict gate for
 changed lines without first repaying all existing debt.
 
-`coverage`, `new_coverage`, and `new_duplication` are measurements rather than counters, and an analysis
-may have nothing to measure: no coverage report was supplied, the analysis had no diff, or the diff touched
-no line the report knows about. A condition on one of these then fails closed and is reported as
+`coverage`, `duplication_density`, `new_coverage`, and `new_duplication` are measurements rather than
+counters, and an analysis may have nothing to measure: no coverage or duplication report was supplied, the
+analysis had no diff, or the diff touched no line the report knows about. A condition on one of these then fails closed and is reported as
 **unmeasured** (`"unmeasured": true` in the API, `no data` in the CLI) rather than being judged against a
 0 nobody computed, a `new_duplication <= 3` condition does not pass on the strength of a missing
 measurement. `new_coverage` is line coverage over the lines the diff added; `new_duplication` is the share
@@ -170,6 +170,13 @@ of those lines that sit inside a duplicated block. The measures snapshot's `new_
 specific reason when it is unavailable: `no_coverage_report`, `no_changed_lines`, or
 `changed_lines_not_in_report`. Analyses recorded before those reasons existed keep the single reason they
 were stored with, `changed_line_coverage_not_available`.
+
+`duplication_density` is the duplicated share of the code lines the duplication report considered. A
+supplied report that considered no code line is a measured 0, which is also what the measures snapshot
+shows. An analysis imported without a duplication report has no `duplication_density`, so a condition on
+it is unmeasured and the gate fails; Overview and Measures show the percentage as unavailable with
+`duplication_not_available`. Analyses evaluated before this rule keep the decision they were stored with.
+To clear an unmeasured condition, import the analysis again with its duplication report.
 
 ## Quality profiles
 

@@ -23,7 +23,7 @@ var wireContract = map[string][]string{
 		"scope", "roe", "authorized_from", "authorized_to", "timezone", "live_recon_enabled", "requires_explicit_execution_authorization",
 		"offensive_roe", "created_at", "updated_at",
 		// list enrichment, present only on listEngagements rows with the stores wired
-		"findings_count", "last_scan_date", "last_scan_status",
+		"findings_count", "last_scan_date", "last_scan_status", "last_scan_stage",
 	},
 	"projectView": {
 		"id", "tenant_id", "name", "key", "source_binding", "default_profile_by_lang",

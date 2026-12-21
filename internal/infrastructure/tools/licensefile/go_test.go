@@ -97,3 +97,101 @@ func TestGoNoticeMissingOrOversizedSelection(t *testing.T) {
 		}
 	}
 }
+
+const bsdText = `Copyright (c) 2009 The Example Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+`
+
+// Hyphenated notices beside a module's primary LICENSE name the bundled part they cover.
+func TestGoNoticeHyphenatedScopedNotices(t *testing.T) {
+	type want struct{ path, id, scope string }
+	cases := []struct {
+		name     string
+		module   string
+		files    map[string]string
+		licenses []string
+		evidence []want
+	}{
+		{
+			name:     "sqlite vec extension",
+			module:   "modernc.org/sqlite",
+			files:    map[string]string{"LICENSE": bsdText, "LICENSE-SQLITE_VEC": mitText},
+			licenses: []string{"BSD-3-Clause", "MIT"},
+			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE-SQLITE_VEC", "MIT", "SQLITE_VEC"}},
+		},
+		{
+			name:     "dotted name, identical bytes",
+			module:   "modernc.org/sqlite",
+			files:    map[string]string{"LICENSE": bsdText, "LICENSE.SQLITE_VEC": mitText},
+			licenses: []string{"BSD-3-Clause", "MIT"},
+			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE.SQLITE_VEC", "MIT", "SQLITE_VEC"}},
+		},
+		{
+			name:     "repeated BSD grants keep every path once",
+			module:   "modernc.org/memory",
+			files:    map[string]string{"LICENSE": bsdText, "LICENSE-GO": bsdText, "LICENSE-MMAP-GO": bsdText},
+			licenses: []string{"BSD-3-Clause"},
+			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE-GO", "BSD-3-Clause", "GO"}, {"LICENSE-MMAP-GO", "BSD-3-Clause", "MMAP-GO"}},
+		},
+		{
+			name:     "artwork, documentation and aggregate notices",
+			module:   "example.org/team/tool",
+			files:    map[string]string{"LICENSE": bsdText, "LICENSE-LOGO": mitText, "LICENSE.docs": mitText, "LICENSE-3RD-PARTY.md": mitText},
+			licenses: []string{"BSD-3-Clause"},
+			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE-3RD-PARTY.md", "MIT", ""}, {"LICENSE-LOGO", "MIT", ""}, {"LICENSE.docs", "MIT", ""}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				writeFile(t, dir, "vendor/"+tc.module+"/"+name, body)
+			}
+			cs := []sbom.Component{{Name: tc.module, Version: "v1.0.0", PURL: "pkg:golang/" + tc.module + "@v1.0.0"}}
+			if n := New().Resolve(context.Background(), dir, cs); n != 1 {
+				t.Fatalf("resolved %d, want 1: %+v", n, cs)
+			}
+			var ids []string
+			for _, l := range cs[0].Licenses {
+				ids = append(ids, l.SPDXID)
+			}
+			if strings.Join(ids, ",") != strings.Join(tc.licenses, ",") {
+				t.Errorf("licenses %v, want %v", ids, tc.licenses)
+			}
+			if len(cs[0].LicenseEvidence) != len(tc.evidence) {
+				t.Fatalf("evidence %+v, want %+v", cs[0].LicenseEvidence, tc.evidence)
+			}
+			for i, w := range tc.evidence {
+				got := cs[0].LicenseEvidence[i]
+				if got.Path != "vendor/"+tc.module+"/"+w.path || got.Value != w.id || got.Scope != w.scope || got.StartLine == 0 || got.EndLine < got.StartLine {
+					t.Errorf("evidence[%d] = %+v, want %+v", i, got, w)
+				}
+			}
+		})
+	}
+}
