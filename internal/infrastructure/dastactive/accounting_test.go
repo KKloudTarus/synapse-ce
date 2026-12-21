@@ -89,6 +89,17 @@ func TestRunAccountsPreparationSeparatelyFromChecks(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:   "a stop before inapplicable points keeps them not applicable",
+			plan:   ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveOpenRedirect}, MaxRequests: 1},
+			points: append([]Point{queryPoint(base, "/plain/7", "next", "/home")}, sixInapplicable[:3]...),
+			want: func(t *testing.T, o ports.DASTActiveOutcome) {
+				want := dastcheck.ActiveAccounting{PreparationRequests: 1, PointsNotReached: 1, PointsNotApplicable: 3}
+				if !o.Incomplete || o.Reason != ReasonRequestBudget || o.Requests != 1 || *o.Accounting != want {
+					t.Fatalf("incomplete=%v reason=%q requests=%d accounting=%+v, want %+v", o.Incomplete, o.Reason, o.Requests, *o.Accounting, want)
+				}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

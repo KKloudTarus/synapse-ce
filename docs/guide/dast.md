@@ -145,8 +145,8 @@ knows whether any selected check applies; `check_requests` are the checks' own e
 the repeated baseline of `sqli-boolean`. Every discovered insertion point lands in one class:
 `points_checked` received a check exchange, `points_not_applicable` had no selected check that
 applies to it, `points_already_confirmed` had only checks already confirmed on that request shape,
-and `points_not_reached` had a pending check that sent nothing because the phase stopped or a budget
-ran out. A point that cost only its baseline is never counted as checked.
+and `points_not_reached` had a pending check that sent nothing because the phase stopped, a budget
+ran out, or its baseline failed. A point that cost only its baseline is never counted as checked.
 
 `active.activity` retains both stored totals, `requests` and `insertion_points`. Its `status` is
 `recorded` only when all six accounting counters are present, non-null and nonnegative. The two

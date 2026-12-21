@@ -204,21 +204,15 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 			clear(p.baselines)
 			clear(p.repeats)
 		}
-		switch p.probePoint(point) {
-		case pointChecked:
-			accounting.PointsChecked++
-		case pointNotApplicable:
-			accounting.PointsNotApplicable++
-		case pointAlreadyConfirmed:
-			accounting.PointsAlreadyConfirmed++
-		default:
-			accounting.PointsNotReached++
-		}
+		countPoint(&accounting, p.probePoint(point))
 		tested++
+	}
+	// A point the phase never reached is still classified, so only a pending check is not reached.
+	for _, point := range discovery.Points[tested:] {
+		countPoint(&accounting, p.classify(point))
 	}
 	outcome.Skipped += len(discovery.Points) - tested
 	outcome.Requests = p.requests
-	accounting.PointsNotReached += len(discovery.Points) - tested
 	accounting.PreparationRequests, accounting.CheckRequests = p.prepRequests, p.checkRequests
 	outcome.Accounting = &accounting
 	outcome.Proofs = p.proofs
@@ -254,7 +248,32 @@ const (
 	pointAlreadyConfirmed
 )
 
+func countPoint(accounting *dastcheck.ActiveAccounting, class pointClass) {
+	switch class {
+	case pointChecked:
+		accounting.PointsChecked++
+	case pointNotApplicable:
+		accounting.PointsNotApplicable++
+	case pointAlreadyConfirmed:
+		accounting.PointsAlreadyConfirmed++
+	default:
+		accounting.PointsNotReached++
+	}
+}
+
 func (p *prober) probePoint(point Point) pointClass {
+	class := p.classify(point)
+	before := p.checkRequests
+	p.runChecks(point)
+	if class == pointNotReached && p.checkRequests > before {
+		class = pointChecked
+	}
+	return class
+}
+
+// classify says what point is before it sends anything: no selected check applies, every
+// applicable check is already confirmed on its request shape, or a check is still pending.
+func (p *prober) classify(point Point) pointClass {
 	applicable, pending := false, false
 	for _, check := range orderedChecks {
 		if !slices.Contains(p.plan.CheckIDs, check.id) || !check.applies(point) {
@@ -271,11 +290,6 @@ func (p *prober) probePoint(point Point) pointClass {
 		class = pointNotApplicable
 	case !pending:
 		class = pointAlreadyConfirmed
-	}
-	before := p.checkRequests
-	p.runChecks(point)
-	if class == pointNotReached && p.checkRequests > before {
-		class = pointChecked
 	}
 	return class
 }
