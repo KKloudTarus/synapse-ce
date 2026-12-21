@@ -26,6 +26,11 @@ func (Pnpm) Markers() []string { return []string{"pnpm-lock.yaml"} }
 type pnpmDep struct {
 	key      string
 	optional bool
+	// name is the name the dependency was declared under, and specifier the literal request the importer
+	// recorded for it (a v6 or v9 specifier field, or the v5 specifiers map). Snapshot rows record no
+	// request, so specifier stays empty there.
+	name      string
+	specifier string
 	// legacyPeer marks a key read from a v5 peer suffix (1.0.0_react@18.2.0 or
 	// /plugin/1.0.0_react@18.2.0). Only such a key needs its own peer snapshot in
 	// a lock without importers; a v6 or v9 peer group collapses as before.
@@ -131,16 +136,22 @@ func pnpmCoordinate(key string) string {
 
 func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 	var deps []pnpmDep
+	// A v5 lock keeps each importer request in a specifiers map beside the dependency groups.
+	specifiers := pnpmField(node, "specifiers")
 	for name, row := range pnpmFields(pnpmField(node, field)) {
 		aliased := false
+		specifier := ""
 		if row.Kind == yaml.MappingNode {
 			// A v6 or v9 importer row keeps its specifier. An npm: specifier marks the
 			// version as the aliased package ID (1.0.0_tool@2.0.0), never as a legacy
 			// v5 peer suffix, even without a leading slash.
 			if spec := pnpmField(row, "specifier"); spec != nil && spec.Kind == yaml.ScalarNode {
 				aliased = strings.HasPrefix(spec.Value, "npm:")
+				specifier = spec.Value
 			}
 			row = pnpmField(row, "version")
+		} else if spec := pnpmField(specifiers, name); spec != nil && spec.Kind == yaml.ScalarNode {
+			specifier = spec.Value
 		}
 		if row == nil || row.Kind != yaml.ScalarNode {
 			continue
@@ -150,7 +161,7 @@ func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 			value = "npm:" + value
 		}
 		if key, legacyPeer := pnpmResolveDepKey(name, value); key != "" {
-			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies", legacyPeer: legacyPeer})
+			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies", legacyPeer: legacyPeer, name: name, specifier: specifier})
 		}
 	}
 	return deps
@@ -281,6 +292,7 @@ func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]s
 		return nil
 	}
 	targets := map[string]npmEdgeMeta{}
+	declared := map[string][]sbom.DependencyDeclaration{}
 	for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
 		scope := base
 		if field == "devDependencies" && base == sbom.ScopeProduction {
@@ -292,9 +304,80 @@ func pnpmProjectEdges(ref string, project *yaml.Node, purls, scopes map[string]s
 				continue
 			}
 			targets[target] = pnpmMergeEdge(targets, target, npmEdgeMeta{scope: scope, optional: dep.optional})
+			declared[target] = append(declared[target], sbom.DependencyDeclaration{
+				Name: dep.name, Group: field, Target: target, Request: pnpmExportableRequest(dep.specifier),
+			})
 		}
 	}
-	return pnpmGroupEdges(nil, ref, targets, true)
+	edges := pnpmGroupEdges(nil, ref, targets, true)
+	for i := range edges {
+		pnpmAttachDeclarations(&edges[i], declared)
+	}
+	return edges
+}
+
+// pnpmAttachDeclarations copies the declarations behind each target of one project row onto it, sorted by
+// target, group and name. A target gets a RequestedRanges entry only when every declaration of it carries
+// the same request; a missing or differing request leaves the range unknown, and Declarations still
+// keeps each request with its own name and group.
+func pnpmAttachDeclarations(edge *sbom.Dependency, declared map[string][]sbom.DependencyDeclaration) {
+	for _, target := range edge.DependsOn {
+		decls := declared[target]
+		if len(decls) == 0 {
+			continue
+		}
+		request := decls[0].Request
+		for _, d := range decls[1:] {
+			if d.Request != request {
+				request = ""
+				break
+			}
+		}
+		if request != "" {
+			if edge.RequestedRanges == nil {
+				edge.RequestedRanges = map[string]string{}
+			}
+			edge.RequestedRanges[target] = request
+		}
+		edge.Declarations = append(edge.Declarations, decls...)
+	}
+	slices.SortFunc(edge.Declarations, func(a, b sbom.DependencyDeclaration) int {
+		if c := strings.Compare(a.Target, b.Target); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Group, b.Group); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+}
+
+// pnpmExportableRequest returns an importer specifier when it is a version request: a range, an exact
+// version, a dist-tag, or a registry alias (npm:name or npm:name@range). Anything else returns "": a
+// local path (link:, file:, workspace:, ./dir), a git or tarball URL, which can embed credentials, and a
+// hosted shorthand (user/repo). The target still resolves; only the literal is withheld.
+func pnpmExportableRequest(spec string) string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || len(spec) > 256 || strings.ContainsAny(spec, "\\\n\r\t") {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(spec, "npm:"); ok {
+		name, version := rest, ""
+		if n := lockedNPMName(rest); n != "" {
+			name, version = n, rest[len(n)+1:]
+			if version == "" {
+				return ""
+			}
+		}
+		if !validNPMName(name) || strings.ContainsAny(version, ":/@") || strings.HasPrefix(version, ".") {
+			return ""
+		}
+		return spec
+	}
+	if strings.ContainsAny(spec, ":/@") || strings.HasPrefix(spec, ".") {
+		return ""
+	}
+	return spec
 }
 
 // pnpmMergeEdge keeps the stronger declaration of one relationship. Required wins over optional within
