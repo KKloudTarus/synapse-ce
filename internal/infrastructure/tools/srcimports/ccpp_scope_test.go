@@ -159,8 +159,8 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 		},
 		{
 			name: "conditional operator before a qualified call is not a member definition",
-			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(bool c){ auto l = c ? ns::pick() : [&](int a){ T t; t.a(); }; }",
-			want: []string{"y::Two::a"}, forbid: []string{"x::One::a"},
+			body: "namespace ns { using T = x::One; }\nusing T = y::Two;\nvoid f(bool c){ auto l = c ? ns::pick() : [&](int a){ T t; t.a(); }; auto m = ns::ok(1) ? [&]{ T u; u.b(); } : nullptr; }",
+			want: []string{"y::Two::a", "y::Two::b"}, forbid: []string{"x::One::a", "x::One::b"},
 		},
 		{
 			name:   "nested qualifier does not borrow an unrelated top-level class of the inner name",
