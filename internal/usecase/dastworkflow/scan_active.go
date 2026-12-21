@@ -28,7 +28,7 @@ const (
 	// can allow passive DAST and still forbid active payloads.
 	ActionActiveScan        = "dast_active.scan"
 	evidenceKindActiveProof = "dast_active_proof"
-	evidenceKindActiveSet   = "dast_active_proofs"
+	evidenceKindActiveSet   = EvidenceKindActiveSet
 )
 
 // ErrActiveUnavailable is returned when this process was composed without the active suite.
@@ -42,14 +42,18 @@ type activeScanSession interface {
 // ActiveScanResult reports the active phase. Confirmed proofs cleared independent
 // re-verification from sealed evidence; unconfirmed ones stay proposed judgments.
 type ActiveScanResult struct {
-	Requests        int                     `json:"requests"`
-	InsertionPoints int                     `json:"insertion_points"`
-	Skipped         int                     `json:"skipped"`
-	Incomplete      bool                    `json:"incomplete"`
-	Reason          string                  `json:"reason,omitempty"`
-	Proofs          []ports.DASTActiveProof `json:"proofs"`
-	Findings        []ActiveFinding         `json:"findings"`
-	Rejected        int                     `json:"rejected"`
+	Requests        int    `json:"requests"`
+	InsertionPoints int    `json:"insertion_points"`
+	Skipped         int    `json:"skipped"`
+	Incomplete      bool   `json:"incomplete"`
+	Reason          string `json:"reason,omitempty"`
+	// Accounting is the helper's split of Requests, kept as reported. Activity is its reconciled
+	// projection: a helper that reported no accounting, or one that does not add up, is unknown.
+	Accounting *dastcheck.ActiveAccounting `json:"accounting,omitempty"`
+	Activity   dastcheck.ActiveActivity    `json:"activity"`
+	Proofs     []ports.DASTActiveProof     `json:"proofs"`
+	Findings   []ActiveFinding             `json:"findings"`
+	Rejected   int                         `json:"rejected"`
 }
 
 // ActiveFinding links one sealed proof to its judgment.
@@ -164,7 +168,12 @@ func canonicalActive(plan ports.DASTActivePlan, crawlWallClock time.Duration, ce
 // independent re-evaluation passes. A proof that fails stays a proposed, unconfirmed judgment.
 func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, target, decidedBy string, outcome ports.DASTActiveOutcome) (ActiveScanResult, error) {
 	result := ActiveScanResult{Requests: outcome.Requests, InsertionPoints: outcome.InsertionPoints, Skipped: outcome.Skipped,
-		Incomplete: outcome.Incomplete, Reason: outcome.Reason, Proofs: []ports.DASTActiveProof{}, Findings: []ActiveFinding{}}
+		Incomplete: outcome.Incomplete, Reason: outcome.Reason, Proofs: []ports.DASTActiveProof{}, Findings: []ActiveFinding{},
+		Activity: dastcheck.ClassifyActiveActivity(outcome.Requests, outcome.InsertionPoints, outcome.Accounting)}
+	if outcome.Accounting != nil {
+		accounting := *outcome.Accounting
+		result.Accounting = &accounting
+	}
 	proofs := outcome.Proofs
 	if len(proofs) > ports.MaxDASTActiveFindings {
 		result.Rejected += len(proofs) - ports.MaxDASTActiveFindings

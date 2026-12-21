@@ -58,8 +58,15 @@ func (f *fleetRouter) ingestDetections(w http.ResponseWriter, r *http.Request) {
 		writeError(w, f.log, err)
 		return
 	}
+	confirmed := make([]shared.ID, 0, len(res.SealedRecords)+len(res.Skipped))
+	confirmed = append(confirmed, res.SealedRecords...)
+	confirmed = append(confirmed, res.Skipped...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"engagement_id":         res.EngagementID.String(),
+		"manifest_sha256":       res.ManifestSHA256,
+		"confirmed_ids":         confirmed,
+		"pending_ids":           res.PendingIDs,
+		"unresolved_ids":        res.UnresolvedIDs,
 		"sealed":                len(res.SealedRecords),
 		"skipped":               len(res.Skipped),
 		"missing":               res.Gap.Missing,

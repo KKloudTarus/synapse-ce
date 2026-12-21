@@ -70,6 +70,16 @@ export interface DastRun {
   errorCode: string
   startedAt: string
   finishedAt: string
+  // What the run's custody evidence supports when the record does not say how the run ended. Present
+  // on the status route only; null on the submit reply.
+  outcome: DastRunOutcome | null
+}
+
+export interface DastRunOutcome {
+  state: 'pending' | 'committed' | 'failed' | 'unresolved'
+  reason: string
+  receiptId: string
+  resultEvidenceId: string
 }
 
 export interface RuntimeVerifyInput {
@@ -131,6 +141,14 @@ function mapRun(raw: any): DastRun {
     errorCode: raw?.error_code ?? '',
     startedAt: raw?.started_at ?? '',
     finishedAt: raw?.finished_at ?? '',
+    outcome: raw?.outcome
+      ? {
+          state: raw.outcome.state ?? 'unresolved',
+          reason: raw.outcome.reason ?? '',
+          receiptId: raw.outcome.receipt_id ?? '',
+          resultEvidenceId: raw.outcome.result_evidence_id ?? '',
+        }
+      : null,
   }
 }
 

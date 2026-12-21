@@ -127,7 +127,9 @@ describe('template library', () => {
     const any = screen.getByRole('region', { name: 'Any event (*)' })
     expect(within(any).getByText('Archived')).toBeInTheDocument()
     expect(within(any).getByText('Any language (*)')).toBeInTheDocument()
-    expect(within(any).getByText(/Latest v4 · renders v3/)).toBeInTheDocument()
+    expect(within(any).getByText(/Latest v4 · Last active v3/)).toBeInTheDocument()
+    expect(within(any).queryByText(/renders v3/)).not.toBeInTheDocument()
+    expect(within(incident).getByText('Latest v2 · renders v2')).toBeInTheDocument()
     // `*` is listed before concrete event types.
     const regions = screen.getAllByRole('region').map((region) => region.getAttribute('aria-label'))
     expect(regions.indexOf('Any event (*)')).toBeLessThan(regions.indexOf('Incident created'))
@@ -135,10 +137,54 @@ describe('template library', () => {
     expect(screen.getByRole('link', { name: 'New template' })).toHaveAttribute('href', '/settings/templates/new')
   })
 
-  it('explains that built-ins arrive later and that there are no custom templates yet', async () => {
+  it('distinguishes an empty catalogue from filters that have no matches', async () => {
     renderAt('/settings/templates')
-    expect(await screen.findByText('Built-in defaults are not available in this build yet')).toBeInTheDocument()
+    expect(await screen.findByText('No built-in defaults available')).toBeInTheDocument()
     expect(await screen.findByText('No custom templates yet')).toBeInTheDocument()
+  })
+
+  it('searches the entire catalogue and custom names, shares key filters and clears them together', async () => {
+    const defaults: BuiltinNotificationTemplate[] = Array.from({ length: 263 }, (_, i) => ({
+      event_type: `event.${i}`, family: 'chat', locale: 'en', fields: { body: 'Body' },
+    }))
+    defaults.push({ event_type: 'incident.created', family: 'email', locale: 'vi', fields: { subject: 'Sự cố mới', body: '📨' } })
+    vi.mocked(api.listBuiltinNotificationTemplates).mockResolvedValue(defaults)
+    vi.mocked(api.listNotificationTemplates).mockResolvedValue([head({ family: 'email', locale: 'vi', name: 'Cảnh báo' })])
+    renderAt('/settings/templates')
+    const table = await screen.findByRole('table')
+    expect(table).toHaveAttribute('aria-rowcount', '265')
+    const search = screen.getByRole('searchbox', { name: 'Search templates' })
+    fireEvent.change(search, { target: { value: 'CẢNH BÁO' } })
+    expect(screen.getByRole('link', { name: 'Cảnh báo' })).toBeInTheDocument()
+    expect(screen.getByText('No built-in defaults match these filters')).toBeInTheDocument()
+    fireEvent.change(search, { target: { value: 'INCIDENT CREATED' } })
+    expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', '2')
+    fireEvent.change(search, { target: { value: 'incident.created' } })
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by channel family' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Email' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by language' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Vietnamese' }))
+    expect(api.listNotificationTemplates).toHaveBeenLastCalledWith(expect.objectContaining({ family: 'email', locale: 'vi' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Draft' }))
+    expect(screen.getByRole('button', { name: 'Clone Incident created · Email · Vietnamese' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(search).toHaveValue('')
+    expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', '265')
+    expect(screen.getByRole('combobox', { name: 'Filter by status' })).toHaveTextContent('All statuses')
+    expect(await screen.findByRole('link', { name: 'Cảnh báo' })).toBeInTheDocument()
+  })
+
+  it('keeps an archived template distinct from an active replacement with the same key', async () => {
+    vi.mocked(api.listNotificationTemplates).mockResolvedValue([
+      head({ name: 'Previous', status: 'archived', active_version: 1 }),
+      head({ id: 'replacement', name: 'Replacement' }),
+    ])
+    renderAt('/settings/templates')
+    const previous = (await screen.findByRole('link', { name: 'Previous' })).closest('li')!
+    expect(previous).toHaveTextContent('Last active v1')
+    expect(previous).not.toHaveTextContent('renders')
+    expect(screen.getByRole('link', { name: 'Replacement' }).closest('li')).toHaveTextContent('renders v2')
   })
 
   it('passes the status filter to the API', async () => {
@@ -176,12 +222,22 @@ describe('template library', () => {
 
   it('clones a built-in into a pre-filled draft', async () => {
     vi.mocked(api.listBuiltinNotificationTemplates).mockResolvedValue([
+      { event_type: 'incident.created', family: 'email', locale: 'en', fields: { subject: 'New incident', body: 'Open console' } },
       { event_type: 'incident.created', family: 'email', locale: 'vi', fields: { subject: 'Sự cố mới', body: 'Mở bảng điều khiển' } },
     ])
     vi.mocked(api.createNotificationTemplate).mockResolvedValue({ ...DETAIL, id: 'tpl-new', family: 'email', locale: 'vi', status: 'draft' })
     renderAt('/settings/templates')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Clone Incident created · Email · Vietnamese' }))
+    const first = await screen.findByRole('button', { name: 'Clone Incident created · Email · English' })
+    const last = screen.getByRole('button', { name: 'Clone Incident created · Email · Vietnamese' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'Home' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(last).toHaveFocus()
+    fireEvent.click(last)
 
     expect(await screen.findByRole('heading', { name: 'New template' })).toBeInTheDocument()
     expect(screen.getByText('Cloned from the built-in default. Save to create your draft.')).toBeInTheDocument()
@@ -204,6 +260,10 @@ describe('template library', () => {
   })
 
   it('renders the built-in catalogue through a windowed table (#1704)', async () => {
+    // Give the virtualizer a viewport in jsdom, which has no layout engine.
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(480)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 480))
     // One default per event type, channel family and language: 33 x 4 x 2 = 264 rows today.
     const builtins: BuiltinNotificationTemplate[] = Array.from({ length: 33 }, (_, event) =>
       (['chat', 'email', 'pager', 'webhook'] as const).flatMap((family) =>
@@ -219,6 +279,16 @@ describe('template library', () => {
     expect(rendered).toBeGreaterThan(0)
     expect(rendered).toBeLessThan(builtins.length)
     expect(within(table).getAllByRole('button', { name: /^Clone / })).toHaveLength(rendered)
+
+    // Jump to an unmounted row. Assigning scrollTop in jsdom emits no scroll event.
+    const first = within(table).getByRole('button', { name: 'Clone event_0.happened · Chat · English' })
+    const last = { name: 'Clone event_32.happened · Webhook · Vietnamese' }
+    expect(within(table).queryByRole('button', last)).not.toBeInTheDocument()
+    first.focus()
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(table.scrollTop).toBeGreaterThan(0)
+    fireEvent.scroll(table)
+    expect(await within(table).findByRole('button', last)).toHaveFocus()
   })
 
   it('shows the permission state and no controls to a user without manage_integrations', async () => {
@@ -238,6 +308,14 @@ describe('template library', () => {
 })
 
 describe('template editor', () => {
+  it('keeps the key explanation outside the list of terms and definitions', async () => {
+    renderAt('/settings/templates/tpl-1')
+    const explanation = await screen.findByText('The event, family and language are fixed after creation.')
+    expect(explanation.closest('dl')).toBeNull()
+    expect(screen.getAllByRole('term')).toHaveLength(3)
+    expect(screen.getAllByRole('definition')).toHaveLength(3)
+  })
+
   it('creates a draft with the key and the family fields', async () => {
     vi.mocked(api.createNotificationTemplate).mockResolvedValue({ ...DETAIL, id: 'tpl-new', status: 'draft' })
     renderAt('/settings/templates/new')
@@ -268,6 +346,7 @@ describe('template editor', () => {
     renderAt('/settings/templates/new')
     fireEvent.click(await screen.findByRole('button', { name: 'Create draft' }))
     expect(await screen.findByText('Enter a name.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Name')).toHaveFocus()
     expect(screen.getByText('Write at least one field.')).toBeInTheDocument()
     expect(api.createNotificationTemplate).not.toHaveBeenCalled()
   })
@@ -304,7 +383,8 @@ describe('template editor', () => {
     fireEvent.change(body, { target: { value: 'Opened\n{{.nope}}' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save new version' }))
 
-    const message = await screen.findByText(/^Line 2 · unknown_variable: template field "body"/)
+    const message = await screen.findByText(/Line 2.*variable is unavailable for this event/)
+    expect(body).toHaveFocus()
     expect(body).toHaveAttribute('aria-invalid', 'true')
     expect(body.getAttribute('aria-describedby')).toContain(message.id)
     expect(getField('Title')).not.toHaveAttribute('aria-invalid')
@@ -312,6 +392,41 @@ describe('template editor', () => {
     // Editing the field clears its error.
     fireEvent.change(body, { target: { value: 'Opened' } })
     expect(screen.queryByText(/^Line 2/)).not.toBeInTheDocument()
+  })
+
+  it('explains wildcard validation, keeps the cloned language and accepts a corrected draft', async () => {
+    const clone = { event_type: '*', family: 'email', locale: 'vi', fields: { subject: '{{.example_not_valid}}', body: 'Kiểm tra 📩' } }
+    vi.mocked(api.createNotificationTemplate)
+      .mockRejectedValueOnce(new ApiError(400, 'invalid', {
+        error: 'unknown_variable at line 1', field: 'subject', event_type: 'approval.decided', code: 'unknown_variable', line: 1,
+      }))
+      .mockResolvedValueOnce({ ...DETAIL, status: 'draft', active_version: 0, family: 'email', locale: 'vi' })
+    renderAt('/settings/templates/new', { clone })
+    const submit = await screen.findByRole('button', { name: 'Create draft' })
+    fireEvent.click(submit)
+    expect(await screen.findByText(/Line 1.*variable is unavailable for some events/)).toBeInTheDocument()
+    const subject = getField('Subject')
+    expect(subject).toHaveFocus()
+    expect(subject).toHaveValue(clone.fields.subject)
+    expect(getField('Body')).toHaveValue('Kiểm tra 📩')
+    expect(screen.getByRole('combobox', { name: 'Language' })).toHaveTextContent('Vietnamese')
+    fireEvent.click(screen.getByText('Validation details'))
+    expect(screen.getByText(/Checked against approval.decided/)).toHaveTextContent('unknown_variable')
+    fireEvent.change(subject, { target: { value: 'Đã sửa' } })
+    expect(screen.queryByText('Validation details')).not.toBeInTheDocument()
+    fireEvent.click(submit)
+    expect(await screen.findByText(/Draft created as version 1/)).toBeInTheDocument()
+    expect(api.createNotificationTemplate).toHaveBeenLastCalledWith(expect.objectContaining({ event_type: '*', family: 'email', locale: 'vi' }))
+  })
+
+  it('explains the UTF-8 size limit on the first oversized field', async () => {
+    renderAt('/settings/templates/tpl-1')
+    const body = await findField('Body')
+    fireEvent.change(body, { target: { value: '🚨'.repeat(4097) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save new version' }))
+    expect(body).toHaveFocus()
+    expect(screen.getByText(/16 KiB.*UTF-8/)).toBeInTheDocument()
+    expect(api.updateNotificationTemplate).not.toHaveBeenCalled()
   })
 
   it('reloads on a stale revision, keeps the text and tells the user', async () => {
@@ -350,11 +465,23 @@ describe('template editor', () => {
   })
 
   it('archives with the revision it read', async () => {
-    vi.mocked(api.archiveNotificationTemplate).mockResolvedValue({ ...DETAIL, status: 'archived', revision: 4 })
+    vi.mocked(api.archiveNotificationTemplate).mockResolvedValue({ ...DETAIL, status: 'archived', active_version: 1, revision: 4 })
     renderAt('/settings/templates/tpl-1')
     fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
     await waitFor(() => expect(api.archiveNotificationTemplate).toHaveBeenCalledWith('tpl-1', { revision: 3 }))
     expect(await screen.findByText(/^Archived\./)).toBeInTheDocument()
+    expect(screen.getByText('Latest v2 · Last active v1')).toBeInTheDocument()
+    expect(screen.getByText(/another active template/)).toBeInTheDocument()
+    expect(screen.queryByText('Renders')).not.toBeInTheDocument()
+    expect(screen.getByText('Last active')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Activate v2' })).toBeEnabled()
+  })
+
+  it('does not restore the draft message when reopening an archived template', async () => {
+    vi.mocked(api.getNotificationTemplate).mockResolvedValue({ ...DETAIL, status: 'archived', active_version: 1 })
+    renderAt('/settings/templates/tpl-1', { notice: 'Draft created as version 1. Activate it to make it render.' })
+    expect(await screen.findByText('Latest v2 · Last active v1')).toBeInTheDocument()
+    expect(screen.queryByText(/Draft created as version 1/)).not.toBeInTheDocument()
   })
 
   it('inserts a variable at the cursor of the focused field', async () => {
@@ -367,7 +494,61 @@ describe('template editor', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Insert title' }))
     expect(title).toHaveValue('{{.title}}Incident')
-    expect(screen.getByRole('button', { name: 'Insert affected_assets' })).toHaveTextContent('≤ 50')
+    expect(screen.getByRole('button', { name: 'Insert count of affected_assets' })).toHaveTextContent('≤ 50')
+  })
+
+  it('identifies the insertion point and searches variables without changing the draft', async () => {
+    renderAt('/settings/templates/tpl-1')
+    const body = await findField('Body')
+    act(() => {
+      body.focus()
+      const input = body as HTMLTextAreaElement
+      input.setSelectionRange(input.value.length, input.value.length)
+    })
+    expect(screen.getByText('Insert into Body')).toBeInTheDocument()
+    const search = screen.getByRole('searchbox', { name: 'Search variables' })
+    fireEvent.change(search, { target: { value: 'assets' } })
+    expect(screen.queryByRole('button', { name: 'Insert title' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Insert count of affected_assets' })).toBeInTheDocument()
+    fireEvent.change(search, { target: { value: 'unlisted' } })
+    expect(screen.getByText('No matching variables')).toBeInTheDocument()
+    expect(body).toHaveValue('Opened')
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Insert count of affected_assets' }))
+    expect(body).toHaveValue('Opened{{count .affected_assets}}')
+  })
+
+  it('recovers a failed history refresh without replacing edited text', async () => {
+    const latest = version(3, { title: 'Incident', body: 'New' })
+    vi.mocked(api.listNotificationTemplateVersions)
+      .mockResolvedValueOnce([V2, V1])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([latest, V2, V1])
+    vi.mocked(api.updateNotificationTemplate).mockResolvedValue({ ...DETAIL, latest_version: 3, latest })
+    renderAt('/settings/templates/tpl-1')
+    const body = await findField('Body')
+    fireEvent.change(body, { target: { value: 'New' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save new version' }))
+    const retry = await screen.findByRole('button', { name: 'Retry history' })
+    fireEvent.change(body, { target: { value: 'Unsaved text' } })
+    fireEvent.click(retry)
+    expect(await screen.findByRole('button', { name: 'Changes in v3' })).toBeInTheDocument()
+    expect(body).toHaveValue('Unsaved text')
+    expect(api.updateNotificationTemplate).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps unsaved text when a stale revision cannot be reloaded until a retry', async () => {
+    vi.mocked(api.getNotificationTemplate).mockResolvedValueOnce(DETAIL).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...DETAIL, revision: 5 })
+    vi.mocked(api.updateNotificationTemplate).mockRejectedValueOnce(new ApiError(409, 'stale'))
+    renderAt('/settings/templates/tpl-1')
+    const body = await findField('Body')
+    fireEvent.change(body, { target: { value: 'My draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save new version' }))
+    const reload = await screen.findByRole('button', { name: 'Reload template' })
+    expect(screen.queryByText(STALE_MESSAGE)).not.toBeInTheDocument()
+    fireEvent.click(reload)
+    expect(await screen.findByText(STALE_MESSAGE)).toBeInTheDocument()
+    expect(body).toHaveValue('My draft')
   })
 
   it('explains an event without variables', async () => {
@@ -379,7 +560,7 @@ describe('template editor', () => {
   it('offers a * template only the variables every event declares', async () => {
     renderAt('/settings/templates/new')
     // The default key is `*`; the second catalog event declares none, so nothing is shared.
-    expect(await screen.findByText('This event does not expose template variables yet')).toBeInTheDocument()
+    expect(await screen.findByText('No variables are shared by all events')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('combobox', { name: 'Event' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Incident created' }))
     expect(await screen.findByRole('button', { name: 'Insert title' })).toBeInTheDocument()
@@ -410,6 +591,11 @@ describe('template version history (#1375)', () => {
     renderAt('/settings/templates/tpl-1')
 
     const title = await screen.findByRole('table', { name: 'Title: changes from v1 to v3' })
+    const region = screen.getByRole('region', { name: 'Title: changes from v1 to v3' })
+    expect(region).toContainElement(title)
+    expect(region).toHaveAttribute('tabindex', '0')
+    region.focus()
+    expect(region).toHaveFocus()
     expect(within(title).getByText('Old title')).toBeInTheDocument()
     expect(within(title).getByText('Incident')).toBeInTheDocument()
     expect(within(title).getByText('Removed:')).toBeInTheDocument()
