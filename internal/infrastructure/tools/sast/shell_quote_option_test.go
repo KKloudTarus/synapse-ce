@@ -28,6 +28,9 @@ func TestQuotedOptionInjection(t *testing.T) {
 		{"f-string that starts with a placeholder", `os.system("cat " + shlex.quote(f"{name}.txt"))`, true},
 		{"f-string that starts with a dash", `os.system("cat " + shlex.quote(f"-{name}"))`, true},
 		{"constant suffix only", `os.system("cat " + shlex.quote(name + ".txt"))`, true},
+		{"conditional with an unprefixed branch", `os.system("cat " + shlex.quote("./" + a if c else b))`, true},
+		{"conditional f-string with an unprefixed branch", `os.system("cat " + shlex.quote(f"./{a}" if c else b))`, true},
+		{"or with an unprefixed alternative", `os.system("cat " + shlex.quote("./" + a or b))`, true},
 		{"value curl can read as an output option", `os.system("curl " + shlex.quote(u))`, true},
 
 		// Compliant: option parsing is over, the value cannot start with a dash, or it is an option's value.
@@ -38,6 +41,7 @@ func TestQuotedOptionInjection(t *testing.T) {
 		{"fixed prefix in a quoted f-string", `os.system("cat " + shlex.quote(f"./{name}"))`, false},
 		{"fixed prefix on a shlex.join element", `os.system(shlex.join(["cat", "./" + name]))`, false},
 		{"fixed URL prefix inside the quoting call", `os.system("git clone " + shlex.quote("https://github.com/" + repo))`, false},
+		{"fixed prefix with if inside a literal", `os.system("cat " + shlex.quote("./if or else/" + name))`, false},
 		{"value of the option before it", `os.system("tar -f " + shlex.quote(p))`, false},
 		{"value attached to an option", `os.system("git clone --origin=" + shlex.quote(name))`, false},
 		{"shlex.join with double dash", `os.system(shlex.join(["git", "clone", "--", url]))`, false},

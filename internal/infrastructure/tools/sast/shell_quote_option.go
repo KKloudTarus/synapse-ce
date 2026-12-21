@@ -18,6 +18,10 @@ var literalOnlyRe = regexp.MustCompile(`^\s*("[^"\n]*"|'[^'\n]*')\s*$`)
 // character may not be a dash, whitespace or a backslash.
 var fixedPrefixRe = regexp.MustCompile(`^(?:"[^-"\\\s][^"\n]*"|'[^-'\\\s][^'\n]*')\s*\+|^[fF](?:"[^-{"\\\s]|'[^-{'\\\s])`)
 
+// alternativeValueRe is a conditional or boolean expression outside string literals: `x if c else y`,
+// `x or y` and `x and y` can evaluate to an operand that is not behind the fixed prefix.
+var alternativeValueRe = regexp.MustCompile(`\b(?:if|or|and)\b`)
+
 // literalSpace stands in for whitespace inside one quoted word, so a constant element such as
 // shlex.quote("a b") stays one word when the command text is split.
 const literalSpace = "\x01"
@@ -201,7 +205,7 @@ func taintWord(expr string) (string, bool) {
 		}
 		return strings.Join(strings.Fields(body), literalSpace), true
 	}
-	if fixedPrefixRe.MatchString(expr) {
+	if fixedPrefixRe.MatchString(expr) && !alternativeValueRe.MatchString(stringLiteralRe.ReplaceAllString(expr, `""`)) {
 		return "_" + quotedOperand, true // still a quoted value, but it cannot start with a dash
 	}
 	return quotedOperand, true
