@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { ProjectGateResult } from '../../lib/types'
-import { GateEvidence, isPercentMetric, metricValue } from './qualityPresentation'
+import { conditionValues, GateEvidence, isPercentMetric, metricValue } from './qualityPresentation'
 
 const percentMetrics = [
   'coverage',
@@ -75,7 +75,23 @@ describe('GateEvidence', () => {
     render(<GateEvidence gate={gate} info={{ key: 'default', name: 'Default gate', source: 'default' }} />)
 
     expect(screen.getByText('79.96%')).toBeInTheDocument()
-    expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
+    expect(screen.getByText('(>= 80.00%)')).toBeInTheDocument()
+  })
+
+  it.each([
+    [79.96, 79.95, '79.96%', '79.95%'],
+    [3.04, 3.05, '3.04%', '3.05%'],
+    [80, 80.04, '80.00%', '80.04%'],
+    [3.1, 3.05, '3.10%', '3.05%'],
+    [12.5, 3, '12.5%', '3.0%'],
+    [80, 80, '80.0%', '80.0%'],
+  ])('shows actual %s and threshold %s as %s and %s', (actual, threshold, wantActual, wantThreshold) => {
+    expect(conditionValues('new_coverage', actual, threshold)).toEqual({ actual: wantActual, threshold: wantThreshold })
+  })
+
+  it('keeps plain and unmeasured condition values unchanged', () => {
+    expect(conditionValues('new_issues', 4, 0)).toEqual({ actual: '4', threshold: '0' })
+    expect(conditionValues('new_duplication', undefined, 3)).toEqual({ actual: 'no data', threshold: '3.0%' })
   })
 
   it('keeps no data for an unmeasured percentage condition', () => {
