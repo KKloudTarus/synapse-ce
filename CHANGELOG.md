@@ -17,6 +17,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Missing and invalid replies are counted on their own and never earn uncertainty credit, and
   `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
   promotion checks are unchanged, and a report without the block still validates.
+- **`synapse-fptriage-eval --replay` reconciles a frozen triage panel offline.** The class and citation
+  scores of the recorded triage rounds could only be checked with a live model. A replay panel now holds
+  raw recorded replies per round and case, a rubric version, a scope statement and a frozen outcome. The
+  command runs them through the production parser and evaluator without a provider, reports each case's
+  label class, decision and citation outcome with per-class and citation totals and the always-`sound`
+  baseline, checks that its class counts equal the evaluation's `decisions` block, and exits `1` on any
+  difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
+  report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
+  performance. See `docs/guide/ai-triage-evaluation.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
@@ -216,6 +225,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
+
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
   `runAsNonRoot: false` that a container did not override ran every container as root without a
@@ -233,6 +248,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
   `79.96%` rather than `80.0%`.
 
+- **Shell-quoted Python commands are no longer reported as command injection.** The
+  `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
+  as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
+  `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
+  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
+  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
