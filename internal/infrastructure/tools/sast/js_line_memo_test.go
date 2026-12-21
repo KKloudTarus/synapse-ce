@@ -2,6 +2,7 @@ package sast
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -122,5 +123,64 @@ func TestJSLineMemoStopsGrowingAtItsBound(t *testing.T) {
 	}
 	if other := m.begin("const v0 = 0;", "const v0 = 1;"); other.replay {
 		t.Fatal("a line with different lexed code replayed another line's result")
+	}
+}
+
+// The memo lives for one file. Gates such as "this file handles requests", "this file runs in a browser"
+// and "this file is a translation catalogue" differ between files, so the same line must still reach a
+// different rule set in each file. Every file repeats the same lines, and the report must match the scan
+// without the memo, with the gated rules firing in one file and not in the other.
+func TestJSLineMemoStaysWithinOneFile(t *testing.T) {
+	dir := t.TempDir()
+	sink := "res.send(req.query.name);\nfs.readFileSync(req.query.file);\nfetch(req.query.url);\nconst h = crypto.createHash('md5');\n"
+	files := map[string]string{
+		"server.js":  "const express = require('express');\napp.get('/x', (req, res) => {\n" + strings.Repeat(sink, 6) + "});\n",
+		"browser.js": "document.title = 'x';\n" + strings.Repeat(sink, 6),
+		"plain.js":   strings.Repeat(sink, 6),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withMemo, withoutMemo := New(), New()
+	withoutMemo.noJSLineMemo = true
+	got, err := withMemo.AnalyzeSourceReport(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := withoutMemo.AnalyzeSourceReport(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report differs with the line memo:\n got=%+v\nwant=%+v", got, want)
+	}
+	rulesByFile := map[string]map[string]bool{}
+	for _, f := range got.Findings {
+		if rulesByFile[f.File] == nil {
+			rulesByFile[f.File] = map[string]bool{}
+		}
+		rulesByFile[f.File][f.RuleID] = true
+	}
+	if reflect.DeepEqual(rulesByFile["server.js"], rulesByFile["plain.js"]) && reflect.DeepEqual(rulesByFile["server.js"], rulesByFile["browser.js"]) {
+		t.Fatalf("the fixture fires the same rules in every file, so it cannot show the memo respects file gates: %v", rulesByFile)
+	}
+}
+
+// A cancelled scan returns the context error with and without the memo.
+func TestJSLineMemoKeepsCancellation(t *testing.T) {
+	root := repetitiveJSTree(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	withMemo, withoutMemo := New(), New()
+	withoutMemo.noJSLineMemo = true
+	got, gotErr := withMemo.AnalyzeSourceReport(ctx, root)
+	want, wantErr := withoutMemo.AnalyzeSourceReport(ctx, root)
+	if gotErr == nil || !errors.Is(gotErr, context.Canceled) {
+		t.Fatalf("cancelled scan with the memo returned %v, want context.Canceled", gotErr)
+	}
+	if (wantErr == nil) != (gotErr == nil) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cancelled scan differs with the memo: got=(%+v, %v) want=(%+v, %v)", got, gotErr, want, wantErr)
 	}
 }
