@@ -117,7 +117,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose
   document shape was checked. Ordinary public documents such as `security.txt` and OpenID discovery
   documents were then reported as established exposure. A claim is now confirmed only when its stored
-  proof records structural evidence (`source_map_document`). Keyword matches stay proposed as
+  proof records structural evidence (`source_map_document`). The source-map shape also requires the
+  body to be a JSON object, so an HTML fallback page whose inline data carries source-map keys is no
+  longer reported. Keyword matches stay proposed as
   `unverified`, and artifact proofs stored before the structural check read as `unknown`. Every proof is
   still sealed with its judgment. The scan response lists the eligibility of each proof under `claims`,
   without response content, and the console client maps it onto each proof. Findings confirmed before

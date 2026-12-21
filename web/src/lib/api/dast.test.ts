@@ -91,6 +91,17 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ hash: key, support: 'unknown', confirmed: false })
   })
 
+  it.each([
+    ['only a hash', { hash: 'h1' }],
+    ['no check id', { version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }],
+    ['no version', { check_id: 'sensitive-public-artifact', normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }],
+    ['a blank endpoint', { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: ' ', hash: 'h1' }],
+  ])('never confirms a proof row with %s', async (_name, proof) => {
+    respond({ config_sha256: 'abc', proofs: [proof], claims: [{ proof_hash: 'h1', support: 'supported', confirmed: true }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: 'h1', support: 'unknown', confirmed: false })
+  })
+
   it.each<[string, string[]]>([
     ['A first', ['A', 'B']],
     ['B first', ['B', 'A']],

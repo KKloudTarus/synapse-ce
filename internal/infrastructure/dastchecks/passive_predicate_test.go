@@ -97,6 +97,10 @@ func TestPublicArtifactNeedsAServedResponse(t *testing.T) {
 		{"server error", 500, "", false},
 		{"redirect", 302, "", false},
 		{"served html error page", 200, "<!doctype html><html><body>app</body></html>", false},
+		{"html fallback page embedding source-map keys", 200, `<!doctype html><html><body><video data-setup='{"sources":[{"src":"/a.mp4"}]}'></video><script>{"mappings":""}</script></body></html>`, false},
+		{"json object that is not first in the body", 200, "not found " + sourceMap, false},
+		{"source map behind the xssi prefix", 200, ")]}'\n" + sourceMap, true},
+		{"source map with a byte order mark and leading whitespace", 200, "\ufeff\n  " + sourceMap, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fired := firedChecks(t, observed("https://app.test/app.js.map", tc.status, true, tc.body, "strict-transport-security: max-age=1"))

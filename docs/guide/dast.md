@@ -24,7 +24,7 @@ under `claims` with its `support`:
 
 | `support` | Meaning | Confirmed |
 | --- | --- | --- |
-| `supported` | The proof records structural evidence. For `sensitive-public-artifact` that is `source_map_document`: a nonempty body with the source-map document shape. | yes |
+| `supported` | The proof records structural evidence. For `sensitive-public-artifact` that is `source_map_document`: a nonempty body that is a JSON object with source-map keys, so an HTML fallback page served at a `.map` path does not qualify. | yes |
 | `unverified` | The proof records a keyword match only, such as a `/.well-known/` document whose body contains `source` or `private`. Ordinary public documents match this. | no, the judgment stays proposed |
 | `unknown` | The proof predates the structural check (artifact proof version 1 or 2) or carries a predicate this version does not recognize. | no |
 
@@ -34,8 +34,8 @@ content.
 
 The console matches a claim to its proof by the proof hash. It shows a proof as confirmed only when
 that hash is not blank, names a single proof (one check, version and endpoint), and carries one
-consistent `supported` claim. A blank hash, a hash two distinct proofs share, or claims that disagree
-leave the proof `unknown` and unconfirmed.
+consistent `supported` claim. A blank hash, a proof row without its check, version or endpoint, a hash
+two distinct proofs share, or claims that disagree leave the proof `unknown` and unconfirmed.
 
 ## Active checks
 

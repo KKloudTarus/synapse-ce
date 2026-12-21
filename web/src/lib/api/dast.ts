@@ -219,6 +219,12 @@ function sharedHashes(proofs: DastProof[]): Set<string> {
   return shared
 }
 
+// identified reports whether a proof row names its check, version and endpoint. A row carrying only
+// a hash does not say which proof a claim would confirm.
+function identified(proof: DastProof): boolean {
+  return usableHash(proof.checkId) && usableHash(proof.version) && usableHash(proof.normalizedEndpoint)
+}
+
 function mapProofs(raw: any): DastProof[] {
   const rawProofs: any[] = Array.isArray(raw?.proofs) ? raw.proofs : []
   // A server that predates claim eligibility sends no claims; leave support unset rather than guess.
@@ -233,12 +239,12 @@ function mapProofs(raw: any): DastProof[] {
   const byHash = claimStates(claims)
   const shared = sharedHashes(proofs)
   for (const proof of proofs) {
-    // Only a usable hash that names one proof, with one consistent claim, can confirm a proof. A
-    // missing or blank hash, a hash two distinct proofs share, or claims that disagree leave the
-    // proof unknown and unconfirmed. A claim is confirmed only when its support is supported: an
+    // Only a usable hash that names one identified proof, with one consistent claim, can confirm a
+    // proof. A missing or blank hash, a row without its check, version or endpoint, a hash two
+    // distinct proofs share, or claims that disagree leave the proof unknown and unconfirmed. A claim is confirmed only when its support is supported: an
     // unverified or unknown claim stays unconfirmed even if its stored flag says true, because the
     // flag alone cannot outrank the support it contradicts.
-    const claim = usableHash(proof.hash) && !shared.has(proof.hash) ? byHash.get(proof.hash) : undefined
+    const claim = usableHash(proof.hash) && identified(proof) && !shared.has(proof.hash) ? byHash.get(proof.hash) : undefined
     proof.support = claim ? claim.support : 'unknown'
     proof.confirmed = claim ? claim.confirmed && claim.support === 'supported' : false
   }

@@ -150,8 +150,14 @@ func servedSuccessfully(status int) bool {
 const emptyBodySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 // looksSourceMap checks the captured excerpt for the source-map document shape, so an HTML error
-// page served with 200 at a .map path is not reported as a published source map.
+// page served with 200 at a .map path is not reported as a published source map. The document must
+// be a JSON object (after an optional BOM and the `)]}'` prefix the format allows): a soft 404 or an
+// SPA fallback page can carry the same keys in inline script data.
 func looksSourceMap(body string) bool {
+	doc := strings.TrimLeft(strings.TrimPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), ")]}'"), " \t\r\n")
+	if !strings.HasPrefix(doc, "{") {
+		return false
+	}
 	return strings.Contains(body, `"mappings"`) || strings.Contains(body, `"sources"`) || strings.Contains(body, `"sourcesContent"`)
 }
 
