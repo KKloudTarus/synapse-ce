@@ -6760,28 +6760,40 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		return
 	}
 	idByNV := make(map[string]string, len(doc.Components))
+	// A parser can split one package version into several graph nodes, each named by its DependencyRef.
+	nodes := make(map[string][]string, len(doc.Components))
 	componentIDs := make(map[string]bool, len(doc.Components))
 	for _, c := range doc.Components {
-		id := sbom.ComponentID(c.Name, c.Version, c.PURL)
+		id, node := sbom.ComponentID(c.Name, c.Version, c.PURL), c.DependencyID()
 		idByNV[c.Name+"@"+c.Version] = id
-		componentIDs[id] = true
+		if !componentIDs[node] {
+			nodes[id] = append(nodes[id], node)
+		}
+		componentIDs[node] = true
 	}
 	for i := range vulns {
 		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
 		if id == "" {
 			continue
 		}
-		path := sbom.PathToRoot(doc.Dependencies, id)
-		vulns[i].Path = path
-		vulns[i].Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
-		// The complete set of direct deps that introduce this component (Path is only one of them), so
-		// remediation lists every parent to bump for a transitive vuln reachable through several. Computed
-		// via the remediation solver (D3.8), the single source of truth for the minimal-upgrade set that
-		// also feeds each finding's DirectBumps; ok=false (not in graph / cycle-only) leaves it empty.
-		if plan, ok := remediation.Solve(doc.Dependencies, id, vulns[i].FixedVersion); ok {
-			vulns[i].Introducers = plan.DirectBumps
-		} else {
-			vulns[i].Introducers = nil // absent / cycle-only: no clean bump set (mirrors the prior unconditional assign; never a stale value)
+		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = nil, false, nil
+		for _, node := range nodes[id] {
+			if path := sbom.PathToRoot(doc.Dependencies, node); path != nil && (vulns[i].Path == nil || len(path) < len(vulns[i].Path)) {
+				vulns[i].Path = path
+			}
+			// No COMPONENT depends on it: the one canonical rule.
+			vulns[i].Direct = vulns[i].Direct || sbom.IsDirect(doc.Dependencies, componentIDs, node)
+			// The complete set of direct deps that introduce this component (Path is only one of them), so
+			// remediation lists every parent to bump for a transitive vuln reachable through several. Computed
+			// via the remediation solver (D3.8), the single source of truth for the minimal-upgrade set that
+			// also feeds each finding's DirectBumps; ok=false (not in graph / cycle-only) adds nothing.
+			if plan, ok := remediation.Solve(doc.Dependencies, node, vulns[i].FixedVersion); ok {
+				vulns[i].Introducers = append(vulns[i].Introducers, plan.DirectBumps...)
+			}
+		}
+		if len(nodes[id]) > 1 {
+			slices.Sort(vulns[i].Introducers)
+			vulns[i].Introducers = slices.Compact(vulns[i].Introducers)
 		}
 	}
 }

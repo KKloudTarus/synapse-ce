@@ -141,7 +141,7 @@ func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (Depe
 	byName := make(map[string][]string)
 	byNameVersion := make(map[string][]string)
 	for _, component := range scan.SBOM.Components {
-		id := sbom.ComponentID(component.Name, component.Version, component.PURL)
+		id := component.DependencyID()
 		if id == "" {
 			continue
 		}
@@ -449,7 +449,7 @@ func dependencySubtree(doc *sbom.SBOM, root string) (*sbom.SBOM, error) {
 	}
 	valid := make(map[string]bool, len(doc.Components))
 	for _, component := range doc.Components {
-		valid[sbom.ComponentID(component.Name, component.Version, component.PURL)] = true
+		valid[component.DependencyID()] = true
 	}
 	if !valid[root] {
 		return nil, shared.ErrNotFound
@@ -482,7 +482,7 @@ func dependencySubtree(doc *sbom.SBOM, root string) (*sbom.SBOM, error) {
 	filtered.Raw = nil
 	filtered.Components = nil
 	for _, component := range doc.Components {
-		if selected[sbom.ComponentID(component.Name, component.Version, component.PURL)] {
+		if selected[component.DependencyID()] {
 			filtered.Components = append(filtered.Components, component)
 		}
 	}

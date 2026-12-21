@@ -218,3 +218,55 @@ func TestBuildProjectDependencyGraphConnectedGraphHasNoSyntheticRoot(t *testing.
 		}
 	}
 }
+
+func TestBuildProjectDependencyGraphKeepsSplitPackageCopies(t *testing.T) {
+	const preset = "pkg:npm/preset@1.0.0"
+	web := component("web", "1.0.0", "pkg:npm/web@1.0.0", sbom.ScopeProduction)
+	mcp := component("mcp", "1.0.0", "pkg:npm/mcp@1.0.0", sbom.ScopeProduction)
+	mcpCopy := component("preset", "1.0.0", preset, sbom.ScopeProduction)
+	mcpCopy.DependencyRef = "synapse:bun:bun.lock:mcp/preset"
+	webCopy := mcpCopy
+	webCopy.DependencyRef = "synapse:bun:bun.lock:web/preset"
+	oldPeer := component("workerd", "1.0.0", "pkg:npm/workerd@1.0.0", sbom.ScopeProduction)
+	newPeer := component("workerd", "2.0.0", "pkg:npm/workerd@2.0.0", sbom.ScopeProduction)
+	doc := &sbom.SBOM{
+		Components: []sbom.Component{web, mcp, mcpCopy, webCopy, oldPeer, newPeer},
+		Dependencies: []sbom.Dependency{
+			{Ref: mcp.PURL, DependsOn: []string{mcpCopy.DependencyRef}},
+			{Ref: web.PURL, DependsOn: []string{webCopy.DependencyRef}},
+			{Ref: mcpCopy.DependencyRef, Scope: "peer", DependsOn: []string{oldPeer.PURL}},
+			{Ref: webCopy.DependencyRef, Scope: "peer", DependsOn: []string{newPeer.PURL}},
+		},
+	}
+	scan := scauc.ScanResult{SBOM: doc, Vulnerabilities: []vulnerability.Vulnerability{{
+		ID: "CVE-COPY", Source: "osv", Severity: shared.SeverityHigh, Component: "preset", Version: "1.0.0", PackagePURL: preset,
+	}}}
+
+	graph, err := buildProjectDependencyGraph("a", scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four package edges, plus two from the synthetic root that joins the two trees.
+	if graph.Summary.Components != 6 || graph.Summary.Edges != 6 || graph.Summary.Direct != 2 {
+		t.Fatalf("summary = %+v, edges = %+v", graph.Summary, graph.Edges)
+	}
+	byID := graphNodesByID(graph.Nodes)
+	for _, ref := range []string{mcpCopy.DependencyRef, webCopy.DependencyRef} {
+		if got := byID[ref]; got.Depth != 1 || got.PURL != preset || got.VulnerabilityCount != 1 {
+			t.Errorf("copy %s = %+v", ref, got)
+		}
+	}
+	for _, peer := range []string{oldPeer.PURL, newPeer.PURL} {
+		if got := byID[peer]; got.Depth != 2 || got.Direct {
+			t.Errorf("peer %s = %+v", peer, got)
+		}
+	}
+
+	sub, err := dependencySubtree(doc, mcpCopy.DependencyRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.Components) != 2 || sub.Components[0].DependencyRef != mcpCopy.DependencyRef || sub.Components[1].PURL != oldPeer.PURL {
+		t.Fatalf("subtree = %+v", sub.Components)
+	}
+}

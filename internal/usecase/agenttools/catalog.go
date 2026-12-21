@@ -1146,13 +1146,13 @@ func fillReachability(v *reachabilityView, doc *sbom.SBOM, component, version st
 		v.Location = clampStr(filepath.Base(comp.Location)) // basename only (data-minimization) + bounded
 	}
 	v.FirstParty = comp.FirstParty
-	id := sbom.ComponentID(comp.Name, comp.Version, comp.PURL)
+	id := comp.DependencyID()
 	path := sbom.PathToRoot(doc.Dependencies, id)
 	v.Depth = len(path) // true depth, even if the reflected Path below is capped
 	v.InDependencyGraph = len(path) > 0
 	componentIDs := make(map[string]bool, len(doc.Components))
 	for _, c := range doc.Components {
-		componentIDs[sbom.ComponentID(c.Name, c.Version, c.PURL)] = true
+		componentIDs[c.DependencyID()] = true
 	}
 	v.Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
 	for i, p := range path {                                     // reflect a BOUNDED copy (each element clamped, depth capped)

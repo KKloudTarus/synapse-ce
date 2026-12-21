@@ -1000,3 +1000,27 @@ func TestIsReadOnlyToolClassifiesEveryTool(t *testing.T) {
 		t.Fatal("an unknown tool must not be read-only")
 	}
 }
+
+func TestReachabilityFollowsSplitPackageCopy(t *testing.T) {
+	doc := &sbom.SBOM{
+		Components: []sbom.Component{
+			{Name: "web", Version: "1.0.0", PURL: "pkg:npm/web@1.0.0"},
+			{Name: "preset", Version: "1.0.0", PURL: "pkg:npm/preset@1.0.0", DependencyRef: "synapse:bun:bun.lock:web/preset"},
+			{Name: "workerd", Version: "2.0.0", PURL: "pkg:npm/workerd@2.0.0"},
+		},
+		Dependencies: []sbom.Dependency{
+			{Ref: "pkg:npm/web@1.0.0", DependsOn: []string{"synapse:bun:bun.lock:web/preset"}},
+			{Ref: "synapse:bun:bun.lock:web/preset", Scope: "peer", DependsOn: []string{"pkg:npm/workerd@2.0.0"}},
+		},
+	}
+	var copied reachabilityView
+	fillReachability(&copied, doc, "preset", "1.0.0")
+	if !copied.InDependencyGraph || copied.Direct || copied.Depth != 2 {
+		t.Errorf("split copy = %+v, want a transitive graph member", copied)
+	}
+	var peer reachabilityView
+	fillReachability(&peer, doc, "workerd", "2.0.0")
+	if peer.Direct || peer.Depth != 3 {
+		t.Errorf("peer behind a split copy = %+v, want transitive at depth 3", peer)
+	}
+}
