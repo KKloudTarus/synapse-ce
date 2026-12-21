@@ -183,7 +183,7 @@ families above. Ship families incrementally toward the target; every rule is cle
 | PHP | ~180 | web-app security + typing |
 | VB.NET | ~140 | shares most of the C# catalog |
 | Kotlin | ~130 | JVM + Android; nullability + coroutines |
-| Swift | ~120 | iOS/macOS; optionals + memory |
+| Swift | ~120 | iOS/macOS; optionals + memory. Counts the AST quality rules keyed `swift:`; the line-pattern security pack keyed `swift-` (14 rules) is outside this target, so the rule matrix lists 134 Swift entries |
 | Terraform | ~60 | multi-cloud (AWS/Azure/GCP) misconfig |
 | HTML | ~50 | correctness + accessibility (WCAG) |
 | Secrets | ~40 | credential detectors (extends the existing scanner) |

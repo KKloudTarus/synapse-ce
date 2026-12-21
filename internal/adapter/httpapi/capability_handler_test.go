@@ -166,6 +166,47 @@ func TestCapabilitiesRouteAbsentWhenUnwired(t *testing.T) {
 	}
 }
 
+// TestCapabilitiesReportsDASTOperationsSeparately pins the wire shape for the dispatch-only
+// verification-only catalog: history and verification available, execution unavailable with a
+// closed-set reason, and the configuration switch unchanged.
+func TestCapabilitiesReportsDASTOperationsSeparately(t *testing.T) {
+	rt := newCapabilityRouter(t, capabilities.Flags{
+		Sandbox: true, Judgments: true,
+		DAST: &capabilities.DASTWiring{Judgments: true, DispatchOnly: true, DurableVerifier: true},
+	})
+	rec, byKey := getCapabilities(t, rt, "readonly")
+	dast, ok := byKey["dast"]
+	if !ok {
+		t.Fatalf("dast missing: %s", rec.Body.String())
+	}
+	if !dast.Enabled {
+		t.Fatalf("dast enabled = false, want the configuration switch unchanged")
+	}
+	got := map[string]operationView{}
+	for _, op := range dast.Operations {
+		got[op.Key] = op
+	}
+	want := map[string]operationView{
+		"history":      {Key: "history", State: "available"},
+		"verification": {Key: "verification", State: "available"},
+		"execution":    {Key: "execution", State: "unavailable", Reason: "dispatch_only"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("operations = %+v, want %+v", dast.Operations, want)
+	}
+	for key, w := range want {
+		if got[key] != w {
+			t.Errorf("%s = %+v, want %+v", key, got[key], w)
+		}
+	}
+	if fleet := byKey["fleet"]; len(fleet.Operations) != 0 {
+		t.Errorf("fleet operations = %+v, want none", fleet.Operations)
+	}
+	if strings.Contains(rec.Body.String(), `"operations":null`) {
+		t.Errorf("operations must be omitted when absent: %s", rec.Body.String())
+	}
+}
+
 type fixedCapabilityClock struct{ now time.Time }
 
 func (c *fixedCapabilityClock) Now() time.Time { return c.now }

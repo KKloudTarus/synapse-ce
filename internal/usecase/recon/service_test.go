@@ -48,6 +48,7 @@ type fakeTool struct {
 	accepts engagement.TargetKind
 	capSens bool
 	results []recon.Result
+	parse   func([]byte) ([]recon.Result, error) // when set, Parse reads the bytes it is given
 }
 
 func (f fakeTool) Name() string                         { return f.name }
@@ -58,7 +59,12 @@ func (f fakeTool) CapabilitySensitive() bool            { return f.capSens }
 func (f fakeTool) BuildArgs(t engagement.Target) (ports.ToolSpec, error) {
 	return ports.ToolSpec{Name: f.name, Args: []string{"-d", t.Value}}, nil
 }
-func (f fakeTool) Parse([]byte) ([]recon.Result, error) { return f.results, nil }
+func (f fakeTool) Parse(out []byte) ([]recon.Result, error) {
+	if f.parse != nil {
+		return f.parse(out)
+	}
+	return f.results, nil
+}
 
 type recordingAudit struct {
 	mu      sync.Mutex

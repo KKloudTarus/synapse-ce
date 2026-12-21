@@ -1656,6 +1656,22 @@ type AcquireRequest struct {
 	BaseRef                   string // optional validated Git comparison base ref
 	BaseCommit                string // optional immutable base commit from a previous analysis
 	RequireCodeQualityHistory bool   // optional hint to clone bounded history for code-quality behavioral hotspots
+	Platform                  string // image targets only: os/arch[/variant] such as "linux/arm64"; empty selects linux/amd64
+	// ImagePin applies to image targets only: the manifests a caller already resolved. The zero value
+	// resolves the reference.
+	ImagePin ImagePin
+}
+
+// ImagePin binds a registry image pull to manifests the caller resolved earlier, so a tag that moves
+// between two pulls of one run cannot mix images from two pushes. Both fields are digests
+// (sha256:<hex>). The pull fetches Digest instead of resolving the reference again, and the registry
+// response is checked against it.
+type ImagePin struct {
+	// Digest is what the reference resolved to: an image index or a single-platform manifest.
+	Digest string
+	// Manifest, with an index Digest, is the index entry to pull. It selects by digest, so two entries
+	// whose platforms render alike are never confused.
+	Manifest string
 }
 
 // ProjectSourceSelection binds a local Project subtree to the server-owned
@@ -2622,7 +2638,32 @@ type MisconfigRawFinding struct {
 	Severity    shared.Severity
 	Resource    string // what it applies to, e.g. "Deployment/api" or "Dockerfile FROM"
 	Description string // what is wrong + how to fix
+	// Location says how File:Line was obtained for a finding evaluated on RENDERED manifests (a kustomize
+	// build). Empty for a file scanned as written, whose position needs no qualification.
+	Location string
+	// Rendered names the render a finding on rendered manifests was evaluated in: the kustomization that
+	// produced it and the rendered resource's namespace, as "kustomization|namespace". Two rendered
+	// resources can share one authored File:Line (two overlays over one base), so storage keys on this and
+	// on Resource as well. Empty for a file scanned as written.
+	Rendered string
 }
+
+// Location values for a finding on a rendered manifest.
+const (
+	// MisconfigLocationField: File:Line is the authored line that supplied the reported field, in the base
+	// manifest or in the patch that last set it.
+	MisconfigLocationField = "field"
+	// MisconfigLocationResource: File:Line is the resource declaration. The finding is about the resource as
+	// a whole or a field it lacks, or the field's authored line could not be pinned to one file.
+	MisconfigLocationResource = "resource"
+	// MisconfigLocationRender: no scanned file declares the rendered resource (a generator output or a
+	// renamed resource), so File is the kustomization that produced it.
+	MisconfigLocationRender = "render"
+	// MisconfigLocationPatch: File:Line is the kustomization entry of the inline patch that last set the
+	// reported field. The patch is a folded scalar, so the field's line inside it is not known. The line is
+	// neither the field nor the resource declaration.
+	MisconfigLocationPatch = "patch"
+)
 
 // ImageConfigChecker runs owned hardening checks over a scanned container image's recovered config and build
 // history (root user, credential in an ENV variable, sensitive build commands). It is PURE and READ-ONLY over

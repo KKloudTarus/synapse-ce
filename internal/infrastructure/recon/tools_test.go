@@ -59,6 +59,44 @@ not-json-banner-line
 	}
 }
 
+// TestHTTPXParseKeepsStatusAndCertificateTrustSeparate pins that a recorded status never implies a
+// certificate verdict, and that only explicit tlsx failure flags produce one.
+func TestHTTPXParseKeepsStatusAndCertificateTrustSeparate(t *testing.T) {
+	cases := []struct {
+		name   string
+		line   string
+		status int
+		trust  recon.CertificateTrust
+		reason string
+	}{
+		{"https 200 without tls section", `{"url":"https://a.example.com","scheme":"https","status_code":200}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNotRecorded},
+		{"scheme taken from url when absent", `{"url":"https://b.example.com","status_code":200}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNotRecorded},
+		{"plaintext http", `{"url":"http://c.example.com","scheme":"http","status_code":200}`, 200, recon.CertificateUnchecked, recon.CertificateReasonPlaintext},
+		{"plaintext inferred from url", `{"url":"http://d.example.com","status_code":302}`, 302, recon.CertificateUnchecked, recon.CertificateReasonPlaintext},
+		{"tls section without failures", `{"url":"https://e.example.com","status_code":200,"tls":{"subject_cn":"e.example.com","tls_version":"tls13"}}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"tls flags explicitly false", `{"url":"https://f.example.com","status_code":200,"tls":{"expired":false,"untrusted":false}}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"expired with a 200", `{"url":"https://g.example.com","status_code":200,"tls":{"expired":true}}`, 200, recon.CertificateFailed, recon.CertificateReasonExpired},
+		{"mismatched and untrusted", `{"url":"https://h.example.com","status_code":503,"tls":{"mismatched":true,"untrusted":true}}`, 503, recon.CertificateFailed, "mismatched,untrusted"},
+		{"revoked and self signed", `{"url":"https://i.example.com","status_code":401,"tls":{"self_signed":true,"revoked":true}}`, 401, recon.CertificateFailed, "revoked,self_signed"},
+		{"no status recorded", `{"url":"https://j.example.com","tls":{"expired":true}}`, 0, recon.CertificateFailed, recon.CertificateReasonExpired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := HTTPX{}.Parse([]byte(tc.line + "\n"))
+			if err != nil || len(res) != 1 {
+				t.Fatalf("parse = %v, %v; want one result", res, err)
+			}
+			r := res[0]
+			if r.HTTPStatus != tc.status {
+				t.Errorf("HTTPStatus = %d, want %d", r.HTTPStatus, tc.status)
+			}
+			if r.Certificate == nil || r.Certificate.Trust != tc.trust || r.Certificate.Reason != tc.reason {
+				t.Errorf("certificate = %+v, want %s/%s", r.Certificate, tc.trust, tc.reason)
+			}
+		})
+	}
+}
+
 func TestHTTPXParse(t *testing.T) {
 	out := []byte(`{"url":"https://www.example.com","status_code":200,"title":"Home"}
 {"url":"http://api.example.com","status_code":403}
