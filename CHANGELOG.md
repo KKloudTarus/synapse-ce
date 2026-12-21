@@ -273,6 +273,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
   acknowledges the delivery together.
 
+- **Project Overview shows failed new-code gate conditions instead of an error (#2170).** The
+  overview parser rejected the new-code metrics the API reports in `failed_conditions`, so a
+  gate failing on `new_duplication` blanked the page behind "Project Overview data is
+  unavailable." The parser now accepts `new_duplication`, `new_coverage`,
+  `security_hotspots_reviewed` and `new_security_hotspots_reviewed`, names them like the gate
+  editor, and formats their evidence values as percentages. An unmeasured failed condition
+  renders as "no data" on the overview and in the Project Comparison banner instead of
+  "Actual: 0%".
+
 - **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
   protected by `telemetry.MustNotShed` enter the warm tier, they keep their stored sample rate.
   They still expire at the warm cutoff. The sweep records no new sampling loss for these classes.
