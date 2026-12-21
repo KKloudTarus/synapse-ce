@@ -142,6 +142,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
+  packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
+  The guidance now says the host appears after its first inventory and that package results follow
+  from that scan, so a new host can show a queued scan first.
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so

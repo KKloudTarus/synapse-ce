@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { api } from '../../lib/api'
 import type { HostRow } from '../../lib/types'
 import { installVirtualViewport } from '../../test/virtualize'
@@ -117,11 +117,30 @@ describe('Hosts', () => {
     vi.mocked(api.listHosts).mockResolvedValue([])
     renderPage()
     expect(await screen.findByText('No hosts received yet')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open fleet agents' })).toBeInTheDocument()
+    expect(screen.getByText(/appears after an enrolled synapse-agent posts its first inventory/)).toBeInTheDocument()
+    // Package matching is a separate job, so the copy must not promise results on the first sync.
+    expect(screen.getByText(/separate scan that runs when a worker picks it up/)).toBeInTheDocument()
+    expect(screen.queryByText(/same sync/)).not.toBeInTheDocument()
+    expect(screen.queryByText('No hosts match')).not.toBeInTheDocument()
+    expect(screen.queryByText('Could not load hosts')).not.toBeInTheDocument()
     const search = screen.getByRole('textbox', { name: 'Search hosts' })
     expect(search).toHaveAttribute('placeholder', 'Search hosts')
     expect(search).toHaveAccessibleDescription('Matches host, machine ID, agent, OS, and cloud instance.')
     expect(screen.getByText('Matches host, machine ID, agent, OS, and cloud instance.')).toBeVisible()
+  })
+
+  it('opens fleet agents from the empty state', async () => {
+    vi.mocked(api.listHosts).mockResolvedValue([])
+    render(
+      <MemoryRouter initialEntries={['/fleet/hosts']}>
+        <Routes>
+          <Route path="/fleet/hosts" element={<Hosts />} />
+          <Route path="/fleet" element={<p>Fleet agents page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Open fleet agents' }))
+    expect(await screen.findByText('Fleet agents page')).toBeInTheDocument()
   })
 
   it('supports keyboard focus across the search input and filters', async () => {
