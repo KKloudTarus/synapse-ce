@@ -395,9 +395,9 @@ fi
 life_tmp=$(mktemp -d)
 trap 'rm -rf "$render_tmp" "$hook_tmp" "$life_tmp"' EXIT
 mkdir "$life_tmp/bin" "$life_tmp/run"
-sed -e "s|^readonly drain_request=.*|readonly drain_request=$life_tmp/run/drain-requested|" \
+sed -e 's|^readonly drain_request=.*|readonly drain_request="$FAKE_DIR/run/drain-requested"|' \
     -e 's|^readonly complete_attempt_seconds=.*|readonly complete_attempt_seconds=1|' \
-    -e "s|^readonly launch_ready_file=.*|readonly launch_ready_file=$life_tmp/run/launch-ready|" \
+    -e 's|^readonly launch_ready_file=.*|readonly launch_ready_file="$FAKE_DIR/run/launch-ready"|' \
     "$lifecycle_script" >"$life_tmp/asg-lifecycle.sh"
 # python3 prints the identity for the identity call, then one target state per call from FAKE_STATES,
 # repeating the last one. ERR fails the call.

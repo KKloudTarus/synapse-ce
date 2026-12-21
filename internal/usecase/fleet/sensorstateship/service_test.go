@@ -3,6 +3,8 @@ package sensorstateship
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -199,4 +201,167 @@ func sameReport(left, right fleetagent.SensorStateReport) bool {
 	leftJSON, _ := json.Marshal(left)
 	rightJSON, _ := json.Marshal(right)
 	return string(leftJSON) == string(rightJSON)
+}
+
+// queueSpool hands out records one at a time and removes acknowledged ones, like the disk WAL.
+type queueSpool struct {
+	records []ports.SpoolRecord
+}
+
+func (s *queueSpool) PeekPriority(_ context.Context, priority fleetagent.DeliveryPriority, _ ports.PeekSpoolRequest) ([]ports.SpoolRecord, error) {
+	if priority != fleetagent.PriorityP0 {
+		return nil, errors.New("unexpected priority")
+	}
+	if len(s.records) == 0 {
+		return nil, nil
+	}
+	return []ports.SpoolRecord{s.records[0]}, nil
+}
+
+func (s *queueSpool) Ack(_ context.Context, ack ports.SpoolACK) (ports.SpoolACKResult, error) {
+	kept := s.records[:0]
+	removed := 0
+	for _, record := range s.records {
+		if record.Position.Epoch == ack.Epoch && record.Position.Sequence <= ack.Through {
+			removed++
+			continue
+		}
+		kept = append(kept, record)
+	}
+	s.records = kept
+	return ports.SpoolACKResult{RemovedRecords: removed, HighestACKed: ack.Through}, nil
+}
+
+// echoTransport acknowledges the exact report it received.
+type echoTransport struct {
+	sent []fleetagent.SensorStateReport
+}
+
+func (t *echoTransport) ShipSensorState(_ context.Context, _ string, report fleetagent.SensorStateReport) (ACK, error) {
+	t.sent = append(t.sent, report)
+	return ACK{Acknowledged: true, ReportID: report.ReportID}, nil
+}
+
+func coverageRecordWithClasses(t *testing.T, agent shared.ID, id shared.ID, sequence uint64, classesJSON string) ports.SpoolRecord {
+	t.Helper()
+	at := time.Unix(1_700_000_000+int64(sequence), 0).UTC()
+	stamp, err := json.Marshal(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"schema_version":1,"observed_at":` + string(stamp) + `,"classes":` + classesJSON + `}`)
+	return ports.SpoolRecord{
+		Kind: ports.SpoolRecordCoverage,
+		Position: fleetagent.StreamPosition{Priority: fleetagent.PriorityP0, Epoch: 1, Sequence: sequence,
+			Session: fleetagent.CanonicalSessionID(agent), Boot: "boot-1"},
+		EventID: id, ContentType: "application/json", Payload: payload,
+		ObservedAt: at, EnqueuedAt: at, MustNotShed: true, SchemaVersion: 1,
+	}
+}
+
+func populatedClasses(agent shared.ID) string {
+	return `[{"Class":"process","HostID":"` + agent.String() + `","State":"active","Since":"2023-11-14T22:13:20Z"}]`
+}
+
+func TestBuildReportExpandsEmptyCoverageToUnobservedGaps(t *testing.T) {
+	agent := shared.ID("agent-state-1")
+	for _, tc := range []struct {
+		name    string
+		classes string
+	}{
+		{name: "empty list", classes: `[]`},
+		{name: "null list", classes: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := coverageRecordWithClasses(t, agent, "coverage-empty", 7, tc.classes)
+			report, err := BuildReport(agent, "asset-state-1", testSigner(t), record)
+			if err != nil {
+				t.Fatalf("empty observation must build a report: %v", err)
+			}
+			digest := sha256.Sum256(record.Payload)
+			if report.Kind != "coverage" || report.ReportID != record.EventID || !report.ObservedAt.Equal(record.ObservedAt) ||
+				report.PayloadDigest != hex.EncodeToString(digest[:]) {
+				t.Fatalf("report lost the original identity or evidence: %+v", report)
+			}
+			if len(report.States) != len(detection.Classes()) {
+				t.Fatalf("states = %d, want one gap per class (%d)", len(report.States), len(detection.Classes()))
+			}
+			for i, state := range report.States {
+				if state.Class != detection.Classes()[i] || state.State != detection.StateFailed ||
+					state.Reason != detection.ReasonCoverageUnobserved || !state.Since.Equal(record.ObservedAt) ||
+					state.HostID != agent || state.AgentID != agent || state.Observing() {
+					t.Fatalf("state[%d] = %+v, want an explicit unobserved gap", i, state)
+				}
+			}
+		})
+	}
+}
+
+func TestEmptyCoverageDoesNotBlockLaterReports(t *testing.T) {
+	agent := shared.ID("agent-state-1")
+	populated := populatedClasses(agent)
+	for _, tc := range []struct {
+		name    string
+		classes []string
+	}{
+		{name: "three populated", classes: []string{populated, populated, populated}},
+		{name: "empty then two populated", classes: []string{`[]`, populated, populated}},
+		{name: "nil then two populated", classes: []string{`null`, populated, populated}},
+		{name: "empty between two populated", classes: []string{populated, `[]`, populated}},
+		{name: "two populated then empty", classes: []string{populated, populated, `[]`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spool := &queueSpool{}
+			var want []shared.ID
+			for i, classes := range tc.classes {
+				id := shared.ID("coverage-" + string(rune('a'+i)))
+				want = append(want, id)
+				spool.records = append(spool.records, coverageRecordWithClasses(t, agent, id, uint64(i+1), classes))
+			}
+			transport := &echoTransport{}
+			state := &testStateStore{state: ports.SensorStateDeliveryState{Version: ports.SensorStateDeliveryStateVersion}}
+			service := newTestService(t, spool, transport, state, testSigner(t))
+			for range tc.classes {
+				delivered, err := service.DeliverOnce(context.Background())
+				if err != nil || !delivered {
+					t.Fatalf("delivery = %t, %v; queue=%d", delivered, err, len(spool.records))
+				}
+			}
+			if delivered, err := service.DeliverOnce(context.Background()); delivered || err != nil {
+				t.Fatalf("drained queue delivered=%t err=%v", delivered, err)
+			}
+			if len(spool.records) != 0 || state.state.Pending != nil || len(transport.sent) != len(want) {
+				t.Fatalf("queue=%d pending=%+v sent=%d, want all %d delivered", len(spool.records), state.state.Pending, len(transport.sent), len(want))
+			}
+			for i, report := range transport.sent {
+				if report.ReportID != want[i] {
+					t.Fatalf("report %d = %q, want %q in WAL order", i, report.ReportID, want[i])
+				}
+				if tc.classes[i] != populated {
+					for _, s := range report.States {
+						if s.Observing() {
+							t.Fatalf("empty observation %q shipped an active class: %+v", report.ReportID, s)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMalformedCoverageRecordStillStopsDelivery(t *testing.T) {
+	agent := shared.ID("agent-state-1")
+	bad := coverageRecordWithClasses(t, agent, "coverage-bad", 1, `[]`)
+	bad.Payload = []byte(`{"schema_version":0,"observed_at":"2023-11-14T22:13:20Z","classes":[]}`)
+	good := coverageRecordWithClasses(t, agent, "coverage-good", 2, populatedClasses(agent))
+	spool := &queueSpool{records: []ports.SpoolRecord{bad, good}}
+	transport := &echoTransport{}
+	state := &testStateStore{state: ports.SensorStateDeliveryState{Version: ports.SensorStateDeliveryStateVersion}}
+	service := newTestService(t, spool, transport, state, testSigner(t))
+	if delivered, err := service.DeliverOnce(context.Background()); delivered || !errors.Is(err, ErrProtocol) {
+		t.Fatalf("malformed record = %t, %v; want protocol error", delivered, err)
+	}
+	if len(spool.records) != 2 || len(transport.sent) != 0 || state.state.Pending != nil {
+		t.Fatalf("malformed record was skipped or shipped: queue=%d sent=%d pending=%+v", len(spool.records), len(transport.sent), state.state.Pending)
+	}
 }

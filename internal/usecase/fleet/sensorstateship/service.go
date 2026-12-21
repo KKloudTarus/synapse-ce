@@ -155,6 +155,15 @@ func BuildReport(agentID, assetID shared.ID, signer Signer, record ports.SpoolRe
 	if err != nil {
 		return fleetagent.SensorStateReport{}, err
 	}
+	if kind == "coverage" && len(states) == 0 {
+		// An empty or null class list is an observation that saw nothing. It ships as an explicit gap
+		// for every class under the original record ID and observation time, so later reports are not
+		// blocked behind it and the missing interval is recorded instead of reading as healthy.
+		states, err = detection.UnobservedCoverage(agentID, observedAt)
+		if err != nil {
+			return fleetagent.SensorStateReport{}, err
+		}
+	}
 	for i := range states {
 		if states[i].HostID != agentID || (!states[i].AgentID.IsZero() && states[i].AgentID != agentID) {
 			return fleetagent.SensorStateReport{}, fmt.Errorf("sensor-state record class identity does not match agent %q", agentID)
@@ -195,7 +204,7 @@ func decodeRecord(record ports.SpoolRecord) (string, []detection.ClassCoverage, 
 		if err := json.Unmarshal(record.Payload, &snapshot); err != nil {
 			return "", nil, time.Time{}, 0, fmt.Errorf("decode coverage P0 record: %w", err)
 		}
-		if snapshot.SchemaVersion <= 0 || snapshot.ObservedAt.IsZero() || len(snapshot.Classes) == 0 {
+		if snapshot.SchemaVersion <= 0 || snapshot.ObservedAt.IsZero() {
 			return "", nil, time.Time{}, 0, errors.New("coverage P0 record is incomplete")
 		}
 		return "coverage", append([]detection.ClassCoverage(nil), snapshot.Classes...), snapshot.ObservedAt, snapshot.SchemaVersion, nil

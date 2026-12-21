@@ -2,6 +2,7 @@ package projectuc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	qualitygatesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualitygates"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -282,5 +284,68 @@ func TestImportAnalysisIgnoresAClaimedSourceCapture(t *testing.T) {
 	}
 	if analysis.Capabilities.Source.Available || analysis.SourceBackend != "" || len(analysis.SourceManifest.Files) != 0 {
 		t.Fatalf("a claimed capture was recorded: capabilities=%+v backend=%q files=%d", analysis.Capabilities.Source, analysis.SourceBackend, len(analysis.SourceManifest.Files))
+	}
+}
+
+// TestImportAnalysisDuplicationLimitNeedsAReport follows a CI import through the persisted record: a
+// managed gate with only an overall duplication limit fails as unmeasured when the pipeline sent no
+// duplication report, and passes on a measured 0 when it did. The stored analysis is read back through
+// its JSON payload, the form the durable store keeps.
+func TestImportAnalysisDuplicationLimitNeedsAReport(t *testing.T) {
+	ctx := context.Background()
+	svc, analyses, _, _ := newImportService(t)
+	gates := memory.NewQualityGateStore()
+	mutator := memory.NewQualityGateMutator(gates, svc.repo.(*memory.ProjectRepository), &captureAudit{})
+	gateService := qualitygatesuc.NewService(gates, &captureAudit{}, fixedClock{})
+	gateService.SetMutator(mutator)
+	svc.SetQualityGates(gateService)
+	svc.SetQualityGateMutator(mutator)
+	limit := qualitygate.Condition{Metric: qualitygate.MetricDuplicationPct, Op: qualitygate.OpLE, Threshold: 3}
+	if _, err := gateService.Create(ctx, "alice", "tenant", qualitygate.Gate{Key: "dup-limit", Name: "Duplication limit", Conditions: []qualitygate.Condition{limit}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AssignGate(ctx, "alice", "tenant", "project", "dup-limit"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		dup        *measure.DuplicationReport
+		passed     bool
+		unmeasured bool
+	}{
+		{name: "no report", passed: false, unmeasured: true},
+		{name: "measured zero", dup: &measure.DuplicationReport{TotalLines: 100}, passed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := pipelineResult()
+			result.CodeQuality.Duplication = tc.dup
+			imported, err := svc.ImportAnalysis(ctx, "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", Result: result})
+			if err != nil {
+				t.Fatalf("import: %v", err)
+			}
+			list, _, err := analyses.List(ctx, "tenant", shared.ID(imported.ProjectID), "", 1, imported.CreatedAt.Add(time.Hour), "")
+			if err != nil || len(list) == 0 || list[0].ID != imported.ID {
+				t.Fatalf("history = %+v err=%v, want the imported analysis", list, err)
+			}
+			payload, err := json.Marshal(list[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored projectanalysis.Analysis
+			if err := json.Unmarshal(payload, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.GateInfo.Key != "dup-limit" || len(stored.Gate.Results) != 1 {
+				t.Fatalf("gate = %+v info=%+v, want the assigned duplication limit", stored.Gate, stored.GateInfo)
+			}
+			cr := stored.Gate.Results[0]
+			if stored.Gate.Passed != tc.passed || cr.Passed != tc.passed || cr.Unmeasured != tc.unmeasured {
+				t.Fatalf("gate passed=%v condition=%+v, want passed=%v unmeasured=%v", stored.Gate.Passed, cr, tc.passed, tc.unmeasured)
+			}
+			if _, present := stored.Measures[qualitygate.MetricDuplicationPct]; present == tc.unmeasured {
+				t.Fatalf("measures = %+v, duplication_density present must be %v", stored.Measures, !tc.unmeasured)
+			}
+		})
 	}
 }
