@@ -59,6 +59,9 @@ func TestBunPeerCoverageAcrossCLIOutputModes(t *testing.T) {
 					if stdoutDiagnostic != (diagnostic != "" && format != "--sbom") || stderrDiagnostic != (diagnostic != "" && format != "") {
 						t.Fatalf("%v: unexpected diagnostic placement in stdout or stderr", args)
 					}
+					if format == "--sbom" && stderrDiagnostic && strings.Count(stderr, "Bun peer dependencies:") != 1 {
+						t.Fatalf("%v: duplicate Bun peer diagnostic on stderr: %s", args, stderr)
+					}
 					if diagnostic != "" && !strings.Contains(string(out)+stderr, diagnostic) {
 						t.Fatalf("%v: expected %q in output", args, diagnostic)
 					}

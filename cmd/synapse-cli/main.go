@@ -577,7 +577,7 @@ func runQualityTo(w io.Writer, args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta}
+		opts := exportuc.SARIFOptions{RuleMeta: ruleMeta, SourceLine: sarifSourceLines(dir)}
 		if len(qualityReport.ASTCoverage) > 0 {
 			opts.RunProperties = map[string]any{"synapse.astCoverage": qualityReport.ASTCoverage}
 		}
@@ -2319,11 +2319,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		if _, wErr := os.Stdout.Write(append(doc, '\n')); wErr != nil {
 			return fmt.Errorf("write sbom: %w", wErr)
 		}
-		if res.SBOM != nil {
-			if diagnostic := res.SBOM.BunPeers.Diagnostic(); diagnostic != "" {
-				fmt.Fprintln(os.Stderr, "synapse-cli:", diagnostic)
-			}
-		}
+		// Deferred like the --json summary, so a failed required step is the last thing on stderr ahead
+		// of the gate verdict main reports. Stdout keeps the document alone.
+		defer writeSBOMCoverageDiagnostic(os.Stderr, res)
 	case sarifOut && sarifPath == "":
 		out, err := buildSARIF()
 		if err != nil {

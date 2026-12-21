@@ -269,8 +269,8 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 				out = append(out, pythonFinding("return-finally", n, rel))
 			}
 		case "dictionary":
-			if duplicateLiteralKey(n, src) {
-				out = append(out, pythonFinding("duplicate-dict", n, rel))
+			if key := duplicateLiteralKey(n, src); key != nil {
+				out = append(out, pythonRangeFinding("duplicate-dict", key, rel))
 			}
 		case "assert_statement":
 			out = append(out, pythonFinding("assert", n, rel))
@@ -357,6 +357,17 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 func pythonFinding(key string, n *sitter.Node, rel string) QualityFinding {
 	r := pythonRules[key]
 	return QualityFinding{Kind: r.kind, Rule: r.id, CWE: r.cwe, Severity: r.severity, Title: r.title, Description: r.description, File: rel, Line: int(n.StartPoint().Row) + 1}
+}
+
+// pythonRangeFinding is pythonFinding anchored at the exact text of n rather than at its first line.
+// Tree-sitter points carry byte columns, which is the unit finding.SourceLocation uses.
+func pythonRangeFinding(key string, n *sitter.Node, rel string) QualityFinding {
+	f := pythonFinding(key, n, rel)
+	start, end := n.StartPoint(), n.EndPoint()
+	startColumn, endColumn := int(start.Column), int(end.Column)
+	f.EndLine = int(end.Row) + 1
+	f.StartColumn, f.EndColumn = &startColumn, &endColumn
+	return f
 }
 
 func dedupeQuality(in []QualityFinding) []QualityFinding {
@@ -457,7 +468,10 @@ func controlInFinally(n *sitter.Node, src []byte) bool {
 	return false
 }
 
-func duplicateLiteralKey(n *sitter.Node, src []byte) bool {
+// duplicateLiteralKey returns the first key in dictionary n whose literal value repeats an earlier key, so
+// a finding can point at the entry that overwrites the earlier value. It returns nil when no literal key
+// repeats.
+func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
 	seen := map[string]bool{}
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		pair := n.NamedChild(i)
@@ -473,11 +487,11 @@ func duplicateLiteralKey(n *sitter.Node, src []byte) bool {
 			continue
 		}
 		if seen[canonical] {
-			return true
+			return key
 		}
 		seen[canonical] = true
 	}
-	return false
+	return nil
 }
 
 func canonicalLiteralKey(s string) (string, bool) {

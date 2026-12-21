@@ -458,8 +458,8 @@ func derefDuplication(d *measure.DuplicationReport) measure.DuplicationReport {
 }
 
 // buildMeasures is the gate snapshot. A metric present in the snapshot was measured; one that could not
-// be measured is left absent, never written as 0 — coverage has always followed that rule, and the two
-// new-code measurements follow it too, so a gate condition on them fails closed with "no data" rather
+// be measured is left absent, never written as 0. Coverage has always followed that rule, and overall
+// duplication and the two new-code measurements follow it too, so a gate condition on them fails closed with "no data" rather
 // than passing on a value nobody computed.
 func buildMeasures(all, new Counts, overallRating rating.Report, duplication *measure.DuplicationReport, coverage *measure.CoverageReport, coupling *measure.CouplingReport, hotspots, newHotspots hotspot.Summary, changed map[string]map[int]bool) qualitygate.Snapshot {
 	metrics := qualitygate.Snapshot{
@@ -468,7 +468,6 @@ func buildMeasures(all, new Counts, overallRating rating.Report, duplication *me
 		qualitygate.MetricNewHigh:         float64(new.BySeverity[string(shared.SeverityHigh)]),
 		qualitygate.MetricNewMedium:       float64(new.BySeverity[string(shared.SeverityMedium)]),
 		qualitygate.MetricTotalCritical:   float64(all.BySeverity[string(shared.SeverityCritical)]),
-		qualitygate.MetricDuplicationPct:  derefDuplication(duplication).Density(),
 		qualitygate.MetricSecurityRating:  float64(gradeNumber(overallRating.Security)),
 		qualitygate.MetricReliability:     float64(gradeNumber(overallRating.Reliability)),
 		qualitygate.MetricMaintainability: float64(gradeNumber(overallRating.Maintainability)),
@@ -478,6 +477,12 @@ func buildMeasures(all, new Counts, overallRating rating.Report, duplication *me
 		if pct, ok := coverage.Lines.NewCodePercent(changed); ok {
 			metrics[qualitygate.MetricNewCoverage] = pct
 		}
+	}
+	// Overall duplication follows coverage: an analysis that supplied no duplication report has no
+	// density, so the key stays absent and a condition on it fails closed as unmeasured. A supplied
+	// report with no eligible code lines is a measured 0, the same value the measures snapshot shows.
+	if duplication != nil {
+		metrics[qualitygate.MetricDuplicationPct] = duplication.Density()
 	}
 	if pct, ok := measure.NewCodeDuplicationPercent(duplication, changed); ok {
 		metrics[qualitygate.MetricNewDuplication] = pct

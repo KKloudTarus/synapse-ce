@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -127,9 +129,13 @@ type SARIFArtifactLocation struct {
 	URI string `json:"uri"` // repo-relative path (GitHub matches it against the PR diff)
 }
 
+// SARIFRegion columns are one-based UTF-16 code units, SARIF's default columnKind. EndColumn is
+// exclusive. EndLine and EndColumn are set only when the exact source text is known.
 type SARIFRegion struct {
 	StartLine   int `json:"startLine"` // 1-based; SARIF requires >= 1
 	StartColumn int `json:"startColumn,omitempty"`
+	EndLine     int `json:"endLine,omitempty"`
+	EndColumn   int `json:"endColumn,omitempty"`
 }
 
 type SARIFLogicalLocation struct {
@@ -165,6 +171,10 @@ type SARIFOptions struct {
 	// and a level, which is what made the output hard to act on: no rule link, no rationale, no fix.
 	// Returning false leaves the rule with just the fields derived from the finding.
 	RuleMeta func(ruleID string) (SARIFRuleMeta, bool)
+	// SourceLine returns one line of a repo-relative source file, without its line terminator, so a
+	// finding's byte-offset columns can be converted to SARIF's UTF-16 columns. Without it, or when the
+	// line cannot be read, a result keeps only its line numbers: the exporter never guesses columns.
+	SourceLine func(file string, line int) (string, bool)
 }
 
 // spdxLicenseList is the license reference that resolves for every id. A per-license page exists but its
@@ -374,6 +384,9 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			phys := &SARIFPhysicalLocation{ArtifactLocation: SARIFArtifactLocation{URI: file}}
 			if line >= 1 {
 				phys.Region = &SARIFRegion{StartLine: line}
+				if region, ok := sarifColumnRegion(f.SourceLocation, file, line, opts.SourceLine); ok {
+					phys.Region = region
+				}
 			}
 			locations = []SARIFLocation{{PhysicalLocation: phys}}
 		} else if !structuredRule && strings.HasPrefix(f.DedupKey, "sast:ai:") {
@@ -554,6 +567,48 @@ func firstPartyFindingLoc(f finding.Finding) (ruleID, file string, line int, ok 
 		return "", "", 0, false
 	}
 	return firstPartyLoc(f.DedupKey)
+}
+
+// sarifColumnRegion converts a finding's byte-offset range into a SARIF region with UTF-16 columns. It
+// applies only to the location the result already reports, and only when both boundary lines can be read
+// and each offset falls on a character boundary. Anything else returns false and the caller keeps the
+// line-only region.
+func sarifColumnRegion(loc *finding.SourceLocation, file string, line int, sourceLine func(string, int) (string, bool)) (*SARIFRegion, bool) {
+	if loc == nil || sourceLine == nil || loc.StartColumn == nil || loc.EndColumn == nil || loc.File != file || loc.StartLine != line || loc.Validate() != nil {
+		return nil, false
+	}
+	startText, ok := sourceLine(file, loc.StartLine)
+	if !ok {
+		return nil, false
+	}
+	endText := startText
+	if loc.EndLine != loc.StartLine {
+		if endText, ok = sourceLine(file, loc.EndLine); !ok {
+			return nil, false
+		}
+	}
+	start, ok := utf16Column(startText, *loc.StartColumn)
+	if !ok {
+		return nil, false
+	}
+	end, ok := utf16Column(endText, *loc.EndColumn)
+	if !ok {
+		return nil, false
+	}
+	return &SARIFRegion{StartLine: loc.StartLine, StartColumn: start + 1, EndLine: loc.EndLine, EndColumn: end + 1}, true
+}
+
+// utf16Column counts the UTF-16 code units before byteOffset in line. It rejects an offset outside the
+// line, inside a multi-byte character, or in a line that is not valid UTF-8.
+func utf16Column(line string, byteOffset int) (int, bool) {
+	if byteOffset < 0 || byteOffset > len(line) || !utf8.ValidString(line) || (byteOffset < len(line) && !utf8.RuneStart(line[byteOffset])) {
+		return 0, false
+	}
+	column := 0
+	for _, r := range line[:byteOffset] {
+		column += utf16.RuneLen(r)
+	}
+	return column, true
 }
 
 func sarifDataFlows(trace *finding.DataFlowTrace) []SARIFCodeFlow {

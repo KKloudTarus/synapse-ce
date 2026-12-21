@@ -321,6 +321,14 @@ func cdxProperties(c sbom.Component) []cdxOutProperty {
 	if r := strings.TrimSpace(c.Reachability); r != "" {
 		props = append(props, cdxOutProperty{Name: "synapse:reachability", Value: r})
 	}
+	// A go.sum h1: value hashes the module's file tree, not artifact bytes, so it stays out of `hashes`
+	// (which names a digest of the component artifact). The property names its subject and its source.
+	if c.GoModule != nil && c.GoModule.ContentH1 != "" {
+		props = append(props,
+			cdxOutProperty{Name: "synapse:go:module-content-h1", Value: c.GoModule.ContentH1},
+			cdxOutProperty{Name: "synapse:go:module-content-h1:source", Value: "go.sum (recorded, not verified)"},
+		)
+	}
 	// CycloneDX occurrence locations have no layer or file digest fields.
 	for _, file := range c.GoBinaryOccurrences {
 		b, err := json.Marshal(file)

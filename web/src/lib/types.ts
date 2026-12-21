@@ -111,6 +111,8 @@ export interface Engagement {
   lastScanDate?: string | null
   /** Status of the latest scan job (running, succeeded, failed); present with lastScanDate. */
   lastScanStatus?: string
+  /** Recorded stage of that job. A running job at stage "queued" has not been claimed by a worker. */
+  lastScanStage?: string
 }
 
 export interface EngagementFindingsCount {
