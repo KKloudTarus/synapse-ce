@@ -795,6 +795,13 @@ reviewer chose. A scan in a lifecycle-enabled deployment can already add a snaps
 send the version the read returns. Without the lifecycle the engagement has no cycle, and the
 snapshot routes are absent or disabled.
 
+Never: edit queue rows by hand (the queued payload is the admission record the worker checks the
+document against), forge or "correct" a digest
+to make an old job runnable, or submit a scan against whichever import is newest without checking it
+against the intended document. See [an imported license scan fails after an
+interruption](troubleshooting.md#an-imported-license-scan-fails-after-an-interruption) for what the
+other imported-license failure reasons mean.
+
 ### Resume submitters
 
 Keep every submitter paused, including CI jobs that push SBOMs with `--push-sbom`, until each recorded
@@ -803,13 +810,6 @@ reached a terminal status. Resume them only after that. A pipeline that pushes a
 active document, which replaces the one you compared. If it runs between the digest check and the
 resubmission, the new job is admitted against that pipeline's document instead of the intended one, and
 no supported interface shows a job's admitted digest afterwards, so the mix-up is not visible.
-
-Never: edit queue rows by hand (the queued payload is the admission record the worker checks the
-document against), forge or "correct" a digest
-to make an old job runnable, or submit a scan against whichever import is newest without checking it
-against the intended document. See [an imported license scan fails after an
-interruption](troubleshooting.md#an-imported-license-scan-fails-after-an-interruption) for what the
-other imported-license failure reasons mean.
 
 ## Native host lifecycle: launch, refresh and termination
 
