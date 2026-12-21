@@ -690,6 +690,14 @@ not a local import, generic unsigned OVAL support, or OpenPGP verification. Loca
 suitable for `ownadvisory` parser and `scabench` benchmark fixtures, which do not import it into durable
 advisory storage.
 
+A record the store cannot merge is skipped, and the run continues. Each skipped record gets one stderr
+line naming the record, the reason (`multiple_cve_identities`, `alias_owned_by_other_canonical`,
+`disconnected_identity`, `invalid_record` or `duplicate_record`), the identities involved and every range
+set it carried, so the ranges that did not reach the store stay recoverable. The summary line ends with
+`status: complete` only when nothing was skipped, and with `status: partial` otherwise. The exit code does
+not change. A record that joins an existing GHSA-only advisory to a CVE is merged into the CVE advisory and
+retires the GHSA one, so the result is the same in any input order.
+
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the
 live and offline sources.
 

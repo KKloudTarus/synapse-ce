@@ -479,19 +479,40 @@ func (r *AdvisoryMaterializer) materializeConnected(ctx context.Context, tx pgx.
 	if err != nil {
 		return advisory.MaterializationResult{}, nil, err
 	}
-	if !result.CreatedRevision {
-		return result, nil, nil
+	return result, materializationSyncRunLinks(result, observationSyncRunIDs(normalized)), nil
+}
+
+// materializationSyncRunLinks links every revision a materialization created to the sync runs that
+// produced it. A re-key creates a retirement revision for each subsumed ID in the same write, and
+// that revision belongs to the run just as much as the successor's does, so it is linked even when
+// the successor's own content did not move.
+func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs []shared.ID) []advisoryRevisionSyncRunLink {
+	if len(runIDs) == 0 {
+		return nil
 	}
-	runIDs := observationSyncRunIDs(normalized)
-	links := make([]advisoryRevisionSyncRunLink, len(runIDs))
-	for index, runID := range runIDs {
-		links[index] = advisoryRevisionSyncRunLink{
-			AdvisoryID: result.Canonical.Advisory.ID,
-			Revision:   result.Revision,
-			SyncRunID:  runID,
+	links := make([]advisoryRevisionSyncRunLink, 0, (len(result.Superseded)+1)*len(runIDs))
+	for _, retired := range result.Superseded {
+		if !retired.CreatedRevision {
+			continue
+		}
+		for _, runID := range runIDs {
+			links = append(links, advisoryRevisionSyncRunLink{
+				AdvisoryID: retired.Canonical.Advisory.ID,
+				Revision:   retired.Revision,
+				SyncRunID:  runID,
+			})
 		}
 	}
-	return result, links, nil
+	if result.CreatedRevision {
+		for _, runID := range runIDs {
+			links = append(links, advisoryRevisionSyncRunLink{
+				AdvisoryID: result.Canonical.Advisory.ID,
+				Revision:   result.Revision,
+				SyncRunID:  runID,
+			})
+		}
+	}
+	return links
 }
 
 func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string) (advisory.MaterializationResult, error) {
@@ -509,8 +530,35 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		return advisory.MaterializationResult{}, fmt.Errorf("merge advisory observations: %w", err)
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
-	if err := r.validateAliases(ctx, tx, canonical.Advisory.ID, canonicalIDs); err != nil {
+	subsumed, err := r.validateAliases(ctx, tx, canonical, canonicalIDs)
+	if err != nil {
 		return advisory.MaterializationResult{}, err
+	}
+	var statements advisoryStatementBatch
+	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
+	for _, id := range subsumed {
+		// Retirements are queued before the successor's write: they release the alias rows the
+		// successor is about to claim.
+		previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, id)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		retiredCanonical := advisory.Supersede(previous, canonical.Advisory.ID)
+		retiredHash, err := retiredCanonical.ContentHash()
+		if err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("hash superseded advisory: %w", err)
+		}
+		retiredResult := advisory.MaterializationResult{Canonical: retiredCanonical, ContentHash: retiredHash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, retiredCanonical)}
+		if previousHash != retiredHash {
+			retiredResult.Revision = previousRevision + 1
+			retiredResult.CreatedRevision = true
+		}
+		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if retiredResult.CreatedRevision {
+			retired = append(retired, retiredResult)
+		}
 	}
 	contentHash, err := canonical.ContentHash()
 	if err != nil {
@@ -528,7 +576,9 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		result.Revision = previousRevision + 1
 		result.CreatedRevision = true
 	}
-	var statements advisoryStatementBatch
+	if len(retired) > 0 {
+		result.Superseded = retired
+	}
 	if err := queueCanonicalWrite(&statements, canonical, result, contentHash); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -621,6 +671,10 @@ func queueCanonicalWrite(statements *advisoryStatementBatch, canonical advisory.
 		`DELETE FROM advisory_aliases WHERE canonical_id=$1`,
 		canonical.Advisory.ID,
 	)
+	if canonical.SupersededBy != "" {
+		// A retired canonical owns no alias: its ids now resolve to the successor.
+		canonicalIDs = nil
+	}
 	for _, id := range canonicalIDs {
 		statements.queue(
 			"insert advisory alias",
@@ -1253,22 +1307,38 @@ func observationIDs(observation advisory.Observation) []string {
 	return out
 }
 
-func (r *AdvisoryMaterializer) validateAliases(ctx context.Context, tx pgx.Tx, canonicalID string, ids []string) error {
-	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) FOR UPDATE`, ids)
+// validateAliases locks the alias rows the canonical claims and returns, sorted, the existing canonicals the
+// merge subsumes (their id is now one of the merged canonical's identities). An alias owned by any other
+// canonical is a conflict.
+func (r *AdvisoryMaterializer) validateAliases(ctx context.Context, tx pgx.Tx, canonical advisory.Canonical, ids []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids)
 	if err != nil {
-		return fmt.Errorf("load advisory aliases: %w", err)
+		return nil, fmt.Errorf("load advisory aliases: %w", err)
 	}
 	defer rows.Close()
+	subsumed := map[string]struct{}{}
 	for rows.Next() {
 		var aliasID, existingCanonical string
 		if err := rows.Scan(&aliasID, &existingCanonical); err != nil {
-			return fmt.Errorf("scan advisory alias: %w", err)
+			return nil, fmt.Errorf("scan advisory alias: %w", err)
 		}
-		if existingCanonical != canonicalID {
-			return fmt.Errorf("%w: alias %s maps to %s", advisory.ErrAliasConflict, aliasID, existingCanonical)
+		if existingCanonical == canonical.Advisory.ID {
+			continue
 		}
+		if !advisory.Subsumes(canonical, existingCanonical) {
+			return nil, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", aliasID, existingCanonical), aliasID, existingCanonical, canonical.Advisory.ID)
+		}
+		subsumed[existingCanonical] = struct{}{}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(subsumed))
+	for id := range subsumed {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func loadPreviousCanonical(ctx context.Context, tx pgx.Tx, id string) (advisory.Canonical, string, int64, error) {
@@ -1324,17 +1394,17 @@ func (r *AdvisoryMaterializer) GetCanonical(ctx context.Context, id string) (adv
 	return decodeCanonical(payload)
 }
 
+// Resolve the owner in the same snapshot as the requested revision. Any history
+// pins an ID to its own revisions, even if the number or time filter excludes them all.
+const advisoryHistoryOwnerSQL = `COALESCE(
+	(SELECT advisory_id FROM advisory_revisions WHERE advisory_id=$1 LIMIT 1),
+	(SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1))`
+
 func (r *AdvisoryMaterializer) GetCanonicalAtRevision(ctx context.Context, id string, revision int64) (advisory.Canonical, error) {
 	id = strings.ToUpper(strings.TrimSpace(id))
-	var canonicalID string
-	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, id).Scan(&canonicalID); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return advisory.Canonical{}, fmt.Errorf("resolve advisory alias: %w", err)
-		}
-		canonicalID = id
-	}
 	var payload []byte
-	if err := r.pool.QueryRow(ctx, `SELECT data FROM advisory_revisions WHERE advisory_id=$1 AND revision=$2`, canonicalID, revision).Scan(&payload); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT data FROM advisory_revisions
+		WHERE advisory_id=`+advisoryHistoryOwnerSQL+` AND revision=$2`, id, revision).Scan(&payload); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return advisory.Canonical{}, fmt.Errorf("advisory %s revision %d: %w", id, revision, shared.ErrNotFound)
 		}
@@ -1446,15 +1516,10 @@ func (r *AdvisoryMaterializer) AdvisoryRevisionAt(ctx context.Context, advisoryI
 	if advisoryID == "" || snapshotAt.IsZero() {
 		return ports.AdvisoryRevisionRef{}, fmt.Errorf("%w: advisory corpus snapshot identity is required", shared.ErrValidation)
 	}
-	var canonicalID string
-	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, advisoryID).Scan(&canonicalID); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return ports.AdvisoryRevisionRef{}, fmt.Errorf("resolve advisory alias: %w", err)
-		}
-		canonicalID = advisoryID
-	}
 	var item ports.AdvisoryRevisionRef
-	if err := r.pool.QueryRow(ctx, `SELECT advisory_id,revision,created_at FROM advisory_revisions WHERE advisory_id=$1 AND created_at<=$2 ORDER BY revision DESC LIMIT 1`, canonicalID, snapshotAt).Scan(&item.ID, &item.Revision, &item.CreatedAt); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT advisory_id,revision,created_at FROM advisory_revisions
+		WHERE advisory_id=`+advisoryHistoryOwnerSQL+` AND created_at<=$2
+		ORDER BY revision DESC LIMIT 1`, advisoryID, snapshotAt).Scan(&item.ID, &item.Revision, &item.CreatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ports.AdvisoryRevisionRef{}, fmt.Errorf("advisory %s at snapshot: %w", advisoryID, shared.ErrNotFound)
 		}
@@ -1526,6 +1591,32 @@ func (r *AdvisoryMaterializer) OldestUnevaluatedAdvisory(ctx context.Context, te
 		return nil
 	})
 	return lag, err
+}
+
+func (r *AdvisoryMaterializer) GetVulnerabilityAdvisory(ctx context.Context, id string) (vulnerabilityintel.AdvisoryItem, error) {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	var owner string
+	var revision int64
+	var payload []byte
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT advisory_id,revision,data FROM advisory_revisions
+			WHERE advisory_id=COALESCE((SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1),$1)
+			ORDER BY revision DESC LIMIT 1`, id).Scan(&owner, &revision, &payload)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory %s: %w", id, shared.ErrNotFound)
+	}
+	if err != nil {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("load current advisory: %w", err)
+	}
+	canonical, err := decodeCanonical(payload)
+	if err != nil {
+		return vulnerabilityintel.AdvisoryItem{}, err
+	}
+	if canonical.Advisory.ID != owner {
+		return vulnerabilityintel.AdvisoryItem{}, fmt.Errorf("advisory revision does not match its owner")
+	}
+	return vulnerabilityintel.AdvisoryItem{Canonical: canonical, Revision: revision}, nil
 }
 
 func (r *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, tenantID shared.ID, query vulnerabilityintel.AdvisoryQuery) (vulnerabilityintel.AdvisoryPage, error) {
@@ -1605,11 +1696,11 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisories(ctx context.Context, 
 		WHERE latest.advisory_id>$1
 		AND (COALESCE(cardinality($2::text[]),0)=0 OR latest.data#>>'{canonical,Status}'=ANY($2::text[]))
 		AND ($3='' OR lower(latest.advisory_id) LIKE '%'||lower($3)||'%' OR lower(COALESCE(latest.data#>>'{canonical,Advisory,Summary}','')) LIKE '%'||lower($3)||'%'
-			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(latest.data#>'{canonical,Advisory,Aliases}','[]'::jsonb)) alias WHERE lower(alias) LIKE '%'||lower($3)||'%'))
+			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(latest.data#>'{canonical,Advisory,Aliases}')='array' THEN latest.data#>'{canonical,Advisory,Aliases}' ELSE '[]'::jsonb END) alias WHERE lower(alias) LIKE '%'||lower($3)||'%'))
 		AND (NOT $4 OR COALESCE((latest.data#>>'{canonical,KEV}')::boolean,false)=$5)
 		AND (NOT $6 OR COALESCE((latest.data#>>'{canonical,Advisory,CVSSScore}')::double precision,0)>=$7)
 		AND (NOT $8 OR COALESCE((latest.data#>>'{canonical,Advisory,CVSSScore}')::double precision,0)<=$9)
-		AND ($10='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(latest.data#>'{canonical,Sources}','[]'::jsonb)) source WHERE lower(source) LIKE '%'||lower($10)||'%'))
+		AND ($10='' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(latest.data#>'{canonical,Sources}')='array' THEN latest.data#>'{canonical,Sources}' ELSE '[]'::jsonb END) source WHERE lower(source) LIKE '%'||lower($10)||'%'))
 		AND (COALESCE(cardinality($12::int[]),0)=0 OR COALESCE(risk.priority,0)=ANY($12::int[]))
 		AND (COALESCE(cardinality($13::text[]),0)=0 OR COALESCE(risk.trend,'none')=ANY($13::text[]))
 		AND ($14='' OR EXISTS (SELECT 1 FROM vulnerability_occurrences occurrence
@@ -1782,24 +1873,28 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	if query.AdvisoryID == "" || query.BeforeRevision < 0 {
 		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("%w: advisory revision query is invalid", shared.ErrValidation)
 	}
-	var canonicalID string
-	if err := r.pool.QueryRow(ctx, `SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1`, query.AdvisoryID).Scan(&canonicalID); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("resolve advisory alias: %w", err)
-		}
-		canonicalID = query.AdvisoryID
-	}
+	// Resolve the owner and read its page in one snapshot. An ID with any history stays
+	// pinned to it, even when the cursor excludes all its revisions.
 	page := vulnerabilityintel.AdvisoryRevisionPage{}
+	var found bool
 	err := WithTenant(ctx, r.pool, tenantID.String(), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at,
+		rows, err := tx.Query(ctx, `SELECT COALESCE(revisions.revision,0),COALESCE(revisions.data,owner.data),
+			revisions.changed_fields,COALESCE(revisions.created_at,owner.created_at),
 			COALESCE(array_agg(links.sync_run_id ORDER BY links.sync_run_id) FILTER (WHERE jobs.id IS NOT NULL),'{}')
-			FROM advisory_revisions revisions
-			LEFT JOIN advisory_revision_sync_runs links ON links.advisory_id=revisions.advisory_id AND links.revision=revisions.revision
+			FROM advisories owner
+			LEFT JOIN LATERAL (
+				SELECT revision,data,changed_fields,created_at FROM advisory_revisions
+				WHERE advisory_id=owner.id AND ($2::bigint=0 OR revision<$2)
+				ORDER BY revision DESC LIMIT $3
+			) revisions ON true
+			LEFT JOIN advisory_revision_sync_runs links ON links.advisory_id=owner.id AND links.revision=revisions.revision
 			LEFT JOIN vulnerability_sync_runs runs ON runs.id=links.sync_run_id
 			LEFT JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$4
-			WHERE revisions.advisory_id=$1 AND ($2=0 OR revisions.revision<$2)
-			GROUP BY revisions.advisory_id,revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at
-			ORDER BY revisions.revision DESC LIMIT $3`, canonicalID, query.BeforeRevision, query.Limit+1, tenantID.String())
+			WHERE owner.id=COALESCE(
+				(SELECT advisory_id FROM advisory_revisions WHERE advisory_id=$1 LIMIT 1),
+				(SELECT canonical_id FROM advisory_aliases WHERE alias_id=$1),$1)
+			GROUP BY owner.id,revisions.revision,revisions.data,revisions.changed_fields,revisions.created_at
+			ORDER BY revisions.revision DESC`, query.AdvisoryID, query.BeforeRevision, query.Limit+1, tenantID.String())
 		if err != nil {
 			return fmt.Errorf("list advisory revisions: %w", err)
 		}
@@ -1819,6 +1914,10 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 			if err != nil {
 				return err
 			}
+			found = true
+			if item.Revision == 0 { // The owner exists but there are no revisions on this page.
+				continue
+			}
 			if err := json.Unmarshal(fields, &item.ChangedFields); err != nil {
 				return fmt.Errorf("decode advisory revision changes: %w", err)
 			}
@@ -1830,10 +1929,8 @@ func (r *AdvisoryMaterializer) ListVulnerabilityAdvisoryRevisions(ctx context.Co
 	if err != nil {
 		return vulnerabilityintel.AdvisoryRevisionPage{}, err
 	}
-	if len(page.Items) == 0 {
-		if _, err := r.GetCanonical(ctx, canonicalID); err != nil {
-			return vulnerabilityintel.AdvisoryRevisionPage{}, err
-		}
+	if !found {
+		return vulnerabilityintel.AdvisoryRevisionPage{}, fmt.Errorf("advisory %s: %w", query.AdvisoryID, shared.ErrNotFound)
 	}
 	if len(page.Items) > query.Limit {
 		page.Items = page.Items[:query.Limit]

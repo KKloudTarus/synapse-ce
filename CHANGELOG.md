@@ -105,6 +105,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   by instant rather than by date text, so a sighting dated `2026-01-01T01:00:00+03:00` precedes one
   dated `2025-12-31T23:00:00Z`, and the earliest date shown is the representative's own.
 
+- **An advisory re-keyed by a later record keeps its ranges, whatever the input order (#1990).** When a
+  GHSA-only advisory was stored first and a later record joined it to a CVE, the materializer rejected the
+  later record as an alias conflict, so its ranges were lost in that order and kept in the reverse one. The
+  merge now retires the GHSA canonical with a withdrawn revision that names its successor and keeps its own
+  history, and the CVE canonical holds both source range sets. Reconciliation handles the retirement first,
+  so occurrences leave the retired id before the successor raises them. A lookup of a stored advisory
+  revision follows an alias only when the requested ID has no history of its own and returns no result
+  if that history exists but lacks the revision. The withdrawn revision is linked to
+  the sync run that delivered the re-keying record, so the run lists it next to the successor's revision,
+  and it stores an empty alias list that the catalog search reads like any other. A record that names two
+  CVEs is still rejected. `sync-advisories` now prints a disposition line for each rejected record with its
+  reason, identities and every range set it carried, and its summary ends with `status: complete` or
+  `status: partial`. Online sync samples now include the conflict reason.
+
 - **The Hosts search hint stays readable on narrow screens (#2181).** On a 390 px viewport, the single
   long placeholder on the Hosts search input clipped mid-word and hid OS and cloud instance search.
   The input now keeps the `"Search hosts"` accessible name with a short `"Search hosts"` placeholder
