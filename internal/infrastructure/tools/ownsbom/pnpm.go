@@ -325,7 +325,13 @@ func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls map[string]stri
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
-			targets[target] = pnpmMergeEdge(targets, target, npmEdgeMeta{scope: scope, optional: dep.optional})
+			meta := npmEdgeMeta{scope: scope, optional: dep.optional}
+			if dep.local != "" {
+				// pnpm scopes each member from its own importer, so a dev link cannot demote the member's
+				// production dependencies. The declaration keeps the dev group.
+				meta.scope = base
+			}
+			targets[target] = pnpmMergeEdge(targets, target, meta)
 			declared[target] = append(declared[target], sbom.DependencyDeclaration{
 				Name: dep.name, Group: field, Target: target, Request: pnpmExportableRequest(dep.specifier),
 			})
