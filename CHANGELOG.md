@@ -153,7 +153,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
   structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
-  engine partial and keeps a gate with a condition on that grade from passing; a check that was not
+  engine partial, keeps a gate with a condition on that grade from passing, and makes the Project
+  overview and measures report that grade as unavailable (`rating_not_available`); a check that was not
   requested is listed without changing coverage or the gate. Without a sandbox runner the
   checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
   `code_quality` engine that the scan budget stopped or skipped records every required check

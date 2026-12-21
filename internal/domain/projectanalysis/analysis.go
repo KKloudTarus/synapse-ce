@@ -214,8 +214,8 @@ type Input struct {
 	Hotspots                 hotspot.Summary
 	NewHotspots              hotspot.Summary
 	Snapshot                 measure.Snapshot
-	// RatingGaps lists the grades whose required checks did not run, from the code-quality report.
-	// Nil when no code-quality analysis ran, as for a CI import.
+	// RatingGaps lists the grades whose required checks did not run, as the code-quality report or a CI
+	// import recorded them. Nil when the source recorded no check outcomes.
 	RatingGaps []rating.Gap
 }
 

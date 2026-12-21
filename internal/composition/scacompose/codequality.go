@@ -13,6 +13,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsimports"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // CodeQuality builds the code-quality engine every binary that runs a Project scan uses, so an analysis
@@ -22,6 +23,13 @@ import (
 // reported unavailable rather than computed unconfined. Complexity stays metrics-only so hotspots keep
 // their measurement without adding maintainability findings.
 func CodeQuality(cfg config.Config, sb *sandbox.Runner, log *slog.Logger) *codequality.Service {
+	if sb == nil {
+		return codeQuality(cfg, nil, log) // a nil *sandbox.Runner must not become a non-nil interface
+	}
+	return codeQuality(cfg, sb, log)
+}
+
+func codeQuality(cfg config.Config, sb ports.ToolRunner, log *slog.Logger) *codequality.Service {
 	options := []codequality.Option{
 		codequality.WithDuplication(duplication.New(0)),
 		codequality.WithInventory(codeinventory.New()),

@@ -109,8 +109,10 @@ Each grade names the checks it depends on. Maintainability needs the duplication
 check; reliability needs the structural and bug checks; security comes from the rule engine, which runs
 on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
 each missing check with a status: `unavailable` (for example `confined_tool_runner_unavailable` when no
-sandbox runner is configured), `failed`, or `not_requested`. The grade itself is unchanged and reads as
-a lower bound. An `unavailable` check also marks the `code_quality` engine coverage partial, and a
+sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
+a lower bound. When a required check is `unavailable` or `failed`, the Project overview and the measures
+API report that grade, overall and on new code, as unavailable with `rating_not_available` instead of
+a letter. An `unavailable` check also marks the `code_quality` engine coverage partial, and a
 quality gate with a condition on that grade reports the analysis incomplete instead of passing; a
 `failed` check still fails the engine, as before. A check that was deliberately not requested leaves
 engine coverage and the gate unchanged. The API and

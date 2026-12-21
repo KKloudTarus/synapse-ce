@@ -2,6 +2,7 @@ package projectanalysis
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -16,7 +17,12 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 	notRequested := []rating.Gap{{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{
 		{Check: "bugs", Status: rating.CheckNotRequested},
 	}}}
+	structuralUnavailable := []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{
+		{Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"},
+	}}}
 	coverageOnly := qualitygate.Gate{Name: "Coverage", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricNewCritical, Op: qualitygate.OpLE, Threshold: 0}}}
+	securityOnly := qualitygate.Gate{Name: "Security", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricSecurityRating, Op: qualitygate.OpLE, Threshold: 1}}}
+	maintainabilityOnly := qualitygate.Gate{Name: "Maintainability", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricMaintainability, Op: qualitygate.OpLE, Threshold: 1}}}
 	cases := []struct {
 		name           string
 		gaps           []rating.Gap
@@ -28,6 +34,8 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 		{name: "unavailable check under a reliability condition", gaps: unavailable, wantIncomplete: true},
 		{name: "unavailable check outside the gate's conditions", gaps: unavailable, gate: coverageOnly, wantPassed: true},
 		{name: "unrequested check qualifies the grade only", gaps: notRequested, wantPassed: true},
+		{name: "reliability gap under a security-only gate", gaps: unavailable, gate: securityOnly, wantPassed: true},
+		{name: "structural gap under a maintainability condition", gaps: structuralUnavailable, gate: maintainabilityOnly, wantIncomplete: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,8 +52,8 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 			if analysis.Rating.Reliability != rating.GradeA {
 				t.Fatalf("grade changed: %+v", analysis.Rating)
 			}
-			if analysis.Rating.Qualified(rating.Reliability) != (len(tc.gaps) == 0) {
-				t.Fatalf("reliability gaps not carried: %+v", analysis.Rating.Gaps)
+			if !reflect.DeepEqual(analysis.Rating.Gaps, tc.gaps) {
+				t.Fatalf("gaps not carried: %+v", analysis.Rating.Gaps)
 			}
 			data, err := json.Marshal(analysis)
 			if err != nil {
