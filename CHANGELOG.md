@@ -289,13 +289,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unknown type, names only `using namespace` could resolve, fields reached through another member and bare
   declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
   receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
-  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
-  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
-  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  resolve are recorded with file and line, and a curated symbol such a call could reach carries
+  `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as
+  unreferenced. The raise-only coordinator mints no claim from it, so the finding shows no verdict. A proven reference
+  still wins, and an unresolved call never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
   separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
   minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
   whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
-  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`. The same holds
+  for a structured binding, a lambda init-capture, a further declarator (`Other s, t;`), a `decltype` or
+  function-pointer declarator, and an operand spaced like an expression (`ns::kRate * s`). A declaration in a
+  condition, init-statement or brace-less control body is bound only in its own statement, a smart pointer
+  resolves its pointee only through `->`, and a bare (unqualified) call resolves through a using-declaration,
+  alias or typedef only within that declaration's braces, and not inside a class body or out-of-line member
+  function, where the name may be a member. An alias or typedef used as a declared type, a qualified call and a
+  namespace alias still resolve file-wide, so two classes that declare the same alias name for different types
+  can still borrow each other's. A template list in a declaration is bounded, so a crafted file can no longer
+  make the scan quadratic (128 KiB of `T<x y,` took 3 to 5 minutes), and a 2 MiB brace or semicolon flood peaks
+  at about 12 MiB instead of about 600 MiB.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
@@ -318,23 +329,41 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
   as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
   `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
-  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
-  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+  `shell=True`. The quoted value must be an argument of a plain command. It is still reported when it
+  is the command word (also after `VAR=value`, a redirection such as `2>&1`, or `!`, `{`, `if`, `while`,
+  `until`, `then`, `do`, `else`, `time` or `coproc`), the value of a `VAR=` prefix, or wrapped in further
+  quotes or a substitution, and when it goes to `.`/`source`, a shell, an interpreter or a program that
+  runs its input (`sh`, `bash`, `python`, `perl`, `node`, `awk`, `gdb`, `crontab`, `at`, ...), also
+  through a pipe or a process substitution and through a runner such as `env sh` or `sudo bash`, to a
+  code-running option (`find -exec`, `rsync -e` or `-avze`, `tar -I`, `--checkpoint-action`,
+  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), to a runner such as `eval`,
+  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`, or to a shell builtin that stores or
+  evaluates a value (`export`, `readonly`, `declare`, `typeset`, `local`, `trap`, `let`, `alias`,
+  `mapfile`, `readarray`, `enable`, `[[`). A quoted
+  operand never hides an unquoted one on the same line, and constant `shell=True` commands and the
+  `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A
   `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
   `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
   security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
   CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
-  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
-  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
-  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The keyword counts only
+  as the call's own argument with the bare value `False` closed by `,` or `)` on the same line: a
+  conditional value (also one continued on the next line), a nested call's keyword, or the text in a
+  string or comment does not exempt it. The same calls with `usedforsecurity=True` or no keyword are
+  still reported, a weak digest nested in the exempt call's arguments or elsewhere on the line is still
+  reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
 - **Java queries built from string constants are no longer reported as SQL injection.**
   `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
   `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
   reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
-  literal or a `static final String` field initialised from literals, directly or through a local assigned
-  such an expression in the same method. A parameter, request value, non-final field, method call, a
-  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+  literal without `\u` escapes or a `static final String` field initialised from literals, directly or
+  through a local declared as `String` or `var` with such an expression in a block that encloses the call
+  and assigned nowhere else in that block, the query line included, with no `\u` escape in that range.
+  Every SQL execution call on the line, with or without a receiver, must be decided this way, and a call
+  whose own parenthesis does not close on the line keeps its finding. A parameter, request value,
+  non-final field, method call, a constant initialised from a call, a parameter or lambda parameter of
+  any type that shadows the constant, or any later assignment of the local still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
@@ -1187,6 +1216,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_DETECTION_SOURCES` an `--offline` run exited 3 with no output in both `--json` and `--sbom`. License
   mode now builds no detection source and opens no advisory database. `full` and `vulnerabilities` still stop
   with `no detection sources resolved` when none is available.
+
+- **`python-duplicate-dict-key` recognizes grouped, signed and escaped dictionary keys (#2107).**
+  The rule read key source text, so `{(0x20): a, 32: b}`, `{- 32: a, -32: b}` and
+  `{'\x61': a, 'a': b}` went unreported. It now evaluates the parsed key expression, unwrapping
+  grouping and nested unary numeric signs, folding signs into booleans, and decoding common, octal,
+  fixed-width hex and Unicode escapes in plain and Unicode-prefixed text literals, including
+  triple-quoted keys, while raw strings keep backslashes verbatim. Adjacent text literals are
+  joined after each part is decoded, and line breaks inside a key read as `\n` whatever the file's
+  line endings. Unsupported expressions and bare bytes or f-string literals stay unclassified. A
+  text key whose escapes cannot be decoded, or adjacent literals with such a part or a bytes or
+  f-string part, still matches only its identical source spelling, kept apart from decoded text;
+  only an interpolated part keeps such a key unclassified. In a file whose PEP 263 declaration names
+  an encoding other than UTF-8, text keys match only an identical spelling.
 
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default

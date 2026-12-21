@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
@@ -61,21 +62,50 @@ func restartNormalized(t *testing.T, raw []byte) any {
 	return v
 }
 
-// restartResult is the stored scan result: findings and a code-quality report, without rule keys.
-const restartResult = `{"findings":[{"title":"open redirect","severity":"high","file":"app.py","line":12}],"code_quality":{"findings":[{"title":"duplicate dictionary key","file":"app.py","line":3}],"files_analyzed":34}}`
+// restartVersion is one analysis of a Project: its findings, given to the analysis so the issue counts
+// and grades are not the empty defaults, and the stored scan result that reports the same findings
+// without rule keys.
+type restartVersion struct {
+	name     string
+	offset   time.Duration
+	findings []finding.Finding
+	coverage measure.CoverageReport
+	result   string
+	gaps     bool
+}
+
+// restartVersions are saved newest first, and the older one has the greater id, so neither insertion
+// order nor id order can stand in for created_at when the latest analysis is chosen.
+var restartVersions = []restartVersion{
+	{
+		name: "newer", offset: time.Minute, gaps: true, coverage: measure.CoverageReport{CoveredLines: 60, TotalLines: 80},
+		findings: []finding.Finding{
+			{ID: "open-redirect", DedupKey: "open-redirect", Kind: finding.KindSAST, Severity: shared.SeverityHigh, Status: finding.StatusOpen},
+			{ID: "duplicate-key", DedupKey: "duplicate-key", Kind: finding.KindReliability, Severity: shared.SeverityMedium, Status: finding.StatusOpen},
+		},
+		result: `{"findings":[{"title":"open redirect","severity":"high","file":"app.py","line":12}],"code_quality":{"findings":[{"title":"duplicate dictionary key","severity":"medium","file":"app.py","line":3}],"files_analyzed":34}}`,
+	},
+	{
+		name: "older", coverage: measure.CoverageReport{CoveredLines: 50, TotalLines: 80},
+		findings: []finding.Finding{
+			{ID: "long-function", DedupKey: "long-function", Kind: finding.KindQuality, Severity: shared.SeverityLow, Status: finding.StatusOpen},
+		},
+		result: `{"findings":[],"code_quality":{"findings":[{"title":"long function","severity":"low","file":"app.py","line":40}],"files_analyzed":33}}`,
+	},
+}
 
 func restartRequest(method, target, body string, tenant shared.ID) *http.Request {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	return req.WithContext(context.WithValue(req.Context(), principalKey, Principal{ID: "alice", TenantID: tenant.String()}))
 }
 
-// TestProjectAnalysisGapsSurviveRestartPostgres stores a Project analysis whose reliability grade
-// rests on a failed bug check, drops every connection, and reads the analysis back through a new pool
-// and a new service the way the API does after a restart. The latest read, the read by id and the
-// stored payload must agree byte for byte on rating.gaps and gate.incomplete, and agree on the whole
-// analysis (coverage, ratings, gate, issue counts). The latest read must also return the stored
-// findings result unchanged. A control Project whose checks all ran must carry neither field on any of
-// the three paths.
+// TestProjectAnalysisGapsSurviveRestartPostgres stores two analyses per Project, the newer one's
+// reliability grade resting on a failed bug check, drops every connection, and reads the analyses back
+// through a new pool and a new service the way the API does after a restart. The latest read must
+// return the newer analysis and its findings result; the read by id must return the analysis asked
+// for; and both must agree with the stored payload on the whole analysis (coverage, ratings, gate,
+// issue counts) and byte for byte on rating.gaps and gate.incomplete. A control Project whose checks
+// all ran must carry neither field on any path.
 func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 	pool := ownershipHTTPPool(t)
 	ctx := context.Background()
@@ -98,6 +128,7 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 	type saved struct {
 		analysisID   string
 		projectID    string
+		result       string
 		beforeFields restartAnalysisFields
 		beforeDTO    []byte
 	}
@@ -115,28 +146,42 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
 			t.Fatalf("create %s: body=%s err=%v", tc.key, rec.Body.String(), err)
 		}
-		analysis, err := projectanalysis.Build(projectanalysis.Input{
-			ID: "restart-analysis-" + tc.key, TenantID: tenant, ProjectID: shared.ID(created.ID), ProjectKey: tc.key,
-			CreatedAt: time.Unix(1_800_000_000+int64(i), 0).UTC(), LinesOfCode: 100, RatingGaps: tc.gaps,
-			Coverage: &measure.CoverageReport{CoveredLines: 60, TotalLines: 80},
-		})
-		if err != nil {
-			t.Fatal(err)
+		for _, v := range restartVersions {
+			var gaps []rating.Gap
+			if v.gaps {
+				gaps = tc.gaps
+			}
+			coverage := v.coverage
+			analysis, err := projectanalysis.Build(projectanalysis.Input{
+				ID: "restart-analysis-" + tc.key + "-" + v.name, TenantID: tenant, ProjectID: shared.ID(created.ID), ProjectKey: tc.key,
+				CreatedAt: time.Unix(1_800_000_000+int64(i)*3600, 0).UTC().Add(v.offset), LinesOfCode: 100, RatingGaps: gaps,
+				Coverage: &coverage, Findings: v.findings,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if analysis.Issues.Total != len(v.findings) {
+				t.Fatalf("%s %s: built %d issues, want %d", tc.key, v.name, analysis.Issues.Total, len(v.findings))
+			}
+			if wantGaps := v.gaps && tc.wantGaps; (len(analysis.Rating.Gaps) > 0) != wantGaps {
+				t.Fatalf("%s %s: built gaps = %v, want %v", tc.key, v.name, analysis.Rating.Gaps, wantGaps)
+			}
+			if wantIncomplete := v.gaps && tc.wantIncomple; analysis.Gate.Incomplete != wantIncomplete {
+				t.Fatalf("%s %s: built gate incomplete = %v, want %v", tc.key, v.name, analysis.Gate.Incomplete, wantIncomplete)
+			}
+			if err := postgres.NewProjectAnalysisStore(pool).SaveWithResult(ctx, analysis, []byte(v.result)); err != nil {
+				t.Fatal(err)
+			}
+			dto, err := json.Marshal(projectAnalysisDTO(analysis))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored[tc.key+"/"+v.name] = saved{analysisID: analysis.ID, projectID: analysis.ProjectID, result: v.result, beforeFields: restartFieldsOf(t, dto), beforeDTO: dto}
 		}
-		if got := len(analysis.Rating.Gaps) > 0; got != tc.wantGaps {
-			t.Fatalf("%s: built gaps = %v, want %v", tc.key, analysis.Rating.Gaps, tc.wantGaps)
-		}
-		if analysis.Gate.Incomplete != tc.wantIncomple {
-			t.Fatalf("%s: built gate incomplete = %v, want %v", tc.key, analysis.Gate.Incomplete, tc.wantIncomple)
-		}
-		if err := postgres.NewProjectAnalysisStore(pool).SaveWithResult(ctx, analysis, []byte(restartResult)); err != nil {
-			t.Fatal(err)
-		}
-		dto, err := json.Marshal(projectAnalysisDTO(analysis))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored[tc.key] = saved{analysisID: analysis.ID, projectID: analysis.ProjectID, beforeFields: restartFieldsOf(t, dto), beforeDTO: dto}
+	}
+	// The newest analysis is what the latest read must return, so the two versions must differ there.
+	if w, o := stored["with-gaps/newer"], stored["with-gaps/older"]; bytes.Equal(w.beforeFields.Gaps, o.beforeFields.Gaps) {
+		t.Fatalf("newer and older analyses carry the same rating.gaps %s", w.beforeFields.Gaps)
 	}
 
 	// Restart: every connection of the first pool is closed and nothing cached in the first service
@@ -153,9 +198,11 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 	}
 	rt := restartProjectRouter(t, after)
 
+	type read struct {
+		name string
+		raw  []byte
+	}
 	for _, tc := range cases {
-		s := stored[tc.key]
-
 		req := restartRequest(http.MethodGet, "/api/v1/projects/"+tc.key+"/analysis", "", tenant)
 		req.SetPathValue("key", tc.key)
 		rec := httptest.NewRecorder()
@@ -170,72 +217,72 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &latest); err != nil {
 			t.Fatal(err)
 		}
-		latestFields := restartFieldsOf(t, latest.Analysis)
 
-		req = restartRequest(http.MethodGet, "/api/v1/projects/"+tc.key+"/analyses/"+s.analysisID, "", tenant)
-		req.SetPathValue("key", tc.key)
-		req.SetPathValue("id", s.analysisID)
-		rec = httptest.NewRecorder()
-		rt.getProjectAnalysis(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s by id: code=%d body=%s", tc.key, rec.Code, rec.Body.String())
-		}
-		byIDFields := restartFieldsOf(t, rec.Body.Bytes())
+		for _, v := range restartVersions {
+			s := stored[tc.key+"/"+v.name]
+			label := tc.key + " " + v.name
 
-		var payload, storedResult []byte
-		if err := postgres.WithTenant(ctx, after, tenant.String(), func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `SELECT payload, result FROM project_analyses WHERE tenant_id=$1 AND id=$2`, tenant.String(), s.analysisID).Scan(&payload, &storedResult)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		var storedAnalysis projectanalysis.Analysis
-		if err := json.Unmarshal(payload, &storedAnalysis); err != nil {
-			t.Fatal(err)
-		}
-		if storedAnalysis.ProjectID != s.projectID {
-			t.Fatalf("%s: stored project = %q, want %q", tc.key, storedAnalysis.ProjectID, s.projectID)
-		}
-		storedDTO, err := json.Marshal(projectAnalysisDTO(storedAnalysis))
-		if err != nil {
-			t.Fatal(err)
-		}
-		storedFields := restartFieldsOf(t, storedDTO)
-
-		want := restartNormalized(t, s.beforeDTO)
-		for _, read := range []struct {
-			name string
-			raw  []byte
-		}{{"latest", latest.Analysis}, {"by id", rec.Body.Bytes()}, {"stored", storedDTO}} {
-			if got := restartNormalized(t, read.raw); !reflect.DeepEqual(got, want) {
-				t.Errorf("%s %s: analysis differs after restart\n got %s\nwant %s", tc.key, read.name, read.raw, s.beforeDTO)
+			req = restartRequest(http.MethodGet, "/api/v1/projects/"+tc.key+"/analyses/"+s.analysisID, "", tenant)
+			req.SetPathValue("key", tc.key)
+			req.SetPathValue("id", s.analysisID)
+			rec = httptest.NewRecorder()
+			rt.getProjectAnalysis(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s by id: code=%d body=%s", label, rec.Code, rec.Body.String())
 			}
-		}
-		if got, wantResult := restartNormalized(t, latest.Result), restartNormalized(t, storedResult); !reflect.DeepEqual(got, wantResult) {
-			t.Errorf("%s latest: result = %s, stored %s", tc.key, latest.Result, storedResult)
-		}
-		if got, wantResult := restartNormalized(t, storedResult), restartNormalized(t, []byte(restartResult)); !reflect.DeepEqual(got, wantResult) {
-			t.Errorf("%s stored result = %s, want %s", tc.key, storedResult, restartResult)
-		}
+			reads := []read{{"by id", rec.Body.Bytes()}}
 
-		for _, read := range []struct {
-			name   string
-			fields restartAnalysisFields
-		}{{"latest", latestFields}, {"by id", byIDFields}, {"stored", storedFields}} {
-			if !bytes.Equal(read.fields.Gaps, s.beforeFields.Gaps) {
-				t.Errorf("%s %s: rating.gaps = %s, want %s", tc.key, read.name, read.fields.Gaps, s.beforeFields.Gaps)
+			var payload, storedResult []byte
+			if err := postgres.WithTenant(ctx, after, tenant.String(), func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT payload, result FROM project_analyses WHERE tenant_id=$1 AND id=$2`, tenant.String(), s.analysisID).Scan(&payload, &storedResult)
+			}); err != nil {
+				t.Fatal(err)
 			}
-			if !bytes.Equal(read.fields.Incomplete, s.beforeFields.Incomplete) {
-				t.Errorf("%s %s: gate.incomplete = %s, want %s", tc.key, read.name, read.fields.Incomplete, s.beforeFields.Incomplete)
+			var storedAnalysis projectanalysis.Analysis
+			if err := json.Unmarshal(payload, &storedAnalysis); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if got := len(s.beforeFields.Gaps) > 0; got != tc.wantGaps {
-			t.Errorf("%s: rating.gaps present = %v, want %v (%s)", tc.key, got, tc.wantGaps, s.beforeFields.Gaps)
-		}
-		if want := tc.wantIncomple; (string(s.beforeFields.Incomplete) == "true") != want {
-			t.Errorf("%s: gate.incomplete = %s, want present=%v", tc.key, s.beforeFields.Incomplete, want)
-		}
-		if !tc.wantIncomple && s.beforeFields.Incomplete != nil {
-			t.Errorf("%s: a decided gate must omit incomplete, got %s", tc.key, s.beforeFields.Incomplete)
+			if storedAnalysis.ProjectID != s.projectID {
+				t.Fatalf("%s: stored project = %q, want %q", label, storedAnalysis.ProjectID, s.projectID)
+			}
+			storedDTO, err := json.Marshal(projectAnalysisDTO(storedAnalysis))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads = append(reads, read{"stored", storedDTO})
+			if got, wantResult := restartNormalized(t, storedResult), restartNormalized(t, []byte(s.result)); !reflect.DeepEqual(got, wantResult) {
+				t.Errorf("%s stored result = %s, want %s", label, storedResult, s.result)
+			}
+			if v.name == "newer" {
+				reads = append(reads, read{"latest", latest.Analysis})
+				if got, wantResult := restartNormalized(t, latest.Result), restartNormalized(t, []byte(s.result)); !reflect.DeepEqual(got, wantResult) {
+					t.Errorf("%s latest: result = %s, want %s", label, latest.Result, s.result)
+				}
+			}
+
+			want := restartNormalized(t, s.beforeDTO)
+			for _, r := range reads {
+				if got := restartNormalized(t, r.raw); !reflect.DeepEqual(got, want) {
+					t.Errorf("%s %s: analysis differs after restart\n got %s\nwant %s", label, r.name, r.raw, s.beforeDTO)
+				}
+				fields := restartFieldsOf(t, r.raw)
+				if !bytes.Equal(fields.Gaps, s.beforeFields.Gaps) {
+					t.Errorf("%s %s: rating.gaps = %s, want %s", label, r.name, fields.Gaps, s.beforeFields.Gaps)
+				}
+				if !bytes.Equal(fields.Incomplete, s.beforeFields.Incomplete) {
+					t.Errorf("%s %s: gate.incomplete = %s, want %s", label, r.name, fields.Incomplete, s.beforeFields.Incomplete)
+				}
+			}
+			wantGaps, wantIncomplete := v.gaps && tc.wantGaps, v.gaps && tc.wantIncomple
+			if got := len(s.beforeFields.Gaps) > 0; got != wantGaps {
+				t.Errorf("%s: rating.gaps present = %v, want %v (%s)", label, got, wantGaps, s.beforeFields.Gaps)
+			}
+			if (string(s.beforeFields.Incomplete) == "true") != wantIncomplete {
+				t.Errorf("%s: gate.incomplete = %s, want present=%v", label, s.beforeFields.Incomplete, wantIncomplete)
+			}
+			if !wantIncomplete && s.beforeFields.Incomplete != nil {
+				t.Errorf("%s: a decided gate must omit incomplete, got %s", label, s.beforeFields.Incomplete)
+			}
 		}
 	}
 }
