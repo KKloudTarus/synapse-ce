@@ -156,19 +156,30 @@ const registryOnlyLock = `{
 }
 `
 
-// writeArchiveProject pairs the lock with its root manifest. The member needs
-// no manifest on disk: the lock's own workspaces section declares its requests.
+// writeArchiveProject pairs each lock with matching root and member manifests, so
+// the fixture on disk describes the same workspace the lock does.
 func writeArchiveProject(t *testing.T, dir, lock string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		t.Fatal(err)
-	}
 	files := map[string]string{
-		"package.json": `{"name":"mono","private":true,"workspaces":["packages/*"],"dependencies":{"debug":"4.3.4"}}`,
-		"bun.lock":     lock,
+		"package.json":              `{"name":"mono","private":true,"workspaces":["packages/*"],"dependencies":{"debug":"4.3.4"}}`,
+		"bun.lock":                  lock,
+		"packages/app/package.json": `{"name":"@repo/app","version":"1.0.0","dependencies":{"xlsx":"` + archiveLocator + `"}}`,
+	}
+	switch lock {
+	case optionalLock:
+		files["packages/app/package.json"] = `{"name":"@repo/app","version":"1.0.0","optionalDependencies":{"xlsx":"` + archiveLocator + `"}}`
+	case localLock:
+		files["packages/app/package.json"] = `{"name":"@repo/app","version":"1.0.0","dependencies":{"@repo/lib":"workspace:*"}}`
+		files["packages/lib/package.json"] = `{"name":"@repo/lib","version":"1.0.0"}`
+	case registryOnlyLock:
+		files["packages/app/package.json"] = `{"name":"@repo/app","version":"1.0.0","dependencies":{"ms":"2.1.2"}}`
 	}
 	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -229,11 +240,12 @@ type archiveReport struct {
 	} `json:"component_licenses"`
 	SBOM *struct {
 		Components []struct {
-			PURL      string `json:"purl"`
-			Name      string `json:"name"`
-			Version   string `json:"version"`
-			Scope     string `json:"scope"`
-			Checksums []struct {
+			PURL          string `json:"purl"`
+			Name          string `json:"name"`
+			Version       string `json:"version"`
+			Scope         string `json:"scope"`
+			DependencyRef string `json:"DependencyRef"`
+			Checksums     []struct {
 				Algorithm string `json:"algorithm"`
 				Value     string `json:"value"`
 			} `json:"checksums"`
@@ -310,8 +322,20 @@ func assertPinnedSiblings(t *testing.T, report archiveReport) {
 	found := false
 	wantHashes := map[string]string{archiveDebugPURL: archiveDebugB64, archiveMsPURL: archiveMsB64}
 	purls := make([]string, 0, len(report.SBOM.Components))
+	refs := make(map[string]string, len(report.SBOM.Components))
+	known := make(map[string]bool, len(report.SBOM.Components))
 	for _, c := range report.SBOM.Components {
 		purls = append(purls, c.PURL)
+		ref := c.DependencyRef
+		if ref == "" {
+			ref = c.PURL
+		}
+		if ref == "" {
+			t.Errorf("a retained component declares no graph identity")
+			continue
+		}
+		refs[c.PURL] = ref
+		known[ref] = true
 		if want := wantHashes[c.PURL]; want != "" {
 			for _, ck := range c.Checksums {
 				if strings.EqualFold(ck.Algorithm, "sha512") && ck.Value == want {
@@ -328,7 +352,6 @@ func assertPinnedSiblings(t *testing.T, report archiveReport) {
 	if want := []string{archiveDebugPURL, archiveMsPURL}; !slices.Equal(purls, want) {
 		t.Errorf("retained component count = %d, want %d: the archive must not become one", len(purls), len(want))
 	}
-	known := map[string]bool{archiveDebugPURL: true, archiveMsPURL: true}
 	unknownRefs, unknownTargets := 0, 0
 	var edges [][2]string
 	for _, d := range report.SBOM.Dependencies {
@@ -346,7 +369,11 @@ func assertPinnedSiblings(t *testing.T, report archiveReport) {
 		t.Errorf("dependency rows name %d unknown parent(s) and %d unknown target(s), want none", unknownRefs, unknownTargets)
 	}
 	slices.SortFunc(edges, func(a, b [2]string) int { return strings.Compare(a[0]+a[1], b[0]+b[1]) })
-	if want := [][2]string{{archiveDebugPURL, archiveMsPURL}}; !slices.Equal(edges, want) {
+	debugRef, msRef := refs[archiveDebugPURL], refs[archiveMsPURL]
+	if debugRef == "" || msRef == "" {
+		t.Fatalf("the declared pinned components have no graph identity")
+	}
+	if want := [][2]string{{debugRef, msRef}}; !slices.Equal(edges, want) {
 		t.Errorf("edge count = %d, want %d (the declared pinned sibling link only): the archive must add none", len(edges), len(want))
 	}
 	if len(report.ComponentLicenses) != 2 {
@@ -362,13 +389,21 @@ func assertArchiveBOM(t *testing.T, bom archiveBOM) {
 		t.Errorf("bomFormat = %q, want CycloneDX", bom.BOMFormat)
 	}
 	wantHashes := map[string]string{archiveDebugPURL: archiveDebugSHA512, archiveMsPURL: archiveMsSHA512}
+	if bom.Metadata.Component.BOMRef == "" {
+		t.Error("CycloneDX metadata.component has no bom-ref")
+	}
 	known := map[string]bool{bom.Metadata.Component.BOMRef: true}
+	refs := make(map[string]string, len(bom.Components))
 	var purls []string
-	missingHash := 0
+	missingHash, missingRef := 0, 0
 	for _, c := range bom.Components {
 		purls = append(purls, c.PURL)
-		known[c.BOMRef] = true
-		known[c.PURL] = true
+		if c.BOMRef == "" {
+			missingRef++
+		} else {
+			known[c.BOMRef] = true
+			refs[c.PURL] = c.BOMRef
+		}
 		if want := wantHashes[c.PURL]; want != "" {
 			found := false
 			for _, h := range c.Hashes {
@@ -383,6 +418,9 @@ func assertArchiveBOM(t *testing.T, bom archiveBOM) {
 	}
 	if missingHash > 0 {
 		t.Errorf("%d CycloneDX component(s) lack the declared SHA-512 hash", missingHash)
+	}
+	if missingRef > 0 {
+		t.Errorf("%d CycloneDX component(s) lack a bom-ref", missingRef)
 	}
 	slices.Sort(purls)
 	if want := []string{archiveDebugPURL, archiveMsPURL}; !slices.Equal(purls, want) {
@@ -405,7 +443,11 @@ func assertArchiveBOM(t *testing.T, bom archiveBOM) {
 		t.Errorf("CycloneDX dependencies dangle: %d parent(s), %d target(s)", unknownRefs, unknownTargets)
 	}
 	slices.SortFunc(edges, func(a, b [2]string) int { return strings.Compare(a[0]+a[1], b[0]+b[1]) })
-	if want := [][2]string{{archiveDebugPURL, archiveMsPURL}}; !slices.Equal(edges, want) {
+	debugRef, msRef := refs[archiveDebugPURL], refs[archiveMsPURL]
+	if debugRef == "" || msRef == "" {
+		t.Fatalf("the declared pinned components have no bom-ref")
+	}
+	if want := [][2]string{{debugRef, msRef}}; !slices.Equal(edges, want) {
 		t.Errorf("CycloneDX edge count = %d, want %d", len(edges), len(want))
 	}
 }
@@ -545,6 +587,7 @@ func TestBunArchiveOmissionDisclosedOffline(t *testing.T) {
 		if got := archiveLicensePairs(strict); !slices.Equal(got, pairs) {
 			t.Errorf("license pairs changed across the strict gate (%d vs %d rows)", len(got), len(pairs))
 		}
+		assertPinnedSiblings(t, strict)
 		requireNoLeak("json-strict", r)
 
 		// sbom, default: pure CycloneDX on stdout, the count line only on stderr.
@@ -558,11 +601,12 @@ func TestBunArchiveOmissionDisclosedOffline(t *testing.T) {
 		}
 		requireNoLeak("sbom", r)
 
-		// sbom, strict: exitGate.
+		// sbom, strict: exitGate, and the strict stdout is still a complete BOM.
 		r = scan("required-sbom-strict", archiveLock, "--sbom", "--require-complete")
 		if r.code != exitGate {
 			t.Errorf("sbom strict: exit %d, want %d", r.code, exitGate)
 		}
+		assertArchiveBOM(t, decodeBOM(t, r))
 		if n := strings.Count(r.stderr, archiveWarning); n != 1 {
 			t.Errorf("sbom strict: the count line appears %d times on stderr, want exactly once", n)
 		}

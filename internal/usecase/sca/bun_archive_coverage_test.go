@@ -204,7 +204,7 @@ func TestBunArchiveScanLogsNoLocatorText(t *testing.T) {
 	svc := NewService(&fakeEngRepo{eng: engagementWithScope(t, dir)}, nil, nil, nil, nil, nil, nil, nil, ports.Provenance{},
 		fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAudit{}, shared.SeverityHigh, 0, acquire.New(), &fakeDetector{},
 		registry, []ports.DetectionSource{fakeVuln{}}, nil, fakeLic{}, nil)
-	svc.SetLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	svc.SetLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: dir})
 	if err != nil {
 		t.Fatal(err)

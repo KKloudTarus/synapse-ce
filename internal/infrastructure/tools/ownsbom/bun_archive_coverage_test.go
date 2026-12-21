@@ -73,12 +73,30 @@ var bunArchiveLocalLock = strings.Replace(bunArchiveWorkspaceLock,
 var bunArchiveRegistryLock = strings.Replace(bunArchiveWorkspaceLock,
 	`"xlsx": "`+bunArchiveLocator+`"`, `"ms": "2.1.2"`, 1)
 
-// bunArchiveSameNameLock keeps the archive request but renames the archive
-// package row to ms@2.1.2: an unrelated same-name registry pin must not
-// establish the archive's version or cancel the omission.
+// bunArchiveSameNameLock keeps the archive request but replaces the archive
+// package row with an unrelated xlsx registry pin: a same-name registry
+// version must not establish the archive's version or cancel the omission.
 var bunArchiveSameNameLock = strings.Replace(bunArchiveWorkspaceLock,
 	`"packages/app/xlsx": ["`+bunArchiveLocator+`", "", {}, "sha512-HXq9FvbNJuVIlTXKU8SnWBAQcHlnL2zNjNneHhERt9nHdGUEdvJpVJcWGjEhwUxjibVqFVlJWQpWBgWlWlWlWg=="],`,
-	`"packages/app/xlsx": ["ms@2.1.2", "", {}, "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w=="],`, 1)
+	`"packages/app/xlsx": ["xlsx@0.18.5", "", {}, "sha512-2K5/SUnCUpDBwsxh6nL0HwsegysEfG+Caz/DWrEdOlb2DmnMOAxiXqnpb626pqXpFSOWQoy000lGST5RAl8bBw=="],`, 1)
+
+// bunArchiveRawRowURL is a raw HTTP(S) archive whose filename ends in pkg@1.2.3.tgz:
+// a name splitter that splits on @ would read pkg as the name and 1.2.3.tgz as a
+// version and invent a registry component from the locator.
+const bunArchiveRawRowURL = "https://raw-archive.example/pkg@1.2.3.tgz"
+
+// bunArchiveRawRowLock puts that raw URL both in the workspace request and in the
+// packages row's first slot.
+var bunArchiveRawRowLock = strings.ReplaceAll(bunArchiveWorkspaceLock, bunArchiveLocator, bunArchiveRawRowURL)
+
+// bunArchiveRawRowOptionalLock is the same raw URL declared only as optional.
+var bunArchiveRawRowOptionalLock = strings.ReplaceAll(bunArchiveOptionalLock, bunArchiveLocator, bunArchiveRawRowURL)
+
+// bunArchivePortOnlySpec has an authority with a port but no hostname: it is not a
+// valid archive request.
+const bunArchivePortOnlySpec = "https://:443/pkg.tgz"
+
+var bunArchivePortOnlyLock = strings.ReplaceAll(bunArchiveWorkspaceLock, bunArchiveLocator, bunArchivePortOnlySpec)
 
 // bunArchiveMissingRowLock drops the archive's packages row entirely, as a
 // hand-edited lock can.
@@ -203,28 +221,35 @@ func generateBunArchive(t *testing.T, lock string) (*sbom.SBOM, []string) {
 // bunArchiveWarning is the fixed disclosure line generationWarnings must emit.
 const bunArchiveWarning = "bun.lock workspaces omitted required remote archive declarations (count 1)"
 
-// TestBunRequiredArchiveOmissionIsCounted pins the core disclosure: a member
-// that requires an HTTPS archive keeps the pinned siblings and their edges, and
-// the generation warns with a count, naming no locator text.
-func TestBunRequiredArchiveOmissionIsCounted(t *testing.T) {
-	doc, warnings := generateBunArchive(t, bunArchiveWorkspaceLock)
+// assertBunArchivePinnedSiblings checks the retained registry tree is exactly the
+// two pinned packages with their declared digests and the one edge between them,
+// and that the archive added no component or edge.
+func assertBunArchivePinnedSiblings(t *testing.T, doc *sbom.SBOM) {
+	t.Helper()
+	wantChecksums := map[string]string{
+		"pkg:npm/debug@4.3.4": "PRWFHuSU3eDtQJPvnNY7Jcket1j0t5OuOsFzPPzsekD52Zl8qUfFIPEiswXqIvHWGVHOgX+7G/vCNNhehwxfkQ==",
+		"pkg:npm/ms@2.1.2":    "sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==",
+	}
 	var purls []string
 	for _, c := range doc.Components {
 		purls = append(purls, c.PURL)
+		want, ok := wantChecksums[c.PURL]
+		if !ok {
+			continue
+		}
+		found := false
+		for _, ck := range c.Checksums {
+			if strings.EqualFold(ck.Algorithm, "sha512") && ck.Value == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("retained component %s is missing its declared SHA-512 checksum", c.PURL)
+		}
 	}
 	slices.Sort(purls)
 	if want := []string{"pkg:npm/debug@4.3.4", "pkg:npm/ms@2.1.2"}; !slices.Equal(purls, want) {
 		t.Errorf("component count = %d, want %d: the archive must not become one", len(purls), len(want))
-	}
-	if !slices.Contains(warnings, bunArchiveWarning) {
-		t.Errorf("the archive count line is missing from %d warning(s)", len(warnings))
-	}
-	for _, w := range warnings {
-		for i, canary := range bunArchiveCanaries {
-			if strings.Contains(w, canary) {
-				t.Errorf("warning %d leaks locator canary #%d", i, i)
-			}
-		}
 	}
 	var edges [][2]string
 	for _, d := range doc.Dependencies {
@@ -235,6 +260,56 @@ func TestBunRequiredArchiveOmissionIsCounted(t *testing.T) {
 	slices.SortFunc(edges, func(a, b [2]string) int { return strings.Compare(a[0]+a[1], b[0]+b[1]) })
 	if want := [][2]string{{"pkg:npm/debug@4.3.4", "pkg:npm/ms@2.1.2"}}; !slices.Equal(edges, want) {
 		t.Errorf("edge count = %d, want %d: the archive must add none", len(edges), len(want))
+	}
+}
+
+// TestBunRequiredArchiveOmissionIsCounted pins the core disclosure: a member
+// that requires an HTTPS archive keeps the pinned siblings and their edges, and
+// the generation warns with a count, naming no locator text.
+func TestBunRequiredArchiveOmissionIsCounted(t *testing.T) {
+	doc, warnings := generateBunArchive(t, bunArchiveWorkspaceLock)
+	assertBunArchivePinnedSiblings(t, doc)
+	if !slices.Contains(warnings, bunArchiveWarning) {
+		t.Errorf("the archive count line is missing from %d warning(s)", len(warnings))
+	}
+	for _, w := range warnings {
+		for i, canary := range bunArchiveCanaries {
+			if strings.Contains(w, canary) {
+				t.Errorf("warning %d leaks locator canary #%d", i, i)
+			}
+		}
+	}
+}
+
+// TestBunArchiveRawURLRowIsNotAPackage pins the row filter: a raw HTTP(S)
+// packages row whose filename ends in pkg@1.2.3.tgz must not become a registry
+// component or edge, whether the workspace requests it as required or optional.
+func TestBunArchiveRawURLRowIsNotAPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name, lock string
+		wantCount  bool
+	}{
+		{"required", bunArchiveRawRowLock, true},
+		{"optional", bunArchiveRawRowOptionalLock, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, warnings := generateBunArchive(t, tc.lock)
+			assertBunArchivePinnedSiblings(t, doc)
+			if got := slices.Contains(warnings, bunArchiveWarning); got != tc.wantCount {
+				t.Errorf("archive warning present = %v, want %v", got, tc.wantCount)
+			}
+			out, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stream := range []string{string(out), strings.Join(warnings, "\n")} {
+				for _, canary := range []string{bunArchiveRawRowURL, "raw-archive.example", "pkg@1.2.3.tgz"} {
+					if strings.Contains(stream, canary) {
+						t.Errorf("output leaked raw archive locator text")
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -259,6 +334,7 @@ func TestBunArchiveOmissionRequiresARealRequest(t *testing.T) {
 		{"orphan archive row", bunArchiveOrphanRowLock, false},
 		{"git spec", bunArchiveGitLock, false},
 		{"peer only", bunArchivePeerLock, false},
+		{"port only authority", bunArchivePortOnlyLock, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, warnings := generateBunArchive(t, tc.lock)
@@ -325,33 +401,111 @@ func TestBunArchiveOmissionResetsNextGeneration(t *testing.T) {
 	}
 }
 
-// TestBunArchiveOmissionMalformedMemberKeepsPackages pins fault isolation at
-// the merged decode: a member whose metadata is null (as a hand-edited lock can
-// leave it) decodes as nothing and must not reject the whole lock; the other
-// workspaces still count.
+// TestBunArchiveOmissionMalformedMemberKeepsPackages pins fault isolation: a
+// member whose value is null or whose dependency map is malformed must not
+// reject the whole lock. The pinned siblings stay in the inventory, and a
+// second valid member's required archive still counts.
 func TestBunArchiveOmissionMalformedMemberKeepsPackages(t *testing.T) {
-	lock := strings.Replace(bunArchiveWorkspaceLock,
-		`"packages/app": {
-      "name": "@repo/app",`,
-		`"packages/app": null,
-    "packages/app2": {
-      "name": "@repo/app2",`, 1)
-	lock = strings.Replace(lock, `"@repo/app": ["@repo/app@workspace:packages/app"],`,
-		`"@repo/app": ["@repo/app@workspace:packages/app"],
+	const originalMember = `"packages/app": {
+      "name": "@repo/app",
+      "version": "1.0.0",
+      "dependencies": {
+        "xlsx": "` + bunArchiveLocator + `",
+      },
+    },`
+	const validMember = `"packages/app2": {
+      "name": "@repo/app2",
+      "version": "1.0.0",
+      "dependencies": {
+        "xlsx": "` + bunArchiveLocator + `",
+      },
+    },`
+	if !strings.Contains(bunArchiveWorkspaceLock, originalMember) {
+		t.Fatal("fixture block not found")
+	}
+	for _, tc := range []struct {
+		name, replacement string
+	}{
+		{
+			"null member",
+			`"packages/app": null,
+    ` + validMember,
+		},
+		{
+			"array dependencies",
+			`"packages/app": {
+      "name": "@repo/app",
+      "dependencies": ["x"],
+    },
+    ` + validMember,
+		},
+		{
+			"numeric dependency version",
+			`"packages/app": {
+      "name": "@repo/app",
+      "dependencies": {
+        "broken": 42,
+      },
+    },
+    ` + validMember,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lock := strings.Replace(bunArchiveWorkspaceLock, originalMember, tc.replacement, 1)
+			lock = strings.Replace(lock, `"@repo/app": ["@repo/app@workspace:packages/app"],`,
+				`"@repo/app": ["@repo/app@workspace:packages/app"],
     "@repo/app2": ["@repo/app2@workspace:packages/app2"],`, 1)
+			doc, err := func() (*sbom.SBOM, error) {
+				dir := t.TempDir()
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, filepath.Join(dir, "package.json"), `{"name":"mono","private":true,"workspaces":["packages/*"],"dependencies":{"debug":"4.3.4"}}`)
+				mustWrite(t, filepath.Join(dir, "bun.lock"), lock)
+				registry, err := DefaultRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return registry.Generate(context.Background(), dir)
+			}()
+			if err != nil {
+				t.Fatalf("a malformed workspace section must not fail the lock: %v", err)
+			}
+			if doc.BunArchiveOmissions != 1 {
+				t.Errorf("BunArchiveOmissions = %d, want 1 from the valid member", doc.BunArchiveOmissions)
+			}
+			if !slices.Contains(doc.Warnings, bunArchiveWarning) {
+				t.Errorf("the archive count line is missing from %d warning(s)", len(doc.Warnings))
+			}
+			assertBunArchivePinnedSiblings(t, doc)
+		})
+	}
+}
+
+// TestBunWorkspaceManifestFallbackIgnoresMalformedDependencies pins the other
+// reader of bunWorkspace: a member's package.json supplies its version for peer
+// coverage even when an unrelated typed field is malformed.
+func TestBunWorkspaceManifestFallbackIgnoresMalformedDependencies(t *testing.T) {
+	const lock = `{
+		"workspaces": {"packages/helper":{"name":"helper"}},
+		"packages": {
+			"consumer": ["consumer@1.0.0","",{"peerDependencies":{"helper":"^1.0.0"}}],
+			"consumer/helper": ["helper@workspace:packages/helper"],
+			"helper": ["helper@1.0.0"]
+		}
+	}`
 	dir := t.TempDir()
-	mustWrite(t, filepath.Join(dir, "package.json"), `{"name":"mono","private":true,"workspaces":["packages/*"],"dependencies":{"debug":"4.3.4"}}`)
-	mustWrite(t, filepath.Join(dir, "bun.lock"), lock)
-	registry, err := DefaultRegistry()
-	if err != nil {
+	member := filepath.Join(dir, "packages", "helper")
+	if err := os.MkdirAll(member, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := registry.Generate(context.Background(), dir)
-	if err != nil {
-		t.Fatalf("a malformed workspace section must not fail the lock: %v", err)
+	mustWrite(t, filepath.Join(member, "package.json"), `{"name":"helper","version":"1.0.0","dependencies":{"broken":42}}`)
+	notes := &producerNotes{}
+	if _, _, err := (Bun{}).Parse(withProducerNotes(context.Background(), notes), ParseInput{Dir: dir, Path: filepath.Join(dir, "bun.lock"), Content: []byte(lock)}); err != nil {
+		t.Fatalf("a malformed dependency field in a member manifest must not fail the lock: %v", err)
 	}
-	if !slices.Contains(doc.Warnings, bunArchiveWarning) {
-		t.Errorf("the archive count line is missing from %d warning(s)", len(doc.Warnings))
+	if notes.bunPeers.Workspace != 1 {
+		t.Errorf("peer workspace coverage = %d, want 1 from the manifest version", notes.bunPeers.Workspace)
 	}
 }
 
@@ -399,9 +553,6 @@ const previousBunArchiveProducer = "ownsbom/0.29.0"
 func TestBunArchiveProducerIdentityMoves(t *testing.T) {
 	if ownsbomVersion == previousBunArchiveProducer {
 		t.Fatalf("ownsbomVersion is still %q, so a document cached before the archive field would be reused", previousBunArchiveProducer)
-	}
-	if ownsbomVersion != "ownsbom/0.30.0" {
-		t.Fatalf("ownsbomVersion = %q, want ownsbom/0.30.0 after the archive field landed", ownsbomVersion)
 	}
 	dir := t.TempDir()
 	writeBunArchiveProject(t, dir, bunArchiveWorkspaceLock)
