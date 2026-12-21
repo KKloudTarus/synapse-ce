@@ -42,7 +42,6 @@ import (
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
-	"github.com/KKloudTarus/synapse-ce/internal/usecase/sca/remediation"
 )
 
 // Service orchestrates the SCA pipeline over swappable ports.
@@ -1111,7 +1110,7 @@ func mergeResolvedJVM(doc *sbom.SBOM, resolved []sbom.Component, completeScopes 
 }
 
 // mergeResolvedDeps replaces the generator's dependency edges with a resolver's authoritative tree, so
-// PathToRoot / IsDirect / IntroducedBy / remediation.Solve run over the resolved graph rather than the
+// PathToRoot / IsDirect / IntroducedBy / PackageGraph.Reach run over the resolved graph rather than the
 // generator's (which for a manifest-only scan has no transitive edges at all). The resolver owns every
 // PURL type it emitted an edge for; edges of any other ecosystem are kept. No-op on an empty resolved
 // edge set, so a components-only resolver leaves the graph untouched.
@@ -6789,29 +6788,22 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		return
 	}
 	idByNV := make(map[string]string, len(doc.Components))
-	componentIDs := make(map[string]bool, len(doc.Components))
 	for _, c := range doc.Components {
-		id := sbom.ComponentID(c.Name, c.Version, c.PURL)
-		idByNV[c.Name+"@"+c.Version] = id
-		componentIDs[id] = true
+		idByNV[c.Name+"@"+c.Version] = sbom.ComponentID(c.Name, c.Version, c.PURL)
 	}
+	// A parser can split one package version into several graph nodes; the facts combine every copy and
+	// name each node by its package.
+	graph := sbom.NewPackageGraph(doc.Components)
 	for i := range vulns {
 		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
 		if id == "" {
 			continue
 		}
-		path := sbom.PathToRoot(doc.Dependencies, id)
-		vulns[i].Path = path
-		vulns[i].Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
-		// The complete set of direct deps that introduce this component (Path is only one of them), so
-		// remediation lists every parent to bump for a transitive vuln reachable through several. Computed
-		// via the remediation solver (D3.8), the single source of truth for the minimal-upgrade set that
-		// also feeds each finding's DirectBumps; ok=false (not in graph / cycle-only) leaves it empty.
-		if plan, ok := remediation.Solve(doc.Dependencies, id, vulns[i].FixedVersion); ok {
-			vulns[i].Introducers = plan.DirectBumps
-		} else {
-			vulns[i].Introducers = nil // absent / cycle-only: no clean bump set (mirrors the prior unconditional assign; never a stale value)
-		}
+		// Direct: no COMPONENT depends on it, the one canonical rule. Introducers: the complete set of direct
+		// deps that introduce this component (Path is only one of them), so remediation lists every parent to
+		// bump for a transitive vuln reachable through several, combined across split copies, empty
+		// when the component is absent or only in a cycle.
+		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = graph.Reach(doc.Dependencies, id)
 	}
 }
 
