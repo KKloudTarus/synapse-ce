@@ -52,7 +52,7 @@ func TestMemoryScanRunStore_LegacyCompatibility(t *testing.T) {
 func TestMemoryScanRunStore_NativeSealedProvenance(t *testing.T) {
 	ctx := context.Background()
 	store := memory.NewScanRunStore()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	tenantID := shared.ID("tenant-alpha")
 	engID := shared.ID("eng-alpha")
 
@@ -98,6 +98,11 @@ func TestMemoryScanRunStore_NativeSealedProvenance(t *testing.T) {
 		t.Fatalf("unexpected status: %v", stored.TerminalStatus)
 	}
 
+	owner := shared.WithTenant(ctx, tenantID)
+	if _, err := store.NativeScanRunSealedAt(owner, engID, run.ID); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("unsealed header: %v", err)
+	}
+
 	// 2. Seal the run with lane facts
 	lane := scanrun.Lane{
 		TenantID:                  tenantID,
@@ -132,6 +137,16 @@ func TestMemoryScanRunStore_NativeSealedProvenance(t *testing.T) {
 	err = store.SealScanRun(ctx, ports.SealScanRunCommand{TenantID: tenantID, RunID: "run-native-1", TerminalStatus: scanrun.StatusSucceeded, Lanes: []scanrun.Lane{lane}, ManifestSchemaVersion: 1, ManifestHash: manifestHash, SealedAt: sealedAt})
 	if err != nil {
 		t.Fatalf("seal scan run: %v", err)
+	}
+
+	if got, err := store.NativeScanRunSealedAt(owner, engID, run.ID); err != nil || !got.Equal(sealedAt) {
+		t.Fatalf("native seal = %v, err=%v, want %v", got, err, sealedAt)
+	}
+	if _, err := store.NativeScanRunSealedAt(owner, "another-engagement", run.ID); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-engagement seal: %v", err)
+	}
+	if _, err := store.NativeScanRunSealedAt(shared.WithTenant(ctx, "another-tenant"), engID, run.ID); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-tenant seal: %v", err)
 	}
 
 	// 3. Verify sealed run

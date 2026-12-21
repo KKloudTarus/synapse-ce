@@ -71,3 +71,41 @@ func TestLeaseRunLockSharedInstanceDoesNotReleaseAnotherAcquisition(t *testing.T
 	}
 	secondRelease()
 }
+
+// A request that is cancelled while it holds the lease still releases it: the DELETE runs on its
+// own bounded context, so another owner can claim the key at once instead of waiting for the TTL.
+func TestLeaseRunLockReleaseAfterCallerCancellation(t *testing.T) {
+	dsn := testDSN(t)
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	runID := "runLease-cancel-" + randHex(t)
+	a := NewLeaseRunLock(pool, "owner-A", time.Hour)
+	b := NewLeaseRunLock(pool, "owner-B", time.Hour)
+
+	callerCtx, cancel := context.WithCancel(ctx)
+	leaseCtx, release, ok, err := a.TryLockLeased(callerCtx, runID)
+	if err != nil || !ok {
+		t.Fatalf("first lease: ok=%v err=%v", ok, err)
+	}
+	cancel()
+	<-leaseCtx.Done()
+
+	start := time.Now()
+	release()
+	if elapsed := time.Since(start); elapsed > leaseReleaseTimeout+time.Second {
+		t.Fatalf("release took %s, want at most %s", elapsed, leaseReleaseTimeout)
+	}
+	relB, okB, err := b.TryLock(ctx, runID)
+	if err != nil || !okB {
+		t.Fatalf("lease not released after the caller was cancelled: ok=%v err=%v", okB, err)
+	}
+	relB()
+}

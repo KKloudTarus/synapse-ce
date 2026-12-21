@@ -80,10 +80,12 @@ func TestPostgresScanSourceJobRoundTripAndStatusUpdates(t *testing.T) {
 			if len(jobs) != 1 {
 				t.Fatalf("stale running count = %d, want 1", len(jobs))
 			}
-			if jobs[0].TenantID != item.TenantID {
-				t.Fatalf("stale job tenant = %q, want %q", jobs[0].TenantID, item.TenantID)
+			candidate := jobs[0]
+			if candidate.TenantID != item.TenantID || candidate.Job.ID != job.ID || candidate.Job.EngagementID != job.EngagementID ||
+				candidate.Job.Status != ports.ScanRunning || !candidate.Job.StartedAt.Equal(job.StartedAt) {
+				t.Fatalf("unexpected stale candidate: %+v", candidate)
 			}
-			return jobs[0].Job, nil
+			return store.GetJob(ctx, candidate.Job.ID)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

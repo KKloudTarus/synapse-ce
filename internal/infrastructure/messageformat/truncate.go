@@ -78,17 +78,19 @@ func cut(value string, budget *int) string {
 // fitRendered renders doc and, while the output is longer than limit runes, renders a shorter
 // truncation of it. It serves channels that count their limit on the raw text, escapes and markers
 // included, such as Discord.
-func fitRendered(doc msgmarkdown.Document, limit int, render func(msgmarkdown.Document) string) string {
+func fitRendered(doc msgmarkdown.Document, limit int, render func(msgmarkdown.Document) string) (string, bool) {
 	out := render(doc)
+	truncated := false
 	budget := visibleRunes(doc)
 	for utf8.RuneCountInString(out) > limit && budget > 0 {
+		truncated = true
 		budget = budget * limit / utf8.RuneCountInString(out)
 		if budget > 1 {
 			budget--
 		}
 		out = render(truncateDocument(doc, budget))
 	}
-	return out
+	return out, truncated
 }
 
 // escapedPrefix returns the longest prefix of value whose escaped form fits in limit runes, with an

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +123,18 @@ func (s *Service) renderAt(ctx context.Context, in RenderInput, class domain.Dat
 		return RenderResult{}, err
 	}
 	message := ports.RenderedMessage{TemplateRef: templateRef(resolution)}
+	if resolution.Family == domain.FamilyEmail || resolution.Family == domain.FamilyChat {
+		message.Locale = resolution.MatchedLocale
+		if !message.Locale.Valid() {
+			message.Locale = resolution.Locale
+		}
+		if !message.Locale.Valid() {
+			message.Locale, _, err = s.requestedLocale(ctx, in.Channel.TenantID, in.Channel)
+			if err != nil {
+				return RenderResult{}, err
+			}
+		}
+	}
 	if spec.HasSeverity {
 		message.Severity = in.Event.Severity
 	}
@@ -146,9 +159,20 @@ func (s *Service) renderAt(ctx context.Context, in RenderInput, class domain.Dat
 		return fallback(out), nil
 	}
 	out.Message.Fields = rendered
-	out.Message.Links = s.renderLinks(in.Event)
+	if resolution.Family == domain.FamilyChat || resolution.Family == domain.FamilyEmail {
+		out.Message.Builtin = resolution.Builtin != nil
+		// An unedited copy should look the same in the editor and on delivery.
+		if !out.Message.Builtin && s.builtins != nil {
+			shipped, found := s.builtins.Builtin(in.Event.Type, resolution.Family, message.Locale)
+			out.Message.Builtin = found && maps.Equal(fields, shipped.Fields)
+		}
+		if out.Message.Builtin {
+			deduplicateBuiltinSeverity(&out.Message)
+		}
+	}
+	out.Message.Links = s.messageLinks(in.Event, out.Message.Locale)
 	if formatter, ok := s.formatters[in.Channel.Type]; ok {
-		formatted, err := formatter.Format(out.Message)
+		formatted, err := formatter.Format(displayMessage(out.Message, resolution.Family))
 		if err != nil {
 			return fallback(out), nil
 		}
@@ -157,13 +181,25 @@ func (s *Service) renderAt(ctx context.Context, in RenderInput, class domain.Dat
 	return out, nil
 }
 
+func deduplicateBuiltinSeverity(message *ports.RenderedMessage) {
+	switch message.Severity {
+	case shared.SeverityCritical, shared.SeverityHigh, shared.SeverityMedium, shared.SeverityLow, shared.SeverityInfo:
+	default:
+		return
+	}
+	line, rest, ok := strings.Cut(message.Fields["body"], "\n")
+	if ok && (line == "Severity: "+string(message.Severity) || line == "Mức độ: "+string(message.Severity)) {
+		message.Fields["body"] = rest
+	}
+}
+
 // renderResolution picks the template: the draft, the pinned one, or a fresh resolution. A pin
 // that no longer loads (a store error aside) resolves again rather than failing the delivery.
 func (s *Service) renderResolution(ctx context.Context, in RenderInput) (TemplateResolution, error) {
 	tenant := in.Channel.TenantID
 	if in.Draft != nil {
 		family, _ := domain.FamilyForChannelType(in.Channel.Type)
-		return TemplateResolution{Tier: TierTenantEvent, EventType: in.Event.Type, Family: family, Version: in.Draft}, nil
+		return TemplateResolution{Tier: TierTenantEvent, EventType: in.Event.Type, Family: family, Version: in.Draft, MatchedLocale: in.Draft.RenderLocale}, nil
 	}
 	if in.Pin != "" {
 		resolution, found, err := s.pinnedResolution(ctx, tenant, in.Channel, in.Event.Type, in.Pin)
@@ -196,12 +232,23 @@ func (s *Service) pinnedResolution(ctx context.Context, tenant shared.ID, channe
 			return base, false, err
 		}
 		base.Tier, base.Version, base.ActiveVersion = TierTenantEvent, &v, version
+		if family == domain.FamilyEmail || family == domain.FamilyChat {
+			head, err := s.templates.GetNotificationTemplate(ctx, tenant, id)
+			if errors.Is(err, shared.ErrNotFound) {
+				return base, false, nil
+			}
+			if err != nil {
+				return base, false, err
+			}
+			base.MatchedLocale = head.Locale
+		}
 		return base, true, nil
 	}
 	for _, builtin := range s.builtins.List() {
 		if builtin.Ref == ref {
 			b := builtin
 			base.Tier, base.Builtin, base.BuiltinRef = TierBuiltin, &b, b.Ref
+			base.MatchedLocale = b.Locale
 			return base, true, nil
 		}
 	}
@@ -352,6 +399,7 @@ func blank(fields map[string]string) bool {
 }
 
 func fallback(out RenderResult) RenderResult {
+	out.Message.Builtin = false
 	out.Message.Fields, out.Formatted, out.CustomBody, out.WebhookBody = nil, nil, nil, nil
 	out.Message.TemplateRef = refFallback
 	out.Fallback = true
@@ -373,12 +421,13 @@ func (s *Service) renderFallback(ctx context.Context, in RenderInput, out Render
 	if err != nil {
 		return RenderResult{}, err
 	}
-	out.Message.Links = s.renderLinks(in.Event)
 	if family == domain.FamilyWebhook {
+		out.Message.Links = s.renderLinks(in.Event)
 		body, err := domain.RenderWebhookEnvelopeWithLinks(in.Event, context, webhookLinks(out.Message.Links))
 		out.WebhookBody = body
 		return out, err
 	}
+	out.Message.Links = s.messageLinks(in.Event, out.Message.Locale)
 	title := "Synapse: " + string(in.Event.Type)
 	body := "A " + string(in.Event.Type) + " event occurred at " + in.Event.OccurredAt.UTC().Format(time.RFC3339)
 	if value := strings.TrimSpace(context.Vars["title"]); value != "" {

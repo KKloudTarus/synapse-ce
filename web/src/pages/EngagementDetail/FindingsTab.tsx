@@ -1,8 +1,10 @@
 import { CheckCircle, File06, Plus, SearchLg, XClose } from '@untitledui/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useOptionalAuth } from '../../auth/AuthContext'
 import { Button, Card, EmptyState, ErrorState, Select, Spinner, StaleNotice, cn } from '../../components/ui'
 import { findingKindLabel } from '../../lib/format'
+import { canTriage } from '../../lib/roles'
 import type { Finding, ScanResult, Severity, Vulnerability } from '../../lib/types'
 import { vulnKey, shortPkg } from './VulnsTab'
 import {
@@ -67,7 +69,7 @@ export function FindingsTab({
   findingsError,
   scan,
   engagementId,
-  filter,
+  filter: overviewFilter,
   setFilter,
   focusedFindingId,
   onUpdated,
@@ -89,11 +91,34 @@ export function FindingsTab({
   readOnly?: boolean
   readOnlyReason?: string
 }) {
+  const user = useOptionalAuth()?.currentUser
+  const mayTriage = canTriage(user?.role) && !readOnly
+  const mayCreate = user?.role === 'admin' || user?.role === 'consultant' || user?.role === 'member'
   const [params, setParams] = useSearchParams()
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(
+    location.state?.expandedEngagement === engagementId ? location.state.expandedFindings : [],
+  ))
   const [creating, setCreating] = useState(false)
-  const [ticketSelection, setTicketSelection] = useState<Set<string>>(new Set())
-  const [bulkTickets, setBulkTickets] = useState(false)
+  // A second checkbox can change before the router commits the first selection.
+  const [selection, showSelection] = useOptimistic(location.state?.ticketSelection)
+  const ticketSelection = useMemo(() => {
+    const selected = new Set<string>()
+    if (selection?.engagementId !== engagementId || !Array.isArray(selection.findingIds) || !findings) return selected
+    const available = new Set(findings.filter((item) => item.class !== 'first_party_historical').map((item) => item.id))
+    for (const id of selection.findingIds) if (available.has(id)) selected.add(id)
+    return selected
+  }, [engagementId, findings, selection])
+  const bulkTickets = ticketSelection.size > 0 && selection?.open === true
+
+  function selectTickets(ids: Set<string>, open: boolean) {
+    const next = ids.size ? { engagementId, findingIds: [...ids], open } : undefined
+    startTransition(() => {
+      showSelection(next)
+      navigate(location, { replace: true, state: { ...location.state, focusEngagementViews: false, ticketSelection: next } })
+    })
+  }
 
   // Filters, sort and paging live in the query string so a shared link keeps them.
   const searchQuery = params.get('q') ?? ''
@@ -116,23 +141,21 @@ export function FindingsTab({
           }
           return updated
         },
-        { replace: true },
+        { replace: true, state: location.state },
       )
     },
-    [setParams],
+    [setParams, location.state],
   )
 
-  // The severity filter is shared with the Overview cards, which set it through
-  // the parent. A link's severity wins on arrival, the parent state afterwards.
+  // Use the link's severity on the first render, before locating the target page.
   const urlSeverity = params.get('sev')
+  const filter = isSeverityFilter(urlSeverity) ? urlSeverity : overviewFilter
   useEffect(() => {
-    if (isSeverityFilter(urlSeverity) && urlSeverity !== filter) setFilter(urlSeverity)
-    // Mount only: adopting the link's severity, not tracking it.
+    if (filter !== overviewFilter) setFilter(filter)
+    else if ((urlSeverity ?? 'all') !== filter) patch({ sev: filter === 'all' ? null : filter, fpage: null })
+    // The Overview cards can also supply the initial filter when opening this tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  useEffect(() => {
-    if ((params.get('sev') ?? 'all') !== filter) patch({ sev: filter === 'all' ? null : filter, fpage: null })
-  }, [filter, params, patch])
 
   // Separate actionable third-party findings from first-party historical advisories.
   const thirdParty = useMemo(
@@ -204,12 +227,12 @@ export function FindingsTab({
   if (findings === null) return <Spinner label="Loading findings..." />
 
   function toggle(id: string) {
-    setExpanded((cur) => {
-      const next = new Set(cur)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+    const next = new Set(expanded)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setExpanded(next)
+    const hash = id === focusedFindingId && !next.has(id) ? '' : location.hash
+    navigate({ ...location, hash }, { replace: true, state: { ...location.state, focusEngagementViews: false, expandedEngagement: engagementId, expandedFindings: [...next] } })
   }
 
   function onSort(key: FindingSortKey) {
@@ -230,7 +253,7 @@ export function FindingsTab({
           {/* Left: Search input + Severity & Kind filters */}
           <div className="flex flex-1 flex-wrap items-center gap-2.5">
             {/* Search Box */}
-            <div className="relative min-w-[16rem] flex-1 sm:max-w-xs">
+            <div className="relative min-w-0 grow basis-64 sm:max-w-xs">
               <SearchLg className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
               <input
                 type="text"
@@ -256,7 +279,10 @@ export function FindingsTab({
             {/* Severity Filter Dropdown */}
             <Select
               value={filter}
-              onValueChange={(v) => setFilter(v as Severity | 'all')}
+              onValueChange={(v) => {
+                setFilter(v as Severity | 'all')
+                patch({ sev: v === 'all' ? null : v, fpage: null })
+              }}
               size="sm"
               ariaLabel="Filter findings by severity"
               className="min-w-[10rem]"
@@ -302,9 +328,9 @@ export function FindingsTab({
           </div>
 
           {/* Right: Historical counter + New finding button */}
-          <div className="flex items-center gap-2 self-end lg:self-auto">
-            {ticketSelection.size > 0 && (
-              <Button variant="secondary" disabled={readOnly} onClick={() => setBulkTickets((value) => !value)} className="h-9 px-3.5 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 lg:self-auto">
+            {mayTriage && ticketSelection.size > 0 && (
+              <Button variant="secondary" aria-expanded={bulkTickets} onClick={() => selectTickets(ticketSelection, !bulkTickets)} className="h-9 px-3.5 text-xs">
                 Create tickets ({ticketSelection.size})
               </Button>
             )}
@@ -317,18 +343,20 @@ export function FindingsTab({
                 <span>{historical.length} historical</span>
               </span>
             )}
-            <span title={readOnly ? readOnlyReason : undefined}>
-              <Button
-                variant="secondary"
-                disabled={readOnly}
-                aria-describedby={readOnly ? 'findings-read-only' : undefined}
-                onClick={() => setCreating((c) => !c)}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold"
-              >
-                <Plus className="size-4" />
-                <span>New finding</span>
-              </Button>
-            </span>
+            {mayCreate && (
+              <span title={readOnly ? readOnlyReason : undefined}>
+                <Button
+                  variant="secondary"
+                  disabled={readOnly}
+                  aria-describedby={readOnly ? 'findings-read-only' : undefined}
+                  onClick={() => setCreating((c) => !c)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold"
+                >
+                  <Plus className="size-4" />
+                  <span>New finding</span>
+                </Button>
+              </span>
+            )}
           </div>
         </div>
         {readOnly && readOnlyReason && (
@@ -339,7 +367,7 @@ export function FindingsTab({
       </Card>
 
       {/* Creation Modal */}
-      {creating && !readOnly && (
+      {creating && mayCreate && !readOnly && (
         <NewFindingModal
           engagementId={engagementId}
           onCreated={() => {
@@ -349,7 +377,7 @@ export function FindingsTab({
           onCancel={() => setCreating(false)}
         />
       )}
-      {bulkTickets && !readOnly && <BulkTicketsPanel engagementId={engagementId} findingIds={[...ticketSelection]} onDone={() => { setBulkTickets(false); setTicketSelection(new Set()); onReload() }} />}
+      {bulkTickets && mayTriage && <BulkTicketsPanel engagementId={engagementId} findingIds={[...ticketSelection]} onDone={() => { selectTickets(new Set(), false); onReload() }} />}
 
       {/* Findings Table */}
       {findings.length === 0 ? (
@@ -359,7 +387,7 @@ export function FindingsTab({
           hint={
             readOnly
               ? 'This engagement was archived without any findings recorded.'
-              : 'Run a scan or add a manual finding above to begin remediation tracking.'
+              : !mayCreate ? 'No findings have been recorded for this engagement.' : 'Run a scan or add a manual finding above to begin remediation tracking.'
           }
         />
       ) : (
@@ -390,9 +418,14 @@ export function FindingsTab({
               onUpdated={onUpdated}
               onReload={onReload}
               ticketSelected={ticketSelection}
-              onToggleTicket={(id) => setTicketSelection((current) => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next })}
-              readOnly={readOnly}
-              readOnlyReason={readOnlyReason}
+              onToggleTicket={mayTriage ? (id) => {
+                const next = new Set(ticketSelection)
+                if (next.has(id)) next.delete(id)
+                else next.add(id)
+                selectTickets(next, bulkTickets)
+              } : undefined}
+              readOnly={!mayTriage}
+              readOnlyReason={readOnly ? readOnlyReason : 'Triage access is required to change status.'}
             />
           )}
 
