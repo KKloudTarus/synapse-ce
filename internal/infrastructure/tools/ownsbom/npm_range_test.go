@@ -66,10 +66,18 @@ func TestNPMRangeSatisfied(t *testing.T) {
 		{"latest", "1.2.3", false},
 		{"^1.0.0", "1.0", false},
 		{"^1.0.0", "", false},
-		{"1.x.3", "1.2.3", false},
+		{"1.x.3", "1.2.3", true},
+		{"1.x.3", "2.0.0", false},
+		{"01.2.3", "1.2.3", false},
+		{"^1.0.0", "01.0.0", false},
 	} {
 		if got := npmRangeSatisfied(tc.version, tc.rng); got != tc.want {
 			t.Errorf("npmRangeSatisfied(%q, %q) = %v, want %v", tc.version, tc.rng, got, tc.want)
+		}
+	}
+	for rng, want := range map[string]bool{"": true, "*": true, "x": true, "1.x || *": true, "1.x": false, "^1.0.0": false, "latest": false} {
+		if got := npmRangeAny(rng); got != want {
+			t.Errorf("npmRangeAny(%q) = %v, want %v", rng, got, want)
 		}
 	}
 }

@@ -239,3 +239,24 @@ func TestBunPeerCoverageUsesEachSelectedCopy(t *testing.T) {
 		t.Fatalf("consumer copies = %v and edges = %+v, want each copy to reach only the helper it loads", consumers, links)
 	}
 }
+
+// TestBunWildcardPeerAcceptsAVersionlessWorkspace covers a workspace that declares no version: a wildcard peer
+// request is satisfied by it, as workspace:* already is, while a bounded range cannot be checked.
+func TestBunWildcardPeerAcceptsAVersionlessWorkspace(t *testing.T) {
+	for request, want := range map[string]sbom.BunPeerCoverage{
+		"*":           {Workspace: 1},
+		"":            {Workspace: 1},
+		"x":           {Workspace: 1},
+		"workspace:*": {Workspace: 1},
+		"^1.0.0":      {MissingRequired: 1},
+	} {
+		lock := `{"workspaces":{"packages/helper":{"name":"helper"}},"packages":{"consumer":["consumer@1.0.0","",{"peerDependencies":{"helper":"` + request + `"}}],"helper":["helper@workspace:packages/helper"]}}`
+		notes := &producerNotes{}
+		if _, _, err := (Bun{}).Parse(withProducerNotes(context.Background(), notes), ParseInput{Path: "bun.lock", Content: []byte(lock)}); err != nil {
+			t.Fatal(err)
+		}
+		if notes.bunPeers != want {
+			t.Errorf("request %q: coverage %+v, want %+v", request, notes.bunPeers, want)
+		}
+	}
+}

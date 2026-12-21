@@ -293,11 +293,12 @@ func bunPeerMatches(name, request string, target bunPeerTarget) bool {
 			return false
 		}
 		request = workspaceRange
-		if request == "^" || request == "~" || request == "*" {
+		if request == "^" || request == "~" {
 			return true
 		}
 	}
-	return npmRangeSatisfied(target.version, request)
+	// A wildcard accepts the provider even when a local workspace declares no version.
+	return npmRangeAny(request) || npmRangeSatisfied(target.version, request)
 }
 
 // partitionBunCopies groups the installed copies of each package version by what they reach. Two copies

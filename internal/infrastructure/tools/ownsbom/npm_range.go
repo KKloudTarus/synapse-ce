@@ -32,6 +32,16 @@ func npmRangeSatisfied(version, rng string) bool {
 	return false
 }
 
+// npmRangeAny reports whether a range accepts any version: "", "*", "x", or an alternative without a bound.
+func npmRangeAny(rng string) bool {
+	for _, set := range strings.Split(rng, "||") {
+		if comparators, ok := npmComparatorSet(set); ok && len(comparators) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func npmSetSatisfied(current string, v npmPartial, comparators []npmComparator) bool {
 	prereleaseAllowed := v.pre == ""
 	for _, c := range comparators {
@@ -109,8 +119,11 @@ func parseNPMPartial(s string) (npmPartial, bool) {
 			continue
 		}
 		n, err := strconv.Atoi(e)
-		if wildcard || err != nil || n < 0 || e[0] == '+' {
+		if err != nil || n < 0 || e[0] == '+' || (len(e) > 1 && e[0] == '0') {
 			return p, false
+		}
+		if wildcard { // npm reads 1.x.3 as 1.x
+			continue
 		}
 		p.nums[p.parts] = n
 		p.parts++
