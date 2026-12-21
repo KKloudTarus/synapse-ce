@@ -466,7 +466,11 @@ type exhibitSelection struct {
 	omitted []string
 }
 
-// Eligibility depends on verified bytes, even for artifacts past the embed limits.
+// Eligibility depends on verified bytes, even for artifacts past the embed limits. The report
+// reads and re-verifies every artifact it could embed. An artifact whose server-sniffed content
+// type is sealed in the chain and is not an allowed raster type can never be embedded, so its
+// body is not fetched: the sealed type comes from the same leading bytes rasterMIME inspects. A
+// link without a sealed type (captured before the field existed) is read and classified as before.
 func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.ReportEvidenceProvider) (exhibitSelection, error) {
 	arts, err := provider.ListArtifacts(ctx, engagementID)
 	if err != nil {
@@ -480,6 +484,11 @@ func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.Re
 		}
 		if a.Size > maxExhibitBytes {
 			continue
+		}
+		if a.ContentType != "" {
+			if _, ok := rasterType(a.ContentType); !ok {
+				continue
+			}
 		}
 		data, err := provider.ArtifactBytes(ctx, engagementID, a.SHA256)
 		if err != nil {
@@ -513,7 +522,12 @@ func loadExhibits(ctx context.Context, engagementID shared.ID, provider ports.Re
 // URI). http.DetectContentType returns image/png|jpeg|gif for these; SVG sniffs as
 // text/xml and is rejected.
 func rasterMIME(data []byte) (string, bool) {
-	switch http.DetectContentType(data) {
+	return rasterType(http.DetectContentType(data))
+}
+
+// rasterType maps a sniffed content type to an allowed embed MIME.
+func rasterType(contentType string) (string, bool) {
+	switch contentType {
 	case "image/png":
 		return "image/png", true
 	case "image/jpeg":
