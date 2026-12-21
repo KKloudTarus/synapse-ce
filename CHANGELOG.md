@@ -402,6 +402,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   links are unchanged. The owned producer is now `ownsbom/0.23.0`, so an SBOM cached under 0.22.0, which has
   no checksum on any Dart package, is regenerated.
 
+- **Severity words in PDF reports meet WCAG AA contrast on the white page (#2151).** The bold severity
+  labels in the executive counters, priorities, severity table and findings detail used saturated colors
+  that measured 1.6-4.0:1 against the white page, below the 4.5:1 AA minimum for normal text. They now
+  use the same darkened text tokens as the web light theme: Critical `#c0243c`, High `#a94a15`, Medium
+  `#8e5d0b`, Low `#175cd3`, all 5.6-6.0:1, while the words, counts, dispositions and ordering stay
+  unchanged. Critical and High previously shared one red and now have different colors, and Low turns blue.
+
 - **A `bun.lock` package keeps the integrity digest its lockfile declares (#2127).** The owned SBOM read
   every package from a `bun.lock` but dropped its integrity value, so a Bun inventory carried no checksum
   where the same dependencies from `pnpm-lock.yaml`, `package-lock.json` and `yarn.lock` did. A package
@@ -417,6 +424,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
   singular label when one row is displayed, both alone and in the filtered-total form, which reads
   “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
+- **The PDF severity table says it includes closed findings (#2126).** The “Findings by severity” table
+  counts every current record, including closed ones, while the executive summary counts open findings
+  only, and the table said neither. Its heading now reads “Findings by severity (including closed
+  findings)” and a note under it states that closed dispositions (remediated or false positive) are
+  included and first-party historical advisories stay excluded. Counted populations, the open-only
+  executive summary, the detail statuses and the historical-advisory section are unchanged.
 
 - **Fleet correlation docs explain how timeline references count toward the incident limit (#2138).**
   The configuration reference and the Go configuration comment described
@@ -441,6 +455,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   findings reads `evaluated` with no warning. A licenses-only refresh that keeps the
   earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
   a record stored before the rows existed gains none.
+
+- **HTML and DOCX summaries say “dependency confidence” (#2176).** The executive summary of the HTML and
+  DOCX reports labelled the scan's dependency completeness “analysis confidence”, while the PDF already
+  labels it “Dependency confidence”, so a reader of the summary could take the stored flag for a verdict
+  on the whole assessment. The sentence now reads “(dependency confidence: confident)” or “(dependency
+  confidence: preliminary)”, still driven by the same stored flag. Counts, coverage, the import warning
+  and the posture line are unchanged, and repeat exports of fixed inputs stay byte-identical.
 
 - **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
   safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
@@ -694,6 +715,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   known executable root and any root left without a usable kind (a builder that records no kinds, such as
   govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
   unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
+
+- **A read-only Terraform validation of the staging stack works on Linux (#2177).** The staging
+  dependency lockfile recorded package hashes for Windows but none for Linux, so on a Linux host
+  `terraform init -backend=false -input=false -lockfile=readonly` succeeded and the subsequent
+  `validate` and `test` rejected the cached AWS and TLS providers. The lockfile now also carries
+  the `linux_amd64` and `linux_arm64` hashes Terraform derived from the pinned AWS 6.61.0 and
+  TLS 4.3.0 packages after verifying them against HashiCorp's signed checksums, and every
+  previously recorded hash, version and constraint is intact.
 
 - **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
   The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an
