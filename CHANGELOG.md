@@ -284,6 +284,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
   package identity rather than its copies. It now reads the introducers of every copy, including split
   introducers, and routes to their manifests. Packages with a single node resolve as before.
+
+- **A Bun workspace that requires a remote archive reports partial dependency coverage instead of complete (#2173).**
+  A `bun.lock` workspace declaring a direct HTTP(S) archive in required `dependencies` or
+  `devDependencies` now counts as omitted required coverage: the archive has no package version, so it
+  is never a component or edge, while pinned registry siblings keep their versions, digests, edges and
+  licenses. The warning names only the lock section and a bounded count (`1000+` at most), never the
+  locator. Dependency resolution is partial with `dependency_unresolved` and `--require-complete` exits
+  1; `--sbom` prints the stderr coverage summary. Optional, peer, workspace, git and registry requests
+  do not count, nor does an archive that a root `overrides` or `resolutions` entry replaces with a
+  registry version. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
+
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
   `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
@@ -941,6 +952,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   incomplete passive phase, with `-` for the insertion-point and proof counts it does not store. A
   crawl stopped by a cancelled request still records its partial outcome: that one write runs on a
   context detached from the cancellation and bounded to 10 seconds. Complete crawls are unchanged.
+
+- **SBOM cache lookups fingerprint the workspace in one streaming pass (#2156).** The cache key now
+  hashes each regular file's relative path, size and modification time in walk order without
+  building, sorting and joining a full record list, cutting lookup allocations; lookups are also
+  slightly faster. Workspace walk or metadata errors and cancellation after the walk now abort the
+  key instead of risking a partial fingerprint, a cache hit is rechecked against cancellation, and
+  entries from the previous digest format miss until a fresh result is stored under the new key.
+  The key is still workspace metadata plus producer version, never file contents; an empty or
+  over-300,000-file tree still skips caching.
 
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
