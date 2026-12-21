@@ -315,7 +315,7 @@ dev_dependencies:
 // TestDartDigestGraphSkipsThePreviousCacheEntry pins the producer bump that goes with reading the digest. An
 // SBOM cached under the previous identity for this tree has no checksum on any Dart package.
 func TestDartDigestGraphSkipsThePreviousCacheEntry(t *testing.T) {
-	const previousDartProducer = "ownsbom/0.21.0"
+	const previousDartProducer = "ownsbom/0.22.0"
 	registry, err := DefaultRegistry()
 	if err != nil {
 		t.Fatal(err)

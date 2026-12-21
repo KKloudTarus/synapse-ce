@@ -970,14 +970,21 @@ func runGate(args []string) error {
 	}
 	result := qualitygate.Evaluate(gate, snap)
 	// A capped static analysis reported a lower bound of findings. A failure that more findings cannot undo
-	// still stands, but a pass it could undo is unearned: the gate then has no verdict, and it is rendered
-	// and decorated as failed so no summary or PR check reads green.
+	// still stands, while an undecided gate renders a no-verdict heading and still blocks check decoration
+	// as failed so neither the summary nor the PR check reads green.
 	var capped cappedGateVerdict
 	if sastReport.Truncated {
 		capped = assessCappedGate(result)
 		if capped.noVerdict() {
 			result.Passed = false
 		}
+	}
+	decision := qualitygate.DecisionPassed
+	switch {
+	case capped.noVerdict():
+		decision = qualitygate.DecisionNoVerdict
+	case !result.Passed:
+		decision = qualitygate.DecisionFailed
 	}
 
 	scopeLabel := "whole codebase"
@@ -988,7 +995,7 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdown(scopeLabel, rep, dupRep.Density(), covLabel, result)
+	summary := qualitygate.RenderMarkdownWithDecision(scopeLabel, rep, dupRep.Density(), covLabel, result, decision)
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
 	}
@@ -1021,7 +1028,11 @@ func runGate(args []string) error {
 		return cappedGateNoVerdict(capped)
 	}
 	if !result.Passed {
-		return gateFailed("quality gate FAILED: %d condition(s) not met", len(result.Failures()))
+		failures := len(result.Failures())
+		if sastReport.Truncated {
+			failures = capped.settledFailures
+		}
+		return gateFailed("quality gate FAILED: %d condition(s) not met", failures)
 	}
 	if !markdown {
 		fmt.Println("  quality gate PASSED")
@@ -2508,6 +2519,9 @@ func printReport(target string, res *scauc.ScanResult) {
 	}
 	for _, w := range res.SourceWarnings {
 		fmt.Printf("  ! %s\n", w)
+	}
+	for _, note := range resultLimitNotes(res) {
+		fmt.Printf("  note: %s\n", note)
 	}
 	if n := len(res.SuppressedFindings); n > 0 {
 		fmt.Printf("  accepted-risk via .synapseignore: %d (still reported + evidence-sealed; exempt from --fail-on)\n", n)

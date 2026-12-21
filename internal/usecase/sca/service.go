@@ -1302,6 +1302,13 @@ type ScanResult struct {
 	// AnalysisCoverage makes semantic-analysis negative-proof coverage explicit. A partial analyzer can
 	// still produce positive witnesses, but an empty result must not be interpreted as clean.
 	AnalysisCoverage []ports.AnalysisCoverage `json:"analysis_coverage,omitempty"`
+	// ResultAccounting says, per bounded engine, how much input was evaluated and how many results were
+	// retained or omitted, so a capped result is never read as the whole answer.
+	ResultAccounting []ResultAccounting `json:"result_accounting,omitempty"`
+	// SASTLanguageCoverage separates file admission from property evaluation per source language. A
+	// language whose files were admitted but that no language-specific security rule evaluated reads as
+	// unsupported, so a zero-finding result there is never mistaken for a completed evaluation.
+	SASTLanguageCoverage []ports.SASTLanguageCoverage `json:"sast_language_coverage,omitempty"`
 	// SuppressedFindings marks findings accepted by the repo's .synapseignore policy. The findings REMAIN in
 	// Findings (reported, persisted, evidence-sealed – never hidden); this is only an accepted-risk
 	// annotation a CI --fail-on gate consults to exempt them. Acceptance suppresses the GATE, not visibility.
@@ -4978,13 +4985,29 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.partialEngine("sast", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{
 						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
 						scanrun.MeasureFilesUnscanned: int64(report.UnscannedFiles), scanrun.MeasureSourceBudgetBytes: report.SourceBudget,
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
 					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, false))
 				default:
-					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles)})
+					result.completeEngineWithCounts("sast", map[scanrun.EngineMeasure]int64{
+						scanrun.MeasureFindings: int64(len(report.Findings)), scanrun.MeasureFilesSkipped: int64(report.SkippedFiles),
+						scanrun.MeasureFilesSeen: int64(report.RetainedFiles), scanrun.MeasureFilesParsed: int64(report.EvaluatedFiles),
+					})
+					result.ResultAccounting = append(result.ResultAccounting, sastResultAccounting(report, true))
 				}
 				sastRaws = report.Findings
+				result.SASTLanguageCoverage = report.Languages
+				result.SourceWarnings = append(result.SourceWarnings, sastLanguageWarnings(report.Languages)...)
 				if report.Truncated {
 					result.SourceWarnings = append(result.SourceWarnings, "static analysis incomplete or truncated; SAST findings are a lower bound")
+				}
+				// The summary follows the accounting verdict, not Truncated alone: an unreadable path or an
+				// unscanned file makes the row incomplete too, and the JSON row and the human line must agree.
+				// The unreadable and unscanned warnings below still name the paths and the budget separately.
+				// A complete row that reached the limit gets no warning: any source warning marks the run
+				// partial, and that row is complete. The CLI prints its line as a note instead.
+				if n := len(result.ResultAccounting); n > 0 && result.ResultAccounting[n-1].Engine == "sast" && !result.ResultAccounting[n-1].Complete {
+					result.SourceWarnings = append(result.SourceWarnings, "static analysis "+result.ResultAccounting[n-1].Summary())
 				}
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
@@ -5869,6 +5892,18 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		current.Findings = mergeFindingsByKind(previous.Findings, current.Findings, true)
 		current.AnalysisCoverage = cloneAnalysisCoverage(previous.AnalysisCoverage)
 		preservedVulnerabilities = len(previous.Vulnerabilities) > 0 || hasFindingKind(previous.Findings, false)
+		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
+			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
+		}
+		// Without findings, carry only stored warnings that match a coverage row.
+		// The broader annotation merge would also restore unrelated warnings.
+		if !preservedVulnerabilities {
+			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
+		}
 		preserved = preservedVulnerabilities
 	}
 	if !opts.scansLicenses() {
@@ -6348,6 +6383,18 @@ func cloneAnalysisCoverage(items []ports.AnalysisCoverage) []ports.AnalysisCover
 	out := append([]ports.AnalysisCoverage(nil), items...)
 	for i := range out {
 		out[i].Gaps = append([]ports.AnalysisCoverageGap(nil), out[i].Gaps...)
+	}
+	return out
+}
+
+func cloneSASTLanguageCoverage(rows []ports.SASTLanguageCoverage) []ports.SASTLanguageCoverage {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := append([]ports.SASTLanguageCoverage(nil), rows...)
+	for i := range out {
+		out[i].AvailableProperties = append([]string(nil), out[i].AvailableProperties...)
+		out[i].Properties = append([]string(nil), out[i].Properties...)
 	}
 	return out
 }

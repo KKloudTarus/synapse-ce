@@ -77,6 +77,14 @@ describe('Hosts', () => {
     expect(screen.getByText(/Last package set recorded/)).toBeInTheDocument()
   })
 
+  it('shows a single host with singular toolbar and footer labels', async () => {
+    vi.mocked(api.listHosts).mockResolvedValue([scanned])
+    renderPage()
+    expect(await screen.findByText('web01')).toBeInTheDocument()
+    expect(screen.getByText('1 host')).toBeInTheDocument()
+    expect(screen.getByText('1 row')).toBeInTheDocument()
+  })
+
   it('shows the worker wait in the list even when the host already has findings', async () => {
     vi.mocked(api.listHosts).mockResolvedValue([{
       ...scanned, lastScan: { ...scanned.lastScan!, status: 'running', stage: 'queued', finishedAt: null },

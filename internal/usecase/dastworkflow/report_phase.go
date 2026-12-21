@@ -9,7 +9,8 @@ import (
 )
 
 // Evidence kinds of the sealed DAST scan phase records. A completed passive phase seals its proof
-// set; the active phase always seals its outcome, complete or not.
+// set, a passive phase whose crawl stopped early seals EvidenceKindStoppedCrawl, and the active
+// phase always seals its outcome, complete or not.
 const (
 	EvidenceKindScanProofs = "dast_scan_proofs"
 	EvidenceKindActiveSet  = "dast_active_proofs"
@@ -62,6 +63,8 @@ func ReportPhases(items []evdom.Evidence) (phases []ports.ReportDASTPhase, omitt
 			phases = append(phases, passivePhase(item))
 		case EvidenceKindActiveSet:
 			phases = append(phases, activePhase(item))
+		case EvidenceKindStoppedCrawl:
+			phases = append(phases, passiveIncompletePhase(item))
 		}
 	}
 	if len(phases) > MaxReportPhases {
@@ -81,7 +84,42 @@ func passivePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
-	row.State, row.Proofs = ports.ReportDASTPhaseComplete, len(proofs)
+	row.State, row.HasProofs, row.Proofs = ports.ReportDASTPhaseComplete, true, len(proofs)
+	return row
+}
+
+// storedPassiveIncomplete mirrors passiveIncompleteRecord with the flag and both counts as
+// pointers. passiveIncompleteRecord always writes all three, so a record that omits one or stores
+// null is unreadable, never an incomplete phase with a measured zero.
+type storedPassiveIncomplete struct {
+	Incomplete *bool  `json:"incomplete"`
+	Reason     string `json:"reason"`
+	Requests   *int   `json:"requests"`
+	Skipped    *int   `json:"skipped"`
+}
+
+// passiveIncompletePhase reads the record a passive phase seals when its crawl stops early. The
+// record only ever stores an incomplete phase, so one that claims otherwise is unreadable.
+func passiveIncompletePhase(item evdom.Evidence) ports.ReportDASTPhase {
+	row := ports.ReportDASTPhase{EvidenceID: item.ID.String(), Phase: ports.ReportDASTPhasePassive}
+	var stored storedPassiveIncomplete
+	if err := json.Unmarshal(item.Content, &stored); err != nil ||
+		stored.Incomplete == nil || !*stored.Incomplete || !measuredCount(stored.Requests) || !measuredCount(stored.Skipped) {
+		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
+		return row
+	}
+	// The record stores no insertion points and no proofs, so both stay unknown in the report.
+	row.State = ports.ReportDASTPhaseIncomplete
+	row.HasRequestCounts = true
+	row.Requests, row.Skipped = *stored.Requests, *stored.Skipped
+	switch {
+	case stored.Reason == "" || stored.Reason == ports.ReportDASTReasonUnknown:
+		row.Reason = ports.ReportDASTReasonUnknown
+	case passiveStopReasons[stored.Reason]:
+		row.Reason = stored.Reason
+	default:
+		row.Reason = ports.ReportDASTReasonUnrecognized
+	}
 	return row
 }
 
@@ -94,7 +132,7 @@ func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
-	row.HasRequestCounts = true
+	row.HasRequestCounts, row.HasInsertionPoints, row.HasProofs = true, true, true
 	row.Requests, row.InsertionPoints, row.Skipped, row.Proofs = *stored.Requests, *stored.InsertionPoints, *stored.Skipped, len(stored.Proofs)
 	if !*stored.Incomplete {
 		row.State = ports.ReportDASTPhaseComplete
