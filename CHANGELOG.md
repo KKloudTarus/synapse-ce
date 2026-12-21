@@ -279,7 +279,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unavailable." The parser now accepts `new_duplication`, `new_coverage`,
   `security_hotspots_reviewed` and `new_security_hotspots_reviewed`, names them like the gate
   editor, and formats their evidence values as percentages. An unmeasured failed condition
-  renders as "no data" on the overview and in the Project Comparison banner instead of
+  renders as "no data" on the overview, and in the Project Comparison banner instead of
   "Actual: 0%".
 
 - **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
