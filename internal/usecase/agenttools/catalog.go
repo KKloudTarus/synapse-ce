@@ -1152,7 +1152,7 @@ func fillReachability(v *reachabilityView, doc *sbom.SBOM, component, version st
 	v.Depth = len(path) // true depth, even if the reflected Path below is capped
 	v.InDependencyGraph = len(path) > 0
 	v.Direct = direct
-	for i, p := range path {                                     // reflect a BOUNDED copy (each element clamped, depth capped)
+	for i, p := range path { // reflect a BOUNDED copy (each element clamped, depth capped)
 		if i >= maxReachPathElems {
 			v.Path = append(v.Path, "…")
 			break
