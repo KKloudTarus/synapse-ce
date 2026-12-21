@@ -7,8 +7,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
 // The "." importer declares react twice (its own name with a range and an exact alias), a pin, an
@@ -172,7 +174,8 @@ packages:
 	}
 }
 
-// The whole native output for resolved targets must not carry a local path or a credential-bearing URL.
+// Neither the whole native output nor the CycloneDX export for resolved targets may carry a local path
+// or a credential-bearing URL.
 func TestPnpmProjectRequestsDiscloseNoPathOrCredential(t *testing.T) {
 	registry, err := DefaultRegistry()
 	if err != nil {
@@ -196,6 +199,18 @@ func TestPnpmProjectRequestsDiscloseNoPathOrCredential(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `"Request":"0.8.3"`) {
 		t.Fatal("native output lost the pinned request")
+	}
+	cdx, err := sca.MarshalCycloneDX(doc, "app", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"s3cr3t-token", "user:", "registry.example", "../vendor", "file:", "link:"} {
+		if strings.Contains(string(cdx), leak) {
+			t.Fatalf("CycloneDX output discloses %q", leak)
+		}
+	}
+	if !strings.Contains(string(cdx), "pkg:npm/secret@1.0.0") {
+		t.Fatal("CycloneDX output lost the resolved target behind the withheld request")
 	}
 }
 
