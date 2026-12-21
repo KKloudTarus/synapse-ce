@@ -27,14 +27,42 @@ export function metricLabel(metric: string) {
   return metricLabels[metric] ?? metric.replaceAll('_', ' ')
 }
 
-export function metricValue(metric: string, value: number) {
-  if (metric === 'coverage' || metric === 'duplication_density' || metric.endsWith('_reviewed')) {
-    return `${value.toFixed(1)}%`
+// Gate metrics measured as a share of lines or hotspots. Every one renders with a percent sign.
+const percentMetrics = new Set(['coverage', 'duplication_density', 'new_coverage', 'new_duplication'])
+
+export function isPercentMetric(metric: string) {
+  return percentMetrics.has(metric) || metric.endsWith('_reviewed')
+}
+
+// Decimals (1 to 4) a percentage needs so it is not shown as its threshold, 0% or 100% when it is none of them.
+function percentDigits(value: number, threshold?: number, start = 1) {
+  const anchors = threshold === undefined ? [0, 100] : [0, 100, threshold]
+  let digits = start
+  while (digits < 4 && anchors.some((anchor) => anchor !== value && anchor.toFixed(digits) === value.toFixed(digits))) {
+    digits++
+  }
+  return digits
+}
+
+export function metricValue(metric: string, value: number, threshold?: number) {
+  if (isPercentMetric(metric)) {
+    return `${value.toFixed(percentDigits(value, threshold))}%`
   }
   if (metric.endsWith('_rating')) {
     return gradeFromNumber(value)
   }
   return Number.isInteger(value) ? value.toLocaleString() : value.toFixed(2)
+}
+
+// conditionValues formats a gate condition's actual value and threshold. Percentages share one
+// precision, at least the threshold's own, so the pair reads the way the gate decided.
+export function conditionValues(metric: string, actual: number | undefined, threshold: number) {
+  if (!isPercentMetric(metric)) {
+    return { actual: actual === undefined ? 'no data' : metricValue(metric, actual), threshold: metricValue(metric, threshold) }
+  }
+  const thresholdDigits = Math.min(4, Math.max(1, (String(threshold).split('.')[1] ?? '').length))
+  const digits = actual === undefined ? thresholdDigits : percentDigits(actual, threshold, thresholdDigits)
+  return { actual: actual === undefined ? 'no data' : `${actual.toFixed(digits)}%`, threshold: `${threshold.toFixed(digits)}%` }
 }
 
 export function gradeFromNumber(value: number): Grade {
@@ -148,8 +176,11 @@ export function GateEvidence({
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.map((result, index) => {
           const isPassed = result.passed
-          const actualFormatted = result.unmeasured ? 'no data' : metricValue(result.condition.metric, result.actual)
-          const thresholdFormatted = metricValue(result.condition.metric, result.condition.threshold)
+          const { actual: actualFormatted, threshold: thresholdFormatted } = conditionValues(
+            result.condition.metric,
+            result.unmeasured ? undefined : result.actual,
+            result.condition.threshold,
+          )
 
           return (
             <div
