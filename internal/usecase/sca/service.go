@@ -4232,6 +4232,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if doc != nil && !cacheHit {
 		producerWarnings = append(producerWarnings, doc.Warnings...)
 	}
+	if doc != nil {
+		if diagnostic := doc.BunPeers.Diagnostic(); diagnostic != "" {
+			producerWarnings = append(producerWarnings, diagnostic)
+		}
+	}
 	if sbomGenErr == nil {
 		trace.succeed(step, "SBOM generated", map[string]int{"components": countComponents(doc), "dependencies": len(doc.Dependencies), "cache_hit": boolToInt(cacheHit)})
 	}
@@ -4661,7 +4666,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if inventoryUnreadable {
 			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
 		}
-		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 {
+		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			attempt.completeEngine("dependency_resolution")
@@ -4924,7 +4929,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	} else {
 		result.completeEngine("inventory")
-		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) {
+		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() {
 			result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			result.completeEngine("dependency_resolution")
@@ -6794,8 +6799,10 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		idByNV[c.Name+"@"+c.Version] = sbom.ComponentID(c.Name, c.Version, c.PURL)
 	}
 	// A parser can split one package version into several graph nodes; the facts combine every copy and
-	// name each node by its package.
+	// name each node by its package. One index serves every finding: the reverse edges are read once, and
+	// each finding walks only the ancestors of its own component.
 	graph := sbom.NewPackageGraph(doc.Components)
+	index := sbom.NewDependencyIndex(doc.Dependencies)
 	for i := range vulns {
 		id := idByNV[vulns[i].Component+"@"+vulns[i].Version]
 		if id == "" {
@@ -6805,7 +6812,7 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		// deps that introduce this component (Path is only one of them), so remediation lists every parent to
 		// bump for a transitive vuln reachable through several, combined across split copies, empty
 		// when the component is absent or only in a cycle.
-		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = graph.Reach(doc.Dependencies, id)
+		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = graph.ReachIndexed(index, id)
 	}
 }
 
