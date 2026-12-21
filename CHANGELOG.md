@@ -399,6 +399,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
   `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
 
+- **Report exports read only the finding fields a report renders (#2158).** Generating a PDF, HTML or DOCX
+  report read every stored finding column and discarded the ones no report section, table or exhibit uses.
+  Reports now read the projected fields through the same tenant and publication rules, cloud-observation
+  filter, ordering and evidence gate, so the findings, ordering, rendered bytes and refusal on failed
+  evidence verification are unchanged, with fewer bytes transferred and less database time on large
+  engagements. Other exports and transfers keep the full read.
+
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
   `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach

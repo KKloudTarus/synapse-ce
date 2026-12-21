@@ -347,10 +347,12 @@ func (r *FindingRepository) summarizeByEngagements(ctx context.Context, engageme
 	return out, nil
 }
 
-func (r *FindingRepository) ListByEngagement(ctx context.Context, engagementID shared.ID) (out []finding.Finding, err error) {
-	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx,
-			`SELECT `+findingCols+`
+// findingReportOrder is the shared report ordering for ListByEngagement and
+// ListPublishableForReport: priority ASC, KEV DESC, risk DESC, severity CASE
+// DESC, then title, coalesced dedup key and ID ASC, C collation. Sort-only
+// columns may be absent from a narrow projection, so the constant names them
+// qualified and each query selects its own column list over the same FROM.
+const findingListSource = `
 		 FROM findings f WHERE f.engagement_id=$1
 			 AND (f.kind <> 'cloud_posture' OR EXISTS (
 			   SELECT 1 FROM cspm_observations o
@@ -361,7 +363,12 @@ func (r *FindingRepository) ListByEngagement(ctx context.Context, engagementID s
 		          CASE severity
 		            WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3
 		            WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END DESC,
-		          title COLLATE "C" ASC, COALESCE(dedup_key,'') COLLATE "C" ASC, id COLLATE "C" ASC`,
+		          title COLLATE "C" ASC, COALESCE(dedup_key,'') COLLATE "C" ASC, id COLLATE "C" ASC`
+
+func (r *FindingRepository) ListByEngagement(ctx context.Context, engagementID shared.ID) (out []finding.Finding, err error) {
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			`SELECT `+findingCols+findingListSource,
 			engagementID.String())
 		if err != nil {
 			return fmt.Errorf("list findings: %w", err)
@@ -389,6 +396,103 @@ func (r *FindingRepository) ListPublishableByEngagement(ctx context.Context, eng
 		return nil, err
 	}
 	return finding.Publishable(all), nil
+}
+
+// findingReportCols is the narrow projection for report generation: exactly the
+// values the report renderers consume (narrative.go, service.go sections,
+// compliance rollup, maroto.go), with the same COALESCE defaults as findingCols
+// where the scan shares the field. Sort-only columns (engagement_id, created_at,
+// updated_at, confidence, scope, reachability, impact, assignee, version,
+// advisory/occurrence/component/fixed/detection-state/risk-assessment,
+// evaluated_at, assignee_user_id, pager_episode) do not cross the wire.
+const findingReportCols = `id, title, description, severity, cvss_vector, cwe, status, evidence_score, ` +
+	`kev, risk_score, sources, class, priority, kind, proposed_by, class_reachability, rule_key, ` +
+	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0)`
+
+var _ ports.ReportFindingReader = (*FindingRepository)(nil)
+
+// scanReportFinding scans a findingReportCols row into a Finding. It reuses
+// scanFinding's strict data_flow decode and validation through the same shared
+// helpers, so a corrupt row fails before the publishability filter, exactly as
+// it would on the full read.
+func scanReportFinding(row rowScanner) (finding.Finding, error) {
+	var (
+		f                              finding.Finding
+		id, sev, status, sources, kind string
+		dataFlowJSON                   []byte
+		directBumps                    string
+	)
+	if err := row.Scan(&id, &f.Title, &f.Description, &sev, &f.CVSSVector, &f.CWE,
+		&status, &f.EvidenceScore, &f.KEV, &f.RiskScore, &sources, &f.Class, &f.Priority, &kind,
+		&f.ProposedBy, &f.ClassReachability, &f.RuleKey, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile); err != nil {
+		return finding.Finding{}, err
+	}
+	f.ID = shared.ID(id)
+	f.Severity = shared.Severity(sev)
+	f.Status = finding.Status(status)
+	f.Kind = finding.Kind(kindOrDefault(kind))
+	f.Sources = splitSources(sources)
+	f.DirectBumps = splitLines(directBumps)
+	trace, err := decodeFindingDataFlow(dataFlowJSON)
+	if err != nil {
+		return finding.Finding{}, err
+	}
+	if trace != nil {
+		f.DataFlow = trace
+		sink := trace.Sink
+		f.SourceLocation = &sink
+	}
+	return f, nil
+}
+
+// decodeFindingDataFlow decodes and validates a stored data_flow JSON value,
+// shared by scanFinding and scanReportFinding so corrupt rows fail identically
+// on both reads.
+func decodeFindingDataFlow(dataFlowJSON []byte) (*finding.DataFlowTrace, error) {
+	if len(dataFlowJSON) == 0 {
+		return nil, nil
+	}
+	var trace finding.DataFlowTrace
+	decoder := json.NewDecoder(bytes.NewReader(dataFlowJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&trace); err != nil {
+		return nil, fmt.Errorf("decode finding data flow: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, errors.New("decode finding data flow: trailing JSON")
+	}
+	if err := trace.Validate(); err != nil {
+		return nil, fmt.Errorf("validate finding data flow: %w", err)
+	}
+	return &trace, nil
+}
+
+// ListPublishableForReport is the narrower report read: the same tenant-scoped
+// predicate and ordering as ListByEngagement, the same finding.Publishable gate
+// applied once in Go, but only the columns the report renderers consume. Any
+// error surfaces to the caller without retry.
+func (r *FindingRepository) ListPublishableForReport(ctx context.Context, engagementID shared.ID) (out []finding.Finding, err error) {
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			`SELECT `+findingReportCols+findingListSource,
+			engagementID.String())
+		if err != nil {
+			return fmt.Errorf("list report findings: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			f, err := scanReportFinding(rows)
+			if err != nil {
+				return fmt.Errorf("scan report finding: %w", err)
+			}
+			out = append(out, f)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return finding.Publishable(out), nil
 }
 
 // GetByEngagementAndID loads a single finding by engagement and finding ID.
@@ -474,19 +578,11 @@ func scanFinding(row rowScanner) (finding.Finding, error) {
 	f.DetectionState = detectionState
 	f.RiskAssessmentID = shared.ID(riskAssessmentID)
 	if len(dataFlowJSON) > 0 {
-		var trace finding.DataFlowTrace
-		decoder := json.NewDecoder(bytes.NewReader(dataFlowJSON))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&trace); err != nil {
-			return finding.Finding{}, fmt.Errorf("decode finding data flow: %w", err)
+		trace, err := decodeFindingDataFlow(dataFlowJSON)
+		if err != nil {
+			return finding.Finding{}, err
 		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			return finding.Finding{}, errors.New("decode finding data flow: trailing JSON")
-		}
-		if err := trace.Validate(); err != nil {
-			return finding.Finding{}, fmt.Errorf("validate finding data flow: %w", err)
-		}
-		f.DataFlow = &trace
+		f.DataFlow = trace
 		sink := trace.Sink
 		f.SourceLocation = &sink
 	}
