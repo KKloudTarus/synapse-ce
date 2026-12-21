@@ -352,6 +352,11 @@ export function EmptyState({
   )
 }
 
+/**
+ * A failed read or an unreadable record. The `high` token is tuned as a fill and reads at under
+ * 3:1 as text on a light card, so the message uses its `hightext` pair, and long identifiers wrap
+ * instead of running past a narrow screen.
+ */
 export function ErrorState({
   message,
   id,
@@ -368,7 +373,7 @@ export function ErrorState({
       id={id}
       tabIndex={tabIndex}
       role="alert"
-      className={cn('rounded-lg border border-high/30 bg-high/10 px-4 py-3 text-sm text-high outline-none', className)}
+      className={cn('rounded-lg border border-high/30 bg-high/10 px-4 py-3 text-sm text-hightext wrap-anywhere outline-none', className)}
     >
       {message}
     </div>

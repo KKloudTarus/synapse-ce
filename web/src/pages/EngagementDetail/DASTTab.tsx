@@ -35,8 +35,11 @@ function Stat({ label, value }: { label: string; value: number }) {
   )
 }
 
+// Both badges sit on their own translucent fill over the card. `text-success-primary` is green-600
+// and reads at about 3.2:1 there in light mode, so Complete uses the green-700 utility text, the
+// same pair the shared success badge uses.
 const INCOMPLETE_TONE = 'bg-warning-primary/10 text-warning-primary ring-1 ring-inset ring-warning-primary/25'
-const COMPLETE_TONE = 'bg-success-primary/10 text-success-primary ring-1 ring-inset ring-success-primary/25'
+const COMPLETE_TONE = 'bg-success-primary/10 text-utility-green-700 ring-1 ring-inset ring-success-primary/25'
 
 // No ledger yet answers 404, which is an honest "nothing stored", not a failed read.
 async function readLedger(engagementId: string): Promise<EvidenceLedger> {

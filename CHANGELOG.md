@@ -142,6 +142,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Stored scan statuses read at WCAG AA in light mode (#2154).** The unreadable-record message
+  used the `high` fill colour as text and read at 2.97:1; it now uses the `hightext` pair and wraps
+  long evidence identifiers. The Complete badge used green-600 and read at about 3.2:1; it now uses
+  the green-700 utility text. A new test measures all five status roles (coverage title and
+  explanation, unreadable record, Incomplete and Complete) against their rendered fills in both
+  themes. Stored values and status meanings are unchanged.
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
