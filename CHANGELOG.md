@@ -112,6 +112,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
+  (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
+  filter, so a backlog file with 60 weak-hash calls capped the analysis and a clean change got "no verdict"
+  (exit `3`) on every run. With `--new-code-only` the analysis now keeps and counts only findings on the
+  changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
+  cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
+  a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
+  (`scan` also before connecting to the database). `gate` and `rating` now also exit `2` when any boolean,
+  duration or integer `SYNAPSE_*` setting does not parse, so a malformed budget no longer runs on the default. A
+  scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
+  whose verdict findings outside the change could still change is open: a passed `total_critical <= 0`, for
+  example. The gate then exits `3` unless another condition has already failed, which exits `1`. A failed
+  `total_critical <= 0` still exits `1`, and `total_critical >= 0` passes at any count. The text output and
+  the Markdown summary mark every open condition `UNRESOLVED`, whether it currently passes or fails, and the
+  failure message counts only settled failures.
+
 - **The `full` image ships the AST, Helm and Kustomize helpers (#1921).** `synapse-cli scan` inside the
   image built by `deploy/docker-compose.full.yml` found no `synapse-ast`, `helm` or `kustomize`, so it
   reported AST complexity, Helm charts and Kustomize overlays as unprocessed unless the operator mounted
@@ -411,9 +428,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
   on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
-  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
-  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
-  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+  and under a cap a `total_critical` failure the missed findings cannot undo stays a failure: a counted
+  critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings could still
+  satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
 
 - **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
   scan result only for a scan run in the same session, so an operator returning to an engagement

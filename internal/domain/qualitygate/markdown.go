@@ -29,6 +29,12 @@ func RenderMarkdown(scope string, rep rating.Report, dupDensity float64, coverag
 // RenderMarkdownWithDecision renders a quality-gate summary using the caller's overall gate decision
 // so an incomplete input with no settled failure can be distinguished from a settled failure.
 func RenderMarkdownWithDecision(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, decision Decision) string {
+	return RenderMarkdownWithUnresolved(scope, rep, dupDensity, coverage, result, decision, nil)
+}
+
+// RenderMarkdownWithUnresolved renders like RenderMarkdownWithDecision and also marks the conditions whose
+// outcome could still change, so a provisional pass or failure does not read as settled.
+func RenderMarkdownWithUnresolved(scope string, rep rating.Report, dupDensity float64, coverage string, result Result, decision Decision, unresolved func(ConditionResult) bool) string {
 	status := "❌ **Quality gate failed**"
 	switch decision {
 	case DecisionPassed:
@@ -46,7 +52,10 @@ func RenderMarkdownWithDecision(scope string, rep rating.Report, dupDensity floa
 	out.WriteString("| Condition | Actual | |\n|---|---|---|\n")
 	for _, cr := range result.Results {
 		mark := "✅"
-		if !cr.Passed {
+		switch {
+		case unresolved != nil && unresolved(cr):
+			mark = "UNRESOLVED"
+		case !cr.Passed:
 			mark = "❌"
 		}
 		fmt.Fprintf(&out, "| `%s` | %s | %s |\n", cr.Condition, renderConditionActual(cr), mark)

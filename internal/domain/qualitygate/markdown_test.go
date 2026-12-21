@@ -49,6 +49,23 @@ func TestRenderMarkdownShowsNoDataForUnmeasuredCondition(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownWithUnresolvedPreservesRowOrder(t *testing.T) {
+	result := Result{Results: []ConditionResult{
+		{Condition: Condition{Metric: MetricNewCritical, Op: OpLE}, Passed: true},
+		{Condition: Condition{Metric: MetricTotalCritical, Op: OpGE, Threshold: 1}},
+		{Condition: Condition{Metric: MetricCoveragePct, Op: OpGE, Threshold: 80}, Unmeasured: true},
+	}}
+	got := RenderMarkdownWithUnresolved("changed lines", rating.Report{}, 0, "n/a", result, DecisionNoVerdict, func(cr ConditionResult) bool {
+		return cr.Condition.Metric == MetricTotalCritical
+	})
+	want := "| `new_critical <= 0` | actual 0 | ✅ |\n" +
+		"| `total_critical >= 1` | actual 0 | UNRESOLVED |\n" +
+		"| `coverage >= 80` | no data | ❌ |\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("expected rows in input order:\n%s\ngot:\n%s", want, got)
+	}
+}
+
 func TestRenderMarkdownWithDecisionHeadingsAndRowOrder(t *testing.T) {
 	cases := []struct {
 		name        string
