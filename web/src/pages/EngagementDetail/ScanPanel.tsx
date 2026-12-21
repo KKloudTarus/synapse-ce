@@ -14,6 +14,7 @@ import { ScanConfigModal, detectKind } from './components/ScanConfigModal'
 import { ScanDebugTimeline } from './components/ScanDebugTimeline'
 import { IaCUnprocessedInputs, iacExactCountsShown, iacUnprocessedInputsForDisplay } from './components/IaCUnprocessedInputs'
 import { SourcePackageSummary } from '../../components/synapse/SourcePackageSummary'
+import { scanExecutionOf } from '../../lib/scanExecution'
 
 // Re-export shared helpers consumed by sibling modules (ReportBuilderModal).
 export { trapTabFocus } from './components/ScanConfigModal'
@@ -93,6 +94,10 @@ export function ScanPanel({
 
   const currentJob = jobForEngagement(job, eng.id)
   const running = currentJob?.status === 'running'
+  // Polling and the duplicate-submission block follow `running`; the wording and the progress bar
+  // follow what the job records, so a job a worker has not claimed never reads as executing.
+  const execution = scanExecutionOf(currentJob?.status, currentJob?.stage)
+  const runningLabel = execution === 'queued' ? 'Queued…' : execution === 'executing' ? 'Scanning…' : 'Submitted…'
   const archived = isReadOnly(eng)
   const completed = eng.status === 'completed'
   const authorizationWindowConfigured = Boolean(eng.authorizedFrom && eng.authorizedTo)
@@ -287,7 +292,7 @@ export function ScanPanel({
               className="h-10 px-6 text-sm font-bold rounded-xl shadow-xs transition-transform active:scale-[0.98]"
             >
               <Play className="size-4" />
-              <span>{running ? 'Scanning…' : 'Run scan'}</span>
+              <span>{running ? runningLabel : 'Run scan'}</span>
             </Button>
           </span>
         </div>
@@ -361,17 +366,43 @@ export function ScanPanel({
         </div>
       )}
 
-      {running && (
+      {running && execution === 'executing' && (
         <div>
           <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="font-semibold capitalize text-primary">{currentJob?.stage || 'starting'}…</span>
+            <span className="font-semibold capitalize text-primary">{currentJob?.stage}…</span>
             <span className="font-mono font-bold tabular-nums text-tertiary">{currentJob?.progress ?? 0}%</span>
           </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
+          <div
+            role="progressbar"
+            aria-label="Scan progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={currentJob?.progress ?? 0}
+            className="h-1.5 overflow-hidden rounded-full bg-secondary"
+          >
             <div
               className="h-full rounded-full bg-brand-solid transition-[width] duration-500 ease-out"
               style={{ width: `${Math.max(3, currentJob?.progress ?? 0)}%` }}
             />
+          </div>
+        </div>
+      )}
+
+      {running && execution !== 'executing' && (
+        <div role="status">
+          <div className="mb-1.5 flex items-center justify-between gap-3 text-xs">
+            <span className="font-semibold text-primary">
+              {execution === 'queued' ? 'Waiting for a worker to start the scan' : 'Scan submitted; execution status not reported yet'}
+            </span>
+            {currentJob?.startedAt ? (
+              <span className="font-mono text-tertiary" title={currentJob.startedAt}>
+                Submitted {new Date(currentJob.startedAt).toLocaleTimeString()}
+              </span>
+            ) : null}
+          </div>
+          {/* Indeterminate: no aria-valuenow and no fill, because nothing has executed yet. */}
+          <div role="progressbar" aria-label="Scan progress" className="h-1.5 overflow-hidden rounded-full bg-secondary">
+            <div className="h-full w-0 rounded-full bg-brand-solid" />
           </div>
         </div>
       )}
