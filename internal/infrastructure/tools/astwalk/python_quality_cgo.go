@@ -514,9 +514,9 @@ func canonicalLiteralKey(s string) (string, bool) {
 }
 
 // canonicalLiteralKeyNode evaluates a parsed dictionary key node: it unwraps grouping and nested unary
-// numeric signs (tracking minus parity and whether any sign occurred), and decodes supported text
-// literals. Signed text and signed None/bools raise TypeError in Python, so they stay unclassified;
-// unsupported or malformed expressions are never guessed.
+// numeric signs (tracking minus parity and whether any sign occurred), folds signs into booleans and
+// numbers, and decodes supported text literals. Signed text and signed None raise TypeError in Python,
+// so they stay unclassified; unsupported or malformed expressions are never guessed.
 func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
 	return pythonKeyNode(n, src, false, false)
 }
@@ -562,10 +562,7 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) 
 			return "", false
 		}
 		return "number:" + v, true
-	case "true", "false", "none":
-		if signed {
-			return "", false // +None/--None and signed bools raise TypeError; never a replaced key
-		}
+	case "true", "false":
 		canonical, ok := canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
 		if !ok {
 			return "", false
@@ -573,23 +570,26 @@ func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) 
 		if !neg {
 			return canonical, true
 		}
-		if canonical == "none" {
-			return "", false
-		}
+		// A signed bool is a number: -True is -1, +False is 0.
 		v, ok := pythonNumberKey("-" + strings.TrimPrefix(canonical, "number:"))
 		if !ok {
 			return "", false
 		}
 		return "number:" + v, true
+	case "none":
+		if signed {
+			return "", false // +None and -None raise TypeError in Python; never a replaced key
+		}
+		return canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
 	}
 	return "", false
 }
 
 // canonicalPythonStringKey decodes a supported text literal key: no prefix or one of r/R/u/U, with
-// matching single or double quotes. Bytes, f-strings, interpolation, adjacent literals and triple
-// quotes stay unclassified. Unlike decodeSimplePyString in python_facts_cgo.go (deliberately
-// conservative for field sensitivity), this decoder evaluates dictionary keys and must not be
-// unified with it.
+// matching single, double, triple-single or triple-double quotes, decoded the same way either way.
+// Bytes, f-strings, interpolation and adjacent literals stay unclassified. Unlike
+// decodeSimplePyString in python_facts_cgo.go (deliberately conservative for field sensitivity),
+// this decoder evaluates dictionary keys and must not be unified with it.
 func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 	var start, end *sitter.Node
 	for i := 0; i < int(n.NamedChildCount()); i++ {
@@ -612,13 +612,16 @@ func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
 	if quote != '\'' && quote != '"' {
 		return "", false
 	}
+	// Triple-quoted keys keep the same decoded value as their single-quoted spelling, so the
+	// quote text itself (""" or ''') must match on both sides.
+	quoteLen := 1
 	if len(startText) >= 3 && startText[len(startText)-2] == quote && startText[len(startText)-3] == quote {
-		return "", false // triple-quoted
+		quoteLen = 3
 	}
-	if end.Content(src) != string(quote) {
+	if end.Content(src) != startText[len(startText)-quoteLen:] {
 		return "", false
 	}
-	prefix := startText[:len(startText)-1]
+	prefix := startText[:len(startText)-quoteLen]
 	raw := false
 	switch prefix {
 	case "":
@@ -715,10 +718,14 @@ func decodePythonStringEscapes(s string) (string, bool) {
 			if i+2+width > len(s) {
 				return "", false
 			}
-			v, ok := parsePythonHex(s[i+2 : i+2+width])
-			if !ok {
+			digits := s[i+2 : i+2+width]
+			// ParseUint with base 16 also rejects signs and underscores; the width check above keeps
+			// the escape to exactly 2/4/8 digits.
+			v64, err := strconv.ParseUint(digits, 16, 32)
+			if err != nil {
 				return "", false
 			}
+			v := uint32(v64)
 			if e != 'x' && (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) {
 				return "", false
 			}
@@ -750,25 +757,6 @@ func decodePythonStringEscapes(s string) (string, bool) {
 		}
 	}
 	return b.String(), true
-}
-
-func parsePythonHex(s string) (uint32, bool) {
-	var v uint32
-	for i := 0; i < len(s); i++ {
-		var d uint32
-		switch c := s[i]; {
-		case c >= '0' && c <= '9':
-			d = uint32(c - '0')
-		case c >= 'a' && c <= 'f':
-			d = uint32(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			d = uint32(c-'A') + 10
-		default:
-			return 0, false
-		}
-		v = v<<4 | d
-	}
-	return v, true
 }
 
 var (

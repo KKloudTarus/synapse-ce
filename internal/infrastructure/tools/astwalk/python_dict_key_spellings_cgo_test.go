@@ -78,9 +78,10 @@ func TestPythonDictKeyEquivalentSpellings(t *testing.T) {
 	}
 }
 
-// TestPythonDictKeySpellingEdges covers the focused cases around the panel: nested signs, raw versus
-// decoded text, non-ASCII escapes, malformed or unsupported literals, text/bytes/number separation and
-// repeated dynamic keys. Unsupported spellings stay unclassified, so they never report a duplicate.
+// TestPythonDictKeySpellingEdges covers the focused cases around the panel: nested signs, signed
+// bools, raw versus decoded text, non-ASCII escapes, malformed or unsupported literals,
+// text/bytes/number separation and repeated dynamic keys. Unsupported spellings stay unclassified,
+// so they never report a duplicate.
 func TestPythonDictKeySpellingEdges(t *testing.T) {
 	for _, tc := range []struct {
 		name, left, right string
@@ -103,9 +104,12 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 		{"unicode escape consumes exactly eight digits", `'\U000000611'`, "'a1'", true},
 		{"named escape is unsupported", `'\N{BULLET}'`, `'\N{BULLET}'`, false},
 		{"malformed hex escape", `'\xZZ'`, `'\xZZ'`, false},
+		{"malformed hex escape with underscore", `'\x6_1'`, `'\x6_1'`, false},
 		{"short unicode escape", `'\u061'`, `'\u061'`, false},
 		{"short wide unicode escape", `'\U000061'`, `'\U000061'`, false},
-		{"triple quoted text is unsupported", `'''abc'''`, `'''abc'''`, false},
+		{"triple quoted text equals single quoted text", `'''abc'''`, "'abc'", true},
+		{"double triple quoted text equals single quoted text", `"""abc"""`, "'abc'", true},
+		{"triple quoted text control", `'''abc'''`, "'abd'", false},
 		{"adjacent text is unsupported", `'a' 'b'`, "'ab'", false},
 		{"interpolated text is unsupported", "f'{x}'", "f'{x}'", false},
 		{"bytes are unsupported", `b'\x61'`, `b'a'`, false},
@@ -114,7 +118,12 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 		{"calls stay distinct", "f()", "f()", false},
 		{"computed expressions stay distinct", "1 + 1", "2", false},
 		{"bitwise not stays distinct", "~5", "-6", false},
-		{"sign on text is unsupported", "- 'a'", "'a'", false},
+		{"plus on True is a number", "+True", "1", true},
+		{"plus on True control", "+True", "2", false},
+		{"minus True is minus one", "-True", "-1", true},
+		{"minus True control", "-True", "1", false},
+		{"minus False is zero", "-False", "0", true},
+		{"signed text is unsupported", "- 'a'", "'a'", false},
 		{"plus on text is unsupported", "+ 'a'", "'a'", false},
 		{"double minus on grouped text is unsupported", "--('a')", "'a'", false},
 		{"plus on None is unsupported", "+None", "None", false},
