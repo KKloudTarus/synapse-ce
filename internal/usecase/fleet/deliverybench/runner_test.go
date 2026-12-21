@@ -2,6 +2,7 @@ package deliverybench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -51,6 +52,9 @@ type fakeIngress struct {
 	arm      deliverytrial.Arm
 	buckets  map[string]*bucket
 	closeErr error
+	// storeLag stamps stored rows this far behind the runner's clock, as a store whose clock runs
+	// slightly behind would.
+	storeLag time.Duration
 }
 
 func (f *fakeIngress) Open(_ context.Context, arm deliverytrial.Arm, _ []string) (ports.DeliverySender, error) {
@@ -83,7 +87,10 @@ func (f *fakeIngress) Send(_ context.Context, client string, ids []string) (port
 	}
 	b.tokens--
 	for _, id := range ids {
-		f.store.rows = append(f.store.rows, deliverytrial.StoredEvent{Client: client, EventID: id, StoredAt: now})
+		if f.store.unique && f.store.has(id) {
+			continue // ON CONFLICT (event_id) DO NOTHING
+		}
+		f.store.rows = append(f.store.rows, deliverytrial.StoredEvent{Client: client, EventID: id, StoredAt: now.Add(-f.storeLag)})
 	}
 	return ports.DeliverySendResult{Outcome: deliverytrial.OutcomeAccepted}, nil
 }
@@ -91,6 +98,17 @@ func (f *fakeIngress) Send(_ context.Context, client string, ids []string) (port
 type fakeStore struct {
 	rows []deliverytrial.StoredEvent
 	err  error
+	// unique keeps the first row per event identity, as an idempotent insert does.
+	unique bool
+}
+
+func (s *fakeStore) has(id string) bool {
+	for _, r := range s.rows {
+		if r.EventID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fakeStore) StoredEvents(context.Context, []string) ([]deliverytrial.StoredEvent, error) {
@@ -536,6 +554,18 @@ func TestSummarizeRefusesARecordThatLeftItsFrozenProtocol(t *testing.T) {
 	if _, _, err := Summarize(frozen); err != nil {
 		t.Fatalf("Summarize(unchanged record) = %v", err)
 	}
+	// A record saved and loaded again still matches its protocol.
+	raw, err := json.Marshal(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded Record
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Summarize(reloaded); err != nil {
+		t.Fatalf("Summarize(reloaded record) = %v", err)
+	}
 
 	cases := []struct {
 		name string
@@ -549,6 +579,15 @@ func TestSummarizeRefusesARecordThatLeftItsFrozenProtocol(t *testing.T) {
 		{"other version", func(rec *Record) { rec.ProtocolVersion = "synapse-delivery-protocol-v0" }},
 		{"pair dropped", func(rec *Record) { rec.Trials = rec.Trials[:4] }},
 		{"run order rewritten", func(rec *Record) { rec.Trials[0].Order, rec.Trials[1].Order = 2, 1 }},
+		{"drain deadline moved", func(rec *Record) { rec.Trials[0].DrainDeadline = rec.Trials[0].DrainDeadline.Add(time.Hour) }},
+		{"observation end moved", func(rec *Record) { rec.Trials[3].ObservationEnd = rec.Trials[3].ObservationEnd.Add(time.Second) }},
+		{"client dropped from every trial", func(rec *Record) {
+			for i := range rec.Trials {
+				rec.Trials[i].Offered = without(rec.Trials[i].Offered, func(o deliverytrial.OfferedEvent) bool { return o.Client == "peer-d" })
+				rec.Trials[i].Attempts = without(rec.Trials[i].Attempts, func(a deliverytrial.Attempt) bool { return a.Client == "peer-d" })
+				rec.Trials[i].Stored = without(rec.Trials[i].Stored, func(s deliverytrial.StoredEvent) bool { return s.Client == "peer-d" })
+			}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -563,9 +602,8 @@ func TestSummarizeRefusesARecordThatLeftItsFrozenProtocol(t *testing.T) {
 	}
 }
 
-// TestRerunDoesNotReconcileAnEarlierRunsRows reruns one planned trial against the same store. Trial
-// identities come from the protocol, so the rerun offers the IDs the first run stored. The rerun's
-// ingress refuses everything, so none of its events may read as stored.
+// TestRerunDoesNotReconcileAnEarlierRunsRows reruns one planned trial against the same store. The
+// rerun's ingress refuses everything, so none of the first run's rows may read as its deliveries.
 func TestRerunDoesNotReconcileAnEarlierRunsRows(t *testing.T) {
 	r, _, store, clock := newFixture(100, 100)
 	p := baseProtocol()
@@ -592,5 +630,60 @@ func TestRerunDoesNotReconcileAnEarlierRunsRows(t *testing.T) {
 	}
 	if n := res.Aggregate.Final[deliverytrial.StatusUnresolved]; n != res.Aggregate.Offered {
 		t.Fatalf("rerun final = %v, want all %d offered events unresolved", res.Aggregate.Final, res.Aggregate.Offered)
+	}
+}
+
+func without[T any](in []T, drop func(T) bool) []T {
+	var out []T
+	for _, v := range in {
+		if !drop(v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// TestStoreClockSkewKeepsDeliveredRows stamps every stored row 1 ms behind the runner. With no
+// warm-up the first events are stored "before" the trial start, and they must still count.
+func TestStoreClockSkewKeepsDeliveredRows(t *testing.T) {
+	r, ing, _, _ := newFixture(100, 100)
+	ing.storeLag = time.Millisecond
+	p := baseProtocol()
+	p.Warmup = 0
+	for i := range p.Clients {
+		p.Clients[i].BatchSize = 1
+	}
+	tr, err := r.RunTrial(context.Background(), p, p.Plan()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := deliverytrial.Reduce(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := res.Aggregate.Final[deliverytrial.StatusTimely]; n != res.Aggregate.Offered {
+		t.Fatalf("final = %v, want all %d offered events timely", res.Aggregate.Final, res.Aggregate.Offered)
+	}
+}
+
+// TestRerunAgainstAnIdempotentStore reruns one planned trial against a store that keeps the first
+// row per identity. The rerun's own deliveries must be stored and timely, not lost to the first run.
+func TestRerunAgainstAnIdempotentStore(t *testing.T) {
+	r, _, store, _ := newFixture(100, 100)
+	store.unique = true
+	p := baseProtocol()
+	spec := p.Plan()[0]
+	for run := 1; run <= 2; run++ {
+		tr, err := r.RunTrial(context.Background(), p, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := deliverytrial.Reduce(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := res.Aggregate.Final[deliverytrial.StatusTimely]; n != res.Aggregate.Offered {
+			t.Fatalf("run %d final = %v, want all %d offered events timely", run, res.Aggregate.Final, res.Aggregate.Offered)
+		}
 	}
 }

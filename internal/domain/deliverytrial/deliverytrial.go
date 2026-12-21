@@ -46,8 +46,7 @@ type EventStatus string
 const (
 	// StatusTimely: acknowledged by the end of the observation interval and stored by drain.
 	StatusTimely EventStatus = "timely"
-	// StatusLate: stored between trial start and the drain deadline without an acknowledgement
-	// inside the interval.
+	// StatusLate: stored by the drain deadline without an acknowledgement inside the interval.
 	StatusLate EventStatus = "late"
 	// StatusAcknowledgedNotStored: acknowledged, but the store does not hold it after drain.
 	StatusAcknowledgedNotStored EventStatus = "acknowledged_not_stored"
@@ -261,8 +260,7 @@ func Reduce(t Trial) (TrialResult, error) {
 		if ev.client != st.Client {
 			return TrialResult{}, fmt.Errorf("%w: trial %s stores event %s for %s, offered by %s", ErrInvalidTrial, t.ID, st.EventID, st.Client, ev.client)
 		}
-		// A row written before the trial started belongs to an earlier run of the same identities.
-		if !st.StoredAt.Before(t.Start) && !st.StoredAt.After(t.DrainDeadline) {
+		if !st.StoredAt.After(t.DrainDeadline) {
 			ev.stored = true
 		}
 	}

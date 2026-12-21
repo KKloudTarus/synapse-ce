@@ -424,17 +424,3 @@ func TestCompareLeavesOutLatencyFromArmsWithoutAcknowledgements(t *testing.T) {
 		t.Fatalf("shared p95 min = %v, want 200ms with the silent arm left out", control.SharedP95.Min)
 	}
 }
-
-// A rerun of the same protocol offers the same identities, so a shared store can still hold rows
-// from the earlier run. A row written before this trial started is not this trial's delivery.
-func TestReduceIgnoresRowsStoredBeforeTheTrialStarted(t *testing.T) {
-	tr := knownTrial("shared-1", 2, 1)
-	tr.Stored = append(append([]StoredEvent{}, tr.Stored...), StoredEvent{Client: "agent-unresolved", EventID: "u3", StoredAt: at(-time.Minute)})
-	res, err := Reduce(tr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Statuses["u3"] != StatusUnresolved {
-		t.Fatalf("u3 = %s, want unresolved: its only row predates the trial", res.Statuses["u3"])
-	}
-}

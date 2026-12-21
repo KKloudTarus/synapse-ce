@@ -188,15 +188,15 @@ func (p Protocol) CalibrationSpec() (TrialSpec, bool) {
 	return TrialSpec{}, false
 }
 
-// offered returns a client's scheduled events for one trial. Identities carry the trial ID, so
-// rows a shared store keeps from another trial never reconcile into this one. A rerun of the same
-// protocol repeats the IDs; Reduce ignores the earlier run's rows because they predate the start.
+// offered returns a client's scheduled events for one trial. Identities carry the trial ID and the
+// trial's start, so rows a shared store keeps from another trial, or from an earlier run of the same
+// protocol, never reconcile into this one. The same start always yields the same identities.
 func offered(trialID string, start time.Time, warmup time.Duration, c ClientPlan) []deliverytrial.OfferedEvent {
 	out := make([]deliverytrial.OfferedEvent, c.Events)
 	for k := range c.Events {
 		out[k] = deliverytrial.OfferedEvent{
 			Client:      c.Client,
-			EventID:     fmt.Sprintf("%s/%s/%06d", trialID, c.Client, k),
+			EventID:     fmt.Sprintf("%s/%d/%s/%06d", trialID, start.UnixNano(), c.Client, k),
 			ScheduledAt: start.Add(warmup + time.Duration(k)*c.Interval),
 		}
 	}

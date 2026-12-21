@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -326,7 +327,8 @@ func Summarize(rec Record) (deliverytrial.Comparison, []deliverytrial.Evaluation
 }
 
 // checkFrozen refuses a record whose protocol no longer digests to the frozen value, or whose
-// paired trials differ from the plan. A dropped pair, an added trial or a rewritten run order would
+// paired trials differ from the plan: a dropped pair, an added trial, a rewritten run order, a
+// moved observation or drain window, or offered events the protocol does not schedule would
 // otherwise change the comparison without disclosing it.
 func (rec Record) checkFrozen() error {
 	if err := rec.Protocol.Validate(); err != nil {
@@ -348,6 +350,19 @@ func (rec Record) checkFrozen() error {
 		if t.ID != spec.ID || t.Order != spec.Order || t.Pair != spec.Pair || t.Arm != spec.Arm || t.Workload != rec.Protocol.Workload {
 			return fmt.Errorf("%w: trial %d is %s (order %d, pair %d, %s), protocol plans %s (order %d, pair %d, %s)",
 				ErrProtocolMismatch, i+1, t.ID, t.Order, t.Pair, t.Arm, spec.ID, spec.Order, spec.Pair, spec.Arm)
+		}
+		p := rec.Protocol
+		if !t.ObservationEnd.Equal(t.Start.Add(p.Observation)) || !t.DrainDeadline.Equal(t.Start.Add(p.Observation+p.Drain)) {
+			return fmt.Errorf("%w: trial %s windows do not follow the protocol's observation and drain", ErrProtocolMismatch, t.ID)
+		}
+		var want []deliverytrial.OfferedEvent
+		for _, c := range spec.Clients {
+			want = append(want, offered(spec.ID, t.Start, p.Warmup, c)...)
+		}
+		if !slices.EqualFunc(t.Offered, want, func(a, b deliverytrial.OfferedEvent) bool {
+			return a.Client == b.Client && a.EventID == b.EventID && a.ScheduledAt.Equal(b.ScheduledAt)
+		}) {
+			return fmt.Errorf("%w: trial %s offers %d events, protocol schedules %d", ErrProtocolMismatch, t.ID, len(t.Offered), len(want))
 		}
 	}
 	return nil
