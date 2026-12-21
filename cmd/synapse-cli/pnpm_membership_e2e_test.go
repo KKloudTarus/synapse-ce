@@ -232,6 +232,7 @@ type membershipReport struct {
 		Execution string `json:"execution"`
 		Reason    string `json:"reason"`
 	} `json:"engine_outcomes"`
+	SourceWarnings []string `json:"source_warnings"`
 }
 
 // parseJSONMembership reads the native graph. A parent's children are split across rows by scope and
@@ -520,7 +521,7 @@ const missingSnapshotNote = "pnpm dependency zz@9.9.9 has no matching snapshot, 
 //
 //   - a workspace member's declarations stay off the document subject;
 //   - a declaration with no snapshot is not exported as a package or a root child, and the --json run names
-//     it on stderr, once, in one bounded line;
+//     it once, in one bounded line, both on stderr and in the report's source_warnings;
 //   - a genuinely empty importer and a legacy lock with no importer field produce no root and no
 //     missing-declaration note.
 //
@@ -656,12 +657,29 @@ packages:
 			if code != 0 {
 				t.Fatalf("--json exit %d, stderr:\n%s", code, stderr)
 			}
-			got, _, problems := parseJSONMembership(out)
+			got, report, problems := parseJSONMembership(out)
 			if len(problems) > 0 {
 				t.Fatalf("--json graph: %v", problems)
 			}
 			if diffs := diffMembership(got, c.want, true); len(diffs) > 0 {
 				t.Errorf("--json: %v", diffs)
+			}
+			// The note must survive into the stored report, not only the terminal: source_warnings is what
+			// a reader of the JSON document (and the server import) sees.
+			stored := 0
+			for _, w := range report.SourceWarnings {
+				if strings.Contains(w, "has no matching snapshot") {
+					stored++
+					if w != missingSnapshotNote {
+						t.Errorf("stored missing-declaration warning = %q, want %q", w, missingSnapshotNote)
+					}
+				}
+			}
+			switch {
+			case c.wantNote && stored != 1:
+				t.Errorf("missing-declaration warnings in source_warnings = %d, want 1: %q", stored, report.SourceWarnings)
+			case !c.wantNote && stored != 0:
+				t.Errorf("spurious missing-declaration warning in source_warnings: %q", report.SourceWarnings)
 			}
 			notes := 0
 			for _, line := range strings.Split(stderr, "\n") {
