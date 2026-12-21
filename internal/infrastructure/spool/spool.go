@@ -70,6 +70,11 @@ type Spool struct {
 	corruptionEvents uint64
 	fsyncCount       uint64
 	fsyncTotal       time.Duration
+
+	// recordWork counts the queued record refs that acknowledgement, assigned-tail
+	// lookup and segment deletion visit or move. Tests use it to pin the cost of a
+	// drain; it is never exported or persisted.
+	recordWork uint64
 }
 
 // Open exclusively opens or creates a spool and repairs recoverable torn or
@@ -369,17 +374,16 @@ func (s *Spool) Ack(ctx context.Context, ack ports.SpoolACK) (ports.SpoolACKResu
 	}
 
 	result := ports.SpoolACKResult{HighestACKed: ack.Through}
+	// The lane is sorted by (epoch, sequence), so the acknowledged records form one
+	// contiguous run: from the first record of ack.Epoch through ack.Through.
 	refs := s.records[ack.Priority]
-	kept := refs[:0]
-	for _, ref := range refs {
-		if ref.header.Epoch == ack.Epoch && ref.header.Sequence <= ack.Through {
-			result.RemovedRecords++
-			ref.segment.live--
-			continue
-		}
-		kept = append(kept, ref)
+	lo := laneEpochStart(refs, ack.Epoch)
+	hi := laneAfter(refs, ack.Epoch, ack.Through)
+	for _, ref := range refs[lo:hi] {
+		ref.segment.live--
 	}
-	s.records[ack.Priority] = kept
+	result.RemovedRecords = hi - lo
+	s.removeLaneRangeLocked(ack.Priority, lo, hi)
 	reclaimed, err := s.removeEmptySegmentsLocked()
 	result.ReclaimedBytes = reclaimed
 	if err != nil {
@@ -621,10 +625,8 @@ func (s *Spool) highestAssignedLocked(priority fleetagent.DeliveryPriority, epoc
 	if epoch == s.state.CurrentEpoch && s.state.AssignedThrough[priority] > high {
 		high = s.state.AssignedThrough[priority]
 	}
-	for _, ref := range s.records[priority] {
-		if ref.header.Epoch == epoch && ref.header.Sequence > high {
-			high = ref.header.Sequence
-		}
+	if queued := laneHighestSequence(s.records[priority], epoch); queued > high {
+		high = queued
 	}
 	for _, gap := range s.gaps {
 		if gap.Priority == priority && gap.Epoch == epoch && gap.KnownSequence && gap.ToSequence > high {

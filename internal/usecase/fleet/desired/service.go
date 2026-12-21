@@ -4,11 +4,12 @@
 package fleetdesired
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -219,10 +220,23 @@ type ReconciliationRow struct {
 	LastSeen   time.Time                 `json:"last_seen,omitempty"`
 }
 
+// Every desired set holds at most desireddom.MaxCapabilities entries, so one 64-bit word can mark
+// which of them an agent advertises. This constant fails to compile if that bound ever grows past 64.
+const _ = uint(64 - desireddom.MaxCapabilities)
+
 type observedAgent struct {
 	agent  *fleetagent.Agent
 	health fleetcoverage.AgentHealth
-	caps   map[string]struct{}
+	// caps has bit i set when the agent advertises capability i of its bound asset's canonical,
+	// sorted desired set. Each current agent is bound to exactly one asset, so the index is unambiguous.
+	caps uint64
+}
+
+// resolvedBinding is one current binding of a desired asset joined with its observed agent row.
+type resolvedBinding struct {
+	binding  CurrentBinding
+	observed observedAgent
+	hasAgent bool
 }
 
 type bindingEvaluation struct {
@@ -275,13 +289,17 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 		desiredIDs[desired.AssetID] = struct{}{}
 		rowCount += len(desired.Capabilities)
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].AssetID < ordered[j].AssetID })
+	// Asset IDs are unique after the check above, so any comparison sort yields one order.
+	slices.SortFunc(ordered, func(a, b *desireddom.State) int { return cmp.Compare(a.AssetID, b.AssetID) })
 
 	bindings, err := s.bindings.ListCurrentBindings(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list current agent bindings: %w", err)
 	}
-	bindingsByAsset := make(map[shared.ID][]CurrentBinding, min(len(bindings), len(ordered)))
+	// wanted keeps the bindings of desired assets in one slice. Sorted by (AssetID, AgentID) it lines
+	// up with ordered, so each asset's bindings are a contiguous sub-slice and no per-asset slice or
+	// map entry is allocated.
+	wanted := make([]CurrentBinding, 0, min(len(bindings), len(ordered)))
 	assetByAgent := make(map[shared.ID]shared.ID, len(bindings))
 	for i, binding := range bindings {
 		if binding.TenantID.IsZero() || binding.AssetID.IsZero() || binding.AgentID.IsZero() {
@@ -300,27 +318,32 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 				shared.ErrValidation, binding.AgentID, other, binding.AssetID)
 		}
 		assetByAgent[binding.AgentID] = binding.AssetID
-		if _, wanted := desiredIDs[binding.AssetID]; wanted {
-			bindingsByAsset[binding.AssetID] = append(bindingsByAsset[binding.AssetID], binding)
+		if _, desiredAsset := desiredIDs[binding.AssetID]; desiredAsset {
+			wanted = append(wanted, binding)
 		}
 	}
-	for assetID := range bindingsByAsset {
-		if len(bindingsByAsset[assetID]) > 1 {
-			sort.Slice(bindingsByAsset[assetID], func(i, j int) bool {
-				return bindingsByAsset[assetID][i].AgentID < bindingsByAsset[assetID][j].AgentID
-			})
+	// Agent IDs are unique across current bindings, so (AssetID, AgentID) is a total order.
+	slices.SortFunc(wanted, func(a, b CurrentBinding) int {
+		if c := cmp.Compare(a.AssetID, b.AssetID); c != 0 {
+			return c
 		}
-	}
+		return cmp.Compare(a.AgentID, b.AgentID)
+	})
 
-	wantedByAgent := make(map[shared.ID]map[string]struct{}, len(bindings))
-	for _, desired := range ordered {
-		wanted := make(map[string]struct{}, len(desired.Capabilities))
-		for _, capability := range desired.Capabilities {
-			wanted[capability] = struct{}{}
+	bindingsByAsset := make([][]CurrentBinding, len(ordered))
+	// wantedByAgent maps each bound agent to its asset's canonical desired set. The set is the
+	// store-owned, already validated slice: nothing is copied and nothing writes to it.
+	wantedByAgent := make(map[shared.ID][]string, len(wanted))
+	maxBound := 0
+	next := 0
+	for i, desired := range ordered {
+		start := next
+		for next < len(wanted) && wanted[next].AssetID == desired.AssetID {
+			wantedByAgent[wanted[next].AgentID] = desired.Capabilities
+			next++
 		}
-		for _, binding := range bindingsByAsset[desired.AssetID] {
-			wantedByAgent[binding.AgentID] = wanted
-		}
+		bindingsByAsset[i] = wanted[start:next:next]
+		maxBound = max(maxBound, next-start)
 	}
 
 	byID := make(map[shared.ID]observedAgent, len(wantedByAgent))
@@ -350,15 +373,14 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 				return nil, fmt.Errorf("%w: duplicate observed-agent row for agent %s", shared.ErrValidation, agent.ID)
 			}
 			seenAgents[agent.ID] = struct{}{}
-			wanted, relevant := wantedByAgent[agent.ID]
+			wantedCaps, relevant := wantedByAgent[agent.ID]
 			if !relevant {
 				continue
 			}
-			caps := make(map[string]struct{}, len(wanted))
+			var caps uint64
 			for _, raw := range agent.Capabilities {
-				capability := strings.TrimSpace(raw)
-				if _, keep := wanted[capability]; keep {
-					caps[capability] = struct{}{}
+				if at, found := slices.BinarySearch(wantedCaps, strings.TrimSpace(raw)); found {
+					caps |= 1 << uint(at)
 				}
 			}
 			byID[agent.ID] = observedAgent{
@@ -369,25 +391,58 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 		}
 	}
 
+	// coveredBy[i] marks the capabilities of ordered[i] that a healthy bound agent advertises. Gaps
+	// uses it to size the result exactly, so an all-covered fleet returns an empty slice without
+	// building a single row and a long gap list is written once without regrowth.
+	coveredBy := make([]uint64, len(ordered))
+	gapCount := 0
+	for i, desired := range ordered {
+		var covered uint64
+		for _, binding := range bindingsByAsset[i] {
+			if obs, ok := byID[binding.AgentID]; ok && obs.health == fleetcoverage.AgentHealthy {
+				covered |= obs.caps
+			}
+		}
+		coveredBy[i] = covered
+		gapCount += len(desired.Capabilities) - bits.OnesCount64(covered)
+	}
 	outCap := rowCount
 	if gapsOnly {
-		outCap = 0
+		if gapCount == 0 {
+			return []ReconciliationRow{}, nil
+		}
+		outCap = gapCount
 	}
+
 	rows := make([]ReconciliationRow, 0, outCap)
-	for _, desired := range ordered {
-		assetBindings := bindingsByAsset[desired.AssetID]
-		for _, capability := range desired.Capabilities {
+	resolved := make([]resolvedBinding, 0, maxBound)
+	for i, desired := range ordered {
+		assetBindings := bindingsByAsset[i]
+		covered := coveredBy[i]
+		if gapsOnly && bits.OnesCount64(covered) == len(desired.Capabilities) {
+			continue
+		}
+		resolved = resolved[:0]
+		for _, binding := range assetBindings {
+			obs, exists := byID[binding.AgentID]
+			resolved = append(resolved, resolvedBinding{binding: binding, observed: obs, hasAgent: exists})
+		}
+		for at, capability := range desired.Capabilities {
+			bit := uint64(1) << uint(at)
+			if gapsOnly && covered&bit != 0 {
+				continue
+			}
 			row := ReconciliationRow{
 				AssetID: desired.AssetID.String(), PolicyID: desired.PolicyID.String(), PolicyVersion: desired.Version,
 				Capability: capability,
 			}
-			if len(assetBindings) == 0 {
+			if len(resolved) == 0 {
 				row.GapReason = desireddom.GapAgentMissing
 				row.Detail = "no current agent is bound to this desired asset"
 				rows = append(rows, row)
 				continue
 			}
-			evaluation, err := selectBindingForCapability(assetBindings, byID, capability)
+			evaluation, err := selectBindingForCapability(resolved, bit)
 			if err != nil {
 				return nil, err
 			}
@@ -399,25 +454,23 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 				row.LastSeen = evaluation.observed.agent.LastSeenAt
 				row.Health = evaluation.observed.health
 			}
-			if gapsOnly && row.Covered {
-				continue
-			}
 			rows = append(rows, row)
 		}
 	}
 	return rows, nil
 }
 
-// selectBindingForCapability implements presence semantics for one desired asset capability. Any
-// healthy bound agent advertising the capability satisfies it. If none does, the deterministic
-// representative is the most informative available state: healthy-but-missing capability, stale,
-// missing registry row, revoked, then decommissioned; AgentID order breaks ties. Required replica/node
-// cardinality is a separate topology policy and is deliberately not invented by this foundation.
-func selectBindingForCapability(bindings []CurrentBinding, byID map[shared.ID]observedAgent, capability string) (bindingEvaluation, error) {
+// selectBindingForCapability implements presence semantics for one desired asset capability, named
+// by its bit in the asset's canonical set. Any healthy bound agent advertising the capability
+// satisfies it. If none does, the deterministic representative is the most informative available
+// state: healthy-but-missing capability, stale, missing registry row, revoked, then decommissioned;
+// AgentID order breaks ties. Required replica/node cardinality is a separate topology policy and is
+// deliberately not invented by this foundation.
+func selectBindingForCapability(bindings []resolvedBinding, bit uint64) (bindingEvaluation, error) {
 	var best bindingEvaluation
-	for _, binding := range bindings {
-		obs, exists := byID[binding.AgentID]
-		if !exists {
+	for _, bound := range bindings {
+		binding, obs := bound.binding, bound.observed
+		if !bound.hasAgent {
 			candidate := bindingEvaluation{
 				binding: binding, reason: desireddom.GapAgentMissing, rank: 3,
 				detail: "a current binding names an agent with no observed registry row",
@@ -431,7 +484,7 @@ func selectBindingForCapability(bindings []CurrentBinding, byID map[shared.ID]ob
 		candidate := bindingEvaluation{binding: binding, observed: obs, hasAgent: true}
 		switch obs.health {
 		case fleetcoverage.AgentHealthy:
-			if _, advertised := obs.caps[capability]; advertised {
+			if obs.caps&bit != 0 {
 				candidate.covered = true
 				return candidate, nil
 			}
