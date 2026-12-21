@@ -315,9 +315,7 @@ snapshots:
 	}
 }
 
-// Peer-context snapshot variants of one package collapse to one Ref; their targets must be merged into a
-// single Dependency object.
-func TestPnpmParseV9PeerVariantsMergeByRef(t *testing.T) {
+func TestPnpmParseV9PeerVariantsKeepSeparateTargets(t *testing.T) {
 	const lock = `lockfileVersion: '9.0'
 packages:
   plugin@1.0.0:
@@ -336,23 +334,27 @@ snapshots:
   react@17.0.0: {}
   react@18.0.0: {}
 `
-	_, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(lock)})
+	comps, deps, err := Pnpm{}.Parse(context.Background(), ParseInput{Path: "pnpm-lock.yaml", Content: []byte(lock)})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	n := 0
-	var on []string
-	for _, d := range deps {
-		if d.Ref == "pkg:npm/plugin@1.0.0" {
-			n++
-			on = d.DependsOn
+	plugins := map[string]bool{}
+	for _, c := range comps {
+		if c.PURL == "pkg:npm/plugin@1.0.0" {
+			plugins[c.DependencyID()] = true
 		}
 	}
-	if n != 1 {
-		t.Fatalf("plugin@1.0.0 must have exactly ONE merged Dependency, got %d", n)
+	got := map[string]string{}
+	for _, d := range deps {
+		if plugins[d.Ref] && len(d.DependsOn) == 1 {
+			got[d.Ref] = d.DependsOn[0]
+		}
 	}
-	if !contains(on, "pkg:npm/react@17.0.0") || !contains(on, "pkg:npm/react@18.0.0") {
-		t.Errorf("merged plugin edge must include both react variants, got %v", on)
+	for _, version := range []string{"17.0.0", "18.0.0"} {
+		ref := pnpmSnapshotRef("pnpm-lock.yaml", "plugin@1.0.0(react@"+version+")")
+		if got[ref] != "pkg:npm/react@"+version {
+			t.Errorf("snapshot for React %s reached %q", version, got[ref])
+		}
 	}
 }
 

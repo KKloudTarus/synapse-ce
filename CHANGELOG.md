@@ -26,6 +26,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
   report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
   performance. See `docs/guide/ai-triage-evaluation.md`.
+- **SAST benchmark decisions can be replayed per language against adjudicated labels.**
+  `sastbench.ReplayPanels` scores each language panel on its own, so the Python and Java panels, which use
+  different input populations, are never pooled. Every case lands in one bucket: TP, FP, FN, TN,
+  unsupported or missing decision. A missing or unsupported positive lowers recall without counting as a
+  TP or an FN. Each panel reports TP, FP, FN, TN, precision, recall and F1 per property and in total, with
+  denominators and the label source, and an undefined ratio is `null` rather than 0 or 1. An agreeing
+  duplicate decision counts once; a conflicting one is refused. `synapse-bench -mode sast-panel-replay`
+  runs the replay on a `synapse-sast-panel-replay-v1` document and writes a `synapse-sast-panel-report-v1`
+  report. The input is refused when a member name repeats, differs only in case, or is followed by trailing
+  data, so one document cannot be read two ways. See `docs/guide/sast-post-triage-benchmark.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
@@ -124,6 +134,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-mcp` resolves its engagement owner in one database transaction, whatever the owner's
+  position in the tenant directory.** Startup used to open one tenant-scoped transaction per tenant up to
+  the owner, so an owner late in a directory of 1,002 tenants took about ten times longer to start than one
+  near the front. The lookup now reads the directory and probes each tenant inside a single read-only
+  transaction, rebinding the tenant before each read so row-level security still filters every row, and
+  pipelines the probes in batches that start at 8 tenants and double up to 256, so an owner near the front
+  of the directory does not pay for a full batch. The answer, the runtime role, the two-connection pool
+  rule and the unresolved-owner and unavailable-store failures are unchanged.
+
 - **The tenant-isolation coverage measurement credits only completed owner outcomes (#2008).**
   `TestTenantScopedRoutesAreCoveredByTheHostileHarness` used to credit any route the hostile harness
   source mentioned, so a cross-tenant denial or a request the owner's role is refused counted the same as
@@ -183,6 +202,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   instead of 110, with the same images in the same order. Links captured before this change carry no sealed
   type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
   an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
+- **The pattern SAST scan reuses rule results for repeated JavaScript lines within a file (#2159).**
+  A line whose raw text and lexed code match an earlier line in the same file now replays that line's rule
+  results instead of running every regular expression again. On 120 files that each repeat one export line
+  30 times, a scan took 772 to 940 ms instead of 2,625 to 2,684 ms. Reports, truncation flags, file counts and
+  limits are unchanged, and a file retains at most 4,096 remembered lines.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
@@ -225,6 +249,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
   `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
@@ -262,6 +291,28 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
   just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
   `79.96%` rather than `80.0%`.
+
+- **Shell-quoted Python commands are no longer reported as command injection.** The
+  `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
+  as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
+  `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
+  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
+  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+- **Python digests declared non-security are no longer reported as weak cryptography.** A
+  `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
+  `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
+  security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
+  CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
+  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
+  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+- **Java queries built from string constants are no longer reported as SQL injection.**
+  `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
+  `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
+  reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
+  literal or a `static final String` field initialised from literals, directly or through a local assigned
+  such an expression in the same method. A parameter, request value, non-final field, method call, a
+  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each

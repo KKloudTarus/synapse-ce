@@ -6745,9 +6745,11 @@ func classifyVulns(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {
 	prodReach := sbom.ProductionReachable(doc.Dependencies)
 	graphProdReachByCV := make(map[string]*bool, len(doc.Components))
 	for _, c := range doc.Components {
-		if r, ok := prodReach[sbom.ComponentID(c.Name, c.Version, c.PURL)]; ok {
-			reachable := r
-			graphProdReachByCV[c.Name+"\x00"+c.Version] = &reachable
+		if r, ok := prodReach[c.DependencyID()]; ok {
+			key := c.Name + "\x00" + c.Version
+			if existing := graphProdReachByCV[key]; existing == nil || r {
+				graphProdReachByCV[key] = new(r)
+			}
 		}
 	}
 	for i := range vulns {

@@ -1,0 +1,233 @@
+package sast
+
+import (
+	"regexp"
+	"strings"
+)
+
+// The Java SQL concatenation rules are line patterns: `stmt.executeQuery("SELECT name FROM " + TABLE)`
+// matches `"..." +` whether TABLE is a request parameter or a compile-time constant. A query built only
+// from string literals and `static final String` fields initialised with literals carries no input, so
+// it is not SQL injection. This filter answers that one question with the whole file in view; any
+// operand it cannot prove constant (a parameter, a non-final field, a method call, a qualified name, a
+// shadowed constant) keeps the finding.
+
+// javaSQLConstantRules are the rules the filter applies to, on Java files only.
+var javaSQLConstantRules = map[string]bool{
+	"java-sql-string-concat":      true,
+	"generic-sql-dynamic-execute": true,
+}
+
+// javaSQLSinkRe locates the JDBC execution call; the match ends on the '(' that opens its arguments.
+var javaSQLSinkRe = regexp.MustCompile(`\.(?:executeQuery|executeUpdate|executeLargeUpdate|execute|addBatch)\s*\(`)
+
+// javaStringConstantRe captures a `static final String NAME = <expr>;` field declaration on one line.
+var javaStringConstantRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private)\s+)?(?:static\s+final|final\s+static)\s+String\s+([A-Za-z_]\w*)\s*=\s*(.+?);\s*(?://.*)?$`)
+
+// javaStringConstants returns the file's `static final String` fields whose initialiser is built only
+// from string literals and other such fields. A name that is also declared or assigned anywhere else in
+// the file (a parameter, a local, a reassignment) is left out, because a use of it may not refer to the
+// constant.
+func javaStringConstants(lines []string) map[string]bool {
+	type decl struct {
+		name, expr string
+		line       int
+	}
+	var decls []decl
+	for i, line := range lines {
+		if len(line) > maxLineBytes {
+			continue
+		}
+		if m := javaStringConstantRe.FindStringSubmatch(line); m != nil {
+			decls = append(decls, decl{name: m[1], expr: m[2], line: i})
+		}
+	}
+	if len(decls) == 0 {
+		return nil
+	}
+	declLine := map[string]int{}
+	for _, d := range decls {
+		if _, dup := declLine[d.name]; dup {
+			declLine[d.name] = -1 // declared twice (nested classes): ambiguous
+			continue
+		}
+		declLine[d.name] = d.line
+	}
+	consts := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, d := range decls {
+			if consts[d.name] || declLine[d.name] != d.line {
+				continue
+			}
+			if javaConstantExpr(d.expr, consts) {
+				consts[d.name] = true
+				changed = true
+			}
+		}
+	}
+	for name := range consts {
+		if javaNameRebound(lines, name, declLine[name]) {
+			delete(consts, name)
+		}
+	}
+	return consts
+}
+
+// javaNameRebound reports whether name is declared or assigned on any line other than its constant
+// declaration: `String name`, `var name`, `name =`, `name +=`.
+func javaNameRebound(lines []string, name string, declAt int) bool {
+	re := regexp.MustCompile(`(?:\b(?:String|CharSequence|Object|var)\s+` + regexp.QuoteMeta(name) + `\b|(?:^|[^\w.])` + regexp.QuoteMeta(name) + `\s*(?:\+=|=[^=]))`)
+	for i, line := range lines {
+		if i == declAt || len(line) > maxLineBytes || commentOnlyLine(line) {
+			continue
+		}
+		if re.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// javaConstantExpr reports whether expr is a `+` chain whose every operand is a string literal or a
+// name in consts. Parentheses around the whole chain or an operand are accepted.
+func javaConstantExpr(expr string, consts map[string]bool) bool {
+	operands, ok := splitJavaConcat(strings.TrimSpace(expr))
+	if !ok || len(operands) == 0 {
+		return false
+	}
+	for _, op := range operands {
+		op = strings.TrimSpace(op)
+		for len(op) >= 2 && op[0] == '(' && op[len(op)-1] == ')' {
+			inner := strings.TrimSpace(op[1 : len(op)-1])
+			if !javaConstantExpr(inner, consts) {
+				return false
+			}
+			op = ""
+		}
+		switch {
+		case op == "":
+			// a parenthesised sub-chain already checked above
+		case javaStringLiteral(op):
+		case javaIdentRe.MatchString(op) && consts[op]:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+var javaIdentRe = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+
+// javaStringLiteral reports whether s is exactly one double-quoted literal.
+func javaStringLiteral(s string) bool {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return false
+		}
+	}
+	return true
+}
+
+// splitJavaConcat splits expr on top-level '+' outside literals and brackets. It fails on an
+// unterminated literal or unbalanced brackets, and on an empty operand (unary plus, trailing '+').
+func splitJavaConcat(expr string) ([]string, bool) {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(expr); i++ {
+		switch ch := expr[i]; ch {
+		case '"', '\'':
+			j := i + 1
+			for ; j < len(expr); j++ {
+				if expr[j] == '\\' {
+					j++
+					continue
+				}
+				if expr[j] == ch {
+					break
+				}
+			}
+			if j >= len(expr) {
+				return nil, false
+			}
+			i = j
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth < 0 {
+				return nil, false
+			}
+		case '+':
+			if depth == 0 {
+				if strings.TrimSpace(expr[start:i]) == "" {
+					return nil, false
+				}
+				out = append(out, expr[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if depth != 0 || strings.TrimSpace(expr[start:]) == "" {
+		return nil, false
+	}
+	return append(out, expr[start:]), true
+}
+
+// javaSQLSinkConstantOnly reports whether the JDBC call on lines[at] executes a query built only from
+// literals and the file's string constants: either directly in its first argument, or through a bare
+// local whose nearest assignment in the same method is such an expression.
+func javaSQLSinkConstantOnly(lines []string, at int, consts map[string]bool) bool {
+	line := lines[at]
+	loc := javaSQLSinkRe.FindStringIndex(line)
+	if loc == nil {
+		return false
+	}
+	args := crossLineCallArgs(line, loc[1]-1)
+	if len(args) == 0 || !strings.Contains(line[loc[1]-1:], ")") {
+		return false // the call continues on another line: not decided here
+	}
+	first := strings.TrimSpace(args[0])
+	if javaConstantExpr(first, consts) {
+		return true
+	}
+	if !javaIdentRe.MatchString(first) {
+		return false
+	}
+	return javaLocalAssignedConstant(lines, at, first, consts)
+}
+
+// javaLocalAssignedConstant walks back from the sink, inside the same method, to the nearest assignment
+// of name and reports whether it assigns a constant expression. A compound `+=` is not decided.
+func javaLocalAssignedConstant(lines []string, at int, name string, consts map[string]bool) bool {
+	sinkIndent := leadingIndent(lines[at])
+	assign := regexp.MustCompile(`(?:^|[;{(\s])` + regexp.QuoteMeta(name) + `\s*(\+=|=)([^=].*)$`)
+	for j := at - 1; j >= max(0, at-crossLineLookback); j-- {
+		prev := lines[j]
+		if len(prev) > maxLineBytes || commentOnlyLine(prev) {
+			continue
+		}
+		if startsEnclosingDefinition(prev, sinkIndent) {
+			return false
+		}
+		m := assign.FindStringSubmatch(prev)
+		if m == nil {
+			continue
+		}
+		if m[1] == "+=" {
+			return false
+		}
+		rhs := strings.TrimSpace(m[2])
+		if !strings.HasSuffix(rhs, ";") {
+			return false // the value continues on the next line: not decided here
+		}
+		return javaConstantExpr(strings.TrimSuffix(rhs, ";"), consts)
+	}
+	return false
+}
