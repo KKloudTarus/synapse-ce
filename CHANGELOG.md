@@ -317,8 +317,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
   as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
   `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
-  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
-  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+  `shell=True`. The quoted value must be an argument of a plain command: a value used as the command
+  word (also after `VAR=value` assignments or redirections), wrapped in further quotes or a substitution,
+  or given to a shell or interpreter (`sh`, `bash`, `python`, `perl`, `node`, `awk`, ...), to a
+  code-taking flag (`-c`, `-lc`, `-e`, `-exec`, `--rsh`) or to a runner such as `eval`, `ssh`, `sudo`,
+  `doas` or `xargs` is still reported. A quoted operand never hides an unquoted one on the same line,
+  and constant `shell=True` commands and the `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A
   `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
   `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
