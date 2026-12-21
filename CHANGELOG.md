@@ -156,6 +156,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
+  Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,
+  so a failed condition read `12.50 (<= 3)` while Line coverage read `80.0%`. Both now render with a percent
+  sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
+  just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
+  `79.96%` rather than `80.0%`.
+
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
