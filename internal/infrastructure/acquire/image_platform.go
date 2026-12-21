@@ -74,8 +74,9 @@ func platformString(p v1.Platform) string {
 }
 
 // runnableManifests returns the index entries that hold a runnable image, in index order, without
-// duplicates. Attestation manifests, unknown/unknown placeholders, nested indexes and entries without
-// a platform are left out: none of them is an image a container could run. A duplicate is an entry
+// duplicates. Attestation manifests, unknown/unknown placeholders and nested indexes are left out:
+// none of them is an image a container could run. An image entry without a platform is read as
+// linux/amd64, as the pull did before platform selection, so such an index still scans. A duplicate is an entry
 // whose manifest digest an earlier entry already carries, so a repeated descriptor is listed once and
 // the first one in index order is kept. Two entries with different digests are two images even when
 // every platform field is equal, and both are kept: dropping one would leave an image unscanned while
@@ -84,8 +85,12 @@ func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 	out := make([]v1.Descriptor, 0, len(manifests))
 	seen := make(map[v1.Hash]bool, len(manifests))
 	for _, d := range manifests {
-		if d.Platform == nil || !isImageManifest(d.MediaType) {
+		if !isImageManifest(d.MediaType) {
 			continue
+		}
+		if d.Platform == nil {
+			p := defaultImagePlatform
+			d.Platform = &p
 		}
 		if d.Annotations["vnd.docker.reference.type"] == attestationReferenceType {
 			continue

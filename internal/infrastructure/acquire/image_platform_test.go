@@ -84,7 +84,8 @@ func TestRunnableManifestsAndSelectPlatform(t *testing.T) {
 		desc("a1", "linux", "amd64", "", types.OCIManifestSchema1, nil), // a repeated descriptor
 	}
 	runnable := runnableManifests(manifests)
-	if got, want := platformStrings(runnable, v1.Hash{}), []string{"linux/amd64", "linux/arm64/v8", "linux/arm/v7", "linux/arm/v6"}; !reflect.DeepEqual(got, want) {
+	// An image entry without a platform is read as linux/amd64, as the pull before platform selection did.
+	if got, want := platformStrings(runnable, v1.Hash{}), []string{"linux/amd64", "linux/arm64/v8", "linux/arm/v7", "linux/arm/v6", "linux/amd64"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("runnable platforms = %v, want %v", got, want)
 	}
 	tests := []struct {
@@ -469,6 +470,42 @@ func TestAcquireImageIndexWithoutDefaultPlatform(t *testing.T) {
 				t.Fatalf("image = %+v, want architecture %s", ws.Image, tt.wantArch)
 			}
 		})
+	}
+}
+
+// An index entry may omit its platform. The pull before platform selection read such an entry as
+// linux/amd64 and scanned it; it must still scan by default and be listed for --platform all.
+func TestAcquireImageIndexEntryWithoutPlatform(t *testing.T) {
+	regHost := newTestRegistry(t)
+	ref, err := name.ParseReference(regHost + "/synapse/noplatform:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512)
+	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: img})
+	if err := remote.WriteIndex(ref, idx, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	imgDigest, err := img.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq := New()
+	acq.allowInternalHosts = true
+	ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: ref.Name()})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer func() { _ = ws.Cleanup() }()
+	if got := pulledDigest(t, ws.Dir); got != imgDigest {
+		t.Fatalf("pulled %v, want %v", got, imgDigest)
+	}
+	set, err := acq.ImagePlatforms(context.Background(), ref.Name())
+	if err != nil {
+		t.Fatalf("image platforms: %v", err)
+	}
+	if want := []ImagePlatformEntry{{Platform: "linux/amd64", Digest: imgDigest.String()}}; !set.IsIndex || !reflect.DeepEqual(set.Entries, want) {
+		t.Fatalf("platform set = %+v, want index with %v", set, want)
 	}
 }
 

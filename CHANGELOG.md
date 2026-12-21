@@ -19,7 +19,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   When a tag is an index and only one platform was scanned, `image.index_digest` records the index digest.
   `source_warnings` and `image.unscanned_platforms` name the omitted platforms, so a clean
   `linux/amd64` result is not read as a clean image. BuildKit attestation manifests are not treated as
-  platforms. `--platform all` resolves the tag once and pins every pull to that index digest, selecting
+  platforms, and an index entry that names no platform is read as `linux/amd64`, as the pull read it before. `--platform all` resolves the tag once and pins every pull to that index digest, selecting
   each entry by manifest digest, so a tag pushed again mid-run cannot mix two pushes, and two entries whose
   names render alike or whose platforms are identical are both scanned. A repeated descriptor is scanned once. Each platform's pull keeps the registry allow-list, layer cap and
   workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
