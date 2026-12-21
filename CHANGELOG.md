@@ -149,6 +149,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   interval of the same range has closed below the version. Bounds without a local segment behave as
   before.
 
+- **Recon results show the recorded HTTP status and certificate trust separately (#2024).** A
+  recon run's results were only lines in its live log, where an `httpx` result read `200 · Title`
+  and said nothing about the certificate. The new **Recorded results** panel and
+  `GET /api/v1/engagements/{id}/recon/runs/{rid}/results` re-read a succeeded run's sealed tool output
+  and return each URL's recorded status next to a certificate verdict of `verified`, `failed` or
+  `unchecked`, judged from the record alone. A `200` without certificate data stays `unchecked`, and
+  explicit `httpx` failure flags become `failed` with their codes. Historical runs gain the verdict
+  without re-running anything, and a run whose output cannot be read reports why.
+
 - **A finding on a rendered kustomization points at the line that set the field (#1935).** Every
   finding on a resource used to name the kind line of the manifest that declared it, so a field an
   overlay patch added was reported against the base file. The location is now the last patch that
