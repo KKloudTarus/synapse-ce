@@ -31,8 +31,10 @@ instead:
 
 A completed scan returns `policy_status` and seals the same list as `dast_policy_status`
 evidence. Each entry names an endpoint (query string, fragment and user info removed) and gives
-one state for `hsts` and one for `cookies`, with `cookie_states` counting each recorded cookie. When
-the recorded URL cannot be parsed, `endpoint` is empty, so no part of the raw URL is kept, and that
+one state for `hsts` and one for `cookies`, with `cookie_states` counting each recorded cookie.
+Responses for the same endpoint are merged into one entry: `hsts` keeps the most limiting state and
+the cookie counts are added up. When the recorded URL cannot be parsed or is opaque (`scheme:rest`
+without `//`), `endpoint` is empty, so no part of the raw URL is kept, and that
 response gets its own entry:
 
 | State | Meaning |

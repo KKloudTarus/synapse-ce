@@ -373,22 +373,13 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 	return out, nil
 }
 
-// policyStatus interprets the sanitized observations once per endpoint (query string dropped).
-// The first observation of an endpoint wins, so a crawl that revisits a page does not count it twice.
-// An observation whose URL did not parse has no endpoint to key on, so each one is kept: folding them
-// together could hide a weak policy behind the first unparsable response.
+// policyStatus interprets each sanitized observation and merges the observations of one endpoint
+// (query string dropped), so a revisited page is listed once and a weak response is not hidden behind
+// a supported one.
 func policyStatus(observations []ports.DASTObservation) []dastcheck.PolicyStatus {
-	seen := map[string]bool{}
 	var out []dastcheck.PolicyStatus
 	for _, o := range observations {
-		status := dastcheck.InterpretPolicy(o.URL, o.HeadersCaptured, o.Headers)
-		if status.Endpoint != "" {
-			if seen[status.Endpoint] {
-				continue
-			}
-			seen[status.Endpoint] = true
-		}
-		out = append(out, status)
+		out = append(out, dastcheck.InterpretPolicy(o.URL, o.HeadersCaptured, o.Headers))
 	}
 	return dastcheck.SummarizePolicy(out)
 }

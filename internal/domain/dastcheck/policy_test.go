@@ -158,6 +158,9 @@ func TestInterpretPolicyDropsAnUnparsableEndpoint(t *testing.T) {
 		"https://" + marker + ":pw@app.test/%zz",
 		"https://app.test/a b%?" + marker,
 		"http://[::1/%" + marker,
+		// Opaque URLs parse, but everything after the scheme would be kept.
+		"https:" + marker + ":pw@app.test/x?q=1",
+		"mailto:" + marker + "@app.test",
 	} {
 		t.Run(endpoint, func(t *testing.T) {
 			got := InterpretPolicy(endpoint, true, headers)
@@ -173,6 +176,33 @@ func TestInterpretPolicyDropsAnUnparsableEndpoint(t *testing.T) {
 			}
 			if strings.Contains(string(raw), marker) || strings.Contains(string(raw), "%zz") {
 				t.Fatalf("serialized status kept part of the raw URL: %s", raw)
+			}
+		})
+	}
+}
+
+// TestSummarizePolicyMergesAnEndpointWithoutHidingAWeakResponse covers one endpoint recorded twice
+// with different query strings: whichever order the responses come in, the weak one decides.
+func TestSummarizePolicyMergesAnEndpointWithoutHidingAWeakResponse(t *testing.T) {
+	supported := InterpretPolicy("https://app.test/p?a=inert-1", true, []string{"Strict-Transport-Security: valid", "Set-Cookie: secure;httponly;samesite=lax"})
+	weak := InterpretPolicy("https://app.test/p?b=inert-2", true, []string{"Strict-Transport-Security: disabled", "Set-Cookie: secure;httponly;samesite=none"})
+	uncaptured := InterpretPolicy("https://app.test/p", false, nil)
+	noCookie := InterpretPolicy("https://app.test/p", true, []string{"Strict-Transport-Security: valid"})
+	unparsable := InterpretPolicy("https://app.test/%zz", true, nil)
+	for _, tc := range []struct {
+		name    string
+		records []PolicyStatus
+		want    []PolicyStatus
+	}{
+		{"supported then weak", []PolicyStatus{supported, weak}, []PolicyStatus{{Endpoint: "https://app.test/p", HSTS: PolicyWeak, Cookies: PolicyWeak, CookieStates: map[PolicyState]int{PolicySupported: 1, PolicyWeak: 1}}}},
+		{"weak then supported", []PolicyStatus{weak, supported}, []PolicyStatus{{Endpoint: "https://app.test/p", HSTS: PolicyWeak, Cookies: PolicyWeak, CookieStates: map[PolicyState]int{PolicySupported: 1, PolicyWeak: 1}}}},
+		{"uncaptured response adds nothing", []PolicyStatus{uncaptured, supported}, []PolicyStatus{{Endpoint: "https://app.test/p", HSTS: PolicySupported, Cookies: PolicySupported, CookieStates: map[PolicyState]int{PolicySupported: 1}}}},
+		{"response without cookies", []PolicyStatus{noCookie, uncaptured}, []PolicyStatus{{Endpoint: "https://app.test/p", HSTS: PolicySupported, Cookies: PolicyAbsent}}},
+		{"unparsable records stay apart", []PolicyStatus{unparsable, unparsable}, []PolicyStatus{unparsable, unparsable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SummarizePolicy(tc.records); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("SummarizePolicy = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

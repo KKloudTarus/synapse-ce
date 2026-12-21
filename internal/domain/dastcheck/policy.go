@@ -150,7 +150,7 @@ const (
 // PolicyStatus is the interpretation of one sanitized observation. It holds states and counts only.
 type PolicyStatus struct {
 	// Endpoint is the recorded URL without its query, fragment or user info. It is empty when the
-	// recorded URL could not be parsed.
+	// recorded URL could not be parsed or is opaque.
 	Endpoint string      `json:"endpoint"`
 	HSTS     PolicyState `json:"hsts"`
 	Cookies  PolicyState `json:"cookies"`
@@ -170,7 +170,8 @@ var cookiePrecedence = []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalfor
 func InterpretPolicy(endpoint string, headersCaptured bool, headers []string) PolicyStatus {
 	var status PolicyStatus
 	plainHTTP := false
-	if u, err := url.Parse(endpoint); err == nil {
+	// An opaque URL (scheme:rest) keeps everything after the scheme, user info included.
+	if u, err := url.Parse(endpoint); err == nil && u.Opaque == "" {
 		plainHTTP = strings.EqualFold(u.Scheme, "http")
 		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
 		u.User = nil
@@ -271,10 +272,59 @@ func cookieState(line string) PolicyState {
 	}
 }
 
-// SummarizePolicy sorts interpreted observations by endpoint, so a stored
-// summary is identical across runs that recorded the same responses.
+// hstsMergePrecedence orders HSTS states when several responses of one endpoint are merged: the
+// state that most limits a conclusion wins, and a response without headers never outranks one with.
+var hstsMergePrecedence = []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalformed, PolicyAbsent, PolicyUnassessable, PolicySupported, PolicyNotApplicable, PolicyNotCaptured}
+
+// SummarizePolicy merges the interpreted observations of each endpoint and sorts by endpoint, so a
+// stored summary is identical across runs that recorded the same responses. A weak response is never
+// hidden behind a supported one for the same endpoint: HSTS keeps the most limiting state and cookie
+// counts are summed. Records without an endpoint (unparsable URL) have nothing to key on and stay apart.
 func SummarizePolicy(records []PolicyStatus) []PolicyStatus {
-	out := append([]PolicyStatus(nil), records...)
+	var out []PolicyStatus
+	index := map[string]int{}
+	for _, record := range records {
+		i, ok := index[record.Endpoint]
+		if record.Endpoint == "" || !ok {
+			if record.Endpoint != "" {
+				index[record.Endpoint] = len(out)
+			}
+			out = append(out, record)
+			continue
+		}
+		out[i] = mergePolicy(out[i], record)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Endpoint < out[j].Endpoint })
 	return out
+}
+
+func mergePolicy(a, b PolicyStatus) PolicyStatus {
+	merged := PolicyStatus{Endpoint: a.Endpoint}
+	for _, state := range hstsMergePrecedence {
+		if a.HSTS == state || b.HSTS == state {
+			merged.HSTS = state
+			break
+		}
+	}
+	counts := map[PolicyState]int{}
+	for _, record := range []PolicyStatus{a, b} {
+		for state, n := range record.CookieStates {
+			counts[state] += n
+		}
+	}
+	switch {
+	case len(counts) > 0:
+		merged.Cookies, merged.CookieStates = PolicyUnassessable, counts
+		for _, state := range cookiePrecedence {
+			if counts[state] > 0 {
+				merged.Cookies = state
+				break
+			}
+		}
+	case a.Cookies == PolicyAbsent || b.Cookies == PolicyAbsent:
+		merged.Cookies = PolicyAbsent
+	default:
+		merged.Cookies = PolicyNotCaptured
+	}
+	return merged
 }

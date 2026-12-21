@@ -248,17 +248,30 @@ func TestRunScanSealsApprovalConsumption(t *testing.T) {
 	}
 }
 
+// TestRunScanSealsPolicyStatusWithoutHeaderValues records /b twice, once weak and once supported, in
+// both orders: the sealed entry for /b must be weak either way.
 func TestRunScanSealsPolicyStatusWithoutHeaderValues(t *testing.T) {
+	for _, weakFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("weak first %v", weakFirst), func(t *testing.T) {
+			runScanSealsPolicyStatus(t, weakFirst)
+		})
+	}
+}
+
+func runScanSealsPolicyStatus(t *testing.T, weakFirst bool) {
 	wf, store := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
 	ctx := context.Background()
 	config := validScanConfig()
-	session := &fakeScanSession{result: dastcrawl.Result{Observations: []ports.DASTObservation{
-		{Method: "GET", URL: config.Target + "/b?token=inert-query", Status: 200, HeadersCaptured: true,
-			Headers: []string{"Strict-Transport-Security: disabled", "Set-Cookie: secure;httponly;samesite=none"}},
-		{Method: "GET", URL: config.Target + "/b", Status: 200, HeadersCaptured: true,
-			Headers: []string{"Strict-Transport-Security: valid"}},
-		{Method: "GET", URL: config.Target + "/a", Status: 200},
-	}}}
+	weak := ports.DASTObservation{Method: "GET", URL: config.Target + "/b?token=inert-query", Status: 200, HeadersCaptured: true,
+		Headers: []string{"Strict-Transport-Security: disabled", "Set-Cookie: secure;httponly;samesite=none"}}
+	supported := ports.DASTObservation{Method: "GET", URL: config.Target + "/b", Status: 200, HeadersCaptured: true,
+		Headers: []string{"Strict-Transport-Security: valid", "Set-Cookie: secure;httponly;samesite=lax"}}
+	pair := []ports.DASTObservation{supported, weak}
+	if weakFirst {
+		pair = []ports.DASTObservation{weak, supported}
+	}
+	session := &fakeScanSession{result: dastcrawl.Result{Observations: append(pair,
+		ports.DASTObservation{Method: "GET", URL: config.Target + "/a", Status: 200})}}
 	evaluator := &fakeScanEvaluator{}
 	if err := wf.SetScan(session, "synapse-dast-helper", wf.evidence, evaluator, evaluator, &fakeScanJudgments{}, &fakeScanVerifier{}, DefaultScanCeilings()); err != nil {
 		t.Fatal(err)
@@ -276,7 +289,7 @@ func TestRunScanSealsPolicyStatusWithoutHeaderValues(t *testing.T) {
 	}
 	want := []dastcheck.PolicyStatus{
 		{Endpoint: config.Target + "/a", HSTS: dastcheck.PolicyNotCaptured, Cookies: dastcheck.PolicyNotCaptured},
-		{Endpoint: config.Target + "/b", HSTS: dastcheck.PolicyWeak, Cookies: dastcheck.PolicyWeak, CookieStates: map[dastcheck.PolicyState]int{dastcheck.PolicyWeak: 1}},
+		{Endpoint: config.Target + "/b", HSTS: dastcheck.PolicyWeak, Cookies: dastcheck.PolicyWeak, CookieStates: map[dastcheck.PolicyState]int{dastcheck.PolicyWeak: 1, dastcheck.PolicySupported: 1}},
 	}
 	if !reflect.DeepEqual(result.PolicyStatus, want) {
 		t.Fatalf("policy status = %+v, want %+v", result.PolicyStatus, want)
