@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Hyphenated license notices such as `LICENSE-SQLITE_VEC` and `LICENSE-GO` are now read.** The offline
+  license inventory only recognised `LICENSE` and dotted names, so a vendored module's scoped notices were
+  never discovered. A dotted or hyphenated suffix that names a bundled part now scopes the grant to that
+  part in the recorded evidence, with the original path and line range, and marks the package for review.
+  A suffix that names a license (`LICENSE-MIT`, `COPYING.LESSER`) still covers the whole package, and
+  documentation, artwork and aggregate notices (`LICENSE.docs`, `LICENSE-LOGO`, `LICENSE-3RD-PARTY.md`) are
+  kept as evidence without licensing the code. Repeated grants keep each evidence path and one identifier.
+
 - **Go dependency findings name conflicting advisory ranges for the installed version (#2167).** Merging
   keeps every source record's affected range, and one matching range is enough for a match, so a Go
   vulnerability database range of `>= 0.43.0, < 0.52.0` and a GitHub range of `< 0.52.0` both stood behind a
