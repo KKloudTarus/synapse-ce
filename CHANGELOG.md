@@ -121,6 +121,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init
   and Job findings are unchanged.
 
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
+- **The capability catalog reports DAST history, verification and execution separately.** `dast`
+  was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
+  the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
+  registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
+  `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
+  register the routes. The DAST tab disables an action that is not `available` and names the
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`,
+  duplicate rows that disagree in either order, and an `available` row that also carries a reason,
+  offer nothing and say why. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
+
 - **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
   (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
   filter, so a backlog file with 60 weak-hash calls capped the analysis and a clean change got "no verdict"

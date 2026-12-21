@@ -50,6 +50,21 @@ export interface Capability {
    * before readiness was reported; callers then fall back to `enabled`.
    */
   readiness?: CapabilityReadiness
+  /**
+   * Availability of each kind of work behind the subsystem, from the routes this server registered.
+   * Empty when the server reports none (an older server, or a subsystem without operations).
+   */
+  operations?: CapabilityOperation[]
+}
+
+export type CapabilityOperationKey = 'history' | 'verification' | 'execution'
+export type CapabilityOperationState = 'available' | 'unavailable' | 'unknown'
+
+export interface CapabilityOperation {
+  key: CapabilityOperationKey
+  state: CapabilityOperationState
+  /** Closed-set code from the server; empty when available. */
+  reason: string
 }
 
 /** Wire shape: `readinessView` in internal/adapter/httpapi/capability_handler.go. */
