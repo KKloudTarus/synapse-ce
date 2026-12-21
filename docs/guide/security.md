@@ -104,7 +104,7 @@ Assessment lifecycle projections are additive and fail closed behind independent
 
 Closure manifests use bounded canonical inputs and SHA-256 hashes, immutable path/reference rows, one active manifest per Cycle, and a Cycle-version binding that blocks silent post-closure drift. Historical relationship review accepts only exact frozen boundaries plus deterministic evidence; imported references are hash-only, reasons reject credential material, and confirmation emits only an append-only repair plan marked `execution: blocked`. No endpoint in this slice can move or merge Cycle members.
 
-External CI/CD integrations add a write-only encrypted credential boundary and an SSRF-resistant outbound connector. HTTPS, redirect rejection, per-dial address validation, tenant RLS, bounded responses, and exact-commit-only correlation are documented in [External CI/CD integrations](integrations.md).
+External connections use write-only encrypted credentials and an SSRF-resistant outbound connector. See [connection security boundaries](integrations.md#security-boundaries) and [CI/CD correlation](ci-integrations.md#architecture).
 ## Operator identities and key revocation
 
 Every operator has its own bearer key, so each action is attributable to a person. Key management is
@@ -143,10 +143,12 @@ restarting, which is the only path that moves it.
 Disabling or demoting a tenant's last enabled admin is refused with `409`, so an admin cannot lock
 its own tenant out.
 
-`GET /api/v1/capabilities` is readable by any authenticated caller, including the read-only role. It
-reports which optional subsystems this deployment has switched on and names the `SYNAPSE_*` variable
-that controls each, never a variable's value. Its `readiness` object gives a state, a source and a
-fixed one-line reason. The observation time and age appear only when the API has an observation.
+Any authenticated caller, including the read-only role, can read
+[`GET /api/v1/capabilities`](configuration.md#reading-the-enabled-set-back).
+The catalog reports each subsystem's effective configuration and names its `SYNAPSE_*`
+switch when one exists. It never returns environment variable values. The `readiness`
+object gives a state, a source and a fixed one-line reason. The observation time and
+age appear only when the API has an observation.
 The dashboard can explain a disabled feature without exposing host paths, worker identities or
 error text.
 

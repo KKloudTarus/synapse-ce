@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel, NotificationEventSpec, NotificationRule, NotificationRuleFilter } from '../../lib/api'
 import { loadCapabilities, useCapabilities } from '../../lib/capabilities'
-import { Alerting } from './Alerting'
+import { renderAlerting } from './Alerting.testUtils'
 
 // #1415: a rule can also notify people by their relation to the event.
 
@@ -56,7 +56,7 @@ function rule(eventType: string, roles: string[]): NotificationRule {
 
 async function editRule(r: NotificationRule) {
   vi.mocked(api.listNotificationRules).mockResolvedValue([r])
-  render(<Alerting />)
+  renderAlerting('rules')
   fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
   return screen.findByRole('button', { name: /Save rule/ })
 }
@@ -74,6 +74,23 @@ describe('rule recipient roles (#1415)', () => {
     vi.mocked(api.ownershipTeams).mockResolvedValue({ items: [] } as never)
     vi.mocked(api.notificationUserChoices).mockResolvedValue({ items: [] } as never)
     vi.mocked(api.updateNotificationRule).mockResolvedValue(rule('scan.completed', []))
+  })
+
+  it('supports personal routing in a tenant without shared channels', async () => {
+    vi.mocked(api.listNotificationChannels).mockResolvedValue([])
+    vi.mocked(api.listNotificationEventTypes).mockResolvedValue([eventSpec('scan.completed', 'Scan completed', ['engagement_ids'])])
+    vi.mocked(api.listNotificationRules).mockResolvedValue([])
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Lead notifications' } })
+    const save = screen.getByRole('button', { name: 'Add rule' })
+    expect(save).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'The engagement lead' }))
+    expect(screen.getByRole('region', { name: 'Rule summary' })).toHaveTextContent('The engagement lead')
+    fireEvent.click(save)
+    await waitFor(() => expect(api.createNotificationRule).toHaveBeenCalledWith(
+      expect.objectContaining({ channel_ids: [], recipient_roles: ['engagement_lead'] }),
+    ))
   })
 
   it('offers the roles the event supports and saves a role-only rule', async () => {
@@ -102,7 +119,7 @@ describe('rule recipient roles (#1415)', () => {
 
   it('lists the people a rule notifies', async () => {
     vi.mocked(api.listNotificationRules).mockResolvedValue([rule('scan.completed', ['engagement_lead'])])
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText(/People: engagement lead/)).toBeInTheDocument()
   })
   it('preserves missing user selections and digest cadence through save', async () => {

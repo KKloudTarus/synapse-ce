@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { api, type PersonalChannels, type UserContact } from '../../lib/api'
+import { useState, type FormEvent } from 'react'
+import { api, ApiError, type UserContact } from '../../lib/api'
+import { useFetch } from '../../hooks/useFetch'
 
-const inputClass = 'min-w-0 flex-1 rounded-lg border border-primary bg-primary px-3 py-2 text-primary'
-const secondaryButton = 'rounded-lg border border-secondary px-3 py-2 text-sm text-secondary disabled:opacity-50'
-const primaryButton = 'rounded-lg bg-brand-solid px-4 py-2 font-medium text-white disabled:opacity-50'
+const inputClass = 'min-h-11 min-w-0 rounded-lg border border-primary bg-primary px-3 py-2 text-primary sm:flex-1'
+const secondaryButton = 'min-h-11 rounded-lg border border-secondary px-3 py-2 text-sm text-secondary disabled:opacity-50'
+const primaryButton = 'min-h-11 rounded-lg bg-brand-solid px-4 py-2 font-medium text-white disabled:opacity-50'
 
 /**
  * Slack (#1419) and Microsoft Teams (#1420) accounts for personal notifications. Slack is linked by
@@ -20,27 +21,27 @@ export function PersonalLinks({
   busy: string | null
   run: (key: string, action: () => Promise<unknown>, success: string) => Promise<void>
 }) {
-  const [channels, setChannels] = useState<PersonalChannels | null>(null)
-  const [team, setTeam] = useState('')
+  const { data: channels, loading, error, refetch } = useFetch(async () => {
+    try {
+      return await api.myPersonalChannels()
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) return null
+      throw cause
+    }
+  })
+  const [workspace, setWorkspace] = useState('')
   const [member, setMember] = useState('')
   const [teamsCode, setTeamsCode] = useState('')
   const [codes, setCodes] = useState<Record<string, string>>({})
-  useEffect(() => {
-    let live = true
-    if (typeof api.myPersonalChannels !== 'function') return
-    api
-      .myPersonalChannels()
-      .then((c) => {
-        if (!live) return
-        setChannels(c)
-        setTeam(c.slack.workspaces[0]?.team_id ?? '')
-      })
-      .catch(() => live && setChannels(null))
-    return () => {
-      live = false
-    }
-  }, [])
-  if (!channels || (!channels.slack.available && !channels.teams.available)) return null
+  if (loading) return <p role="status" className="text-sm text-secondary">Loading Slack and Microsoft Teams…</p>
+  if (error) return (
+    <section aria-label="Personal messaging accounts" className="space-y-2 rounded-xl border border-secondary bg-primary p-4">
+      <p role="alert" className="text-sm text-error-primary">Could not load Slack and Microsoft Teams. {error}</p>
+      <button type="button" onClick={refetch} className={secondaryButton}>Retry</button>
+    </section>
+  )
+  if (!channels) return <p className="text-sm text-secondary">Slack and Microsoft Teams linking is unavailable on this deployment.</p>
+  const team = workspace || channels.slack.workspaces[0]?.team_id || ''
   const slackContacts = contacts.filter((c) => c.kind === 'slack')
   const teamsContacts = contacts.filter((c) => c.kind === 'teams')
   const workspaceName = (value: string) => {
@@ -64,6 +65,13 @@ export function PersonalLinks({
   }
   return (
     <>
+      {(!channels.slack.available || !channels.teams.available) && (
+        <section aria-labelledby="profile-unavailable" className="space-y-1 rounded-xl border border-secondary bg-primary p-4 text-sm text-secondary">
+          <h2 id="profile-unavailable" className="font-medium text-primary">Unavailable accounts</h2>
+          {!channels.slack.available && <p>The Slack app is not set up. Ask a tenant administrator to connect a workspace.</p>}
+          {!channels.teams.available && <p>The Microsoft Teams bot is not set up. Ask the operator to enable personal linking.</p>}
+        </section>
+      )}
       {channels.slack.available && (
         <section aria-labelledby="profile-slack-heading" className="space-y-3">
           <h2 id="profile-slack-heading" className="text-lg font-semibold text-primary">Slack</h2>
@@ -74,7 +82,7 @@ export function PersonalLinks({
             </p>
             <div className="flex flex-col gap-2 sm:flex-row">
               <label htmlFor="profile-slack-workspace" className="sr-only">Slack workspace</label>
-              <select id="profile-slack-workspace" value={team} onChange={(e) => setTeam(e.target.value)} className={inputClass}>
+              <select id="profile-slack-workspace" value={team} onChange={(e) => setWorkspace(e.target.value)} className={inputClass}>
                 {channels.slack.workspaces.map((w) => (
                   <option key={w.team_id} value={w.team_id}>{w.team_name}</option>
                 ))}
@@ -99,7 +107,7 @@ export function PersonalLinks({
                 </div>
                 {!contact.verified_at && (
                   <div className="space-y-2">
-                    <button type="button" disabled={busy !== null} onClick={() => void run(contact.id, () => api.requestMyContactVerification(contact.id), 'Code sent as a Slack direct message.')} className={secondaryButton}>Send code in Slack</button>
+                    <button type="button" disabled={busy !== null} onClick={() => void run(contact.id, () => api.requestMyContactVerification(contact.id), 'Verification code queued. Check your Slack direct messages.')} className={secondaryButton}>Send code in Slack</button>
                     <form onSubmit={(e) => { e.preventDefault(); void run(contact.id, () => api.verifyMyContact(contact.id, codes[contact.id] ?? ''), 'Slack account verified.') }} className="flex flex-col gap-2 sm:flex-row">
                       <label htmlFor={`slack-code-${contact.id}`} className="sr-only">Eight-digit code for Slack {workspaceName(contact.value)}</label>
                       <input id={`slack-code-${contact.id}`} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" required value={codes[contact.id] ?? ''}
@@ -119,7 +127,7 @@ export function PersonalLinks({
           <form onSubmit={linkTeams} className="space-y-3 rounded-xl border border-secondary bg-primary p-5">
             <p className="text-sm text-secondary">
               In Microsoft Teams, open a chat with the Synapse app and send it any message. It answers with a link code
-              that works once for 10 minutes; enter it here.
+              that works once for 10 minutes. Enter it here.
             </p>
             <div className="flex flex-col gap-2 sm:flex-row">
               <label htmlFor="profile-teams-code" className="sr-only">Teams link code</label>

@@ -1,10 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../lib/api'
 import type { NotificationChannel, NotificationEventSpec, NotificationRuleFilter } from '../../lib/api'
 import { resetCapabilityCache } from '../../lib/capabilities'
-import { ToastProvider } from '../../components/synapse/Toast'
-import { Alerting } from './Alerting'
+import { openNewChannel, refreshHistory, renderAlerting, selectAlertingTask } from './Alerting.testUtils'
 
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<typeof import('../../lib/api')>()),
@@ -15,6 +14,11 @@ vi.mock('../../lib/api', async (original) => ({
     listNotificationRules: vi.fn(),
     listNotificationEventTypes: vi.fn(),
     notificationDeliveryPage: vi.fn(),
+    notificationSourceFailurePage: vi.fn(),
+    getTenantSettings: vi.fn(),
+    notificationUserChoices: vi.fn(),
+    listBindableNotificationTemplates: vi.fn(),
+    previewNotificationTemplateResolution: vi.fn(),
     listNotificationAttempts: vi.fn(),
     redriveNotificationDelivery: vi.fn(),
     createNotificationChannel: vi.fn(),
@@ -76,6 +80,10 @@ describe('notification settings', () => {
     vi.mocked(api.listNotificationEventTypes).mockResolvedValue(catalog)
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [] })
     vi.mocked(api.listEngagements).mockResolvedValue([])
+    vi.mocked(api.notificationSourceFailurePage).mockResolvedValue({ items: [] })
+    vi.mocked(api.notificationUserChoices).mockResolvedValue({ items: [] })
+    vi.mocked(api.listBindableNotificationTemplates).mockResolvedValue([])
+    vi.mocked(api.previewNotificationTemplateResolution).mockRejectedValue(new ApiError(404, 'Unavailable'))
     vi.mocked(api.ownershipTeams).mockResolvedValue({
       items: [
         { id: 'pay', slug: 'pay', name: 'Payments', archived: false, revision: 1, created_at: '', updated_at: '' },
@@ -83,10 +91,76 @@ describe('notification settings', () => {
       ],
     })
   })
+  it('keeps channel drafts and delivery filters when moving between tasks', async () => {
+    renderAlerting()
+    const add = await screen.findByRole('button', { name: 'Add channel' })
+    expect(screen.queryByRole('combobox', { name: 'Type' })).toBeNull()
+    const history = screen.getByRole('link', { name: /Delivery history/ })
+    expect(history).toHaveAttribute('href', '/settings/alerting?section=history')
+    fireEvent.click(add)
+    const name = screen.getByLabelText('Name')
+    expect(name).toHaveFocus()
+    fireEvent.change(name, { target: { value: 'Draft' } })
+    fireEvent.click(history)
+    expect(name).not.toBeVisible()
+    fireEvent.change(await screen.findByLabelText('Created from'), { target: { value: '2026-12-12T09:00' } })
+    fireEvent.click(screen.getByRole('link', { name: /Quarantine/ }))
+    expect(await screen.findByText('No quarantined sources match these filters.')).toBeVisible()
+    fireEvent.click(history)
+    expect(screen.getByLabelText('Created from')).toHaveValue('2026-12-12T09:00')
+    fireEvent.click(screen.getByRole('link', { name: /Channels/ }))
+    expect(name).toHaveValue('Draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add channel' })).toHaveFocus())
+    expect(api.createNotificationChannel).not.toHaveBeenCalled()
+  })
+
+  it('links an unverified recipient to Profile without clearing the rejected addresses or sending a test', async () => {
+    vi.mocked(api.createNotificationChannel).mockRejectedValue(new ApiError(403, 'Recipient not verified'))
+    await openNewChannel()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Email (SMTP)' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Email alerts' } })
+    const recipients = screen.getByLabelText('Recipients')
+    fireEvent.change(recipients, { target: { value: 'ops@example.test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel' }))
+    expect(await screen.findByText('Recipient not verified')).toBeVisible()
+    expect(recipients).toHaveValue('ops@example.test')
+    expect(recipients).toHaveAccessibleDescription(/Profile.*approved domain/)
+    expect(screen.getByRole('link', { name: /Profile/ })).toHaveAttribute('href', '/profile')
+    expect(api.testNotificationChannel).not.toHaveBeenCalled()
+  })
+
+  it('previews the UTC digest window in the tenant zone without shifting the saved cadence', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-08T07:30:00Z'))
+    try {
+      vi.mocked(api.getTenantSettings).mockResolvedValue({ timeZone: 'America/New_York', revision: 1, defaultLocale: 'en', locales: ['en'] })
+      renderAlerting('rules')
+      fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Daily review' } })
+      fireEvent.click(screen.getByRole('combobox', { name: 'Delivery cadence' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Daily digest' }))
+      expect(await screen.findByText(/00:00 UTC.*20:00.*America\/New_York/)).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
+      await waitFor(() => expect(api.createNotificationRule).toHaveBeenCalledWith(expect.objectContaining({ cadence: 'daily' })))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets history recover from errors without showing failed requests as empty results', async () => {
+    vi.mocked(api.notificationDeliveryPage).mockRejectedValueOnce(new Error('History unavailable'))
+    renderAlerting('history')
+    expect(await screen.findByText('History unavailable')).toBeVisible()
+    expect(screen.queryByText('No deliveries match these filters.')).toBeNull()
+    await refreshHistory()
+    expect(await screen.findByText('No deliveries match these filters.')).toBeVisible()
+  })
+
   it('creates a signed webhook with write-only fields', async () => {
     vi.mocked(api.createNotificationChannel).mockResolvedValue(channel)
-    render(<Alerting />)
-    await screen.findByRole('button', { name: 'Edit channel' })
+    await openNewChannel()
     fireEvent.change(screen.getAllByLabelText('Name')[0], {
       target: { value: 'New hook' },
     })
@@ -108,12 +182,12 @@ describe('notification settings', () => {
       ),
     )
     await waitFor(() =>
-      expect(screen.getByLabelText(/HMAC secret/)).toHaveValue(''),
+      expect(screen.queryByLabelText(/HMAC secret/)).not.toBeInTheDocument(),
     )
   })
   it('edits metadata without prefilling or replacing secrets', async () => {
     vi.mocked(api.updateNotificationChannel).mockResolvedValue(channel)
-    render(<Alerting />)
+    renderAlerting()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit channel' }))
     expect(screen.getByLabelText('Webhook URL')).toHaveValue('')
     expect(screen.getByLabelText(/HMAC secret/)).toHaveValue('')
@@ -161,7 +235,7 @@ describe('notification settings', () => {
         error_code: 'http_503',
       },
     ])
-    render(<Alerting />)
+    renderAlerting('history')
     fireEvent.click(
       await screen.findByRole('button', { name: 'View 1 attempts' }),
     )
@@ -176,7 +250,7 @@ describe('notification settings', () => {
       redrive_fence: 9, created_at: '2026-09-10T00:00:00Z', updated_at: '',
       matched_rule_ids: [], last_error: 'http_503',
     }] })
-    render(<Alerting />)
+    renderAlerting('history')
     expect(await screen.findByText(/http_503/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Redrive' })).not.toBeInTheDocument()
   })
@@ -195,7 +269,7 @@ describe('notification settings', () => {
   it.each(['unknown', 'unavailable'] as const)('preserves history but blocks redrive for %s delivery readiness', async (state) => {
     vi.mocked(api.listCapabilities).mockResolvedValue(notifications(state))
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<Alerting />)
+    renderAlerting('history')
     const redrive = await screen.findByRole('button', { name: 'Redrive' })
     expect(redrive).toBeDisabled()
     expect(redrive).toHaveAccessibleDescription(/Delivery observation.*8 seconds/)
@@ -217,7 +291,7 @@ describe('notification settings', () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValue(channels)
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
     vi.mocked(api.listNotificationAttempts).mockResolvedValue([])
-    render(<Alerting />)
+    renderAlerting('history')
     const redrive = await screen.findByRole('button', { name: 'Redrive' })
     expect(redrive).toBeDisabled()
     expect(redrive).toHaveAccessibleDescription(reason)
@@ -232,7 +306,7 @@ describe('notification settings', () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(notifications('available'))
     vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([channel]).mockResolvedValue(channels)
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     fireEvent.change(await screen.findByLabelText('Reason for redrive'), { target: { value: 'Retry' } })
     fireEvent.click(screen.getByRole('button', { name: 'Queue redrive' }))
@@ -242,26 +316,20 @@ describe('notification settings', () => {
     expect(api.redriveNotificationDelivery).not.toHaveBeenCalled()
   })
 
-  async function refreshHistory() {
-    const refresh = screen.getByRole('button', { name: 'Refresh delivery history and readiness' })
-    await waitFor(() => expect(refresh).toBeEnabled())
-    await act(async () => { fireEvent.click(refresh) })
-  }
-
   it('keeps a channel draft blocked after a failed refresh and an empty retry until its revision returns', async () => {
     vi.mocked(api.listNotificationChannels)
       .mockResolvedValueOnce([channel])
       .mockRejectedValueOnce(new Error('Channel refresh failed'))
       .mockResolvedValueOnce([])
       .mockResolvedValue([channel])
-    render(<Alerting />)
+    renderAlerting()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit channel' }))
     fireEvent.change(screen.getByDisplayValue(channel.name), { target: { value: 'Draft channel' } })
     const save = screen.getByRole('button', { name: 'Save channel' })
     await refreshHistory()
     expect(save).toBeDisabled()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry channels' })) })
-    expect(screen.getByText('No notification channels')).toBeVisible()
+    expect(screen.getByText(/This channel is no longer listed/)).toBeVisible()
     expect(screen.getByDisplayValue('Draft channel')).toBeVisible()
     expect(save).toBeDisabled()
     expect(save).toHaveAccessibleDescription(/no longer listed.*refresh/i)
@@ -278,17 +346,17 @@ describe('notification settings', () => {
   it('keeps a stale channel draft separate from the latest revision when reopening the editor', async () => {
     const changed = { ...channel, revision: 4, name: 'Updated channel', enabled: false }
     vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([channel]).mockResolvedValue([changed])
-    render(<Alerting />)
+    renderAlerting()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit channel' }))
     fireEvent.change(screen.getByDisplayValue(channel.name), { target: { value: 'Draft channel' } })
     await refreshHistory()
     expect(screen.getByDisplayValue('Draft channel')).toBeVisible()
     const save = screen.getByRole('button', { name: 'Save channel' })
     expect(save).toBeDisabled()
-    expect(save).toHaveAccessibleDescription(/changed.*edit channel.*latest/i)
+    expect(save).toHaveAccessibleDescription(/changed.*edit latest version/i)
     fireEvent.submit(save.closest('form')!)
     expect(api.updateNotificationChannel).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Edit channel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit latest version' }))
     expect(screen.queryByDisplayValue('Draft channel')).not.toBeInTheDocument()
     fireEvent.change(screen.getByDisplayValue(changed.name), { target: { value: 'Reviewed channel' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save channel' }))
@@ -298,7 +366,7 @@ describe('notification settings', () => {
 
   it('cancels a stale channel edit without saving or resetting delivery history', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([channel]).mockResolvedValue([])
-    render(<Alerting />)
+    renderAlerting()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit channel' }))
     await refreshHistory()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })) })
@@ -312,8 +380,9 @@ describe('notification settings', () => {
       id: 'rule', name: 'Saved rule', enabled: true, event_type: 'vulnerability_action.created',
       channel_ids: [channel.id], revision: 4, created_at: '', updated_at: '',
     }])
-    render(<Alerting />)
+    renderAlerting()
     for (const [kind, name] of [['channel', channel.name], ['rule', 'Saved rule']]) {
+      if (kind === 'rule') selectAlertingTask(/Routing rules/)
       fireEvent.click(await screen.findByRole('button', { name: 'Edit ' + kind }))
       fireEvent.change(screen.getByDisplayValue(name), { target: { value: 'Draft ' + kind } })
       expect(screen.getByRole('button', { name: 'Save ' + kind })).toBeEnabled()
@@ -332,7 +401,7 @@ describe('notification settings', () => {
       id: 'rule', name: 'Saved rule', enabled: true, event_type: 'vulnerability_action.created',
       channel_ids: [channel.id], revision: 4, created_at: '', updated_at: '',
     }])
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     fireEvent.change(screen.getByDisplayValue('Saved rule'), { target: { value: 'Renamed rule' } })
     await refreshHistory()
@@ -358,13 +427,14 @@ describe('notification settings', () => {
   })
 
   it('preserves a new rule draft when the last channel disappears and returns', async () => {
-    render(<Alerting />)
-    const add = await screen.findByRole('button', { name: 'Add rule' })
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
+    const add = screen.getByRole('button', { name: 'Add rule' })
     fireEvent.change(screen.getByPlaceholderText('High risk to security team'), { target: { value: 'New rule' } })
     fireEvent.change(screen.getByLabelText('Action types (optional)'), { target: { value: 'withdrawal' } })
     vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([])
     await refreshHistory()
-    expect(await screen.findByText('No notification channels')).toBeVisible()
+    expect(await screen.findByText(/Remove missing channels or refresh/)).toBeVisible()
     expect(screen.getByDisplayValue('New rule')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Remove missing channel c' })).toBeEnabled()
     expect(add).toBeDisabled()
@@ -380,12 +450,13 @@ describe('notification settings', () => {
     })))
   })
 
-  it('keeps the rule editor hidden on an initially empty channel list and explicit shutdown', async () => {
+  it('opens a rule only on request and hides the editor on explicit shutdown', async () => {
     vi.mocked(api.listNotificationChannels).mockResolvedValueOnce([])
-    render(<Alerting />)
-    expect(await screen.findByText('No notification channels')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Add rule' })).not.toBeInTheDocument()
+    renderAlerting('rules')
+    expect(await screen.findByText(/You can notify people directly/)).toBeVisible()
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument()
     await refreshHistory()
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     expect(await screen.findByRole('checkbox', { name: channel.name })).toBeChecked()
     vi.mocked(api.listCapabilities).mockResolvedValue([{ ...notifications('available')[0], enabled: false }])
     await refreshHistory()
@@ -400,22 +471,24 @@ describe('notification settings', () => {
       channel_ids: [channel.id], action_types: ['escalation'], revision: 4, created_at: '', updated_at: '',
     }])
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<Alerting />)
+    renderAlerting('rules')
     fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
     const filters = await screen.findByLabelText('Action types (optional)')
     fireEvent.change(filters, { target: { value: 'new_exposure, withdrawal' } })
     fireEvent.change(screen.getByDisplayValue('Original rule'), { target: { value: 'Unsaved rule' } })
     vi.mocked(api.listNotificationChannels).mockRejectedValueOnce(new Error('Channel refresh failed'))
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh delivery history and readiness' }))
-    expect(await screen.findByText('Channel refresh failed')).toBeVisible()
+    await refreshHistory()
+    expect(await screen.findByText(/Channel refresh failed/)).toBeVisible()
     expect(screen.getByLabelText('Action types (optional)')).toHaveValue('new_exposure, withdrawal')
     expect(screen.getByDisplayValue('Unsaved rule')).toBeVisible()
     const save = screen.getByRole('button', { name: 'Save rule' })
     expect(save).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Edit rule' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Delete rule Original rule' })).toBeEnabled()
+    selectAlertingTask(/Delivery history/)
     expect(screen.getByRole('button', { name: 'Redrive' })).toBeDisabled()
+    selectAlertingTask(/Channels/)
     expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Edit channel' })).toBeDisabled()
+    selectAlertingTask(/Routing rules/)
     fireEvent.submit(save.closest('form')!)
     expect(api.updateNotificationRule).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Retry channels' }))
@@ -431,7 +504,7 @@ describe('notification settings', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
     const disabled = { ...channel, enabled: false, revision: 4 }
     vi.mocked(api.updateNotificationChannel).mockResolvedValue(disabled)
-    render(<Alerting />)
+    renderAlerting('history')
     await screen.findByRole('button', { name: 'Redrive' })
     let finish!: () => void
     const delayed = new Promise<NotificationChannel[]>((resolve, reject) => {
@@ -440,19 +513,21 @@ describe('notification settings', () => {
     vi.mocked(api.listNotificationChannels).mockReturnValueOnce(delayed).mockResolvedValue([disabled])
     fireEvent.click(screen.getByRole('button', { name: 'Refresh delivery history and readiness' }))
     await waitFor(() => expect(api.listNotificationChannels).toHaveBeenCalledTimes(2))
+    selectAlertingTask(/Channels/)
     fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
     expect(await screen.findByRole('button', { name: 'Enable' })).toBeEnabled()
     await act(async () => { finish(); await delayed.catch(() => undefined) })
     expect(screen.queryByText('Obsolete channel failure')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Redrive' })).toHaveAccessibleDescription(/enable the channel/i)
+    selectAlertingTask(/Delivery history/)
+    expect(await screen.findByRole('button', { name: 'Redrive' })).toHaveAccessibleDescription(/enable the channel/i)
   })
 
   it('distinguishes an unreadable channel list and recovers on history refresh', async () => {
     vi.mocked(api.listNotificationChannels).mockRejectedValueOnce(new Error('Channel inventory unavailable'))
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<Alerting />)
+    renderAlerting('history')
     const redrive = await screen.findByRole('button', { name: 'Redrive' })
     expect(redrive).toBeDisabled()
     expect(redrive).toHaveAccessibleDescription(/could not verify the original channel/i)
@@ -468,7 +543,7 @@ describe('notification settings', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [
       { ...failedDelivery, channel_id: email.id, channel_type: email.type, recipient: 'past@example.test' },
     ] })
-    render(<Alerting />)
+    renderAlerting('history')
     const filter = await screen.findByRole('combobox', { name: 'Channel filter' })
     fireEvent.click(filter)
     const selected = await screen.findByRole('option', { name: email.name })
@@ -500,12 +575,12 @@ describe('notification settings', () => {
   it('closes the confirmation and allows retry when the channel lookup times out during redrive', async () => {
     vi.mocked(api.listCapabilities).mockResolvedValue(notifications('available'))
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     fireEvent.change(await screen.findByLabelText('Reason for redrive'), { target: { value: 'Retry' } })
     vi.mocked(api.listNotificationChannels).mockRejectedValueOnce(new Error('Notification channel list timed out'))
     fireEvent.click(screen.getByRole('button', { name: 'Queue redrive' }))
-    expect(await screen.findByText('Notification channel list timed out')).toBeVisible()
+    expect(await screen.findByText(/Notification channel list timed out/)).toBeVisible()
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Redrive' })).toBeDisabled()
     expect(screen.getByText(/Redrive was not queued/)).toBeVisible()
@@ -519,7 +594,7 @@ describe('notification settings', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [
       { ...failedDelivery, channel_id: email.id, channel_type: email.type, recipient: 'past@example.test' },
     ] })
-    render(<Alerting />)
+    renderAlerting('history')
     const redrive = await screen.findByRole('button', { name: 'Redrive' })
     expect(redrive).toBeDisabled()
     expect(redrive).toHaveAccessibleDescription(/original recipient/i)
@@ -537,7 +612,7 @@ describe('notification settings', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [
       failedDelivery, { ...failedDelivery, id: 'email-failure', channel_id: email.id, channel_type: email.type, recipient: 'OPS@example.test', attempts: 1 },
     ] })
-    render(<Alerting />)
+    renderAlerting('history')
     const [webhook, allowedEmail] = await screen.findAllByRole('button', { name: 'Redrive' })
     expect(webhook).toBeDisabled()
     expect(webhook).toHaveAccessibleDescription(/operator disabled webhook/i)
@@ -554,7 +629,7 @@ describe('notification settings', () => {
   ] as const)('rechecks readiness on confirmation and declines a redrive if %s', async (_, next, reason) => {
     vi.mocked(api.listCapabilities).mockResolvedValueOnce(notifications('available')).mockResolvedValue(next)
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     fireEvent.change(await screen.findByLabelText('Reason for redrive'), { target: { value: 'Retry' } })
     fireEvent.click(screen.getByRole('button', { name: 'Queue redrive' }))
@@ -574,34 +649,46 @@ describe('notification settings', () => {
     let finish!: (value: typeof page) => void
     const pending = new Promise<typeof page>((resolve) => { finish = resolve })
     vi.mocked(api.notificationDeliveryPage).mockResolvedValueOnce(page).mockReturnValueOnce(pending)
-    render(<Alerting />)
+    renderAlerting('history')
     const redrive = await screen.findByRole('button', { name: 'Redrive' })
+    selectAlertingTask(/Routing rules/)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     fireEvent.change(screen.getByPlaceholderText('High risk to security team'), { target: { value: 'Draft rule' } })
+    selectAlertingTask(/Delivery history/)
     await refreshHistory()
     expect(redrive).toHaveAccessibleDescription(/catalog is unavailable/i)
     expect(redrive).toBeDisabled()
+    selectAlertingTask(/Channels/)
     expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled()
+    selectAlertingTask(/Delivery history/)
     const retry = screen.getByRole('button', { name: 'Refresh delivery history and readiness' })
     expect(retry).toBeEnabled()
     await act(async () => { fireEvent.click(retry) })
     expect(redrive).toBeEnabled()
+    selectAlertingTask(/Channels/)
     expect(screen.getByRole('button', { name: 'Test' })).toBeEnabled()
     expect(api.notificationDeliveryPage).toHaveBeenCalledTimes(2)
+    selectAlertingTask(/Routing rules/)
     expect(screen.getByDisplayValue('Draft rule')).toBeVisible()
     await act(async () => { finish(page); await pending })
+    selectAlertingTask(/Delivery history/)
     expect(screen.getByRole('button', { name: 'Redrive' })).toBeEnabled()
+    selectAlertingTask(/Routing rules/)
     expect(screen.getByDisplayValue('Draft rule')).toBeVisible()
   })
 
   it('retries a failed catalog from delivery history without losing active channels', async () => {
     vi.mocked(api.listCapabilities).mockRejectedValueOnce(new Error('network down')).mockResolvedValue(notifications('available'))
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [failedDelivery] })
-    render(<Alerting />)
+    renderAlerting('history')
     expect(await screen.findByRole('button', { name: 'Redrive' })).toHaveAccessibleDescription(/catalog is unavailable/i)
+    selectAlertingTask(/Channels/)
     expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh delivery history and readiness' }))
+    selectAlertingTask(/Delivery history/)
+    await refreshHistory()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Redrive' })).toBeEnabled())
+    selectAlertingTask(/Channels/)
     expect(screen.getByRole('button', { name: 'Test' })).toBeEnabled()
   })
 
@@ -617,7 +704,7 @@ describe('notification settings', () => {
       .mockResolvedValueOnce({ items: [dead] })
       .mockResolvedValue({ items: [pending] })
     vi.mocked(api.redriveNotificationDelivery).mockResolvedValue(pending)
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     expect(await screen.findByText(/may send a duplicate/i)).toBeInTheDocument()
     const reason = screen.getByLabelText('Reason for redrive')
@@ -639,7 +726,7 @@ describe('notification settings', () => {
     }
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [dead] })
     vi.mocked(api.redriveNotificationDelivery).mockRejectedValue(new ApiError(409, 'Delivery changed'))
-    render(<Alerting />)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     fireEvent.change(screen.getByLabelText('Reason for redrive'), { target: { value: 'Recheck destination' } })
     fireEvent.click(screen.getByRole('button', { name: 'Queue redrive' }))
@@ -655,7 +742,7 @@ describe('notification settings', () => {
       matched_rule_ids: [],
     }
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [dead] })
-    render(<Alerting />)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     fireEvent.click(screen.getByRole('button', { name: 'Queue redrive' }))
     expect(await screen.findByText('Enter a reason of 1 to 500 characters.')).toBeInTheDocument()
@@ -678,7 +765,7 @@ describe('notification settings', () => {
     vi.mocked(api.notificationDeliveryPage).mockResolvedValueOnce(page).mockReturnValueOnce(refresh)
     vi.mocked(api.listNotificationAttempts).mockResolvedValue([])
     vi.mocked(api.redriveNotificationDelivery).mockResolvedValue({ ...dead, state: 'pending', redrive_fence: 2 })
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'View 1 attempts' }))
     expect(await screen.findByText('Attempts for dead-selected')).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: 'Redrive' })[0])
@@ -699,7 +786,7 @@ describe('notification settings', () => {
     }
     vi.mocked(api.notificationDeliveryPage).mockResolvedValue({ items: [dead] })
     vi.mocked(api.redriveNotificationDelivery).mockResolvedValue({ ...dead, state: 'pending' })
-    render(<ToastProvider><Alerting /></ToastProvider>)
+    renderAlerting('history')
     fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
     const reason = '🔧'.repeat(300)
     fireEvent.change(screen.getByLabelText('Reason for redrive'), { target: { value: reason } })
@@ -722,7 +809,7 @@ describe('notification settings', () => {
       },
     ])
     vi.mocked(api.listNotificationChannels).mockResolvedValue([])
-    render(<Alerting />)
+    await openNewChannel()
     fireEvent.click(await screen.findByRole('combobox', { name: 'Type' }))
     expect(await screen.findByRole('option', { name: 'Slack incoming webhook' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Email (SMTP)' })).toBeInTheDocument()
@@ -730,7 +817,7 @@ describe('notification settings', () => {
   })
   it('does not call administrator APIs for a member', async () => {
     vi.mocked(api.me).mockResolvedValue({ role: 'member' } as never)
-    render(<Alerting />)
+    renderAlerting()
     expect(
       await screen.findByText('Administrator access required'),
     ).toBeInTheDocument()
@@ -742,13 +829,12 @@ describe('notification settings', () => {
   it('lets an integration_admin rename a channel but not add one or change its destination', async () => {
     vi.mocked(api.me).mockResolvedValue({ role: 'integration_admin' } as never)
     vi.mocked(api.updateNotificationChannel).mockResolvedValue(channel)
-    render(<Alerting />)
+    renderAlerting()
     expect(
       await screen.findByText(/Only tenant administrators can add a channel/),
     ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add channel' })).not.toBeInTheDocument()
-    // The rule form and the channel list load after the notice; wait for them rather than racing.
-    expect(await screen.findByRole('combobox', { name: 'Event' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Routing rules/ })).toBeInTheDocument()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit channel' }))
     expect(await screen.findByLabelText('Webhook URL')).toBeDisabled()
@@ -762,31 +848,33 @@ describe('notification settings', () => {
     expect(input.secret).toBeUndefined()
   })
   it('requires explicit scope before subscribing to ownership changes', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     fireEvent.click(await screen.findByRole('combobox', { name: 'Event' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Finding ownership changed' }))
-    fireEvent.change(screen.getAllByLabelText('Name')[1], {
+    fireEvent.change(screen.getByLabelText('Name'), {
       target: { value: 'Ownership alerts' },
     })
     expect(screen.getByLabelText('All teams in this tenant')).not.toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     expect(await screen.findByText('Choose at least one team or select all teams.')).toBeInTheDocument()
     expect(api.createNotificationRule).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByRole('button', { name: 'Payments (pay)' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Operations (ops)' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Payments' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Operations' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(api.createNotificationRule).toHaveBeenCalledWith(
       expect.objectContaining({ event_type: 'finding.ownership_changed', team_ids: ['pay', 'ops'], all_teams: false }),
     ))
   })
   it('clears the team filter when an administrator explicitly chooses all teams', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     fireEvent.click(await screen.findByRole('combobox', { name: 'Event' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Finding ownership changed' }))
-    fireEvent.change(screen.getAllByLabelText('Name')[1], {
+    fireEvent.change(screen.getByLabelText('Name'), {
       target: { value: 'Tenant ownership alerts' },
     })
-    fireEvent.click(await screen.findByRole('button', { name: 'Payments (pay)' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Payments' }))
     fireEvent.click(screen.getByLabelText('All teams in this tenant'))
     expect(screen.getByRole('searchbox', { name: 'Team IDs' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
@@ -801,7 +889,7 @@ describe('notification settings', () => {
       team_ids: ['pay', 'ops'], all_teams: false, revision: 4,
       created_at: '', updated_at: '',
     }])
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText('Teams: pay, ops')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Edit rule' }))
     expect(await screen.findByRole('button', { name: 'Remove Payments (pay)' })).toBeInTheDocument()
@@ -813,7 +901,8 @@ describe('notification settings', () => {
     ))
   })
   it('offers rule events from the catalog and hides operator-only types', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     fireEvent.click(await screen.findByRole('combobox', { name: 'Event' }))
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent)
     expect(options).toEqual([
@@ -825,7 +914,8 @@ describe('notification settings', () => {
     ])
   })
   it('renders only the filters the selected event type declares', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     // The default event accepts severity, action type and engagement filters.
     expect(await screen.findByLabelText('Action types (optional)')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Minimum severity' })).toBeInTheDocument()
@@ -838,7 +928,7 @@ describe('notification settings', () => {
     expect(screen.queryByRole('searchbox', { name: 'Engagements (optional)' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Lead time (hours)')).not.toBeInTheDocument()
 
-    fireEvent.change(screen.getAllByLabelText('Name')[1], { target: { value: 'Agents down' } })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Agents down' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(api.createNotificationRule).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -851,7 +941,8 @@ describe('notification settings', () => {
     ))
   })
   it('shows the lead time only for an event that declares it', async () => {
-    render(<Alerting />)
+    renderAlerting('rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }))
     fireEvent.click(await screen.findByRole('combobox', { name: 'Event' }))
     fireEvent.click(await screen.findByRole('option', { name: 'SLA approaching deadline' }))
     expect(screen.getByLabelText('Lead time (hours)')).toHaveValue(24)
@@ -862,24 +953,27 @@ describe('notification settings', () => {
       id: 'rule', name: 'Incidents', enabled: true, event_type: 'incident.created',
       channel_ids: ['c'], revision: 1, created_at: '', updated_at: '',
     }])
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText(/Incident created →/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: /Delivery history/ }))
     fireEvent.click(screen.getByRole('combobox', { name: 'Event filter' }))
     expect(await screen.findByRole('option', { name: 'Channel test' })).toBeInTheDocument()
   })
   it('keeps channels usable and retries when the catalog cannot load', async () => {
     vi.mocked(api.listNotificationEventTypes).mockRejectedValueOnce(new Error('event catalog unavailable'))
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText('event catalog unavailable')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add rule' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit channel' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: /Channels/ }))
+    expect(screen.getByRole('button', { name: 'Edit channel' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('link', { name: /Routing rules/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('button', { name: 'Add rule' })).toBeInTheDocument()
     expect(screen.queryByText('event catalog unavailable')).not.toBeInTheDocument()
   })
   it('explains an empty catalog instead of rendering an unusable form', async () => {
     vi.mocked(api.listNotificationEventTypes).mockResolvedValue([catalog[3]])
-    render(<Alerting />)
+    renderAlerting('rules')
     expect(await screen.findByText('No routable event types')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add rule' })).not.toBeInTheDocument()
   })

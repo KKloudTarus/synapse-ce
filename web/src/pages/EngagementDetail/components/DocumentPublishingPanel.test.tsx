@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import { DocumentPublishingPanel } from './DocumentPublishingPanel'
 
-vi.mock('../../../lib/api', () => ({ api: { me: vi.fn(), listAssessmentCycles: vi.fn() } }))
+vi.mock('../../../lib/api', () => ({ api: { me: vi.fn(), getTenantSettings: vi.fn(), listAssessmentCycles: vi.fn() } }))
 vi.mock('../../../lib/api/integrations', () => ({ integrationsApi: { listIntegrations: vi.fn() } }))
+vi.mock('../../../lib/api/document-schedules', () => ({ documentSchedulesApi: { list: vi.fn(), emailDestinations: vi.fn(), save: vi.fn() } }))
 vi.mock('../../../lib/api/documents', () => ({ documentsApi: { listEngagementDocuments: vi.fn(), listProjectDocuments: vi.fn(), listSnapshots: vi.fn(), publish: vi.fn(), unpublish: vi.fn(), documentIntent: vi.fn(), resumePreparedPublication: vi.fn() } }))
 vi.mock('../../../components/synapse/ConfirmDialog', () => ({ ConfirmDialog: ({ open, onConfirm, confirmLabel, description }: { open: boolean; onConfirm: () => void; confirmLabel: string; description: string }) => open ? <div><p>{description}</p><button onClick={onConfirm}>{confirmLabel}</button></div> : null }))
 
@@ -13,9 +15,84 @@ import { documentsApi } from '../../../lib/api/documents'
 import { documentSchedulesApi } from '../../../lib/api/document-schedules'
 
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers(); window.sessionStorage.clear() })
-function ready(role = 'reviewer', identity: Record<string, unknown> = {}) { vi.mocked(api.me).mockResolvedValue({ role, ...identity } as never); vi.mocked(api.listAssessmentCycles).mockResolvedValue({ items: [], nextCursor: '' } as never); vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([{ id: 'confluence', name: 'Confluence', provider: 'confluence-cloud', enabled: true, archived: false, credentialConfigured: true }] as never); vi.mocked(documentsApi.listEngagementDocuments).mockResolvedValue([]); vi.mocked(documentsApi.listProjectDocuments).mockResolvedValue([]); vi.mocked(documentsApi.listSnapshots).mockResolvedValue([]) }
+const config = { space: 'Reports', read_group: 'reviewers', data_class: 'detail' }
+const connection = { id: 'confluence', name: 'Confluence', provider: 'confluence-cloud', enabled: true, archived: false, credentialConfigured: true, config }
+
+function ready(role = 'reviewer', identity: Record<string, unknown> = {}) {
+  vi.mocked(api.me).mockResolvedValue({ role, ...identity } as never)
+  vi.mocked(api.getTenantSettings).mockResolvedValue({ timeZone: 'UTC' } as never)
+  vi.mocked(api.listAssessmentCycles).mockResolvedValue({ items: [], nextCursor: '' } as never)
+  vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([connection] as never)
+  vi.mocked(documentsApi.listEngagementDocuments).mockResolvedValue([])
+  vi.mocked(documentsApi.listProjectDocuments).mockResolvedValue([])
+  vi.mocked(documentsApi.listSnapshots).mockResolvedValue([])
+  vi.mocked(documentSchedulesApi.list).mockResolvedValue([])
+  vi.mocked(documentSchedulesApi.emailDestinations).mockResolvedValue([])
+}
 
 describe('DocumentPublishingPanel', () => {
+  it.each([
+    ['Engagement report', <DocumentPublishingPanel engagementId="eng-1" />],
+    ['Project quality summary', <DocumentPublishingPanel project={{ id: 'p-1', key: 'quality' }} />],
+  ] as const)('shows one setup route for %s without a dead schedule form', async (source, panel) => {
+    ready('admin')
+    vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([])
+    render(<MemoryRouter>{panel}</MemoryRouter>)
+    await screen.findByText('Scheduled delivery')
+    expect(screen.getByText(source)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Set up document connections' })).toHaveAttribute('href', '/settings/integrations/ci?group=documentation')
+    expect(screen.queryByLabelText('Schedule destination')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Schedule delivery' })).not.toBeInTheDocument()
+  })
+
+  it('lets integration administrators inspect connections without publishing or scheduling', async () => {
+    ready('integration_admin')
+    vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([])
+    render(<MemoryRouter><DocumentPublishingPanel engagementId="eng-1" /></MemoryRouter>)
+    expect(await screen.findByRole('link', { name: 'View document connections' })).toHaveAttribute('href', '/settings/integrations/ci?group=documentation')
+    expect(await screen.findByText('No scheduled delivery')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Publish report' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Schedule delivery' })).not.toBeInTheDocument()
+    expect(documentSchedulesApi.emailDestinations).not.toHaveBeenCalled()
+  })
+
+  it('keeps history and offers verified email when document destinations are incomplete', async () => {
+    ready()
+    vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([
+      { ...connection, config: { ...config, data_class: 'summary' } },
+      { ...connection, id: 'space', config: { ...config, space: '  ' } },
+      { ...connection, id: 'read', config: { ...config, read_group: null } },
+      { ...connection, id: 'disabled', enabled: false },
+      { ...connection, id: 'missing', credentialConfigured: false },
+    ] as never)
+    vi.mocked(documentsApi.listProjectDocuments).mockResolvedValue([{ id: 'published', remoteVersion: 5, contentHash: 'abc' }] as never)
+    vi.mocked(documentSchedulesApi.emailDestinations).mockResolvedValue([{ id: 'mail', name: 'Team', recipientCount: 1 }])
+    vi.mocked(documentSchedulesApi.save).mockResolvedValue({} as never)
+    render(<DocumentPublishingPanel project={{ id: 'p-1', key: 'quality' }} />)
+    expect(await screen.findByText('Published · v5')).toBeInTheDocument()
+    expect(screen.getByText(/ask an administrator/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Document connection')).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Schedule destination')).toHaveValue('mail')
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }))
+    await waitFor(() => expect(documentSchedulesApi.save).toHaveBeenCalledWith(expect.objectContaining({
+      scopeId: 'p-1', sourceKind: 'project_quality_summary', sourceRef: 'project:p-1',
+      destination: 'email', emailChannelId: 'mail', integrationId: undefined,
+    })))
+    expect(documentsApi.publish).not.toHaveBeenCalled()
+  })
+
+  it('can recover document connections independently of saved publications', async () => {
+    ready('readonly')
+    vi.mocked(integrationsApi.listIntegrations).mockRejectedValueOnce(new Error('Connection lookup failed.'))
+    vi.mocked(documentsApi.listEngagementDocuments).mockResolvedValue([{ id: 'published', remoteVersion: 3, contentHash: 'abc' }] as never)
+    render(<DocumentPublishingPanel engagementId="eng-1" />)
+    expect(await screen.findByText('Published · v3')).toBeInTheDocument()
+    const retry = screen.getByRole('button', { name: 'Retry connections' })
+    fireEvent.click(retry)
+    await waitFor(() => expect(retry).not.toBeInTheDocument())
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(documentSchedulesApi.emailDestinations).not.toHaveBeenCalled()
+  })
   it.each([
     ['restriction_lost', 'Restricted sharing lost'],
     ['unverifiable', 'Sharing could not be verified'],
@@ -42,7 +119,7 @@ describe('DocumentPublishingPanel', () => {
     ready()
     vi.mocked(integrationsApi.listIntegrations).mockResolvedValue([
       { id: 'notion-missing-profile', name: 'Notion connection only', provider: 'notion', enabled: true, archived: false, credentialConfigured: true, config: {} },
-      { id: 'notion-profile', name: 'Managed Notion', provider: 'notion', enabled: true, archived: false, credentialConfigured: true, config: { publication_profile: 'destination_managed_snapshot_v1' } },
+      { id: 'notion-profile', name: 'Managed Notion', provider: 'notion', enabled: true, archived: false, credentialConfigured: true, config: { ...config, publication_profile: 'destination_managed_snapshot_v1' } },
     ] as never)
     render(<DocumentPublishingPanel engagementId="eng-1" />)
     const connection = await screen.findByLabelText('Document connection')
@@ -188,7 +265,7 @@ describe('DocumentPublishingPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }))
     await act(async () => {})
     const resume = screen.getByRole('button', { name: 'Resume prepared publication' })
-    fireEvent.click(resume)
+    await act(async () => { fireEvent.click(resume) })
     expect(documentsApi.resumePreparedPublication).toHaveBeenCalledWith('intent-1', 5)
   })
   it('restores a failed prepared publication on remount without starting another publication', async () => {
@@ -300,6 +377,7 @@ describe('DocumentPublishingPanel', () => {
     resolveRestore({ id: 'old-intent', state: 'failed', action: 'create', errorCode: 'provider_refused', version: 4, attempts: 5 })
     await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: 'Resume prepared publication' }))
+    await screen.findByText(/Publication intent pending/)
     expect(documentsApi.resumePreparedPublication).toHaveBeenCalledWith('new-intent', 7)
   })
   it('does not clear a newer publication when a delayed restore is forbidden', async () => {
@@ -361,6 +439,7 @@ describe('DocumentPublishingPanel', () => {
     vi.mocked(documentsApi.publish).mockResolvedValue({ skipped: false, intent: { id: 'intent-1', state: 'pending', action: 'create', version: 1, attempts: 1 } } as never)
     render(<DocumentPublishingPanel project={{ id: 'project-1', key: 'quality' }} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Publish report' }))
+    await screen.findByText(/Publication intent pending/)
     expect(api.listAssessmentCycles).not.toHaveBeenCalled()
     expect(documentsApi.publish).toHaveBeenCalledWith(expect.objectContaining({ sourceKind: 'project_quality_summary', scopeId: 'project-1' }))
   })
@@ -375,14 +454,12 @@ describe('DocumentPublishingPanel', () => {
 
 it('shares document connections with scheduling and requires a new selection when a connection disappears', async () => {
   ready()
-  const drive = { id: 'drive', name: 'Restricted Drive', provider: 'google-drive', enabled: true, archived: false, credentialConfigured: true }
+  const drive = { config, id: 'drive', name: 'Restricted Drive', provider: 'google-drive', enabled: true, archived: false, credentialConfigured: true }
   const graph = { ...drive, id: 'graph', name: 'Restricted SharePoint', provider: 'sharepoint' }
   vi.mocked(integrationsApi.listIntegrations)
     .mockResolvedValueOnce([drive, graph, { ...drive, id: 'unsupported-documents', name: 'Unsupported documents', provider: 'unsupported-documents' }] as never)
     .mockResolvedValueOnce([drive] as never)
-  vi.spyOn(documentSchedulesApi, 'list').mockResolvedValue([])
-  vi.spyOn(documentSchedulesApi, 'emailDestinations').mockResolvedValue([])
-  const saveSchedule = vi.spyOn(documentSchedulesApi, 'save').mockResolvedValue({} as never)
+  const saveSchedule = vi.mocked(documentSchedulesApi.save).mockResolvedValue({} as never)
 
   render(<DocumentPublishingPanel engagementId="eng-1" />)
   const publishChoices = within(await screen.findByLabelText('Document connection'))
@@ -392,11 +469,14 @@ it('shares document connections with scheduling and requires a new selection whe
   expect(schedule).toHaveValue('drive')
   expect(integrationsApi.listIntegrations).toHaveBeenCalledTimes(1)
 
+  fireEvent.change(screen.getByLabelText('Document connection'), { target: { value: 'graph' } })
   fireEvent.change(schedule, { target: { value: 'graph' } })
   const save = screen.getByRole('button', { name: 'Schedule delivery' })
   fireEvent.click(save)
   expect(saveSchedule).toHaveBeenCalledWith(expect.objectContaining({ integrationId: 'graph' }))
   expect(await screen.findByText('The selected destination is no longer available.')).toBeInTheDocument()
+  expect(screen.getByLabelText('Document connection')).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'Publish report' })).toBeDisabled()
   expect(schedule).toHaveValue('')
   expect(save).toBeDisabled()
   fireEvent.change(schedule, { target: { value: 'drive' } })
