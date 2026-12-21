@@ -150,6 +150,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   qualification: it says the operator must enable local targets and the path must sit inside an
   allowed directory. The server still makes that decision.
 
+- **The DAST tab's stored scan card names imported scan evidence instead of reporting an empty history.**
+  The card read only outcomes sealed on this instance, so an engagement holding nothing but scan summaries
+  from an imported bundle showed the same "no scan outcome" message as a blank engagement. The card is now
+  titled "Latest local scan outcome". A verified history with imported scan summaries and no local outcome
+  says how many imported summaries the chain holds and that no local outcome is available, with no verdict
+  or counts. An empty engagement or one with only unrelated notes makes no claim about imports, a later import
+  leaves the latest local outcome visible, and an unverified chain or unreadable local record is handled as
+  before.
+
 - **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
   finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
   had to hunt for the repeated key. `python-duplicate-dict-key` now reports the line of the later key and its
