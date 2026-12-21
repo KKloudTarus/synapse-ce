@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johnfercher/maroto/v2"
+	"github.com/johnfercher/maroto/v2/pkg/components/text"
+	"github.com/johnfercher/maroto/v2/pkg/props"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
@@ -68,6 +72,149 @@ func TestRenderEmptyFindings(t *testing.T) {
 	}
 	if !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		t.Fatal("output is not a PDF")
+	}
+}
+
+func TestPDFSectionStartPageBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining float64
+		groupPage int
+	}{
+		{"below", 15.99, 1},
+		{"exact", 16, 0},
+		{"above", 16.01, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := documentConfig(time.Unix(0, 0).UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+			m := maroto.New(cfg)
+			m.AddRows(text.NewRow(usableHeight-tc.remaining, "Previous content"))
+			sectionWithFirstValue(m, "Heading", text.NewCol(12, "First value", props.Text{Size: 9}))
+			m.AddRows(text.NewRow(5, "Later value"))
+			pages := m.GetStructure().GetNexts()
+			if len(pages) != 2 {
+				t.Fatalf("expected two pages, got %d", len(pages))
+			}
+			for i, page := range pages {
+				groups := 0
+				for _, r := range page.GetNexts() {
+					if r.GetData().Type == "section start" {
+						groups++
+					}
+				}
+				want := 0
+				if i == tc.groupPage {
+					want = 1
+				}
+				if groups != want {
+					t.Errorf("page %d has %d section starts, want %d", i+1, groups, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
+	pdftotext, err := exec.LookPath("pdftotext")
+	if err != nil {
+		t.Skip("pdftotext is not installed")
+	}
+	insight := ports.ReportInsight{
+		HasScan:        true,
+		EvidenceIntact: true,
+		ReproScore:     50,
+		PinnedInputs:   []string{"scanner version"},
+		UnpinnedInputs: []string{"vulnerability data"},
+	}
+	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	renderer := NewRenderer()
+	for count := 0; count <= 24; count++ {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			findings := make([]finding.Finding, count)
+			for i := range findings {
+				findings[i] = finding.Finding{Title: fmt.Sprintf("Finding %02d", i+1), Kind: finding.KindManual, Severity: shared.SeverityMedium, Status: finding.StatusConfirmed}
+			}
+			pdf, err := renderer.Render(context.Background(), sampleEngagement(), findings, insight, at, "v1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := renderer.Render(context.Background(), sampleEngagement(), findings, insight, at, "v1")
+			if err != nil || !bytes.Equal(pdf, again) {
+				t.Fatalf("repeat export changed: %v", err)
+			}
+			pages := make(map[int][]string)
+			var previous pdfWord
+			for _, word := range pdfWordPositions(t, pdftotext, pdf) {
+				lines := pages[word.page]
+				if word.page != previous.page || word.y != previous.y {
+					lines = append(lines, word.text)
+				} else {
+					lines[len(lines)-1] += " " + word.text
+				}
+				pages[word.page] = lines
+				previous = word
+			}
+			for _, section := range []struct{ heading, first string }{
+				{"License summary", "Coverage: 0%"},
+				{"Scan completeness", "Required-engine coverage:"},
+				{"Evidence integrity", "no evidence recorded"},
+				{"Reproducibility", "Reproducibility score:"},
+			} {
+				headings := 0
+				for page, lines := range pages {
+					for i, line := range lines {
+						if line != section.heading {
+							continue
+						}
+						headings++
+						if i+1 == len(lines) || !strings.HasPrefix(lines[i+1], section.first) {
+							t.Errorf("page %d has heading %q without its first value %q", page, section.heading, section.first)
+						}
+					}
+				}
+				if headings != 1 {
+					t.Errorf("heading %q appeared %d times", section.heading, headings)
+				}
+			}
+		})
+	}
+}
+
+func TestPDFSectionStartWithWrappedFirstValue(t *testing.T) {
+	pdftotext, err := exec.LookPath("pdftotext")
+	if err != nil {
+		t.Skip("pdftotext is not installed")
+	}
+	cfg, err := documentConfig(time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+	m := maroto.New(cfg)
+	m.AddRows(text.NewRow(usableHeight-16, "Previous content"))
+	sectionWithFirstValue(m, "Heading", text.NewCol(12, "Beginning "+strings.Repeat("wrapped value ", 24)+"Ending", props.Text{Size: 9}))
+	m.AddRows(text.NewRow(5, "Following", props.Text{Size: 9}))
+	doc, err := m.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := pdfWordPositions(t, pdftotext, doc.GetBytes())
+	positions := make([]pdfWord, 0, 4)
+	for _, label := range []string{"Heading", "Beginning", "Ending", "Following"} {
+		word, ok := wordPosition(words, label)
+		if !ok || word.page != 2 {
+			t.Fatalf("%s: got %+v, want page 2", label, word)
+		}
+		positions = append(positions, word)
+	}
+	for i := 1; i < len(positions); i++ {
+		if positions[i-1].bottom > positions[i].y {
+			t.Errorf("%+v overlaps %+v", positions[i-1], positions[i])
+		}
 	}
 }
 

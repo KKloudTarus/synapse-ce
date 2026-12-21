@@ -12,11 +12,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/johnfercher/go-tree/node"
 	"github.com/johnfercher/maroto/v2"
+	"github.com/johnfercher/maroto/v2/pkg/components/row"
 	"github.com/johnfercher/maroto/v2/pkg/components/text"
 	"github.com/johnfercher/maroto/v2/pkg/consts/align"
 	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/core"
+	"github.com/johnfercher/maroto/v2/pkg/core/entity"
 	"github.com/johnfercher/maroto/v2/pkg/props"
 	"github.com/phpdave11/gofpdf"
 
@@ -209,16 +212,14 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 	if insight.HasScan {
 		// License summary.
-		section(m, "License summary")
-		m.AddRow(5,
+		sectionWithFirstValue(m, "License summary",
 			text.NewCol(6, fmt.Sprintf("Coverage: %.0f%%", insight.LicensePct), props.Text{Size: 9, Style: fontstyle.Bold}),
 			text.NewCol(3, fmt.Sprintf("Detected: %d", insight.LicenseDetected), props.Text{Size: 9, Color: gray()}),
 			text.NewCol(3, fmt.Sprintf("Unknown: %d", insight.LicenseUnknown), props.Text{Size: 9, Color: gray()}))
 
 		// Required-engine coverage is distinct from dependency resolution confidence.
-		section(m, "Scan completeness")
 		coverage := reportEngineCoverage(insight)
-		m.AddRow(5, text.NewCol(12, fmt.Sprintf("Required-engine coverage: %s (%d/%d completed).", coverage.Status, coverage.Completed, coverage.Required), props.Text{Size: 9, Style: fontstyle.Bold}))
+		sectionWithFirstValue(m, "Scan completeness", text.NewCol(12, fmt.Sprintf("Required-engine coverage: %s (%d/%d completed).", coverage.Status, coverage.Completed, coverage.Required), props.Text{Size: 9, Style: fontstyle.Bold}))
 		if insight.ExecutionMode != "" {
 			m.AddAutoRow(text.NewCol(12, "Current execution mode: "+insight.ExecutionMode+".", props.Text{Size: 8, Color: gray()}))
 		}
@@ -249,8 +250,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	}
 
 	if insight.HasScan || insight.EvidenceCount > 0 {
-		section(m, "Evidence integrity")
-		m.AddRow(5, text.NewCol(12, evidenceStatus(insight), props.Text{Size: 9, Style: fontstyle.Bold}))
+		sectionWithFirstValue(m, "Evidence integrity", text.NewCol(12, evidenceStatus(insight), props.Text{Size: 9, Style: fontstyle.Bold}))
 		m.AddRow(5, text.NewCol(12, fmt.Sprintf("Evidence entries: %d", insight.EvidenceCount), props.Text{Size: 8, Color: gray()}))
 		if insight.EvidenceHead != "" {
 			m.AddRow(5, text.NewCol(12, "Chain head (sha256): "+insight.EvidenceHead, props.Text{Size: 8, Color: gray()}))
@@ -263,8 +263,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	if insight.HasScan {
 		// Reproducibility.
 		if inputs := narrative.Reproducibility(insight); len(inputs) > 0 {
-			section(m, "Reproducibility")
-			m.AddRow(5, text.NewCol(12, inputs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
+			sectionWithFirstValue(m, "Reproducibility", text.NewCol(12, inputs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
 			for _, line := range inputs[1:] {
 				m.AddAutoRow(text.NewCol(12, line, props.Text{Size: 8, Color: gray()}))
 			}
@@ -369,10 +368,65 @@ func pinModDate(pdf []byte) []byte {
 
 // section adds vertical space and a bold section header (skipped when empty).
 func section(m core.Maroto, title string) {
-	m.AddRow(4, text.NewCol(12, "", props.Text{}))
+	m.AddRows(sectionRows(title)...)
+}
+
+func sectionRows(title string) []core.Row {
+	rows := []core.Row{text.NewRow(4, "")}
 	if title != "" {
-		m.AddRow(7, text.NewCol(12, title, props.Text{Size: 12, Style: fontstyle.Bold}))
+		rows = append(rows, text.NewRow(7, title, props.Text{Size: 12, Style: fontstyle.Bold}))
 	}
+	return rows
+}
+
+func sectionWithFirstValue(m core.Maroto, title string, cols ...core.Col) {
+	m.AddRows(sectionStart{Row: row.New().Add(cols...), prefix: sectionRows(title)})
+}
+
+// sectionStart gives Maroto one height to paginate while rendering each row at
+// its own position. Later section rows can still break across pages normally.
+type sectionStart struct {
+	core.Row
+	prefix []core.Row
+}
+
+func (s sectionStart) SetConfig(cfg *entity.Config) {
+	for _, r := range s.prefix {
+		r.SetConfig(cfg)
+	}
+	s.Row.SetConfig(cfg)
+}
+
+func (s sectionStart) GetHeight(provider core.Provider, cell *entity.Cell) float64 {
+	height := sectionValueHeight(s.Row.GetHeight(provider, cell))
+	for _, r := range s.prefix {
+		height += r.GetHeight(provider, cell)
+	}
+	return height
+}
+
+func (s sectionStart) Render(provider core.Provider, cell entity.Cell) {
+	for _, r := range s.prefix {
+		r.Render(provider, cell)
+		cell.Y += r.GetHeight(provider, &cell)
+	}
+	s.Row.Render(provider, cell)
+	valueHeight := s.Row.GetHeight(provider, &cell)
+	provider.CreateRow(sectionValueHeight(valueHeight) - valueHeight)
+}
+
+func sectionValueHeight(textHeight float64) float64 {
+	// Keep the 5 mm single-line spacing and leave clearance below wrapped text.
+	return max(5, textHeight+0.5)
+}
+
+func (s sectionStart) GetStructure() *node.Node[core.Structure] {
+	group := node.New(core.Structure{Type: "section start"})
+	for _, r := range s.prefix {
+		group.AddNext(r.GetStructure())
+	}
+	group.AddNext(s.Row.GetStructure())
+	return group
 }
 
 // addDASTPhases prints the recorded DAST phases with the same lines and rows as the HTML and DOCX
