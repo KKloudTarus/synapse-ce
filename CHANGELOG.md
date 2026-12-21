@@ -153,6 +153,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   same line as a repeated outer key now merges into one finding, and dictionaries that open on one line with
   repeats on different lines can now produce separate findings.
 
+- **Engagement scans waiting for a worker no longer read as running (#2168).** The engagement list now
+  carries `last_scan_stage`. A running job still at the admission stage `queued` shows **Waiting for
+  worker** in the list, and its time reads as the submission time. The detail action reads **Queued…**,
+  and the progress area says the scan is waiting, with an empty bar and no percentage. Once a worker
+  records a pipeline stage, both views show **Scanning** with the recorded progress. A running job with
+  no recorded stage reads as pending or submitted, never as executing. Polling continues and duplicate
+  submission stays blocked while the job waits. The playground fixtures are regenerated from the
+  current OpenAPI document.
+
 - **A Go module keeps the content checksum its `go.sum` records (#2175).** The owned SBOM read `go.mod` and
   dropped every `h1:` module content checksum, so two inventories could not be compared on module content
   without the source checkout. Each Go component now carries `GoModule.ContentH1` from the `go.sum` beside its
