@@ -1166,18 +1166,33 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 	return "", ""
 }
 
+// guardedTaintEvidence returns the guard line for the tainted variable whose guard sits closest to
+// the sink (the latest line in the window), ties broken by variable name. Ranging over the map and
+// returning the first hit let Go's randomized iteration order pick the reported guard.
 func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState) string {
+	best, bestIdx, bestName := "", -1, ""
 	for v := range tainted {
-		if ev := guardedVariableEvidence(lines, firstLine, v); ev != "" {
-			return ev
+		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v)
+		if ev == "" {
+			continue
+		}
+		if idx > bestIdx || (idx == bestIdx && v < bestName) {
+			best, bestIdx, bestName = ev, idx, v
 		}
 	}
-	return ""
+	return best
 }
 
 func guardedVariableEvidence(lines []string, firstLine int, variable string) string {
+	ev, _ := guardedVariableEvidenceAt(lines, firstLine, variable)
+	return ev
+}
+
+// guardedVariableEvidenceAt is guardedVariableEvidence plus the index in lines of the guard it
+// found, or -1 when there is none.
+func guardedVariableEvidenceAt(lines []string, firstLine int, variable string) (string, int) {
 	if variable == "" {
-		return ""
+		return "", -1
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := strings.TrimSpace(lines[i])
@@ -1190,11 +1205,11 @@ func guardedVariableEvidence(lines []string, firstLine int, variable string) str
 			strings.Contains(lower, "throw") || strings.Contains(lower, "abort") ||
 			strings.Contains(lower, "reject") || strings.Contains(lower, "forbidden") {
 			if hasGuardCue(lower) {
-				return fmt.Sprintf("line %d: %s", firstLine+i, clampContext(raw, 140))
+				return fmt.Sprintf("line %d: %s", firstLine+i, clampContext(raw, 140)), i
 			}
 		}
 	}
-	return ""
+	return "", -1
 }
 
 func hasGuardCue(line string) bool {
@@ -1345,13 +1360,21 @@ func appendStep(st taintState, step string) taintState {
 	return st
 }
 
+// firstVariableUse returns the variable from vars that occurs first in line, ties broken by name.
+// The order is defined by the line, never by Go's randomized map iteration, so the reported
+// variable, source line, steps and guard are the same on every scan of the same input.
 func firstVariableUse(vars map[string]taintState, line string) (name string, state taintState, ok bool) {
+	bestPos := -1
 	for v, st := range vars {
-		if variableUsedInLine(v, line) {
-			return v, st, true
+		pos := variableUsePosition(v, line)
+		if pos < 0 {
+			continue
+		}
+		if !ok || pos < bestPos || (pos == bestPos && v < name) {
+			name, state, bestPos, ok = v, st, pos, true
 		}
 	}
-	return "", taintState{}, false
+	return name, state, ok
 }
 
 func hasSourceCue(line string) bool {
@@ -1557,8 +1580,21 @@ func variableUsedInLine(name, line string) bool {
 	if name == "" {
 		return false
 	}
+	return variableUsePosition(name, line) >= 0
+}
+
+// variableUsePosition returns the byte offset of the first whole-word use of name in line, using
+// the same boundary rule as variableUsedInLine, or -1 when name does not occur.
+func variableUsePosition(name, line string) int {
+	if name == "" {
+		return -1
+	}
 	re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `([^A-Za-z0-9_$]|$)`)
-	return re.MatchString(line)
+	loc := re.FindStringSubmatchIndex(line)
+	if loc == nil {
+		return -1
+	}
+	return loc[3] // end of the leading boundary group, where the name starts
 }
 
 func inferSink(ruleID, cwe string) string {

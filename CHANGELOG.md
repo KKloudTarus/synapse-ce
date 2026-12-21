@@ -279,6 +279,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **SAST data-flow evidence is the same on every run.** When a sink, assignment or guard line used two
+  or more tainted variables, the analyzer picked whichever one Go's randomized map order visited first,
+  so the reported variable, source line, propagation steps and guard text could change between two scans
+  of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
+  the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
