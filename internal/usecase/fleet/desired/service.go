@@ -222,8 +222,12 @@ type ReconciliationRow struct {
 type observedAgent struct {
 	agent  *fleetagent.Agent
 	health fleetcoverage.AgentHealth
-	caps   map[string]struct{}
+	// One bit per validated desired capability, in canonical order for the bound asset.
+	caps uint64
 }
+
+// Keep the capability mask wide enough for every valid policy.
+const _ uint64 = 1 << (desireddom.MaxCapabilities - 1)
 
 type bindingEvaluation struct {
 	binding  CurrentBinding
@@ -312,14 +316,10 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 		}
 	}
 
-	wantedByAgent := make(map[shared.ID]map[string]struct{}, len(bindings))
+	wantedByAgent := make(map[shared.ID][]string, len(bindings))
 	for _, desired := range ordered {
-		wanted := make(map[string]struct{}, len(desired.Capabilities))
-		for _, capability := range desired.Capabilities {
-			wanted[capability] = struct{}{}
-		}
 		for _, binding := range bindingsByAsset[desired.AssetID] {
-			wantedByAgent[binding.AgentID] = wanted
+			wantedByAgent[binding.AgentID] = desired.Capabilities
 		}
 	}
 
@@ -354,11 +354,10 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 			if !relevant {
 				continue
 			}
-			caps := make(map[string]struct{}, len(wanted))
+			var caps uint64
 			for _, raw := range agent.Capabilities {
-				capability := strings.TrimSpace(raw)
-				if _, keep := wanted[capability]; keep {
-					caps[capability] = struct{}{}
+				if i, found := slices.BinarySearch(wanted, strings.TrimSpace(raw)); found {
+					caps |= uint64(1) << i
 				}
 			}
 			byID[agent.ID] = observedAgent{
@@ -376,31 +375,35 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 	rows := make([]ReconciliationRow, 0, outCap)
 	for _, desired := range ordered {
 		assetBindings := bindingsByAsset[desired.AssetID]
-		for _, capability := range desired.Capabilities {
-			row := ReconciliationRow{
-				AssetID: desired.AssetID.String(), PolicyID: desired.PolicyID.String(), PolicyVersion: desired.Version,
-				Capability: capability,
-			}
+		for i, capability := range desired.Capabilities {
+			var evaluation bindingEvaluation
 			if len(assetBindings) == 0 {
-				row.GapReason = desireddom.GapAgentMissing
-				row.Detail = "no current agent is bound to this desired asset"
-				rows = append(rows, row)
+				evaluation.reason = desireddom.GapAgentMissing
+				evaluation.detail = "no current agent is bound to this desired asset"
+			} else {
+				evaluation, err = selectBindingForCapability(assetBindings, byID, uint64(1)<<i)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if gapsOnly && evaluation.covered {
 				continue
 			}
-			evaluation, err := selectBindingForCapability(assetBindings, byID, capability)
-			if err != nil {
-				return nil, err
+			row := ReconciliationRow{
+				AssetID: desired.AssetID.String(), PolicyID: desired.PolicyID.String(), PolicyVersion: desired.Version,
+				Capability: capability, AgentID: evaluation.binding.AgentID.String(), Covered: evaluation.covered,
+				GapReason: evaluation.reason, Detail: evaluation.detail,
 			}
-			row.AgentID = evaluation.binding.AgentID.String()
-			row.Covered = evaluation.covered
-			row.GapReason = evaluation.reason
-			row.Detail = evaluation.detail
 			if evaluation.hasAgent {
 				row.LastSeen = evaluation.observed.agent.LastSeenAt
 				row.Health = evaluation.observed.health
 			}
-			if gapsOnly && row.Covered {
-				continue
+			if len(rows) == cap(rows) {
+				// Full reconciliation is preallocated. Grow gaps only as needed and never past the full row count.
+				newCap := cap(rows) + min(max(1, cap(rows)), rowCount-cap(rows))
+				grown := make([]ReconciliationRow, len(rows), newCap)
+				copy(grown, rows)
+				rows = grown
 			}
 			rows = append(rows, row)
 		}
@@ -413,7 +416,7 @@ func (s *Service) reconcile(ctx context.Context, tenantID shared.ID, gapsOnly bo
 // representative is the most informative available state: healthy-but-missing capability, stale,
 // missing registry row, revoked, then decommissioned; AgentID order breaks ties. Required replica/node
 // cardinality is a separate topology policy and is deliberately not invented by this foundation.
-func selectBindingForCapability(bindings []CurrentBinding, byID map[shared.ID]observedAgent, capability string) (bindingEvaluation, error) {
+func selectBindingForCapability(bindings []CurrentBinding, byID map[shared.ID]observedAgent, capability uint64) (bindingEvaluation, error) {
 	var best bindingEvaluation
 	for _, binding := range bindings {
 		obs, exists := byID[binding.AgentID]
@@ -431,7 +434,7 @@ func selectBindingForCapability(bindings []CurrentBinding, byID map[shared.ID]ob
 		candidate := bindingEvaluation{binding: binding, observed: obs, hasAgent: true}
 		switch obs.health {
 		case fleetcoverage.AgentHealthy:
-			if _, advertised := obs.caps[capability]; advertised {
+			if obs.caps&capability != 0 {
 				candidate.covered = true
 				return candidate, nil
 			}
