@@ -45,9 +45,11 @@ const (
 	// cached under 0.22.0 has no checksum on any Dart package.
 	// 0.24.0: a Go requirement carries the module content checksum its go.sum records for that exact version.
 	// An SBOM cached under 0.23.0 has no content checksum on any Go module.
-	// 0.25.0: a Bun package version whose installed copies reach different packages is one graph node per
-	// copy group. A graph cached under 0.24.0 merges them and reaches peers the copy cannot see.
-	ownsbomVersion = "ownsbom/0.25.0"
+	// 0.25.0: a pnpm project link carries each importer declaration and its version request. A graph cached
+	// under 0.24.0 has no request on any pnpm project link.
+	// 0.26.0: a Bun package version whose installed copies reach different packages is one graph node per
+	// copy group. A graph cached under 0.25.0 merges them and reaches peers the copy cannot see.
+	ownsbomVersion = "ownsbom/0.26.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

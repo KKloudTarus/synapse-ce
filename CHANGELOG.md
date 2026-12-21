@@ -148,8 +148,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
   gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each
   component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
-  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.25.0`, so a graph cached under 0.24.0
+  lockfile's graph is unchanged. The owned producer is now `ownsbom/0.26.0`, so a graph cached under 0.25.0
   is regenerated.
+
+- **A pnpm project link keeps the version the project requested (#2146).** Each direct link from a
+  pnpm project now lists its importer declarations with the declared name, manifest group, resolved target
+  and literal request, so a pin such as `0.8.3` is told apart from a range such as `^19.3.1` even when both
+  select one version. Two declarations of one package stay separate, and `RequestedRanges` names a target
+  only when they agree. Local paths, git and tarball URLs and hosted shorthands still resolve but carry no
+  request. The producer identity moves to `ownsbom/0.25.0`, so a pnpm graph cached before this change is
+  regenerated. The CycloneDX dependency row is unchanged and carries only its endpoints.
 
 - **Engagement scans waiting for a worker no longer read as running (#2168).** The engagement list now
   carries `last_scan_stage`. A running job still at the admission stage `queued` shows **Waiting for
