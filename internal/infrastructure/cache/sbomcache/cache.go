@@ -3,14 +3,10 @@
 // digest of the workspace CONTENT and the SBOM producer VERSION, so an unchanged tree re-scanned with the
 // same producer reuses the cataloged SBOM, and a producer bump makes every prior entry a miss.
 //
-// The workspace digest is metadata-based (path + size + mtime), which is deliberately CHEAPER than reading
-// and hashing every byte – the whole point is to be faster than the Syft cataloging pass it replaces. That
-// matches Trivy's filesystem-cache posture: a content edit that preserves BOTH size and mtime (pathological;
-// editors and git checkouts always bump mtime) is the only stale case, and it is bounded by the fact that a
-// producer version bump always invalidates. The digest streams SHA-256 over the deterministic WalkDir
-// traversal order with one reusable buffer (no per-call sort, join or copy of the whole record set); a
-// readable prefix that fails mid-walk aborts the key, and a legacy-format entry from before this format
-// misses until a fresh result is stored under the new key. The cache is opt-in.
+// The workspace digest is metadata-based (path + size + mtime): deliberately cheaper than reading and
+// hashing every byte, and bounded by the fact that a producer version bump always invalidates. It is a
+// cache key, never proof of content — a same-path edit restoring both size and mtime is the stale case.
+// The cache is opt-in.
 package sbomcache
 
 import (
@@ -131,16 +127,13 @@ func (c *Cache) key(ctx context.Context, dir, producerVersion string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// workspaceMetaDigest is a cheap fingerprint of the tree: it streams SHA-256 over one length-delimited
-// record per regular file in filepath.WalkDir's deterministic lexical traversal order — relative path,
-// NUL, decimal size, NUL, decimal UnixNano mtime, NUL — skipping .git, symlinks and other nonregular
-// entries. Records accumulate in one reusable buffer flushed to the hash in large writes (batching many
-// small records per sha256 call; the record order is the walk order, so batching cannot change the
-// digest). The walk and metadata errors abort the digest (no silent partial fingerprint); so do context
-// cancellation (rechecked again after the walk), zero files, and more than maxDigestFiles files.
-// Returns "" when the digest cannot be computed (then the scan just runs uncached). This digest is a
-// metadata cache key, never proof of immutability: a same-path edit restoring both size and mtime stays
-// the documented limitation.
+// workspaceMetaDigest streams SHA-256 over one NUL-delimited record per regular file — relative path,
+// decimal size, decimal UnixNano mtime — in filepath.WalkDir's deterministic lexical traversal order,
+// skipping .git, symlinks and other nonregular entries. Records batch in one reusable buffer flushed in
+// large writes; the record order is the walk order, so batching cannot change the digest. Walk and
+// metadata errors abort the digest (no silent partial fingerprint), as do context cancellation, zero
+// files, and more than maxDigestFiles files; a legacy-format entry from before this format misses until a
+// fresh result is stored under the new key.
 func workspaceMetaDigest(ctx context.Context, dir string) string {
 	sum := sha256.New()
 	// Fixed format tag: a digest of this stream must never equal one of a different stream layout.

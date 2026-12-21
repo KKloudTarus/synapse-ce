@@ -935,11 +935,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **SBOM cache lookups fingerprint the workspace in one streaming pass (#2156).** The cache key now
   hashes each regular file's relative path, size and modification time in walk order without
-  building, sorting and joining a full record list, cutting lookup allocations. Workspace walk or
-  metadata errors and cancellation after the walk now abort the key instead of risking a partial
-  fingerprint, a cache hit is rechecked against cancellation, and entries written by the previous
-  digest format miss until a fresh result is stored under the new key. The cache still keys on workspace metadata plus
-  producer version, not file contents, and still skips an empty tree or one over 300,000 files.
+  building, sorting and joining a full record list, cutting lookup allocations; lookups are also
+  slightly faster. Workspace walk or metadata errors and cancellation after the walk now abort the
+  key instead of risking a partial fingerprint, a cache hit is rechecked against cancellation, and
+  entries from the previous digest format miss until a fresh result is stored under the new key.
+  The key is still workspace metadata plus producer version, never file contents; an empty or
+  over-300,000-file tree still skips caching.
 
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
