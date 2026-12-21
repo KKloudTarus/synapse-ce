@@ -239,6 +239,21 @@ func TestVolatilePathsDropOnlyTheirOwnPath(t *testing.T) {
 	}
 }
 
+// TestCompareKeepsDependencyPathOrder covers a vulnerability's dependency path, which runs from a
+// top-level dependency down to the affected component: the same packages in another order name another
+// chain, so the reordered path is different work, not benign reordering.
+func TestCompareKeepsDependencyPathOrder(t *testing.T) {
+	base := []byte(`{"vulnerabilities":[{"ID":"CVE-2021-23337","Path":["pkg:npm/app@1.0.0","pkg:npm/express@4.17.1","pkg:npm/lodash@4.17.20"]}]}`)
+	cand := []byte(`{"vulnerabilities":[{"ID":"CVE-2021-23337","Path":["pkg:npm/app@1.0.0","pkg:npm/lodash@4.17.20","pkg:npm/express@4.17.1"]}]}`)
+	res, err := Compare(base, cand, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Equivalent || len(res.Differences) != 2 || res.Differences[0].Dimension != DimensionRecords || res.Differences[0].Path != "vulnerabilities" {
+		t.Fatalf("a reordered dependency path compared as %v: %+v", res.Equivalent, res.Differences)
+	}
+}
+
 func TestPolicyDigestAndValidation(t *testing.T) {
 	p := DefaultPolicy()
 	q := DefaultPolicy()
@@ -249,6 +264,18 @@ func TestPolicyDigestAndValidation(t *testing.T) {
 	q.VolatileKeys = q.VolatileKeys[1:]
 	if p.Digest() == q.Digest() {
 		t.Fatal("removing a volatile key kept the digest")
+	}
+	for name, change := range map[string]func(*Policy){
+		"version":        func(r *Policy) { r.Version = "scan-equivalence-policy-v2" },
+		"ordered keys":   func(r *Policy) { r.OrderedKeys = nil },
+		"top-level keys": func(r *Policy) { r.VolatileTopLevelKeys = nil },
+		"volatile paths": func(r *Policy) { r.VolatilePaths = []string{"findings.ID"} },
+	} {
+		r := DefaultPolicy()
+		change(&r)
+		if r.Digest() == p.Digest() {
+			t.Errorf("changing the policy's %s kept the digest", name)
+		}
 	}
 	for name, bad := range map[string]Policy{
 		"no version":    {VolatileKeys: []string{"a"}},
