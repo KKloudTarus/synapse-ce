@@ -18,8 +18,16 @@ var javaSQLConstantRules = map[string]bool{
 	"generic-sql-dynamic-execute": true,
 }
 
-// javaSQLSinkRe locates the JDBC execution call; the match ends on the '(' that opens its arguments.
-var javaSQLSinkRe = regexp.MustCompile(`\.(?:executeQuery|executeUpdate|executeLargeUpdate|execute|addBatch)\s*\(`)
+// javaSQLSinkRe locates each SQL execution call the two rules can match, with or without a receiver
+// and in any case, as generic-sql-dynamic-execute matches; the match ends on the '(' that opens its
+// arguments.
+var javaSQLSinkRe = regexp.MustCompile(`(?i)\b(?:execute(?:Query|Update|LargeUpdate)?|addBatch)\s*\(`)
+
+// javaLiteralRe is a double- or single-quoted Java literal, blanked before a line is read as code.
+var javaLiteralRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
+
+// javaControlRe is a statement keyword that makes the code after it conditional or repeated.
+var javaControlRe = regexp.MustCompile(`\b(?:if|else|for|while|do|switch|case|default|try|catch|finally)\b`)
 
 // javaStringConstantRe captures a `static final String NAME = <expr>;` field declaration on one line.
 var javaStringConstantRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private)\s+)?(?:static\s+final|final\s+static)\s+String\s+([A-Za-z_]\w*)\s*=\s*(.+?);\s*(?://.*)?$`)
@@ -67,7 +75,7 @@ func javaStringConstants(lines []string) map[string]bool {
 		}
 	}
 	for name := range consts {
-		if javaNameRebound(lines, name, declLine[name]) {
+		if javaNameRebound(lines, name, declLine[name]) || javaNameRedeclared(lines, name, declLine[name]) {
 			delete(consts, name)
 		}
 	}
@@ -84,6 +92,32 @@ func javaNameRebound(lines []string, name string, declAt int) bool {
 		}
 		if re.MatchString(line) {
 			return true
+		}
+	}
+	return false
+}
+
+// javaNonDeclaringWords precede a name without declaring it: `return NAME;`, `case NAME:`.
+var javaNonDeclaringWords = map[string]bool{"return": true, "case": true, "yield": true, "throw": true}
+
+// javaNameRedeclared reports whether name is declared with any type or as a lambda parameter on a
+// line other than its constant declaration: `StringBuilder name)`, `List<String> name,`,
+// `name -> ...`. Such a declaration shadows the constant inside its scope.
+func javaNameRedeclared(lines []string, name string, declAt int) bool {
+	quoted := regexp.QuoteMeta(name)
+	typed := regexp.MustCompile(`(\w+|[>\]])\s+` + quoted + `\s*(?:[=;,):]|$)`)
+	lambda := regexp.MustCompile(`\b` + quoted + `\s*\)?\s*->`)
+	for i, line := range lines {
+		if i == declAt || len(line) > maxLineBytes || commentOnlyLine(line) {
+			continue
+		}
+		if lambda.MatchString(line) {
+			return true
+		}
+		for _, m := range typed.FindAllStringSubmatch(line, -1) {
+			if !javaNonDeclaringWords[m[1]] {
+				return true
+			}
 		}
 	}
 	return false
@@ -127,6 +161,9 @@ func javaStringLiteral(s string) bool {
 	for i := 1; i < len(s)-1; i++ {
 		switch s[i] {
 		case '\\':
+			if s[i+1] == 'u' {
+				return false // a unicode escape such as \u0022 is translated before lexing and can close the literal
+			}
 			i++
 		case '"':
 			return false
@@ -185,49 +222,104 @@ func splitJavaConcat(expr string) ([]string, bool) {
 // local whose nearest assignment in the same method is such an expression.
 func javaSQLSinkConstantOnly(lines []string, at int, consts map[string]bool) bool {
 	line := lines[at]
-	loc := javaSQLSinkRe.FindStringIndex(line)
-	if loc == nil {
-		return false
+	locs := javaSQLSinkRe.FindAllStringIndex(line, -1)
+	if len(locs) == 0 || strings.Contains(line, `\u`) {
+		return false // a unicode escape is translated before lexing and can change the call
 	}
-	args := crossLineCallArgs(line, loc[1]-1)
-	if len(args) == 0 || !strings.Contains(line[loc[1]-1:], ")") {
-		return false // the call continues on another line: not decided here
+	// The rules report the line, so every JDBC call on it must be decided constant.
+	for _, loc := range locs {
+		args := crossLineCallArgs(line, loc[1]-1)
+		if len(args) == 0 || !javaCallClosesOnLine(line, loc[1]-1) {
+			return false // the call continues on another line: not decided here
+		}
+		first := strings.TrimSpace(args[0])
+		if javaConstantExpr(first, consts) {
+			continue
+		}
+		if !javaIdentRe.MatchString(first) || !javaLocalAssignedConstant(lines, at, first, consts) {
+			return false
+		}
 	}
-	first := strings.TrimSpace(args[0])
-	if javaConstantExpr(first, consts) {
-		return true
-	}
-	if !javaIdentRe.MatchString(first) {
-		return false
-	}
-	return javaLocalAssignedConstant(lines, at, first, consts)
+	return true
 }
 
-// javaLocalAssignedConstant walks back from the sink, inside the same method, to the nearest assignment
-// of name and reports whether it assigns a constant expression. A compound `+=` is not decided.
+// javaCallClosesOnLine reports whether the parenthesis at open is closed on the line, skipping
+// parentheses inside string and character literals.
+func javaCallClosesOnLine(line string, open int) bool {
+	depth := 0
+	var quote byte
+	for i := open; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// javaLocalAssignedConstant walks back from the sink, inside the sink's own block, to the nearest
+// assignment of name and reports whether it is a plain statement at the sink's level that assigns a
+// constant expression. It is not decided, because another assignment may reach the sink on a
+// different path, when the walk leaves the sink's block or passes a brace or a control keyword
+// first, when the assignment is compound, parenthesised, nested or not a plain statement, or when the
+// line before the assignment does not end a statement (a brace-less `if (c)` or `else`).
 func javaLocalAssignedConstant(lines []string, at int, name string, consts map[string]bool) bool {
 	sinkIndent := leadingIndent(lines[at])
-	assign := regexp.MustCompile(`(?:^|[;{(\s])` + regexp.QuoteMeta(name) + `\s*(\+=|=)([^=].*)$`)
+	quoted := regexp.QuoteMeta(name)
+	anyAssign := regexp.MustCompile(`\b` + quoted + `\b[\s)]*[-+*/%&|^<>]*=(?:[^=]|$)`)
+	plain := regexp.MustCompile(`^\s*(?:final\s+)?(?:(?:String|var)\s+)?` + quoted + `\s*=([^=].*)$`)
 	for j := at - 1; j >= max(0, at-crossLineLookback); j-- {
 		prev := lines[j]
-		if len(prev) > maxLineBytes || commentOnlyLine(prev) {
+		if len(prev) > maxLineBytes || commentOnlyLine(prev) || strings.TrimSpace(prev) == "" {
 			continue
 		}
-		if startsEnclosingDefinition(prev, sinkIndent) {
+		indent := leadingIndent(prev)
+		if indent < sinkIndent {
 			return false
 		}
-		m := assign.FindStringSubmatch(prev)
-		if m == nil {
+		if !anyAssign.MatchString(prev) {
+			code := javaLiteralRe.ReplaceAllString(prev, `""`)
+			if strings.ContainsAny(code, "{}") || javaControlRe.MatchString(code) {
+				return false
+			}
 			continue
 		}
-		if m[1] == "+=" {
+		m := plain.FindStringSubmatch(prev)
+		if m == nil || indent > sinkIndent || !javaPreviousStatementEnds(lines, j) {
 			return false
 		}
-		rhs := strings.TrimSpace(m[2])
+		rhs := strings.TrimSpace(m[1])
 		if !strings.HasSuffix(rhs, ";") {
 			return false // the value continues on the next line: not decided here
 		}
 		return javaConstantExpr(strings.TrimSuffix(rhs, ";"), consts)
 	}
 	return false
+}
+
+// javaPreviousStatementEnds reports whether the code line before lines[at] ends a statement or a
+// block, so lines[at] is not the body of a brace-less if, else or loop, nor a continuation.
+func javaPreviousStatementEnds(lines []string, at int) bool {
+	for j := at - 1; j >= 0; j-- {
+		prev := strings.TrimSpace(lines[j])
+		if prev == "" || commentOnlyLine(prev) {
+			continue
+		}
+		return strings.HasSuffix(prev, ";") || strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, "}")
+	}
+	return true
 }

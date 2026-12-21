@@ -338,9 +338,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
   `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
   reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
-  literal or a `static final String` field initialised from literals, directly or through a local assigned
-  such an expression in the same method. A parameter, request value, non-final field, method call, a
-  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+  literal without `\u` escapes or a `static final String` field initialised from literals, directly or
+  through a local assigned such an expression by a plain statement in the call's own block, with no
+  brace, control keyword or other assignment of the local between it and the call. Every SQL execution
+  call on the line, with or without a receiver, must be decided this way, and a call whose own
+  parenthesis does not close on the line keeps its finding. A parameter, request value, non-final field,
+  method call, a constant initialised from a call, a parameter or lambda parameter of any type that
+  shadows the constant, a later `+=`, or an assignment made only in a branch or loop still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
