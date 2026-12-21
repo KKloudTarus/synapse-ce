@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -289,6 +290,7 @@ func TestBlankCppLiteralsAdversarialInputStaysLinear(t *testing.T) {
 		{"digit separators", "1'2'"},
 		{"unterminated raw-string openers", `R"a(`},
 		{"mixed openers and separators", `9'R"b(x'`},
+		{"closed raw strings", `R"(x)" `},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := strings.Repeat(tc.unit, size/len(tc.unit))
@@ -344,5 +346,105 @@ func TestCppShadowedReceiverKeepsNoOuterType(t *testing.T) {
 				t.Fatalf("unresolved %+v: close reported unresolved = %v, want %v", unresolved, missed, !tc.borrow)
 			}
 		})
+	}
+}
+
+// cppFileRefs on shapes that keep a regex attempt alive (a template list crossing commas, unclosed
+// initializers, comma lists) must stay linear.
+func TestCppFileRefsAdversarialInputStaysLinear(t *testing.T) {
+	const size = 256 << 10
+	for _, unit := range []string{"T<x y,", "a::b<c d,", "auto a = ns::T(", "[s = a, ", ", x;", "a.b<c d,", "decltype(a) b,"} {
+		in := strings.Repeat(unit, size/len(unit))
+		start := time.Now()
+		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
+		}
+	}
+}
+
+// Brace and semicolon floods must not allocate in proportion to their punctuation.
+func TestCppFileRefsPunctuationFloodAllocation(t *testing.T) {
+	const size = 1 << 20
+	for _, unit := range []string{"{", ";", "{}", "()"} {
+		in := strings.Repeat(unit, size/len(unit))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+			t.Errorf("scanning %d bytes of %q allocated %d MiB", len(in), unit, got>>20)
+		}
+	}
+}
+
+// Declaration shapes whose receiver type is ambiguous must not attribute a member or using-declared call to a
+// type or name the call does not reach. Each file goes through the full scanner.
+func TestCppAmbiguousShapesReportNoWrongReference(t *testing.T) {
+	for _, tc := range []struct {
+		body      string
+		forbidden string
+		want      string
+	}{
+		// Smart pointers: `.` reaches the wrapper, `->` the pointee.
+		{"void f(){ std::unique_ptr<curl::easy::Session> s = open(); s.reset(); s->setopt(1); }", "curl::easy::Session::reset", "curl::easy::Session::setopt"},
+		{"void f(){ auto k = std::make_shared<tls::Key>(); k.get(); k->rotate(); }", "tls::Key::get", "tls::Key::rotate"},
+		// Shadowing by names without a stated type.
+		{"ns::A s;\nvoid g(V v){ for (auto& s : v) { s.close(); } }", "ns::A::close", ""},
+		{"ns::A s;\nvoid g(){ auto [s, t] = pair(); s.close(); }", "ns::A::close", ""},
+		{"ns::A s;\nvoid g(){ const auto& [s, t] = pair(); s.close(); }", "ns::A::close", ""},
+		{"ns::A t;\nvoid g(){ Other s, t; t.close(); }", "ns::A::close", ""},
+		{"ns::A s;\nvoid g(){ auto f = [s = other()]{ s.close(); }; }", "ns::A::close", ""},
+		{"ns::A a; void g(){ ns::B a, b; a.close(); }", "ns::A::close", ""},
+		// Init-statements and conditions bind only in their own statement.
+		{"void g(Other s){ for (ns::A s = mk(); ok(); ) {} s.close(); }", "ns::A::close", ""},
+		{"void g(Other s){ if (ns::A s = mk(); ok()) {} s.close(); }", "ns::A::close", ""},
+		{"void g(Other s){ while (ns::A* s = next()) {} s.close(); }", "ns::A::close", ""},
+		{"void g(){ while (ns::A* s = next()) { s->close(); } }", "", "ns::A::close"},
+		{"void g(V v){ for (ns::A& s : v) { s.close(); } }", "", "ns::A::close"},
+		// A using-declared name shadowed by a variable or a local function.
+		{"using curl::easy::init;\nvoid f(Fn init){ init(); }", "curl::easy::init", ""},
+		{"using curl::easy::init;\nvoid f(){ auto init = make(); init(); }", "curl::easy::init", ""},
+		{"using curl::easy::init;\nnamespace b { void init(); void g(){ init(); } }", "curl::easy::init", ""},
+		// The initializer continues past the constructed value, and an expression is not a declaration.
+		{"void f(){ auto c = sql::Builder{}.build(); c.close(); }", "sql::Builder::close", ""},
+		{"void f(){ if (ns::kMask & s) { s.close(); } }", "ns::kMask::close", ""},
+		{"void g(ns::A s, int n){ auto y = ns::kScale * s; s.close(); }", "ns::kScale::close", "ns::A::close"},
+		// Declarators whose type the file does not spell still shadow.
+		{"ns::A s;\nvoid g(){ decltype(other) s; s.close(); }", "ns::A::close", ""},
+		{"ns::A s;\nvoid g(void (*s)(int)){ s.close(); }", "ns::A::close", ""},
+		{"ns::A s;\nvoid g(std::function<void()> s){ s.close(); }", "ns::A::close", "std::function::close"},
+		// A using-declaration ends with its scope, and does not reach into a class or out-of-line member body.
+		{"struct Sock : net::Socket { using net::Socket::close; };\nvoid cleanup(int fd) { close(fd); }", "net::Socket::close", ""},
+		{"struct Sock : net::Socket { using net::Socket::close; void m(int fd) { close(fd); } };", "", "net::Socket::close"},
+		{"void f(){ using curl::easy::init; } void g(){ init(); }", "curl::easy::init", ""},
+		{"void f(){ using curl::easy::init; init(); }", "", "curl::easy::init"},
+		{"using curl::easy::init;\nvoid S::go(){ init(); }", "curl::easy::init", ""},
+		{"using curl::easy::init;\nstruct S { void go(){ init(); } };", "curl::easy::init", ""},
+		{"namespace a { using curl::easy::init; }\nvoid g(){ init(); }", "curl::easy::init", ""},
+		// An operand spaced like an expression is not a declarator.
+		{"Foo::Foo(Other s) : rate_(ns::kRate * s) { s.close(); }", "ns::kRate::close", ""},
+		{"void f(){ run(ns::kFlags & s, [&]{ s.close(); }); }", "ns::kFlags::close", ""},
+		// A pointer to a smart pointer reaches the wrapper through ->; a reference still reaches the pointee.
+		{"void f(){ std::unique_ptr<curl::easy::Session>* pp = get(); pp->reset(); }", "curl::easy::Session::reset", ""},
+		{"void f(const std::shared_ptr<tls::Key>& k){ k->rotate(); k.reset(); }", "tls::Key::reset", "tls::Key::rotate"},
+		// A brace-less control body ends its declaration with the statement.
+		{"void g(Other s, bool x){ if (x) ns::A s = mk(); s.close(); }", "ns::A::close", ""},
+	} {
+		refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "shape.cpp", tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.forbidden != "" && contains(refs, tc.forbidden) {
+			t.Errorf("%q: reported %q in %v", tc.body, tc.forbidden, refs)
+		}
+		if tc.want != "" && !contains(refs, tc.want) {
+			t.Errorf("%q: missing %q in %v", tc.body, tc.want, refs)
+		}
+		for _, ref := range refs {
+			if tc.want == "" && strings.HasSuffix(ref, "::close") {
+				t.Errorf("%q: an ambiguous receiver was given an owner: %q", tc.body, ref)
+			}
+		}
 	}
 }
