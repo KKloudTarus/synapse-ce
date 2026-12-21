@@ -1,0 +1,249 @@
+package srcimports
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A namespace alias, using-declaration, alias declaration or typedef applies only in the class, namespace or
+// block that declares it. Each body goes through the full scanner.
+func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		want   []string
+		forbid []string
+	}{
+		{
+			name: "two classes reuse an alias name",
+			body: "struct A { using T = x::One; void f(){ T t; t.a(); } };\nstruct B { using T = y::Two; void g(){ T t; t.b(); } };",
+			want: []string{"x::One::a", "y::Two::b"}, forbid: []string{"y::Two::a", "x::One::b"},
+		},
+		{
+			name: "two classes reuse a typedef name",
+			body: "struct A { typedef x::One T; void f(){ T t; t.a(); } };\nstruct B { typedef y::Two T; void g(){ T t; t.b(); } };",
+			want: []string{"x::One::a", "y::Two::b"}, forbid: []string{"y::Two::a", "x::One::b"},
+		},
+		{
+			name: "namespace alias inside a namespace stays there",
+			body: "namespace n { namespace ce = curl::easy; void f(){ ce::init(); } }\nvoid g(){ ce::perform(); }",
+			want: []string{"curl::easy::init"}, forbid: []string{"curl::easy::perform"},
+		},
+		{
+			name:   "typedef inside a namespace stays there",
+			body:   "namespace n { typedef sql::Result Res; }\nvoid g(){ Res r; r.next(); }",
+			forbid: []string{"sql::Result::next"},
+		},
+		{
+			name: "reopened namespace sees its earlier alias",
+			body: "namespace n { namespace ce = curl::easy; }\nnamespace n { void g(){ ce::perform(); } }",
+			want: []string{"curl::easy::perform"},
+		},
+		{
+			name: "nested namespace path",
+			body: "namespace a::b { namespace ce = curl::easy; void f(){ ce::perform(); } }",
+			want: []string{"curl::easy::perform"},
+		},
+		{
+			name: "anonymous namespace adds no scope",
+			body: "namespace { namespace ce = curl::easy; }\nvoid g(){ ce::perform(); }",
+			want: []string{"curl::easy::perform"},
+		},
+		{
+			name: "inline namespace adds no scope",
+			body: "namespace lib { inline namespace v1 { using T = x::One; } void f(){ T t; t.a(); } }",
+			want: []string{"x::One::a"},
+		},
+		{
+			name: "out-of-line member body sees its class alias",
+			body: "struct S { using T = x::One; void go(); };\nvoid S::go(){ T t; t.run(); }",
+			want: []string{"x::One::run"},
+		},
+		{
+			name: "namespace-qualified definition sees the namespace alias",
+			body: "namespace ns { using T = x::One; }\nvoid ns::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"},
+		},
+		{
+			name:   "class alias declared after a use does not fall back to file scope",
+			body:   "using T = y::Two;\nstruct S { void f(){ T t; t.run(); } using T = x::One; };",
+			forbid: []string{"y::Two::run", "x::One::run"},
+		},
+		{
+			name:   "two classes of one name disagree for an out-of-line body",
+			body:   "namespace a { struct S { using T = x::One; }; }\nnamespace b { struct S { using T = y::Two; }; }\nvoid S::go(){ T t; t.run(); }",
+			forbid: []string{"x::One::run", "y::Two::run"},
+		},
+		{
+			name: "function-local alias ends with its function",
+			body: "void f(){ using T = ns::X; T t; t.a(); } void g(){ T t; t.b(); }",
+			want: []string{"ns::X::a"}, forbid: []string{"ns::X::b"},
+		},
+		{
+			name: "file-scope alias applies inside a namespace that does not redeclare it",
+			body: "using Pool = sql::Pool;\nnamespace app { void f(){ Pool p; p.acquire(); } }",
+			want: []string{"sql::Pool::acquire"},
+		},
+		{
+			name: "template class head names the class, not the parameter",
+			body: "template <class T> struct S { using U = ns::X; void f(){ U u; u.go(); } };",
+			want: []string{"ns::X::go"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "scope.cpp", tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !contains(refs, want) {
+					t.Errorf("missing %q in %v", want, refs)
+				}
+			}
+			for _, bad := range tc.forbid {
+				if contains(refs, bad) {
+					t.Errorf("reported %q in %v", bad, refs)
+				}
+			}
+		})
+	}
+}
+
+// Each shape below used to produce a wrong reference. Each must now resolve to the right owner or be recorded
+// as unresolved, and none may borrow an owner the call does not reach.
+func TestCppConstructorOperatorAndArrayShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		want       []string
+		forbid     []string
+		unresolved []string // members that must be recorded as unresolved
+	}{
+		{
+			name:   "operand in a member initializer is not a declaration",
+			body:   "ns::A s;\nFoo::Foo(Other s) : rate_(ns::kRate *s) { s.close(); }",
+			forbid: []string{"ns::kRate::close", "ns::A::close"}, unresolved: []string{"close"},
+		},
+		{
+			name:   "braced member initializer keeps the constructor parameters",
+			body:   "ns::A s;\nFoo::Foo(Other s) : b_{s} { s.close(); }",
+			forbid: []string{"ns::A::close"}, unresolved: []string{"close"},
+		},
+		{
+			name: "typed constructor parameter after member initializers",
+			body: "Foo::Foo(ns::A s) : b_{s}, c_(2) { s.close(); }",
+			want: []string{"ns::A::close"},
+		},
+		{
+			name: "in-class constructor with member initializers",
+			body: "struct F { public: F(ns::A s) noexcept : b_(s) { s.close(); } };",
+			want: []string{"ns::A::close"},
+		},
+		{
+			name: "out-of-line operator body withholds an outer using-declaration",
+			body: "using curl::easy::init;\nns::A Foo::operator+(const ns::A& o) const { init(); o.merge(); return o; }",
+			want: []string{"ns::A::merge"}, forbid: []string{"curl::easy::init"},
+		},
+		{
+			name:   "out-of-line comparison and conversion operators",
+			body:   "using curl::easy::init;\nbool Foo::operator==(const Foo& o) const { init(); return true; }\nFoo::operator bool() const { init(); return true; }",
+			forbid: []string{"curl::easy::init"},
+		},
+		{
+			name:   "asymmetric operand spacing in call arguments",
+			body:   "void f(Other s){ run(ns::kRate *s, [&]{ s.close(); }); }",
+			forbid: []string{"ns::kRate::close"}, unresolved: []string{"close"},
+		},
+		{
+			name: "lambda parameter inside call arguments still declares",
+			body: "void f(){ run([&](ns::A* p){ p->close(); }); }",
+			want: []string{"ns::A::close"},
+		},
+		{
+			name: "array of smart pointers reaches the pointee only through an element",
+			body: "void f(){ std::unique_ptr<ns::A> arr[4]; arr->reset(); arr[0].release(); arr[1]->go(); }",
+			want: []string{"ns::A::go"}, forbid: []string{"ns::A::reset", "ns::A::release"}, unresolved: []string{"reset"},
+		},
+		{
+			name: "plain and pointer arrays",
+			body: "void f(){ ns::A vals[4]; vals[0].a(); vals->b(); ns::B* ptrs[2]; ptrs[0]->c(); ptrs[1].d(); }",
+			want: []string{"ns::A::a", "ns::A::b", "ns::B::c"}, forbid: []string{"ns::B::d"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), writeTemp(t, "shape.cpp", tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !contains(refs, want) {
+					t.Errorf("missing %q in %v", want, refs)
+				}
+			}
+			for _, bad := range tc.forbid {
+				if contains(refs, bad) {
+					t.Errorf("reported %q in %v", bad, refs)
+				}
+			}
+			for _, member := range tc.unresolved {
+				found := false
+				for _, u := range unresolved {
+					found = found || u.Member == member
+				}
+				if !found {
+					t.Errorf("%q not recorded as unresolved: %+v", member, unresolved)
+				}
+			}
+		})
+	}
+}
+
+// A function being declared or defined is not a call into it; a call keeps its reference.
+func TestCppDefinitionIsNotAReference(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		want   []string
+		forbid []string
+	}{
+		{"void S::go(){}\nns::A ns::make(){ return {}; }", nil, []string{"S::go", "ns::make"}},
+		{"Foo::Foo() : a_(1) {}\nFoo::Foo(int) {}\nFoo::~Foo() noexcept {}", nil, []string{"Foo::Foo"}},
+		{"void f(bool c){ int x = c ? ns::first() : ns::second(); ns::third(); }", []string{"ns::first", "ns::second", "ns::third"}, nil},
+		{"ns::A f(){ return ns::make(); }", []string{"ns::make"}, nil},
+	} {
+		refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "def.cpp", tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.want {
+			if !contains(refs, want) {
+				t.Errorf("%q: missing %q in %v", tc.body, want, refs)
+			}
+		}
+		for _, bad := range tc.forbid {
+			if contains(refs, bad) {
+				t.Errorf("%q: reported %q in %v", tc.body, bad, refs)
+			}
+		}
+	}
+}
+
+// Scoped lookups stay linear on input built to make them expensive: deep nesting of alias-declaring
+// namespaces, many classes of one name, and a flood of reopened namespaces.
+func TestCppScopedNamesAdversarialInputStaysLinear(t *testing.T) {
+	const size = 256 << 10
+	for _, unit := range []string{
+		"namespace n { using T = a::B; T t; t.go(); ",
+		"struct S { using T = a::B; }; void S::f(){ T t; t.go(); } ",
+		"namespace n { namespace ce = a::b; } namespace n { ce::f(); } ",
+		"{ using T = a::B; T t; t.go(); ",
+	} {
+		in := strings.Repeat(unit, size/len(unit))
+		start := time.Now()
+		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
+		}
+	}
+}

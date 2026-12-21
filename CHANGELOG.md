@@ -279,6 +279,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
+  applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
+  that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
+  inside a namespace applied outside it. A binding now applies in its own class, namespace or block from
+  its declaration on; a reopened namespace and an out-of-line member definition see the scope's own
+  aliases, an anonymous or inline namespace adds no scope, and an alias a class declares after a use stops
+  the lookup rather than falling back to an outer one. Four other shapes no longer produce a wrong
+  reference: an operand in a constructor's member initializer or a call's arguments (`rate_(ns::kRate *s)`)
+  is no longer read as a declaration, an out-of-line operator body withholds outer using-declarations as
+  other member bodies do, an array of smart pointers reaches the pointee only through an element
+  (`a[0]->go()`, while `a->reset()` is recorded as unresolved), and an out-of-line definition such as
+  `Foo::Foo() : a_(1) {}` is no longer reported as a call to itself.
+
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
