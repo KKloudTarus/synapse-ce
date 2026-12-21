@@ -23,12 +23,6 @@ var javaSQLConstantRules = map[string]bool{
 // arguments.
 var javaSQLSinkRe = regexp.MustCompile(`(?i)\b(?:execute(?:Query|Update|LargeUpdate)?|addBatch)\s*\(`)
 
-// javaLiteralRe is a double- or single-quoted Java literal, blanked before a line is read as code.
-var javaLiteralRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
-
-// javaControlRe is a statement keyword that makes the code after it conditional or repeated.
-var javaControlRe = regexp.MustCompile(`\b(?:if|else|for|while|do|switch|case|default|try|catch|finally)\b`)
-
 // javaStringConstantRe captures a `static final String NAME = <expr>;` field declaration on one line.
 var javaStringConstantRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private)\s+)?(?:static\s+final|final\s+static)\s+String\s+([A-Za-z_]\w*)\s*=\s*(.+?);\s*(?://.*)?$`)
 
@@ -271,55 +265,100 @@ func javaCallClosesOnLine(line string, open int) bool {
 	return false
 }
 
-// javaLocalAssignedConstant walks back from the sink, inside the sink's own block, to the nearest
-// assignment of name and reports whether it is a plain statement at the sink's level that assigns a
-// constant expression. It is not decided, because another assignment may reach the sink on a
-// different path, when the walk leaves the sink's block or passes a brace or a control keyword
-// first, when the assignment is compound, parenthesised, nested or not a plain statement, or when the
-// line before the assignment does not end a statement (a brace-less `if (c)` or `else`).
+// javaLocalAssignedConstant reports whether name, the sink's bare argument, is a local declared within
+// crossLineLookback lines above the sink as `(final) String|var name = <constant expression>;`, in a
+// block that still encloses the sink, and assigned nowhere else from that declaration to the end of
+// the block, the sink line included. With a single assignment the value is the constant on every path,
+// whatever branches or loops the block holds. A field, a declaration in another form, any later
+// assignment (`=`, `+=`, `(name) =`, also after a brace-less if on the sink line), or a unicode escape
+// anywhere in that range, which Java translates before lexing, is not decided.
 func javaLocalAssignedConstant(lines []string, at int, name string, consts map[string]bool) bool {
-	sinkIndent := leadingIndent(lines[at])
 	quoted := regexp.QuoteMeta(name)
-	anyAssign := regexp.MustCompile(`\b` + quoted + `\b[\s)]*[-+*/%&|^<>]*=(?:[^=]|$)`)
-	plain := regexp.MustCompile(`^\s*(?:final\s+)?(?:(?:String|var)\s+)?` + quoted + `\s*=([^=].*)$`)
-	for j := at - 1; j >= max(0, at-crossLineLookback); j-- {
-		prev := lines[j]
-		if len(prev) > maxLineBytes || commentOnlyLine(prev) || strings.TrimSpace(prev) == "" {
-			continue
-		}
-		indent := leadingIndent(prev)
-		if indent < sinkIndent {
-			return false
-		}
-		if !anyAssign.MatchString(prev) {
-			code := javaLiteralRe.ReplaceAllString(prev, `""`)
-			if strings.ContainsAny(code, "{}") || javaControlRe.MatchString(code) {
-				return false
+	declared := regexp.MustCompile(`(\w+|[>\]])\s+` + quoted + `\s*(?:[=;,):]|$)`)
+	decl := regexp.MustCompile(`^\s*(?:final\s+)?(?:String|var)\s+` + quoted + `\s*=\s*(.+);\s*$`)
+	assigned := regexp.MustCompile(`\b` + quoted + `\b[\s)]*[-+*/%&|^<>]*=(?:[^=]|$)`)
+	code := javaCodeLines(lines)
+	d := -1
+	for j := at - 1; j >= max(0, at-crossLineLookback) && d < 0; j-- {
+		for _, m := range declared.FindAllStringSubmatch(code[j], -1) {
+			if !javaNonDeclaringWords[m[1]] {
+				d = j
 			}
-			continue
 		}
-		m := plain.FindStringSubmatch(prev)
-		if m == nil || indent > sinkIndent || !javaPreviousStatementEnds(lines, j) {
+	}
+	if d < 0 || strings.Contains(lines[d], `\u`) {
+		return false
+	}
+	m := decl.FindStringSubmatch(lines[d])
+	if m == nil || !javaConstantExpr(m[1], consts) {
+		return false
+	}
+	depth := 0
+	for j := d + 1; j < len(lines); j++ {
+		if strings.Contains(lines[j], `\u`) || assigned.MatchString(code[j]) {
 			return false
 		}
-		rhs := strings.TrimSpace(m[1])
-		if !strings.HasSuffix(rhs, ";") {
-			return false // the value continues on the next line: not decided here
+		for _, c := range code[j] {
+			switch c {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+			if depth < 0 {
+				return j >= at // the declaring block ends: after the sink it covered the sink
+			}
 		}
-		return javaConstantExpr(strings.TrimSuffix(rhs, ";"), consts)
-	}
-	return false
-}
-
-// javaPreviousStatementEnds reports whether the code line before lines[at] ends a statement or a
-// block, so lines[at] is not the body of a brace-less if, else or loop, nor a continuation.
-func javaPreviousStatementEnds(lines []string, at int) bool {
-	for j := at - 1; j >= 0; j-- {
-		prev := strings.TrimSpace(lines[j])
-		if prev == "" || commentOnlyLine(prev) {
-			continue
-		}
-		return strings.HasSuffix(prev, ";") || strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, "}")
 	}
 	return true
+}
+
+// javaCodeLines returns each line with string, character and text-block literals and comments
+// removed, so braces and assignments are read from code only. A literal leaves a space behind.
+func javaCodeLines(lines []string) []string {
+	out := make([]string, len(lines))
+	inComment, inTextBlock := false, false
+	for i, line := range lines {
+		var b strings.Builder
+		var quote byte
+		for k := 0; k < len(line); k++ {
+			c := line[k]
+			switch {
+			case inComment:
+				if c == '*' && k+1 < len(line) && line[k+1] == '/' {
+					inComment = false
+					k++
+				}
+			case inTextBlock:
+				if strings.HasPrefix(line[k:], `"""`) {
+					inTextBlock = false
+					k += 2
+				} else if c == '\\' {
+					k++
+				}
+			case quote != 0:
+				if c == '\\' {
+					k++
+				} else if c == quote {
+					quote = 0
+				}
+			case strings.HasPrefix(line[k:], `"""`):
+				inTextBlock = true
+				b.WriteByte(' ')
+				k += 2
+			case c == '"' || c == '\'':
+				quote = c
+				b.WriteByte(' ')
+			case c == '/' && k+1 < len(line) && line[k+1] == '/':
+				k = len(line)
+			case c == '/' && k+1 < len(line) && line[k+1] == '*':
+				inComment = true
+				k++
+			default:
+				b.WriteByte(c)
+			}
+		}
+		out[i] = b.String()
+	}
+	return out
 }

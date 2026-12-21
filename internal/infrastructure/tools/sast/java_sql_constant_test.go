@@ -79,6 +79,17 @@ func TestJavaSQLBuiltFromConstantsIsNotInjection(t *testing.T) {
     }
 }
 `},
+		{"local executed inside try-with-resources", `public class Repo {
+    private static final String TABLE = "users";
+
+    public ResultSet all(Connection conn) throws Exception {
+        String sql = "SELECT name FROM " + TABLE;
+        try (Statement st = conn.createStatement()) {
+            return st.executeQuery(sql);
+        }
+    }
+}
+`},
 		{"constant used as a return value elsewhere", `public class Repo {
     private static final String TABLE = "users";
 
@@ -290,6 +301,58 @@ func TestJavaSQLBuiltFromInputStaysInjection(t *testing.T) {
 
     public ResultSet find(Statement stmt, String id) throws Exception {
         return stmt.executeQuery("SELECT name FROM " + TABLE + " WHERE id = \u0022 + id + \u0022");
+    }
+}
+`},
+		{"local extended on the query line", `public class Repo {
+    private static final String TABLE = "users";
+
+    public ResultSet find(Statement stmt, String id) throws Exception {
+        String sql = "SELECT name FROM " + TABLE;
+        sql += " WHERE id = " + id; stmt.executeQuery(sql);
+        return null;
+    }
+}
+`},
+		{"brace-less override on the query line", `public class Repo {
+    private static final String TABLE = "users";
+
+    public ResultSet find(Statement stmt, String id, boolean all) throws Exception {
+        String sql = "SELECT name FROM " + TABLE;
+        if (all) sql = "SELECT name FROM users WHERE id = " + id; return stmt.executeQuery(sql);
+    }
+}
+`},
+		{"one-line loop reassigns after the query", `public class Repo {
+    private static final String TABLE = "users";
+
+    public void each(Statement stmt, java.util.List<String> ids) throws Exception {
+        String sql = "SELECT name FROM " + TABLE;
+        for (String id : ids) { stmt.executeQuery(sql); sql = "SELECT name FROM users WHERE id = " + id; }
+    }
+}
+`},
+		{"field assigned a constant and widened by a helper", `public class Repo {
+    private static final String TABLE = "users";
+    private String sql;
+
+    public ResultSet all(Statement stmt) throws Exception {
+        sql = "SELECT name FROM " + TABLE;
+        return stmt.executeQuery(sql);
+    }
+
+    void widen(String id) {
+        sql = "SELECT name FROM users WHERE id = " + id;
+    }
+}
+`},
+		{"unicode newline in a comment hides a reassignment", `public class Repo {
+    private static final String TABLE = "users";
+
+    public ResultSet find(Statement stmt, String id) throws Exception {
+        String sql = "SELECT name FROM " + TABLE;
+        // note \u000a sql = "SELECT name FROM users WHERE id = " + id;
+        return stmt.executeQuery(sql);
     }
 }
 `},
