@@ -1,0 +1,187 @@
+package advisory
+
+import (
+	"reflect"
+	"testing"
+)
+
+func goRange(events ...Event) Range { return Range{Type: "SEMVER", Events: events} }
+
+func cryptoObservation(record, introduced string) Observation {
+	return Observation{
+		SourceType: "osv", SourceID: record, RecordID: record, Status: StatusActive,
+		Advisory: Advisory{
+			ID: record, Aliases: []string{"CVE-2026-46595"},
+			Affected: []AffectedPackage{{
+				Ecosystem: "Go", Package: "golang.org/x/crypto", FixedVersion: "0.52.0",
+				Ranges: []Range{goRange(Event{Introduced: introduced}, Event{Fixed: "0.52.0"})},
+			}},
+		},
+	}
+}
+
+// The Go vulnerability database starts the range at 0.43.0 and the GitHub record starts it at 0. The merged
+// advisory still matches both older versions, and now says which range includes them, in both input orders.
+func TestMergedGoRangesReportDisagreementForTheInstalledVersion(t *testing.T) {
+	goRecord := cryptoObservation("GO-2026-5023", "0.43.0")
+	ghsa := cryptoObservation("GHSA-X527-X647-Q7GG", "0")
+	orders := map[string][]Observation{"go first": {goRecord, ghsa}, "ghsa first": {ghsa, goRecord}}
+	cases := []struct {
+		version   string
+		matched   bool
+		conflict  bool
+		including []string
+		excluding []string
+	}{
+		{"0.36.0", true, true, []string{">= 0, < 0.52.0"}, []string{">= 0.43.0, < 0.52.0"}},
+		{"0.38.0", true, true, []string{">= 0, < 0.52.0"}, []string{">= 0.43.0, < 0.52.0"}},
+		{"0.43.0", true, false, nil, nil},
+		{"0.51.0", true, false, nil, nil},
+		{"0.52.0", false, false, nil, nil},
+	}
+	for name, observations := range orders {
+		merged, err := Merge(observations)
+		if err != nil {
+			t.Fatalf("%s: merge: %v", name, err)
+		}
+		for _, tc := range cases {
+			matched, fixed := merged.Advisory.Match("Go", "golang.org/x/crypto", tc.version, "")
+			if matched != tc.matched {
+				t.Fatalf("%s %s: matched=%v want %v", name, tc.version, matched, tc.matched)
+			}
+			if matched && fixed != "0.52.0" {
+				t.Fatalf("%s %s: fixed=%q want 0.52.0", name, tc.version, fixed)
+			}
+			got, conflict := merged.Advisory.RangeDisagreement("Go", "golang.org/x/crypto", tc.version, "")
+			if conflict != tc.conflict {
+				t.Fatalf("%s %s: conflict=%v want %v (%+v)", name, tc.version, conflict, tc.conflict, got)
+			}
+			if !conflict {
+				continue
+			}
+			if !reflect.DeepEqual(got.Including, tc.including) || !reflect.DeepEqual(got.Excluding, tc.excluding) {
+				t.Fatalf("%s %s: including=%v excluding=%v", name, tc.version, got.Including, got.Excluding)
+			}
+			want := "Affected ranges for golang.org/x/crypto disagree at " + tc.version +
+				": included by >= 0, < 0.52.0, excluded by >= 0.43.0, < 0.52.0. Review which source record applies."
+			if got.Sentence() != want {
+				t.Fatalf("%s %s: sentence=%q", name, tc.version, got.Sentence())
+			}
+		}
+	}
+}
+
+// Each record alone is self-consistent, so neither reports a disagreement for any version.
+func TestSingleRecordRangesNeverDisagree(t *testing.T) {
+	for _, record := range []Observation{cryptoObservation("GO-2026-5023", "0.43.0"), cryptoObservation("GHSA-X527-X647-Q7GG", "0")} {
+		for _, version := range []string{"0.36.0", "0.43.0", "0.52.0"} {
+			if got, conflict := record.Advisory.RangeDisagreement("Go", "golang.org/x/crypto", version, ""); conflict {
+				t.Fatalf("%s %s: unexpected disagreement %+v", record.RecordID, version, got)
+			}
+		}
+	}
+}
+
+func TestRangeDisagreementKeepsDisjointAndAdjacentRangesValid(t *testing.T) {
+	block := func(ranges ...Range) AffectedPackage {
+		return AffectedPackage{Ecosystem: "Go", Package: "example.com/mod", Ranges: ranges}
+	}
+	cases := []struct {
+		name     string
+		affected []AffectedPackage
+		version  string
+		conflict bool
+	}{
+		{
+			name: "disjoint intervals in separate blocks",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "1.0.0"}, Event{Fixed: "1.5.0"})),
+				block(goRange(Event{Introduced: "2.0.0"}, Event{Fixed: "2.3.0"})),
+			},
+			version: "1.2.0",
+		},
+		{
+			name: "adjacent intervals share a value across kinds only",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "1.0.0"}, Event{Fixed: "1.5.0"})),
+				block(goRange(Event{Introduced: "1.5.0"}, Event{Fixed: "2.0.0"})),
+			},
+			version: "1.2.0",
+		},
+		{
+			name: "same lower bound, different fixed releases",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "1.0.0"}, Event{Fixed: "1.5.0"})),
+				block(goRange(Event{Introduced: "1.0.0"}, Event{Fixed: "1.4.0"})),
+			},
+			version:  "1.4.2",
+			conflict: true,
+		},
+		{
+			name: "a block with no range data is not an excluding answer",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "0"}, Event{Fixed: "0.52.0"})),
+				{Ecosystem: "Go", Package: "example.com/mod"},
+			},
+			version: "0.36.0",
+		},
+		{
+			name: "a block listing only explicit versions is not compared",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "0"}, Event{Fixed: "0.52.0"})),
+				{Ecosystem: "Go", Package: "example.com/mod", Versions: []string{"0.50.0"}, Ranges: []Range{goRange(Event{Introduced: "0.43.0"}, Event{Fixed: "0.52.0"})}},
+			},
+			version: "0.36.0",
+		},
+		{
+			name: "a GIT range cannot be evaluated and is not compared",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "0"}, Event{Fixed: "0.52.0"})),
+				block(Range{Type: "GIT", Events: []Event{{Introduced: "0"}, {Fixed: "0.52.0"}}}),
+			},
+			version: "0.36.0",
+		},
+		{
+			name: "another package is not compared",
+			affected: []AffectedPackage{
+				block(goRange(Event{Introduced: "0"}, Event{Fixed: "0.52.0"})),
+				{Ecosystem: "Go", Package: "example.com/other", Ranges: []Range{goRange(Event{Introduced: "0.43.0"}, Event{Fixed: "0.52.0"})}},
+			},
+			version: "0.36.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Advisory{ID: "GHSA-TEST", Affected: tc.affected}
+			if got, conflict := a.RangeDisagreement("Go", "example.com/mod", tc.version, ""); conflict != tc.conflict {
+				t.Fatalf("conflict=%v want %v (%+v)", conflict, tc.conflict, got)
+			}
+		})
+	}
+}
+
+// GO-2026-7051 and GO-2026-7052 both affect golang.org/x/net before 0.64.0. A version inside the shared
+// range matches without a disagreement, and the fixed boundary does not match.
+func TestAgreeingGoRecordsMatchWithoutDisagreement(t *testing.T) {
+	record := func(id string) Observation {
+		return Observation{
+			SourceType: "osv", SourceID: id, RecordID: id, Status: StatusActive,
+			Advisory: Advisory{ID: id, Affected: []AffectedPackage{{
+				Ecosystem: "Go", Package: "golang.org/x/net", FixedVersion: "0.64.0",
+				Ranges: []Range{goRange(Event{Introduced: "0"}, Event{Fixed: "0.64.0"})},
+			}}},
+		}
+	}
+	for _, id := range []string{"GO-2026-7051", "GO-2026-7052"} {
+		a := record(id).Advisory
+		if matched, fixed := a.Match("Go", "golang.org/x/net", "0.62.0", ""); !matched || fixed != "0.64.0" {
+			t.Fatalf("%s v0.62.0: matched=%v fixed=%q", id, matched, fixed)
+		}
+		if matched, _ := a.Match("Go", "golang.org/x/net", "0.64.0", ""); matched {
+			t.Fatalf("%s v0.64.0 must not match", id)
+		}
+		if _, conflict := a.RangeDisagreement("Go", "golang.org/x/net", "0.62.0", ""); conflict {
+			t.Fatalf("%s: an agreeing record reported a disagreement", id)
+		}
+	}
+}

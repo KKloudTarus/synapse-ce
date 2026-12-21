@@ -142,6 +142,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Dependency findings name conflicting advisory ranges for the installed version (#2167).** Merging keeps
+  every source record's affected range, and one matching range is enough for a match, so a Go vulnerability
+  database range of `>= 0.43.0, < 0.52.0` and a GitHub range of `< 0.52.0` both stood behind a Critical
+  finding for `golang.org/x/crypto v0.36.0` with nothing to show which one applied. The finding is kept with
+  its severity, and its description now names the ranges that include and exclude the version. Ranges are
+  compared only when they share a lower or upper bound, so disjoint intervals within one advisory stay valid,
+  and a record with no range data never counts as saying the version is unaffected.
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such

@@ -122,7 +122,7 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 	cpeStore, hasCPE := s.store.(ports.CPEAdvisoryStore)
 	var out []vulnerability.RawFinding
 	emitted := map[string]struct{}{}
-	emit := func(a advisory.Advisory, c sbom.Component, fixed string, symbols []string, matched *sbom.ComponentIdentity) {
+	emit := func(a advisory.Advisory, c sbom.Component, fixed string, symbols []string, matched *sbom.ComponentIdentity, architecture string) {
 		key := a.ID + "\x00" + c.PURL // one finding per (advisory, component), so package + CPE hits don't double
 		if _, done := emitted[key]; done {
 			return
@@ -131,7 +131,16 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 		if ov := s.overlaySymbols(a); len(ov) > 0 {
 			symbols = dedupSymbols(append(append([]string(nil), symbols...), ov...))
 		}
-		out = append(out, rawFinding(a, c, fixed, symbols, matched))
+		rf := rawFinding(a, c, fixed, symbols, matched)
+		// Merged advisories keep every source record's affected block, and a match needs only one of them.
+		// When comparable ranges disagree about this version, keep the finding and say so in its description,
+		// so a reviewer can see which range supports the match before acting on its severity.
+		if matched != nil {
+			if conflict, ok := a.RangeDisagreement(matched.Ecosystem, matched.Package, matched.Version, architecture); ok {
+				rf.Description = appendSentence(rf.Description, conflict.Sentence())
+			}
+		}
+		out = append(out, rf)
 	}
 	for _, c := range doc.Components {
 		// 1) Package-key matching against OSV/distro ecosystems.
@@ -176,7 +185,7 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 					// MatchDetails (not Match + AffectedSymbolsFor) so the finding carries ONLY the symbols of the
 					// affected blocks that actually match this version.
 					if affected, fixed, symbols := a.MatchDetails(lookupEco, name, version, componentArch); affected {
-						emit(a, c, fixed, symbols, &sbom.ComponentIdentity{Ecosystem: lookupEco, Package: name, Version: version})
+						emit(a, c, fixed, symbols, &sbom.ComponentIdentity{Ecosystem: lookupEco, Package: name, Version: version}, componentArch)
 					}
 				}
 				return nil
@@ -271,7 +280,7 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 					}
 				}
 				if vulnerable && !excluded {
-					emit(a, c, fixedHint, nil, nil)
+					emit(a, c, fixedHint, nil, nil, "")
 				}
 			}
 		}
@@ -564,4 +573,13 @@ func (s *Source) AliasEdges(ctx context.Context, ids []string) ([]advisory.Alias
 		return nil, nil
 	}
 	return aliasStore.AdvisoryAliasEdges(ctx, ids)
+}
+
+// appendSentence adds sentence to a finding description, separated by one space.
+func appendSentence(description, sentence string) string {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return sentence
+	}
+	return description + " " + sentence
 }
