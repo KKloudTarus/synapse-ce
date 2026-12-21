@@ -646,8 +646,11 @@ The exit code is the scan's own (see [Exit codes](#exit-codes)).
   misconfiguration. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
   a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
 
-The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft and Grype, and is built
-locally. Its entrypoint is the API server, so name the CLI with `--entrypoint`:
+The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft, Grype, the `synapse-ast`
+helper, Helm and Kustomize, and is built locally. The CLI in it computes AST complexity and renders
+Helm charts and Kustomize overlays without host-mounted helpers (versions and paths in
+[Deployment](deployment.md#analysis-helpers-in-the-full-image)). Its entrypoint is the API server,
+so name the CLI with `--entrypoint`:
 
 ```bash
 docker build -t synapse:full --target full -f deploy/Dockerfile .
