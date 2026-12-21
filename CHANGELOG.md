@@ -299,10 +299,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   for a structured binding, a lambda init-capture, a further declarator (`Other s, t;`), a `decltype` or
   function-pointer declarator, and an operand spaced like an expression (`ns::kRate * s`). A declaration in a
   condition, init-statement or brace-less control body is bound only in its own statement, a smart pointer
-  resolves its pointee only through `->`, and a using-declaration, alias or typedef applies only within its own
-  braces and not inside a class body or out-of-line member function, where the name may be a member. A template
-  list in a declaration is bounded, so a crafted file can no longer make the scan quadratic (128 KiB of `T<x y,` ran
-  for more than five minutes), and a 2 MiB brace or semicolon flood peaks at about 12 MiB instead of about 600 MiB.
+  resolves its pointee only through `->`, and a bare (unqualified) call resolves through a using-declaration,
+  alias or typedef only within that declaration's braces, and not inside a class body or out-of-line member
+  function, where the name may be a member. An alias or typedef used as a declared type, a qualified call and a
+  namespace alias still resolve file-wide, so two classes that declare the same alias name for different types
+  can still borrow each other's. A template list in a declaration is bounded, so a crafted file can no longer
+  make the scan quadratic (128 KiB of `T<x y,` took 3 to 5 minutes), and a 2 MiB brace or semicolon flood peaks
+  at about 12 MiB instead of about 600 MiB.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
