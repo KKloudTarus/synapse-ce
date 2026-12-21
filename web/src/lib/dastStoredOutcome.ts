@@ -61,6 +61,10 @@ export interface StoredDastOutcome {
 
 export type StoredDastView =
   | { state: 'empty' }
+  // A verified chain with no outcome sealed here, holding scan summaries that arrived in an
+  // imported engagement bundle. They are another instance's history: the card names them and
+  // shows no local verdict or counts.
+  | { state: 'imported'; importedSummaries: number }
   | { state: 'unverified'; reason: string }
   | { state: 'unreadable'; evidenceId: string }
   | { state: 'record'; outcome: StoredDastOutcome; linkedPassive?: StoredDastOutcome }
@@ -184,7 +188,8 @@ function readLinkedPassive(item: EvidenceItem): StoredDastOutcome | undefined {
  * Only summaries sealed on this instance count: an operator-captured artifact always carries a
  * blob storage reference, so a file uploaded under a DAST kind cannot pose as a scan outcome, and
  * a link that arrived in an imported bundle is another instance's history, not a scan run here.
- * Nothing is shown unless the server reported the chain as verified with an explicit true. A
+ * When no local outcome exists but imported summaries do, the view says so instead of reporting an
+ * empty history. Nothing is shown unless the server reported the chain as verified with an explicit true. A
  * record that cannot be decoded, or that the server's report would also reject, is reported as
  * unreadable with its evidence id rather than guessed at.
  */
@@ -197,11 +202,15 @@ export function latestStoredDastOutcome(ledger: EvidenceLedger): StoredDastView 
         : 'The evidence chain failed verification.'
     return { state: 'unverified', reason: boundReason(ledger.error || fallback) }
   }
-  const records = ledger.items.filter((item) =>
-    (item.kind === DAST_PASSIVE_KIND || item.kind === DAST_ACTIVE_KIND || item.kind === DAST_STOPPED_KIND) && item.storageRef === '' && !item.imported,
-  )
+  const records: EvidenceItem[] = []
+  let importedSummaries = 0
+  for (const item of ledger.items) {
+    if ((item.kind !== DAST_PASSIVE_KIND && item.kind !== DAST_ACTIVE_KIND && item.kind !== DAST_STOPPED_KIND) || item.storageRef !== '') continue
+    if (item.imported) importedSummaries++
+    else records.push(item)
+  }
   const latest = records.pop()
-  if (!latest) return { state: 'empty' }
+  if (!latest) return importedSummaries > 0 ? { state: 'imported', importedSummaries } : { state: 'empty' }
   let content: unknown
   try {
     content = decodeContent(latest)

@@ -93,7 +93,18 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
   } else if (loading || view === null) {
     body = <Spinner label="Loading the stored scan outcome…" className="py-6" />
   } else if (view.state === 'empty') {
-    body = <EmptyState icon={ClockRewind} title="No scan outcome is stored for this engagement" hint="A scan's outcome appears here once it has been sealed into the evidence chain." />
+    body = <EmptyState icon={ClockRewind} title="No local scan outcome is stored for this engagement" hint="A scan run on this instance appears here once its outcome is sealed into the evidence chain." />
+  } else if (view.state === 'imported') {
+    const n = view.importedSummaries
+    body = (
+      <div data-testid="stored-scan-imported">
+        <EmptyState
+          icon={ClockRewind}
+          title="No local scan outcome is stored for this engagement"
+          hint={`The verified evidence holds ${n} imported scan ${n === 1 ? 'summary' : 'summaries'} from another instance. Imported summaries stay in the evidence chain and are not shown here as a local outcome.`}
+        />
+      </div>
+    )
   } else if (view.state === 'unverified') {
     body = <ErrorState message={`The stored scan outcome is not shown because the evidence chain is not verified: ${view.reason}`} />
   } else if (view.state === 'unreadable') {
@@ -109,13 +120,15 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
   }
   return (
     <Card
-      title="Latest stored scan"
+      title="Latest local scan outcome"
       titleClassName="flex items-center gap-2"
       actions={
         <InfoNote label="Where this comes from">
-          The most recent scan outcome sealed into this engagement's hash-chained evidence. It is read
-          from the stored record, so it stays visible after the session ends and when new scans cannot
-          be started.
+          The most recent scan outcome sealed on this instance into the engagement's hash-chained
+          evidence. It is read from the stored record, so it stays visible after the session ends and
+          when new scans cannot be started. Scan summaries that arrived in an imported engagement
+          bundle are another instance's history: they stay in the evidence chain and are counted
+          here, but never shown as a local outcome.
         </InfoNote>
       }
     >
