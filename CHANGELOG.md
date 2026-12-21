@@ -149,6 +149,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
+
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
   grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
