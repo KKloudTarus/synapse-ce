@@ -37,6 +37,138 @@ describe('dast adapters', () => {
     expect(r.proofs[0]).toMatchObject({ checkId: 'xss.reflected', normalizedEndpoint: 'GET /q', hash: 'deadbeef' })
   })
 
+  it('maps claim eligibility onto each proof by hash', async () => {
+    respond({
+      config_sha256: 'abc', incomplete: false, surface: {}, coverage: {},
+      proofs: [
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/security.txt', hash: 'h2' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/x', hash: 'h3' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/.well-known/y', hash: 'h4' },
+      ],
+      claims: [
+        { proof_hash: 'h1', support: 'supported', structural_evidence: 'source_map_document', confirmed: true },
+        { proof_hash: 'h2', support: 'unverified', confirmed: false },
+        { proof_hash: 'h3', support: 'something-new', confirmed: false },
+      ],
+    })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs.map((p) => [p.hash, p.support, p.confirmed])).toEqual([
+      ['h1', 'supported', true],
+      ['h2', 'unverified', false],
+      ['h3', 'unknown', false],
+      ['h4', 'unknown', false],
+    ])
+  })
+
+  it('never confirms a proof without a nonempty hash', async () => {
+    respond({
+      config_sha256: 'abc',
+      proofs: [
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/a.map' },
+        { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/b.map', hash: '' },
+      ],
+      claims: [{ proof_hash: '', support: 'supported', confirmed: true }],
+    })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs.map((p) => [p.hash, p.support, p.confirmed])).toEqual([
+      ['', 'unknown', false],
+      ['', 'unknown', false],
+    ])
+  })
+
+  it.each([
+    ['a single space', ' '],
+    ['several spaces', '   '],
+    ['a tab', '\t'],
+  ])('never confirms a proof whose hash is %s', async (_name, key) => {
+    respond({
+      config_sha256: 'abc',
+      proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/a.map', hash: key }],
+      claims: [{ proof_hash: key, support: 'supported', confirmed: true }],
+    })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: key, support: 'unknown', confirmed: false })
+  })
+
+  it.each([
+    ['only a hash', { hash: 'h1' }],
+    ['no check id', { version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }],
+    ['no version', { check_id: 'sensitive-public-artifact', normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }],
+    ['a blank endpoint', { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: ' ', hash: 'h1' }],
+  ])('never confirms a proof row with %s', async (_name, proof) => {
+    respond({ config_sha256: 'abc', proofs: [proof], claims: [{ proof_hash: 'h1', support: 'supported', confirmed: true }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: 'h1', support: 'unknown', confirmed: false })
+  })
+
+  it.each<[string, string[]]>([
+    ['A first', ['A', 'B']],
+    ['B first', ['B', 'A']],
+  ])('leaves distinct proofs that share a hash unknown (%s)', async (_order, checks) => {
+    respond({
+      config_sha256: 'abc',
+      proofs: checks.map((check) => ({ check_id: check, version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' })),
+      claims: [{ proof_hash: 'h1', support: 'supported', confirmed: true }],
+    })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs.map((p) => [p.checkId, p.support, p.confirmed])).toEqual(checks.map((check) => [check, 'unknown', false]))
+  })
+
+  it('keeps a confirmation when one proof row repeats identically under its hash', async () => {
+    const proof = { check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }
+    respond({ config_sha256: 'abc', proofs: [proof, { ...proof }], claims: [{ proof_hash: 'h1', support: 'supported', confirmed: true }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs.map((p) => [p.support, p.confirmed])).toEqual([
+      ['supported', true],
+      ['supported', true],
+    ])
+  })
+
+  it.each([
+    ['confirmed row last', [{ proof_hash: 'h1', support: 'unverified', confirmed: false }, { proof_hash: 'h1', support: 'supported', confirmed: true }]],
+    ['confirmed row first', [{ proof_hash: 'h1', support: 'supported', confirmed: true }, { proof_hash: 'h1', support: 'unverified', confirmed: false }]],
+  ])('leaves a proof unknown when its claims disagree (%s)', async (_order, claims) => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }], claims })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: 'h1', support: 'unknown', confirmed: false })
+  })
+
+  it.each([
+    ['unverified support', { proof_hash: 'h1', support: 'unverified', confirmed: true }, 'unverified'],
+    ['unknown support token', { proof_hash: 'h1', support: 'something-new', confirmed: true }, 'unknown'],
+    ['missing support', { proof_hash: 'h1', confirmed: true }, 'unknown'],
+  ])('keeps a single claim unconfirmed when its flag contradicts its %s', async (_name, claim, support) => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }], claims: [claim] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ hash: 'h1', support, confirmed: false })
+  })
+
+  it('keeps a confirmation repeated identically under one hash', async () => {
+    const claim = { proof_hash: 'h1', support: 'supported', confirmed: true }
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'sensitive-public-artifact', version: 3, normalized_endpoint: 'https://t/app.js.map', hash: 'h1' }], claims: [claim, { ...claim }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0]).toMatchObject({ support: 'supported', confirmed: true })
+  })
+
+  it.each([
+    ['numeric version from the current server', 3, '3'],
+    ['string version from an older fixture', '1', '1'],
+    ['missing version', undefined, ''],
+  ])('returns the proof version as a string (%s)', async (_name, version, want) => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'security-headers', version, normalized_endpoint: 'https://t/', hash: 'h1' }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(typeof r.proofs[0].version).toBe('string')
+    expect(r.proofs[0].version).toBe(want)
+  })
+
+  it('leaves claim support unset when the server reports no claims', async () => {
+    respond({ config_sha256: 'abc', proofs: [{ check_id: 'security-headers', version: 2, normalized_endpoint: 'https://t/', hash: 'h1' }] })
+    const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
+    expect(r.proofs[0].support).toBeUndefined()
+    expect(r.proofs[0].confirmed).toBeUndefined()
+  })
+
   it('maps the custody outcome of a durable run status', async () => {
     respond({ id: 'run-1', status: 'failed', error_code: 'interrupted', outcome: { state: 'unresolved', reason: 'consumed_without_result', receipt_id: 'run-1-approval-consumed' } })
     const run = await api.getDastRun('eng-1', 'run-1')

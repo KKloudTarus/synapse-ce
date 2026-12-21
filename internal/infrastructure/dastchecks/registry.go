@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -98,8 +99,10 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	}
 	path := strings.ToLower(mustPath(endpoint))
 	body := strings.ToLower(o.BodyExcerpt)
-	// A published artifact needs captured content, not just a successful path.
-	artifactServed := servedSuccessfully(o.Status) && !strings.EqualFold(o.BodySHA256, emptyBodySHA256)
+	// A body claim needs a response that could carry one, the same rule VerifyProof applies, so a
+	// proof this emits is never rejected on review. A published artifact also needs a 2xx status.
+	carried := bodyCarried(o.Method, o.Status, o.BodySHA256)
+	artifactServed := servedSuccessfully(o.Status) && carried
 	if strings.HasSuffix(path, ".map") && artifactServed && looksSourceMap(body) {
 		add("sensitive-public-artifact", "public_artifact", nil, "source_map_path")
 	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "source") {
@@ -107,7 +110,7 @@ func evaluate(o ports.DASTObservation, endpoint string, allowed map[string]bool)
 	} else if strings.Contains(path, "/.well-known/") && artifactServed && strings.Contains(body, "private") {
 		add("sensitive-public-artifact", "public_artifact", nil, "well_known_path", "body:private")
 	}
-	if strings.Contains(body, "synapse-auth-weakness") {
+	if carried && strings.Contains(body, "synapse-auth-weakness") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "body:synapse-auth-weakness")
 	} else if slices.Contains(headers, "x-synapse-auth-weakness") || hasPrefix(headers, "x-synapse-auth-weakness:") {
 		add("auth-configured-weakness", "configured_auth_weakness", nil, "header:x-synapse-auth-weakness")
@@ -149,10 +152,59 @@ func servedSuccessfully(status int) bool {
 
 const emptyBodySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+var (
+	sourceMapMappings = regexp.MustCompile(`"mappings"\s*:\s*"`)
+	sourceMapVersion  = regexp.MustCompile(`"version"\s*:`)
+)
+
+var bodyDigestRE = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// recordable reports whether an observation's own metadata can back any proof: a method, a final
+// HTTP status and a well-formed body digest.
+func recordable(method string, status int, bodySHA256 string) bool {
+	return strings.TrimSpace(method) != "" && status >= 100 && status <= 599 && bodyDigestRE.MatchString(bodySHA256)
+}
+
+// bodyCarried reports whether the recorded response could have delivered body content: HEAD, 1xx,
+// 204, 205 and 304 responses carry none, and the empty-body digest records that none arrived.
+func bodyCarried(method string, status int, bodySHA256 string) bool {
+	if strings.EqualFold(strings.TrimSpace(method), http.MethodHead) || status < 200 {
+		return false
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusResetContent, http.StatusNotModified:
+		return false
+	}
+	return !strings.EqualFold(bodySHA256, emptyBodySHA256)
+}
+
+// verifyConsistency rejects a proof whose sanitized metadata contradicts the claim it carries. It
+// reads only the stored fields and never changes them. A field the proof version predates stays
+// unknown: version 1 did not record HeadersCaptured, so the capture checks start at version 2.
+func verifyConsistency(p ports.DASTProof) error {
+	o := p.Observation
+	for _, token := range o.PredicateTokens {
+		if strings.HasPrefix(token, "body:") && !bodyCarried(o.Method, o.Status, o.BodySHA256) {
+			return fmt.Errorf("%w: DAST proof claims body content that its recorded response cannot carry", shared.ErrValidation)
+		}
+		if strings.HasPrefix(token, "header:") && p.Version >= 2 && !o.HeadersCaptured {
+			return fmt.Errorf("%w: DAST proof claims a header but records no captured headers", shared.ErrValidation)
+		}
+	}
+	if len(o.Headers) > 0 && p.Version >= 2 && !o.HeadersCaptured {
+		return fmt.Errorf("%w: DAST proof lists headers but records no captured headers", shared.ErrValidation)
+	}
+	return nil
+}
+
 // looksSourceMap checks the captured excerpt for the source-map document shape, so an HTML error
-// page served with 200 at a .map path is not reported as a published source map.
+// page served with 200 at a .map path is not reported as a published source map. The document must
+// be a JSON object (after an optional BOM and the `)]}'` prefix the format allows) with a `version`
+// key and a string `mappings` value: a soft 404 or an SPA fallback page can carry source-map words in
+// inline script data or a JSON error body.
 func looksSourceMap(body string) bool {
-	return strings.Contains(body, `"mappings"`) || strings.Contains(body, `"sources"`) || strings.Contains(body, `"sourcesContent"`)
+	doc := strings.TrimLeft(strings.TrimPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), ")]}'"), " \t\r\n")
+	return strings.HasPrefix(doc, "{") && sourceMapMappings.MatchString(doc) && sourceMapVersion.MatchString(doc)
 }
 
 // Version 2 binds HeadersCaptured. Version 3 tightens only the public-artifact contract.
@@ -199,13 +251,16 @@ func checkCWE(id string) string {
 }
 
 func (e *Evaluator) VerifyProof(p ports.DASTProof) error {
-	if !e.dastcheckID(p.CheckID) || checkCWE(p.CheckID) == "" || p.Version < 1 || p.Version > checkProofVersion(p.CheckID) || p.NormalizedEndpoint == "" || p.Observation.Method == "" || p.Observation.Status < 100 || p.Observation.Status > 599 || len(p.Observation.BodySHA256) != 64 {
+	if !e.dastcheckID(p.CheckID) || checkCWE(p.CheckID) == "" || p.Version < 1 || p.Version > checkProofVersion(p.CheckID) || p.NormalizedEndpoint == "" || p.Observation.Method == "" || !recordable(p.Observation.Method, p.Observation.Status, p.Observation.BodySHA256) {
 		return fmt.Errorf("%w: invalid closed DAST proof", shared.ErrValidation)
 	}
 	for _, token := range p.Observation.PredicateTokens {
 		if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
 			return fmt.Errorf("%w: invalid DAST predicate token", shared.ErrValidation)
 		}
+	}
+	if err := verifyConsistency(p); err != nil {
+		return err
 	}
 	switch p.CheckID {
 	case "security-headers":

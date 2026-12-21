@@ -1,0 +1,14 @@
+[
+  { "kind": "url", "value": "https://www.example.com", "detail": "200", "httpStatus": 200, "certificate": { "trust": "unchecked", "reason": "not_recorded" } },
+  { "kind": "url", "value": "https://login.example.com", "detail": "302", "httpStatus": 302, "certificate": { "trust": "unchecked", "reason": "not_recorded" } },
+  { "kind": "url", "value": "https://shop.example.com", "detail": "200", "httpStatus": 200, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "https://api.example.com", "detail": "401", "httpStatus": 401, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "http://legacy.example.com", "detail": "301", "httpStatus": 301, "certificate": { "trust": "unchecked", "reason": "plaintext" } },
+  { "kind": "url", "value": "https://docs.example.com", "detail": "404", "httpStatus": 404, "certificate": { "trust": "unchecked", "reason": "not_recorded" } },
+  { "kind": "url", "value": "https://status.example.com", "detail": "503", "httpStatus": 503, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "http://intranet.example.com", "detail": "200", "httpStatus": 200, "certificate": { "trust": "unchecked", "reason": "plaintext" } },
+  { "kind": "url", "value": "https://media.example.com", "detail": "403", "httpStatus": 403, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "https://portal.example.com", "detail": "200", "httpStatus": 200, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "https://app.example.com", "detail": "200", "httpStatus": 200, "certificate": { "trust": "unchecked", "reason": "no_verdict" } },
+  { "kind": "url", "value": "https://cdn.example.com", "detail": "204", "httpStatus": 204, "certificate": { "trust": "unchecked", "reason": "no_verdict" } }
+]

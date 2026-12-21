@@ -1,0 +1,131 @@
+{
+  "document": {"title": "Sanitized fixture: Red Hat Enterprise Linux 9.4 EUS AppStream security update"},
+  "product_tree": {
+    "branches": [
+      {
+        "category": "vendor", "name": "Red Hat",
+        "branches": [
+          {
+            "category": "product_family", "name": "Red Hat Enterprise Linux",
+            "branches": [
+              {
+                "category": "product_name", "name": "Red Hat Enterprise Linux AppStream EUS (v.9.4)",
+                "product": {
+                  "name": "Red Hat Enterprise Linux AppStream EUS (v.9.4)",
+                  "product_id": "AppStream-9.4.0.Z.EUS",
+                  "product_identification_helper": {"cpe": "cpe:/a:redhat:rhel_eus:9.4::appstream"}
+                }
+              },
+              {
+                "category": "product_name", "name": "Red Hat Enterprise Linux 7 Extended Life Cycle Support",
+                "product": {
+                  "name": "Red Hat Enterprise Linux 7 Extended Life Cycle Support",
+                  "product_id": "7Server-ELS",
+                  "product_identification_helper": {"cpe": "cpe:/o:redhat:rhel_els:7"}
+                }
+              }
+            ]
+          },
+          {
+            "category": "architecture", "name": "x86_64",
+            "branches": [
+              {
+                "category": "product_version", "name": "python3.11-0:3.11.7-1.el9_4.x86_64",
+                "product": {
+                  "name": "python3.11-0:3.11.7-1.el9_4.x86_64",
+                  "product_id": "python3.11-0:3.11.7-1.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/python3.11@3.11.7-1.el9_4?arch=x86_64"}
+                }
+              },
+              {
+                "category": "product_version", "name": "python3.11-libs-0:3.11.7-1.el9_4.x86_64",
+                "product": {
+                  "name": "python3.11-libs-0:3.11.7-1.el9_4.x86_64",
+                  "product_id": "python3.11-libs-0:3.11.7-1.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/python3.11-libs@3.11.7-1.el9_4?arch=x86_64"}
+                }
+              },
+              {
+                "category": "product_version", "name": "git-0:2.43.5-1.el9_4.x86_64",
+                "product": {
+                  "name": "git-0:2.43.5-1.el9_4.x86_64",
+                  "product_id": "git-0:2.43.5-1.el9_4.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/git@2.43.5-1.el9_4?arch=x86_64"}
+                }
+              },
+              {
+                "category": "product_version", "name": "nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64",
+                "product": {
+                  "name": "nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64",
+                  "product_id": "nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/nodejs@20.12.2-1.module%2Bel9.4.0%2B21731%2B46b5c7cd?arch=x86_64&epoch=1"}
+                }
+              },
+              {
+                "category": "product_version", "name": "openssl-1:1.0.2k-27.el7_9.x86_64",
+                "product": {
+                  "name": "openssl-1:1.0.2k-27.el7_9.x86_64",
+                  "product_id": "openssl-1:1.0.2k-27.el7_9.x86_64",
+                  "product_identification_helper": {"purl": "pkg:rpm/redhat/openssl@1.0.2k-27.el7_9?arch=x86_64&epoch=1"}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "relationships": [
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "python3.11 as a component of RHEL AppStream EUS 9.4", "product_id": "AppStream-9.4.0.Z.EUS:python3.11-0:3.11.7-1.el9_4.x86_64"},
+        "product_reference": "python3.11-0:3.11.7-1.el9_4.x86_64",
+        "relates_to_product_reference": "AppStream-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "python3.11-libs as a component of RHEL AppStream EUS 9.4", "product_id": "AppStream-9.4.0.Z.EUS:python3.11-libs-0:3.11.7-1.el9_4.x86_64"},
+        "product_reference": "python3.11-libs-0:3.11.7-1.el9_4.x86_64",
+        "relates_to_product_reference": "AppStream-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "git as a component of RHEL AppStream EUS 9.4", "product_id": "AppStream-9.4.0.Z.EUS:git-0:2.43.5-1.el9_4.x86_64"},
+        "product_reference": "git-0:2.43.5-1.el9_4.x86_64",
+        "relates_to_product_reference": "AppStream-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "nodejs as a component of RHEL AppStream EUS 9.4", "product_id": "AppStream-9.4.0.Z.EUS:nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64"},
+        "product_reference": "nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64",
+        "relates_to_product_reference": "AppStream-9.4.0.Z.EUS"
+      },
+      {
+        "category": "default_component_of",
+        "full_product_name": {"name": "openssl as a component of RHEL 7 ELS", "product_id": "7Server-ELS:openssl-1:1.0.2k-27.el7_9.x86_64"},
+        "product_reference": "openssl-1:1.0.2k-27.el7_9.x86_64",
+        "relates_to_product_reference": "7Server-ELS"
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2099-10003",
+      "title": "python: sanitized fixture flaw",
+      "product_status": {
+        "fixed": [
+          "AppStream-9.4.0.Z.EUS:python3.11-0:3.11.7-1.el9_4.x86_64",
+          "AppStream-9.4.0.Z.EUS:python3.11-libs-0:3.11.7-1.el9_4.x86_64",
+          "AppStream-9.4.0.Z.EUS:nodejs-1:20.12.2-1.module+el9.4.0+21731+46b5c7cd.x86_64",
+          "7Server-ELS:openssl-1:1.0.2k-27.el7_9.x86_64"
+        ]
+      }
+    },
+    {
+      "cve": "CVE-2099-10004",
+      "title": "git: sanitized fixture flaw",
+      "product_status": {
+        "known_affected": ["AppStream-9.4.0.Z.EUS:git-0:2.43.5-1.el9_4.x86_64"]
+      }
+    }
+  ]
+}

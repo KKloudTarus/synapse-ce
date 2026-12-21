@@ -115,6 +115,9 @@ func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.Adv
 	if err := validateProductionNetworkedTools(cfg); err != nil {
 		return Execution{}, err
 	}
+	if err := cfg.ValidateSASTFindingBudget(); err != nil {
+		return Execution{}, err
+	}
 	floor, err := TargetFloor(cfg)
 	if err != nil {
 		return Execution{}, err
@@ -481,8 +484,16 @@ func Configure(svc *scauc.Service, cfg config.Config, sb *sandbox.Runner, log *s
 		// SYNAPSE_SAST_SOURCE_BUDGET_BYTES raises the source retained for cross-file context. The default
 		// never binds on an ordinary repository; on a monorepo the unretained part of the tree is scanned by
 		// no rule, and the scan reports how many files that was.
-		svc.SetSASTAnalyzer(sast.New().WithSourceBudget(cfg.SASTSourceBudgetBytes))
-		log.Info("pattern-SAST ENABLED (weak crypto / hardcoded secrets / insecure config)")
+		// SYNAPSE_SAST_MAX_FINDINGS[_PER_FILE] set the finding cap; BuildExecution refused an out-of-range
+		// value at startup, so an error here means no execution path will scan and SAST stays unwired.
+		analyzerBudget := cfg.SASTFindingBudget()
+		analyzer, err := sast.New().WithSourceBudget(cfg.SASTSourceBudgetBytes).WithFindingBudget(analyzerBudget)
+		if err != nil {
+			log.Error("pattern-SAST NOT wired: invalid finding budget", "error", err)
+		} else {
+			svc.SetSASTAnalyzer(analyzer)
+			log.Info("pattern-SAST ENABLED (weak crypto / hardcoded secrets / insecure config)", "max_findings", analyzerBudget.Total, "max_findings_per_file", analyzerBudget.PerFile)
+		}
 	}
 	if cfg.SecretScanEnabled {
 		svc.SetSecretScanner(secretscan.New()) // deterministic, redacted secret scan in the scan pipeline
