@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { capabilityOperation, catalogOperationHint, catalogOperationOffered, historyVisible, loadCapabilities, loadCapabilityRead, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
+import { capabilityActionable, capabilityOperation, catalogOperationHint, catalogOperationOffered, historyVisible, loadCapabilities, loadCapabilityRead, operationHint, operationOffered, resetCapabilityCache } from './capabilities'
 import type { Capability, CapabilityOperation } from './types'
 
 // Read-only catalog fixtures for the `dast` operations (GET /api/v1/capabilities).
@@ -246,6 +246,19 @@ describe('capability operations', () => {
     const index = await loadCapabilities()
     expect(index?.get('dast')?.enabled).toBe(false)
     expect(operationOffered(index, 'dast', 'execution')).toBe(false)
+  })
+
+  const ready = { state: 'available', source: 'this_process', reason: 'Observed wired.', observed_at: '2026-12-15T09:00:00Z', observed_age_seconds: 3 }
+  const notReady = { state: 'unavailable', source: 'this_process', reason: 'Observed not wired.', observed_at: '2026-12-15T09:00:00Z', observed_age_seconds: 3 }
+  it.each([
+    ['ready first', [{ ...base, readiness: ready }, { ...base, readiness: notReady }]],
+    ['not ready first', [{ ...base, readiness: notReady }, { ...base, readiness: ready }]],
+    ['readiness omitted first', [base, { ...base, readiness: ready }]],
+  ] as const)('duplicate rows that disagree on readiness confirm nothing (%s)', async (_name, rows) => {
+    serveAll([...rows])
+    const index = await loadCapabilities()
+    expect(index?.get('dast')?.readiness?.state).toBe('unknown')
+    expect(capabilityActionable(index, 'dast')).toBe(false)
   })
 
   it('reads an available row that carries a reason as unknown and explains it', async () => {

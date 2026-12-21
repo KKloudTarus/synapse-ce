@@ -33,7 +33,8 @@ const OPERATION_KEYS: readonly CapabilityOperationKey[] = ['history', 'verificat
 /**
  * Two rows for one capability key. Rows that agree collapse to one. Rows that disagree keep the
  * first row's name, switch and dependencies for display, but every decision is order-independent:
- * `enabled` only when both rows say so, `planned` when either does, and the result always carries an
+ * `enabled` only when both rows say so, `planned` when either does, readiness only when both rows
+ * report the same one (otherwise an unconfirmed `unknown`), and the result always carries an
  * operations report in which an operation keeps its answer only when both rows report it the same
  * way. An operation one row omits, or a row without operations against one with them, reads as
  * conflicting, so neither ordering offers an action the other would withhold.
@@ -47,7 +48,10 @@ function mergeCapability(a: Capability, b: Capability): Capability {
     if (!left && !right) continue
     operations.push(left && right ? mergeOperation(left, right) : { key, state: 'unknown', reason: CONFLICTING_REPORT })
   }
-  return { ...a, enabled: a.enabled && b.enabled, planned: a.planned || b.planned, operations }
+  const readiness = JSON.stringify(a.readiness) === JSON.stringify(b.readiness)
+    ? a.readiness
+    : { state: 'unknown' as const, source: 'none' as const, reason: '', observedAt: '', observedAgeSeconds: null }
+  return { ...a, enabled: a.enabled && b.enabled, planned: a.planned || b.planned, readiness, operations }
 }
 
 /** The catalog keyed by capability. A repeated key is merged by `mergeCapability`, never last-wins. */

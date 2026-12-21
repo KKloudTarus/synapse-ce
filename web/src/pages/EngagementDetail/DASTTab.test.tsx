@@ -320,6 +320,33 @@ describe('DASTTab', () => {
       expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
     })
 
+    it('keeps the stored outcome readable when the server offers no new work', async () => {
+      serveDast([
+        { key: 'history', state: 'available' },
+        { key: 'verification', state: 'unavailable', reason: 'judgments_disabled' },
+        { key: 'execution', state: 'unavailable', reason: 'judgments_disabled' },
+      ])
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never)
+      renderTab()
+      expect(await screen.findByTestId('stored-scan-outcome')).toHaveTextContent('request budget exhausted')
+      expect(await screen.findByText(/Starting a DAST scan is not available here: the judgment lifecycle is off/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Propose scan/ })).toBeDisabled()
+    })
+
+    it('hides the stored outcome only when the server reports history unavailable', async () => {
+      serveDast([
+        { key: 'history', state: 'unavailable', reason: 'judgments_disabled' },
+        { key: 'verification', state: 'unavailable', reason: 'judgments_disabled' },
+        { key: 'execution', state: 'unavailable', reason: 'judgments_disabled' },
+      ])
+      vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never)
+      renderTab()
+      expect(await screen.findByText(/Starting a DAST scan is not available here: the judgment lifecycle is off/)).toBeInTheDocument()
+      expect(screen.queryByText('Latest stored scan')).not.toBeInTheDocument()
+    })
+
     it('shows the loading state while the stored record is read', async () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.evidenceLedger).mockImplementation(() => new Promise(() => {}))

@@ -4,7 +4,7 @@ import { Button, Card, EmptyState, ErrorState, Field, InfoNote, Input, Pill, Sel
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
 import { ApiError, api } from '../../lib/api'
-import { catalogOperationHint, catalogOperationOffered, useCapabilityCatalog } from '../../lib/capabilities'
+import { catalogOperationHint, catalogOperationOffered, historyVisible, useCapabilityCatalog } from '../../lib/capabilities'
 import type { DastProposal, DastScanInput, DastScanResult, RuntimeVerifyInput, RuntimeVerifyOutcome } from '../../lib/api'
 import { latestStoredDastOutcome, type StoredDastView } from '../../lib/dastStoredOutcome'
 import type { EvidenceLedger, Judgment } from '../../lib/types'
@@ -375,7 +375,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
 
   return (
     <div className="space-y-4">
-      <StoredScanOutcome view={stored.data} loading={stored.loading} error={stored.error} />
+      {historyVisible(catalog.index, 'dast') && <StoredScanOutcome view={stored.data} loading={stored.loading} error={stored.error} />}
       <Card
         title="Authenticated DAST scan"
         titleClassName="flex items-center gap-2"
