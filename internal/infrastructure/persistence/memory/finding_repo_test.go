@@ -89,6 +89,51 @@ func TestFindingRepositoryUpsertVersionOnlyChangesForMachineProjection(t *testin
 	}
 }
 
+func TestFindingRepositorySourceLocationVersioning(t *testing.T) {
+	repo := NewFindingRepository()
+	ctx := context.Background()
+	location := finding.SourceLocation{File: "overlay/job-patch.yaml", StartLine: 11, EndLine: 11, Origin: "field"}
+	item := finding.Finding{
+		ID: "f-location", EngagementID: "e-location", Title: "privileged", Severity: shared.SeverityHigh,
+		Status: finding.StatusOpen, Kind: finding.KindMisconfig, RuleKey: "privileged", DedupKey: "misconfig:location", Version: 1,
+		SourceLocation: &location,
+	}
+	expect := func(step string, version int, want finding.SourceLocation) {
+		t.Helper()
+		list, err := repo.ListByEngagement(ctx, item.EngagementID)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: list len=%d err=%v", step, len(list), err)
+		}
+		got := list[0]
+		if got.Version != version || got.SourceLocation == nil || *got.SourceLocation != want {
+			t.Fatalf("%s: version %d location %+v, want version %d location %+v", step, got.Version, got.SourceLocation, version, want)
+		}
+	}
+	if err := repo.Upsert(ctx, []finding.Finding{item}); err != nil {
+		t.Fatal(err)
+	}
+	replay := item
+	replay.SourceLocation = nil
+	if err := repo.Upsert(ctx, []finding.Finding{item, replay}); err != nil {
+		t.Fatal(err)
+	}
+	expect("replay", 1, location)
+	changedLocation := location
+	changedLocation.Origin = "resource"
+	changed := item
+	changed.SourceLocation = &changedLocation
+	if err := repo.Upsert(ctx, []finding.Finding{changed}); err != nil {
+		t.Fatal(err)
+	}
+	expect("origin change", 2, changedLocation)
+	retitled := item
+	retitled.Title, retitled.SourceLocation = "retitled", nil
+	if err := repo.Upsert(ctx, []finding.Finding{retitled}); err != nil {
+		t.Fatal(err)
+	}
+	expect("changed replay without location", 3, changedLocation)
+}
+
 func TestFindingRepositoryDeepCopiesDataFlow(t *testing.T) {
 	repo := NewFindingRepository()
 	column := 4
