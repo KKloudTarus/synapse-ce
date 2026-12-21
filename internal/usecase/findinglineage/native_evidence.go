@@ -21,8 +21,9 @@ const MaxNativeObservations = 100000
 // No workflow status, raw finding description, source excerpt, or secret enters
 // this retained contract. Ownership is assigned from the selected sealed run.
 type NativeEvidence struct {
-	Version int
-	Records []CorrelateInput
+	Version            int
+	Records            []CorrelateInput
+	LicenseFactsSHA256 string `json:"license_facts_sha256,omitempty"`
 }
 
 func BuildNativeEvidenceRecord(item finding.Finding, target string, current *vulnerability.Vulnerability) (CorrelateInput, error) {
@@ -93,7 +94,7 @@ func (projector *ShadowProjector) projectNativeEvidence(ctx context.Context, sna
 		dimensions := runs[runID]
 		evidence, err := projector.nativeEvidence.GetScanRunEvidence(ctx, snapshot.TenantID, runID)
 		if err != nil {
-			return fmt.Errorf("load immutable selected-run evidence: %w", err)
+			return fmt.Errorf("load immutable selected-run evidence: %w", ports.AssessmentLifecycleReadError(err))
 		}
 		if err := evidence.Validate(); err != nil {
 			return err
@@ -103,7 +104,7 @@ func (projector *ShadowProjector) projectNativeEvidence(ctx context.Context, sna
 		}
 		run, err := projector.nativeRuns.GetScanRun(ctx, snapshot.TenantID, runID)
 		if err != nil {
-			return err
+			return ports.AssessmentLifecycleReadError(err)
 		}
 		if !run.IsSealed() || run.EngagementID != snapshot.AssessmentID {
 			return fmt.Errorf("%w: selected run evidence ownership mismatch", shared.ErrValidation)

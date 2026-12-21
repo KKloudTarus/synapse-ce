@@ -635,11 +635,11 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. |
 | `SYNAPSE_FLEET_CORRELATION_WINDOW` | `30m` | Session gap for correlation, detections on one (asset, host) more than this apart start a new incident. |
 | `SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS` | `5m` | Delay between maximum observed event time and the monotonic watermark. A newly seen detection behind the previous watermark is isolated with a visible coverage note rather than silently rewriting a finalized session. |
-| `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on detections one incident reflects individually before a storm is suppressed to a single note. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
@@ -647,6 +647,34 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_ENROL_URL` | `SYNAPSE_FLEET_URL` | One-time enrollment API base URL for `synapse-agent`; after enrollment, the agent uses `SYNAPSE_FLEET_URL`. HTTPS is required except for a loopback host. |
 | `SYNAPSE_FLEET_CA_CERT` / `_CA_KEY` / `_CERT_TTL` | empty / empty / `720h` | Enrolment PKI for agent client certificates (never logged). |
 | `SYNAPSE_FLEET_SIGNER_KEY` | empty | Signing key for agent packages/updates (never logged). |
+
+### Correlation signal limit
+
+`SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` counts candidate signals, not detections. The initial
+signal that creates a session, every detection signal, and every distinct detection–timeline event
+pair share one limit. Timeline signals are keyed per detection and event, so two detections linked
+to the same timeline event produce four candidate signals in a fresh session (two detection signals
+and two timeline signals), even though the incident displays that timeline event once.
+
+Signals are counted in event-time order. Up to the limit they are attached to the incident; beyond
+it they are still written to the assignment ledger as suppressed and are not added to the incident.
+The correlator summarizes suppressed assignments in one comment per affected incident and
+consumption page (`correlation storm: N further signal(s) suppressed from this incident`). The
+detection ledger still retains every detection, whether or not its signal was suppressed.
+
+For example, eight detections whose overlapping evidence windows contain 6, 12, 16, 16, 16, 16, 16
+and 16 timeline references produce 8 detection signals plus 114 distinct detection–timeline pairs,
+or 122 candidate assignments. With the default limit of 100, 100 assignments attach (in that run,
+five detection signals and 95 timeline signals) and 22 are suppressed (three detection signals and
+19 timeline signals). The detection ledger still holds all eight detections, the assignment ledger
+holds all 122 assignments, and the incident view shows only attached members: five detections and
+the 36 distinct timeline events referenced by the 95 attached timeline signals.
+
+`SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
+`SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
+not the incident signal limit: the first caps causal timeline references fetched for one detection,
+and the second caps their total across one source page (and must be at least the per-detection
+cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
 
 ### Response settings
 
@@ -711,6 +739,10 @@ and [batching and rollback](notification-operations.md#digests-and-explicit-reci
 for migration order and compatibility with older workers.
 
 ### Document publishing
+
+Document publication has no separate feature flag. The `integrations` profile builds
+artifacts from verified stored evidence through dispatch-only tool adapters. Worker
+profiles use separate maintenance leases to avoid suppressing another profile’s maintenance.
 
 Publication requires PostgreSQL and the release authority, source policy,
 legal-hold, evidence and redaction services. Schedules additionally need

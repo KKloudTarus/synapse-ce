@@ -53,6 +53,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
+  When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
+  the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
+  while keeping exit `3` and the failing status sent to the check provider. When at least one condition has
+  definitively failed alongside an unresolved condition, the heading stays `❌ **Quality gate failed**`, exit
+  remains `1`, and the failure count includes only the settled failures. Definitive passes (including capped
+  runs whose conditions are all settled passing) keep `✅ **Quality gate passed**` and exit `0`, and
+  condition row labels and order are unchanged.
 - **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
   (#2042).** Every binary used to ignore such a value and run on the default, with nothing in the log:
   `SYNAPSE_FLEET_CERT_TTL=2d` is not Go duration syntax, so the API silently issued 720h certificates.
@@ -86,6 +94,182 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **An advisory re-keyed by a later record keeps its ranges, whatever the input order (#1990).** When a
+  GHSA-only advisory was stored first and a later record joined it to a CVE, the materializer rejected the
+  later record as an alias conflict, so its ranges were lost in that order and kept in the reverse one. The
+  merge now retires the GHSA canonical with a withdrawn revision that names its successor and keeps its own
+  history, and the CVE canonical holds both source range sets. Reconciliation handles the retirement first,
+  so occurrences leave the retired id before the successor raises them. A lookup of a stored advisory
+  revision follows an alias only when the requested ID has no history of its own and returns no result
+  if that history exists but lacks the revision. The withdrawn revision is linked to
+  the sync run that delivered the re-keying record, so the run lists it next to the successor's revision,
+  and it stores an empty alias list that the catalog search reads like any other. A record that names two
+  CVEs is still rejected. `sync-advisories` now prints a disposition line for each rejected record with its
+  reason, identities and every range set it carried, and its summary ends with `status: complete` or
+  `status: partial`. Online sync samples now include the conflict reason.
+
+- **The Hosts search hint stays readable on narrow screens (#2181).** On a 390 px viewport, the single
+  long placeholder on the Hosts search input clipped mid-word and hid OS and cloud instance search.
+  The input now keeps the `"Search hosts"` accessible name with a short `"Search hosts"` placeholder
+  and wraps its supported-field guidance (`host, machine ID, agent, OS, and cloud instance`) in
+  visible help text associated via `aria-describedby`, without changing search matching.
+
+- **A hosted Dart package keeps the SHA-256 its `pubspec.lock` declares (#2134).** The owned SBOM read each
+  hosted package's name, version and registry from `pubspec.lock` but dropped the `sha256` in its
+  description, so a Dart inventory carried no checksum where the Cargo, npm and pnpm inventories did. A
+  hosted package now carries that digest as a `SHA256` checksum, in the native document and in the CycloneDX
+  `hashes`, whether the lockfile quotes the value or not. Only 64 hexadecimal characters count, and the value
+  is stored in lowercase. A missing, short, long, non-hex or base64 value gives no checksum and the package
+  stays in the inventory. A Git, path or SDK record never gets one even if a `sha256` line appears in it, and
+  a value is not carried over from one record to the next. The digest is what the lockfile declares and was
+  not checked against the package archive. Registry, version, scope, Git revision and the root-to-direct
+  links are unchanged. The owned producer is now `ownsbom/0.23.0`, so an SBOM cached under 0.22.0, which has
+  no checksum on any Dart package, is regenerated.
+
+- **A `bun.lock` package keeps the integrity digest its lockfile declares (#2127).** The owned SBOM read
+  every package from a `bun.lock` but dropped its integrity value, so a Bun inventory carried no checksum
+  where the same dependencies from `pnpm-lock.yaml`, `package-lock.json` and `yarn.lock` did. A package
+  now carries the digest of its entry, as `SHA512` and in the CycloneDX `hashes`, the same way the other
+  npm readers do. Only a value that is base64 of a recognized algorithm's exact size counts, so a short,
+  malformed, hex or non-string value gives no checksum and the package stays in the inventory. A version
+  that sits in several slots (hoisted, nested under a workspace, or installed under an alias) carries one
+  digest when every slot that declares one agrees; a slot with no digest does not count against it. When
+  two slots declare different digests for the same algorithm the package carries none, and which slot the
+  walk meets first does not decide it. The digest is what the lockfile declares and was not checked
+  against the package contents. The owned producer is now `ownsbom/0.22.0`, so an SBOM cached under
+  0.21.0, which has no checksum on any Bun package, is regenerated.
+- **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
+  singular label when one row is displayed, both alone and in the filtered-total form, which reads
+  “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
+- **Fleet correlation docs explain how timeline references count toward the incident limit (#2138).**
+  The configuration reference and the Go configuration comment described
+  `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` as a detection count, but the correlator shares one
+  limit across the initial signal, detection signals and distinct detection–timeline event pairs.
+  The guide now shows how two detections linked to one timeline event make four candidate signals,
+  how a small detection count can reach the default cap of 100, and how suppressed assignments are
+  recorded in the ledger and summarized per incident and page. It also keeps the separate
+  per-detection and per-page timeline reference limits distinct from that cap.
+
+- **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
+  Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
+  same as a clean evaluation although no rule targets Swift and the Dart and Objective-C rules cover only a
+  few weaknesses. `--json` and server scan results now carry `sast_language_coverage`: per admitted source
+  language, the files admitted, evaluated, unsupported and missing, the language-specific and
+  language-agnostic security rule counts, the CWE identifiers the catalogue's language rules can
+  evaluate (`available_properties`) and those confirmed on completed files (`properties`).
+  A file that stopped early counts in both `files_evaluated` and `files_partial`. When no file
+  completed evaluation, the row omits `properties`. Languages with no rule of their own read
+  `unsupported`. Missing or incomplete files yield `partial` or `not_evaluated` for supported
+  languages. Each of these states prints a source warning. A fully evaluated language with no
+  findings reads `evaluated` with no warning. A licenses-only refresh that keeps the
+  earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
+  a record stored before the rows existed gains none.
+
+- **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
+  safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
+  evidence as a separate write. When the receipt write failed, the approval stayed consumed without a
+  receipt, and the operator's retry was refused as "already consumed". Both writes now commit in one
+  tenant transaction: a failed receipt leaves the approval approved and no receipt, racing consumers
+  commit one consumption and one receipt, and the probe runs only after that commit. The in-memory
+  evidence store now rolls back with its tenant transaction like the Postgres one, and the API wires
+  the in-memory transaction runner for the DAST workflow when it runs without Postgres.
+- **A durable DAST run's outcome stays readable after a lost reply or a restart (#2010).** A worker
+  that died after consuming the approval left the run `running`, and the redelivery recorded it as
+  `failed`/`interrupted` whether the approval had been consumed, the probe had finished, or neither.
+  The verdict was sealed under a random id, so nothing linked it back to the run. A durable run now
+  seals its verdict under a stable run-bound id, and `GET /api/v1/engagements/{id}/dast/runs/{rid}`
+  adds an `outcome` resolved from the run's custody: `committed` when the verdict is sealed,
+  `unresolved` when the approval consumption receipt exists without a verdict, and `failed` only when
+  the stored approval is unconsumed or consumed by another run. A run whose approval was consumed
+  without a bound run (a receipt sealed under a generated id by an earlier release) stays
+  `unresolved` with reason `legacy_custody`. The record is read again after its custody, so a queued
+  record is never returned beside a receipt that committed in between. The response carries the
+  receipt id. The read has no side effects, and a redelivery still never re-executes the probe. The
+  interrupted record now links the sealed verdict. The approval is read only when its state can decide
+  the outcome, so a recorded failure stays readable when its approval row is absent, and an interrupted
+  run without a receipt or an approval row stays `unresolved` with reason `approval_unavailable`.
+  A failed record with an absent or blank error code names no cause, so custody decides it as for an
+  interrupted run: a receipt without a verdict stays `unresolved` with reason
+  `consumed_without_result` instead of reading as `recorded_failure`.
+
+- **The VB.NET contextual rules respect the per-file finding share (#2092).** `vb:empty-catch` and
+  `vb:idisposable-not-disposed` bypassed the per-class budget: the pass stopped when the file's combined
+  findings equalled the share and ran without limit once they were already past it. One file could keep 62
+  quality findings against a share of 50, and dropped matches were neither counted nor marked truncated.
+  The pass now goes through the same budget and dedupe as the line rules. A contextual match the quality
+  share refuses is dropped and counted exactly, and the file keeps being evaluated: a file with 49 security
+  findings, 2 line-rule quality findings and 60 empty catches keeps 99 results (49 security, 50 quality),
+  counts 12 exact omissions and is not reported as stopped. Only a security share that refuses a match
+  stops the file.
+
+- **A capped static-analysis result says what it left out (#1994).** SAST keeps at most 500 findings, and a
+  scan that reached the limit only said its findings were "a lower bound". On a 15-file fixture the scan
+  kept 500 findings, ran its rules over 10 of the 15 files and dropped 250 further matches without saying
+  so. The scan result now has a `result_accounting` entry for SAST with the files retained, evaluated and
+  not evaluated, the files where a per-file class share refused at least one match (a share holding exactly
+  its limit is not counted) and how many of them stopped early, the findings retained, the limit, the
+  findings omitted (with `omissions_exact` false when the count is a lower bound) and the completeness
+  verdict. The `sast` engine outcome also carries `files_seen` and
+  `files_parsed`. An incomplete result adds one warning line with the same counts to the report and to the
+  `--json` stderr summary. A complete result that reached the limit prints the same counts as a note, so
+  the reached limit and the zero omissions show without marking the scan incomplete. Completeness is
+  reported apart from the number shown: exactly 500 findings over a fully evaluated tree is complete.
+
+- **A passive DAST crawl that stops early is recorded (#2089).** When a crawl stopped at its page or
+  request limit, the wall clock, a lost session or a refused request, the passive phase rightly made
+  no claim, but it also sealed nothing. A report could not tell that scan from one that never ran.
+  The approver now seals a `dast_passive_incomplete` record with the stop reason from a closed set and
+  the request and skipped counts, with no response content and no judgment. Reports show it as an
+  incomplete passive phase, with `-` for the insertion-point and proof counts it does not store. A
+  crawl stopped by a cancelled request still records its partial outcome: that one write runs on a
+  context detached from the cancellation and bounded to 10 seconds. Complete crawls are unchanged.
+
+- **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
+  The worker verifies the sealed run against the original job, SBOM, inventory generation,
+  component details and license verdicts. It preserves finding statuses, assignees and newer
+  cached results. It queues a missed comparison if the original baseline is still eligible.
+  Older evidence remains readable. Start a new license scan if an interrupted job lacks its
+  inventory admission generation or the evidence cannot verify the original components and verdicts.
+  The recovery window starts at job admission. During that window, temporary errors reading
+  required inputs or confirming a successful scan's final write leave the job queued without
+  consuming an attempt. The worker can also requeue a late first delivery once without
+  consuming an attempt. Further read or write failures after the window closes count
+  toward the retry limit.
+  Once the worker holds the lease, missing or corrupt job records count toward the retry
+  limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
+  acknowledges the delivery together.
+
+- **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
+  protected by `telemetry.MustNotShed` enter the warm tier, they keep their stored sample rate.
+  They still expire at the warm cutoff. The sweep records no new sampling loss for these classes.
+  An earlier loss can still make a query window incomplete. A carried count from an older writer
+  does not extend replay protection for these classes. Without an earlier `sampled` loss, replay can
+  restore expired events once the sweep prunes their expiry record. (#2079)
+
+- **The retained event store reports warm sampling in hunt results (#2051).** This applies to
+  `telemetry_events`. The shipped retro-hunt API reads `endpoint_timeline`, and the worker manages
+  `telemetry_batch_events` separately. For classes other than privilege and file, the sweep doubles
+  each survivor's sample rate once, capped at the integer limit. Both stores double 1073741823 to
+  2147483646. A 1-in-10 sample becomes 1-in-20.
+  A window containing only thinned events now reports `sampled=true`, `complete=false` and a minimum
+  rate of 2 because the batch's `sampled` loss records the dropped span without the agent's rate.
+  The loss counts each even index once, including direct expiry from hot. Replays skip thinned indexes.
+  The sweep protects expired indexes for one warm period after the latest expiry. It extends that
+  protection for non-exempt batches with a live event and a count awaiting the first sampled loss,
+  whether an event or the expiry record holds the count. On pruning, a sampled loss retains the highest
+  expired index so a longer prefix can still add new events.
+  Ingest rejects asset changes while an event, sampled loss or expiry record identifies the batch.
+  If assets disagree or a live index appears in the list of dropped or expired indexes, the sweep
+  leaves that batch intact for reconciliation and processes the others. Postgres serializes ingest per
+  batch. Ingest and store queries share a tenant lock that sweeps take exclusively. Ingest and sweeps
+  require `READ COMMITTED`. Drain retained-store writers and sweepers before enabling the new sweep
+  and before rolling back binaries. Older binaries lack replay checks.
+  Migration 0292 adds the `sampled` disposition, `dropped_idx` and `expired_through` to `telemetry_losses`,
+  `telemetry_events.carried_kept` and the `telemetry_expired_survivors` table. It leaves older warm rates
+  unchanged and creates no historical losses. Rollback removes the sampled losses, three columns and
+  expiry table.
 
 - **`GET /api/v1/capabilities` no longer presents a switched-on subsystem as ready (#2014).** The
   catalog reported configuration only, so with `SYNAPSE_SANDBOX_ENABLED=true` and judgments on, `dast`

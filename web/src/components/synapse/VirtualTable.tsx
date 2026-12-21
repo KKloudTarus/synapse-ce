@@ -64,6 +64,7 @@ export function VirtualTable<T>({
         })
   const totalSize =
     v.getTotalSize() || items.reduce((sum, _item, index) => sum + estimateSize(index), 0)
+  const rowsLabel = `${items.length.toLocaleString()} ${items.length === 1 ? 'row' : 'rows'}`
 
   return (
     <div
@@ -131,8 +132,9 @@ export function VirtualTable<T>({
           })}
         </div>
         <div className="border-t border-border px-4 py-2 text-xs text-mutedfg tabular-nums">
-          {items.length.toLocaleString()} {items.length === 1 ? 'row' : 'rows'}
-          {totalItems !== undefined && ` shown · ${totalItems.toLocaleString()} total after current filters`}
+          {totalItems === undefined
+            ? rowsLabel
+            : `${rowsLabel} shown · ${totalItems.toLocaleString()} total after current filters`}
         </div>
       </div>
     </div>
