@@ -693,7 +693,7 @@ func summarySection(findings []finding.Finding, insight ports.ReportInsight) (po
 		if insight.Confident {
 			conf = "confident"
 		}
-		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Actionable third-party findings: %d of %d raw (analysis confidence: %s).", insight.Actionable, insight.RawFindings, conf))
+		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Actionable third-party findings: %d of %d raw (dependency confidence: %s).", insight.Actionable, insight.RawFindings, conf))
 		sec.Paragraphs = append(sec.Paragraphs, fmt.Sprintf("Coverage – version: %.0f%%, path: %.0f%%; license detection: %.0f%%.", insight.VersionCoveragePct, insight.PathCoveragePct, insight.LicensePct))
 	}
 	return sec, true
