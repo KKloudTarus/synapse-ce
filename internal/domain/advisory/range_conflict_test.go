@@ -185,3 +185,33 @@ func TestAgreeingGoRecordsMatchWithoutDisagreement(t *testing.T) {
 		}
 	}
 }
+
+// An explicit 0.0.0 release is an ordinary lower bound, not the open start, so a Go pseudo-version of zero
+// sits inside a range opened at 0 and outside one opened at 0.0.0. The sentence keeps the two bounds apart.
+func TestRangeDisagreementKeepsExplicitZeroReleaseApartFromOpenStart(t *testing.T) {
+	a := Advisory{ID: "GHSA-TEST", Affected: []AffectedPackage{
+		{Ecosystem: "Go", Package: "example.com/mod", Ranges: []Range{goRange(Event{Introduced: "0"}, Event{Fixed: "0.52.0"})}},
+		{Ecosystem: "Go", Package: "example.com/mod", Ranges: []Range{goRange(Event{Introduced: "0.0.0"}, Event{Fixed: "0.52.0"})}},
+	}}
+	got, conflict := a.RangeDisagreement("Go", "example.com/mod", "0.0.0-20210101000000-abcdef123456", "")
+	if !conflict {
+		t.Fatal("want a disagreement for a pseudo-version of zero")
+	}
+	if !reflect.DeepEqual(got.Including, []string{">= 0, < 0.52.0"}) || !reflect.DeepEqual(got.Excluding, []string{">= 0.0.0, < 0.52.0"}) {
+		t.Fatalf("including=%v excluding=%v", got.Including, got.Excluding)
+	}
+}
+
+// The note is scoped to Go modules: other ecosystems keep their findings unchanged.
+func TestRangeDisagreementIgnoresOtherEcosystems(t *testing.T) {
+	a := Advisory{ID: "GHSA-TEST", Affected: []AffectedPackage{
+		{Ecosystem: "npm", Package: "left-pad", Ranges: []Range{goRange(Event{Introduced: "0"}, Event{Fixed: "1.5.0"})}},
+		{Ecosystem: "npm", Package: "left-pad", Ranges: []Range{goRange(Event{Introduced: "1.2.0"}, Event{Fixed: "1.5.0"})}},
+	}}
+	if matched, _ := a.Match("npm", "left-pad", "1.0.0", ""); !matched {
+		t.Fatal("the npm match must be unchanged")
+	}
+	if got, conflict := a.RangeDisagreement("npm", "left-pad", "1.0.0", ""); conflict {
+		t.Fatalf("unexpected disagreement outside Go: %+v", got)
+	}
+}

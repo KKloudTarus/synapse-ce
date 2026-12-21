@@ -32,7 +32,12 @@ type RangeDisagreement struct {
 // A block with no ranges, a block that lists only explicit versions, and a block whose ranges cannot be
 // evaluated for this version are left out. A missing record or missing range data says nothing about
 // whether the version is unaffected, so it never counts as an excluding answer.
+//
+// Only Go modules are compared; every other ecosystem reports no disagreement.
 func (a Advisory) RangeDisagreement(ecosystem, name, version, architecture string) (RangeDisagreement, bool) {
+	if ecosystem != "Go" {
+		return RangeDisagreement{}, false
+	}
 	type block struct {
 		ranges   []Range
 		includes bool
@@ -126,12 +131,13 @@ func rangeBounds(ranges []Range) (lower, upper map[string]struct{}) {
 	return lower, upper
 }
 
+// normalizeIntroduced folds only the open start. An explicit 0.0.0 is an ordinary release that a
+// pseudo-version of zero sorts below, so it stays a distinct bound.
 func normalizeIntroduced(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "0" || value == "0.0.0" {
-		return "0"
+	if isOpenIntroduced(value) {
+		return openIntroduced
 	}
-	return value
+	return strings.TrimSpace(value)
 }
 
 // renderRange renders one range's events in order, for example ">= 0.43.0, < 0.52.0". An introduced "0"
