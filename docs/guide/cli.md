@@ -617,9 +617,9 @@ misconfigured invocation:
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
-| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap and the gate exits `1`. |
-| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan` and `sync-advisories` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
-| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. No gate verdict was reached. |
+| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
+| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan`, `sync-advisories`, `gate` and `rating` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
+| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when findings outside the change could still flip a whole-tree condition, as with a passed `total_critical <= 0`, and no other condition has already failed; a condition they cannot change, such as `total_critical >= 0`, keeps its verdict. No gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
 finish; retry or investigate". Retrying an exit `2` unchanged will always fail again. Releases before this
@@ -646,8 +646,11 @@ The exit code is the scan's own (see [Exit codes](#exit-codes)).
   misconfiguration. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
   a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
 
-The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft and Grype, and is built
-locally. Its entrypoint is the API server, so name the CLI with `--entrypoint`:
+The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft, Grype, the `synapse-ast`
+helper, Helm and Kustomize, and is built locally. The CLI in it computes AST complexity and renders
+Helm charts and Kustomize overlays without host-mounted helpers (versions and paths in
+[Deployment](deployment.md#analysis-helpers-in-the-full-image)). Its entrypoint is the API server,
+so name the CLI with `--entrypoint`:
 
 ```bash
 docker build -t synapse:full --target full -f deploy/Dockerfile .
@@ -961,7 +964,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it still counts every critical finding in the analysed tree. |
+| `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it is defined over the whole tree, so a scoped run counts it as a lower bound, and a `total_critical` condition whose verdict findings outside the change could still change (a passed `total_critical <= 0`, for example) is open, and the gate exits `3` unless another condition has already failed. |
 | `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. |
 | `--gate <file>` | `<path>/.synapse-gate.yaml` | Gate definition to apply. |
 | `--rules <file>` | `<path>/.synapse-rules.yaml` | Rule enable/disable and severity overrides. |
@@ -974,16 +977,33 @@ When static analysis stops at a safety cap (the whole-report or per-file finding
 budget, or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
 in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
 `new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. `total_critical` counts every
-critical finding in the analysed tree, also under `--new-code-only`, and is set even when it is 0. A condition on those metrics is
+critical finding in the analysed tree and is set even when it is 0. A condition on those metrics is
 therefore decided only when the missed findings cannot change it: a failed `<=` or `<` still fails, and a
 passed `>=` or `>` still passes. `security_rating` takes only the whole grades 1 (A) to 5 (E), so a condition
 every grade from the displayed one up to E decides the same way is also decided: with a displayed B,
 `security_rating <= 5` passes and `security_rating > 5` fails. A gate with such a failure fails with exit `1`, renders the failed Markdown heading, and counts only decided failures. A gate with no decided failure
 and at least one condition the missed findings could still flip has no verdict: it exits `3`, renders a
 no-verdict Markdown heading (`Quality gate has no verdict`) while still decorating the check provider with a
-failing status, and names the open conditions. Conditions on coverage, duplication, coupling,
-reliability, maintainability and secrets keep their normal verdict. Narrow the target, or raise
-`SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, so the analysis completes.
+failing status, and names the open conditions. The text output and the Markdown summary mark each open
+condition `UNRESOLVED`, whether it currently passes or fails. Conditions on coverage, duplication, coupling,
+reliability, maintainability and secrets keep their normal verdict. Narrow the target, raise
+`SYNAPSE_SAST_SOURCE_BUDGET_BYTES` when the source budget was the cap, or raise `SYNAPSE_SAST_MAX_FINDINGS` and
+`SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (at most 2000) when the finding budget was, so the analysis completes. A
+value outside the range exits `2` before the target is read, and `scan` checks it before it connects to the
+database, so the exit code names the budget even when the target does not exist or the database is down.
+
+With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
+unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
+result as capped only when the change touches it. A clean change in a large repository gets a verdict.
+`total_critical` is defined over the whole codebase, and a scoped run never reads the lines outside the
+change, so its count is a lower bound, exactly as under a cap. Only a condition whose verdict the findings
+outside the change could still change is open. A failed `total_critical <= N` still fails with exit `1`, and
+`total_critical >= 0` passes at any count. A passed `total_critical <= N` is open. When no other condition has
+already failed, the gate has no verdict: it exits `3`, prints that the scope cannot see the rest of the tree,
+and names the condition. When another condition has failed, that failure decides the gate and it exits `1`.
+Run the gate without `--new-code-only` to decide it. When the scoped analysis is also capped, the no-verdict message names
+both actions: complete the analysis for the capped conditions, and run without `--new-code-only` for the open
+whole-tree condition.
 
 A `.synapse-gate.yaml` overrides the built-in gate, and a `.synapse-rules.yaml` enables/disables rules
 or overrides severities. Use `--gate` and `--rules` to point at files outside the scanned tree:
