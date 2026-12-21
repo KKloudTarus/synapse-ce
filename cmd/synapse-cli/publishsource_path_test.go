@@ -113,19 +113,25 @@ func TestSourceWriterErrorReportsOnlyAnIndependentFailure(t *testing.T) {
 	cases := []struct {
 		name   string
 		writer error
+		cause  error
 		want   error
 	}{
 		{name: "writer finished", writer: nil},
 		{name: "writer stopped on the cause", writer: cause},
 		{name: "writer wrapped the cause", writer: fmt.Errorf("write tar: %w", cause)},
 		{name: "writer saw the closed pipe", writer: io.ErrClosedPipe},
+		{name: "request failed reading the writer error", writer: disk, cause: fmt.Errorf("Post %q: %w", "https://synapse.example", disk)},
 		{name: "writer failed on its own", writer: disk, want: disk},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ch := make(chan error, 1)
 			ch <- tc.writer
-			got := sourceWriterError(ch, cause)
+			requestErr := cause
+			if tc.cause != nil {
+				requestErr = tc.cause
+			}
+			got := sourceWriterError(ch, requestErr)
 			if tc.want == nil {
 				if got != nil {
 					t.Fatalf("sourceWriterError = %v, want nil", got)

@@ -138,10 +138,11 @@ func publishSourceFromAnalysis(ctx context.Context, client *http.Client, server,
 
 // sourceWriterError waits for the archive writer after the request failed. The writer stops on the pipe
 // that was just closed with cause, so an error that only repeats cause, or the closed pipe itself, adds
-// nothing; any other writer failure is reported beside the request error.
+// nothing; nor does a writer failure that cause already wraps, since the request read it from the body.
+// Any other writer failure is reported beside the request error.
 func sourceWriterError(writeErr <-chan error, cause error) error {
 	werr := <-writeErr
-	if werr == nil || errors.Is(werr, cause) || errors.Is(werr, io.ErrClosedPipe) {
+	if werr == nil || errors.Is(werr, cause) || errors.Is(cause, werr) || errors.Is(werr, io.ErrClosedPipe) {
 		return nil
 	}
 	return fmt.Errorf("stream source archive: %w", werr)
