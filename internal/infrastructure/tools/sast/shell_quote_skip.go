@@ -53,6 +53,10 @@ var shellRunnerWords = map[string]bool{
 	"flock": true, "strace": true, "ltrace": true, "unshare": true, "nsenter": true, "systemd-run": true,
 	"valgrind": true, "firejail": true, "bwrap": true, "chrt": true, "prlimit": true, "cgexec": true,
 	"faketime": true, "torsocks": true, "proxychains": true, "proxychains4": true, "sg": true,
+	// Shell builtins that store a value the shell later runs (an exported GIT_SSH_COMMAND, a trap, an
+	// alias) or evaluate it as an arithmetic or conditional expression, which runs `$(...)` inside it.
+	"export": true, "readonly": true, "declare": true, "typeset": true, "local": true, "trap": true,
+	"let": true, "alias": true, "mapfile": true, "readarray": true, "enable": true, "[[": true,
 }
 
 // shellInterpreterRe is a shell, a language interpreter or a program that runs its input as commands

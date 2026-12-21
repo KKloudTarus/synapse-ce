@@ -325,8 +325,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   runs its input (`sh`, `bash`, `python`, `perl`, `node`, `awk`, `gdb`, `crontab`, `at`, ...), also
   through a pipe or a process substitution and through a runner such as `env sh` or `sudo bash`, to a
   code-running option (`find -exec`, `rsync -e` or `-avze`, `tar -I`, `--checkpoint-action`,
-  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), or to a runner such as `eval`,
-  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`. A quoted
+  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), to a runner such as `eval`,
+  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`, or to a shell builtin that stores or
+  evaluates a value (`export`, `readonly`, `declare`, `typeset`, `local`, `trap`, `let`, `alias`,
+  `mapfile`, `readarray`, `enable`, `[[`). A quoted
   operand never hides an unquoted one on the same line, and constant `shell=True` commands and the
   `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A
