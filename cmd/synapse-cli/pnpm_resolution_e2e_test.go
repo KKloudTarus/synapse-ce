@@ -303,6 +303,10 @@ func TestOfflinePnpmMissingRequiredSnapshotScoresPartial(t *testing.T) {
 						if code != wantCode {
 							t.Fatalf("exit %d, want %d\nstdout: %.2000s\nstderr: %.2000s", code, wantCode, out, stderr)
 						}
+						// The coverage diagnostic belongs on stderr, never in the document on stdout.
+						if !strings.Contains(stderr, "synapse-cli: engine coverage partial: 2 of 3 required engine(s) completed") {
+							t.Fatalf("no partial coverage diagnostic on stderr:\n%.2000s", stderr)
+						}
 						if format == "json" {
 							var report pnpmNativeReport
 							if err := json.Unmarshal(out, &report); err != nil {
