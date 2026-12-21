@@ -176,6 +176,12 @@ func TestPEP440LocalMultiIntervalMatchesSeparateRanges(t *testing.T) {
 			[][]Event{{{Introduced: "0.9"}, {Fixed: "1.0+a.1"}}, {{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}, {{Introduced: "1.0+b.3"}, {Fixed: "2.0"}}}, true},
 		{"version at a resolved local fixed bound between intervals stays clear", "1.0+b.1",
 			[][]Event{{{Introduced: "1.0+b.0"}, {Fixed: "1.0+b.1"}}, {{Introduced: "1.0+b.2"}, {Fixed: "2.0"}}}, false},
+		{"unresolved fixed close of an interval opening above the version stays clear", "1.0+a.1",
+			[][]Event{{{Introduced: "1.0+a.5"}, {Fixed: "1.0+b"}}}, false},
+		{"unresolved limit close of an interval opening above the version stays clear", "1.0+a.1",
+			[][]Event{{{Introduced: "1.0+a.5"}, {Limit: "1.0+b"}}}, false},
+		{"unresolved last_affected close of an interval opening above the version stays clear", "1.0+a.1",
+			[][]Event{{{Introduced: "1.0+a.5"}, {LastAffected: "1.0+b"}}}, false},
 		{"public intervals are unchanged", "1.5",
 			[][]Event{{{Introduced: "1.0"}, {Fixed: "1.2"}}, {{Introduced: "1.4"}, {Fixed: "2.0"}}}, true},
 	}

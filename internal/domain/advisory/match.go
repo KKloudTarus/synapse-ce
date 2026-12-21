@@ -253,8 +253,9 @@ func affectedRanges(ecosystem, version string, ranges []Range) bool {
 // line into alternating not-affected / affected intervals; "introduced" opens an affected interval, "fixed"
 // closes it (exclusive), "last_affected" closes it (inclusive). A version is affected iff the most recent
 // boundary at or before it is an "introduced", or an earlier interval ended at a close the scheme could not
-// place against the version while that interval held it. The verdict for one range with several intervals
-// therefore matches the same intervals given as separate ranges.
+// place against the version while that interval held it. The verdict for one range with several
+// non-overlapping intervals therefore matches the same intervals given as separate ranges. Overlapping
+// intervals, and bounds at one version listed out of timeline order, keep the plain event-walk result.
 func affectedInRange(version string, events []Event, sc scheme) bool {
 	type bound struct {
 		v    string
@@ -304,19 +305,16 @@ func affectedInRange(version string, events []Event, sc scheme) bool {
 		cmp, resolved := sc.relation(version, b.v)
 		if !resolved {
 			// The scheme cannot place the version against this bound. Take the reading that keeps the
-			// version affected: an opening bound counts as reached, a closing bound as not yet reached, and an
-			// inclusive last_affected as matched. RangesEvaluable reports the same input as unresolved.
+			// version affected: an opening bound counts as reached, and a closing bound (fixed, limit or
+			// last_affected) keeps the version inside the interval it closes. RangesEvaluable reports the same
+			// input as unresolved.
 			switch b.kind {
 			case 0:
 				cmp = 0
-			case 1:
+			default:
 				// The open interval, if any, still holds the version at its close. Keep that result and
 				// start the next interval clear, as it would be in a range of its own.
 				held = held || affected
-				affected = false
-				continue
-			case 2:
-				held = true
 				affected = false
 				continue
 			}
