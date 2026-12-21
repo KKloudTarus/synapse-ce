@@ -13,11 +13,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// TestMigration0293EnforcesReconRunsTenantRLS: after the contract migration, recon_runs carries a
+// TestMigration0294EnforcesReconRunsTenantRLS: after the contract migration, recon_runs carries a
 // NOT NULL tenant and forced row-level security. A run 0289 left without a tenant, because the 0144
 // bridge had lost its engagement's row, takes the tenant of that engagement. The database itself then
 // refuses a read or write outside the bound tenant, and the store keeps working inside it.
-func TestMigration0293EnforcesReconRunsTenantRLS(t *testing.T) {
+func TestMigration0294EnforcesReconRunsTenantRLS(t *testing.T) {
 	const (
 		tenantA, tenantB = "recon-rls-a", "recon-rls-b"
 		engA, engB, engX = "recon-rls-eng-a", "recon-rls-eng-b", "recon-rls-eng-x"
@@ -125,5 +125,79 @@ func TestMigration0293EnforcesReconRunsTenantRLS(t *testing.T) {
 	}
 	if list, err := store.ListByEngagement(inA, engA); err != nil || len(list) != 2 {
 		t.Fatalf("tenant A list = %d runs (%v), want 2", len(list), err)
+	}
+}
+
+// TestMigration0294DeletesRunsOnTheEmptyTenant covers the delete path. engagements.tenant_id
+// references tenants(id), so the only engagement 0294 cannot attribute a run to is one still on the
+// legacy empty tenant, which row-level security denies. Such a run is deleted; every attributable run
+// is kept with its tenant.
+func TestMigration0294DeletesRunsOnTheEmptyTenant(t *testing.T) {
+	const (
+		tenantA         = "recon-orphan-a"
+		engA, engLegacy = "recon-orphan-eng-a", "recon-orphan-eng-legacy"
+	)
+	_, owner := ownershipMigrationDatabase(t, 292, 0, func(db *sql.DB) {
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO tenants(id,name) VALUES ($1,$1)`, []any{tenantA}},
+			{`WITH bound AS (SELECT set_config('app.current_tenant', $2, false))
+			  INSERT INTO engagements(id,tenant_id,name) SELECT $1,$2,'a' FROM bound`, []any{engA, tenantA}},
+			{`SELECT set_config('app.current_tenant', '', false)`, nil},
+			// Row-level security denies the empty tenant, so plant the legacy engagement with the
+			// owner's policy exemption, as a pre-0066 install could have left it.
+			{`ALTER TABLE engagements NO FORCE ROW LEVEL SECURITY`, nil},
+			{`INSERT INTO engagements(id,tenant_id,name) VALUES ($1,'','legacy')`, []any{engLegacy}},
+			{`ALTER TABLE engagements FORCE ROW LEVEL SECURITY`, nil},
+			{`INSERT INTO recon_runs(id,engagement_id,tool,target,status,started_at) VALUES ('kept-a',$1,'subfinder','a.example','succeeded',now())`, []any{engA}},
+			// The 0289 trigger refuses a run it cannot attribute, so plant it with the trigger off.
+			{`ALTER TABLE recon_runs DISABLE TRIGGER USER`, nil},
+			{`INSERT INTO recon_runs(id,engagement_id,tool,target,status,started_at) VALUES ('orphan-legacy',$1,'subfinder','legacy.example','failed',now())`, []any{engLegacy}},
+			{`ALTER TABLE recon_runs ENABLE TRIGGER USER`, nil},
+		} {
+			if _, err := db.Exec(q.sql, q.args...); err != nil {
+				t.Fatalf("seed %q: %v", q.sql, err)
+			}
+		}
+	})
+
+	// Read the table as its owner with the forced policy lifted, so a deleted row and a kept row are
+	// told apart without binding a tenant.
+	if _, err := owner.Exec(`ALTER TABLE recon_runs NO FORCE ROW LEVEL SECURITY`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = owner.Exec(`ALTER TABLE recon_runs FORCE ROW LEVEL SECURITY`) })
+	rows, err := owner.Query(`SELECT id, tenant_id FROM recon_runs ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := map[string]string{}
+	for rows.Next() {
+		var id, tenant string
+		if err := rows.Scan(&id, &tenant); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = tenant
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["kept-a"] != tenantA {
+		t.Fatalf("recon_runs after 0294 = %v, want only kept-a in %s", got, tenantA)
+	}
+	// The migration deletes only the run, never the engagement it hangs off.
+	if _, err := owner.Exec(`ALTER TABLE engagements NO FORCE ROW LEVEL SECURITY`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = owner.Exec(`ALTER TABLE engagements FORCE ROW LEVEL SECURITY`) })
+	var legacy int
+	if err := owner.QueryRow(`SELECT count(*) FROM engagements WHERE id=$1`, engLegacy).Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 1 {
+		t.Fatalf("legacy engagement rows after 0294 = %d, want 1", legacy)
 	}
 }

@@ -39,15 +39,17 @@ BEGIN
     END LOOP;
     PERFORM set_config('app.current_tenant', '', true);
     IF v_resolved > 0 THEN
-        RAISE NOTICE 'migration 0293: attributed % recon_runs rows to the tenant of their engagement', v_resolved;
+        RAISE NOTICE 'migration 0294: attributed % recon_runs rows to the tenant of their engagement', v_resolved;
     END IF;
 END $$;
 -- +goose StatementEnd
 ALTER TABLE recon_runs ENABLE TRIGGER trg_assign_recon_run_tenant;
 
--- A row still without a tenant has an engagement that no tenant in the tenants table owns. No bound
--- tenant can read it, and forced row-level security would keep it unreadable, so it is deleted rather
--- than kept as unattributed history. The evidence a run sealed lives in the evidence chain, not here.
+-- engagements.tenant_id references tenants(id), so a row still without a tenant belongs to an engagement
+-- on the legacy empty tenant that 0002 seeded and 0066 emptied. Row-level security denies the empty
+-- tenant, so no bound tenant can read that engagement or this run, and forced row-level security would
+-- keep the run unreadable. It is deleted rather than kept as unattributed history. The evidence a run
+-- sealed lives in the evidence chain, not here.
 -- +goose StatementBegin
 DO $$
 DECLARE
@@ -55,7 +57,7 @@ DECLARE
 BEGIN
     SELECT count(*) INTO v_orphans FROM recon_runs WHERE tenant_id IS NULL OR tenant_id = '';
     IF v_orphans > 0 THEN
-        RAISE NOTICE 'migration 0293: deleting % recon_runs rows whose engagement has no tenant', v_orphans;
+        RAISE NOTICE 'migration 0294: deleting % recon_runs rows whose engagement has no tenant', v_orphans;
     END IF;
 END $$;
 -- +goose StatementEnd

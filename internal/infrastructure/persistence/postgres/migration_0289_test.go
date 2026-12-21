@@ -15,7 +15,7 @@ import (
 // existing recon run its engagement's tenant, and from then on the database fills, checks and freezes
 // that tenant whichever binary writes. A row whose owner cannot be resolved stays NULL and no tenant
 // reads it through the store. Deleting an engagement still removes its recon history. It stops at 292:
-// the 0293 contract release attributes or deletes that NULL row and forces row-level security.
+// the 0294 contract release attributes or deletes that NULL row and forces row-level security.
 func TestMigration0289BindsReconRunsToTheirEngagementTenant(t *testing.T) {
 	const (
 		tenantA, tenantB = "recon-mig-a", "recon-mig-b"

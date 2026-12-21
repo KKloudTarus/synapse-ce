@@ -47,7 +47,7 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 	}
 	requireAppliedVersions(289, 290, 291)
 
-	// recon_runs forces row-level security from 0293, so every read and write below binds the tenant.
+	// recon_runs forces row-level security from 0294, so every read and write below binds the tenant.
 	var legacy sql.NullInt64
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
 		if err := tx.QueryRow(`SELECT observed_count FROM recon_runs WHERE id='legacy-empty'`).Scan(&legacy); err != nil || legacy.Valid {
