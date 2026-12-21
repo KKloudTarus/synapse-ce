@@ -20,7 +20,8 @@ root = sys.argv[2]
 mode = os.environ.get("FAKE_MODE", "ok")
 if os.environ.get("FAKE_ENV_OUT"):
     with open(os.environ["FAKE_ENV_OUT"], "a", encoding="utf-8") as sink:
-        env = {{k: v for k, v in os.environ.items() if k.startswith(("SYNAPSE_", "GO"))}}
+        # Only the variables the runner controls; ambient toolchain settings such as GOPATH vary by host.
+        env = {{k: v for k, v in os.environ.items() if k.startswith("SYNAPSE_") or k in {runtime!r}}}
         sink.write(json.dumps({{"argv": sys.argv[1:], "env": env}}) + "\\n")
 if os.environ.get("FAKE_KILL_AT"):
     counter = os.environ["FAKE_COUNTER"]
@@ -49,7 +50,7 @@ class FullScopeCostTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.cli = self.root / "fake-cli"
-        self.cli.write_text(FAKE_CLI.format(python=sys.executable), encoding="utf-8")
+        self.cli.write_text(FAKE_CLI.format(python=sys.executable, runtime=cost.GO_RUNTIME_ENV), encoding="utf-8")
         self.cli.chmod(self.cli.stat().st_mode | stat.S_IXUSR)
         for name in ("original", "panel"):
             pkg = self.root / name / "pkg"
