@@ -44,6 +44,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   inconclusive. A client arm with no acknowledgement contributes no latency, so its zero P95 never reads
   as the fastest result. It reconciles recorded evidence and runs nothing. See
   `docs/guide/fleet-blue-team.md`.
+- **Paired fleet delivery trials run from a frozen protocol.** A new `internal/usecase/fleet/deliverybench`
+  runner freezes each peer's schedule, batch size, retry policy, warm-up, observation interval, drain
+  deadline, pair count and criteria, then drives the same peers through a dedicated and a shared ingress in
+  a counterbalanced order. It records every send attempt and the stored identities after drain in the
+  `deliverytrial` format, keeps failed trials with their evidence, and records an optional single-peer
+  calibration apart from the pairs. Its tests replay the protocol against an in-process fake; delivery
+  measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
