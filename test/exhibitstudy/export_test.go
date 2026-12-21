@@ -19,8 +19,10 @@ import (
 )
 
 // chainInsight is the evidence half of the production insight provider: it verifies the chain
-// and hands the report the verified exhibit snapshot, as the SCA service does. The scan-result
-// read the SCA provider adds is the same for both ledgers and is left out.
+// and hands the report the verified exhibit snapshot, as the SCA service does. It leaves out work
+// that does not depend on the ledger type: the scan-result read and DAST phase rows, head signing,
+// the retained-head check and timestamp anchoring, and the API, auth and audit layers. The absolute
+// saving is unbiased; percentages are upper bounds for a real authenticated export.
 type chainInsight struct{ ev *evidence.Service }
 
 func (c chainInsight) ReportInsight(ctx context.Context, id shared.ID) (ports.ReportInsight, error) {

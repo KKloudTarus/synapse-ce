@@ -2,8 +2,8 @@
 """Drive the sealed-exhibit selection study one process at a time.
 
 Each phase runs a compiled test binary of this package. Exports run pinned to two CPUs with
-GOMAXPROCS=2 and GOMEMLIMIT=1GiB, and the runtime pool holds one connection, the limits the
-#2129 study used. The driver records the child's own rusage (wall time from spawn to wait4,
+GOMAXPROCS=2 and GOMEMLIMIT=1GiB, and the runtime pool holds one connection, the limits of the
+matched four-core ARM64 study. The driver records the child's own rusage (wall time from spawn to wait4,
 CPU, peak RSS) next to the in-process measurement of the render.
 
   study.py run --new-bin NEW --old-bin OLD --work DIR [--rounds 5] [--cpus 2,3]
