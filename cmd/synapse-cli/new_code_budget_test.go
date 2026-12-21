@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -362,7 +363,7 @@ func TestScanRejectsInvalidSettingsBeforeSetup(t *testing.T) {
 			t.Setenv("SYNAPSE_DB_DSN", "postgres://synapse@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
 			missing := filepath.Join(t.TempDir(), "does-not-exist")
 			_, err := captureStdout(t, func() error {
-				return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, true, false, false, "", false, false, false, false, pushTarget{})
+				return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, "", ports.ImagePin{}, true, false, false, "", false, false, false, false, pushTarget{})
 			})
 			if err == nil || exitCodeFor(err) != exitUsage {
 				t.Fatalf("scan err=%v (exit %d), want usage exit %d", err, exitCodeFor(err), exitUsage)
