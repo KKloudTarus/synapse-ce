@@ -167,8 +167,8 @@ type eventState struct {
 }
 
 // Reduce reconciles one trial. It refuses a record whose identities do not line up: an event
-// offered twice, an attempt or stored row for an identity that was never offered, or an attempt
-// for an identity offered by a different client.
+// offered twice, an attempt or stored row for an identity that was never offered, an attempt
+// for an identity offered by a different client, or an attempt sent before an event's schedule.
 func Reduce(t Trial) (TrialResult, error) {
 	if t.ID == "" {
 		return TrialResult{}, fmt.Errorf("%w: trial id is empty", ErrInvalidTrial)
@@ -219,6 +219,10 @@ func Reduce(t Trial) (TrialResult, error) {
 			}
 			if ev.client != a.Client {
 				return TrialResult{}, fmt.Errorf("%w: trial %s: client %s sent event %s offered by %s", ErrInvalidTrial, t.ID, a.Client, id, ev.client)
+			}
+			// A send before the schedule is a misordered log, and its latency would read as negative.
+			if a.SentAt.Before(ev.scheduledAt) {
+				return TrialResult{}, fmt.Errorf("%w: trial %s: client %s sent event %s before its schedule", ErrInvalidTrial, t.ID, a.Client, id)
 			}
 			if ev.attempted {
 				resend = true
