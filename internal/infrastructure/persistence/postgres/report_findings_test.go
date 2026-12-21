@@ -159,10 +159,11 @@ var reportParityCases = []struct {
 	{
 		name: "all eligible native manual findings",
 		rows: []reportFindingFixture{
-			{id: "rm-1", title: "Beta", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, kev: true, dedup: "d-1"},
-			{id: "rm-2", title: "Alpha", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, dedup: "d-2"},
+			{id: "rm-1", title: "Alpha", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, kev: true, dedup: "d-2"},
+			{id: "rm-2", title: "Beta", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, kev: true, dedup: "d-1"},
 		},
-		// rm-1 sorts first: KEV DESC precedes title. Identical risk, KEV decides.
+		// All sort keys equal except title: Alpha must beat Beta, and the distinct
+		// dedup keys are ordered opposite to ID, so dropping title ordering breaks it.
 		want: []shared.ID{"rm-1", "rm-2"},
 	},
 	{
@@ -223,9 +224,11 @@ var reportParityCases = []struct {
 				directBumps: []string{"left-pad", "right-pad"}, sources: []string{"grype", "osv", "nvd"},
 				class: finding.ClassThirdParty, dataFlow: reportTieDataFlow(), dedup: "d-2"},
 			{id: "rh-1", title: "Historic advisory", kind: finding.KindManual, status: finding.StatusConfirmed,
-				severity: shared.SeverityLow, riskScore: 9.5, priority: 1, class: finding.ClassFirstPartyHistoric, dedup: "d-1"},
+				severity: shared.SeverityLow, kev: true, riskScore: 9.5, priority: 1,
+				class: finding.ClassFirstPartyHistoric, dedup: "d-1"},
 		},
-		// Same priority, KEV and risk: severity CASE DESC puts critical before low.
+		// priority, KEV and risk are all tied: only the severity CASE DESC separates
+		// critical from low, so dropping severity ordering flips the result.
 		want: []shared.ID{"rh-2", "rh-1"},
 	},
 	{
@@ -235,7 +238,20 @@ var reportParityCases = []struct {
 			{id: "rt-a", title: "Same title", kind: finding.KindManual, status: finding.StatusOpen, riskScore: 5, priority: 2, nullDedup: true, dedup: "tie-a"},
 			{id: "rt-b", title: "Same title", kind: finding.KindManual, status: finding.StatusOpen, riskScore: 5, priority: 2, nullDedup: true, dedup: "tie-b"},
 		},
+		// NULL dedup keys coalesce to '' for all three, so ID ascending decides:
+		// the retained NULL tie.
 		want: []shared.ID{"rt-a", "rt-b", "rt-c"},
+	},
+	{
+		name: "distinct dedup keys ordered opposite to id",
+		rows: []reportFindingFixture{
+			{id: "rd-c", title: "Same title", kind: finding.KindManual, status: finding.StatusOpen, riskScore: 5, priority: 2, dedup: "tie-z"},
+			{id: "rd-a", title: "Same title", kind: finding.KindManual, status: finding.StatusOpen, riskScore: 5, priority: 2, dedup: "tie-m"},
+			{id: "rd-b", title: "Same title", kind: finding.KindManual, status: finding.StatusOpen, riskScore: 5, priority: 2, dedup: "tie-a"},
+		},
+		// Every earlier key ties; dedup 'tie-a' < 'tie-m' < 'tie-z' contradicts the ID
+		// order a < b < c, so dropping the dedup key ordering flips the result.
+		want: []shared.ID{"rd-b", "rd-a", "rd-c"},
 	},
 	{
 		name: "all withheld yields empty result",

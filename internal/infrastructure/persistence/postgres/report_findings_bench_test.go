@@ -1,12 +1,14 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +84,18 @@ func reportBenchModePool(t *testing.T, base *pgxpool.Pool, mode string) (*pgxpoo
 		t.Fatalf("plan_cache_mode = %q, want %q", got, mode)
 	}
 	return pool, counter
+}
+
+// reportBenchStartupRead times one first read on a brand-new single-connection pool
+// that has run nothing else, so the figure is pure connection + parse + plan startup.
+func reportBenchStartupRead(t *testing.T, ctx context.Context, base *pgxpool.Pool, mode string, read func(*FindingRepository) ([]finding.Finding, error)) float64 {
+	t.Helper()
+	startupPool, _ := reportBenchModePool(t, base, mode)
+	start := time.Now()
+	if _, err := read(NewFindingRepository(startupPool)); err != nil {
+		t.Fatalf("startup read: %v", err)
+	}
+	return reportBenchMS(time.Since(start))
 }
 
 func reportBenchRows(n int) []reportFindingFixture {
@@ -174,22 +188,48 @@ func reportBenchDataRowBytes(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	return total
 }
 
-func reportBenchExplain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, eid shared.ID, label string) {
+// reportBenchExplain prepares the SELECT under the tenant (plan mode comes from the
+// pool's connection setting) and runs EXPLAIN (ANALYZE, BUFFERS) EXECUTE, so generic
+// plans must retain $1 and custom plans show the literal ID. name must be unique per
+// prepared statement on the connection; it is deallocated before returning.
+func reportBenchExplain(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name, query string, eid shared.ID, label string) {
 	t.Helper()
 	err := WithContextTenant(ctx, pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+query, eid.String())
+		if _, err := tx.Exec(ctx, "PREPARE "+name+"(text) AS "+query); err != nil {
+			return err
+		}
+		defer func() {
+			_, _ = tx.Exec(ctx, "DEALLOCATE "+name)
+		}()
+		// EXECUTE takes literal values, not protocol parameters; inline the ID
+		// quoted, exactly as scan_job_repo_test.go does.
+		rows, err := tx.Query(ctx, fmt.Sprintf("EXPLAIN (ANALYZE, BUFFERS) EXECUTE %s('%s')", name, eid.String()))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		var plan []string
 		for rows.Next() {
 			var line string
 			if err := rows.Scan(&line); err != nil {
 				return err
 			}
-			t.Logf("BENCH EXPLAIN %s line=%q", label, line)
+			plan = append(plan, line)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		joined := strings.Join(plan, "\n")
+		t.Logf("BENCH EXPLAIN %s plan=\n%s", label, joined)
+		want := "$1"
+		if pool.Config().ConnConfig.RuntimeParams["plan_cache_mode"] == "force_custom_plan" {
+			want = eid.String()
+		}
+		if !strings.Contains(joined, want) {
+			return fmt.Errorf("EXPLAIN %s: plan mode %q wants %q in the plan, got:\n%s",
+				label, pool.Config().ConnConfig.RuntimeParams["plan_cache_mode"], want, joined)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("EXPLAIN %s: %v", label, err)
@@ -240,6 +280,20 @@ func TestReportFindingPairedMeasurement(t *testing.T) {
 		seedReportFindings(t, ectx, pool, NewFindingRepository(pool), "bench", eid, rows)
 
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			fullQuery := `SELECT ` + findingCols + findingListSource
+			narrowQuery := `SELECT ` + findingReportCols + findingListSource
+
+			// Cold first read per path, each on its own fresh single-connection pool
+			// before any other query runs there: this is connection + parse + plan
+			// startup, kept out of the warm pairs below. Excluded from medians.
+			coldFull := reportBenchStartupRead(t, ectx, pool, mode, func(r *FindingRepository) ([]finding.Finding, error) {
+				return r.ListPublishableByEngagement(ectx, eid)
+			})
+			coldNarrow := reportBenchStartupRead(t, ectx, pool, mode, func(r *FindingRepository) ([]finding.Finding, error) {
+				return r.ListPublishableForReport(ectx, eid)
+			})
+			t.Logf("BENCH STARTUP size=%d mode=%s full_ms=%.3f narrow_ms=%.3f (first read on a fresh connection)", size, mode, coldFull, coldNarrow)
+
 			modePool, counter := reportBenchModePool(t, pool, mode)
 			modeRepo := NewFindingRepository(modePool)
 
@@ -264,8 +318,6 @@ func TestReportFindingPairedMeasurement(t *testing.T) {
 				}
 			}
 
-			fullQuery := `SELECT ` + findingCols + findingListSource
-			narrowQuery := `SELECT ` + findingReportCols + findingListSource
 			fullBytes := reportBenchDataRowBytes(t, ectx, modePool, fullQuery, eid)
 			narrowBytes := reportBenchDataRowBytes(t, ectx, modePool, narrowQuery, eid)
 			t.Logf("BENCH BYTES size=%d mode=%s full_datarow=%d narrow_datarow=%d reduction=%d",
@@ -283,48 +335,36 @@ func TestReportFindingPairedMeasurement(t *testing.T) {
 				fixedReportInsight{ins: insight}, reportTestClock{now: at}, "v9.9.9")
 			fullSvc.RegisterFormat(report.FormatHTML, render.NewHTMLRenderer())
 			fullSvc.RegisterFormat(report.FormatDOCX, render.NewDOCXRenderer())
-			export := func(svc *report.Service, format string) (int, error) {
+			export := func(svc *report.Service, format string) ([]byte, error) {
 				switch format {
 				case "pdf":
 					data, _, err := svc.Generate(ectx, "bench", eid)
-					return len(data), err
+					return data, err
 				case report.FormatHTML:
 					data, _, _, err := svc.Render(ectx, "bench", eid, report.Options{Format: report.FormatHTML, Type: report.TypeRetest})
-					return len(data), err
+					return data, err
 				default:
 					data, _, _, err := svc.Render(ectx, "bench", eid, report.Options{Format: report.FormatDOCX, Type: report.TypeRetest})
-					return len(data), err
+					return data, err
 				}
 			}
 			for _, format := range []string{"pdf", report.FormatHTML, report.FormatDOCX} {
-				n, err := export(narrowSvc, format)
+				nBytes, err := export(narrowSvc, format)
 				if err != nil {
 					t.Fatalf("narrow parity export %s: %v", format, err)
 				}
-				f, err := export(fullSvc, format)
+				fBytes, err := export(fullSvc, format)
 				if err != nil {
 					t.Fatalf("full parity export %s: %v", format, err)
 				}
-				if n != f || n == 0 {
-					t.Fatalf("size %d mode %s: %s export bytes differ (narrow=%d full=%d)", size, mode, format, n, f)
+				if len(nBytes) == 0 {
+					t.Fatalf("size %d mode %s: %s narrow export produced no bytes", size, mode, format)
 				}
-				t.Logf("BENCH EXPORT BYTES size=%d mode=%s format=%s bytes=%d", size, mode, format, n)
+				if !bytes.Equal(nBytes, fBytes) {
+					t.Fatalf("size %d mode %s: %s export bytes differ (narrow=%d full=%d)", size, mode, format, len(nBytes), len(fBytes))
+				}
+				t.Logf("BENCH EXPORT BYTES size=%d mode=%s format=%s bytes=%d", size, mode, format, len(nBytes))
 			}
-
-			// Cold read per path (connection + statement startup), excluded from medians.
-			counter.reset()
-			start := time.Now()
-			if _, err := modeRepo.ListPublishableByEngagement(ectx, eid); err != nil {
-				t.Fatal(err)
-			}
-			coldFull := reportBenchMS(time.Since(start))
-			counter.reset()
-			start = time.Now()
-			if _, err := modeRepo.ListPublishableForReport(ectx, eid); err != nil {
-				t.Fatal(err)
-			}
-			coldNarrow := reportBenchMS(time.Since(start))
-			t.Logf("BENCH STARTUP size=%d mode=%s full_ms=%.3f narrow_ms=%.3f", size, mode, coldFull, coldNarrow)
 
 			read := func(fn func() ([]finding.Finding, error)) (float64, int64) {
 				counter.reset()
@@ -367,8 +407,10 @@ func TestReportFindingPairedMeasurement(t *testing.T) {
 				size, mode, reportBenchMedian(fullMS), reportBenchMedian(narrowMS), reportBenchMedian(reductions),
 				fullMin, fullMax, narrowMin, narrowMax, fullSQL, narrowSQL)
 
-			reportBenchExplain(t, ectx, modePool, fullQuery, eid, fmt.Sprintf("size=%d mode=%s path=full", size, mode))
-			reportBenchExplain(t, ectx, modePool, narrowQuery, eid, fmt.Sprintf("size=%d mode=%s path=narrow", size, mode))
+			reportBenchExplain(t, ectx, modePool, "report_bench_full_"+fmt.Sprint(size)+"_"+mode, fullQuery, eid,
+				fmt.Sprintf("size=%d mode=%s path=full", size, mode))
+			reportBenchExplain(t, ectx, modePool, "report_bench_narrow_"+fmt.Sprint(size)+"_"+mode, narrowQuery, eid,
+				fmt.Sprintf("size=%d mode=%s path=narrow", size, mode))
 
 			// Complete export latency by format, same AB/BA schedule.
 			for _, format := range []string{"pdf", report.FormatHTML, report.FormatDOCX} {

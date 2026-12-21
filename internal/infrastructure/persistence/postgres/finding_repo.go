@@ -347,11 +347,12 @@ func (r *FindingRepository) summarizeByEngagements(ctx context.Context, engageme
 	return out, nil
 }
 
-// findingReportOrder is the shared report ordering for ListByEngagement and
-// ListPublishableForReport: priority ASC, KEV DESC, risk DESC, severity CASE
-// DESC, then title, coalesced dedup key and ID ASC, C collation. Sort-only
-// columns may be absent from a narrow projection, so the constant names them
-// qualified and each query selects its own column list over the same FROM.
+// findingListSource is the shared FROM, predicate and report ordering for
+// ListByEngagement and ListPublishableForReport: priority ASC, KEV DESC, risk
+// DESC, severity CASE DESC, then title, coalesced dedup key and ID ASC, C
+// collation. Sort-only columns may be absent from a narrow projection, so the
+// constant names them qualified and each query selects its own column list
+// over the same FROM.
 const findingListSource = `
 		 FROM findings f WHERE f.engagement_id=$1
 			 AND (f.kind <> 'cloud_posture' OR EXISTS (
@@ -401,10 +402,7 @@ func (r *FindingRepository) ListPublishableByEngagement(ctx context.Context, eng
 // findingReportCols is the narrow projection for report generation: exactly the
 // values the report renderers consume (narrative.go, service.go sections,
 // compliance rollup, maroto.go), with the same COALESCE defaults as findingCols
-// where the scan shares the field. Sort-only columns (engagement_id, created_at,
-// updated_at, confidence, scope, reachability, impact, assignee, version,
-// advisory/occurrence/component/fixed/detection-state/risk-assessment,
-// evaluated_at, assignee_user_id, pager_episode) do not cross the wire.
+// where the scan shares the field.
 const findingReportCols = `id, title, description, severity, cvss_vector, cwe, status, evidence_score, ` +
 	`kev, risk_score, sources, class, priority, kind, proposed_by, class_reachability, rule_key, ` +
 	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0)`

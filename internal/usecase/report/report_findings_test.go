@@ -181,7 +181,8 @@ func TestReportFindingReadRendersNarrowFindings(t *testing.T) {
 }
 
 // TestReportFindingReadEvidenceGateStillBlocks pins the chain-of-custody gate on the narrow path:
-// a failed verification returns shared.ErrValidation with no document, before any renderer runs.
+// a failed verification returns shared.ErrValidation with no document, before any renderer runs,
+// and every entry point reached that gate through the narrow read.
 func TestReportFindingReadEvidenceGateStillBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -195,16 +196,24 @@ func TestReportFindingReadEvidenceGateStillBlocks(t *testing.T) {
 			eng := &engagement.Engagement{ID: "e1", TenantID: "default", Name: "acme-q3",
 				Audit: shared.Audit{UpdatedAt: time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)}}
 			pdf := &countingPDF{}
-			doc := &countingDoc{}
+			html := &countingDoc{}
+			docx := &countingDoc{}
 			svc := NewService(fakeEngRepo{eng: eng}, repo, nil, nil, pdf, fakeInsight{ins: tc.insight}, fakeClock{}, "v1.2.3")
-			svc.RegisterFormat(FormatHTML, doc)
-			seals, errs := (&gateHarness{svc: svc, pdf: pdf, docs: map[string]*countingDoc{FormatHTML: doc}}).exportAll(t)
+			svc.RegisterFormat(FormatHTML, html)
+			svc.RegisterFormat(FormatDOCX, docx)
+			seals, errs := (&gateHarness{svc: svc, pdf: pdf, docs: map[string]*countingDoc{FormatHTML: html, FormatDOCX: docx}}).exportAll(t)
 			for _, format := range gateFormats {
 				if !errors.Is(errs[format], shared.ErrValidation) {
 					t.Errorf("%s: want ErrValidation, got %v (seal %q)", format, errs[format], seals[format])
 				}
 			}
-			if calls := pdf.calls + doc.calls; calls != 0 {
+			// All four entry points (Generate, BuildEngagementPublication, Render HTML,
+			// Render DOCX) must have reached the evidence gate through the narrow read;
+			// a format error raised before loading findings would never get here.
+			if repo.narrowCalls != 4 {
+				t.Fatalf("narrow calls = %d, want 4 (one per entry point)", repo.narrowCalls)
+			}
+			if calls := pdf.calls + html.calls + docx.calls; calls != 0 {
 				t.Fatalf("a blocked report reached a renderer %d time(s)", calls)
 			}
 		})

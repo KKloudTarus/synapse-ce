@@ -399,12 +399,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
   `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
 
-- **Report exports read only the finding fields a report renders (#2158).** Generating a PDF, HTML or DOCX
-  report read every stored finding column and discarded the ones no report section, table or exhibit uses.
-  Reports now read the projected fields through the same tenant and publication rules, cloud-observation
-  filter, ordering and evidence gate, so the findings, ordering, rendered bytes and refusal on failed
-  evidence verification are unchanged, with fewer bytes transferred and less database time on large
-  engagements. Other exports and transfers keep the full read.
+- **Report exports read fewer finding columns on PostgreSQL (#2158).** Generating a PDF, HTML or DOCX
+  report read every stored finding column and discarded the ones no report section, table or exhibit
+  uses. Reports now read a projection covering rendering plus the eligibility (evidence score,
+  proposer) and trace-validation fields the publication rule evaluates, through the same tenant,
+  cloud-observation filter, ordering and evidence gate, so the findings, ordering, rendered bytes and
+  refusal on failed evidence verification are unchanged. On 500 and 1,001-row benchmarks the DataRow
+  payload fell from 246,125 to 165,625 and from 494,742 to 332,580 bytes (about 33%), and client read
+  medians fell by 0.6–1.7 ms with equal query counts; database execution time was not separately
+  attributed. Other exports and transfers keep the full read.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
