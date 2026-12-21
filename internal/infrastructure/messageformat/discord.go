@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/msgmarkdown"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -24,22 +23,39 @@ func Discord(message ports.RenderedMessage) (ports.FormattedMessage, error) {
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	title := escapedPrefix(strings.TrimSpace(msgtemplate.Sanitize(message.Fields["title"])), discordTitleRunes, escapeDiscord)
-	linkLines := make([]string, len(links))
-	for i, l := range links {
-		linkLines[i] = "[" + escapeDiscord(l.label) + "](" + discordURL(l.url) + ")"
+	fullTitle := chatTitle(message)
+	title := escapedPrefix(truncateRunes(fullTitle, discordTitleRunes), discordTitleRunes, escapeDiscord)
+	truncated := title != fullTitle
+	var linkLines []string
+	remaining := discordDescriptionRunes - len("\n\n")
+	for _, l := range links {
+		line := "[" + escapeDiscord(l.label) + "](" + discordURL(l.url) + ")"
+		if len(links) == 1 {
+			line = "**" + line + "**"
+		}
+		remaining -= utf8.RuneCountInString(line) + 1
+		if remaining < 0 {
+			truncated = true
+			linkLines = append(linkLines, ellipsis)
+			break
+		}
+		linkLines = append(linkLines, line)
 	}
 	linkText := strings.Join(linkLines, "\n")
 	// The limit counts the raw description, escapes and markers included.
 	bodyLimit := discordDescriptionRunes - utf8.RuneCountInString(linkText) - len("\n\n")
 	var parts []string
-	if body := fitRendered(msgmarkdown.Parse(message.Fields["body"]), bodyLimit, discordBlocks); body != "" {
-		parts = append(parts, body)
+	description, shortened := fitRendered(msgmarkdown.Parse(message.Fields["body"]), bodyLimit, discordBlocks)
+	if description != "" {
+		parts = append(parts, description)
 	}
 	if linkText != "" {
 		parts = append(parts, linkText)
 	}
-	embed := map[string]any{"description": strings.Join(parts, "\n\n")}
+	embed := map[string]any{
+		"author":      map[string]any{"name": chatContext(message)},
+		"description": strings.Join(parts, "\n\n"),
+	}
 	if title != "" {
 		embed["title"] = escapeDiscord(title)
 	}
@@ -53,7 +69,7 @@ func Discord(message ports.RenderedMessage) (ports.FormattedMessage, error) {
 	if err != nil {
 		return ports.FormattedMessage{}, err
 	}
-	return ports.FormattedMessage{ContentType: "application/json", Body: body}, nil
+	return ports.FormattedMessage{ContentType: "application/json", Body: body, Truncated: truncated || shortened}, nil
 }
 
 const (

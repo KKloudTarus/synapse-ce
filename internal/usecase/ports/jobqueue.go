@@ -9,6 +9,14 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
+// The stale-job sweeper allows for cleanup before a retry becomes visible and is claimed.
+const (
+	TenantRollbackTimeout = 5 * time.Second
+	RunLockReleaseTimeout = 5 * time.Second
+	DefaultJobBackoff     = 10 * time.Second
+	DefaultJobPoll        = time.Second
+)
+
 // QueuedJob is a unit of deferred work claimed from the JobQueue. Payload is an opaque,
 // JSON-encoded job spec the worker decodes by Kind. Attempts counts deliveries (it has
 // been incremented for this claim), so a handler can give up after N tries.
@@ -23,6 +31,8 @@ type QueuedJob struct {
 
 // ErrStaleLease indicates that the claimed job was reclaimed by another worker.
 var (
+	// ErrInvalidScanJobRecord identifies a stored scan job that cannot be decoded.
+	ErrInvalidScanJobRecord = errors.New("invalid stored scan job")
 	// ErrStaleLease indicates that the claimed job was reclaimed by another worker.
 	ErrStaleLease = errors.New("job lease is stale: the job was reclaimed by another worker")
 	// ErrRetryable tells the claim loop to release the current delivery without consuming an
@@ -45,11 +55,22 @@ type JobStats struct {
 type JobStatus struct {
 	Attempts     int
 	DeadLettered bool
+	Active       bool // queued or claimed, including a refunded delivery with zero attempts
 }
 
 type JobStatusReader interface {
 	JobStatus(ctx context.Context, id string) (JobStatus, error)
 }
+
+// ImportedLicenseQueue lets the sweeper check one license delivery via JobStatus
+// before a native run exists. Other jobs keep their independently generated IDs.
+type ImportedLicenseQueue interface {
+	EnqueueImportedLicense(ctx context.Context, scanID string, payload []byte) (string, error)
+}
+
+// ImportedLicenseQueueID namespaces the server-issued, globally unique scan ID
+// separately from generated queue IDs. JobStatus still requires the owning tenant.
+func ImportedLicenseQueueID(scanID string) string { return "sca-license:" + scanID }
 
 // AggregateJobQueueStatsReader reads queue totals across all tenants for
 // operator-only telemetry. Implementations retain tenant isolation internally

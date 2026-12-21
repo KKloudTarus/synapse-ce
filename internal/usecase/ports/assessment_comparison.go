@@ -85,6 +85,7 @@ type AssessmentComparisonRepository interface {
 	CreateQueued(context.Context, assessmentcomparison.Comparison) (assessmentcomparison.Comparison, bool, error)
 	Get(context.Context, shared.ID, shared.ID) (assessmentcomparison.Comparison, error)
 	GetMetadata(context.Context, shared.ID, shared.ID) (assessmentcomparison.Comparison, error)
+	HasLifecycleComparison(ctx context.Context, tenantID, cycleID, baselineID, currentID shared.ID, fingerprintVersion, riskModelVersion int) (bool, error)
 	GetByInputHash(context.Context, shared.ID, string) (assessmentcomparison.Comparison, error)
 	ListMetadataByCycle(context.Context, shared.ID, shared.ID) ([]assessmentcomparison.Comparison, error)
 	GetItem(context.Context, shared.ID, shared.ID, shared.ID) (assessmentcomparison.Item, error)

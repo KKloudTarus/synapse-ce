@@ -15,7 +15,9 @@ import (
 // recording existed simply have no EvidenceSources.
 type DetectionSpoolV1 struct {
 	detection.Detection
-	EvidenceSources []detection.EventSource `json:"evidence_sources,omitempty"`
+	EvidenceSources       []detection.EventSource `json:"evidence_sources,omitempty"`
+	Rulepack              *RulepackReference      `json:"source_rulepack,omitempty"`
+	RedactionPolicyDigest string                  `json:"source_policy_digest,omitempty"`
 }
 
 // NewDetectionSpoolV1 records the source of every evidence event. An evidence event with no source
@@ -58,9 +60,11 @@ const (
 // DecodedDetectionSpoolV1 is a decoded v1 record. Sources is either one entry per evidence event or
 // nil; it is never padded, reordered or synthesized.
 type DecodedDetectionSpoolV1 struct {
-	Detection   detection.Detection
-	Sources     []detection.EventSource
-	Disposition SourceDisposition
+	Detection             detection.Detection
+	Sources               []detection.EventSource
+	Disposition           SourceDisposition
+	Rulepack              *RulepackReference
+	RedactionPolicyDigest string
 }
 
 // DecodeDetectionSpoolV1 decodes a v1 detection WAL payload. Only an undecodable detection is an error:
@@ -75,7 +79,9 @@ func DecodeDetectionSpoolV1(payload []byte) (DecodedDetectionSpoolV1, error) {
 	}
 	out := DecodedDetectionSpoolV1{Detection: value}
 	var envelope struct {
-		EvidenceSources json.RawMessage `json:"evidence_sources"`
+		EvidenceSources       json.RawMessage    `json:"evidence_sources"`
+		Rulepack              *RulepackReference `json:"source_rulepack,omitempty"`
+		RedactionPolicyDigest string             `json:"source_policy_digest,omitempty"`
 	}
 	if err := json.Unmarshal(payload, &envelope); err != nil {
 		// The payload already decoded as a JSON object, so this does not fail in practice. If it does,
@@ -112,6 +118,7 @@ func DecodeDetectionSpoolV1(payload []byte) (DecodedDetectionSpoolV1, error) {
 		attributed++
 	}
 	out.Sources = sources
+	out.Rulepack, out.RedactionPolicyDigest = envelope.Rulepack, envelope.RedactionPolicyDigest
 	for i := range out.Detection.Evidence {
 		out.Detection.Evidence[i].Source = out.Sources[i]
 	}

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
+	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationbrand"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/safehttp"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -227,35 +230,75 @@ func smtpMessage(from, destination, title, textBody, htmlBody, unsubscribeURL, m
 		body.WriteString("\r\n")
 		return body.Bytes(), nil
 	}
-	var multipartBody bytes.Buffer
-	writer := multipart.NewWriter(&multipartBody)
+	writer := multipart.NewWriter(&body)
 	body.WriteString("Content-Type: multipart/alternative; boundary=\"")
 	body.WriteString(writer.Boundary())
 	body.WriteString("\"\r\n\r\n")
-	for _, part := range []struct {
-		contentType string
-		body        string
-	}{{"text/plain; charset=UTF-8", textBody}, {"text/html; charset=UTF-8", limit(htmlBody, 64<<10)}} {
-		header := textproto.MIMEHeader{}
-		header.Set("Content-Type", part.contentType)
-		header.Set("Content-Transfer-Encoding", "quoted-printable")
-		p, err := writer.CreatePart(header)
-		if err != nil {
-			return nil, err
-		}
-		encoded := quotedprintable.NewWriter(p)
-		if _, err := encoded.Write([]byte(part.body)); err != nil {
-			return nil, err
-		}
-		if err := encoded.Close(); err != nil {
-			return nil, err
-		}
+	if err := writeSMTPTextPart(writer, "text/plain", textBody); err != nil {
+		return nil, err
+	}
+	if err := writeSMTPHTMLPart(writer, limit(htmlBody, 64<<10)); err != nil {
+		return nil, err
 	}
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	body.Write(multipartBody.Bytes())
 	return body.Bytes(), nil
+}
+
+func writeSMTPTextPart(writer *multipart.Writer, contentType, body string) error {
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Type", contentType+"; charset=UTF-8")
+	header.Set("Content-Transfer-Encoding", "quoted-printable")
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	encoded := quotedprintable.NewWriter(part)
+	if _, err := encoded.Write([]byte(body)); err != nil {
+		return err
+	}
+	return encoded.Close()
+}
+
+func writeSMTPHTMLPart(writer *multipart.Writer, html string) error {
+	if !strings.Contains(html, `src="cid:`+notificationbrand.LogoCID+`"`) {
+		return writeSMTPTextPart(writer, "text/html", html)
+	}
+
+	var content bytes.Buffer
+	related := multipart.NewWriter(&content)
+	if err := writeSMTPTextPart(related, "text/html", html); err != nil {
+		return err
+	}
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Type", "image/png")
+	header.Set("Content-ID", "<"+notificationbrand.LogoCID+">")
+	header.Set("Content-Disposition", "inline")
+	header.Set("Content-Transfer-Encoding", "base64")
+	logo, err := related.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	encoded := base64.StdEncoding.EncodeToString(notificationbrand.LogoPNG())
+	for len(encoded) > 0 {
+		n := min(len(encoded), 76)
+		if _, err := io.WriteString(logo, encoded[:n]+"\r\n"); err != nil {
+			return err
+		}
+		encoded = encoded[n:]
+	}
+	if err := related.Close(); err != nil {
+		return err
+	}
+	rich := textproto.MIMEHeader{}
+	rich.Set("Content-Type", `multipart/related; type="text/html"; boundary="`+related.Boundary()+`"`)
+	part, err := writer.CreatePart(rich)
+	if err != nil {
+		return err
+	}
+	_, err = part.Write(content.Bytes())
+	return err
 }
 
 // encodedSubject folds only between MIME encoded-words. The title has already had line breaks

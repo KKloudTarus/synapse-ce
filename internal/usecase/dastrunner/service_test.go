@@ -240,3 +240,33 @@ func TestExecuteUsesDurableRunForEgressIdentity(t *testing.T) {
 		t.Fatalf("egress identity=%q", runner.spec.EgressExecutionID)
 	}
 }
+
+// A durable run seals its verdict under the run's reserved result id, so a status read can find it after
+// a lost reply; the synchronous path, which has no run, keeps a generated id.
+func TestExecuteSealsDurableVerdictUnderRunResultID(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		runID shared.ID
+		want  func(shared.ID) bool
+	}{
+		{"durable run", "run-7", func(id shared.ID) bool { return id == ports.DASTResultEvidenceID("run-7") }},
+		{"synchronous probe", "", func(id shared.ID) bool { return id != "" && id != ports.DASTResultEvidenceID("") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{out: []byte("synapse-canary\nSYNAPSE_HTTP_STATUS:200\n")}
+			svc := newServiceForTest(t, runner, &fakeApplier{})
+			probe := Probe{JudgmentID: "j-1", RunID: tc.runID, URL: "https://app.acme.test/search?q=synapse-canary", Method: "GET", ExpectedStatus: 200}
+			got, err := svc.Execute(context.Background(), admittedAction(t, agent.ModeManual, agent.RiskIntrusive), probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.want(got.Evidence) {
+				t.Fatalf("verdict evidence id = %q", got.Evidence)
+			}
+			sealed, ok, err := svc.evidence.LookupSealedByID(context.Background(), "eng-1", got.Evidence)
+			if err != nil || !ok || sealed.Kind != ports.DASTResultEvidenceKind {
+				t.Fatalf("sealed verdict not found by id: ok=%v kind=%q err=%v", ok, sealed.Kind, err)
+			}
+		})
+	}
+}

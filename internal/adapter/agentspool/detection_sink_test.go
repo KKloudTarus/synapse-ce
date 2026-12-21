@@ -74,6 +74,27 @@ func TestDetectionSinkPersistsP1AndDeterministicID(t *testing.T) {
 	}
 }
 
+func TestOrdinaryRecordBindsProducerCatalogueAndPolicy(t *testing.T) {
+	q := &captureSpool{}
+	sink, err := NewDetectionSink(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := detection.CatalogueByClass(detection.ClassProcess)
+	if err != nil || len(rules) == 0 {
+		t.Fatal("missing catalogue")
+	}
+	value := validDetection()
+	value.RuleID, value.RuleVersion = rules[0].ID, rules[0].Version
+	if err := sink.Emit(t.Context(), value); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := fleetagent.DecodeDetectionSpoolV1(q.snapshot()[0].Payload)
+	if err != nil || raw.Rulepack == nil || raw.Rulepack.Validate() != nil || len(raw.Rulepack.Digest) != 64 || raw.RedactionPolicyDigest == "" {
+		t.Fatalf("missing producer facts: pack=%v policy=%q err=%v", raw.Rulepack, raw.RedactionPolicyDigest, err)
+	}
+}
+
 func TestDetectionSinkRejectsInvalidValueAndDependency(t *testing.T) {
 	if _, err := NewDetectionSink(nil); err == nil {
 		t.Fatal("nil spool accepted")

@@ -3,6 +3,9 @@ import { Link } from 'react-router-dom'
 import { BellRinging01 } from '@untitledui/icons'
 import { ApiError, api } from '../../lib/api'
 
+// The shell owns polling. The inbox can request a fresh count after a read.
+export const inboxEvents = new EventTarget()
+
 export function NotificationBell() {
   const [unread, setUnread] = useState<number | null>(null)
   const [unavailable, setUnavailable] = useState(false)
@@ -29,7 +32,10 @@ export function NotificationBell() {
         return controller
       }
       void pending.then((page) => {
-        if (current === generation.current) setUnread(Math.max(0, page.unread))
+        if (stopped || current !== generation.current) return
+        const count = Math.max(0, page.unread)
+        setUnread(count)
+        inboxEvents.dispatchEvent(new CustomEvent('count', { detail: count }))
       }).catch((error: unknown) => {
         if (controller.signal.aborted || current !== generation.current) return
         if (error instanceof ApiError && error.status === 404) {
@@ -41,19 +47,19 @@ export function NotificationBell() {
       return controller
     }
     let active = refresh()
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') active = refresh()
-    }
-    timer = window.setInterval(() => {
+    const onRefresh = () => {
       active?.abort()
       active = refresh()
-    }, 30000)
-    document.addEventListener('visibilitychange', onVisible)
+    }
+    timer = window.setInterval(onRefresh, 30000)
+    document.addEventListener('visibilitychange', onRefresh)
+    inboxEvents.addEventListener('refresh', onRefresh)
     return () => {
       stopped = true
       active?.abort()
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
+      document.removeEventListener('visibilitychange', onRefresh)
+      inboxEvents.removeEventListener('refresh', onRefresh)
     }
   }, [unavailable])
 

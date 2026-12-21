@@ -1,12 +1,9 @@
 # Verification summary
 
-This summary distinguishes the current continuation checks from earlier full
-suite results. Exact timestamps, exit codes, source input hashes, and output for
-the current checks are recorded in
-[`current-verification-checks.json`](current-verification-checks.json). The
-The final worktree-bound Taurus report is written and validated before commit,
-then refreshed for the committed HEAD before push. Its result is recorded locally
-in `.git/taurus/verification.json`.
+These October 18, 2026 results belong to [PR #1586](https://github.com/KKloudTarus/synapse-ce/pull/1586).
+The [command record](current-verification-checks.json) pins the timestamps, exit
+codes and source hashes. The [provider ledger](README.md) describes which
+destinations were exercised and what the clients displayed.
 
 ## Current continuation checks
 

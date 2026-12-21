@@ -5,10 +5,10 @@ import { Button, Card, EmptyState, ErrorState, SevBadge, Spinner, cn } from '../
 import { useFetch } from '../../hooks'
 import { api, type ProjectSourceFinding } from '../../lib/api'
 import { statusLabel } from '../../lib/format'
+import { canTriage } from '../../lib/roles'
 import { TicketsPanel } from '../EngagementDetail/components/TicketsPanel'
 import { useProjectRouteContext } from './CodeQualityProject'
 
-const triageRoles = new Set(['admin', 'consultant', 'member', 'reviewer'])
 const statuses = ['open', 'triage', 'confirmed', 'false_positive', 'remediated']
 
 function findingFromHash(hash: string): string {
@@ -77,8 +77,8 @@ function SourceFindingStatus({ finding, projectKey, canTriage, onUpdated }: {
 function Sources({ sources }: { sources: string[] | undefined }) {
   if (!sources?.length) return <p className="text-sm text-tertiary">No source provenance was recorded for this finding.</p>
   return (
-    <div className="overflow-x-auto">
-      <table className="min-w-full text-left text-sm">
+    <div className="min-w-0">
+      <table className="w-full table-fixed text-left text-sm">
         <thead className="border-b border-secondary text-xs uppercase tracking-wide text-tertiary"><tr><th className="pb-2 pr-4 font-semibold">Evidence source</th></tr></thead>
         <tbody>{sources.map((source) => <tr key={source} className="border-b border-secondary/70 last:border-0"><td className="py-2 font-mono text-xs text-secondary">{source}</td></tr>)}</tbody>
       </table>
@@ -101,11 +101,10 @@ export function ProjectSourceFindings() {
     () => api.getProjectSourceFinding(projectKey, requestedID),
     { deps: [projectKey, requestedID], enabled: !!requestedID },
   )
-  const findings = page?.items ?? []
+  const findings = useMemo(() => page?.items ?? [], [page])
   const selected = requestedID
     ? (deepLinked?.id === requestedID ? deepLinked : findings.find((finding) => finding.id === requestedID)) ?? null
     : findings.find((finding) => finding.id === selectedID) ?? null
-  const canTriage = triageRoles.has(me?.role ?? '')
   const selectedIdentityRef = useRef('')
   selectedIdentityRef.current = `${projectKey}:${selected?.id ?? ''}`
 
@@ -164,8 +163,8 @@ export function ProjectSourceFindings() {
   if (!findings.length && requestedID && deepLinkError) return <div className="space-y-3"><ErrorState message="The linked source finding is no longer available in this Project." /><Button variant="secondary" onClick={refetchDeepLink}>Retry linked finding</Button></div>
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(18rem,0.7fr)_minmax(0,1.3fr)]">
-      <Card title="Source findings" actions={<div className="flex gap-1"><Button variant="secondary" className="px-2 py-1" disabled={previous.length === 0 || loading} onClick={previousPage}><ChevronLeft className="size-4" /> Previous</Button><Button variant="secondary" className="px-2 py-1" disabled={!page?.nextCursor || loading} onClick={nextPage}>Next <ChevronRight className="size-4" /></Button></div>} bodyClass="p-0">
+    <div className="grid min-w-0 grid-cols-1 items-start gap-4 wrap-anywhere xl:grid-cols-[minmax(18rem,0.7fr)_minmax(0,1.3fr)]">
+      <Card title="Source findings" className="min-w-0" actions={<div className="flex flex-wrap justify-end gap-1"><Button variant="secondary" className="px-2 py-1" disabled={previous.length === 0 || loading} onClick={previousPage}><ChevronLeft className="size-4" /> Previous</Button><Button variant="secondary" className="px-2 py-1" disabled={!page?.nextCursor || loading} onClick={nextPage}>Next <ChevronRight className="size-4" /></Button></div>} bodyClass="p-0">
         <ul className="divide-y divide-secondary">
           {findings.map((finding) => (
             <li key={finding.id} id={`finding-${finding.id}`}>
@@ -184,14 +183,18 @@ export function ProjectSourceFindings() {
         </ul>
       </Card>
       {selected && (
-        <div id={`finding-${selected.id}-detail`} className="space-y-4">
-          <Card title={<span className="flex flex-wrap items-center gap-2"><SevBadge sev={selected.severity} /> <span>{selected.title}</span></span>} actions={<Button variant="secondary" className="px-2 py-1" onClick={refreshSelected}><RefreshCw01 className="size-4" /> Refresh</Button>} bodyClass="space-y-4">
+        <div id={`finding-${selected.id}-detail`} className="min-w-0 space-y-4">
+          <Card titleClassName="min-w-0" title={<span className="flex flex-wrap items-center gap-2"><SevBadge sev={selected.severity} /> <span>{selected.title}</span></span>} actions={<Button variant="secondary" className="px-2 py-1" onClick={refreshSelected}><RefreshCw01 className="size-4" /> Refresh</Button>} bodyClass="space-y-4">
             {selected.description && <p className="whitespace-pre-wrap text-sm leading-relaxed text-secondary">{selected.description}</p>}
             <div className="grid gap-3 border-y border-secondary py-3 sm:grid-cols-3"><Detail label="Status" value={statusLabel(selected.status)} /><Detail label="CWE" value={selected.cwe || 'Not recorded'} /><Detail label="Fixed in" value={selected.fixedVersion || 'No fixed version recorded'} /></div>
             <section aria-label="Source provenance"><h2 className="mb-2 text-sm font-semibold text-primary">Source provenance</h2><Sources sources={selected.sources} /></section>
-            <SourceFindingStatus key={`${projectKey}:${selected.id}`} finding={selected} projectKey={projectKey} canTriage={canTriage} onUpdated={updated} />
+            <SourceFindingStatus key={`${projectKey}:${selected.id}`} finding={selected} projectKey={projectKey} canTriage={canTriage(me?.role)} onUpdated={updated} />
           </Card>
-          <TicketsPanel projectKey={projectKey} findingId={selected.id} />
+        </div>
+      )}
+      {selected && (
+        <div className="min-w-0 xl:col-span-2">
+          <TicketsPanel projectKey={projectKey} findingId={selected.id} findingTitle={selected.title} />
         </div>
       )}
       {requestedID && !loadingDeepLink && deepLinkError && <div className="xl:col-span-2"><ErrorState message="The linked source finding is no longer available in this Project." /></div>}

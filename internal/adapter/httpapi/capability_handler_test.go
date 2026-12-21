@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	userdom "github.com/KKloudTarus/synapse-ce/internal/domain/user"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/capabilities"
@@ -84,7 +85,13 @@ func TestCapabilitiesReportsNotificationChannelsAndDocumentPublishing(t *testing
 	if got := byKey["notifications"]; !got.Enabled || got.Switch != "SYNAPSE_NOTIFICATIONS_ENABLED" {
 		t.Errorf("notifications = %+v, want enabled with its switch", got)
 	}
+	if r := byKey["notifications"].Readiness; r.State != "unknown" || r.Source != "none" || r.ObservedAt != "" || r.AgeSeconds != nil {
+		t.Errorf("notification delivery readiness = %+v, want unknown with no observation", r)
+	}
 	types := byKey["notifications.channel_types"]
+	if r := types.Readiness; r.State != "available" || r.Source != "this_process" {
+		t.Errorf("channel registry readiness = %+v, want available from this process", r)
+	}
 	if !types.Enabled || strings.Join(types.Values, ",") != "webhook,slack,email" {
 		t.Errorf("notifications.channel_types = %+v, want enabled with webhook, slack and email", types)
 	}
@@ -156,5 +163,134 @@ func TestCapabilitiesRouteAbsentWhenUnwired(t *testing.T) {
 	rt.routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unwired capabilities route = %d, want 404", rec.Code)
+	}
+}
+
+// TestCapabilitiesReportsDASTOperationsSeparately pins the wire shape for the dispatch-only
+// verification-only catalog: history and verification available, execution unavailable with a
+// closed-set reason, and the configuration switch unchanged.
+func TestCapabilitiesReportsDASTOperationsSeparately(t *testing.T) {
+	rt := newCapabilityRouter(t, capabilities.Flags{
+		Sandbox: true, Judgments: true,
+		DAST: &capabilities.DASTWiring{Judgments: true, DispatchOnly: true, DurableVerifier: true},
+	})
+	rec, byKey := getCapabilities(t, rt, "readonly")
+	dast, ok := byKey["dast"]
+	if !ok {
+		t.Fatalf("dast missing: %s", rec.Body.String())
+	}
+	if !dast.Enabled {
+		t.Fatalf("dast enabled = false, want the configuration switch unchanged")
+	}
+	got := map[string]operationView{}
+	for _, op := range dast.Operations {
+		got[op.Key] = op
+	}
+	want := map[string]operationView{
+		"history":      {Key: "history", State: "available"},
+		"verification": {Key: "verification", State: "available"},
+		"execution":    {Key: "execution", State: "unavailable", Reason: "dispatch_only"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("operations = %+v, want %+v", dast.Operations, want)
+	}
+	for key, w := range want {
+		if got[key] != w {
+			t.Errorf("%s = %+v, want %+v", key, got[key], w)
+		}
+	}
+	if fleet := byKey["fleet"]; len(fleet.Operations) != 0 {
+		t.Errorf("fleet operations = %+v, want none", fleet.Operations)
+	}
+	if strings.Contains(rec.Body.String(), `"operations":null`) {
+		t.Errorf("operations must be omitted when absent: %s", rec.Body.String())
+	}
+}
+
+type fixedCapabilityClock struct{ now time.Time }
+
+func (c *fixedCapabilityClock) Now() time.Time { return c.now }
+
+// TestCapabilitiesSeparateReadinessFromConfiguration pins the readiness wire contract: every entry
+// carries a readiness state, a switched-on but unobserved capability answers "unknown" with no
+// observation time, an observed-unavailable one answers "unavailable", and an observed-ready one
+// keeps its time and age.
+func TestCapabilitiesSeparateReadinessFromConfiguration(t *testing.T) {
+	started := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	clock := &fixedCapabilityClock{now: started}
+	svc, err := capabilities.NewService(capabilities.Flags{
+		Sandbox: true, Judgments: true, SLA: true, Clock: clock,
+		Observations: map[string]capabilities.Observation{
+			"sandbox": {State: capabilities.ReadinessAvailable, Reason: "The sandbox runner passed its startup self-check.", ObservedAt: started},
+			"dast":    {State: capabilities.ReadinessUnavailable, Reason: "DAST routes are not wired.", ObservedAt: started},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &Router{log: discardLog()}
+	rt.SetCapabilities(svc)
+	clock.now = started.Add(42 * time.Second)
+	rec, byKey := getCapabilities(t, rt, "readonly")
+
+	for _, tc := range []struct {
+		key, state, source string
+		age                int64
+		observed           bool
+	}{
+		{key: "sandbox", state: "available", source: "this_process", age: 42, observed: true},
+		{key: "dast", state: "unavailable", source: "this_process", age: 42, observed: true},
+		{key: "sla", state: "available", source: "this_process", age: 42, observed: true},
+		{key: "cspm", state: "unavailable", source: "configuration"},
+	} {
+		got := byKey[tc.key]
+		if !got.Enabled && tc.key == "dast" {
+			t.Errorf("dast must stay enabled by configuration while unavailable: %+v", got)
+		}
+		r := got.Readiness
+		if r.State != tc.state || r.Source != tc.source || r.Reason == "" {
+			t.Errorf("%s readiness = %+v, want %s from %s with a reason", tc.key, r, tc.state, tc.source)
+		}
+		if tc.observed != (r.ObservedAt != "" && r.AgeSeconds != nil) {
+			t.Errorf("%s observation = %+v, want observed %v", tc.key, r, tc.observed)
+		}
+		if tc.observed && (*r.AgeSeconds != tc.age || r.ObservedAt != "2026-12-15T09:00:00Z") {
+			t.Errorf("%s observed at %q age %d, want 2026-12-15T09:00:00Z age %d", tc.key, r.ObservedAt, *r.AgeSeconds, tc.age)
+		}
+	}
+	// No observation, no fabricated time: the JSON omits both fields for configuration answers.
+	var raw struct {
+		Capabilities []map[string]any `json:"capabilities"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range raw.Capabilities {
+		readiness, ok := entry["readiness"].(map[string]any)
+		if !ok {
+			t.Fatalf("%v has no readiness object", entry["key"])
+		}
+		if entry["key"] == "cspm" {
+			if _, has := readiness["observed_at"]; has {
+				t.Errorf("cspm readiness carries an observation time: %v", readiness)
+			}
+			if _, has := readiness["observed_age_seconds"]; has {
+				t.Errorf("cspm readiness carries an observation age: %v", readiness)
+			}
+		}
+	}
+}
+
+func TestCapabilitiesUnobservedWorkerDependencyIsUnknown(t *testing.T) {
+	rt := newCapabilityRouter(t, capabilities.Flags{Sandbox: true, Judgments: true, DocumentPublishing: true, Ticketing: true})
+	_, byKey := getCapabilities(t, rt, "readonly")
+	for _, key := range []string{"sandbox", "dast", "docpublish", "ticketing"} {
+		if !byKey[key].Enabled {
+			t.Errorf("%s must remain enabled by configuration", key)
+		}
+		r := byKey[key].Readiness
+		if r.State != "unknown" || r.Source != "none" || r.ObservedAt != "" || r.AgeSeconds != nil {
+			t.Errorf("%s readiness = %+v, want unknown with no observation", key, r)
+		}
 	}
 }
