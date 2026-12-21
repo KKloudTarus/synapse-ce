@@ -173,6 +173,10 @@ func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, tar
 		Incomplete: outcome.Incomplete, Reason: outcome.Reason, Proofs: []ports.DASTActiveProof{}, Findings: []ActiveFinding{},
 		PassiveEvidenceID: passiveEvidenceID,
 		Activity:          dastcheck.ClassifyActiveActivity(outcome.Requests, outcome.InsertionPoints, outcome.Accounting)}
+	if !outcome.Incomplete {
+		// A reason explains an early stop; a complete outcome has none to keep.
+		result.Reason = ""
+	}
 	if outcome.Accounting != nil {
 		accounting := *outcome.Accounting
 		result.Accounting = &accounting
