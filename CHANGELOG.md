@@ -9,6 +9,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI triage evaluation reports native decisions by class.** The report counted only
+  verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
+  three of nine labels looked no different from always answering sound. A new `decisions` block replays
+  each proposer verdict against its reviewed label and reports, for `sound`, `refuted` and `uncertain`,
+  support, predicted, correct, precision and recall, with `null` for a ratio that has no denominator.
+  Missing and invalid replies are counted on their own and never earn uncertainty credit, and
+  `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
+  promotion checks are unchanged, and a report without the block still validates.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
