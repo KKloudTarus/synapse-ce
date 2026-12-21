@@ -47,7 +47,8 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 	}
 	requireAppliedVersions(289, 290, 291)
 
-	// recon_runs forces row-level security from 0294, so every read and write below binds the tenant.
+	// Later migrations force row-level security on recon_runs, so every read and write below runs
+	// with the run's tenant bound, as the runtime does.
 	var legacy sql.NullInt64
 	withMigrationTenant(t, db, tenant, func(tx *sql.Tx) {
 		if err := tx.QueryRow(`SELECT observed_count FROM recon_runs WHERE id='legacy-empty'`).Scan(&legacy); err != nil || legacy.Valid {
@@ -78,8 +79,15 @@ func TestMigration0291RecordsObservedCountWithoutInventingLegacyOutcomes(t *test
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Bind the tenant so each rejection below comes from the observed_count rule, not from the
+	// row-level security check on an unbound insert.
 	if _, err := tx.Exec(`SELECT set_config('app.current_tenant',$1,true)`, tenant); err != nil {
 		t.Fatal(err)
+	}
+	// Control: a valid write in the same bound transaction is accepted, so the rejections below
+	// are not explained by the tenant binding.
+	if _, err := tx.Exec(insert, "control-accepted", engagement, "succeeded", 1, 1); err != nil {
+		t.Fatalf("valid write in the bound transaction: %v", err)
 	}
 	requireMigrationWriteRejected(t, tx, insert, "observed-below-in-scope", engagement, "succeeded", 3, 2)
 	requireMigrationWriteRejected(t, tx, insert, "observed-on-failed", engagement, "failed", 0, 0)

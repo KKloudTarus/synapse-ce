@@ -1216,9 +1216,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   tenant's run history. A run 0289 left without a tenant, because the engagement bridge had lost its row,
   takes the tenant of its engagement. A run whose engagement still sits on the legacy empty tenant, which
   row-level security denies, is deleted, with a notice. The composite engagement key stays NOT VALID, as
-  it does for `scan_runs`. Upgrade order: deploy the release that carries migration 0289 first, then this
-  one. A binary from before 0289 reads and writes `recon_runs` with no tenant bound, so it would see no
-  runs and fail to record new ones.
+  it does for `scan_runs`. Saving a run id that another tenant already holds is refused as a validation
+  error, the same answer a mismatched engagement gets, never as a raw database error. Upgrade order:
+  deploy the release that carries migration 0289 first, then this one. A binary from before 0289 reads
+  and writes `recon_runs` with no tenant bound, so it would see no runs and fail to record new ones.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

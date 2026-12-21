@@ -147,13 +147,12 @@ func TestMigration0294DeletesRunsOnTheEmptyTenant(t *testing.T) {
 			  INSERT INTO engagements(id,tenant_id,name) SELECT $1,$2,'a' FROM bound`, []any{engA, tenantA}},
 			{`SELECT set_config('app.current_tenant', '', false)`, nil},
 			// Row-level security denies the empty tenant, so plant the legacy engagement with the
-			// owner's policy exemption, as a pre-0066 install could have left it.
-			// The integrity-generation trigger (0149) would write a forced-RLS row for the empty tenant,
-			// so it stays off for this one insert.
+			// owner's policy exemption and without the later per-engagement triggers (bridge and
+			// integrity rows on tables that also force RLS), as a pre-0066 install could have left it.
 			{`ALTER TABLE engagements NO FORCE ROW LEVEL SECURITY`, nil},
-			{`ALTER TABLE engagements DISABLE TRIGGER trg_engagement_integrity_generation`, nil},
+			{`ALTER TABLE engagements DISABLE TRIGGER USER`, nil},
 			{`INSERT INTO engagements(id,tenant_id,name) VALUES ($1,'','legacy')`, []any{engLegacy}},
-			{`ALTER TABLE engagements ENABLE TRIGGER trg_engagement_integrity_generation`, nil},
+			{`ALTER TABLE engagements ENABLE TRIGGER USER`, nil},
 			{`ALTER TABLE engagements FORCE ROW LEVEL SECURITY`, nil},
 			{`INSERT INTO recon_runs(id,engagement_id,tool,target,status,started_at) VALUES ('kept-a',$1,'subfinder','a.example','succeeded',now())`, []any{engA}},
 			// The 0289 trigger refuses a run it cannot attribute, so plant it with the trigger off.
