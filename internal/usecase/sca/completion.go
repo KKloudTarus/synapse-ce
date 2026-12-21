@@ -32,8 +32,9 @@ var errAtomicCompletionUnavailable = errors.New("scan completion: the job was cl
 // the same acknowledgement. When the claim is no longer held it writes nothing and returns an error
 // wrapping ports.ErrStaleLease, so the worker abandons the delivery instead of acknowledging it. When the
 // outcome is unknown, the scan job is read back: a terminal record means the transaction committed.
-// An imported license job with durable replay can retry an unconfirmed write. Other jobs
-// retain their original acknowledgement and rely on the sweeper to finalize stranded records.
+// A job whose redelivery resumes its sealed run can retry an unconfirmed write: an imported
+// license job, or an async pipeline scan, whose run ID is its job ID. Other jobs retain their
+// original acknowledgement and rely on the sweeper to finalize stranded records.
 //
 // It reports whether this delivery recorded a terminal outcome.
 func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID, job ports.ScanJob, fin time.Time, result *ScanResult, runErr error, opts ScanOptions, claim ports.QueueClaim) (bool, error) {
@@ -107,8 +108,8 @@ func (s *Service) completeAtomically(ctx context.Context, engagementID shared.ID
 		return true, nil
 	}
 	_, admitted := inventoryAdmissionFrom(ctx)
-	if job.Kind != importedSBOMKind || opts.Mode != ScanModeLicenses || opts.ImportedSBOMSHA256 == "" ||
-		runErr != nil || result == nil || s.runs == nil || s.runProvenance == nil || (s.scans != nil && !admitted) {
+	resumable := job.Kind != importedSBOMKind || (opts.Mode == ScanModeLicenses && opts.ImportedSBOMSHA256 != "")
+	if !resumable || runErr != nil || result == nil || s.runs == nil || s.runProvenance == nil || (s.scans != nil && !admitted) {
 		s.logger().Error("atomic scan completion failed; job left stranded for SweepStaleScans to finalize", "job_id", job.ID, "err", err, "scan_err", runErr)
 		return false, nil
 	}

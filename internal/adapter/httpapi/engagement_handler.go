@@ -343,6 +343,7 @@ func (rt *Router) enrichEngagementViews(ctx context.Context, views []engagementV
 			}
 			views[i].LastScanDate = &at
 			views[i].LastScanStatus = string(job.Status)
+			views[i].LastScanStage = job.Stage
 		}
 	}
 	return nil
