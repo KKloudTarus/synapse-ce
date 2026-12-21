@@ -13,13 +13,16 @@ import (
 // the same builder, so the default PDF carries the same totals, categories, mapping version,
 // source revision and the warning that partial mapping cannot certify compliance.
 func addComplianceMapping(m core.Maroto, sec ports.ReportSection) {
-	section(m, sec.Heading)
+	if len(sec.Paragraphs) == 0 {
+		section(m, sec.Heading)
+	} else {
+		sectionWithFirstValue(m, sec.Heading, text.NewCol(12, sec.Paragraphs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
+	}
 	for i, paragraph := range sec.Paragraphs {
-		style := props.Text{Size: 8, Color: gray()}
 		if i == 0 {
-			style = props.Text{Size: 9, Style: fontstyle.Bold}
+			continue
 		}
-		m.AddAutoRow(text.NewCol(12, paragraph, style))
+		m.AddAutoRow(text.NewCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
 	}
 	if sec.Table == nil || len(sec.Table.Headers) != 4 {
 		return
