@@ -488,7 +488,10 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	}
 	// Generation warnings are intentionally absent from cache entries. Regenerate
 	// unresolved locks so subsequent scans still explain the missing relationships.
-	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 {
+	// A document that flags an unresolved required selection is likewise never cached,
+	// even when it raised no warning text: the flag is per-generation, so a cached copy
+	// would lose it and be served as complete.
+	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
 		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
@@ -4666,7 +4669,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if inventoryUnreadable {
 			attempt.partialEngine("inventory", scanrun.ReasonAnalysisIncomplete, nil)
 		}
-		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() {
+		if !attempt.Completeness.Confident && len(doc.Components) > 0 || len(unresolvedEco) > 0 || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection {
 			attempt.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			attempt.completeEngine("dependency_resolution")
@@ -4929,7 +4932,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		}
 	} else {
 		result.completeEngine("inventory")
-		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() {
+		if len(unresolvedEco) > 0 || (!result.Completeness.Confident && len(doc.Components) > 0) || doc.BunPeers.HasMissingRequired() || doc.UnresolvedRequiredSelection {
 			result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 		} else {
 			result.completeEngine("dependency_resolution")

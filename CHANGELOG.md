@@ -1243,6 +1243,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
   still only reads and proposes.
 
+- **A missing required pnpm selection scores dependency resolution partial (#2166).** When a pnpm
+  lock's own project declares a direct, nonoptional external package whose selected snapshot the lock
+  cannot supply, `dependency_resolution` now reports `partial` with `dependency_unresolved` and
+  `--require-complete` exits 1, while the packages the lock could read stay in the inventory with their
+  pinned confidence and license decisions. The per-generation flag is independent of warning text and
+  is never cached; optional-only, workspace-link and other-importer declarations remain complete.
+
 - **Queued agent detections keep the identity of the telemetry they came from (#1914).** The agent's
   detection queue stored a detection without any reference to the raw observations behind it, so a
   queued detection could not be traced to its source events. Two distinct observations with identical
