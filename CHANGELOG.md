@@ -149,6 +149,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
+  license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
+  and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
+  already marked the matching stage `not_run`, so the warning blamed an unavailable detector for work nobody
+  asked for. The warning now follows stage selection on both the local and the imported-inventory result
+  paths, and an image scan whose SBOM producer failed reports that failure instead of blaming a detector that
+  matching never reached. Full and vulnerability scans keep the warning and the partial matching outcome
+  unchanged.
+
 - **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
   that failed before a response, including a TLS certificate the client rejected, was stored as
   `authentication_failed`. The helper now records `certificate_expired`, `certificate_not_yet_valid`,
