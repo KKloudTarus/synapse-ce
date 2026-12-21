@@ -33,7 +33,7 @@ func Merge(observations []Observation) (Canonical, error) {
 	for _, observation := range observations {
 		ids := observationIDs(observation)
 		if len(ids) == 0 {
-			return Canonical{}, fmt.Errorf("%w: observation has no advisory id", ErrAliasConflict)
+			return Canonical{}, NewConflictError(ConflictMissingID, "observation has no advisory id", observation.RecordID)
 		}
 		idsByObservation = append(idsByObservation, ids)
 		for _, id := range ids {
@@ -41,7 +41,7 @@ func Merge(observations []Observation) (Canonical, error) {
 		}
 	}
 	if !connectedIdentity(idsByObservation) {
-		return Canonical{}, fmt.Errorf("%w: observations do not share an id or alias", ErrAliasConflict)
+		return Canonical{}, NewConflictError(ConflictDisconnected, "observations do not share an id or alias", mapKeys(allIDs)...)
 	}
 
 	cves := make([]string, 0, 1)
@@ -52,7 +52,7 @@ func Merge(observations []Observation) (Canonical, error) {
 		}
 	}
 	if len(cves) > 1 {
-		return Canonical{}, fmt.Errorf("%w: multiple CVE identities %s", ErrAliasConflict, strings.Join(cves, ", "))
+		return Canonical{}, NewConflictError(ConflictMultipleCVEs, "multiple CVE identities "+joinIDs(cves), ids...)
 	}
 	canonicalID := ids[0]
 	if len(cves) == 1 {
@@ -510,7 +510,9 @@ func normalizeAffected(affected AffectedPackage) AffectedPackage {
 			event.Introduced = strings.TrimSpace(event.Introduced)
 			event.Fixed = strings.TrimSpace(event.Fixed)
 			event.LastAffected = strings.TrimSpace(event.LastAffected)
-			if event.Introduced != "" || event.Fixed != "" || event.LastAffected != "" {
+			// Limit caps the range; dropping it here would widen a capped range to every later version.
+			event.Limit = strings.TrimSpace(event.Limit)
+			if event.Introduced != "" || event.Fixed != "" || event.LastAffected != "" || event.Limit != "" {
 				events = append(events, event)
 			}
 		}

@@ -187,7 +187,7 @@ function unescapedDelimiter(text: string, delimiter: string, start: number): num
     let slashes = 0
     for (let i = at - 1; i >= 0 && text[i] === '\\'; i--) slashes++
     if (slashes % 2 === 0) return at
-    at = text.indexOf(delimiter, at + delimiter.length)
+    at = text.indexOf(delimiter, at + 1)
   }
   return -1
 }

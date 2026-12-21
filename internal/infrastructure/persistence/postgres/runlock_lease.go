@@ -40,6 +40,10 @@ func NewLeaseRunLock(pool *pgxpool.Pool, owner string, lease time.Duration) *Lea
 	return &LeaseRunLock{pool: pool, owner: owner, lease: lease}
 }
 
+// leaseReleaseTimeout bounds the DELETE a release issues. A release that misses it leaves the row
+// to expire at claimed_until, which is the same outcome as a crashed owner.
+const leaseReleaseTimeout = ports.RunLockReleaseTimeout
+
 var (
 	_ ports.RunLocker      = (*LeaseRunLock)(nil)
 	_ ports.LeaseRunLocker = (*LeaseRunLock)(nil)
@@ -89,7 +93,12 @@ func (l *LeaseRunLock) TryLockLeased(ctx context.Context, runID string) (context
 			released.Store(true)
 			stopRenew()
 			leaseCancel()
-			_, _ = l.pool.Exec(context.Background(),
+			// The release runs after the caller's context may be cancelled, so it does not
+			// inherit that cancellation. It is bounded instead: a stalled pool cannot hold the
+			// caller, and an undeleted row simply expires at claimed_until.
+			dctx, cancel := context.WithTimeout(context.Background(), leaseReleaseTimeout)
+			defer cancel()
+			_, _ = l.pool.Exec(dctx,
 				`DELETE FROM jobs_run_lock WHERE run_id=$1 AND owner=$2`, runID, owner)
 		})
 	}

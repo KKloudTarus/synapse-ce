@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
@@ -56,6 +58,48 @@ func observationRecord(source, record, id, summary string) advisory.ObservationR
 		Status:     advisory.StatusActive,
 		Advisory:   advisory.Advisory{ID: id, Summary: summary},
 	}}
+}
+
+func TestAdvisoryDetailReadsSavedRevision(t *testing.T) {
+	store := NewAdvisoryMaterializer()
+	ctx := shared.WithTenant(t.Context(), "tenant-a")
+	const id = "DETAIL-RECORD"
+	if _, err := store.GetVulnerabilityAdvisory(t.Context(), id); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("missing tenant: %v", err)
+	}
+	if _, err := store.GetVulnerabilityAdvisory(ctx, id); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("missing record: %v", err)
+	}
+	save := func(revision int) error {
+		record := observationRecord("osv", id, id, strconv.Itoa(revision))
+		record.Observation.Advisory.Aliases = []string{"RECORD-ALIAS"}
+		_, err := store.Materialize(ctx, []advisory.ObservationRecord{record})
+		return err
+	}
+	if err := save(1); err != nil {
+		t.Fatal(err)
+	}
+	const edits = 20
+	var writers sync.WaitGroup
+	writers.Go(func() {
+		for revision := 2; revision <= edits; revision++ {
+			if err := save(revision); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	for range edits {
+		got, err := store.GetVulnerabilityAdvisory(ctx, " record-alias ")
+		if err != nil || got.Canonical.Advisory.ID != id || got.Canonical.Advisory.Summary != strconv.FormatInt(got.Revision, 10) {
+			t.Errorf("inconsistent detail = %+v, %v", got, err)
+			break
+		}
+	}
+	writers.Wait()
+	if got, err := store.GetVulnerabilityAdvisory(ctx, id); err != nil || got.Revision != edits {
+		t.Fatalf("latest revision = %d, %v", got.Revision, err)
+	}
 }
 
 func TestAdvisoryMaterializerIsIdempotentAndKeepsHistory(t *testing.T) {

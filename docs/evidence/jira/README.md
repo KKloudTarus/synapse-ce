@@ -1,5 +1,13 @@
 # Jira delivery acceptance evidence
 
+The October 15, 2026 [sandbox results](security-selection.json) cover ticket
+creation and preview parity in Cloud and Data Center. The [image manifest](manifest.json)
+at [`43e5fea2`](https://github.com/KKloudTarus/synapse-ce/commit/43e5fea2a273093aa878206eac5eadfa87863d0e)
+records each capture's source and SHA-256. Jump to [Cloud](#jira-cloud--english),
+[Data Center](#jira-data-center--english), [read-only access](#actual-readonly-role),
+[local faults](#controlled-local-api-faults) or [simulated recovery](#simulated-playground-recovery).
+See [Jira ticketing](../../guide/jira-ticketing.md) for setup.
+
 These dedicated sandbox captures cover Jira Cloud and Data Center in English and Vietnamese, exact provider-ready previews, finding links, settings and the console state matrix in Light and Dark themes. The original 82 captures and 20 additional selected-security-level captures are indexed below; the manifest pins all 102 published PNG files. PNG conversion preserved the original decoded JPEG pixels.
 
 Actual Jira captures establish rendered content and completed delivery. The readonly views use a real restricted role. Controlled local API faults exercise console loading, empty and error states. Playground captures illustrate recovery controls with simulated records; automated fake-provider and durable-store tests establish timeout, crash and uncertain recovery behavior.

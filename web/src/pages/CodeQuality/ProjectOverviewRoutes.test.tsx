@@ -277,6 +277,8 @@ describe('Project Overview drill-down routes', () => {
     const overviewTab = screen.getByRole('link', { name: 'Overview' })
     fireEvent.click(overviewTab)
     expect(router.state.location.pathname).toBe('/code-quality/projects/synapse')
+    expect(await screen.findByText('Quality Gate Failed')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Project view' })).toHaveDisplayValue('Overview')
   })
 
   it('normalizes invalid Analysis query values with replace and no extra fetch', async () => {

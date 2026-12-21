@@ -35,8 +35,9 @@ func NewScanRunStore() *ScanRunStore {
 }
 
 var (
-	_ ports.ScanRunStore           = (*ScanRunStore)(nil)
-	_ ports.ScanRunProvenanceStore = (*ScanRunStore)(nil)
+	_ ports.ScanRunStore            = (*ScanRunStore)(nil)
+	_ ports.ScanRunProvenanceStore  = (*ScanRunStore)(nil)
+	_ ports.NativeScanRunSealReader = (*ScanRunStore)(nil)
 )
 
 // Save records a legacy scan run for backwards compatibility.
@@ -146,6 +147,20 @@ func (s *ScanRunStore) SaveScanRun(ctx context.Context, run scanrun.ScanRun) err
 
 	s.runs[key] = cloneScanRun(run)
 	return nil
+}
+
+func (s *ScanRunStore) NativeScanRunSealedAt(ctx context.Context, engagementID shared.ID, runID string) (time.Time, error) {
+	tenantID, ok := shared.TenantFrom(ctx)
+	if !ok || tenantID.IsZero() || engagementID.IsZero() || runID == "" {
+		return time.Time{}, fmt.Errorf("%w: tenant, engagement and run ID are required", shared.ErrValidation)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	run := s.runs[scanRunKey{TenantID: tenantID, ID: runID}]
+	if run.EngagementID != engagementID || run.Provenance != scanrun.ProvenanceNative || !run.IsSealed() {
+		return time.Time{}, shared.ErrNotFound
+	}
+	return *run.SealedAt, nil
 }
 
 // GetScanRun returns a scan run with all normalized lanes scoped to tenantID.

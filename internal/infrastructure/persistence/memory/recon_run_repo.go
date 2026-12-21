@@ -26,19 +26,29 @@ func NewReconRunRepository() *ReconRunRepository {
 
 var _ ports.ReconRunStore = (*ReconRunRepository)(nil)
 
-// Save upserts a run. A run already terminal is left unchanged.
+// reconTenant is the tenant a call acts for: the bound tenant, or the default tenant for an
+// unbound dev or test caller (the PostgreSQL store refuses an unbound call instead).
+func reconTenant(ctx context.Context) shared.ID {
+	if bound, ok := shared.TenantFrom(ctx); ok {
+		return bound
+	}
+	return shared.DefaultTenant
+}
+
+// Save upserts a run. A run already terminal is left unchanged, and an id stored for another
+// tenant or engagement is refused without changing it, as the PostgreSQL store does.
 func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
 	if !run.ValidOutcomeCounts() {
 		return fmt.Errorf("%w: inconsistent recon run result counts", shared.ErrValidation)
 	}
-	tenantID := shared.DefaultTenant
-	if bound, ok := shared.TenantFrom(ctx); ok {
-		tenantID = bound
-	}
+	tenantID := reconTenant(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if storedTenant, exists := r.tenantByID[run.ID]; exists && storedTenant != tenantID {
 		return fmt.Errorf("recon run %s: %w", run.ID, shared.ErrNotFound)
+	}
+	if stored, exists := r.byID[run.ID]; exists && stored.EngagementID != run.EngagementID {
+		return fmt.Errorf("%w: recon run engagement does not match stored run", shared.ErrValidation)
 	}
 	if stored, exists := r.byID[run.ID]; exists && stored.Status.Terminal() {
 		return nil // a terminal run is final, as the PostgreSQL upsert enforces
@@ -48,24 +58,27 @@ func (r *ReconRunRepository) Save(ctx context.Context, run recon.Run) error {
 	return nil
 }
 
-// Get returns a run by id, or shared.ErrNotFound.
-func (r *ReconRunRepository) Get(_ context.Context, id shared.ID) (recon.Run, error) {
+// Get returns a run of the caller's tenant by id, or shared.ErrNotFound for a missing or
+// foreign run.
+func (r *ReconRunRepository) Get(ctx context.Context, id shared.ID) (recon.Run, error) {
+	tenantID := reconTenant(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run, ok := r.byID[id]
-	if !ok {
+	if !ok || r.tenantByID[id] != tenantID {
 		return recon.Run{}, fmt.Errorf("recon run %s: %w", id, shared.ErrNotFound)
 	}
 	return cloneReconRun(run), nil
 }
 
-// ListByEngagement returns an engagement's runs, newest first.
-func (r *ReconRunRepository) ListByEngagement(_ context.Context, engagementID shared.ID) ([]recon.Run, error) {
+// ListByEngagement returns the caller's tenant's runs for an engagement, newest first.
+func (r *ReconRunRepository) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]recon.Run, error) {
+	tenantID := reconTenant(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []recon.Run{}
-	for _, run := range r.byID {
-		if run.EngagementID == engagementID {
+	for id, run := range r.byID {
+		if run.EngagementID == engagementID && r.tenantByID[id] == tenantID {
 			out = append(out, cloneReconRun(run))
 		}
 	}

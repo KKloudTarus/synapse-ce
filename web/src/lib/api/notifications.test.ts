@@ -20,6 +20,22 @@ describe('notification API', () => {
     respond({ items: [] })
     expect(await notificationsApi.listNotificationChannels()).toEqual([])
   })
+  it('times out a stalled channel list and accepts a fresh list on retry', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch).mockReturnValueOnce(new Promise(() => {}))
+      const stalled = notificationsApi.listNotificationChannels()
+      vi.advanceTimersByTime(30_000)
+      expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+      await expect(stalled).rejects.toThrow(/timed out/i)
+
+      respond({ items: [{ id: 'channel' }] })
+      expect(await notificationsApi.listNotificationChannels()).toEqual([{ id: 'channel' }])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('queues a test without claiming delivery success', async () => {
     respond({ delivery_id: 'd1', state: 'pending' }, 202)
     expect(await notificationsApi.testNotificationChannel('channel')).toEqual({
