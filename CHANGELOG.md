@@ -283,6 +283,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
   `"^[A-Z]+$"`, which does not depend on raw-string parsing and still passes a literal pattern.
+- **The pinned linter runs on Go 1.27 again (#2290).** CI pinned golangci-lint v2.13.2, which cannot
+  read Go 1.27 export data and stopped at the first package with a typecheck error, so no lint result was
+  possible after the move to Go 1.27. CI and `make lint` now name v2.16.0, and main is clean under it. The
+  nine findings it reported are fixed in code: the source-history scan now fails when `git cat-file`
+  exits cleanly after reading only part of the object id list, instead of leaving the unsent blobs
+  unscanned without an error, and three index and selector findings are rewritten so the bound is
+  explicit.
+
 - **A shell-quoted value that a program still reads as an option is reported as argument injection.**
   `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
   still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
@@ -304,6 +312,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the resubmitted job is admitted against a different document and no interface shows it afterwards.
   The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
   reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
+- **SAST data-flow evidence is the same on every run.** When a sink, assignment or guard line used two
+  or more tainted variables, the analyzer picked whichever one Go's randomized map order visited first,
+  so the reported variable, source line, propagation steps and guard text could change between two scans
+  of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
+  the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
@@ -1486,6 +1499,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   signal.
 
 ### Security
+
+- **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
+  The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a
+  segment and a `..` removed one, letting a crafted key reach another route on the Synapse API. Each
+  identifier is now escaped as a single segment, and a key or id that is exactly `.` or `..` is refused
+  before any request.
 
 - **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
   tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no

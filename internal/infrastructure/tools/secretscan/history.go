@@ -391,7 +391,14 @@ func gitCatBlobs(ctx context.Context, repoDir string, order []string, pathByBlob
 	// Drain any remaining stdout so cat-file can finish, then reap the process and the writer.
 	_, _ = io.Copy(io.Discard, r)
 	waitErr := cmd.Wait()
-	<-writeErr // the writer's error is subsumed by parse/wait below
+	return catFileOutcome(ctx, repoDir, parseErr, waitErr, <-writeErr, stderr.String())
+}
+
+// catFileOutcome picks the error gitCatBlobs reports. A parse failure, a cancelled scan and a failed
+// cat-file process each explain a writer failure that follows from them, so they win in that order.
+// A writer failure on its own still fails the scan: cat-file can exit cleanly after reading only part of
+// the id list, and the blobs it never received would otherwise go unscanned without any error.
+func catFileOutcome(ctx context.Context, repoDir string, parseErr, waitErr, writeErr error, stderr string) error {
 	if parseErr != nil {
 		return parseErr
 	}
@@ -399,7 +406,10 @@ func gitCatBlobs(ctx context.Context, repoDir string, order []string, pathByBlob
 		return fmt.Errorf("secret history scan: %w", ctx.Err())
 	}
 	if waitErr != nil {
-		return fmt.Errorf("git cat-file %q: %w: %s", repoDir, waitErr, truncate(stderr.String(), 200))
+		return fmt.Errorf("git cat-file %q: %w: %s", repoDir, waitErr, truncate(stderr, 200))
+	}
+	if writeErr != nil {
+		return fmt.Errorf("git cat-file %q: write object ids: %w", repoDir, writeErr)
 	}
 	return nil
 }
