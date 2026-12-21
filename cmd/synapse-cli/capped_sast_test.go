@@ -189,8 +189,181 @@ func TestGateMarkdownOverCappedStaticAnalysisDoesNotReadPassed(t *testing.T) {
 	if err == nil || exitCodeFor(err) != exitRuntime {
 		t.Fatalf("gate err=%v, want a runtime failure", err)
 	}
-	if strings.Contains(out, "Quality gate passed") || !strings.Contains(out, "**Incomplete:**") {
-		t.Errorf("markdown summary reads as passed or omits the cap:\n%s", out)
+	if !strings.Contains(out, "❌ **Quality gate has no verdict**") || strings.Contains(out, "Quality gate passed") || strings.Contains(out, "Quality gate failed") || !strings.Contains(out, "**Incomplete:**") {
+		t.Errorf("markdown summary must show no-verdict heading with incomplete notice:\n%s", out)
+	}
+}
+
+// writeTwoCleanGoFiles writes two clean Go files totaling > 64 bytes so a 64-byte source budget
+// admits one file and truncates before the second with zero measured findings, while a 4096-byte
+// budget admits both completely.
+func writeTwoCleanGoFiles(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"a.go": "package clean\n\nfunc Alpha() int { return 1 }\n",
+		"b.go": "package clean\n\nfunc Beta() int { return 2 }\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestGateDecisionHeadingsAndTextParity(t *testing.T) {
+	dir := writeTwoCleanGoFiles(t)
+	cases := []struct {
+		name           string
+		budgetBytes    string
+		gate           string
+		wantCode       int
+		wantErr        string
+		wantMDHeading  string
+		forbidMD       []string
+		wantMDRows     string
+		wantTextRows   string
+		wantIncomplete bool
+		wantDecorGate  string
+	}{
+		{
+			name:           "incomplete zero measured count against max zero has no verdict",
+			budgetBytes:    "64",
+			gate:           "conditions:\n  - metric: new_issues\n    op: \"<=\"\n    threshold: 0\n",
+			wantCode:       exitRuntime,
+			wantErr:        "quality gate has no verdict",
+			wantMDHeading:  "❌ **Quality gate has no verdict** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate failed", "Quality gate passed"},
+			wantMDRows:     "| `new_issues <= 0` | actual 0 | ✅ |\n",
+			wantTextRows:   "  [PASS, best case] new_issues <= 0 (actual 0)\n",
+			wantIncomplete: true,
+			wantDecorGate:  "gate=FAILED",
+		},
+		{
+			name:           "incomplete zero measured count against min one has no verdict",
+			budgetBytes:    "64",
+			gate:           "conditions:\n  - metric: new_issues\n    op: \">=\"\n    threshold: 1\n",
+			wantCode:       exitRuntime,
+			wantErr:        "quality gate has no verdict",
+			wantMDHeading:  "❌ **Quality gate has no verdict** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate failed", "Quality gate passed"},
+			wantMDRows:     "| `new_issues >= 1` | actual 0 | ❌ |\n",
+			wantTextRows:   "  [FAIL] new_issues >= 1 (actual 0)\n",
+			wantIncomplete: true,
+			wantDecorGate:  "gate=FAILED",
+		},
+		{
+			name:           "mixed settled failure and unresolved min one fails with one settled failure",
+			budgetBytes:    "64",
+			gate:           "conditions:\n  - metric: coverage\n    op: \">=\"\n    threshold: 80\n  - metric: new_issues\n    op: \">=\"\n    threshold: 1\n",
+			wantCode:       exitGate,
+			wantErr:        "quality gate FAILED: 1 condition(s) not met",
+			wantMDHeading:  "❌ **Quality gate failed** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate has no verdict", "Quality gate passed"},
+			wantMDRows:     "| `coverage >= 80` | no data | ❌ |\n| `new_issues >= 1` | actual 0 | ❌ |\n",
+			wantTextRows:   "  [FAIL] coverage >= 80 (no data)\n  [FAIL] new_issues >= 1 (actual 0)\n",
+			wantIncomplete: true,
+			wantDecorGate:  "gate=FAILED",
+		},
+		{
+			name:           "mixed unresolved max zero and settled failure fails with one settled failure",
+			budgetBytes:    "64",
+			gate:           "conditions:\n  - metric: new_issues\n    op: \"<=\"\n    threshold: 0\n  - metric: coverage\n    op: \">=\"\n    threshold: 80\n",
+			wantCode:       exitGate,
+			wantErr:        "quality gate FAILED: 1 condition(s) not met",
+			wantMDHeading:  "❌ **Quality gate failed** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate has no verdict", "Quality gate passed"},
+			wantMDRows:     "| `new_issues <= 0` | actual 0 | ✅ |\n| `coverage >= 80` | no data | ❌ |\n",
+			wantTextRows:   "  [PASS, best case] new_issues <= 0 (actual 0)\n  [FAIL] coverage >= 80 (no data)\n",
+			wantIncomplete: true,
+			wantDecorGate:  "gate=FAILED",
+		},
+		{
+			name:           "definitive pass on complete input",
+			budgetBytes:    "4096",
+			gate:           "conditions:\n  - metric: new_issues\n    op: \"<=\"\n    threshold: 0\n  - metric: reliability_rating\n    op: \"<=\"\n    threshold: 1\n",
+			wantCode:       0,
+			wantMDHeading:  "✅ **Quality gate passed** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate failed", "Quality gate has no verdict", "**Incomplete:**"},
+			wantMDRows:     "| `new_issues <= 0` | actual 0 | ✅ |\n| `reliability_rating <= 1` | actual 1 | ✅ |\n",
+			wantTextRows:   "  [PASS] new_issues <= 0 (actual 0)\n  [PASS] reliability_rating <= 1 (actual 1)\n",
+			wantIncomplete: false,
+			wantDecorGate:  "gate=PASSED",
+		},
+		{
+			name:           "definitive pass on capped input when unaffected by static analysis",
+			budgetBytes:    "64",
+			gate:           "conditions:\n  - metric: reliability_rating\n    op: \"<=\"\n    threshold: 1\n",
+			wantCode:       0,
+			wantMDHeading:  "✅ **Quality gate passed** _(whole codebase)_",
+			forbidMD:       []string{"Quality gate failed", "Quality gate has no verdict"},
+			wantMDRows:     "| `reliability_rating <= 1` | actual 1 | ✅ |\n",
+			wantTextRows:   "  [PASS] reliability_rating <= 1 (actual 1)\n",
+			wantIncomplete: true,
+			wantDecorGate:  "gate=PASSED",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearPRDecorationCIEnv(t)
+			t.Setenv("SYNAPSE_SAST_SOURCE_BUDGET_BYTES", tc.budgetBytes)
+			t.Setenv("GITLAB_CI", "true")
+			t.Setenv("CI_MERGE_REQUEST_IID", "17")
+			t.Setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "main")
+			t.Setenv("CI_PROJECT_PATH", "acme/widget")
+			t.Setenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA", "head-sha")
+
+			gatePath := writeGate(t, tc.gate)
+			for _, format := range []string{"markdown", "text"} {
+				t.Run(format, func(t *testing.T) {
+					out, err := captureStdout(t, func() error {
+						return runGate([]string{dir, "--gate", gatePath, "--format", format, "--decorate", "--dry-run"})
+					})
+					if tc.wantCode == 0 {
+						if err != nil {
+							t.Fatalf("gate (%s): unexpected err=%v", format, err)
+						}
+					} else {
+						if err == nil || exitCodeFor(err) != tc.wantCode || !strings.Contains(err.Error(), tc.wantErr) {
+							t.Fatalf("gate (%s) err=%v (exit %d), want exit %d containing %q", format, err, exitCodeFor(err), tc.wantCode, tc.wantErr)
+						}
+					}
+					if !strings.Contains(out, "[decorate dry-run]") || !strings.Contains(out, tc.wantDecorGate) {
+						t.Errorf("gate (%s) decoration output missing %q:\n%s", format, tc.wantDecorGate, out)
+					}
+					if format == "markdown" {
+						if !strings.Contains(out, tc.wantMDHeading) {
+							t.Errorf("markdown missing heading %q:\n%s", tc.wantMDHeading, out)
+						}
+						for _, bad := range tc.forbidMD {
+							if strings.Contains(out, bad) {
+								t.Errorf("markdown must not contain %q:\n%s", bad, out)
+							}
+						}
+						if !strings.Contains(out, tc.wantMDRows) {
+							t.Errorf("markdown missing rows in order %q:\n%s", tc.wantMDRows, out)
+						}
+						if tc.wantIncomplete != strings.Contains(out, "**Incomplete:**") {
+							t.Errorf("markdown incomplete notice=%v, want %v:\n%s", strings.Contains(out, "**Incomplete:**"), tc.wantIncomplete, out)
+						}
+					} else {
+						if !strings.Contains(out, tc.wantTextRows) {
+							t.Errorf("text missing rows in order %q:\n%s", tc.wantTextRows, out)
+						}
+						hasCapNote := strings.Contains(out, "  ! static analysis stopped at a safety cap")
+						if tc.wantIncomplete != hasCapNote {
+							t.Errorf("text incomplete notice=%v, want %v:\n%s", hasCapNote, tc.wantIncomplete, out)
+						}
+						hasPassedLine := strings.Contains(out, "  quality gate PASSED")
+						if (tc.wantCode == 0) != hasPassedLine {
+							t.Errorf("text PASSED line=%v, want %v:\n%s", hasPassedLine, tc.wantCode == 0, out)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

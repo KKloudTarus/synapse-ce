@@ -53,6 +53,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
+  When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
+  the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
+  while keeping exit `3` and the failing status sent to the check provider. When at least one condition has
+  definitively failed alongside an unresolved condition, the heading stays `❌ **Quality gate failed**`, exit
+  remains `1`, and the failure count includes only the settled failures. Definitive passes (including capped
+  runs whose conditions are all settled passing) keep `✅ **Quality gate passed**` and exit `0`, and
+  condition row labels and order are unchanged.
 - **BREAKING CHANGE: a boolean, duration or integer setting that does not parse stops startup
   (#2042).** Every binary used to ignore such a value and run on the default, with nothing in the log:
   `SYNAPSE_FLEET_CERT_TTL=2d` is not Go duration syntax, so the API silently issued 720h certificates.
@@ -90,6 +98,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
   singular label when one row is displayed, both alone and in the filtered-total form, which reads
   “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
+- **Fleet correlation docs explain how timeline references count toward the incident limit (#2138).**
+  The configuration reference and the Go configuration comment described
+  `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` as a detection count, but the correlator shares one
+  limit across the initial signal, detection signals and distinct detection–timeline event pairs.
+  The guide now shows how two detections linked to one timeline event make four candidate signals,
+  how a small detection count can reach the default cap of 100, and how suppressed assignments are
+  recorded in the ledger and summarized per incident and page. It also keeps the separate
+  per-detection and per-page timeline reference limits distinct from that cap.
 
 - **Scan results say which admitted languages pattern SAST actually evaluated.** A repository holding Swift,
   Dart and Objective-C files produced zero SAST findings with the engine reported complete, which read the
