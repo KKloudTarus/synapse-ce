@@ -585,6 +585,126 @@ func TestImageIndexWithNestedIndex(t *testing.T) {
 	}
 }
 
+// Without --platform an index resolves exactly as the pull before platform selection did: through
+// go-containerregistry's linux/amd64 default. Each case asserts the digest that pull takes, and that
+// the not-scanned list never names the entry the pull followed.
+func TestAcquireImageDefaultMatchesPreviousPull(t *testing.T) {
+	regHost := newTestRegistry(t)
+	transport := remote.WithTransport(&http.Transport{Proxy: nil})
+	plat := func(os, arch, variant string) *v1.Platform {
+		return &v1.Platform{OS: os, Architecture: arch, Variant: variant}
+	}
+	amd64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512)
+	amd64v3 := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64", Variant: "v3"}, 512)
+	arm64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "arm64"}, 512)
+	nested := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), mutate.IndexAddendum{Add: amd64, Descriptor: v1.Descriptor{Platform: plat("linux", "amd64", "")}})
+	tests := []struct {
+		name          string
+		adds          []mutate.IndexAddendum
+		wantUnscanned []string
+	}{
+		{
+			name: "amd64 entry is a nested index beside an arm64 image",
+			adds: []mutate.IndexAddendum{
+				{Add: nested, Descriptor: v1.Descriptor{Platform: plat("linux", "amd64", "")}},
+				{Add: arm64, Descriptor: v1.Descriptor{Platform: plat("linux", "arm64", "")}},
+			},
+			wantUnscanned: []string{"linux/arm64"},
+		},
+		{
+			name: "the only entry is a nested amd64 index",
+			adds: []mutate.IndexAddendum{{Add: nested, Descriptor: v1.Descriptor{Platform: plat("linux", "amd64", "")}}},
+		},
+		{
+			name: "an amd64 variant listed before plain amd64",
+			adds: []mutate.IndexAddendum{
+				{Add: amd64v3, Descriptor: v1.Descriptor{Platform: plat("linux", "amd64", "v3")}},
+				{Add: amd64, Descriptor: v1.Descriptor{Platform: plat("linux", "amd64", "")}},
+			},
+			wantUnscanned: []string{"linux/amd64"},
+		},
+	}
+	acq := New()
+	acq.allowInternalHosts = true
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref, err := name.ParseReference(fmt.Sprintf("%s/synapse/default%d:1", regHost, i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex), tt.adds...)
+			if err := remote.WriteIndex(ref, idx, transport); err != nil {
+				t.Fatalf("push index: %v", err)
+			}
+			// The pull before platform selection.
+			previous, err := remote.Image(ref, remote.WithPlatform(v1.Platform{OS: "linux", Architecture: "amd64"}), transport)
+			if err != nil {
+				t.Fatalf("previous pull: %v", err)
+			}
+			want, err := previous.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: ref.Name()})
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			defer func() { _ = ws.Cleanup() }()
+			if got := pulledDigest(t, ws.Dir); got != want {
+				t.Fatalf("pulled %v, want %v as the previous pull took", got, want)
+			}
+			if ws.Image == nil || ws.Image.IndexDigest == "" || strings.Join(ws.Image.UnscannedPlatforms, ",") != strings.Join(tt.wantUnscanned, ",") {
+				t.Fatalf("image = %+v, want an index digest and unscanned %v", ws.Image, tt.wantUnscanned)
+			}
+		})
+	}
+}
+
+// A digest the index lists under two platforms is selectable under either: the repeated descriptor
+// is dropped for listing, not for matching an explicit platform.
+func TestAcquireImageExplicitPlatformMatchesEveryLabelOfADigest(t *testing.T) {
+	regHost := newTestRegistry(t)
+	ref, err := name.ParseReference(regHost + "/synapse/twolabels:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "amd64"}, 512)
+	arm64 := platformImage(t, v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}, 512)
+	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+		mutate.IndexAddendum{Add: amd64, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}}},
+		mutate.IndexAddendum{Add: arm64, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}}},
+		mutate.IndexAddendum{Add: arm64, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}}},
+	)
+	if err := remote.WriteIndex(ref, idx, remote.WithTransport(&http.Transport{Proxy: nil})); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	m, err := idx.IndexManifest()
+	if err != nil || len(m.Manifests) != 3 || m.Manifests[1].Digest != m.Manifests[2].Digest {
+		t.Fatalf("fixture index = %+v, err %v; want one digest listed twice", m, err)
+	}
+	want, err := arm64.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq := New()
+	acq.allowInternalHosts = true
+	for _, platform := range []string{"linux/arm64", "linux/arm64/v8"} {
+		t.Run(platform, func(t *testing.T) {
+			ws, err := acq.Acquire(context.Background(), ports.AcquireRequest{Kind: ports.TargetImage, Value: ref.Name(), Platform: platform})
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			defer func() { _ = ws.Cleanup() }()
+			if got := pulledDigest(t, ws.Dir); got != want {
+				t.Fatalf("pulled %v, want %v", got, want)
+			}
+			if ws.Image == nil || !reflect.DeepEqual(ws.Image.UnscannedPlatforms, []string{"linux/amd64"}) {
+				t.Fatalf("unscanned platforms = %+v, want [linux/amd64]", ws.Image)
+			}
+		})
+	}
+}
+
 func TestImagePlatforms(t *testing.T) {
 	regHost := newTestRegistry(t)
 	fx := pushMultiArchIndex(t, regHost, 1024)

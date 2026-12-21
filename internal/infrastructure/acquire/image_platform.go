@@ -82,8 +82,23 @@ func platformString(p v1.Platform) string {
 // every platform field is equal, and both are kept: dropping one would leave an image unscanned while
 // --platform all reported every listed platform as covered.
 func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
+	entries := runnableEntries(manifests)
+	out := make([]v1.Descriptor, 0, len(entries))
+	seen := make(map[v1.Hash]bool, len(entries))
+	for _, d := range entries {
+		if seen[d.Digest] {
+			continue
+		}
+		seen[d.Digest] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+// runnableEntries is runnableManifests before the repeated digests are dropped. An explicit platform
+// is matched against it, so a digest the index lists under two platforms is found under either one.
+func runnableEntries(manifests []v1.Descriptor) []v1.Descriptor {
 	out := make([]v1.Descriptor, 0, len(manifests))
-	seen := make(map[v1.Hash]bool, len(manifests))
 	for _, d := range manifests {
 		if !isImageManifest(d.MediaType) {
 			continue
@@ -98,25 +113,49 @@ func runnableManifests(manifests []v1.Descriptor) []v1.Descriptor {
 		if d.Platform.OS == "" || d.Platform.Architecture == "" || d.Platform.OS == "unknown" || d.Platform.Architecture == "unknown" {
 			continue
 		}
-		if seen[d.Digest] {
-			continue
-		}
-		seen[d.Digest] = true
 		out = append(out, d)
 	}
 	return out
 }
 
+// defaultIndexEntry returns the entry go-containerregistry resolves an index to when no platform is
+// requested, which is how every pull resolved before platform selection: the first entry in index
+// order whose platform satisfies linux/amd64, reading a missing platform as linux/amd64. Any entry
+// qualifies, including a nested index, which the pull then follows.
+func defaultIndexEntry(manifests []v1.Descriptor) (v1.Descriptor, bool) {
+	for _, d := range manifests {
+		p := defaultImagePlatform
+		if d.Platform != nil {
+			p = *d.Platform
+		}
+		if p.Satisfies(defaultImagePlatform) {
+			return d, true
+		}
+	}
+	return v1.Descriptor{}, false
+}
+
+// digestSatisfies reports whether any entry with the given digest has a platform that satisfies want.
+func digestSatisfies(entries []v1.Descriptor, digest v1.Hash, want v1.Platform) bool {
+	for _, d := range entries {
+		if d.Digest == digest && platformSatisfies(*d.Platform, want) {
+			return true
+		}
+	}
+	return false
+}
+
 // nestedIndexLabels names the index entries that are themselves image indexes, in index order, once
 // per digest. The pull does not follow them, so they are reported as not scanned instead of being
 // dropped: a run must not read as full coverage while the images under a nested index were never
-// pulled. Past maxListedPlatforms the remainder is summarized as one "+N more" item.
-func nestedIndexLabels(manifests []v1.Descriptor) []string {
+// pulled. The entry with the skip digest is left out: it is the one a default pull followed. Past
+// maxListedPlatforms the remainder is summarized as one "+N more" item.
+func nestedIndexLabels(manifests []v1.Descriptor, skip v1.Hash) []string {
 	var out []string
 	seen := make(map[v1.Hash]bool)
 	extra := 0
 	for _, d := range manifests {
-		if !d.MediaType.IsIndex() || d.Annotations["vnd.docker.reference.type"] == attestationReferenceType || seen[d.Digest] {
+		if !d.MediaType.IsIndex() || d.Annotations["vnd.docker.reference.type"] == attestationReferenceType || seen[d.Digest] || d.Digest == skip {
 			continue
 		}
 		seen[d.Digest] = true
@@ -139,7 +178,7 @@ func nestedIndexLabels(manifests []v1.Descriptor) []string {
 // noRunnablePlatformError refuses an index without a runnable image entry, naming any nested index
 // it holds so the refusal says why.
 func noRunnablePlatformError(manifests []v1.Descriptor) error {
-	if nested := nestedIndexLabels(manifests); len(nested) > 0 {
+	if nested := nestedIndexLabels(manifests, v1.Hash{}); len(nested) > 0 {
 		return fmt.Errorf("%w: image index lists no runnable platform; %s", shared.ErrValidation, strings.Join(nested, ", "))
 	}
 	return fmt.Errorf("%w: image index lists no runnable platform", shared.ErrValidation)

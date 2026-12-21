@@ -942,21 +942,38 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
 	runnable := runnableManifests(manifest.Manifests)
+	entries := runnableEntries(manifest.Manifests)
+	// unscanned names every runnable entry and nested index except the one this pull took.
+	unscanned := func(pulled v1.Hash) []string {
+		return append(platformStrings(runnable, pulled), nestedIndexLabels(manifest.Manifests, pulled)...)
+	}
 	if pin.Manifest != "" {
 		chosen, ok := entryByDigest(runnable, pin.Manifest)
 		if !ok {
 			return resolvedImage{}, fmt.Errorf("%w: image index %s has no runnable entry %s", shared.ErrValidation, desc.Digest, pin.Manifest)
 		}
-		if explicit && !platformSatisfies(*chosen.Platform, want) {
+		if explicit && !digestSatisfies(entries, chosen.Digest, want) {
 			return resolvedImage{}, fmt.Errorf("%w: index entry %s is %s, not the requested %s", shared.ErrValidation, pin.Manifest, platformString(*chosen.Platform), platformString(want))
 		}
 		img, err := idx.Image(chosen.Digest)
 		if err != nil {
 			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 		}
-		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: append(platformStrings(runnable, chosen.Digest), nestedIndexLabels(manifest.Manifests)...)}, nil
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
 	}
-	chosen, ok := selectPlatform(runnable, want)
+	if !explicit {
+		if top, ok := defaultIndexEntry(manifest.Manifests); ok {
+			// No platform requested: resolve exactly as the pull before platform selection did, through
+			// go-containerregistry's linux/amd64 default (first match, nested indexes followed). The
+			// index listing only names what this pull left out.
+			img, err := desc.Image()
+			if err != nil {
+				return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
+			}
+			return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(top.Digest)}, nil
+		}
+	}
+	chosen, ok := selectPlatform(entries, want)
 	if !ok && !explicit && len(runnable) == 1 {
 		// No platform was requested and the index carries exactly one runnable image (an arm64-only
 		// tag, say): there is nothing to choose between, so scan it rather than refuse it.
@@ -973,7 +990,7 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	if err != nil {
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
-	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: append(platformStrings(runnable, chosen.Digest), nestedIndexLabels(manifest.Manifests)...)}, nil
+	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
 }
 
 // ImagePlatforms resolves a registry image reference once, through the same validation and
@@ -1018,7 +1035,7 @@ func (a *Acquirer) ImagePlatforms(ctx context.Context, ref string) (ImagePlatfor
 		return ImagePlatformSet{}, fmt.Errorf("%w: image index lists %d runnable platforms, more than the %d one run scans", shared.ErrValidation, len(runnable), maxListedPlatforms)
 	}
 	set.Entries = platformEntries(runnable)
-	set.Nested = nestedIndexLabels(manifest.Manifests)
+	set.Nested = nestedIndexLabels(manifest.Manifests, v1.Hash{})
 	return set, nil
 }
 
