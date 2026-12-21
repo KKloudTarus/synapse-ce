@@ -4,8 +4,12 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd -- "$root"
 
-bash -n packaging/scripts/build-worker-package.sh packaging/scripts/render-worker-runtime-env.sh
-sh -n packaging/scripts/worker-preinstall.sh packaging/scripts/worker-preremove.sh packaging/scripts/worker-postremove.sh
+for script in packaging/scripts/build-worker-package.sh packaging/scripts/render-worker-runtime-env.sh; do
+    bash -n "$script"
+done
+for script in packaging/scripts/worker-preinstall.sh packaging/scripts/worker-preremove.sh packaging/scripts/worker-postremove.sh; do
+    sh -n "$script"
+done
 sh packaging/tests/worker-removal.sh
 sh packaging/tests/worker-upgrade.sh
 grep -Fq 'install -d -o root -g root -m 0755 /run/netns' packaging/scripts/worker-preinstall.sh
