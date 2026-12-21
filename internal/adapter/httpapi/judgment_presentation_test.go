@@ -30,10 +30,10 @@ func (s *presentationIDs) NewID() shared.ID {
 }
 
 // TestListJudgmentsPresentsStoredContradictoryConfirmation stores a DAST judgment that was already
-// confirmed against a proof whose own metadata contradicts its claim (a body marker on a HEAD
-// response), as a judgment confirmed before the verifier checked that would be. The list route must
-// present it as unsupported with a closed reason, keep the stored fields, and leave the signed proof
-// and the stored judgments byte-for-byte as they were.
+// confirmed against a proof whose own metadata contradicts its claim (a header claim with no
+// captured headers), as a judgment confirmed before the verifier checked that would be. The list
+// route must present it as unsupported with a closed reason, keep the stored fields, and leave the
+// signed proof and the stored judgments byte-for-byte as they were.
 func TestListJudgmentsPresentsStoredContradictoryConfirmation(t *testing.T) {
 	ctx := shared.WithTenant(t.Context(), shared.DefaultTenant)
 	const eng = shared.ID("eng-presented")
@@ -52,12 +52,12 @@ func TestListJudgmentsPresentsStoredContradictoryConfirmation(t *testing.T) {
 	}
 	svc.SetProofReviewer(reviewer)
 
-	// The evaluator still emits both proofs from this observation, so both carry a valid hash. Only
-	// the auth proof contradicts itself: a HEAD response cannot carry the body marker it claims.
-	findings, err := dastchecks.NewEvaluator().Evaluate([]ports.DASTObservation{{
-		Method: "HEAD", URL: "https://app.test/login", Status: 200, BodySHA256: strings.Repeat("a", 64),
-		BodyExcerpt: "synapse-auth-weakness", HeadersCaptured: true,
-	}}, []string{"security-headers", "auth-configured-weakness"})
+	// The evaluator emits both proofs, so both carry a valid hash. Only the auth proof contradicts
+	// itself: it claims a header on a version 2 proof that records no captured headers.
+	findings, err := dastchecks.NewEvaluator().Evaluate([]ports.DASTObservation{
+		{Method: "GET", URL: "https://app.test/", Status: 200, BodySHA256: strings.Repeat("a", 64), HeadersCaptured: true},
+		{Method: "GET", URL: "https://app.test/login", Status: 200, BodySHA256: strings.Repeat("a", 64), Headers: []string{"x-synapse-auth-weakness"}},
+	}, []string{"security-headers", "auth-configured-weakness"})
 	if err != nil {
 		t.Fatal(err)
 	}
