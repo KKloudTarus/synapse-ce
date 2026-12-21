@@ -289,16 +289,12 @@ func lookup(byName map[string]int, ambiguous map[string]bool, name string) (int,
 	return idx, ok
 }
 
-// isLicenseFileName matches common license-text file names (NOTICE is attribution, not a
-// license, so it is intentionally excluded).
+// isLicenseFileName matches common license-text file names, including suffixed notices such
+// as LICENSE.md, LICENSE-MIT or LICENSE-SQLITE_VEC (NOTICE is attribution, not a license, so it
+// is intentionally excluded).
 func isLicenseFileName(name string) bool {
-	base := strings.ToLower(name)
-	for _, p := range []string{"license", "licence", "copying", "unlicense"} {
-		if base == p || strings.HasPrefix(base, p+".") {
-			return true
-		}
-	}
-	return false
+	ok, _, _ := licensetext.NoticeName(name)
+	return ok
 }
 
 func readCapped(root *os.Root, rel string, info fs.FileInfo) []byte {
