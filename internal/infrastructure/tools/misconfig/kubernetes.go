@@ -574,48 +574,53 @@ func checkK8sDoc(rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFi
 	}
 
 	all := append(append([]k8sContainer{}, spec.Containers...), spec.InitContainers...)
-	for _, c := range all {
+	// Each container's keys are located in its own list entry, so a finding on the second container does not
+	// land on the first container's line for the same key.
+	locs := append(k8sContainerLocs(node, "containers", len(spec.Containers), docLine),
+		k8sContainerLocs(node, "initContainers", len(spec.InitContainers), docLine)...)
+	for i, c := range all {
+		cnode, cline := locs[i].node, locs[i].fallback
 		cres := res + " container=" + clip(c.Name)
 		sc := c.SecurityContext
 		// KSV/CIS hardening: fire when a recommended secure setting is MISSING (the comprehensive
 		// posture that matches Trivy/kube-bench), regardless of whether a securityContext block exists.
-		out = append(out, k8sHardening(rel, node, cres, docLine, sc, c, spec.SecurityContext)...)
+		out = append(out, k8sHardening(rel, cnode, cres, cline, sc, c, spec.SecurityContext)...)
 		if hasLiteralSecretEnv(c.Env) {
-			out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-secret-in-env",
+			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-secret-in-env",
 				"Literal secret in environment variable", shared.SeverityMedium, "env",
-				"A secret-named environment variable is assigned a literal value, which can leak through manifests, process inspection, logs, and debugging output. Load it from a Secret reference or a managed secret provider instead.", docLine))
+				"A secret-named environment variable is assigned a literal value, which can leak through manifests, process inspection, logs, and debugging output. Load it from a Secret reference or a managed secret provider instead.", cline))
 		}
 		if sc == nil {
 			continue // the explicit-insecure checks below need a securityContext to inspect
 		}
 		if sc.Privileged != nil && *sc.Privileged {
-			out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-privileged",
+			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-privileged",
 				"Privileged container", shared.SeverityHigh, "privileged",
-				"securityContext.privileged: true gives the container near-root access to the host (all devices, all capabilities). Drop privileged and grant only the specific capabilities the workload needs.", docLine))
+				"securityContext.privileged: true gives the container near-root access to the host (all devices, all capabilities). Drop privileged and grant only the specific capabilities the workload needs.", cline))
 		}
 		if sc.AllowPrivilegeEscalation != nil && *sc.AllowPrivilegeEscalation {
-			out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-allow-priv-escalation",
+			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-allow-priv-escalation",
 				"Privilege escalation allowed", shared.SeverityMedium, "allowPrivilegeEscalation",
-				"securityContext.allowPrivilegeEscalation: true lets a process gain more privileges than its parent (e.g. via setuid). Set it to false.", docLine))
+				"securityContext.allowPrivilegeEscalation: true lets a process gain more privileges than its parent (e.g. via setuid). Set it to false.", cline))
 		}
 		if runsAsRoot(sc) {
-			out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-run-as-root",
+			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-run-as-root",
 				"Container runs as root", shared.SeverityMedium, "runAsUser",
-				"The container is configured to run as root (runAsUser: 0 or runAsNonRoot: false). Set runAsNonRoot: true and a non-zero runAsUser.", docLine))
+				"The container is configured to run as root (runAsUser: 0 or runAsNonRoot: false). Set runAsNonRoot: true and a non-zero runAsUser.", cline))
 		}
 		if sc.Capabilities != nil {
 			for _, capName := range sc.Capabilities.Add {
 				if dangerousCaps[strings.ToUpper(strings.TrimSpace(capName))] {
-					out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-dangerous-capability",
+					out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-dangerous-capability",
 						"Dangerous Linux capability added", shared.SeverityHigh, "capabilities",
-						fmt.Sprintf("securityContext.capabilities.add includes %q, which grants broad host control and can enable container escape. Drop it and add only least-privilege capabilities.", clip(capName)), docLine))
+						fmt.Sprintf("securityContext.capabilities.add includes %q, which grants broad host control and can enable container escape. Drop it and add only least-privilege capabilities.", clip(capName)), cline))
 					break
 				}
 			}
 			if extra, ok := addedCapabilityBeyondDefault(sc.Capabilities.Add); ok {
-				out = append(out, k8sContainerFinding(rel, node, cres, "kubernetes-added-capability",
+				out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-added-capability",
 					"Linux capability added beyond the runtime default", shared.SeverityMedium, "capabilities",
-					fmt.Sprintf("securityContext.capabilities.add includes %q, a kernel privilege the container runtime grants no container by default, so this workload can do something to the node that its neighbours cannot. Remove it, or state in the manifest which syscall needs it.", clip(extra)), docLine))
+					fmt.Sprintf("securityContext.capabilities.add includes %q, a kernel privilege the container runtime grants no container by default, so this workload can do something to the node that its neighbours cannot. Remove it, or state in the manifest which syscall needs it.", clip(extra)), cline))
 			}
 		}
 	}
@@ -1041,12 +1046,26 @@ func firstKeyLineDepth(node *yaml.Node, key string, depth int) int {
 			}
 		}
 	case yaml.MappingNode:
+		// A merge key's values are searched only after the mapping's own keys, because the decoder lets an
+		// explicit key override a merged one. Without this an inline << written before an override would
+		// put the finding on the inherited line.
+		var merged []*yaml.Node
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k, v := node.Content[i], node.Content[i+1]
+			if isMergeKey(k) {
+				merged = append(merged, v)
+				continue
+			}
 			if k.Value == key {
 				return k.Line
 			}
 			if l := firstKeyLineDepth(v, key, depth+1); l != 0 {
+				return l
+			}
+		}
+		// yaml.v3 applies the last << of a mapping, so it is searched first.
+		for i := len(merged) - 1; i >= 0; i-- {
+			if l := firstKeyLineDepth(merged[i], key, depth+1); l != 0 {
 				return l
 			}
 		}
