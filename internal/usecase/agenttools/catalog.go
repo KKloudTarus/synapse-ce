@@ -1146,15 +1146,12 @@ func fillReachability(v *reachabilityView, doc *sbom.SBOM, component, version st
 		v.Location = clampStr(filepath.Base(comp.Location)) // basename only (data-minimization) + bounded
 	}
 	v.FirstParty = comp.FirstParty
-	id := comp.DependencyID()
-	path := sbom.PathToRoot(doc.Dependencies, id)
+	// Every copy of the package counts: a parser can split one version into several graph nodes. Direct
+	// follows the one canonical rule: no COMPONENT depends on it.
+	path, direct, introducers := sbom.NewPackageGraph(doc.Components).Reach(doc.Dependencies, sbom.ComponentID(comp.Name, comp.Version, comp.PURL))
 	v.Depth = len(path) // true depth, even if the reflected Path below is capped
 	v.InDependencyGraph = len(path) > 0
-	componentIDs := make(map[string]bool, len(doc.Components))
-	for _, c := range doc.Components {
-		componentIDs[c.DependencyID()] = true
-	}
-	v.Direct = sbom.IsDirect(doc.Dependencies, componentIDs, id) // no COMPONENT depends on it: the one canonical rule
+	v.Direct = direct
 	for i, p := range path {                                     // reflect a BOUNDED copy (each element clamped, depth capped)
 		if i >= maxReachPathElems {
 			v.Path = append(v.Path, "…")
@@ -1164,7 +1161,7 @@ func fillReachability(v *reachabilityView, doc *sbom.SBOM, component, version st
 	}
 	// The COMPLETE set of direct deps that introduce this component (Path is one chain), so an agent sees
 	// every parent to bump for a transitive vuln. Bounded + clamped like Path.
-	for i, r := range sbom.IntroducedBy(doc.Dependencies, id) {
+	for i, r := range introducers {
 		if i >= maxReachPathElems {
 			v.Introducers = append(v.Introducers, "…")
 			break

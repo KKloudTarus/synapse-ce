@@ -3,6 +3,7 @@ package ownsbom
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -184,5 +185,59 @@ func TestBunCopiesSplitByWhatTheirChildrenReach(t *testing.T) {
 				t.Errorf("%s reaches %s through a merged copy", start, forbidden)
 			}
 		}
+	}
+}
+
+// bunCopyChainLock installs a chain of n packages twice, hoisted and under z. Only the last nested package
+// sees a different leaf, so each refinement pass separates one more link of the nested chain.
+func bunCopyChainLock(n int) string {
+	var b strings.Builder
+	b.WriteString(`{"lockfileVersion":1,"packages":{"leaf":["leaf@1.0.0","",{}],"z":["z@1.0.0","",{}],"z/leaf":["leaf@2.0.0","",{}]`)
+	for i := 0; i < n; i++ {
+		deps := `{"leaf":"*"}`
+		if i+1 < n {
+			deps = `{"p` + strconv.Itoa(i+1) + `":"*"}`
+		}
+		name := "p" + strconv.Itoa(i)
+		for _, key := range []string{name, "z/" + name} {
+			b.WriteString(`,"` + key + `":["` + name + `@1.0.0","",{"dependencies":` + deps + `}]`)
+		}
+	}
+	b.WriteString("}}")
+	return b.String()
+}
+
+func TestBunCopyChainFallsBackWithinBudget(t *testing.T) {
+	notes := &producerNotes{}
+	ctx := withProducerNotes(context.Background(), notes)
+	components, deps, err := Bun{}.Parse(ctx, ParseInput{Path: "bun.lock", Content: []byte(bunCopyChainLock(3000))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range components {
+		if c.DependencyRef != "" {
+			t.Fatalf("a chain past the comparison budget must keep one node per version, got %s", c.DependencyRef)
+		}
+	}
+	if len(components) != 3003 || len(deps) == 0 {
+		t.Fatalf("components = %d, dependencies = %d", len(components), len(deps))
+	}
+	if !slices.ContainsFunc(notes.list, func(note string) bool { return strings.Contains(note, "too many to compare") }) {
+		t.Fatalf("the fallback must be noted, got %v", notes.list)
+	}
+
+	// A short chain stays within the budget and is split exactly.
+	components, _, err = Bun{}.Parse(context.Background(), ParseInput{Path: "bun.lock", Content: []byte(bunCopyChainLock(20))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	split := 0
+	for _, c := range components {
+		if c.DependencyRef != "" {
+			split++
+		}
+	}
+	if split != 2*20 {
+		t.Fatalf("a short chain must split both copies of every link, got %d split nodes", split)
 	}
 }

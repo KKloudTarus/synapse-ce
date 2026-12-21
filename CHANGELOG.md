@@ -143,7 +143,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ### Fixed
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
-  copy's peers.** The parser keyed every edge by the package URL, which merged the copies: two copies of
+  copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
   `@cloudflare/unenv-preset@2.16.2` that select different `workerd` peers let each `wrangler` release reach
   both peers. Copies are now grouped by what they reach, all the way down, and a version whose copies differ
   gets one node per group, named `synapse:bun:<lockfile>:<install path>`, with its package URL kept on each

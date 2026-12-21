@@ -29,6 +29,10 @@ func (Bun) Markers() []string { return []string{"bun.lock"} }
 
 const maxBunLockBytes = 32 << 20
 
+// maxBunCopyWork bounds the requests partitionBunCopies compares over all its passes. Real lockfiles stay far
+// below it; about a second of work on a hostile one.
+const maxBunCopyWork = 1 << 20
+
 // maxBunIntegrityChars bounds the integrity string of one entry before it is split. A real value is one
 // "sha512-<base64>" token (about 95 characters), or two with a legacy sha1 beside it.
 const maxBunIntegrityChars = 1024
@@ -212,7 +216,9 @@ func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map
 // share a group only when they declare the same requests and every request reaches copies in the same
 // group, all the way down; otherwise a path through one copy would reach the peers visible only to the
 // other. It refines a partition by PURL until no group splits, so cycles through peers are handled. Each
-// pass is O(E log E) for E resolved requests, and there are at most as many passes as copies.
+// pass is O(E log E) for E resolved requests, and there are at most as many passes as copies, so a crafted
+// chain of copies that differ only at its far end costs O(copies x E). Past maxBunCopyWork the copies of each
+// version stay merged by PURL, as before the split existed, and a producer note says so.
 func partitionBunCopies(ctx context.Context, paths []string, purls map[string]string, requests map[string][]bunRequest) (map[string]int, error) {
 	class := make(map[string]int, len(purls))
 	ids := make(map[string]int)
@@ -224,6 +230,7 @@ func partitionBunCopies(ctx context.Context, paths []string, purls map[string]st
 			class[key] = ids[ref]
 		}
 	}
+	byPURL, work := class, 0
 	for groups := len(ids); ; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -233,6 +240,10 @@ func partitionBunCopies(ctx context.Context, paths []string, purls map[string]st
 		for _, key := range paths {
 			if purls[key] == "" {
 				continue
+			}
+			if work += len(requests[key]) + 1; work > maxBunCopyWork {
+				producerNotesFrom(ctx).add("bun.lock: package copies are too many to compare; the copies of each version are merged, so a path may reach a peer another copy selects")
+				return byPURL, nil
 			}
 			edges := make([]string, 0, len(requests[key]))
 			for _, req := range requests[key] {

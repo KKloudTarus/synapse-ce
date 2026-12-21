@@ -112,7 +112,7 @@ func TestResolveLicenseComponentIDsSupportsScopedNames(t *testing.T) {
 	byName := map[string][]string{c.Name: {c.PURL}}
 	byNV := map[string][]string{c.Name + "\x00" + c.Version: {c.PURL}}
 	for _, token := range []string{c.PURL, c.Name, c.Name + "@" + c.Version} {
-		got := resolveLicenseComponentIDs(token, byID, byName, byNV)
+		got := resolveLicenseComponentIDs(token, byID, map[string][]string{c.PURL: {c.PURL}}, byName, byNV)
 		if len(got) != 1 || got[0] != c.PURL {
 			t.Fatalf("token %q resolved to %v", token, got)
 		}
@@ -224,35 +224,43 @@ func TestBuildProjectDependencyGraphKeepsSplitPackageCopies(t *testing.T) {
 	web := component("web", "1.0.0", "pkg:npm/web@1.0.0", sbom.ScopeProduction)
 	mcp := component("mcp", "1.0.0", "pkg:npm/mcp@1.0.0", sbom.ScopeProduction)
 	mcpCopy := component("preset", "1.0.0", preset, sbom.ScopeProduction)
-	mcpCopy.DependencyRef = "synapse:bun:bun.lock:mcp/preset"
+	mcpCopy.DependencyRef = "synapse:bun:a/bun.lock:mcp/preset"
 	webCopy := mcpCopy
-	webCopy.DependencyRef = "synapse:bun:bun.lock:web/preset"
+	webCopy.DependencyRef = "synapse:bun:a/bun.lock:web/preset"
+	// Another lockfile installs the same version once, so it keeps the package URL as its node.
+	site := component("site", "1.0.0", "pkg:npm/site@1.0.0", sbom.ScopeProduction)
+	single := component("preset", "1.0.0", preset, sbom.ScopeProduction)
 	oldPeer := component("workerd", "1.0.0", "pkg:npm/workerd@1.0.0", sbom.ScopeProduction)
 	newPeer := component("workerd", "2.0.0", "pkg:npm/workerd@2.0.0", sbom.ScopeProduction)
 	doc := &sbom.SBOM{
-		Components: []sbom.Component{web, mcp, mcpCopy, webCopy, oldPeer, newPeer},
+		Components: []sbom.Component{web, mcp, mcpCopy, webCopy, site, single, oldPeer, newPeer},
 		Dependencies: []sbom.Dependency{
 			{Ref: mcp.PURL, DependsOn: []string{mcpCopy.DependencyRef}},
 			{Ref: web.PURL, DependsOn: []string{webCopy.DependencyRef}},
+			{Ref: site.PURL, DependsOn: []string{preset}},
 			{Ref: mcpCopy.DependencyRef, Scope: "peer", DependsOn: []string{oldPeer.PURL}},
 			{Ref: webCopy.DependencyRef, Scope: "peer", DependsOn: []string{newPeer.PURL}},
 		},
 	}
-	scan := scauc.ScanResult{SBOM: doc, Vulnerabilities: []vulnerability.Vulnerability{{
-		ID: "CVE-COPY", Source: "osv", Severity: shared.SeverityHigh, Component: "preset", Version: "1.0.0", PackagePURL: preset,
-	}}}
+	scan := scauc.ScanResult{
+		SBOM: doc,
+		Vulnerabilities: []vulnerability.Vulnerability{{
+			ID: "CVE-COPY", Source: "osv", Severity: shared.SeverityHigh, Component: "preset", Version: "1.0.0", PackagePURL: preset,
+		}},
+		Licenses: []ports.LicenseFinding{{License: "LGPL-2.1-only", Verdict: ports.LicenseWarn, Components: []string{preset}}},
+	}
 
 	graph, err := buildProjectDependencyGraph("a", scan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Four package edges, plus two from the synthetic root that joins the two trees.
-	if graph.Summary.Components != 6 || graph.Summary.Edges != 6 || graph.Summary.Direct != 2 {
+	// Five package edges, plus three from the synthetic root that joins the three trees.
+	if graph.Summary.Components != 8 || graph.Summary.Edges != 8 || graph.Summary.Direct != 3 {
 		t.Fatalf("summary = %+v, edges = %+v", graph.Summary, graph.Edges)
 	}
 	byID := graphNodesByID(graph.Nodes)
-	for _, ref := range []string{mcpCopy.DependencyRef, webCopy.DependencyRef} {
-		if got := byID[ref]; got.Depth != 1 || got.PURL != preset || got.VulnerabilityCount != 1 {
+	for _, ref := range []string{mcpCopy.DependencyRef, webCopy.DependencyRef, preset} {
+		if got := byID[ref]; got.Depth != 1 || got.PURL != preset || got.VulnerabilityCount != 1 || got.LicenseVerdict != "warn" {
 			t.Errorf("copy %s = %+v", ref, got)
 		}
 	}
