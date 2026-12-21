@@ -454,7 +454,7 @@ func TestListEngagementsCarriesFindingCountsAndLastScan(t *testing.T) {
 	}
 
 	bare := list()[0]
-	for _, key := range []string{"findings_count", "last_scan_date", "last_scan_status"} {
+	for _, key := range []string{"findings_count", "last_scan_date", "last_scan_status", "last_scan_stage"} {
 		if _, ok := bare[key]; ok {
 			t.Errorf("unwired list carries %q: %v", key, bare)
 		}
@@ -482,6 +482,65 @@ func TestListEngagementsCarriesFindingCountsAndLastScan(t *testing.T) {
 	}
 	if got, _ := row["last_scan_date"].(string); !strings.HasPrefix(got, "2026-09-05T10:00:00") {
 		t.Fatalf("last_scan_date = %v, want the job's finish time", row["last_scan_date"])
+	}
+	if _, ok := row["last_scan_stage"]; ok {
+		t.Fatalf("a job without a recorded stage carries last_scan_stage: %v", row["last_scan_stage"])
+	}
+}
+
+// TestListEngagementsCarriesLastScanStage: an admitted job is status running with stage "queued"
+// until a worker claims it. The list must carry the stage so the console can show waiting rather
+// than execution, and must follow the recorded stage once the worker reports one.
+func TestListEngagementsCarriesLastScanStage(t *testing.T) {
+	rt, _, _ := newEngRouter(t)
+	jobs := memory.NewScanJobStore()
+	admitted := time.Date(2026, 9, 5, 9, 0, 0, 0, time.UTC)
+	job := ports.ScanJob{ID: "job-q", EngagementID: "eng-1", Kind: "sbom", Status: ports.ScanRunning, Stage: "queued", StartedAt: admitted}
+	if err := jobs.CreateRunning(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	rt.SetScanJobs(jobs)
+	list := func() map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/engagements", nil)
+		rec := httptest.NewRecorder()
+		rt.listEngagements(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list: code=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("rows = %d, want 1", len(rows))
+		}
+		return rows[0]
+	}
+
+	tests := []struct {
+		name  string
+		stage string
+	}{
+		{name: "admitted and not claimed", stage: "queued"},
+		{name: "claimed and executing", stage: "acquiring target"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job.Stage = tc.stage
+			if err := jobs.Save(context.Background(), job); err != nil {
+				t.Fatal(err)
+			}
+			row := list()
+			if row["last_scan_status"] != "running" {
+				t.Fatalf("last_scan_status = %v, want running", row["last_scan_status"])
+			}
+			if row["last_scan_stage"] != tc.stage {
+				t.Fatalf("last_scan_stage = %v, want %q", row["last_scan_stage"], tc.stage)
+			}
+			if got, _ := row["last_scan_date"].(string); !strings.HasPrefix(got, "2026-09-05T09:00:00") {
+				t.Fatalf("last_scan_date = %v, want the admission time", row["last_scan_date"])
+			}
+		})
 	}
 }
 

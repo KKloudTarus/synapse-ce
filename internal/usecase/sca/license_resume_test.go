@@ -191,6 +191,7 @@ type delivery struct {
 	release   bool // lose the claim while reconstructing a sealed result
 	legacy    bool // drop the admitted inventory generation, as a payload from an older binary
 	admission *sbom.InventoryAdmission
+	deferred  bool // set DeferredAdmission, as a queued webhook scan admitted by the worker
 }
 
 // deliver runs the planned deliveries through the durable worker and stops once the
@@ -219,13 +220,15 @@ func (f importedLicenseFixture) deliver(t *testing.T, jobID string, plan ...deli
 			f.observer.mu.Unlock()
 		}
 		payload := queued.Payload
-		if step.legacy || step.admission != nil {
+		if step.legacy || step.admission != nil || step.deferred {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(payload, &fields); err != nil {
 				t.Errorf("decode payload: %v", err)
 				return err
 			}
-			delete(fields, "inventory_admission")
+			if step.legacy || step.admission != nil {
+				delete(fields, "inventory_admission")
+			}
 			if step.admission != nil {
 				replacement, err := json.Marshal(step.admission)
 				if err != nil {
@@ -233,12 +236,15 @@ func (f importedLicenseFixture) deliver(t *testing.T, jobID string, plan ...deli
 				}
 				fields["inventory_admission"] = replacement
 			}
-			stripped, err := json.Marshal(fields)
+			if step.deferred {
+				fields["deferred_admission"] = json.RawMessage("true")
+			}
+			rewritten, err := json.Marshal(fields)
 			if err != nil {
 				t.Errorf("encode payload: %v", err)
 				return err
 			}
-			payload = stripped
+			payload = rewritten
 		}
 		if step.stale {
 			runCtx, _ = ports.WithQueueClaim(runCtx, queued.ID, queued.Fence-1)
@@ -561,7 +567,7 @@ func TestImportedLicenseResumeFailsClosedOnDeliveryIdentity(t *testing.T) {
 		f := newImportedLicenseFixture(t)
 		job := f.start(t)
 		f.deliver(t, job.ID, delivery{interrupt: true})
-		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, f.eng.ID, shared.ID(job.ID), time.Unix(300, 0), ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: ScanModeLicenses}, "")
+		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, importedLicenseRecovery, f.eng.ID, shared.ID(job.ID), time.Unix(300, 0), ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: ScanModeLicenses}, "")
 		if resumed || !errors.Is(err, errSealedRunResumeRefused) || !errors.Is(err, shared.ErrConflict) || !strings.Contains(err.Error(), "no admitted SBOM digest") {
 			t.Fatalf("resume without digest = %v, %v; want refusal", resumed, err)
 		}
@@ -1142,24 +1148,25 @@ func TestImportedResumeSkipsOtherModes(t *testing.T) {
 	f.deliver(t, job.ID, delivery{interrupt: true})
 	f.sealedRun(t, job.ID)
 	for _, mode := range []string{ScanModeFull, ScanModeVulnerabilities, ""} {
-		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, f.eng.ID, shared.ID(job.ID), job.StartedAt, ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: mode}, "")
+		resumed, err := f.svc.resumeSealedAssessmentScanRun(f.ctx, importedLicenseRecovery, f.eng.ID, shared.ID(job.ID), job.StartedAt, ports.AcquireRequest{Kind: ports.TargetUpload}, &ScanResult{ScanMode: mode}, "")
 		if resumed || err != nil {
 			t.Errorf("mode %q: resume = %v, %v, want normal persistence", mode, resumed, err)
 		}
 	}
 }
 
-func TestStrandedImportKeepsOriginalReasonOutsideLicenseMode(t *testing.T) {
-	const cause = "retry limit reached"
+// A sealed import outside license mode gets the generic sealed-run action, never
+// the license-specific one.
+func TestStrandedImportOutsideLicenseModeNamesGenericRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		mixed bool
-		want  string
+		sweep bool
 	}{
-		{name: "sweep sca", want: strandedScanReasonDefault},
-		{name: "sweep full", mixed: true, want: strandedScanReasonDefault},
-		{name: "dead-letter sca", want: cause},
-		{name: "dead-letter full", mixed: true, want: cause},
+		{name: "sweep sca", sweep: true},
+		{name: "sweep full", mixed: true, sweep: true},
+		{name: "dead-letter sca"},
+		{name: "dead-letter full", mixed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newImportedLicenseFixture(t)
@@ -1174,7 +1181,7 @@ func TestStrandedImportKeepsOriginalReasonOutsideLicenseMode(t *testing.T) {
 					run.Lanes = append(run.Lanes, scanrun.Lane{LaneKey: "license", Producer: "license", SealedAt: run.SealedAt})
 				}
 			}
-			if tc.want == strandedScanReasonDefault {
+			if tc.sweep {
 				f.svc.clock = fakeClock{t: time.Unix(10000, 0).UTC()}
 				f.svc.SetRunLock(memory.NewRunLock())
 				if n, err := f.svc.SweepStaleScans(context.Background(), 5*time.Minute); n != 1 || err != nil {
@@ -1185,13 +1192,13 @@ func TestStrandedImportKeepsOriginalReasonOutsideLicenseMode(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := f.svc.FailStrandedScanJob(f.ctx, payload, errors.New(cause)); err != nil {
+				if err := f.svc.FailStrandedScanJob(f.ctx, payload, errors.New("retry limit reached")); err != nil {
 					t.Fatal(err)
 				}
 			}
 			failed, err := f.jobs.GetJob(f.ctx, job.ID)
-			if err != nil || failed.Status != ports.ScanFailed || failed.Error != tc.want {
-				t.Fatalf("job = %s (%q), err=%v, want failed with %q", failed.Status, failed.Error, err, tc.want)
+			if err != nil || failed.Status != ports.ScanFailed || failed.Error != strandedScanReasonSealedScanRun {
+				t.Fatalf("job = %s (%q), err=%v, want failed with %q", failed.Status, failed.Error, err, strandedScanReasonSealedScanRun)
 			}
 		})
 	}
