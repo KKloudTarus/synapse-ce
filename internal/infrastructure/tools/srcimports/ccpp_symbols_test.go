@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCppSymbolScanner(t *testing.T) {
@@ -220,6 +221,10 @@ func TestBlankCppLiterals(t *testing.T) {
 		{`r = u8R"(q)"; ns::f(`, `r = u8R"   "; ns::f(`},
 		// FOOR is an identifier, not a raw-string prefix.
 		{`FOOR"x"`, `FOOR" "`},
+		// An unterminated raw string runs to the end of the file, as a compiler lexes it.
+		{"r = R\"(a\nns::f( b\n", "r = R\"  \n        \n"},
+		// A separator after a token that starts with '.' or a letter is not a digit separator.
+		{`x = .5'0'; y`, `x = .5' '; y`},
 	} {
 		if got := blankCppLiterals(tc.in); got != tc.want {
 			t.Errorf("blankCppLiterals(%q) = %q, want %q", tc.in, got, tc.want)
@@ -273,5 +278,71 @@ func TestCppUsingDeclaredNameDefinitionIsNotACall(t *testing.T) {
 		if contains(got, "curl::easy::init") != tc.want {
 			t.Errorf("%q: refs %v, want call reported = %v", tc.body, got, tc.want)
 		}
+	}
+}
+
+// Literal blanking must stay linear on adversarial input: a run of digit separators and a run of raw-string
+// openers that never close each used to cost a walk or a copy per quote.
+func TestBlankCppLiteralsAdversarialInputStaysLinear(t *testing.T) {
+	const size = 2 << 20
+	for _, tc := range []struct{ name, unit string }{
+		{"digit separators", "1'2'"},
+		{"unterminated raw-string openers", `R"a(`},
+		{"mixed openers and separators", `9'R"b(x'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Repeat(tc.unit, size/len(tc.unit))
+			start := time.Now()
+			out := blankCppLiterals(body)
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Fatalf("blanking %d bytes took %s, want well under 5s", len(body), elapsed)
+			}
+			if len(out) != len(body) {
+				t.Fatalf("blanking changed the length: %d, want %d", len(out), len(body))
+			}
+		})
+	}
+}
+
+// A local whose type does not resolve shadows an outer variable of the same name: the call through it must
+// not borrow the outer type, and it is reported as unresolved instead. Keywords before a name (return,
+// throw) declare nothing, so they leave the outer binding in place.
+func TestCppShadowedReceiverKeepsNoOuterType(t *testing.T) {
+	const outer = "curl::easy::Session s;\n"
+	for _, tc := range []struct {
+		name   string
+		body   string
+		borrow bool // whether curl::easy::Session::close must be reported
+	}{
+		{"unresolved local type", outer + "void f() {\n  Local s;\n  s.close();\n}\n", false},
+		{"unresolved parameter type", outer + "void f(Local s) {\n  s.close();\n}\n", false},
+		{"auto from an unknown call", outer + "void f() {\n  auto s = make();\n  s.close();\n}\n", false},
+		{"auto from a value", outer + "void f() {\n  auto s = 5;\n  s.close();\n}\n", false},
+		{"smart pointer to an unresolved type", outer + "void f() {\n  std::unique_ptr<Local> s;\n  s->close();\n}\n", false},
+		{"outer binding in scope", outer + "void f() {\n  s.close();\n}\n", true},
+		{"inner binding of a resolved type", "Local s;\nvoid f() {\n  curl::easy::Session s;\n  s.close();\n}\n", true},
+		{"auto from a resolved new", outer + "void f() {\n  auto s = new curl::easy::Session();\n  s->close();\n}\n", true},
+		{"return and throw declare nothing", outer + "void f(bool b) {\n  if (b) return s;\n  if (!b) throw s;\n  s.close();\n}\n", true},
+		{"shadow ends with its block", outer + "void f() {\n  { Local s; }\n  s.close();\n}\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTemp(t, "a.cpp", tc.body)
+			refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := contains(refs, "curl::easy::Session::close"); got != tc.borrow {
+				t.Fatalf("refs %v: curl::easy::Session::close reported = %v, want %v", refs, got, tc.borrow)
+			}
+			missed := false
+			for _, u := range unresolved {
+				if u.Member == "close" {
+					missed = true
+				}
+			}
+			if missed == tc.borrow {
+				t.Fatalf("unresolved %+v: close reported unresolved = %v, want %v", unresolved, missed, !tc.borrow)
+			}
+		})
 	}
 }

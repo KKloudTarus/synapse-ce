@@ -1,6 +1,7 @@
 package srcimports
 
 import (
+	"bytes"
 	"context"
 	"regexp"
 	"sort"
@@ -168,19 +169,36 @@ func stripCppComments(body string) string {
 
 // blankCppLiterals replaces the contents of "..." and '...' literals with spaces, keeping the quotes and
 // newlines so offsets and line numbers are unchanged. A raw string R"d(...)d" is blanked up to its own
-// delimiter, across lines and embedded quotes. An apostrophe inside a number (C++14 digit separators such as
-// 1'000 or 0xFF'FF) opens no literal, so the code after it on the same line stays visible.
+// delimiter, across lines and embedded quotes; an unterminated raw string runs to the end of the file, as a
+// compiler lexes it. An apostrophe inside a number (C++14 digit separators such as 1'000 or 0xFF'FF) opens
+// no literal, so the code after it on the same line stays visible.
+//
+// The walk is one forward pass: the token a separator belongs to is tracked as it is read, and the closing
+// delimiter of a raw string is searched once from its opener, so adversarial input stays linear.
 func blankCppLiterals(body string) string {
 	b := []byte(body)
+	inToken, numeric := false, false // inside an identifier or number token, and whether it began with a digit
 	for i := 0; i < len(b); i++ {
-		quote := b[i]
-		if quote != '"' && quote != '\'' {
+		c := b[i]
+		switch {
+		case cppIdentByte(c):
+			if !inToken {
+				inToken, numeric = true, c >= '0' && c <= '9'
+			}
+			continue
+		case c == '.':
+			if !inToken {
+				inToken, numeric = true, false
+			}
+			continue
+		case c == '\'' && inToken && numeric && i+1 < len(b) && cppIdentByte(b[i+1]):
+			continue // a digit separator stays part of its number
+		case c != '"' && c != '\'':
+			inToken = false
 			continue
 		}
-		if quote == '\'' && cppDigitSeparator(b, i) {
-			continue
-		}
-		if quote == '"' {
+		inToken = false
+		if c == '"' {
 			if end, ok := cppRawStringEnd(b, i); ok {
 				for j := i + 1; j < end; j++ {
 					if b[j] != '\n' {
@@ -195,9 +213,10 @@ func blankCppLiterals(body string) string {
 			if b[j] == '\\' && j+1 < len(b) {
 				b[j], b[j+1] = ' ', ' '
 				j++
+				i = j
 				continue
 			}
-			if b[j] == quote || b[j] == '\n' {
+			if b[j] == c || b[j] == '\n' {
 				i = j
 				break
 			}
@@ -208,22 +227,9 @@ func blankCppLiterals(body string) string {
 	return string(b)
 }
 
-// cppDigitSeparator reports whether the apostrophe at i sits inside a numeric literal: the token before
-// it starts with a digit and a digit or letter follows it. A character literal prefix (u8'a', L'a') starts
-// with a letter, so it still opens a literal.
-func cppDigitSeparator(b []byte, i int) bool {
-	if i+1 >= len(b) || !cppIdentByte(b[i+1]) {
-		return false
-	}
-	start := i
-	for start > 0 && (cppIdentByte(b[start-1]) || b[start-1] == '\'' || b[start-1] == '.') {
-		start--
-	}
-	return start < i && b[start] >= '0' && b[start] <= '9'
-}
-
 // cppRawStringEnd reports, for a '"' at i preceded by a raw-string prefix (R, u8R, uR, UR, LR), the index of
-// the closing quote of )delim". ok is false when i does not open a well-formed raw string.
+// the closing quote of )delim". When the raw string never closes, the end is the end of the input. ok is
+// false when i does not open a well-formed raw string.
 func cppRawStringEnd(b []byte, i int) (int, bool) {
 	if i == 0 || b[i-1] != 'R' {
 		return 0, false
@@ -251,12 +257,19 @@ func cppRawStringEnd(b []byte, i int) (int, bool) {
 	if open < 0 {
 		return 0, false
 	}
-	closing := ")" + string(b[i+1:open]) + "\""
-	k := strings.Index(string(b[open+1:]), closing)
-	if k < 0 {
-		return 0, false
+	delim := b[i+1 : open]
+	for k := open + 1; k < len(b); {
+		r := bytes.IndexByte(b[k:], ')')
+		if r < 0 {
+			break
+		}
+		r += k
+		if r+len(delim)+1 < len(b) && bytes.Equal(b[r+1:r+1+len(delim)], delim) && b[r+1+len(delim)] == '"' {
+			return r + 1 + len(delim), true
+		}
+		k = r + 1
 	}
-	return open + 1 + k + len(closing) - 1, true
+	return len(b), true
 }
 
 func cppIdentByte(c byte) bool {
@@ -461,20 +474,28 @@ func cppMemberRefs(body string, names cppNames, add func(string), miss cppMiss) 
 			events = append(events, cppEvent{pos: i, kind: cppEnd})
 		}
 	}
-	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
-		typ, ok := cppDeclaredType(body, m, names)
-		if !ok {
-			continue
-		}
-		term := body[m[8]:m[9]]
-		events = append(events, cppEvent{pos: m[6], kind: cppDecl, name: body[m[6]:m[7]], typ: typ, param: term == "," || term == ")"})
-	}
+	// A declaration whose type does not resolve still binds its name, to the unknown type "", so a call
+	// through it stops the scope lookup instead of borrowing the type of an outer variable of the same name.
+	autoTyped := map[int]bool{}
 	for _, m := range cppAutoDeclRE.FindAllStringSubmatchIndex(body, -1) {
 		typ, ok := cppAutoType(body, m, names, known)
 		if !ok {
+			typ = ""
+		}
+		autoTyped[m[2]] = true
+		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], typ: typ})
+	}
+	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		raw := body[m[2]:m[3]]
+		if cppNotAType[raw] || raw == "auto" && autoTyped[m[6]] {
 			continue
 		}
-		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], typ: typ})
+		typ, ok := cppDeclaredType(body, m, names)
+		if !ok {
+			typ = ""
+		}
+		term := body[m[8]:m[9]]
+		events = append(events, cppEvent{pos: m[6], kind: cppDecl, name: body[m[6]:m[7]], typ: typ, param: term == "," || term == ")"})
 	}
 	for _, m := range cppMemberCallRE.FindAllStringSubmatchIndex(body, -1) {
 		if !cppStandsAlone(body, m[2]) {
@@ -508,8 +529,10 @@ func cppMemberRefs(body string, names cppNames, add func(string), miss cppMiss) 
 			bound := false
 			for i := len(scopes) - 1; i >= 0; i-- {
 				if typ, ok := scopes[i][ev.receiver]; ok {
-					add(typ + "::" + ev.method)
-					bound = true
+					if typ != "" {
+						add(typ + "::" + ev.method)
+						bound = true
+					}
 					break
 				}
 			}
@@ -518,6 +541,16 @@ func cppMemberRefs(body string, names cppNames, add func(string), miss cppMiss) 
 			}
 		}
 	}
+}
+
+// cppNotAType lists the words cppDeclRE can take for a type although they declare nothing: `return s;`,
+// `throw e;`, `delete p;` or `else x = y;` must not shadow an outer binding of the name that follows.
+var cppNotAType = map[string]bool{
+	"return": true, "throw": true, "delete": true, "else": true, "goto": true, "case": true, "do": true,
+	"co_return": true, "co_yield": true, "co_await": true, "sizeof": true, "new": true, "typedef": true,
+	"using": true, "namespace": true, "struct": true, "class": true, "enum": true, "union": true,
+	"operator": true, "template": true, "typename": true, "public": true, "private": true, "protected": true,
+	"default": true, "friend": true, "virtual": true, "static": true, "inline": true, "extern": true,
 }
 
 // cppDeclaredType resolves the type of a cppDeclRE match. A smart pointer binds its template argument; an

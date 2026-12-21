@@ -240,7 +240,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
   resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
   (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
-  never raises a finding on its own.
+  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
+  minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
+  whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
