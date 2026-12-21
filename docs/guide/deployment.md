@@ -112,7 +112,9 @@ and are not meant to be built directly.
   fails closed there.
 - **full**: the local-development image `deploy/docker-compose.full.yml` builds. Debian bookworm with
   a JDK 17, Maven, and a Gradle distribution on top of the API and CLI binaries, so
-  `synapse-cli scan --mode full` can resolve JVM dependency trees from source.
+  `synapse-cli scan --mode full` can resolve JVM dependency trees from source. See
+  [Analysis helpers in the `full` image](#analysis-helpers-in-the-full-image) for the AST, Helm and
+  Kustomize helpers it ships.
 
 ```bash
 docker build -t synapse-api:latest --target api -f deploy/Dockerfile .
@@ -153,6 +155,47 @@ Only the first build pays for the toolchain, about a minute of apt plus the Grad
 `services.gradle.org`. If your Docker daemon has restricted egress, that download fails with
 `curl` exit 35 and the layer never caches; `docker build --network=host` runs the build in the
 daemon's network namespace and gets past it.
+
+### Analysis helpers in the `full` image
+
+The `full` image carries the three helpers the code-quality and IaC engines shell out to, so a scan
+inside it needs no host-mounted binaries:
+
+| Helper | Path | Version | Used for |
+|---|---|---|---|
+| `synapse-ast` | `/usr/local/bin/synapse-ast` (`SYNAPSE_AST_BIN`) | built from this repository | complexity and AST-based quality rules for Java, JavaScript and Python |
+| `helm` | `/usr/local/bin/helm` | v4.3.3 | rendering Helm charts before the Kubernetes rules run |
+| `kustomize` | `/usr/local/bin/kustomize` | v5.8.3 | rendering Kustomize overlays before the Kubernetes rules run |
+
+`synapse-ast` is cgo-linked, so the `full` image builds it in its own bookworm stage
+(`ast-build-full`) against the glibc it runs on. The `production` image keeps its separate trixie
+build. Helm and Kustomize come from the `iac-render` stage, which downloads the release archives for
+the stage's own architecture and checks each against its published SHA-256 before unpacking it. A
+mismatch fails the build. `deploy/iac-render-arch.sh` reads that architecture from the stage
+(`dpkg --print-architecture`), which runs on the same target platform as the `full` image, so a
+builder that supplies no `TARGETARCH` still gets binaries for the CPU the image runs on. When
+`TARGETARCH` is set it must match, and any architecture other than amd64 or arm64 fails the build
+because no checksum is pinned for it. `deploy/full_image_test.go` fails when a helper is missing,
+unpinned, unverified or built for a different Debian release, and runs the architecture selection for
+an absent, matching and mismatching `TARGETARCH`.
+
+Which engine uses the helpers depends on how the scan runs:
+
+- **`synapse-cli` inside the image** runs as the `synapse` user and executes the helpers directly,
+  the trusted-local posture it also uses for Maven and Gradle. Run `synapse-cli doctor <path>` in the
+  container to see each helper's resolved path and version before scanning.
+- **The API server in the full Compose stack** runs with `SYNAPSE_SANDBOX_ENABLED=false`. Rendering a
+  chart or overlay executes untrusted templates, so the API leaves Helm and Kustomize rendering off
+  without a sandbox runner, even though the binaries are present. A chart is reported as not
+  rendered with the reason "helm rendering is not enabled for this scan", and an overlay falls back
+  to the raw manifests with "kustomization rendering is not enabled for this scan". Findings for the
+  inputs that were scanned are kept. The API's code-quality engine reports behavioral hotspots (AST
+  complexity and Git history) unavailable with the reason `confined_tool_runner_unavailable`. Python
+  taint analysis is on by default and this stack enables the judgment lifecycle, so the API runs
+  `synapse-ast` unsandboxed here for every scan, and also for JavaScript or Java taint and Python or
+  JavaScript tier-2 reachability when those are enabled. It logs a warning saying so; the helper
+  parses target source and never executes it. Set `SYNAPSE_PYTAINT_ENABLED=false` to keep it off. A host
+  with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
 
 ## Execution modes: one product, three placements
 
@@ -1003,6 +1046,14 @@ Set `SYNAPSE_TELEMETRY_BATCH_RETENTION=0` on any `control` or `all` workers
 that support expiry before restarting them. A rollback cannot restore deleted
 events. Recover them from a [pre-deletion backup](backup-restore-upgrade.md)
 on an isolated target.
+
+### Recon observed counts (0291)
+
+Migration `0291` adds the nullable `recon_runs.observed_count` column. It needs no backfill, and
+older binaries never write it, so roll back binaries with the schema retained. Its Down step drops
+the column, and applying `0291` again cannot restore the dropped values: every run stored before
+the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
+[backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
 
 ## Metrics and access logging
 

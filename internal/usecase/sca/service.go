@@ -4827,6 +4827,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		sourceWarnings = append(sourceWarnings, fmt.Sprintf(
 			"image rootfs NOT materialized – OS packages NOT owned-cataloged (result may under-report OS vulns): %s", ws.RootFSNote))
 	}
+	// A multi-platform index scanned for one platform leaves the others unexamined. Say which, so a clean
+	// result for linux/amd64 is never read as a clean result for the linux/arm64 image beside it.
+	if w := unscannedPlatformsWarning(ws.Image); w != "" {
+		sourceWarnings = append(sourceWarnings, w)
+	}
 	// OS packages were cataloged but their distro release could not be resolved, was deliberately unsupported,
 	// or was resolved only by approximation. osCoverageWarnings turns those signals into structured warnings so
 	// none of the states ever reads as a clean OS posture (a hostile image cannot suppress its own OS vulns by

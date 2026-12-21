@@ -1,0 +1,5 @@
+namePrefix: team-
+resources:
+  - ../base
+patches:
+  - path: raise.yaml

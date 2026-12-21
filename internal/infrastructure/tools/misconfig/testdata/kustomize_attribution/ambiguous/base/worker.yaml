@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    tier: batch
+spec:
+  template:
+    spec:
+      hostIPC: false
+      containers:
+        - name: worker
+          image: registry.example/worker:1.0
+          securityContext:
+            privileged: false

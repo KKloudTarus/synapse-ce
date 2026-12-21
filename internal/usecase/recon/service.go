@@ -706,12 +706,14 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	}
 
 	run.ResultCount = inScope
+	observed := len(results)
+	run.ObservedCount = &observed
 	run.Status = recon.StatusSucceeded
 	run.Stage = "done"
 	fin := s.clock.Now()
 	run.FinishedAt = &fin
 	_ = s.saveRun(ctx, &run)
-	s.logs.Publish(rid, fmt.Sprintf("done – %d in-scope result(s)", inScope))
+	s.logs.Publish(rid, fmt.Sprintf("done – %d in-scope result(s) of %d reported", inScope, observed))
 }
 
 // finishFailed marks a run failed, persists it, and reports the error on the log

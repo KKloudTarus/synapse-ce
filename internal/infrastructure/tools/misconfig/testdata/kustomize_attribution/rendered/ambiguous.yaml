@@ -1,0 +1,22 @@
+apiVersion: v1
+data:
+  DB_PASSWORD: fixture-value
+kind: ConfigMap
+metadata:
+  name: worker-settings
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    tier: batch
+  name: worker
+spec:
+  template:
+    spec:
+      containers:
+      - image: registry.example/worker:1.0
+        name: worker
+        securityContext:
+          privileged: true
+      hostIPC: false
