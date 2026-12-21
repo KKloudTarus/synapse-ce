@@ -827,6 +827,7 @@ export interface Finding {
   fixedVersion?: string
   detectionState?: string
   evaluatedAt?: string | null
+  sourceLocation?: { file: string; startLine: number; origin?: string }
 }
 
 export type SLATier = 'emergency' | 'critical' | 'high' | 'medium' | 'low' | 'exception'
