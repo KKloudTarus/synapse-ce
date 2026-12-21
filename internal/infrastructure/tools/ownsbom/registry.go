@@ -51,9 +51,11 @@ const (
 	// copy group. A graph cached under 0.25.0 merges them and reaches peers the copy cannot see.
 	// 0.27.0: Bun peer coverage distinguishes missing required and optional peers from workspace-supplied peers.
 	// An SBOM cached under 0.26.0 cannot make that distinction.
-	// 0.28.0: a pnpm workspace member is one graph node per importer directory and owns the links its importer
-	// declares. A graph cached under 0.27.0 has no member nodes or member links.
-	ownsbomVersion = "ownsbom/0.28.0"
+	// 0.28.0: a pnpm package version reached through several peer snapshots is one graph node per snapshot.
+	// A graph cached under 0.27.0 merges them and reaches peers the snapshot did not select.
+	// 0.29.0: a pnpm workspace member is one graph node per importer directory and owns the links its importer
+	// declares. A graph cached under 0.28.0 has no member nodes or member links.
+	ownsbomVersion = "ownsbom/0.29.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

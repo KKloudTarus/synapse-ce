@@ -698,6 +698,9 @@ func (c *Component) DependencyID() string {
 // PnpmWorkspaceRefPrefix marks inventory-relative pnpm workspace references.
 const PnpmWorkspaceRefPrefix = "synapse:pnpm-workspace:"
 
+// PnpmSnapshotRefPrefix marks opaque references for distinct pnpm snapshots.
+const PnpmSnapshotRefPrefix = "synapse:pnpm-snapshot:"
+
 // ComponentID is the stable identity of a component for the dependency graph and
 // cross-referencing: its PURL, or name@version when it has no PURL.
 func ComponentID(name, version, purl string) string {

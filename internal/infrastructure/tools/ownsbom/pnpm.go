@@ -16,8 +16,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// Pnpm reads package coordinates from packages and follows the exact peer contexts
-// in snapshots (v9) or packages (v5/v6) before folding them onto those coordinates.
+// Pnpm reads package coordinates from packages and graph nodes from snapshots
+// (v9) or packages (v5/v6).
 type Pnpm struct{}
 
 func (Pnpm) Ecosystem() string { return "npm" }
@@ -246,15 +246,16 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			producerNotesFrom(ctx).add("pnpm " + coord + " has no path from an importer, scope unknown")
 		}
 	}
-	edges := pnpmResolveEdges(graph, purls, scopes, base)
+	components, refs := pnpmSnapshotComponents(in, set.components(), graph, scopes, base)
+	edges := pnpmResolveEdges(graph, purls, refs, scopes, base)
 	owners := pnpmWorkspaceOwners(in, pnpmField(root, "importers"), base)
-	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, scopes, owners, base, true)...)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, refs, scopes, owners, base, true)...)
 	for _, dir := range slices.Sorted(maps.Keys(owners)) {
 		owner := owners[dir]
-		edges = append(edges, pnpmProjectEdges(owner.component.DependencyID(), dir, owner.importer, purls, scopes, owners, base, false)...)
-		set.comps = append(set.comps, owner.component)
+		edges = append(edges, pnpmProjectEdges(owner.component.DependencyID(), dir, owner.importer, purls, refs, scopes, owners, base, false)...)
+		components = append(components, owner.component)
 	}
-	return set.components(), edges, nil
+	return components, edges, nil
 }
 
 // pnpmProjectImporter returns the declarations of the project that owns the lock: the "." importer, or
@@ -305,7 +306,7 @@ func pnpmManifestIdentity(content []byte) (name, version string) {
 
 // pnpmProjectEdges resolves one importer's declarations to the selected external
 // snapshots and to known local workspace members.
-func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls, scopes map[string]string, owners map[string]pnpmWorkspaceOwner, base string, projectRoot bool) []sbom.Dependency {
+func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, owners map[string]pnpmWorkspaceOwner, base string, projectRoot bool) []sbom.Dependency {
 	if ref == "" || project == nil || scopes == nil {
 		return nil
 	}
@@ -317,7 +318,7 @@ func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls, scopes map[str
 			scope = sbom.ScopeDevelopment
 		}
 		for _, dep := range pnpmDeps(project, field) {
-			target := purls[pnpmCoordinate(dep.key)]
+			target := refs.resolve(dep.key, purls)
 			if dep.local != "" {
 				target = pnpmWorkspaceTarget(dir, dep.local, owners)
 			}
@@ -490,12 +491,11 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	return scopes
 }
 
-// Collapse peer variants only after attributing each outgoing edge to its
-// source snapshot. Required wins over optional within the same scope.
-func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]string, base string) []sbom.Dependency {
+// Required wins over optional within the same scope and snapshot relationship.
+func pnpmResolveEdges(graph map[string][]pnpmDep, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, base string) []sbom.Dependency {
 	targets := map[string]map[string]npmEdgeMeta{}
 	for key, deps := range graph {
-		ref := purls[pnpmCoordinate(key)]
+		ref := refs.resolve(key, purls)
 		scope := scopes[key]
 		if scope == "" {
 			if scopes != nil {
@@ -504,7 +504,7 @@ func pnpmResolveEdges(graph map[string][]pnpmDep, purls, scopes map[string]strin
 			scope = base // older locks may have no importer declarations
 		}
 		for _, dep := range deps {
-			target := purls[pnpmCoordinate(dep.key)]
+			target := refs.resolve(dep.key, purls)
 			if target == "" || target == ref || scopes[dep.key] == sbom.ScopeUnknown {
 				continue
 			}
