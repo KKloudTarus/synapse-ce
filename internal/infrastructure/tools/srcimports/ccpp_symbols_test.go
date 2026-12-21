@@ -414,6 +414,14 @@ func TestCppAmbiguousShapesReportNoWrongReference(t *testing.T) {
 		{"ns::A s;\nvoid g(){ decltype(other) s; s.close(); }", "ns::A::close", ""},
 		{"ns::A s;\nvoid g(void (*s)(int)){ s.close(); }", "ns::A::close", ""},
 		{"ns::A s;\nvoid g(std::function<void()> s){ s.close(); }", "ns::A::close", "std::function::close"},
+		// A using-declaration ends with its scope, and does not reach into a class or out-of-line member body.
+		{"struct Sock : net::Socket { using net::Socket::close; };\nvoid cleanup(int fd) { close(fd); }", "net::Socket::close", ""},
+		{"struct Sock : net::Socket { using net::Socket::close; void m(int fd) { close(fd); } };", "", "net::Socket::close"},
+		{"void f(){ using curl::easy::init; } void g(){ init(); }", "curl::easy::init", ""},
+		{"void f(){ using curl::easy::init; init(); }", "", "curl::easy::init"},
+		{"using curl::easy::init;\nvoid S::go(){ init(); }", "curl::easy::init", ""},
+		{"using curl::easy::init;\nstruct S { void go(){ init(); } };", "curl::easy::init", ""},
+		{"namespace a { using curl::easy::init; }\nvoid g(){ init(); }", "curl::easy::init", ""},
 		// An operand spaced like an expression is not a declarator.
 		{"Foo::Foo(Other s) : rate_(ns::kRate * s) { s.close(); }", "ns::kRate::close", ""},
 		{"void f(){ run(ns::kFlags & s, [&]{ s.close(); }); }", "ns::kFlags::close", ""},

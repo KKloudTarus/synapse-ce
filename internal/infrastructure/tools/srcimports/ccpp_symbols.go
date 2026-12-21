@@ -455,8 +455,9 @@ func cppStandsAlone(body string, start int) bool {
 // file cannot resolve: it shadows outer bindings and resolves nothing. smart marks a std::unique_ptr or
 // std::shared_ptr of typ, whose own members (`p.reset()`) are reached with `.` and typ's with `->`.
 type cppBinding struct {
-	typ   string
-	smart bool
+	typ    string
+	smart  bool
+	callee bool // a using-declared or alias name; typ is the qualified name it stands for
 }
 
 // cppEvent is one ordered step of the scope walk, at the position of the name it concerns.
@@ -473,10 +474,11 @@ type cppEvent struct {
 }
 
 const (
-	cppDecl = iota // a declaration; typ is "" when the type is not resolved
-	cppMore        // `, name`, which may continue a declaration statement
-	cppCall        // `recv.method(` or `recv->method(`
-	cppBare        // `name(` for a using-declared name
+	cppDecl  = iota // a declaration; typ is "" when the type is not resolved
+	cppMore         // `, name`, which may continue a declaration statement
+	cppCall         // `recv.method(` or `recv->method(`
+	cppBare         // `name(` for a using-declared name
+	cppUsing        // a using-declaration, alias declaration or typedef, bound in its own scope
 )
 
 // cppMaxNesting bounds the brace and parenthesis nesting the walk tracks. Deeper input is not real code, and
@@ -490,11 +492,37 @@ const cppMaxInitializer = 512
 var cppControlKeywords = map[string]bool{"if": true, "while": true, "for": true, "switch": true, "constexpr": true}
 
 // cppScopeFrame is one brace scope: its own bindings, and the enclosing statement state restored on `}`.
+// opaque marks a class body or an out-of-line member function body, where an unqualified call may name a
+// member, so a using-declaration from outside it does not resolve a call inside it.
 type cppScopeFrame struct {
 	vars      map[string]cppBinding
 	parenBase int
 	control   int
 	multi     bool
+	opaque    bool
+}
+
+// cppMaxScopeHead bounds how far back the text that opens a brace scope is read.
+const cppMaxScopeHead = 512
+
+var (
+	cppClassHeadRE  = regexp.MustCompile(`\b(?:class|struct|union)\b`)
+	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()]*>)?\s*::\s*~?[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+)
+
+// cppOpaqueScope reports whether the brace at open starts a class body or an out-of-line member function
+// body (`void S::go() {`). A head longer than cppMaxScopeHead counts as opaque, which only withholds
+// using-declared names.
+func cppOpaqueScope(body string, open int) bool {
+	start := open
+	for start > 0 && body[start-1] != ';' && body[start-1] != '{' && body[start-1] != '}' {
+		if open-start >= cppMaxScopeHead {
+			return true
+		}
+		start--
+	}
+	head := body[start:open]
+	return cppClassHeadRE.MatchString(head) && !strings.Contains(head, "(") || cppMemberHeadRE.MatchString(head)
 }
 
 // cppScopeRefs walks the file in order, tracking the declared type of each variable by brace scope. It reports
@@ -508,7 +536,9 @@ type cppScopeFrame struct {
 //     not resolved shadow outer bindings and resolve nothing;
 //   - a smart pointer resolves its pointee only through `->`, and a pointer to one resolves nothing;
 //   - a declarator spaced like an operand (`ns::kRate * s`, `a & b`) and a declaration that is the brace-less
-//     body of a control statement bind nothing typed.
+//     body of a control statement bind nothing typed;
+//   - a using-declaration, alias declaration or typedef is bound in its own scope, and a call does not use one
+//     bound outside an enclosing class body or out-of-line member function, where the name may be a member.
 //
 // A member call that is not resolved this way, other than through `this`, and a member call reached through
 // another member go to miss, so the missing information stays visible.
@@ -568,12 +598,24 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 	}
 	for _, m := range bare {
 		name := body[m[2]:m[3]]
-		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
-			continue
+		if _, ok := names.names[name]; ok && cppStandsAlone(body, m[2]) && !cppDeclaresName(body, m[2]) {
+			events = append(events, cppEvent{pos: m[2], kind: cppBare, name: name})
 		}
-		if q, ok := names.resolve(name); ok {
-			events = append(events, cppEvent{pos: m[2], kind: cppBare, name: name, typ: q})
+	}
+	usingEvent := func(pos int, name, target string) {
+		if q, ok := names.resolve(target); ok {
+			events = append(events, cppEvent{pos: pos, kind: cppUsing, name: name, typ: q})
 		}
+	}
+	for _, m := range cppUsingDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		segs := splitCppName(body[m[2]:m[3]])
+		usingEvent(m[0], segs[len(segs)-1], body[m[2]:m[3]])
+	}
+	for _, m := range cppUsingAliasRE.FindAllStringSubmatchIndex(body, -1) {
+		usingEvent(m[0], body[m[2]:m[3]], body[m[4]:m[5]])
+	}
+	for _, m := range cppTypedefRE.FindAllStringSubmatchIndex(body, -1) {
+		usingEvent(m[0], body[m[4]:m[5]], body[m[2]:m[3]])
 	}
 	sort.SliceStable(events, func(a, b int) bool { return events[a].pos < events[b].pos })
 
@@ -588,16 +630,19 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 		}
 		(*m)[name] = b
 	}
-	lookup := func(name string) (cppBinding, bool) {
+	// lookup finds the nearest binding of name, and whether an opaque scope lies between it and the walk.
+	lookup := func(name string) (cppBinding, bool, bool) {
 		if b, ok := pending[name]; ok {
-			return b, true
+			return b, false, true
 		}
+		crossed := false
 		for i := len(frames) - 1; i >= 0; i-- {
 			if b, ok := frames[i].vars[name]; ok {
-				return b, true
+				return b, crossed, true
 			}
+			crossed = crossed || frames[i].opaque
 		}
-		return cppBinding{}, false
+		return cppBinding{}, false, false
 	}
 	handle := func(ev cppEvent) {
 		top := &frames[len(frames)-1]
@@ -629,15 +674,17 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 				bind(&top.vars, ev.name, cppBinding{})
 			}
 		case cppCall:
-			if b, ok := lookup(ev.name); ok && b.typ != "" && (!b.smart || ev.smart) {
+			if b, _, ok := lookup(ev.name); ok && b.typ != "" && !b.callee && (!b.smart || ev.smart) {
 				add(b.typ + "::" + ev.method)
 			} else if ev.name != "this" {
 				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 			}
 		case cppBare:
-			if _, ok := lookup(ev.name); !ok {
-				add(ev.typ)
+			if b, crossed, ok := lookup(ev.name); ok && b.callee && !crossed {
+				add(b.typ)
 			}
+		case cppUsing:
+			bind(&top.vars, ev.name, cppBinding{typ: ev.typ, callee: true})
 		}
 	}
 	k := 0
@@ -662,7 +709,7 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 				parens = parens[:len(parens)-1]
 			}
 		case '{':
-			frames = append(frames, cppScopeFrame{vars: pending, parenBase: len(parens), control: control, multi: multi})
+			frames = append(frames, cppScopeFrame{vars: pending, parenBase: len(parens), control: control, multi: multi, opaque: cppOpaqueScope(body, i)})
 			pending, control, multi = nil, 0, false
 		case '}':
 			if len(frames) > 1 {
