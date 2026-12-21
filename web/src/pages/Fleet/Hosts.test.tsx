@@ -111,6 +111,11 @@ describe('Hosts', () => {
     expect(screen.queryByText('db01')).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Search hosts'), { target: { value: 'nothing-matches' } })
     expect(screen.getByText('No hosts match')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'No inventory' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('web01')).toBeInTheDocument()
+    expect(screen.getByText('db01')).toBeInTheDocument()
+    expect(screen.getByLabelText('Search hosts')).toHaveValue('')
   })
 
   it('shows the empty state inside the table frame when no host is inventoried', async () => {

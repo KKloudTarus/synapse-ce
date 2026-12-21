@@ -228,7 +228,7 @@ export function Hosts() {
         ) : rows && rows.length === 0 ? (
           <OperationalState
             title="No hosts received yet"
-            detail="A host appears after an enrolled synapse-agent posts its first inventory. Package results come later, from a separate scan that runs when a worker picks it up, so a new host can show a queued scan first."
+            detail="A host appears after an enrolled synapse-agent posts its first inventory. When the host reports packages, results come later from a separate scan that runs when a worker picks it up, so a new host can show a queued scan first."
             action={<Button variant="secondary" onClick={() => navigate('/fleet')}>Open fleet agents</Button>}
           />
         ) : visible.length === 0 ? (
