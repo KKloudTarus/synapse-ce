@@ -861,3 +861,30 @@ func TestFirstKeyLinePrefersAnOverrideAfterAnInlineMerge(t *testing.T) {
 		})
 	}
 }
+
+// The explicit-insecure rules read an ephemeral container's own securityContext, as they do for an app or
+// init container, and each finding lands on the ephemeral entry's key, not on the pod-level runAsUser.
+func TestKubernetesEphemeralContainerExplicitInsecureSettings(t *testing.T) {
+	got := scan(t, map[string]string{"pod.yaml": ephemeralPod(`  ephemeralContainers:
+    - name: debug
+      image: busybox:1.36@sha256:abc
+      securityContext:
+        privileged: true
+        runAsUser: 0
+        capabilities:
+          add: [SYS_ADMIN]
+`)})
+	lines := map[string]int{}
+	for _, f := range findingsFor(got, "Pod/web ephemeralContainer=debug") {
+		lines[f.RuleID] = f.Line
+	}
+	for rule, want := range map[string]int{
+		"kubernetes-privileged":           29,
+		"kubernetes-run-as-root":          30,
+		"kubernetes-dangerous-capability": 31,
+	} {
+		if lines[rule] != want {
+			t.Errorf("%s on line %d, want %d: %v", rule, lines[rule], want, lines)
+		}
+	}
+}
