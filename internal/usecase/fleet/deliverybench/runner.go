@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -11,12 +12,14 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// Record is everything one study recorded: the frozen protocol, the optional calibration trial
-// and the paired trials in run order, failed ones included.
+// Record is everything one study recorded: the frozen protocol with its version and digest, the
+// optional calibration trial and the paired trials in run order, failed ones included.
 type Record struct {
-	Protocol    Protocol
-	Calibration *deliverytrial.Trial
-	Trials      []deliverytrial.Trial
+	Protocol        Protocol
+	ProtocolVersion string
+	ProtocolDigest  string
+	Calibration     *deliverytrial.Trial
+	Trials          []deliverytrial.Trial
 }
 
 // Runner drives trials through an arrangement and reads the store after each drain deadline.
@@ -41,7 +44,11 @@ func (r *Runner) Run(ctx context.Context, p Protocol) (Record, error) {
 	if err := p.Validate(); err != nil {
 		return Record{}, err
 	}
-	rec := Record{Protocol: p}
+	digest, err := p.Digest()
+	if err != nil {
+		return Record{}, err
+	}
+	rec := Record{Protocol: p, ProtocolVersion: ProtocolVersion, ProtocolDigest: digest}
 	if spec, ok := p.CalibrationSpec(); ok {
 		t, err := r.RunTrial(ctx, p, spec)
 		if err != nil {
@@ -297,8 +304,13 @@ func (d *clientDriver) step(ctx context.Context, sender ports.DeliverySender, cl
 
 // Summarize reduces every paired trial and compares the pairs under the protocol's frozen
 // criteria. It ignores Record.Calibration, so the calibration never enters the comparison; reduce
-// it with deliverytrial.Reduce to report it on its own.
+// it with deliverytrial.Reduce to report it on its own. A record whose protocol was edited after
+// the run, or whose paired trials are not exactly the planned ones, is refused with
+// ErrProtocolMismatch.
 func Summarize(rec Record) (deliverytrial.Comparison, []deliverytrial.Evaluation, error) {
+	if err := rec.checkFrozen(); err != nil {
+		return deliverytrial.Comparison{}, nil, err
+	}
 	results := make([]deliverytrial.TrialResult, 0, len(rec.Trials))
 	for _, t := range rec.Trials {
 		r, err := deliverytrial.Reduce(t)
@@ -312,4 +324,46 @@ func Summarize(rec Record) (deliverytrial.Comparison, []deliverytrial.Evaluation
 		return deliverytrial.Comparison{}, nil, err
 	}
 	return cmp, deliverytrial.Evaluate(cmp, rec.Protocol.Criteria), nil
+}
+
+// checkFrozen refuses a record whose protocol no longer digests to the frozen value, or whose
+// paired trials differ from the plan: a dropped pair, an added trial, a rewritten run order, a
+// moved observation or drain window, or offered events the protocol does not schedule would
+// otherwise change the comparison without disclosing it.
+func (rec Record) checkFrozen() error {
+	if err := rec.Protocol.Validate(); err != nil {
+		return err
+	}
+	digest, err := rec.Protocol.Digest()
+	if err != nil {
+		return err
+	}
+	if rec.ProtocolVersion != ProtocolVersion || rec.ProtocolDigest != digest {
+		return fmt.Errorf("%w: frozen as %q %q, protocol is now %q %q", ErrProtocolMismatch, rec.ProtocolVersion, rec.ProtocolDigest, ProtocolVersion, digest)
+	}
+	plan := rec.Protocol.Plan()
+	if len(rec.Trials) != len(plan) {
+		return fmt.Errorf("%w: record holds %d paired trials, protocol plans %d", ErrProtocolMismatch, len(rec.Trials), len(plan))
+	}
+	for i, spec := range plan {
+		t := rec.Trials[i]
+		if t.ID != spec.ID || t.Order != spec.Order || t.Pair != spec.Pair || t.Arm != spec.Arm || t.Workload != rec.Protocol.Workload {
+			return fmt.Errorf("%w: trial %d is %s (order %d, pair %d, %s), protocol plans %s (order %d, pair %d, %s)",
+				ErrProtocolMismatch, i+1, t.ID, t.Order, t.Pair, t.Arm, spec.ID, spec.Order, spec.Pair, spec.Arm)
+		}
+		p := rec.Protocol
+		if !t.ObservationEnd.Equal(t.Start.Add(p.Observation)) || !t.DrainDeadline.Equal(t.Start.Add(p.Observation+p.Drain)) {
+			return fmt.Errorf("%w: trial %s windows do not follow the protocol's observation and drain", ErrProtocolMismatch, t.ID)
+		}
+		var want []deliverytrial.OfferedEvent
+		for _, c := range spec.Clients {
+			want = append(want, offered(spec.ID, t.Start, p.Warmup, c)...)
+		}
+		if !slices.EqualFunc(t.Offered, want, func(a, b deliverytrial.OfferedEvent) bool {
+			return a.Client == b.Client && a.EventID == b.EventID && a.ScheduledAt.Equal(b.ScheduledAt)
+		}) {
+			return fmt.Errorf("%w: trial %s offers %d events, protocol schedules %d", ErrProtocolMismatch, t.ID, len(t.Offered), len(want))
+		}
+	}
+	return nil
 }

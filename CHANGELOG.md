@@ -49,8 +49,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   deadline, pair count and criteria, then drives the same peers through a dedicated and a shared ingress in
   a counterbalanced order. It records every send attempt and the stored identities after drain in the
   `deliverytrial` format, keeps failed trials with their evidence, and records an optional single-peer
-  calibration apart from the pairs. Its tests replay the protocol against an in-process fake; delivery
-  measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
+  calibration apart from the pairs. The record carries a versioned protocol digest, and a record whose
+  protocol or planned trials changed after the run is refused. Its tests replay the protocol against an
+  in-process fake; delivery measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
 - **`scripts/cli_fullscope_cost.py` records the full-scope cost of a stock `synapse-cli` run.** It times
   repeated runs on a pinned dependency input and a separate panel under one frozen manifest, records wall
   time, CPU, peak memory and output bytes per attempt with the build, settings, cgroup limits and cache
