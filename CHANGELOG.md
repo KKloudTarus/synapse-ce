@@ -150,6 +150,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   component for matching. A version whose copies agree keeps the package URL as its node, so an ordinary
   lockfile's graph is unchanged. The owned producer is now `ownsbom/0.24.0`, so a graph cached under 0.23.0
   is regenerated.
+
+- **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
+  matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
+  pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
+  those versions fell outside a range that covers them. A Go range closed by a pseudo-version fix,
+  such as `[0, 0.0.0-20210101000000-abcdef123456)`, sorted its fix first and re-opened at `0.0.0`,
+  so every tagged release was reported as vulnerable. The open start is now an unbounded lower
+  bound. An explicit zero release such as `0.0.0` stays an ordinary version.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
@@ -402,6 +411,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   links are unchanged. The owned producer is now `ownsbom/0.23.0`, so an SBOM cached under 0.22.0, which has
   no checksum on any Dart package, is regenerated.
 
+- **Severity words in PDF reports meet WCAG AA contrast on the white page (#2151).** The bold severity
+  labels in the executive counters, priorities, severity table and findings detail used saturated colors
+  that measured 1.6-4.0:1 against the white page, below the 4.5:1 AA minimum for normal text. They now
+  use the same darkened text tokens as the web light theme: Critical `#c0243c`, High `#a94a15`, Medium
+  `#8e5d0b`, Low `#175cd3`, all 5.6-6.0:1, while the words, counts, dispositions and ordering stay
+  unchanged. Critical and High previously shared one red and now have different colors, and Low turns blue.
+
 - **A `bun.lock` package keeps the integrity digest its lockfile declares (#2127).** The owned SBOM read
   every package from a `bun.lock` but dropped its integrity value, so a Bun inventory carried no checksum
   where the same dependencies from `pnpm-lock.yaml`, `package-lock.json` and `yarn.lock` did. A package
@@ -417,6 +433,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
   singular label when one row is displayed, both alone and in the filtered-total form, which reads
   “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
+- **The PDF severity table says it includes closed findings (#2126).** The “Findings by severity” table
+  counts every current record, including closed ones, while the executive summary counts open findings
+  only, and the table said neither. Its heading now reads “Findings by severity (including closed
+  findings)” and a note under it states that closed dispositions (remediated or false positive) are
+  included and first-party historical advisories stay excluded. Counted populations, the open-only
+  executive summary, the detail statuses and the historical-advisory section are unchanged.
 
 - **Fleet correlation docs explain how timeline references count toward the incident limit (#2138).**
   The configuration reference and the Go configuration comment described
@@ -441,6 +464,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   findings reads `evaluated` with no warning. A licenses-only refresh that keeps the
   earlier SAST findings and their language warnings keeps the matching `sast_language_coverage` rows too;
   a record stored before the rows existed gains none.
+
+- **HTML and DOCX summaries say “dependency confidence” (#2176).** The executive summary of the HTML and
+  DOCX reports labelled the scan's dependency completeness “analysis confidence”, while the PDF already
+  labels it “Dependency confidence”, so a reader of the summary could take the stored flag for a verdict
+  on the whole assessment. The sentence now reads “(dependency confidence: confident)” or “(dependency
+  confidence: preliminary)”, still driven by the same stored flag. Counts, coverage, the import warning
+  and the posture line are unchanged, and repeat exports of fixed inputs stay byte-identical.
 
 - **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
   safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
@@ -515,6 +545,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Once the worker holds the lease, missing or corrupt job records count toward the retry
   limit. Missing or invalid scan inputs fail the job. The worker saves the final status and
   acknowledges the delivery together.
+
+- **Project Overview shows failed new-code gate conditions instead of an error (#2170).** The
+  overview parser rejected the new-code metrics the API reports in `failed_conditions`, so a
+  gate failing on `new_duplication` blanked the page behind "Project Overview data is
+  unavailable." The parser now accepts `new_duplication`, `new_coverage`,
+  `security_hotspots_reviewed` and `new_security_hotspots_reviewed`, names them like the gate
+  editor, and formats their evidence values as percentages. An unmeasured failed condition
+  renders as "no data" on the overview, and in the Project Comparison banner instead of
+  "Actual: 0%".
 
 - **The warm telemetry down-sample keeps privilege and file events.** When `telemetry_events` rows
   protected by `telemetry.MustNotShed` enter the warm tier, they keep their stored sample rate.
@@ -694,6 +733,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   known executable root and any root left without a usable kind (a builder that records no kinds, such as
   govulncheck or an older `synapse-callgraph` binary, or a kind the reader does not recognize) reports it as
   unclassified; neither makes an executable claim. The root set itself is unchanged, so no verdict moves. (#2000)
+
+- **A read-only Terraform validation of the staging stack works on Linux (#2177).** The staging
+  dependency lockfile recorded package hashes for Windows but none for Linux, so on a Linux host
+  `terraform init -backend=false -input=false -lockfile=readonly` succeeded and the subsequent
+  `validate` and `test` rejected the cached AWS and TLS providers. The lockfile now also carries
+  the `linux_amd64` and `linux_arm64` hashes Terraform derived from the pinned AWS 6.61.0 and
+  TLS 4.3.0 packages after verifying them against HashiCorp's signed checksums, and every
+  previously recorded hash, version and constraint is intact.
 
 - **.NET reachability attributes a namespace only to types other assemblies can reference (#2002).**
   The assembly reader counted the namespace of every TypeDef, so an internal helper type, such as an

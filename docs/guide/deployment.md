@@ -506,6 +506,22 @@ root broker has the narrowly bounded namespace/firewall capabilities required by
 Before a rollout:
 
 1. Run `bash packaging/tests/static.sh`, Terraform formatting/validation/static checks, and inspect a saved plan.
+
+   The packaging preflight runs temporary service and package stubs. If your default temporary
+   directory is on a `noexec` mount, create a private test directory on a writable filesystem that
+   permits execution. This example uses your home directory when it meets that requirement:
+
+   ```bash
+   (
+       worker_test_tmp=$(mktemp -d "$HOME/synapse-worker-test.XXXXXXXX") || exit 1
+       trap 'rmdir -- "$worker_test_tmp"' EXIT
+       TMPDIR="$worker_test_tmp" bash packaging/tests/static.sh
+   )
+   ```
+
+   `TMPDIR` applies only to the preflight command. The exit trap removes the test directory, and
+   you can keep the existing mount settings.
+
 2. Build the AMI and record the parent AMI, resulting AMI, kernel, release, worker RPM, helper/tool, seccomp, and
    grant-public-key digests.
 3. Start one disposable instance, use SSM to inspect `systemctl status` and the strict conformance result, and
