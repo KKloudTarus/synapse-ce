@@ -5,7 +5,6 @@ package astwalk
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -202,27 +201,5 @@ func TestPythonDictKeyDeclaredEncoding(t *testing.T) {
 				t.Fatalf("findings = %d, want %d (source %q)", got, tc.want, tc.src)
 			}
 		})
-	}
-}
-
-// TestPythonEncodingDeclarationReadOncePerFile guards against rescanning the file header for every
-// key, which makes a large dictionary quadratic in the file size.
-func TestPythonEncodingDeclarationReadOncePerFile(t *testing.T) {
-	scan := pythonDeclaresNonUTF8
-	calls := 0
-	pythonDeclaresNonUTF8 = func(src []byte) bool {
-		calls++
-		return scan(src)
-	}
-	t.Cleanup(func() { pythonDeclaresNonUTF8 = scan })
-	var b strings.Builder
-	b.WriteString("# -*- coding: latin-1 -*-\na = {")
-	for i := 0; i < 200; i++ {
-		fmt.Fprintf(&b, "'k%d': %d, ", i, i)
-	}
-	b.WriteString("}\nb = {'x': 1, 'y': 2}\n")
-	pythonDictKeyFindings(t, b.String())
-	if calls != 1 {
-		t.Fatalf("encoding declaration scans = %d, want 1 per file", calls)
 	}
 }

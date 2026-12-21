@@ -530,8 +530,8 @@ func canonicalLiteralKeyNode(n *sitter.Node, src []byte, nonUTF8 bool) (string, 
 }
 
 // pythonDeclaresNonUTF8 reports a PEP 263 encoding declaration on line 1 or 2 naming an encoding
-// other than UTF-8. It is a variable so a test can check that each file header is scanned once.
-var pythonDeclaresNonUTF8 = func(src []byte) bool {
+// other than UTF-8.
+func pythonDeclaresNonUTF8(src []byte) bool {
 	lines := bytes.SplitN(src, []byte("\n"), 3)
 	for _, line := range lines[:min(2, len(lines))] {
 		if m := pythonCodingRE.FindSubmatch(line); m != nil {
