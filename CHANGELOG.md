@@ -149,6 +149,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
+  Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
+  findings mapped to controls, which categories they shared, or that partial mapping cannot certify
+  compliance. The PDF now renders the same section from the same builder: the OWASP-2021 category
+  summary with its mapping version and source revision, the FAILED and NOT ASSESSED rules, the
+  no-certification warning, and the per-framework table. An empty history and a single unclassified
+  finding both state that compliance is undetermined. The export dialog now lists what the PDF
+  includes and notes that evidence exhibits appear only in HTML and DOCX.
+
 - **A license-only scan no longer warns that a detection source did not run.** `--mode licenses` and
   license-only server scans never select vulnerability matching, yet a source that exposes provenance (Grype)
   and reported none still produced "detection source did not run (tool/DB missing or errored)". The result
