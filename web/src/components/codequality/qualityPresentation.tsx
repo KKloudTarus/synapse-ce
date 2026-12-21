@@ -1,5 +1,5 @@
-import { CheckCircle as CheckCircle2, XCircle } from '@untitledui/icons'
-import type { Grade, ProjectGateInfo, ProjectGateResult } from '../../lib/types'
+import { AlertTriangle, CheckCircle as CheckCircle2, XCircle } from '@untitledui/icons'
+import type { Grade, ProjectGateInfo, ProjectGateResult, RatingGap } from '../../lib/types'
 import { Pill, cn } from '../ui'
 
 export const metricLabels: Record<string, string> = {
@@ -27,14 +27,42 @@ export function metricLabel(metric: string) {
   return metricLabels[metric] ?? metric.replaceAll('_', ' ')
 }
 
-export function metricValue(metric: string, value: number) {
-  if (metric === 'coverage' || metric === 'duplication_density' || metric.endsWith('_reviewed')) {
-    return `${value.toFixed(1)}%`
+// Gate metrics measured as a share of lines or hotspots. Every one renders with a percent sign.
+const percentMetrics = new Set(['coverage', 'duplication_density', 'new_coverage', 'new_duplication'])
+
+export function isPercentMetric(metric: string) {
+  return percentMetrics.has(metric) || metric.endsWith('_reviewed')
+}
+
+// Decimals (1 to 4) a percentage needs so it is not shown as its threshold, 0% or 100% when it is none of them.
+function percentDigits(value: number, threshold?: number, start = 1) {
+  const anchors = threshold === undefined ? [0, 100] : [0, 100, threshold]
+  let digits = start
+  while (digits < 4 && anchors.some((anchor) => anchor !== value && anchor.toFixed(digits) === value.toFixed(digits))) {
+    digits++
+  }
+  return digits
+}
+
+export function metricValue(metric: string, value: number, threshold?: number) {
+  if (isPercentMetric(metric)) {
+    return `${value.toFixed(percentDigits(value, threshold))}%`
   }
   if (metric.endsWith('_rating')) {
     return gradeFromNumber(value)
   }
   return Number.isInteger(value) ? value.toLocaleString() : value.toFixed(2)
+}
+
+// conditionValues formats a gate condition's actual value and threshold. Percentages share one
+// precision, at least the threshold's own, so the pair reads the way the gate decided.
+export function conditionValues(metric: string, actual: number | undefined, threshold: number) {
+  if (!isPercentMetric(metric)) {
+    return { actual: actual === undefined ? 'no data' : metricValue(metric, actual), threshold: metricValue(metric, threshold) }
+  }
+  const thresholdDigits = Math.min(4, Math.max(1, (String(threshold).split('.')[1] ?? '').length))
+  const digits = actual === undefined ? thresholdDigits : percentDigits(actual, threshold, thresholdDigits)
+  return { actual: actual === undefined ? 'no data' : `${actual.toFixed(digits)}%`, threshold: `${threshold.toFixed(digits)}%` }
 }
 
 export function gradeFromNumber(value: number): Grade {
@@ -93,7 +121,15 @@ export function GradeBadge({
   )
 }
 
-export function GateStatus({ passed }: { passed: boolean }) {
+export function GateStatus({ passed, incomplete = false }: { passed: boolean; incomplete?: boolean }) {
+  if (!passed && incomplete) {
+    return (
+      <Pill className="font-bold text-xs px-2.5 py-0.5 bg-warning-primary text-warning-primary border border-warning-primary">
+        <AlertTriangle className="size-3.5 text-fg-warning-primary" aria-hidden="true" />
+        <span>Gate incomplete</span>
+      </Pill>
+    )
+  }
   return (
     <Pill
       className={cn(
@@ -129,14 +165,22 @@ export function GateEvidence({
         <div>
           <span className="text-sm font-bold text-primary">{info.name || 'Quality gate'}</span>
         </div>
-        <GateStatus passed={gate.passed} />
+        <GateStatus passed={gate.passed} incomplete={gate.incomplete === true} />
       </div>
+      {!gate.passed && gate.incomplete && (
+        <p className="text-xs text-tertiary">
+          The gate cannot pass on this analysis: it was truncated, or a check that a graded condition relies on did not run.
+        </p>
+      )}
 
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.map((result, index) => {
           const isPassed = result.passed
-          const actualFormatted = result.unmeasured ? 'no data' : metricValue(result.condition.metric, result.actual)
-          const thresholdFormatted = metricValue(result.condition.metric, result.condition.threshold)
+          const { actual: actualFormatted, threshold: thresholdFormatted } = conditionValues(
+            result.condition.metric,
+            result.unmeasured ? undefined : result.actual,
+            result.condition.threshold,
+          )
 
           return (
             <div
@@ -173,4 +217,31 @@ export function GateEvidence({
       </div>
     </div>
   )
+}
+
+const ratingCheckLabels: Record<string, string> = {
+  structural: 'structural check',
+  bugs: 'bug check',
+  duplication: 'duplication walk',
+}
+
+const ratingCheckStatusLabels: Record<string, string> = {
+  unavailable: 'unavailable',
+  failed: 'failed',
+  not_requested: 'not requested',
+}
+
+/** describeRatingGap says which required checks a grade lacks, for a tooltip next to the grade. */
+export function describeRatingGap(gap: RatingGap): string {
+  const parts = gap.missing.map((m) => {
+    const label = ratingCheckLabels[m.check] ?? m.check.replaceAll('_', ' ')
+    const status = ratingCheckStatusLabels[m.status] ?? m.status.replaceAll('_', ' ')
+    return m.reason ? `${label} ${status} (${m.reason.replaceAll('_', ' ')})` : `${label} ${status}`
+  })
+  return `This grade counts only the checks that ran. Missing: ${parts.join('; ')}.`
+}
+
+/** ratingGapFailed reports whether a gap holds a check that was meant to run and could not. */
+export function ratingGapFailed(gap: RatingGap): boolean {
+  return gap.missing.some((m) => m.status === 'unavailable' || m.status === 'failed')
 }
