@@ -154,7 +154,7 @@ func buildFindings(engagementID shared.ID, res *ScanResult, now time.Time, minSe
 			EPSSPercentile:    v.EPSSPercentile, // D1.3: the EPSS rank, a triage aid beside RiskScore
 			RiskScore:         v.RiskScore(),
 			FixedVersion:      v.FixedVersion,
-			DirectBumps:       v.Introducers, // the minimal-upgrade set (D3.8), computed via remediation.Solve in attachDependencyPaths
+			DirectBumps:       v.Introducers, // the minimal-upgrade set (D3.8), computed by PackageGraph.Reach in attachDependencyPaths
 			Sources:           v.Sources,
 			Confidence:        v.Confidence,
 			AdvisoryID:        v.ID,
