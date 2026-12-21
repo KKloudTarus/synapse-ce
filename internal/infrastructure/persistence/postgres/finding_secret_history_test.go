@@ -130,7 +130,25 @@ func TestFindingSecretHistoryReadbackAndSARIF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectPair("ListPublishableForReport", report)
+	if len(report) != 2 {
+		t.Fatalf("ListPublishableForReport: findings = %d, want 2", len(report))
+	}
+	expected := map[shared.ID]finding.Finding{a.ID: a, b.ID: b}
+	seenReportIDs := map[shared.ID]bool{}
+	for _, f := range report {
+		original, ok := expected[f.ID]
+		if !ok || seenReportIDs[f.ID] {
+			t.Errorf("ListPublishableForReport: unexpected or duplicate finding ID %q", f.ID)
+			continue
+		}
+		seenReportIDs[f.ID] = true
+		if f.SourceLocation == nil || *f.SourceLocation != location {
+			t.Errorf("ListPublishableForReport: finding %s source location = %+v, want %+v", f.ID, f.SourceLocation, location)
+		}
+		if f.Description != original.Description {
+			t.Errorf("ListPublishableForReport: finding %s description = %q, want its own description %q", f.ID, f.Description, original.Description)
+		}
+	}
 
 	for _, original := range []finding.Finding{a, b} {
 		got, err := repository.GetByEngagementAndDedupKey(ctx, eid, original.DedupKey)
