@@ -139,6 +139,35 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `claims`, without response content, and the console's API client maps it onto each proof. Findings
   confirmed before this change are not reclassified.
 
+- **Red Hat EUS, AUS, TUS and E4S advisories bind to their release (#1989).** The CSAF importer
+  accepted only `enterprise_linux` platform CPEs, so a RHEL 9.4 EUS document
+  (`cpe:/o:redhat:rhel_eus:9.4::baseos`) produced no package binding at all. Release-stream platforms
+  now key to their exact minor release (`Red Hat:9.4`) and never to the major-wide `Red Hat:9` key, so
+  a neighbouring stream or the main 9.x line does not inherit an EUS fix. `sync-advisories --csaf`
+  prints a warning for every Red Hat package binding it read but could not associate (a stream without
+  one minor release, an unsupported platform family, a modular package, a release that contradicts its
+  platform), counted once per binding however often documents repeat it. When the warning hits its
+  bound it keeps the platforms and bindings that sort first, so the reported rows and total are the same
+  in any document order. An advisory identical to the latest delivery of its id is ingested once, so
+  identical copies across documents add no count. Revisions of one id that differ (a changed title, for
+  example) are each delivered in lexical path order, and the last revision the writer accepts is the
+  current one; a later revision the writer skips as conflicting leaves the earlier one current. The
+  import prints the delivery count, the distinct advisory ids, and the records persisted and skipped
+  separately, and counts the ids whose last delivered revision was skipped.
+
+- **A self-contradictory DAST proof is no longer shown as verified (#2022).** The passive proof
+  verifier accepted records whose own fields contradicted the claim: a body digest that was not hex,
+  a `body:` predicate on a HEAD, 1xx, 204, 205 or 304 response or on the empty-body digest, and a
+  header claim on a version 2 proof that records no captured headers. These now fail verification
+  with a reason naming the contradiction. A judgment confirmed before this check is held to it on
+  read: `GET /judgments` re-verifies the sealed proof behind each confirmed passive DAST judgment and
+  returns `presented_state: unsupported` with a closed `presentation_reason` when the proof is
+  missing, unreadable or inconsistent, and the console shows that state. The stored judgment and the
+  sealed proof are never rewritten. Version 1 proofs predate the capture field, so their capture
+  state stays unknown and they verify as before. A scan no longer emits a body claim that its recorded
+  response cannot carry, such as an excerpt a client kept for a 205 or a 101 upgrade, so it never
+  produces a proof the verifier rejects.
+
 - **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
   the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
   disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the

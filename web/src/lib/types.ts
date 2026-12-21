@@ -940,6 +940,9 @@ export interface ComplianceControl {
 // --- E30: AI judgments (read-side "explain & advise"; the agent proposes, a human ratifies) ---
 
 export type JudgmentState = 'proposed' | 'confirmed' | 'refuted'
+// The state a reader is shown. 'unsupported' marks a stored confirmation whose sealed proof no longer
+// supports it; the stored state stays 'confirmed'.
+export type JudgmentPresentedState = JudgmentState | 'unsupported'
 
 // RiskNarrativeClaim (ungated): explains a finding's computed priority via closed driver
 // tokens (never free prose, R8) – e.g. ["kev", "epss>0.5", "reachable"].
@@ -979,6 +982,10 @@ export interface Judgment {
   subjectKind: string
   subjectId: string
   state: JudgmentState
+  // presentedState is what the UI shows. It falls back to state when the server sends none.
+  presentedState?: JudgmentPresentedState
+  // presentationReason is the closed reason for an 'unsupported' presentation, e.g. proof_inconsistent.
+  presentationReason?: string
   evidenceScore: number // 0..100
   proposedBy: string
   version: number
