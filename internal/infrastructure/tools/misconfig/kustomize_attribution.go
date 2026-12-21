@@ -715,6 +715,7 @@ var itemKeyRules = map[string]string{
 	"kubernetes-image-no-tag":             "image",
 	"kubernetes-image-pull-policy-cached": "image",
 	"kubernetes-secret-in-env":            "env",
+	"kubernetes-secret-env-var":           "env",
 }
 
 // pathAtLine returns the path to the key (or sequence item) that starts on line inside a document, and the

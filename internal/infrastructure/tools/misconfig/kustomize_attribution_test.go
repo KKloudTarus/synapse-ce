@@ -246,6 +246,20 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
 		},
 		{
+			// The render sorts env before image, so the container entry line is the env line.
+			name: "an env a patch adds resolves to the patch when env opens the rendered entry",
+			files: map[string]string{
+				"pod.yaml": base,
+				"env.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      env:\n" +
+					"        - name: TOKEN\n          valueFrom:\n            secretKeyRef:\n              name: api\n              key: token\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: env.yaml\n",
+			},
+			rendered: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - env:\n    - name: TOKEN\n      valueFrom:\n" +
+				"        secretKeyRef:\n          key: token\n          name: api\n    image: c:1.0\n    name: c\n  hostPID: false\n",
+			rule: "kubernetes-secret-env-var", resource: "Pod/p container=c",
+			file: "env.yaml", line: 8, location: ports.MisconfigLocationField,
+		},
+		{
 			name: "an unpatched base field resolves to its line",
 			files: map[string]string{
 				"pod.yaml":           strings.Replace(base, "hostPID: false", "hostPID: true", 1),
