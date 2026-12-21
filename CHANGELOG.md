@@ -292,6 +292,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   program is left to the new rule instead of being reported as CWE-78, and a joined command that starts a
   shell, interpreter or runner is still reported. Any option without an attached value is read as taking
   the next word, so `git clone -q <quoted>` is not reported.
+- **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
+  to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
+  SBOM with `--push-sbom` between the digest check and the resubmission replaces the active import, so
+  the resubmitted job is admitted against a different document and no interface shows it afterwards.
+  The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
+  reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
