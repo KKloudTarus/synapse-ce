@@ -2,6 +2,7 @@ package jsprogram
 
 import (
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
 )
@@ -226,3 +227,46 @@ func BenchmarkResolverIndexSites(b *testing.B) {
 		})
 	}
 }
+
+// allocatedBytes reports the bytes fn allocates, read from the runtime's cumulative counter. The counter
+// does not move with garbage collection, so the figure depends only on the work fn does.
+func allocatedBytes(fn func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The counting pass and the single sort are part of each site's cost. Doubling the facts must at most
+// double what each site allocates (with slack for map bucket growth), so neither extra pass hides a
+// superlinear term the existing work counters do not see.
+func TestResolverIndexSitesScaleWithFacts(t *testing.T) {
+	for _, fixture := range []struct {
+		name         string
+		small, large Document
+	}{
+		{"callbacks", mustDoc(callbackScaleDocument(512)), mustDoc(callbackScaleDocument(1024))},
+		{"returned", mustDoc(returnedCallableScaleDocument(512)), mustDoc(returnedCallableScaleDocument(1024))},
+	} {
+		for _, site := range []struct {
+			name string
+			run  func(Document)
+		}{
+			{"children", func(d Document) { _ = indexChildren(d.Symbols) }},
+			{"calls", func(d Document) { _ = groupCallsByScope(d.Calls) }},
+		} {
+			small := allocatedBytes(func() { site.run(fixture.small) })
+			large := allocatedBytes(func() { site.run(fixture.large) })
+			if small == 0 {
+				t.Fatalf("%s %s: no allocation measured", fixture.name, site.name)
+			}
+			if ratio := float64(large) / float64(small); ratio < 1.5 || ratio > 2.6 {
+				t.Errorf("%s %s: bytes grew %.2fx (%d -> %d) when facts doubled; want about 2x", fixture.name, site.name, ratio, small, large)
+			}
+		}
+	}
+}
+
+func mustDoc[T any](fixture *docBuilder, _ T) Document { return fixture.doc }
