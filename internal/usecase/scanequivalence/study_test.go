@@ -31,10 +31,29 @@ func pairs(t *testing.T, n int, baseWall, ratio float64, candidate func(map[stri
 	return out
 }
 
+// panelPairs is pairs on a separate panel input: both sides scan another target, so the panel's results
+// differ from the original input's.
+func panelPairs(t *testing.T, n int, baseWall, ratio float64, candidate func(map[string]any)) []Pair {
+	t.Helper()
+	const target = "/work/metadata-panel"
+	out := pairs(t, n, baseWall, ratio, func(d map[string]any) {
+		d["target"] = target
+		if candidate != nil {
+			candidate(d)
+		}
+	})
+	base := loadFixture(t)
+	base["target"] = target
+	for i := range out {
+		out[i].Baseline.Output = encode(t, base)
+	}
+	return out
+}
+
 func TestAssessClaimsAnEquivalentFasterRunOnBothInputs(t *testing.T) {
 	a, err := Assess(Study{Policy: DefaultPolicy(), Criterion: criterion(), Inputs: []Input{
 		{ID: "original-metadata", Role: RoleOriginal, Pairs: pairs(t, 3, 5.0, 0.5, nil)},
-		{ID: "metadata-panel", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.6, func(d map[string]any) {
+		{ID: "metadata-panel", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.6, func(d map[string]any) {
 			f := list(d, "findings")
 			f[0], f[1] = f[1], f[0]
 		})},
@@ -86,28 +105,59 @@ func TestAssessWithholdsTheClaim(t *testing.T) {
 		{"one pair dropped a record", func(t *testing.T) []Input {
 			p := pairs(t, 3, 5.0, 0.5, nil)
 			p[1].Candidate.Output = encode(t, func() map[string]any { d := loadFixture(t); dropOne(d); return d }())
-			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
 		}, "produced different output", 1},
 		{"reduced workload is faster", func(t *testing.T) []Input {
-			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.1, 0.14, reduced)}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.14, reduced)}}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.1, 0.14, reduced)}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.14, reduced)}}
 		}, "produced different output", 6},
 		{"no panel", func(t *testing.T) []Input {
 			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.0, 0.5, nil)}}
 		}, "no separate panel", 0},
 		{"no original input", func(t *testing.T) []Input {
-			return []Input{{ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 5.0, 0.5, nil)}}
+			return []Input{{ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 5.0, 0.5, nil)}}
 		}, "no original metadata input", 0},
 		{"not fast enough", func(t *testing.T) []Input {
-			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.0, 0.95, nil)}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.0, 0.95, nil)}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
 		}, "median wall ratio 0.9500 is above 0.9000", 0},
 		{"too few pairs", func(t *testing.T) []Input {
-			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 2, 5.0, 0.5, nil)}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 2, 5.0, 0.5, nil)}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
 		}, "2 eligible pair(s), 3 required", 0},
 		{"a run did not complete", func(t *testing.T) []Input {
 			p := pairs(t, 3, 5.0, 0.5, nil)
 			p[2].Candidate.Completed = false
-			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
 		}, "2 eligible pair(s), 3 required", 0},
+		{"a run reported no positive wall time", func(t *testing.T) []Input {
+			p := pairs(t, 3, 5.0, 0.5, nil)
+			p[0].Candidate.WallSeconds = 0
+			p[1].Candidate.WallSeconds = -1
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
+		}, "1 eligible pair(s), 3 required", 0},
+		{"the panel is a copy of the original input", func(t *testing.T) []Input {
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: pairs(t, 3, 5.0, 0.5, nil)}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}
+		}, "panel p produced the same normalized result as original input o", 0},
+		{"results report no engine outcomes", func(t *testing.T) []Input {
+			o, p := pairs(t, 3, 5.0, 0.5, nil), panelPairs(t, 3, 2.0, 0.5, nil)
+			for i := range o {
+				o[i].Baseline.Output, o[i].Candidate.Output = []byte(`{}`), []byte(`{}`)
+				p[i].Baseline.Output, p[i].Candidate.Output = []byte(`{"target":"panel"}`), []byte(`{"target":"panel"}`)
+			}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: o}, {ID: "p", Role: RolePanel, Pairs: p}}
+		}, "input o: 0 eligible pair(s), 3 required", 0},
+		{"results report only unnamed engine outcomes", func(t *testing.T) []Input {
+			o, p := pairs(t, 3, 5.0, 0.5, nil), panelPairs(t, 3, 2.0, 0.5, nil)
+			for i := range o {
+				o[i].Baseline.Output, o[i].Candidate.Output = []byte(`{"engine_outcomes":[{}]}`), []byte(`{"engine_outcomes":[{}]}`)
+				p[i].Baseline.Output, p[i].Candidate.Output = []byte(`{"target":"panel","engine_outcomes":[{"engine":" "}]}`), []byte(`{"target":"panel","engine_outcomes":[{"engine":" "}]}`)
+			}
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: o}, {ID: "p", Role: RolePanel, Pairs: p}}
+		}, "input o: 0 eligible pair(s), 3 required", 0},
+		{"a run reported a NaN or infinite wall time", func(t *testing.T) []Input {
+			p := pairs(t, 3, 5.0, 0.5, nil)
+			p[0].Candidate.WallSeconds = math.NaN()
+			p[1].Candidate.WallSeconds = math.Inf(1)
+			return []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}
+		}, "input o: 1 eligible pair(s), 3 required", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +197,7 @@ func TestAssessWithholdsTheClaim(t *testing.T) {
 func TestAssessKeepsIncompletePairsVisible(t *testing.T) {
 	p := pairs(t, 4, 5.0, 0.5, nil)
 	p[0].Baseline.Completed = false
-	a, err := Assess(Study{Policy: DefaultPolicy(), Criterion: criterion(), Inputs: []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: pairs(t, 3, 2.0, 0.5, nil)}}})
+	a, err := Assess(Study{Policy: DefaultPolicy(), Criterion: criterion(), Inputs: []Input{{ID: "o", Role: RoleOriginal, Pairs: p}, {ID: "p", Role: RolePanel, Pairs: panelPairs(t, 3, 2.0, 0.5, nil)}}})
 	if err != nil {
 		t.Fatal(err)
 	}

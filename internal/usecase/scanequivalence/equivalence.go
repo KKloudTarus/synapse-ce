@@ -69,14 +69,15 @@ type Policy struct {
 // update times every finding and the SBOM carry), the evidence link of the run that produced the result,
 // and the per-run identity of each finding: the CLI creates a new engagement for every run, so a finding's
 // ID and EngagementID change while its DedupKey, location and content stay the same. Input identities such as tool versions, the advisory snapshot and
-// the manifest stay compared, because a pair run against different inputs is not a paired comparison.
+// the manifest stay compared, because a pair run against different inputs is not a paired comparison. A data-flow
+// trace's steps and a vulnerability's dependency Path are ordered: the same elements in another order are another trace.
 func DefaultPolicy() Policy {
 	return Policy{
 		Version:              PolicyVersion,
 		VolatileKeys:         []string{"CreatedAt", "EvaluatedAt", "UpdatedAt", "duration_ms", "finished_at", "sealed_at", "started_at"},
 		VolatileTopLevelKeys: []string{"scan_id"},
 		VolatilePaths:        []string{"findings.EngagementID", "findings.ID"},
-		OrderedKeys:          []string{"steps"},
+		OrderedKeys:          []string{"Path", "steps"},
 	}
 }
 
