@@ -4,6 +4,7 @@ import { Button, Card, EmptyState, ErrorState, Field, InfoNote, Input, Pill, Sel
 import { useToast } from '../../components/synapse/Toast'
 import { useFetch } from '../../hooks'
 import { ApiError, api } from '../../lib/api'
+import { catalogOperationHint, catalogOperationOffered, historyVisible, useCapabilityCatalog } from '../../lib/capabilities'
 import type { DastProposal, DastScanInput, DastScanResult, RuntimeVerifyInput, RuntimeVerifyOutcome } from '../../lib/api'
 import { latestStoredDastOutcome, type StoredDastView } from '../../lib/dastStoredOutcome'
 import type { EvidenceLedger, Judgment } from '../../lib/types'
@@ -108,7 +109,7 @@ function StoredScanOutcome({ view, loading, error }: { view: StoredDastView | nu
 }
 
 /** Propose, approve, and run a live runtime-verification probe against a specific judgment's claim. */
-function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagementId: string; canOperate: boolean; canReview: boolean }) {
+function RuntimeVerifyCard({ engagementId, canOperate, canReview, offered, unavailableHint }: { engagementId: string; canOperate: boolean; canReview: boolean; offered: boolean; unavailableHint: string }) {
   const { data: judgments } = useFetch<Judgment[]>(() => api.judgments(engagementId), { deps: [engagementId] })
   const probeable = (judgments ?? []).filter((j) => PROBEABLE.has(j.capability))
   const { notify } = useToast()
@@ -231,10 +232,11 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagement
             </Field>
           </div>
           <div className="flex items-center gap-3">
-            <Button variant="primary" loading={busy} disabled={busy || !!pendingRun || !canOperate || !selected || !input.url.trim()} onClick={propose}>
+            <Button variant="primary" loading={busy} disabled={busy || !offered || !!pendingRun || !canOperate || !selected || !input.url.trim()} onClick={propose}>
               <Target04 className="size-4" /> Propose probe
             </Button>
-            {!canOperate && <span className="text-xs text-tertiary">Proposing a probe needs the operator role.</span>}
+            {!offered && <span className="text-xs text-tertiary">{unavailableHint}</span>}
+            {offered && !canOperate && <span className="text-xs text-tertiary">Proposing a probe needs the operator role.</span>}
           </div>
 
           {proposal && (
@@ -244,7 +246,7 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagement
                 <span className="font-mono text-[11px] text-quaternary">approval {proposal.actionId}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {proposal.decisionState === 'pending' && canReview && (
+                {proposal.decisionState === 'pending' && canReview && offered && (
                   <>
                     <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="decision reason" className="w-48" aria-label="Probe decision reason" />
                     <Button variant="primary" loading={busy} disabled={busy} onClick={() => decide(true)}>Approve</Button>
@@ -252,7 +254,7 @@ function RuntimeVerifyCard({ engagementId, canOperate, canReview }: { engagement
                   </>
                 )}
                 {proposal.decisionState === 'pending' && !canReview && <span className="text-xs text-tertiary">Awaiting a reviewer's decision.</span>}
-                {(proposal.decisionState === 'approved' || proposal.decisionState === 'consumed') && canOperate && (
+                {(proposal.decisionState === 'approved' || proposal.decisionState === 'consumed') && canOperate && offered && (
                   <Button variant="primary" loading={busy} disabled={busy || !!outcome?.durable} onClick={run}><Play className="size-4" /> Run probe</Button>
                 )}
               </div>
@@ -297,6 +299,14 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
   const canOperate = me?.role === 'admin' || me?.role === 'consultant' || me?.role === 'member'
   const canReview = me?.role === 'admin' || me?.role === 'reviewer'
   const { notify } = useToast()
+  // Recorded outcomes stay readable when new work is unavailable; only the actions follow the
+  // routes this server registered (GET /api/v1/capabilities, `dast` operations). The actions stay
+  // disabled until that read settles, so none is enabled and then withdrawn when it answers.
+  const catalog = useCapabilityCatalog()
+  const scanOffered = catalogOperationOffered(catalog, 'dast', 'execution')
+  const scanHint = catalogOperationHint(catalog, 'dast', 'execution', 'Starting a DAST scan')
+  const verifyOffered = catalogOperationOffered(catalog, 'dast', 'verification')
+  const verifyHint = catalogOperationHint(catalog, 'dast', 'verification', 'Runtime verification')
   const stored = useFetch(async () => latestStoredDastOutcome(await readLedger(engagementId)), { deps: [engagementId] })
 
   const [input, setInput] = useState<DastScanInput>({ target: '', maxPages: 50, maxRequests: 200, ratePerSec: 2, wallClock: '30s' })
@@ -365,7 +375,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
 
   return (
     <div className="space-y-4">
-      <StoredScanOutcome view={stored.data} loading={stored.loading} error={stored.error} />
+      {historyVisible(catalog.index, 'dast') && <StoredScanOutcome view={stored.data} loading={stored.loading} error={stored.error} />}
       <Card
         title="Authenticated DAST scan"
         titleClassName="flex items-center gap-2"
@@ -395,10 +405,11 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
           </Field>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <Button variant="primary" className="px-3 py-2" loading={busy} disabled={busy || !canOperate || !input.target.trim()} onClick={propose}>
+          <Button variant="primary" className="px-3 py-2" loading={busy} disabled={busy || !scanOffered || !canOperate || !input.target.trim()} onClick={propose}>
             <Target04 className="size-4" /> Propose scan
           </Button>
-          {!canOperate && <span className="text-xs text-tertiary">Proposing a scan needs the operator role.</span>}
+          {!scanOffered && <span className="text-xs text-tertiary">{scanHint}</span>}
+          {scanOffered && !canOperate && <span className="text-xs text-tertiary">Proposing a scan needs the operator role.</span>}
         </div>
         {err && <div className="mt-3"><ErrorState message={err} /></div>}
       </Card>
@@ -420,7 +431,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
           {proposal.decisionReason && <p className="mt-1 text-xs text-quaternary">decision: {proposal.decisionReason}{proposal.decidedBy ? ` · ${proposal.decidedBy}` : ''}</p>}
 
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-secondary pt-3">
-            {proposal.decisionState === 'pending' && canReview && (
+            {proposal.decisionState === 'pending' && canReview && scanOffered && (
               <>
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="decision reason" className="w-56" aria-label="Decision reason" />
                 <Button variant="primary" loading={busy} disabled={busy} onClick={() => decide(true)}>Approve</Button>
@@ -428,7 +439,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
               </>
             )}
             {proposal.decisionState === 'pending' && !canReview && <span className="text-xs text-tertiary">Awaiting a reviewer's decision (separation of duties).</span>}
-            {(proposal.decisionState === 'approved' || proposal.decisionState === 'consumed') && canOperate && (
+            {(proposal.decisionState === 'approved' || proposal.decisionState === 'consumed') && canOperate && scanOffered && (
               <Button variant="primary" loading={busy} disabled={busy} onClick={run}><Play className="size-4" /> Run scan</Button>
             )}
           </div>
@@ -460,7 +471,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
         </Card>
       )}
 
-      <RuntimeVerifyCard key={engagementId} engagementId={engagementId} canOperate={canOperate} canReview={canReview} />
+      <RuntimeVerifyCard key={engagementId} engagementId={engagementId} canOperate={canOperate} canReview={canReview} offered={verifyOffered} unavailableHint={verifyHint} />
     </div>
   )
 }

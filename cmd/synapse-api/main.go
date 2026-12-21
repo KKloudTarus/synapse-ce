@@ -2010,6 +2010,14 @@ func main() {
 		log.Error("fleet audit reconciliation runner init failed", "err", err)
 		os.Exit(1)
 	}
+	// DAST route registration below and the catalog's DAST operations read the same conditions,
+	// so the console never offers a DAST action whose route this process did not register.
+	dastWiring := capabilitiesuc.DASTWiring{
+		Judgments:       cfg.JudgmentsEnabled,
+		EgressEnforced:  egressLive,
+		DispatchOnly:    toolExecution == config.ToolExecutionDispatchOnly,
+		DurableVerifier: reconQueue != nil && dastGrantAuthorityConfigured,
+	}
 	router.SetCoverageWindowReader(coverageWindowStore)
 	router.SetPrivacyPolicyService(privacyPolicySvc)
 	if cfg.OIDCEnabled {
@@ -2642,8 +2650,7 @@ func main() {
 			os.Exit(1)
 		} else {
 			router.SetRuntimeVerifier(runtimeVerifierSvc)
-			durableVerifier := toolExecution == config.ToolExecutionDispatchOnly && reconQueue != nil && dastGrantAuthorityConfigured
-			if egressLive || durableVerifier {
+			if dastWiring.VerificationRoutes() {
 				// DAST actively probes a URL. Unlike typed runtime-verifier result ingestion,
 				// the workflow must never run on the plain ExecRunner because ExecRunner ignores
 				// ToolSpec.EgressPolicy. Dispatch-only exposes these routes only with the
@@ -2687,7 +2694,7 @@ func main() {
 					router.SetDASTRunner(dastRunSvc)
 					log.Info("DAST verification runs execute on the worker (durable)", "route", "POST .../runtime-verification/proposals/{aid}/run")
 				}
-				if egressLive {
+				if dastWiring.ScanRoutes() {
 					engine, eerr := dastengine.New(reconRunner, cfg.DASTHelperBin, cfg.DASTMaxWallClock, cfg.ReconMaxOutput)
 					if eerr != nil {
 						log.Error("authenticated DAST engine init failed", "err", eerr)
@@ -4195,6 +4202,7 @@ func main() {
 		// complete. Routes are materialized only below, so nothing reads the catalog earlier.
 		Observations: capabilityObservations,
 		Clock:        clock,
+		DAST:         &dastWiring,
 	})
 	if err != nil {
 		log.Error("capability catalog init failed", "err", err)

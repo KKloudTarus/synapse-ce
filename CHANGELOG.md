@@ -9,6 +9,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
+  complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
+  `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
+  interpolation, CryptoKit `Insecure` and CommonCrypto MD5/SHA-1 digests, DES/3DES/RC2/RC4/Blowfish/CAST
+  ciphers and ECB mode, `URLCredential(trust:)` in authentication challenges, `http://` URLs, credentials
+  written to `UserDefaults` or `@AppStorage`, file-URL access in `WKWebView`, JavaScript evaluated from an
+  interpolated string, credentials interpolated into `print`/`NSLog`/`os_log`, `kSecAttrAccessibleAlways`
+  Keychain items, and `sh -c` commands built with interpolation. Swift lines are read through a small
+  lexer: a comment never matches, and a string literal that only names a CommonCrypto, CryptoKit or
+  Keychain token is not reported as a call. Hard-coded secrets in Swift stay with the existing
+  credential rule and secret scanner, so the same line is not reported twice.
+
 - **The console names the Helm charts and Kustomize overlays a scan did not render.** A scan that left a
   chart or overlay unrendered reported partial `iac` coverage with a count and a reason, but not which input
   it was. The stored result now lists up to 200 inputs in `iac_unprocessed_inputs`. Each entry gives the
@@ -119,6 +131,126 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   such as `[0, 0.0.0-20210101000000-abcdef123456)`, sorted its fix first and re-opened at `0.0.0`,
   so every tagged release was reported as vulnerable. The open start is now an unbounded lower
   bound. An explicit zero release such as `0.0.0` stays an ordinary version.
+
+- **DAST records keep what they can support about HSTS and cookie policy (#2020).** The helper stored
+  the `Strict-Transport-Security` header as its name alone and a cookie as bare attribute names, so a
+  disabled (`max-age=0`), malformed or conflicting HSTS policy and a `SameSite=None` cookie read the
+  same as a working one. The helper now stores a state token for each header line and a
+  `samesite=<class>`, never the value. A completed scan returns `policy_status` and seals it as
+  `dast_policy_status` evidence: per endpoint, `supported`, `weak`, `absent`, `malformed`,
+  `conflicting`, `not_applicable` (HSTS over plain HTTP), `not_captured` or `unassessable` (older
+  records). The passive checks fire exactly as before.
+
+- **Open-network Terraform findings name the rule, protocol, ports and service (#2004).** The
+  `terraform-open-cidr`, `terraform-open-egress` and `terraform-azure-nsg-open` findings said only that
+  "the port" was exposed. Each now names the rule's own resource (and sub-block line) and states the
+  address family, protocol and ports read from that rule block alone. A service label such as SSH or
+  RDP appears only when the block declares a literal TCP or UDP protocol and a single well-known port;
+  all-protocol rules, port ranges, ICMP, missing fields and unresolved references stay unclassified,
+  with the reason. A rule never takes a service label from a sibling rule. Finding identity is
+  unchanged.
+
+- **Kubernetes scans evaluate ephemeral containers (#2005).** A Pod's `spec.ephemeralContainers` was
+  never read, so an ephemeral container's `allowPrivilegeEscalation: true` (or `privileged`, root user,
+  added capability) produced no finding. Ephemeral containers now go through the same container rules,
+  labelled `ephemeralContainer=<name>` and placed on that container's own lines. Resource, probe and
+  port rules are not evaluated for them because the API rejects those fields. The legacy
+  `EphemeralContainers` update object is read too; it has no pod spec, so a setting the pod could
+  supply (runAsNonRoot, runAsUser, runAsGroup, seccomp) is left unevaluated there. App, init
+  and Job findings are unchanged.
+
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
+- **The capability catalog reports DAST history, verification and execution separately.** `dast`
+  was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
+  the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
+  registered. `GET /api/v1/capabilities` now carries `operations` for `dast`, each `available`,
+  `unavailable` or `unknown` with a closed-set reason, resolved from the same conditions that
+  register the routes. The DAST tab disables an action that is not `available` and names the
+  reason, and treats an unreported state as not offered. A catalog that does not list `dast`,
+  duplicate rows that disagree in either order, and an `available` row that also carries a reason,
+  offer nothing and say why. Recorded outcomes stay readable when
+  new work is unavailable. The field never grants a permission.
+
+- **`gate --new-code-only` reaches a verdict on a repository whose backlog fills the SAST finding budget
+  (#2101).** The static analysis ran over the whole tree and applied its finding cap before the new-code
+  filter, so a backlog file with 60 weak-hash calls capped the analysis and a clean change got "no verdict"
+  (exit `3`) on every run. With `--new-code-only` the analysis now keeps and counts only findings on the
+  changed lines; a weakness the change adds still fails the gate, and a whole-codebase gate still reports the
+  cap. The finding budget is configurable with `SYNAPSE_SAST_MAX_FINDINGS` (default 500) and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` (default 50), bounded at 2000. The API and worker refuse to start with
+  a value outside the range, and `synapse-cli gate`, `rating` and `scan` exit `2` before reading the target
+  (`scan` also before connecting to the database). `gate` and `rating` now also exit `2` when any boolean,
+  duration or integer `SYNAPSE_*` setting does not parse, so a malformed budget no longer runs on the default. A
+  scoped run cannot count a whole-codebase metric, so under `--new-code-only` a `total_critical` condition
+  whose verdict findings outside the change could still change is open: a passed `total_critical <= 0`, for
+  example. The gate then exits `3` unless another condition has already failed, which exits `1`. A failed
+  `total_critical <= 0` still exits `1`, and `total_critical >= 0` passes at any count. The text output and
+  the Markdown summary mark every open condition `UNRESOLVED`, whether it currently passes or fails, and the
+  failure message counts only settled failures.
+
+- **The `full` image ships the AST, Helm and Kustomize helpers (#1921).** `synapse-cli scan` inside the
+  image built by `deploy/docker-compose.full.yml` found no `synapse-ast`, `helm` or `kustomize`, so it
+  reported AST complexity, Helm charts and Kustomize overlays as unprocessed unless the operator mounted
+  the binaries from the host. The `full` target now carries `synapse-ast` built against bookworm's glibc
+  (the trixie build the production image uses does not start on bookworm), Helm v4.3.3 and Kustomize
+  v5.8.3, each archive checked against its published SHA-256 for amd64 and arm64, and sets
+  `SYNAPSE_AST_BIN`. The download architecture is read from the build stage's own platform, so a
+  builder without `TARGETARCH` cannot install amd64 binaries on an arm64 image, and a `TARGETARCH`
+  that disagrees with the stage fails the build. The API in the sandbox-off Compose stack still leaves chart and overlay rendering
+  off and says so per input. The production target is unchanged.
+
+- **JVM reachability keeps overloads apart and says what its root and match are worth (#2001).** The
+  bytecode analyzer matched an affected method by owner and name only, so a subject naming
+  `decode(Ljava/lang/String;)V` was reported reachable when only another `decode` overload was called,
+  and the witness path printed every overload the same way. A subject that carries a JVM descriptor now
+  matches only the method with that descriptor on the owner the subject names, and every frame of the
+  path shows its descriptor. Two packages that share a simple class name, such as `com.lib.Codec` and
+  `other.lib.Codec`, are no longer labelled exact for each other. A subject without a descriptor, with a
+  source-style parameter list such as `(String)`, with a descriptor the artifact does not declare, or
+  whose owner package matches no candidate still matches by name, and the path labels that identity as
+  approximate. The first frame names its root category: a `public static main(String[])` is an
+  application entry, a static `main(String[])` with another access level is named as not a Java 8
+  launcher entry, and any other application method is an assumed entry that supports the path only if
+  something outside calls it. The chosen witness no longer depends on class or archive order.
+
+- **A function named `fetch` is no longer reported as a server-side request (#2103).**
+  `ssrf-fetch-user-url` matched the declaration `func fetch(url string)` in Go or Swift,
+  `def fetch(url):` in Python, `function fetch(url)` in JavaScript and `fun fetch(url: String)` in
+  Kotlin, so each was a high-severity CWE-918 finding although the line fetches nothing. A line whose
+  only match is a declaration is now skipped; real calls such as `fetch(url)`, `fetch(req.query.u)`
+  and `axios.get(target)` are still reported, including a one-line declaration whose body calls
+  fetch. `generic-ssrf-request-url` gets the same treatment for a PHP function declared as
+  `file_get_contents` in a namespace and a Ruby `def URI.open(url)`.
+
+- **Kubernetes container findings point at their own container (#2056).** The IaC scanner located a
+  container finding by searching the whole document for the key, so in a pod with two containers that
+  both set `privileged: true`, the second container's finding pointed at the first container's line.
+  Each app and init container's keys are now searched within its own list entry, and a missing-setting
+  finding falls back to that container's entry instead of the document's `kind` line. Entries are
+  paired the way the decoder reads the list: a null item (`-`, `~`, `null`) is skipped, aliases and
+  merge keys are followed, and a container left without an entry uses the list's line rather than a
+  sibling's key. Rendered Helm and Kustomize documents keep their remapped line.
+
+- **The git-history secret scan keeps each value written at one location (#1995).** The history scan
+  deduplicated across revisions on rule, path and line, so when a later commit wrote a different credential
+  at the same line, only the first value was reported and the later leak was dropped. Each distinct value
+  now survives with its own introducing commit. The same value seen again still collapses to its earliest
+  sighting, and two values on one line of one revision stay one finding. The value identity used for this
+  is the existing one-way fingerprint, held only in memory during the scan; it is not added to any dedup
+  key, ID or output.
+- **CloudFormation IAM wildcard check reads single-object `Statement` blocks (#1851).**
+  `cloudformation-iam-wildcard` iterated `Statement` only as a list, so an `AWS::IAM::Policy`,
+  `AWS::IAM::ManagedPolicy` or `AWS::IAM::Role` inline policy written as `Statement: { ... }` (valid
+  IAM grammar) was never checked, and a wildcard Allow passed a `--fail-on medium` gate. Both forms
+  now produce the same medium finding in YAML and JSON templates; `AssumeRolePolicyDocument` stays
+  excluded.
 
 - **The `iac` engine outcome keeps its unrendered chart count when overlays were also left unrendered.** A scan
   that left both a Helm chart and a Kustomize overlay unrendered recorded `files_unscanned` and dropped
@@ -362,9 +494,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `security_best_case` and `incomplete_reason` to `--json`, and exits `3` when `--fail-below` would pass only
   on that best case. An E grade is already the worst, so it prints as `E` and `--json` omits both fields. The gate also never set `total_critical`, so it read as 0 and `total_critical <= 0`
   passed with a critical finding in the tree. It now counts every critical finding the analysis produced,
-  also under `--new-code-only`. Under a cap, a `total_critical` failure the missed findings cannot undo stays a
-  failure: a counted critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings
-  could still satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
+  and under a cap a `total_critical` failure the missed findings cannot undo stays a failure: a counted
+  critical fails `total_critical <= 0` and the gate exits `1`. A condition the missed findings could still
+  satisfy stays undecided: a measured 1 against `total_critical >= 2` exits `3`. Refs #2091.
 
 - **The DAST tab shows the latest stored scan outcome when it opens (#2017).** The tab showed a
   scan result only for a scan run in the same session, so an operator returning to an engagement
