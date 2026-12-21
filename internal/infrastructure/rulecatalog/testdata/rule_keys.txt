@@ -2598,6 +2598,7 @@ python-print-statement
 python-pty-spawn
 python-pytest-raises-broad
 python-queue-module-py2
+python-quoted-option-injection
 python-raise-literal
 python-raise-notimplemented
 python-range-start-zero
