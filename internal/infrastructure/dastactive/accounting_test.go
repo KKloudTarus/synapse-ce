@@ -90,6 +90,18 @@ func TestRunAccountsPreparationSeparatelyFromChecks(t *testing.T) {
 			},
 		},
 		{
+			// The repeated baseline of sqli-boolean is the check's own exchange, not preparation.
+			name:   "the sqli-boolean repeated baseline is check work",
+			plan:   ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveSQLiBoolean}},
+			points: []Point{queryPoint(base, "/sqli/bool/vuln", "name", "apple")},
+			want: func(t *testing.T, o ports.DASTActiveOutcome) {
+				want := dastcheck.ActiveAccounting{PreparationRequests: 1, CheckRequests: 5, PointsChecked: 1}
+				if len(o.Proofs) != 1 || o.Requests != 6 || *o.Accounting != want {
+					t.Fatalf("proofs=%d requests=%d accounting=%+v, want 1, 6 and %+v", len(o.Proofs), o.Requests, *o.Accounting, want)
+				}
+			},
+		},
+		{
 			name:   "a stop before inapplicable points keeps them not applicable",
 			plan:   ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveOpenRedirect}, MaxRequests: 1},
 			points: append([]Point{queryPoint(base, "/plain/7", "next", "/home")}, sixInapplicable[:3]...),

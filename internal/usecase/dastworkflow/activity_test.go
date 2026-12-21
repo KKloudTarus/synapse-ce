@@ -38,6 +38,11 @@ func TestStoredActiveActivity(t *testing.T) {
 		{"null accounting field with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":null}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 0},
 		{"one accounting field missing", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":0,"check_requests":0,"points_checked":0,"points_not_applicable":0,"points_already_confirmed":0}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 0},
 		{"one accounting field null among measured ones", []byte(`{"requests":6,"insertion_points":6,"accounting":{"preparation_requests":6,"check_requests":0,"points_checked":0,"points_not_applicable":6,"points_already_confirmed":0,"points_not_reached":null}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
+		// A malformed accounting value is unknown, never an unreadable record that loses the totals.
+		{"accounting is an array", []byte(`{"requests":6,"insertion_points":6,"accounting":[6,0,0,6,0,0]}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
+		{"accounting is a scalar", []byte(`{"requests":6,"insertion_points":6,"accounting":6}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
+		{"accounting field is a float", []byte(`{"requests":6,"insertion_points":6,"accounting":{"preparation_requests":6.0,"check_requests":0,"points_checked":0,"points_not_applicable":6,"points_already_confirmed":0,"points_not_reached":0}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
+		{"accounting field overflows int", []byte(`{"requests":6,"insertion_points":6,"accounting":{"preparation_requests":6,"check_requests":0,"points_checked":0,"points_not_applicable":6,"points_already_confirmed":0,"points_not_reached":99999999999999999999}}`), dastcheck.ActivityUnknown, dastcheck.ActivityReasonInconsistent, 6},
 		{"six explicit zeros with zero totals", []byte(`{"requests":0,"insertion_points":0,"accounting":{"preparation_requests":0,"check_requests":0,"points_checked":0,"points_not_applicable":0,"points_already_confirmed":0,"points_not_reached":0}}`), dastcheck.ActivityRecorded, "", 0},
 	}
 	for _, tc := range cases {
