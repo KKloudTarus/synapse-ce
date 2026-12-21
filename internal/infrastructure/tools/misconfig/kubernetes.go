@@ -86,9 +86,6 @@ type k8sDoc struct {
 	Subjects                     []k8sSubject      `yaml:"subjects"`
 	Data                         map[string]string `yaml:"data"`
 	StringData                   map[string]string `yaml:"stringData"`
-	// EphemeralContainers is the top-level list of the legacy EphemeralContainers update object (the
-	// ephemeralcontainers subresource body before Kubernetes 1.23), which carries no pod spec.
-	EphemeralContainers []k8sContainer `yaml:"ephemeralContainers"`
 }
 
 type k8sSpec struct {
@@ -100,7 +97,7 @@ type k8sSpec struct {
 	ServiceAccount               string         `yaml:"serviceAccount"` // deprecated Kubernetes alias
 	Containers                   []k8sContainer `yaml:"containers"`
 	InitContainers               []k8sContainer `yaml:"initContainers"`
-	EphemeralContainers          []k8sContainer `yaml:"ephemeralContainers"`
+	EphemeralContainers          ephemeralList  `yaml:"ephemeralContainers"`
 	Volumes                      []k8sVolume    `yaml:"volumes"`
 	SecurityContext              *podSecCtx     `yaml:"securityContext"` // pod-level (inherited by containers)
 	Template                     *struct {

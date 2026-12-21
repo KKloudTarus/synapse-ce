@@ -16,6 +16,19 @@ type k8sContainerScope struct {
 // podKnown reports whether a rule that inherits a pod-level setting can conclude the setting is absent.
 func (s k8sContainerScope) podKnown() bool { return !s.podUnknown }
 
+// ephemeralList is an ephemeralContainers list decoded leniently. The spec field is decoded for every
+// kind, and a custom resource may use the name for something else (Argo Rollouts' {enabled: true}), so a
+// value that is not a list of containers is ignored rather than failing the whole document's decode.
+type ephemeralList []k8sContainer
+
+func (l *ephemeralList) UnmarshalYAML(value *yaml.Node) error {
+	var list []k8sContainer
+	if value.Kind == yaml.SequenceNode && value.Decode(&list) == nil {
+		*l = list
+	}
+	return nil
+}
+
 // k8sContainerRef is one container with the class it was declared in and where its own fields sit.
 type k8sContainerRef struct {
 	// class is the resource label prefix. App and init containers keep the historical "container" label so
@@ -33,7 +46,7 @@ type k8sContainerRef struct {
 // k8sContainerRefs lists every container the document declares: app, init and ephemeral containers of the
 // pod spec, plus the containers of a legacy EphemeralContainers update object.
 func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []k8sContainerRef {
-	refs := make([]k8sContainerRef, 0, len(spec.Containers)+len(spec.InitContainers)+len(spec.EphemeralContainers)+len(doc.EphemeralContainers))
+	refs := make([]k8sContainerRef, 0, len(spec.Containers)+len(spec.InitContainers)+len(spec.EphemeralContainers))
 	for _, list := range []struct {
 		key        string
 		containers []k8sContainer
@@ -45,7 +58,13 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 	ephemeral, pod, scope := spec.EphemeralContainers, spec.SecurityContext, k8sContainerScope{ephemeral: true}
 	legacy := doc.Kind == "EphemeralContainers"
 	if legacy {
-		ephemeral, pod, scope = doc.EphemeralContainers, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
+		// The legacy EphemeralContainers update object (the ephemeralcontainers subresource body before
+		// Kubernetes 1.23) carries its list at the top level and no pod spec. It is read only for that kind.
+		var list ephemeralList
+		if l := ephemeralContainerList(node, true); l != nil {
+			_ = l.Decode(&list) // never fails: a malformed list decodes as empty
+		}
+		ephemeral, pod, scope = list, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
 	}
 	for i, loc := range ephemeralContainerLocs(node, legacy, len(ephemeral), docLine) {
 		refs = append(refs, k8sContainerRef{class: "ephemeralContainer", container: ephemeral[i], node: loc.node, fallback: loc.fallback, pod: pod, scope: scope})

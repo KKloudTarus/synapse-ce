@@ -888,3 +888,70 @@ func TestKubernetesEphemeralContainerExplicitInsecureSettings(t *testing.T) {
 		}
 	}
 }
+
+// The API rejects ports on an ephemeral container, so a hostPort written there is not evaluated, while the
+// same entry as an app container is reported.
+func TestKubernetesEphemeralContainerSkipsHostPort(t *testing.T) {
+	entry := `    - name: debug
+      image: busybox:1.36@sha256:abc
+      ports:
+        - containerPort: 8080
+          hostPort: 8080
+`
+	ephemeral := scan(t, map[string]string{"pod.yaml": ephemeralPod("  ephemeralContainers:\n" + entry)})
+	if n := rulesOf(findingsFor(ephemeral, "Pod/web ephemeralContainer=debug"))["kubernetes-host-port"]; n != 0 {
+		t.Errorf("kubernetes-host-port reported %d times on an ephemeral container", n)
+	}
+	app := scan(t, map[string]string{"pod.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n" + entry})
+	if n := rulesOf(findingsFor(app, "Pod/web container=debug"))["kubernetes-host-port"]; n != 1 {
+		t.Errorf("kubernetes-host-port reported %d times on the app container, want 1", n)
+	}
+}
+
+// ephemeralContainers is only a container list in a pod spec and in the legacy update object. Anywhere
+// else, or with another value, it must not hide the document: each manifest reports exactly what it
+// reports without the stray key. The key is appended last so no other line moves.
+func TestKubernetesStrayEphemeralContainersKeyKeepsFindings(t *testing.T) {
+	const pod = `apiVersion: v1
+kind: Pod
+metadata:
+  name: p
+spec:
+  containers:
+    - name: app
+      image: a:1
+      securityContext:
+        privileged: true
+`
+	const rollout = `apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: r
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: a:1
+          securityContext:
+            privileged: true
+`
+	for _, tc := range []struct{ name, doc, stray string }{
+		{"top-level scalar on a pod", pod, "ephemeralContainers: enabled\n"},
+		{"scalar in a pod spec", pod, "  ephemeralContainers: enabled\n"},
+		{"mapping in a rollout spec", rollout, "  ephemeralContainers:\n    enabled: true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := scan(t, map[string]string{"m.yaml": tc.doc})
+			if rulesOf(want)["kubernetes-privileged"] != 1 {
+				t.Fatalf("baseline lacks the privileged finding: %v", rulesOf(want))
+			}
+			got := scan(t, map[string]string{"m.yaml": tc.doc + tc.stray})
+			sortFindings(want)
+			sortFindings(got)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("findings changed by the stray key:\n got %v\nwant %v", rulesOf(got), rulesOf(want))
+			}
+		})
+	}
+}
