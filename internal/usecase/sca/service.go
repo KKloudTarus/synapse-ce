@@ -1295,6 +1295,16 @@ type ScanResult struct {
 	// binary/DB is missing), so a silently-degraded source can't masquerade as "0 vulns / clean".
 	SourceWarnings     []string             `json:"source_warnings,omitempty"`
 	UnreadableCoverage []UnreadableCoverage `json:"unreadable_coverage,omitempty"`
+	// IaCUnprocessedInputs names each Helm chart and Kustomize overlay the scan's renderer did not process,
+	// with the reason recorded at scan time. It is stored with the result, so reopening the result after a
+	// helper is installed or removed still shows the original coverage. Capped at
+	// ports.MaxMisconfigUnprocessedInputs; the iac engine outcome counts stay the exact totals.
+	IaCUnprocessedInputs []ports.MisconfigUnprocessedInput `json:"iac_unprocessed_inputs,omitempty"`
+	// ScanID is the sealed evidence link of the run that produced this result. An async scan seals under its
+	// job ID, so a reader can tell whether a cached result belongs to the job it is showing; a failed
+	// best-effort cache write would otherwise leave an older run's result beside a newer job. It is set after
+	// sealing and is not part of the sealed content.
+	ScanID string `json:"scan_id,omitempty"`
 	// RiskUnavailable names each risk feed the scan needed but could not read, with the cause class
 	// ("kev": "http 403"). Absent when every needed feed was read, so a consumer can tell "the catalogue
 	// had no match" (risk_matches.kev == 0) from "the catalogue was never consulted".
@@ -3721,6 +3731,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	if err != nil {
 		return result, err
 	}
+	result.ScanID = evidenceRef.String()
 	runRequest := ports.AcquireRequest{Kind: ports.TargetUpload, Value: record.TargetRef}
 	// An imported license redelivery can find the run this job already sealed.
 	// Reuse it only when it verifies against this delivery, then republish the
@@ -3802,6 +3813,18 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		return result, err
 	}
 	return result, nil
+}
+
+// noteIaCUnprocessed records one misconfig pass's unprocessed rendered inputs under scope, keeping the
+// combined list within ports.MaxMisconfigUnprocessedInputs. The engine outcome counts stay exact.
+func (r *ScanResult) noteIaCUnprocessed(scope string, inputs []ports.MisconfigUnprocessedInput) {
+	for _, in := range inputs {
+		if len(r.IaCUnprocessedInputs) >= ports.MaxMisconfigUnprocessedInputs {
+			return
+		}
+		in.Scope = scope
+		r.IaCUnprocessedInputs = append(r.IaCUnprocessedInputs, in)
+	}
 }
 
 func (s *Service) verifyLicenseClaim(ctx context.Context) error {
@@ -5180,6 +5203,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				var misReport ports.MisconfigScanReport
 				misReport, merr = reporter.ScanConfigsReport(ctx, ws.Dir)
 				misRaws = misReport.Findings
+				result.noteIaCUnprocessed("", misReport.UnprocessedInputs)
 				if misReport.Unreadable.Total > 0 {
 					result.partialEngine("iac", scanrun.ReasonTruncated, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(misReport.UnrenderedCharts)})
 					result.noteUnreadable("iac", misReport.Unreadable)
@@ -5202,7 +5226,13 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				// manifests behind it were still scanned, so coverage is partial rather than failed, and the
 				// difference between "nothing wrong" and "nothing applied" reaches the caller.
 				if misReport.UnassessedInputs > 0 {
-					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)})
+					// Keep the chart count from the branch above: updateEngine replaces counts, and a scan that
+					// left both charts and overlays unrendered must report both, as its named inputs do.
+					counts := map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misReport.Findings)), scanrun.MeasureFilesUnscanned: int64(misReport.UnassessedInputs)}
+					if misReport.UnrenderedCharts > 0 {
+						counts[scanrun.MeasureUnrenderedCharts] = int64(misReport.UnrenderedCharts)
+					}
+					result.partialEngine("iac", scanrun.ReasonAnalysisIncomplete, counts)
 					warning := fmt.Sprintf("%d infrastructure-as-code input(s) were NOT evaluated by the capability that owns them",
 						misReport.UnassessedInputs)
 					if len(misReport.UnassessedReasons) > 0 {
@@ -5261,6 +5291,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						rootfsReport.Findings, rerr = s.misconfig.ScanConfigs(ctx, ws.RootFS)
 					}
 					counts := map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(rootfsReport.Findings)), scanrun.MeasureUnrenderedCharts: int64(rootfsReport.UnrenderedCharts)}
+					result.noteIaCUnprocessed(ports.MisconfigScopeImageFilesystem, rootfsReport.UnprocessedInputs)
 					if rootfsReport.UnassessedInputs > 0 {
 						counts[scanrun.MeasureFilesUnscanned] = int64(rootfsReport.UnassessedInputs)
 						warning := fmt.Sprintf("%d image-filesystem infrastructure-as-code input(s) were NOT evaluated by the capability that owns them", rootfsReport.UnassessedInputs)
@@ -5677,6 +5708,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if err != nil {
 		return nil, err
 	}
+	result.ScanID = evidenceRef.String()
 	assessmentRunID, err := s.persistAssessmentScanRun(ctx, engagementID, evidenceID, now, req, assessmentResult, "")
 	if err != nil {
 		return nil, err

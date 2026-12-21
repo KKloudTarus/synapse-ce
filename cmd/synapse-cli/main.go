@@ -2521,6 +2521,7 @@ func printReport(target string, res *scauc.ScanResult) {
 	for _, w := range res.SourceWarnings {
 		fmt.Printf("  ! %s\n", w)
 	}
+	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs, res.EngineOutcomes)
 	for _, note := range resultLimitNotes(res) {
 		fmt.Printf("  note: %s\n", note)
 	}
