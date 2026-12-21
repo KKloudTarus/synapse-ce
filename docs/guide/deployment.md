@@ -723,8 +723,10 @@ under load have not been tested.
 
 ### Before the upgrade
 
-1. Stop the clients and pipelines that submit scans. There is no supported admission switch. Stopping
-   the API stops new submissions too, but workers claim queued jobs from the durable queue directly.
+1. Stop the clients and pipelines that submit scans, including CI jobs that run `synapse-cli` with
+   `--push-sbom`, and keep them stopped until every recorded job is reconciled after the upgrade (see
+   [Resume submitters](#resume-submitters)). There is no supported admission switch. Stopping the API
+   stops new submissions too, but workers claim queued jobs from the durable queue directly.
 2. Leave the workers running and wait for the jobs that are already running to reach a terminal
    status where you can. A job that is only queued also shows the status `running`: the status covers
    both queued and claimed jobs, so it cannot tell a queued job from a claimed one.
@@ -792,6 +794,15 @@ version in an `If-Match` header, so a finalize nobody expected is refused instea
 reviewer chose. A scan in a lifecycle-enabled deployment can already add a snapshot on completion, so
 send the version the read returns. Without the lifecycle the engagement has no cycle, and the
 snapshot routes are absent or disabled.
+
+### Resume submitters
+
+Keep every submitter paused, including CI jobs that push SBOMs with `--push-sbom`, until each recorded
+job is reconciled: the old job is terminal and, where it needed a resubmission, the new job has
+reached a terminal status. Resume them only after that. A pipeline that pushes an SBOM imports a new
+active document, which replaces the one you compared. If it runs between the digest check and the
+resubmission, the new job is admitted against that pipeline's document instead of the intended one, and
+no supported interface shows a job's admitted digest afterwards, so the mix-up is not visible.
 
 Never: edit queue rows by hand (the queued payload is the admission record the worker checks the
 document against), forge or "correct" a digest
