@@ -295,6 +295,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
+  artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
+  `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
+  passed verification while `Evaluate` withheld it. The version-3 check now uses the same
+  `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
+  unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
