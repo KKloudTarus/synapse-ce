@@ -207,6 +207,25 @@ describe('Project Overview routes', () => {
     expect(api.latestProjectAnalysis).not.toHaveBeenCalled()
     expect(api.projectOverview).not.toHaveBeenCalled()
   })
+
+  it.each(['analysis', 'activity'])('shows percentage actuals and thresholds on the %s gate card', async (tab) => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.gate = { passed: false, results: [
+      { condition: { metric: 'new_coverage', op: '>=', threshold: 80 }, actual: 78.4, passed: false },
+      { condition: { metric: 'new_duplication', op: '<=', threshold: 3 }, actual: 12.5, passed: false },
+    ] }
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    vi.mocked(api.projectAnalyses).mockResolvedValue({ items: [latest.analysis], next: null })
+    renderProjectRoute(`/code-quality/projects/synapse/${tab}`)
+    if (tab === 'activity') {
+      const entry = await screen.findByRole('button', { name: /first analysis/i })
+      if (entry.getAttribute('aria-expanded') === 'false') fireEvent.click(entry)
+    }
+    expect(await screen.findByText('78.4%')).toBeInTheDocument()
+    expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
+    expect(screen.getByText('12.5%')).toBeInTheDocument()
+    expect(screen.getByText('(<= 3.0%)')).toBeInTheDocument()
+  })
 })
 
 describe('Project Overview drill-down routes', () => {
