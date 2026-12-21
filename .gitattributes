@@ -4,3 +4,4 @@ internal/usecase/scabench/corpus/** text eol=lf
 internal/infrastructure/messageformat/testdata/** text eol=lf
 deploy/aws/staging/scripts/install-trust-anchor.sh.tftpl text eol=lf
 deploy/iac-render-arch.sh text eol=lf
+internal/infrastructure/tools/misconfig/testdata/helper_panel/** text eol=lf
