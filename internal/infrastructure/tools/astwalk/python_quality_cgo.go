@@ -518,7 +518,27 @@ func canonicalLiteralKey(s string) (string, bool) {
 // numbers, and decodes supported text literals. Signed text and signed None raise TypeError in Python,
 // so they stay unclassified; unsupported or malformed expressions are never guessed.
 func canonicalLiteralKeyNode(n *sitter.Node, src []byte) (string, bool) {
-	return pythonKeyNode(n, src, false, false)
+	canonical, ok := pythonKeyNode(n, src, false, false)
+	// Literal text bytes are read as UTF-8, so a file declaring another encoding compares non-ASCII
+	// text keys by exact spelling only.
+	if ok && strings.HasPrefix(canonical, "string:") &&
+		strings.ContainsFunc(canonical, func(r rune) bool { return r >= 0x80 }) && pythonDeclaresNonUTF8(src) {
+		return canonicalPythonStringSourceKey(n, src)
+	}
+	return canonical, ok
+}
+
+// pythonDeclaresNonUTF8 reports a PEP 263 encoding declaration on line 1 or 2 naming an encoding
+// other than UTF-8.
+func pythonDeclaresNonUTF8(src []byte) bool {
+	lines := strings.SplitN(string(src), "\n", 3)
+	for _, line := range lines[:min(2, len(lines))] {
+		if m := pythonCodingRE.FindStringSubmatch(line); m != nil {
+			enc := strings.ReplaceAll(strings.ToLower(m[1]), "_", "-")
+			return enc != "utf-8" && enc != "utf8"
+		}
+	}
+	return false
 }
 
 func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) {
@@ -816,6 +836,7 @@ func decodePythonStringEscapes(s string) (string, bool) {
 }
 
 var (
+	pythonCodingRE       = regexp.MustCompile(`^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)`)
 	pythonSourceNewlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 	pythonDecimalIntRE   = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
 	pythonPrefixedIntRE  = map[byte]*regexp.Regexp{

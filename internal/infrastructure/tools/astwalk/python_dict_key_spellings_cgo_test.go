@@ -181,3 +181,24 @@ func TestPythonDictKeySourceNewlines(t *testing.T) {
 		})
 	}
 }
+
+// TestPythonDictKeyDeclaredEncoding checks that a file declaring a source encoding other than UTF-8
+// never matches literal non-ASCII text by its UTF-8 reading, while ASCII keys still decode.
+func TestPythonDictKeyDeclaredEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      int
+	}{
+		{"latin-1 bytes are not the UTF-8 character", "# -*- coding: latin-1 -*-\ndata = {'\\xe9': 1, '\xc3\xa9': 2}\n", 0},
+		{"cp1252 bytes are not the UTF-8 character", "# -*- coding: cp1252 -*-\ndata = {'\\u20ac': 1, '\xe2\x82\xac': 2}\n", 0},
+		{"ASCII escape still decodes in a latin-1 file", "# -*- coding: latin-1 -*-\ndata = {'\\x61': 1, 'a': 2}\n", 1},
+		{"identical latin-1 spelling still matches", "# -*- coding: latin-1 -*-\ndata = {'\xe9': 1, '\xe9': 2}\n", 1},
+		{"UTF-8 declaration still decodes non-ASCII text", "# coding: UTF_8\ndata = {'\\xe9': 1, '\xc3\xa9': 2}\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(pythonDictKeyFindings(t, tc.src)); got != tc.want {
+				t.Fatalf("findings = %d, want %d (source %q)", got, tc.want, tc.src)
+			}
+		})
+	}
+}
