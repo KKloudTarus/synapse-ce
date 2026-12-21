@@ -142,6 +142,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Hyphenated license notices such as `LICENSE-SQLITE_VEC` and `LICENSE-GO` are now read.** The offline
+  license inventory only recognised `LICENSE` and dotted names, so a vendored module's scoped notices were
+  never discovered. A dotted or hyphenated suffix that names a bundled part now scopes the grant to that
+  part in the recorded evidence, with the original path and line range, and marks the package for review.
+  A suffix that names a license (`LICENSE-MIT`, `COPYING.LESSER`) still covers the whole package, and
+  documentation, artwork and aggregate notices (`LICENSE.docs`, `LICENSE-LOGO`, `LICENSE-3RD-PARTY.md`) are
+  kept as evidence without licensing the code. Repeated grants keep each evidence path and one identifier.
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
