@@ -190,11 +190,18 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	if err != nil {
 		return loaded{}, fmt.Errorf("load engagement: %w", err)
 	}
-	// Publishability gate: read through the single repository path
-	// (ListPublishableByEngagement) that SARIF, OpenVEX, and the engagement bundle also
-	// use, so EVERY report format (PDF via Generate, HTML/DOCX via Render) shares one
-	// enforced gate and no surface can leak an unproven exploitation finding.
-	findings, err := s.findings.ListPublishableByEngagement(ctx, engagementID)
+	// Publishability gate: read through the narrower report read when the repository
+	// offers it (the adapter applies the same single domain gate and skips the columns
+	// no renderer consumes), falling back to the shared ListPublishableByEngagement that
+	// SARIF, OpenVEX, and the engagement bundle also use, so EVERY report format (PDF via
+	// Generate, HTML/DOCX via Render) shares one enforced gate and no surface can leak an
+	// unproven exploitation finding.
+	var findings []finding.Finding
+	if reader, ok := s.findings.(ports.ReportFindingReader); ok {
+		findings, err = reader.ListPublishableForReport(ctx, engagementID)
+	} else {
+		findings, err = s.findings.ListPublishableByEngagement(ctx, engagementID)
+	}
 	if err != nil {
 		return loaded{}, fmt.Errorf("load findings: %w", err)
 	}
