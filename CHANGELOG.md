@@ -279,6 +279,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The pinned linter runs on Go 1.27 again (#2290).** CI pinned golangci-lint v2.13.2, which cannot
+  read Go 1.27 export data and stopped at the first package with a typecheck error, so no lint result was
+  possible after the move to Go 1.27. CI and `make lint` now name v2.16.0, and main is clean under it. The
+  nine findings it reported are fixed in code: the source-history scan now fails when `git cat-file`
+  exits cleanly after reading only part of the object id list, instead of leaving the unsent blobs
+  unscanned without an error, and three index and selector findings are rewritten so the bound is
+  explicit.
+
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
@@ -1452,6 +1460,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   signal.
 
 ### Security
+
+- **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
+  The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a
+  segment and a `..` removed one, letting a crafted key reach another route on the Synapse API. Each
+  identifier is now escaped as a single segment, and a key or id that is exactly `.` or `..` is refused
+  before any request.
 
 - **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
   tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no
