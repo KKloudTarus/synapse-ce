@@ -1,29 +1,38 @@
 package report
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"math"
-	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/johnfercher/maroto/v2/pkg/props"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// relativeLuminance implements the WCAG 2.x relative-luminance formula, the
-// same measurement issue 2151 used against the white page background.
-func relativeLuminance(c *props.Color) float64 {
-	channel := func(v int) float64 {
-		s := float64(v) / 255
+// luminance implements the WCAG 2.x relative-luminance formula for sRGB
+// channels in [0, 1], the measurement used against the white page background.
+func luminance(r, g, b float64) float64 {
+	channel := func(s float64) float64 {
 		if s <= 0.03928 {
 			return s / 12.92
 		}
 		return math.Pow((s+0.055)/1.055, 2.4)
 	}
-	return 0.2126*channel(c.Red) + 0.7152*channel(c.Green) + 0.0722*channel(c.Blue)
+	return 0.2126*channel(r) + 0.7152*channel(g) + 0.0722*channel(b)
+}
+
+func relativeLuminance(c *props.Color) float64 {
+	return luminance(float64(c.Red)/255, float64(c.Green)/255, float64(c.Blue)/255)
 }
 
 func contrastOnWhite(c *props.Color) float64 {
@@ -66,21 +75,120 @@ func TestSevColorMeetsWCAGAAOnWhite(t *testing.T) {
 	}
 }
 
-func TestRenderKeepsZeroCountSeverityWords(t *testing.T) {
-	pdftotext, err := exec.LookPath("pdftotext")
-	if err != nil {
-		t.Skip("pdftotext is not installed")
-	}
-	// With no findings at all, the executive counters still show their bold
-	// severity words beside the zero counts; they must survive extraction.
-	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), nil, ports.ReportInsight{HasScan: true}, time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC), "v1")
-	if err != nil {
-		t.Fatalf("render zero-count report: %v", err)
-	}
-	words := pdfWordPositions(t, pdftotext, pdf)
-	for _, want := range []string{"Critical:", "High:"} {
-		if _, ok := wordPosition(words, want); !ok {
-			t.Errorf("zero-count report lost the %q executive label (words: %v)", want, words)
+// pdfTextRun is one positioned text show in an uncompressed page content
+// stream, with the fill color in effect (black when none is set).
+type pdfTextRun struct {
+	text    string
+	r, g, b float64
+}
+
+var (
+	pdfStreamPattern  = regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`)
+	pdfTextRunPattern = regexp.MustCompile(`(?:q ([0-9.]+) ([0-9.]+) ([0-9.]+) rg )?BT -?[0-9.]+ -?[0-9.]+ Td \(((?:\\.|[^\\)])*)\) Tj ET`)
+	pdfPathPattern    = regexp.MustCompile(`(?m) re$| re [fFbBS]|^[fFbB]\*?$`)
+)
+
+// pdfPageTextRuns reads the page content streams of a rendered PDF. Font and
+// CMap streams are Flate-compressed and skipped; page streams are not.
+func pdfPageTextRuns(t *testing.T, pdf []byte) []pdfTextRun {
+	t.Helper()
+	var runs []pdfTextRun
+	for _, m := range pdfStreamPattern.FindAllSubmatch(pdf, -1) {
+		if _, err := zlib.NewReader(bytes.NewReader(m[1])); err == nil || !bytes.Contains(m[1], []byte(" Tj ET")) {
+			continue
 		}
+		// Nothing is painted behind the text, so its background is the white page.
+		if loc := pdfPathPattern.FindIndex(m[1]); loc != nil {
+			t.Fatalf("page content paints a path, so text may not sit on white: %q", m[1][loc[0]:loc[1]])
+		}
+		for _, run := range pdfTextRunPattern.FindAllSubmatch(m[1], -1) {
+			var c [3]float64
+			if run[1] != nil {
+				for i := range c {
+					v, err := strconv.ParseFloat(string(run[1+i]), 64)
+					if err != nil {
+						t.Fatalf("parse fill color %q: %v", run[0], err)
+					}
+					c[i] = v
+				}
+			}
+			runs = append(runs, pdfTextRun{text: decodePDFUTF16(run[4]), r: c[0], g: c[1], b: c[2]})
+		}
+	}
+	if len(runs) == 0 {
+		t.Fatal("no text runs found in the rendered page content")
+	}
+	return runs
+}
+
+// decodePDFUTF16 undoes literal-string escaping and decodes the UTF-16BE text.
+func decodePDFUTF16(escaped []byte) string {
+	raw := make([]byte, 0, len(escaped))
+	for i := 0; i < len(escaped); i++ {
+		if escaped[i] == '\\' && i+1 < len(escaped) {
+			i++
+			if escaped[i] == 'r' {
+				raw = append(raw, '\r')
+				continue
+			}
+		}
+		raw = append(raw, escaped[i])
+	}
+	units := make([]uint16, 0, len(raw)/2)
+	for i := 0; i+1 < len(raw); i += 2 {
+		units = append(units, uint16(raw[i])<<8|uint16(raw[i+1]))
+	}
+	return string(utf16.Decode(units))
+}
+
+func TestRenderedSeverityWordsMeetContrastOnWhitePage(t *testing.T) {
+	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	allSeverities := []finding.Finding{
+		{Title: "Critical issue", Severity: shared.SeverityCritical, Status: finding.StatusOpen},
+		{Title: "High issue", Severity: shared.SeverityHigh, Status: finding.StatusOpen},
+		{Title: "Medium issue", Severity: shared.SeverityMedium, Status: finding.StatusOpen},
+		{Title: "Low issue", Severity: shared.SeverityLow, Status: finding.StatusOpen},
+	}
+	cases := []struct {
+		name     string
+		findings []finding.Finding
+		// want counts each severity word's occurrences on the exported pages.
+		want map[string]int
+	}{
+		{
+			// Executive counters, priorities, severity table and findings table.
+			name:     "every severity",
+			findings: allSeverities,
+			want:     map[string]int{"Critical: 1": 1, "High: 1": 1, "critical": 3, "high": 3, "medium": 3, "low": 3},
+		},
+		{
+			name: "zero counts",
+			want: map[string]int{"Critical: 0": 1, "High: 0": 1},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), tc.findings, ports.ReportInsight{HasScan: true}, at, "v1")
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			got := map[string]int{}
+			for _, run := range pdfPageTextRuns(t, pdf) {
+				text := strings.TrimSpace(run.text)
+				if _, tracked := tc.want[text]; !tracked {
+					continue
+				}
+				got[text]++
+				// Compare the unrounded ratio of the color the PDF actually paints.
+				if ratio := 1.05 / (luminance(run.r, run.g, run.b) + 0.05); ratio < 4.5 {
+					t.Errorf("%q painted as %.3f %.3f %.3f rg has contrast %.4f:1 on white, want >= 4.5:1", text, run.r, run.g, run.b, ratio)
+				}
+			}
+			for word, n := range tc.want {
+				if got[word] != n {
+					t.Errorf("found %d %q labels on the exported pages, want %d", got[word], word, n)
+				}
+			}
+		})
 	}
 }
