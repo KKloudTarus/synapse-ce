@@ -285,7 +285,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   inside a namespace applied outside it. A binding now applies in its own class, namespace or block from
   its declaration on; a reopened namespace and an out-of-line member definition see the scope's own
   aliases, an anonymous or inline namespace adds no scope, and an alias a class declares after a use stops
-  the lookup rather than falling back to an outer one. Four other shapes no longer produce a wrong
+  the lookup rather than falling back to an outer one. An out-of-line definition with nested qualifiers
+  (`void A::B::f()`) searches each qualifier, innermost first, and a class with a base clause, or an
+  out-of-line member of one, leaves a type name it does not declare itself unresolved, since a base may
+  declare it. Four other shapes no longer produce a wrong
   reference: an operand in a constructor's member initializer or a call's arguments (`rate_(ns::kRate *s)`)
   is no longer read as a declaration, an out-of-line operator body withholds outer using-declarations as
   other member bodies do, an array of smart pointers reaches the pointee only through an element
