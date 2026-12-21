@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/benchmark"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/enginecompare"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachbench"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/sastbench"
 )
 
 func TestRunWritesDeterministicJSON(t *testing.T) {
@@ -280,5 +284,89 @@ func TestRunRejectsLanguageForNonBaselineModes(t *testing.T) {
 		if err := run(mode, "", "", "python", strings.NewReader(`{}`), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "-language is only valid") {
 			t.Fatalf("mode %q with -language must be rejected, got %v", mode, err)
 		}
+	}
+}
+
+const sastPanelFixture = "../../internal/usecase/sastbench/testdata/panel-replay-synthetic.json"
+
+// TestRunSASTPanelReplayMode replays the synthetic panel through the command and checks each language's
+// counts separately, with the label source and both denominators carried into the report.
+func TestRunSASTPanelReplayMode(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "report.json")
+	if err := run("sast-panel-replay", sastPanelFixture, out, "", strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report sastbench.PanelReport
+	if err := json.Unmarshal(body, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Schema != sastbench.PanelReportSchemaVersion || len(report.Panels) != 2 {
+		t.Fatalf("report = %s", body)
+	}
+	java, python := report.Panels[0], report.Panels[1]
+	if java.Language != "java" || python.Language != "python" {
+		t.Fatalf("panels = %q, %q, want java then python", java.Language, python.Language)
+	}
+	for _, p := range report.Panels {
+		if p.LabelSource == "" {
+			t.Fatalf("panel %s lost its label source", p.Language)
+		}
+	}
+	py := python.Totals
+	if py.TP != 2 || py.FP != 1 || py.FN != 1 || py.TN != 1 || py.Missing != 1 || py.Unsupported != 1 || py.DuplicateDecisions != 1 ||
+		py.RecallDenom != 4 || py.PrecisionDenom != 3 {
+		t.Fatalf("python totals = %+v", py)
+	}
+	j := java.Totals
+	if j.TP != 1 || j.FP != 2 || j.FN != 0 || j.TN != 1 || j.Unsupported != 1 || j.Missing != 0 || j.RecallDenom != 2 || j.PrecisionDenom != 3 {
+		t.Fatalf("java totals = %+v", j)
+	}
+}
+
+// TestRunSASTPanelReplayRefusesAmbiguousInput keeps the output file untouched when the input could be read
+// two ways.
+func TestRunSASTPanelReplayRefusesAmbiguousInput(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "report.json")
+	input := `{"schema":"synapse-sast-panel-replay-v1","panels":[{"language":"python","label_source":"x",` +
+		`"cases":[{"id":"a","property":"CWE-78","label":"positive"}],` +
+		`"decisions":[{"case_id":"a","decision":"flagged","Decision":"not_flagged"}]}]}`
+	err := run("sast-panel-replay", "", out, "", strings.NewReader(input), &bytes.Buffer{})
+	if !errors.Is(err, sastbench.ErrInvalidPanel) {
+		t.Fatalf("err = %v, want ErrInvalidPanel", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("output file exists after a refused input: %v", statErr)
+	}
+}
+
+// TestCLISASTPanelReplayReportsBothPanels runs the real command on the fixture.
+func TestCLISASTPanelReplayReportsBothPanels(t *testing.T) {
+	command := exec.Command("go", "run", ".", "-mode", "sast-panel-replay", "-input", sastPanelFixture)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	var report sastbench.PanelReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("stdout is not a panel report: %v\n%s", err, stdout.String())
+	}
+	if len(report.Panels) != 2 || report.Panels[0].Totals.Cases != 5 || report.Panels[1].Totals.Cases != 7 {
+		t.Fatalf("report = %s", stdout.String())
+	}
+
+	bad := exec.Command("go", "run", ".", "-mode", "sast-panel-replay")
+	bad.Stdin = strings.NewReader(`{"schema":"synapse-sast-panel-replay-v1","panels":[]} {}`)
+	stderr.Reset()
+	bad.Stderr = &stderr
+	if err := bad.Run(); err == nil {
+		t.Fatal("CLI accepted trailing data after the replay document")
+	}
+	if !strings.Contains(stderr.String(), "trailing data") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
